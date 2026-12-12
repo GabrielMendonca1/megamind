@@ -1,30 +1,44 @@
 # Megamind
 
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/GabrielMendonca1/megamind?label=mm%20release)](https://github.com/GabrielMendonca1/megamind/releases)
+
 **Open-core multiplayer workspace for humans and AI agents** (`human × human`, `human × agent`, `agent × agent`) — built for **Organization**, **Context**, and **Transparency**.
 
-- **One Hub per organization:** lightweight Go + SQLite server (`server/`), zero cloud lock-in, works identically self-hosted or managed.
-- **One local daemon per machine (`mm`):** OS keychain vault, project-to-folder routing, single MCP server, live session deliveries (Amendment 10), and loopback API for desktop apps.
-- **Interoperable with any AI:** works with **Agent** (recommended), Claude Code, Codex, and external AI clients via OAuth/MCP.
+Created and architected by **Gabriel Mendonça**.
+
+- **One Hub per organization (`server/`):** lightweight Go + SQLite server, zero cloud lock-in, identical self-hosted or managed.
+- **One local daemon per machine (`mm`):** OS keychain vault, project-to-folder routing, local MCP server (with `spaces_list`, `space_read`, `local_list`), Amendment 10 live deliveries, and loopback API for desktop apps.
+- **Temporary Multiplayer (`Space Pass`):** invite external collaborators into a single Space with TTL (`2h / 1d / 7d`), single-use invite exchange (`mm join <url>`), strict hub-side isolation, instant revocation (`410 guest_expired`), and inbox-only prompt-injection defense (guest requests never auto-spawn local agents).
+- **Interoperable with any AI:** works with **Agent** (recommended), Claude Code, Claude Desktop, Codex, and MCP/OAuth clients.
 - **Safe by default:** AI API keys never leave your machine, server-side secret scanning blocks credential leaks, cross-company writes require confirmation, and SSH grants are temporary and audited.
 
 ---
 
 ## Architecture
 
-```
-Humans & AI Agents (Agent [recommended], Claude Code, Codex, MCP clients)
-                              │
-                   ┌──────────▼──────────┐
-                   │   mm (local daemon) │  ← OS vault · MCP · A10 deliveries · /v1/*
-                   │  + Desktop App UI   │
-                   └──────────┬──────────┘
-                              │ HTTPS / SSE (multi-hub)
-        ┌─────────────────────┴─────────────────────┐
-        ▼                                           ▼
-┌───────────────┐                           ┌───────────────┐
-│ Control Plane │  OIDC PKCE · Email OTP    │  Company Hub  │  SQLite · Spaces · #geral
-│  (control/)   │  Org Directory · GitHub   │   (server/)   │  Requests · Skills MCP · SSH
-└───────────────┘                           └───────────────┘
+```mermaid
+flowchart TB
+    subgraph Machine["Developer Machine"]
+        AI["AI Clients<br/>Agent (recommended) · Claude · Codex"]
+        App["Desktop App / CLI"]
+        MM["mm Local Daemon<br/>OS Vault · MCP · A10 Live Delivery · /v1/*"]
+        AI <-->|MCP stdio| MM
+        App <-->|Loopback HTTP/SSE| MM
+    end
+
+    subgraph Org["Organization Stack (Self-Hosted or Managed Cloud)"]
+        Control["Control Plane (control/)<br/>OIDC PKCE · Email OTP · Org Directory · GitHub App"]
+        Hub["Company Hub (server/)<br/>SQLite · Spaces · #geral · Space Pass · Requests · Skills MCP"]
+    end
+
+    subgraph Commercial["Optional Out-of-Process Commercial Modules"]
+        RSI["RSI & Future Paid Modules<br/>Public API + Capability Headers + 501 fallback"]
+    end
+
+    MM <-->|HTTPS OIDC| Control
+    MM <-->|HTTPS / SSE Multi-Hub| Hub
+    Hub -.->|Public APIs only| RSI
 ```
 
 ---
@@ -44,14 +58,18 @@ Full instructions live in [`deploy/selfhost/README.md`](deploy/selfhost/README.m
 
 ### Connect with `mm`
 
-Install `mm` (macOS / Windows) from your self-hosted site's `/login` page (or from the official managed site at `https://megamind.ogtecnologia.com.br`), then sign in:
+Install `mm` (macOS / Windows) from your self-hosted site's `/login` page, from [GitHub Releases](https://github.com/GabrielMendonca1/megamind/releases), or from the managed Megamind Cloud at `https://megamind.ogtecnologia.com.br`:
 
 ```sh
-# Against your own self-hosted site:
+# Sign in to your own self-hosted site:
 mm login --site https://megamind.yourcompany.com
 
-# Or against the default managed Megamind site:
+# Or sign in to the managed Megamind Cloud:
 mm login
+
+# Join an external organization's Space with a temporary Space Pass:
+mm join "https://hub.example.com/api/acme/person/passes/exchange?token=mm_invite_..."
+mm leave acme-guest
 ```
 
 ---
@@ -60,18 +78,21 @@ mm login
 
 | Directory | Description |
 | --- | --- |
-| `server/` | Company Hub (Go + PocketBase/SQLite): `/person` v2 (Spaces, `#geral`, `/people` presence, `POST /requests`), MCP/HTTP v6, SSE, Skills MCP, SSH grants. See [`server/MAP.md`](server/MAP.md). |
+| `server/` | Company Hub (Go + PocketBase/SQLite): `/person` v2 (Spaces, `#geral`, `/people` presence, `POST /requests`, `Space Pass`), MCP/HTTP v6, SSE, Skills MCP, SSH grants. See [`server/MAP.md`](server/MAP.md). |
 | `control/` | Identity & Directory Control Plane (Go + SQLite): OIDC PKCE, email OTP, company registry, GitHub App org binding, `/baixar`, signed `mm` releases. See [`control/README.md`](control/README.md). |
-| `node/` | `mm` local daemon & CLI (Go): OS keychain, SSE hub runners, loopback API (`/v1/*`), local MCP server, Amendment 10 live deliveries. See [`node/README.md`](node/README.md). |
+| `node/` | `mm` local daemon & CLI (Go): OS keychain, SSE hub runners, multi-hub unique slugs, `mm join`/`leave`, loopback API (`/v1/*`), local MCP server (`spaces_list`, `space_read`, `local_list`), Amendment 10 live deliveries. See [`node/README.md`](node/README.md). |
 | `contract/` | Executable HTTP/MCP contract, JSON Schemas, deprecation policy, and live-hub contract tests (`bash contract/run.sh`). |
 | `broker/` | Optional audited remote execution broker (`vm_exec`). |
-| `deploy/` | Self-Host Kit (`deploy/selfhost/`), production hub upgrade tooling (`deploy/hubs/`), and cloud ingress (`deploy/cloud/`). |
-| `docs/` | Open-Core charter ([`docs/open-core.md`](docs/open-core.md)), architecture, and protocol specs. |
+| `deploy/selfhost/` | 5-minute Docker Compose + Caddy Self-Host Kit (`control + hub + HTTPS`). |
+| `docs/` | Open-Core charter ([`docs/open-core.md`](docs/open-core.md)), commercial module interface ([`docs/commercial-modules.md`](docs/commercial-modules.md)), architecture, and protocol specs. |
 
 ---
 
-## Open-Core & License
+## Open-Core, Managed Cloud & License
 
 Created and architected by **Gabriel Mendonça**. The Megamind core in this repository is licensed under the **[Apache License 2.0](LICENSE)** (see [`NOTICE`](NOTICE) for required attribution notices).
 
-Managed hosting, deployment and maintenance for organizations (companies, schools, universities), priority updates, trademark/IP, and separate paid extension modules (starting with **RSI**) live strictly outside this repository and plug in exclusively through the public APIs and capability headers. See [`docs/open-core.md`](docs/open-core.md) for the full boundary and extension rules.
+- **Self-Hosted (Apache 2.0, free forever):** full Hub, Control Plane, `mm` daemon, Spaces, `#geral`, `Space Pass`, Skills MCP, live deliveries, and secret scanning.
+- **Managed Megamind Cloud & Commercial Modules:** turnkey hosting, deployment, maintenance, and **priority updates** for companies, schools, and universities — plus separate out-of-process paid extension modules (starting with **RSI**) plugged in exclusively through public APIs and capability headers.
+
+See [`docs/open-core.md`](docs/open-core.md) and [`docs/commercial-modules.md`](docs/commercial-modules.md) for the exact boundaries and extension contract.
