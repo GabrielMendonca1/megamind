@@ -1,0 +1,4 @@
+[mcp_servers.megamind]
+command = 'C:\Users\x\AppData\Local\Megamind\mm.exe'
+args = ["mcp", "--harness", "codex"]
+env_vars = ["HOME", "USERPROFILE", "MEGAMIND_HOME"]

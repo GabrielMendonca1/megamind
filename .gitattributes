@@ -1,0 +1,6 @@
+# Setup tests compare golden configs byte for byte, even with autocrlf=true.
+node/internal/setup/testdata/*.json text eol=lf
+node/internal/setup/testdata/*.toml text eol=lf
+# The served installers are byte-pinned (embedded copies, truncation test): LF everywhere.
+node/install/*.sh text eol=lf
+control/mm-install/install.sh text eol=lf

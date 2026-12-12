@@ -1,0 +1,6 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/read.output.schema.json",
+  "title": "read result",
+  "$ref": "../read.schema.json"
+}

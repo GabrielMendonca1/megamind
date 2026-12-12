@@ -1,0 +1,6 @@
+/control
+/.env
+/keys/
+*.db
+*.db-shm
+*.db-wal

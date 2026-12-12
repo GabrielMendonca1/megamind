@@ -1,0 +1,57 @@
+name: mm desktop smoke
+on:
+  push:
+    paths: ['node/**', 'control/**', '.github/workflows/mm.yml']
+  pull_request:
+    paths: ['node/**', 'control/**', '.github/workflows/mm.yml']
+  workflow_dispatch:
+
+jobs:
+  mm:
+    # Repository variables MM_RUNNER_WINDOWS and MM_RUNNER_MACOS hold a JSON
+    # runs-on value, e.g. ["self-hosted","macOS","megamind"]. Empty falls back
+    # to the hosted runner. See docs/ci-runners.md.
+    #
+    # The autostart path registers the real LaunchAgent or scheduled task of the
+    # logged-in user, so it runs only on hosted (throwaway) machines: on a
+    # self-hosted runner it would replace that person's own mm daemon.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-powershell
+            runner: ${{ vars.MM_RUNNER_WINDOWS || '"windows-latest"' }}
+            installer: powershell
+            autostart: '0'
+          - name: windows-pwsh
+            runner: ${{ vars.MM_RUNNER_WINDOWS || '"windows-latest"' }}
+            installer: pwsh
+            autostart: ${{ vars.MM_RUNNER_WINDOWS == '' && '1' || '0' }}
+          - name: macos
+            runner: ${{ vars.MM_RUNNER_MACOS || '"macos-latest"' }}
+            installer: sh
+            autostart: ${{ vars.MM_RUNNER_MACOS == '' && '1' || '0' }}
+    name: mm (${{ matrix.name }})
+    runs-on: ${{ fromJSON(matrix.runner) }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.3
+          cache: false
+      - name: Check embedded installers and release guards
+        shell: bash
+        run: |
+          cmp node/install/install.sh control/mm-install/install.sh
+          cmp node/install/install.ps1 control/mm-install/install.ps1
+          sh node/install/review-test.sh
+      - name: Native tests
+        working-directory: node
+        run: go test ./...
+      - name: Install and smoke against a local test directory
+        shell: pwsh
+        env:
+          MM_SMOKE_POWERSHELL: ${{ matrix.installer }}
+          MM_SMOKE_AUTOSTART: ${{ matrix.autostart }}
+        run: ./node/install/smoke.ps1

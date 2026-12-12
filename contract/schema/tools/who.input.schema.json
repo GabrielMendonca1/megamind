@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/who.input.schema.json",
+  "title": "who arguments",
+  "description": "Read-only. project_id filters sessions, not people, and adds org, maintainers and org_sync_error.",
+  "type": "object",
+  "properties": {
+    "project_id": { "$ref": "../common.schema.json#/$defs/projectId" }
+  },
+  "additionalProperties": false
+}

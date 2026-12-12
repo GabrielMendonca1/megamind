@@ -1,0 +1,621 @@
+// Package fake is an in-memory site and hub for mm's unit tests. It follows
+// the wire shapes of control/ and server/ closely enough to exercise the
+// protocol, and records what clients did. Production code never imports it.
+package fake
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+var raw64 = base64.RawURLEncoding
+
+// Command is a queued device command.
+type Command struct {
+	ID      string
+	Kind    string
+	Args    map[string]any
+	Expires time.Time
+	Status  string
+	Result  map[string]any
+}
+
+// Device is an exchanged hub device.
+type Device struct {
+	ID, Slug, Account, Hash string
+	Label                   string
+	Revoked                 bool
+	Prefs                   map[string]any
+	Hellos                  []map[string]any
+	Byes                    []map[string]any
+	Calls                   map[string][]map[string]any
+}
+
+// Server is the fake site and hubs on one TLS origin.
+type Server struct {
+	*httptest.Server
+	mu sync.Mutex
+
+	key     ed25519.PrivateKey
+	Members map[string][]string // account -> slugs
+	Names   map[string]string   // slug -> name
+	// Prefix maps slug to its api_prefix (default /api/<slug>).
+	Prefix map[string]string
+	// codes waiting for /token
+	codes map[string]codeGrant
+	// refresh token -> account; spent tokens are remembered for reuse detection
+	refresh  map[string]string
+	spent    map[string]bool
+	access   map[string]accessGrant
+	Reused   int
+	Devices  map[string]*Device // by hash
+	Commands map[string][]*Command
+	Revokes  []string // slugs whose self-revoke was called
+	// SelfRevokeMissing makes devices/self/revoke answer like a hub
+	// older than the route.
+	SelfRevokeMissing    bool
+	RejectV7Hello        bool
+	RequireStatusSession bool
+	// ProxyHandler handles authenticated fixture traffic on the proxy surface.
+	ProxyHandler http.Handler
+	// PrefsDisabled lists slugs whose hub has device prefs turned off.
+	PrefsDisabled map[string]bool
+	// DenyEvents makes every events stream answer 403.
+	DenyEvents bool
+	AccessTTL  int
+	// TokenStatus, when non-zero, makes the token endpoint answer that
+	// HTTP status (e.g. 502/503 from a proxy) without touching any grant.
+	TokenStatus int
+	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
+	CompaniesStatus int
+	Projects        map[string][]map[string]any
+	Ops             map[string]any
+	ProjectStatus   map[string]any
+	OwnStatus       map[string]any
+	Who             map[string]any
+	streams         map[string][]chan string // device hash -> SSE channels
+	nextID          int
+}
+
+type codeGrant struct{ account, redirect, challenge, nonce string }
+type accessGrant struct {
+	account string
+	expires time.Time
+}
+
+// New starts the fake. Account "acc_aaaaaaaaaaaaaaaaaaaa" exists.
+func New() *Server {
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
+	s := &Server{key: key, Members: map[string][]string{}, Names: map[string]string{}, Prefix: map[string]string{}, codes: map[string]codeGrant{},
+		refresh: map[string]string{}, spent: map[string]bool{}, access: map[string]accessGrant{}, Devices: map[string]*Device{},
+		Commands: map[string][]*Command{}, AccessTTL: 900, Projects: map[string][]map[string]any{}, streams: map[string][]chan string{}}
+	s.Server = httptest.NewTLSServer(http.HandlerFunc(s.serve))
+	return s
+}
+
+// Client is an HTTPS client trusting the fake that never follows redirects.
+func (s *Server) Client() *http.Client {
+	c := s.Server.Client()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
+func secret() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return raw64.EncodeToString(b)
+}
+
+func (s *Server) id() string {
+	s.nextID++
+	return fmt.Sprintf("r%014d", s.nextID)
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func failw(w http.ResponseWriter, status int, code string) {
+	reply(w, status, map[string]string{"error": code, "message": code})
+}
+
+func (s *Server) prefix(slug string) string {
+	if p := s.Prefix[slug]; p != "" {
+		return p
+	}
+	return "/api/" + slug
+}
+
+func (s *Server) jwt(claims map[string]any) string {
+	h := sha256.Sum256(s.key.Public().(ed25519.PublicKey))
+	head, _ := json.Marshal(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": raw64.EncodeToString(h[:])})
+	body, _ := json.Marshal(claims)
+	msg := raw64.EncodeToString(head) + "." + raw64.EncodeToString(body)
+	return msg + "." + raw64.EncodeToString(ed25519.Sign(s.key, []byte(msg)))
+}
+
+// Authorize plays the browser: it approves the authorization URL as account
+// and delivers the code to the loopback redirect.
+func (s *Server) Authorize(account, authorizeURL string) error {
+	req, _ := http.NewRequest(http.MethodGet, authorizeURL, nil)
+	req.Header.Set("X-Fake-Account", account)
+	resp, err := s.Client().Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusSeeOther || loc == "" {
+		return fmt.Errorf("authorize answered %d", resp.StatusCode)
+	}
+	cb, err := http.Get(loc)
+	if err != nil {
+		return err
+	}
+	cb.Body.Close()
+	if cb.StatusCode != 200 {
+		return fmt.Errorf("callback answered %d", cb.StatusCode)
+	}
+	return nil
+}
+
+// AuthorizePage is Authorize, but it returns the loopback page the browser
+// would show (status and body) instead of requiring a 200.
+func (s *Server) AuthorizePage(account, authorizeURL string) (int, string, error) {
+	req, _ := http.NewRequest(http.MethodGet, authorizeURL, nil)
+	req.Header.Set("X-Fake-Account", account)
+	resp, err := s.Client().Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	resp.Body.Close()
+	cb, err := http.Get(resp.Header.Get("Location"))
+	if err != nil {
+		return 0, "", err
+	}
+	defer cb.Body.Close()
+	b, err := io.ReadAll(cb.Body)
+	return cb.StatusCode, cb.Header.Get("Content-Type") + "\n" + string(b), err
+}
+
+func (s *Server) bearerAccount(r *http.Request) string {
+	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	g, ok := s.access[tok]
+	if !ok || time.Now().After(g.expires) {
+		return ""
+	}
+	return g.account
+}
+
+func (s *Server) member(account, slug string) bool {
+	for _, m := range s.Members[account] {
+		if m == slug {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
+	issuer := s.URL
+	p := r.URL.Path
+	switch {
+	case p == "/.well-known/openid-configuration":
+		reply(w, 200, map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/.well-known/jwks.json"})
+	case p == "/.well-known/jwks.json":
+		pub := s.key.Public().(ed25519.PublicKey)
+		h := sha256.Sum256(pub)
+		reply(w, 200, map[string]any{"keys": []map[string]string{{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": raw64.EncodeToString(h[:]), "x": raw64.EncodeToString(pub)}}})
+	case p == "/authorize":
+		q := r.URL.Query()
+		account := r.Header.Get("X-Fake-Account")
+		if q.Get("client_id") != "megamind-app" || q.Get("code_challenge_method") != "S256" || q.Get("state") == "" || q.Get("nonce") == "" || account == "" ||
+			!strings.HasPrefix(q.Get("redirect_uri"), "http://127.0.0.1:") {
+			failw(w, 400, "invalid_request")
+			return
+		}
+		code := secret()
+		s.codes[code] = codeGrant{account, q.Get("redirect_uri"), q.Get("code_challenge"), q.Get("nonce")}
+		http.Redirect(w, r, q.Get("redirect_uri")+"?code="+code+"&state="+q.Get("state"), http.StatusSeeOther)
+	case p == "/token":
+		if s.TokenStatus != 0 {
+			failw(w, s.TokenStatus, "temporarily_unavailable")
+			return
+		}
+		_ = r.ParseForm()
+		f := r.PostForm
+		var account, nonce string
+		switch f.Get("grant_type") {
+		case "authorization_code":
+			g, ok := s.codes[f.Get("code")]
+			sum := sha256.Sum256([]byte(f.Get("code_verifier")))
+			if !ok || g.redirect != f.Get("redirect_uri") || raw64.EncodeToString(sum[:]) != g.challenge {
+				failw(w, 400, "invalid_grant")
+				return
+			}
+			delete(s.codes, f.Get("code"))
+			account, nonce = g.account, g.nonce
+		case "refresh_token":
+			rt := f.Get("refresh_token")
+			if s.spent[rt] {
+				s.Reused++
+				failw(w, 400, "invalid_grant")
+				return
+			}
+			a, ok := s.refresh[rt]
+			if !ok {
+				failw(w, 400, "invalid_grant")
+				return
+			}
+			delete(s.refresh, rt)
+			s.spent[rt] = true
+			account = a
+		default:
+			failw(w, 400, "unsupported_grant_type")
+			return
+		}
+		access, refresh := secret(), secret()
+		s.access[access] = accessGrant{account, time.Now().Add(time.Duration(s.AccessTTL) * time.Second)}
+		s.refresh[refresh] = account
+		out := map[string]any{"access_token": access, "refresh_token": refresh, "expires_in": s.AccessTTL, "token_type": "Bearer"}
+		if nonce != "" {
+			now := time.Now().Unix()
+			out["id_token"] = s.jwt(map[string]any{"iss": issuer, "sub": account, "aud": "megamind-app", "azp": "megamind-app", "iat": now, "exp": now + 900, "nonce": nonce})
+		}
+		reply(w, 200, out)
+	case p == "/api/me":
+		a := s.bearerAccount(r)
+		if a == "" {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		reply(w, 200, map[string]string{"id": a, "email": a + "@example.test", "name": "Person " + a[4:8]})
+	case p == "/api/me/companies":
+		if s.CompaniesStatus != 0 {
+			failw(w, s.CompaniesStatus, "temporarily_unavailable")
+			return
+		}
+		a := s.bearerAccount(r)
+		if a == "" {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		rows := []map[string]string{}
+		for _, slug := range s.Members[a] {
+			api := issuer + s.prefix(slug)
+			name := s.Names[slug]
+			if name == "" {
+				name = strings.ToUpper(slug)
+			}
+			rows = append(rows, map[string]string{"slug": slug, "name": name, "mcp_url": api + "/mcp", "events_url": api + "/events", "api_prefix": s.prefix(slug), "role": "creator", "state": "active"})
+		}
+		reply(w, 200, rows)
+	case strings.HasPrefix(p, "/api/hubs/") && strings.HasSuffix(p, "/exchange-assertion"):
+		a := s.bearerAccount(r)
+		slug := strings.TrimSuffix(strings.TrimPrefix(p, "/api/hubs/"), "/exchange-assertion")
+		var in struct {
+			Hash string `json:"credential_hash"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if a == "" {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		if !s.member(a, slug) {
+			failw(w, 403, "not_a_member")
+			return
+		}
+		reply(w, 200, map[string]string{"assertion": s.jwt(map[string]any{"sub": a, "aud": "hub:" + slug, "cnf": map[string]string{"credential_hash": in.Hash}})})
+	default:
+		for slug := range s.Names {
+			if rest, ok := strings.CutPrefix(p, s.prefix(slug)+"/"); ok {
+				if h := s.ProxyHandler; h != nil && (rest == "mcp" || rest == "events" || rest == "send" || rest == "chat" || rest == "devices/ssh-key" || rest == "devices/ssh-profile" || rest == "devices/ssh-ca" || rest == "devices/ssh-cert" || rest == "ops" || rest == "me/requests" || strings.HasPrefix(rest, "me/requests/") || rest == "me/mentions" || rest == "me/operator-grants" || strings.HasPrefix(rest, "me/operator-grants/") || rest == "me/operator-audit" || rest == "telemetry" || rest == "chat/channels" || strings.HasPrefix(rest, "person/") || strings.Contains(rest, "/attachments/")) {
+					if _, status := s.device(r, slug); status != 0 {
+						failw(w, status, "unauthenticated")
+						return
+					}
+					locked = false
+					s.mu.Unlock()
+					h.ServeHTTP(w, r)
+					return
+				}
+				if rest == "events" {
+					locked = false
+					s.mu.Unlock()
+					s.events(w, r, slug)
+					return
+				}
+				s.hub(w, r, slug, rest)
+				return
+			}
+		}
+		failw(w, 404, "not_found")
+	}
+}
+
+func bearerHash(r *http.Request) string {
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(tok))
+	return hex.EncodeToString(sum[:])
+}
+
+// device authenticates a hub request; s.mu is held.
+func (s *Server) device(r *http.Request, slug string) (*Device, int) {
+	d := s.Devices[bearerHash(r)]
+	if d == nil || d.Slug != slug {
+		return nil, 401
+	}
+	if d.Revoked {
+		return nil, 401
+	}
+	if !s.member(d.Account, slug) {
+		return nil, 403
+	}
+	return d, 0
+}
+
+func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) {
+	if rest == "devices/exchange" {
+		var in struct{ Assertion, Credential_hash, Label string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		parts := strings.Split(in.Assertion, ".")
+		var claims struct {
+			Sub string            `json:"sub"`
+			Aud string            `json:"aud"`
+			Cnf map[string]string `json:"cnf"`
+		}
+		if len(parts) == 3 {
+			b, _ := raw64.DecodeString(parts[1])
+			_ = json.Unmarshal(b, &claims)
+		}
+		if claims.Aud != "hub:"+slug || claims.Cnf["credential_hash"] != in.Credential_hash {
+			failw(w, 401, "invalid_assertion")
+			return
+		}
+		if !s.member(claims.Sub, slug) {
+			failw(w, 403, "not_a_member")
+			return
+		}
+		d := s.Devices[in.Credential_hash]
+		if d == nil {
+			d = &Device{ID: s.id(), Slug: slug, Account: claims.Sub, Hash: in.Credential_hash, Label: in.Label}
+			s.Devices[in.Credential_hash] = d
+		}
+		reply(w, 200, map[string]string{"device_id": d.ID, "user": "u" + claims.Sub[4:12], "role": "creator"})
+		return
+	}
+	if rest == "devices/self/revoke" {
+		if s.SelfRevokeMissing {
+			// A hub older than the route sends this to /devices/{id}/revoke,
+			// which wants a browser login and answers 401 to a device bearer.
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		d := s.Devices[bearerHash(r)]
+		if d == nil || d.Slug != slug {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		d.Revoked = true
+		s.Revokes = append(s.Revokes, slug)
+		reply(w, 200, map[string]bool{"revoked": true})
+		return
+	}
+	d, status := s.device(r, slug)
+	if d == nil {
+		failw(w, status, map[int]string{401: "unauthenticated", 403: "forbidden"}[status])
+		return
+	}
+	switch {
+	case rest == "devices/rotate":
+		tok := secret()
+		sum := sha256.Sum256([]byte(tok))
+		delete(s.Devices, d.Hash)
+		d.Hash = hex.EncodeToString(sum[:])
+		s.Devices[d.Hash] = d
+		reply(w, 200, map[string]string{"credential": tok, "device_id": d.ID})
+	case rest == "me/device-prefs" && s.PrefsDisabled[slug]:
+		reply(w, 501, map[string]string{"error": "feature_disabled", "feature": "device_prefs", "flag": "MEGAMIND_DEVICE_PREFS"})
+	case rest == "me/device-prefs":
+		if r.Method == http.MethodPut {
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			d.Prefs = in
+		}
+		reply(w, 200, d.Prefs)
+	case rest == "ops" && s.Ops != nil:
+		reply(w, 200, s.Ops)
+	case rest == "mcp":
+		var rpc struct {
+			Params struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		var payload any = map[string]any{}
+		isError := false
+		if d.Calls == nil {
+			d.Calls = make(map[string][]map[string]any)
+		}
+		d.Calls[rpc.Params.Name] = append(d.Calls[rpc.Params.Name], rpc.Params.Arguments)
+		switch rpc.Params.Name {
+		case "hello":
+			if s.RejectV7Hello && rpc.Params.Arguments["agent_protocol"] == "v7" {
+				isError = true
+				payload = map[string]any{"error": map[string]string{"code": "invalid_request", "message": "fixture hello rejected"}}
+				break
+			}
+			d.Hellos = append(d.Hellos, rpc.Params.Arguments)
+			payload = map[string]any{"session": map[string]any{"owner_id": "u", "device_id": d.ID}}
+		case "bye":
+			d.Byes = append(d.Byes, rpc.Params.Arguments)
+		case "status":
+			if s.RequireStatusSession && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
+				isError = true
+				payload = map[string]any{"error": map[string]string{"code": "not_found", "message": "No caller session with this id"}}
+				break
+			}
+			if rpc.Params.Arguments["scope"] == "project" {
+				payload = s.ProjectStatus
+			} else {
+				payload = s.OwnStatus
+			}
+		case "who":
+			payload = s.Who
+		case "read":
+			payload = map[string]any{"items": []map[string]string{{"id": "fixture-item"}}, "cursor": "fixture-cursor"}
+		case "acknowledge":
+			payload = map[string]any{"acknowledged": []string{"fixture-item"}}
+		case "projects_list":
+			payload = map[string]any{"items": s.Projects[slug]}
+		}
+		text, _ := json.Marshal(payload)
+		result := map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}}
+		if isError {
+			result["isError"] = true
+		}
+		reply(w, 200, map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+	case rest == "device/commands":
+		items := []map[string]any{}
+		for _, c := range s.Commands[d.Hash] {
+			if c.Status == "queued" {
+				c.Status = "running"
+				items = append(items, map[string]any{"id": c.ID, "kind": c.Kind, "args": c.Args, "status": "running", "expires_at": c.Expires.UTC().Format("2006-01-02 15:04:05.000Z")})
+			}
+		}
+		reply(w, 200, map[string]any{"items": items})
+	case strings.HasPrefix(rest, "device/commands/") && strings.HasSuffix(rest, "/result"):
+		id := strings.TrimSuffix(strings.TrimPrefix(rest, "device/commands/"), "/result")
+		for _, c := range s.Commands[d.Hash] {
+			if c.ID == id && c.Status == "running" {
+				var in map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				c.Result, c.Status = in, "done"
+				w.WriteHeader(204)
+				return
+			}
+		}
+		failw(w, 404, "not_found")
+	default:
+		failw(w, 404, "not_found")
+	}
+}
+
+func (s *Server) events(w http.ResponseWriter, r *http.Request, slug string) {
+	s.mu.Lock()
+	d, status := s.device(r, slug)
+	deny := s.DenyEvents
+	var ch chan string
+	if d != nil && !deny {
+		ch = make(chan string, 8)
+		s.streams[d.Hash] = append(s.streams[d.Hash], ch)
+	}
+	s.mu.Unlock()
+	if deny {
+		failw(w, 403, "forbidden")
+		return
+	}
+	if d == nil {
+		failw(w, status, "unauthenticated")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(200)
+	fmt.Fprint(w, ": connected\n\n")
+	w.(http.Flusher).Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case kind, ok := <-ch:
+			if !ok {
+				return
+			}
+			fmt.Fprintf(w, "event: %s\ndata: {\"kind\":%q,\"id\":\"x\"}\n\n", kind, kind)
+			w.(http.Flusher).Flush()
+		}
+	}
+}
+
+// Queue adds an inbox_open command for the device of account in slug and
+// notifies its streams.
+func (s *Server) Queue(account, slug string, args map[string]any) (*Command, error) {
+	return s.QueueKind(account, slug, "inbox_open", args)
+}
+
+// QueueKind adds a device command of kind (inbox_open, open, close…).
+func (s *Server) QueueKind(account, slug, kind string, args map[string]any) (*Command, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	event := "command"
+	if kind == "inbox_open" {
+		event = "control" // the hub's kind for inbox_open
+	}
+	for hash, d := range s.Devices {
+		if d.Account == account && d.Slug == slug && !d.Revoked {
+			c := &Command{ID: s.id(), Kind: kind, Args: args, Expires: time.Now().Add(5 * time.Minute), Status: "queued"}
+			s.Commands[hash] = append(s.Commands[hash], c)
+			for _, ch := range s.streams[hash] {
+				select {
+				case ch <- event:
+				default:
+				}
+			}
+			return c, nil
+		}
+	}
+	return nil, fmt.Errorf("no device for %s in %s", account, slug)
+}
+
+// CloseStreams ends every open SSE stream (like a removal).
+func (s *Server) CloseStreams() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for hash, chs := range s.streams {
+		for _, ch := range chs {
+			close(ch)
+		}
+		delete(s.streams, hash)
+	}
+}
+
+// Lock runs f with the fake's state locked.
+func (s *Server) Lock(f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
+}
+
+// ExpireAllAccess makes every issued access token expired on the site (the
+// client still believes them valid), as after a Mac sleep. Call under Lock.
+func (s *Server) ExpireAllAccess() {
+	for k, g := range s.access {
+		g.expires = time.Now().Add(-time.Minute)
+		s.access[k] = g
+	}
+}

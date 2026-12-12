@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/handoff.output.schema.json",
+  "title": "handoff result",
+  "type": "object",
+  "required": ["id", "session_id", "project_id", "branch", "paths", "created_at"],
+  "properties": {
+    "id": { "$ref": "../common.schema.json#/$defs/recordId" },
+    "session_id": { "$ref": "../common.schema.json#/$defs/sessionId" },
+    "project_id": { "type": "string" },
+    "branch": { "type": "string" },
+    "paths": { "$ref": "../common.schema.json#/$defs/stringList" },
+    "created_at": { "$ref": "../common.schema.json#/$defs/timestamp" }
+  },
+  "additionalProperties": true
+}

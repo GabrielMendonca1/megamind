@@ -1,0 +1,194 @@
+// Package remote speaks the Megamind wire protocol: site OIDC and API
+// (contract §2–§3) and the hub device routes (§5, §7, §8).
+package remote
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// RequestTimeout bounds every non-streaming call.
+const RequestTimeout = 8 * time.Second
+
+// StatusError is a non-2xx answer. Code is the contract error code if the
+// body carried one.
+type StatusError struct {
+	Status int
+	Code   string
+	// Method and Path name the route (no query, no host). Flag is the hub
+	// switch a feature_disabled answer names.
+	Method, Path, Flag string
+}
+
+func (e *StatusError) Error() string {
+	msg := "Megamind request failed"
+	if e.Path != "" {
+		msg += ": " + e.Method + " " + e.Path
+	}
+	msg += fmt.Sprintf(" (%d", e.Status)
+	if e.Code != "" {
+		msg += " " + e.Code
+	}
+	if e.Flag != "" {
+		msg += ", hub flag " + e.Flag + " is off"
+	}
+	return msg + ")"
+}
+
+// statusError reads the contract error body: {"error":"code"} or
+// {"error":{"code":…}}, plus the flag of a feature_disabled answer.
+// Older hubs send the flag only at the top level.
+func statusError(req *http.Request, status int, raw []byte) *StatusError {
+	var e struct {
+		Error any    `json:"error"`
+		Flag  string `json:"flag"`
+	}
+	_ = json.Unmarshal(raw, &e)
+	code, _ := e.Error.(string)
+	flag := e.Flag
+	if m, ok := e.Error.(map[string]any); ok {
+		code, _ = m["code"].(string)
+		if detail, ok := m["detail"].(map[string]any); ok {
+			if nested, _ := detail["flag"].(string); safeFlag(nested) {
+				flag = nested
+			}
+		}
+	}
+	out := &StatusError{Status: status, Code: code, Method: req.Method, Path: req.URL.EscapedPath()}
+	if code == "feature_disabled" && safeFlag(flag) {
+		out.Flag = flag
+	}
+	return out
+}
+
+func safeFlag(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// HTTPStatus returns the status of a StatusError, or 0.
+func HTTPStatus(err error) int {
+	var s *StatusError
+	if errors.As(err, &s) {
+		return s.Status
+	}
+	return 0
+}
+
+// Denied reports a 401/403: the credential or membership is gone.
+func Denied(err error) bool {
+	s := HTTPStatus(err)
+	return s == http.StatusUnauthorized || s == http.StatusForbidden
+}
+
+func init() {
+	if tr, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr.MaxIdleConns = 64
+		tr.MaxIdleConnsPerHost = 32
+		tr.IdleConnTimeout = 90 * time.Second
+	}
+}
+
+// NewHTTPClient never follows redirects (contract: clients use registered
+// URLs only) and uses the default transport's proxy, TLS, and pool settings.
+func NewHTTPClient() *http.Client {
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if testTransport != nil {
+		c.Transport = testTransport()
+	}
+	return c
+}
+
+// testTransport is set only in builds with the `testing` tag
+// (trust_testing.go). Release builds never read MEGAMIND_TEST_CA.
+var testTransport func() http.RoundTripper
+
+// SafeHTTPS validates an absolute https URL with no credentials or fragment.
+func SafeHTTPS(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("not a safe https URL: %q", raw)
+	}
+	return u, nil
+}
+
+type request struct {
+	guarded bool
+	method  string
+	url     string
+	bearer  string
+	json    any
+	form    url.Values
+	out     any
+}
+
+func do(ctx context.Context, client *http.Client, r request) error {
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+	var body io.Reader
+	contentType := ""
+	switch {
+	case r.json != nil:
+		b, err := json.Marshal(r.json)
+		if err != nil {
+			return err
+		}
+		body, contentType = bytes.NewReader(b), "application/json"
+	case r.form != nil:
+		body, contentType = strings.NewReader(r.form.Encode()), "application/x-www-form-urlencoded"
+	}
+	method := r.method
+	if method == "" {
+		method = http.MethodGet
+	}
+	req, err := http.NewRequestWithContext(ctx, method, r.url, body)
+	if err != nil {
+		return err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("Accept", "application/json")
+	if r.guarded {
+		req.Header.Set("Megamind-Runtime-Guard", "v7")
+	}
+	if r.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+r.bearer)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return statusError(req, resp.StatusCode, raw)
+	}
+	if r.out != nil {
+		if len(raw) == 0 {
+			return errors.New("empty Megamind response")
+		}
+		if err := json.Unmarshal(raw, r.out); err != nil {
+			return fmt.Errorf("invalid Megamind response: %w", err)
+		}
+	}
+	return nil
+}

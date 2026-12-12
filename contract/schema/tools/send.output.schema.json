@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/send.output.schema.json",
+  "title": "send result",
+  "type": "object",
+  "required": ["id", "to", "woke", "held"],
+  "properties": {
+    "delivery": {
+      "type": "object",
+      "required": ["state"],
+      "properties": {
+        "state": { "enum": ["live", "queued", "held"] },
+        "session_id": { "$ref": "../common.schema.json#/$defs/sessionId" },
+        "session_label": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "id": { "$ref": "../common.schema.json#/$defs/recordId" },
+    "to": {
+      "description": "Resolved destination.",
+      "type": "object",
+      "required": ["kind", "label"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["channel", "person", "session", "device"] },
+        "label": { "type": "string" },
+        "handle": { "$ref": "../common.schema.json#/$defs/handle" },
+        "session_id": { "$ref": "../common.schema.json#/$defs/sessionId" }
+      },
+      "additionalProperties": false
+    },
+    "woke": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["session_id", "label"],
+        "properties": { "session_id": { "$ref": "../common.schema.json#/$defs/sessionId" }, "label": { "type": "string" } },
+        "additionalProperties": false
+      }
+    },
+    "held": { "description": "No session was woken; the message is still stored.", "type": "boolean" },
+    "authority": { "description": "Legacy ask to a person only.", "const": "self" },
+    "approvers": { "description": "Legacy ask to a person only.", "type": "array", "maxItems": 0 },
+    "notice": { "description": "Legacy ask to a person only.", "const": "approvals disabled" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/request_create.input.schema.json",
+  "title": "request_create arguments",
+  "description": "Legacy, listed: the only way to ask a person (@handle) for a tracked answer; it lands in the person's /me/requests inbox. Idempotent by (from_session, request_id): a repeat returns the first record with replayed: true, even if the handle changed meanwhile. A different session UUID works even on the caller's device and across projects. The caller's own session UUID and own device address are invalid.",
+  "type": "object",
+  "required": ["from_session", "to", "title", "body", "request_id"],
+  "properties": {
+    "from_session": { "$ref": "../common.schema.json#/$defs/sessionId" },
+    "to": { "anyOf": [{ "$ref": "../common.schema.json#/$defs/v5Address" }, { "$ref": "../common.schema.json#/$defs/personAddress" }] },
+    "title": { "$ref": "../common.schema.json#/$defs/title" },
+    "body": { "$ref": "../common.schema.json#/$defs/body" },
+    "request_id": { "$ref": "../common.schema.json#/$defs/requestId" },
+    "project_id": { "$ref": "../common.schema.json#/$defs/projectId", "description": "Request project, defaulting to the source session project. Does not select a destination when to is a session UUID." },
+    "ttl_hours": { "description": "Default 24.", "type": "integer", "minimum": 1, "maximum": 168 }
+  },
+  "additionalProperties": false
+}

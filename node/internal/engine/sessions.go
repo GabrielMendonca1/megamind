@@ -1,0 +1,695 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"megamind/node/internal/remote"
+)
+
+var (
+	ErrSessionInput    = errors.New("invalid session request")
+	ErrSessionNotFound = errors.New("session not found")
+	ErrSessionCapacity = errors.New("local session or inbox capacity reached")
+	ErrLocalSecret     = errors.New("remove the credential from the text")
+	ErrTargetBusy      = errors.New("target did not return a transcript")
+)
+
+const maxLocalSessions = 256
+
+type SessionOpen struct {
+	ID          string  `json:"session_id"`
+	Harness     string  `json:"harness"`
+	Cwd         string  `json:"cwd"`
+	PID         int     `json:"pid"`
+	Label       string  `json:"label,omitempty"`
+	Origin      string  `json:"origin_session_id,omitempty"`
+	Command     string  `json:"open_command_id,omitempty"`
+	HubPresence *string `json:"hub_presence,omitempty"`
+}
+
+type ContextText struct {
+	Hash string `json:"hash"`
+	Text string `json:"text"`
+}
+
+type SessionHubState struct {
+	State string `json:"state"`
+	Error string `json:"error,omitempty"`
+}
+
+type SessionOpened struct {
+	Hub     SessionHubState `json:"hub"`
+	ID      string          `json:"session_id"`
+	Company string          `json:"company,omitempty"`
+	Project string          `json:"project_id,omitempty"`
+	Context struct {
+		Static ContextText `json:"static"`
+	} `json:"context"`
+}
+
+type SessionHeartbeat struct {
+	Busy      *bool      `json:"busy"`
+	Note      string     `json:"note,omitempty"`
+	LastInput *time.Time `json:"last_input_at,omitempty"`
+}
+
+type LocalSession struct {
+	ID       string    `json:"session_id"`
+	Harness  string    `json:"harness"`
+	Label    string    `json:"label"`
+	Cwd      string    `json:"cwd"`
+	Project  string    `json:"project_id,omitempty"`
+	Branch   string    `json:"branch,omitempty"`
+	Busy     bool      `json:"busy"`
+	State    string    `json:"state"`
+	Note     string    `json:"note,omitempty"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+type sessionCredential struct {
+	device *Device
+	hash   string
+}
+
+type localSessionState struct {
+	credentials map[string]sessionCredential
+	// op orders hello/heartbeat/bye without holding the inbox/store lock over network I/O.
+	op                        sync.Mutex
+	ready                     chan struct{}
+	in                        SessionOpen
+	account, company, project string
+	birth                     time.Time
+	opening                   time.Time
+	inboxBirth                time.Time
+	opened                    SessionOpened
+	handoff                   string // guarded by the store lock
+	handoffHashes             []string
+	view                      LocalSession
+	git                       sessionGit
+	lastInput                 *time.Time
+	hubs                      map[string]sessionHubRegistration // guarded by op
+	changed                   chan struct{}
+	inbox                     []LocalInboxItem
+	cursorKey                 string
+	nextItem, issued, acked   uint64
+	waiting                   int
+	transcript                []TranscriptTurn
+}
+
+func (s *localSessionState) knownBirth() time.Time {
+	if !s.birth.IsZero() {
+		return s.birth
+	}
+	return s.inboxBirth
+}
+
+type sessionStore struct {
+	waiting        int
+	mu             sync.Mutex
+	all            map[string]*localSessionState
+	company        map[sessionCompanyKey]sessionCompanyBlock
+	launches       map[string]sessionLaunch
+	onboardMissing map[string]map[string]map[string]bool
+	transcripts    map[string]*localTranscript
+}
+
+func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState, error) {
+	e.sessions.mu.Lock()
+	s := e.sessions.all[id]
+	e.sessions.mu.Unlock()
+	if s == nil {
+		return nil, ErrSessionNotFound
+	}
+	select {
+	case <-s.ready:
+		return s, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened, error) {
+	e.op.Lock()
+	defer e.op.Unlock()
+	if in.HubPresence != nil && *in.HubPresence != "mm" && *in.HubPresence != "self" {
+		return SessionOpened{}, ErrSessionInput
+	}
+	in.ID = strings.ToLower(in.ID)
+	in.Origin = strings.ToLower(in.Origin)
+	if !originSessionID.MatchString(in.ID) || (in.Origin != "" && !originSessionID.MatchString(in.Origin)) || in.PID < 1 || in.PID > math.MaxInt32 || !plainSessionField(in.Cwd, 4096) || !plainSessionField(in.Label, 80) || !plainSessionField(in.Command, 128) {
+		return SessionOpened{}, ErrSessionInput
+	}
+	switch in.Harness {
+	case "pi", "claude-code", "codex", "gemini", "antigravity":
+	default:
+		return SessionOpened{}, ErrSessionInput
+	}
+	e.sessions.mu.Lock()
+	existing := e.sessions.all[in.ID]
+	e.sessions.mu.Unlock()
+	if existing != nil {
+		return awaitOpen(ctx, existing)
+	}
+	cwd, err := CanonicalFolder(in.Cwd)
+	if err != nil {
+		return SessionOpened{}, ErrSessionInput
+	}
+	in.Cwd = cwd
+	in.Label = strings.TrimSpace(in.Label)
+	birthCtx, birthCancel := context.WithTimeout(ctx, time.Second)
+	birth, birthErr := e.sessionProcessBirth(birthCtx, in.PID)
+	if birthErr != nil {
+		birth = time.Time{}
+	}
+	birthCancel()
+	account, company, project, snapshot := e.sessionRouting(cwd)
+	if in.Label == "" {
+		in.Label = defaultSessionLabel(in.Harness, project, cwd)
+	}
+	credentials := make(map[string]sessionCredential, len(snapshot))
+	for _, m := range snapshot {
+		if lease, err := e.OpenHubProxy(ctx, account, m.slug); err == nil {
+			credentials[m.slug] = sessionCredential{lease.dev, remote.CredentialHash(lease.bearer)}
+			lease.Close()
+		}
+	}
+	s := &localSessionState{credentials: credentials, birth: birth, opening: e.opt.Now(), account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{})}
+	s.op.Lock()
+	defer s.op.Unlock()
+	e.sessions.mu.Lock()
+	if existing = e.sessions.all[in.ID]; existing != nil {
+		e.sessions.mu.Unlock()
+		return awaitOpen(ctx, existing)
+	}
+	if len(e.sessions.all) >= maxLocalSessions {
+		e.sessions.mu.Unlock()
+		return SessionOpened{}, ErrSessionCapacity
+	}
+	if e.sessions.all == nil {
+		e.sessions.all = make(map[string]*localSessionState)
+	}
+	if err := e.loadLocalInbox(s, birthErr); err != nil {
+		e.sessions.mu.Unlock()
+		return SessionOpened{}, err
+	}
+	e.sessions.all[in.ID] = s
+	e.sessions.mu.Unlock()
+
+	// Once accepted, finish the bounded initialization even if the caller retries.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+	defer cancel()
+	defer close(s.ready)
+
+	s.git = readSessionGit(ctx, cwd)
+	s.view = LocalSession{ID: in.ID, Harness: in.Harness, Label: in.Label, Cwd: cwd, Project: s.project, Branch: s.git.branch, State: "idle", LastSeen: e.opt.Now().UTC()}
+	s.opened = SessionOpened{ID: in.ID, Company: s.company, Project: s.project}
+	s.opened.Context.Static = e.buildStaticContext(ctx, s, snapshot)
+	s.handoff = e.takeSessionLaunch(s)
+	if s.handoff == "" && in.Command != "" {
+		s.handoff = "Open command " + in.Command
+		if in.Origin != "" {
+			s.handoff += " from session " + in.Origin
+		}
+	}
+	e.refreshSessionHubs(ctx, s, false)
+	return s.opened, nil
+}
+
+func awaitOpen(ctx context.Context, s *localSessionState) (SessionOpened, error) {
+	select {
+	case <-s.ready:
+		s.op.Lock()
+		defer s.op.Unlock()
+		return s.opened, nil
+	case <-ctx.Done():
+		return SessionOpened{}, ctx.Err()
+	}
+}
+
+func plainSessionField(s string, max int) bool {
+	if utf8.RuneCountInString(s) > max {
+		return false
+	}
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Cf) }) < 0
+}
+
+type SessionIdentity struct {
+	Hub     SessionHubState            `json:"hub"`
+	Hubs    map[string]SessionHubState `json:"hubs"`
+	ID      string                     `json:"session_id"`
+	Company string                     `json:"company,omitempty"`
+	Project string                     `json:"project_id,omitempty"`
+}
+
+func (e *Engine) SessionIdentity(ctx context.Context, id string) (SessionIdentity, error) {
+	s, err := e.findSession(ctx, id)
+	if err != nil {
+		return SessionIdentity{}, err
+	}
+	s.op.Lock()
+	defer s.op.Unlock()
+	states := make(map[string]SessionHubState, len(s.hubs))
+	for slug, registration := range s.hubs {
+		states[slug] = registration.state
+	}
+	return SessionIdentity{Hub: s.opened.Hub, Hubs: states, ID: s.in.ID, Company: s.company, Project: s.project}, nil
+}
+
+func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeartbeat) error {
+	if h.Busy == nil || !plainSessionField(h.Note, 120) {
+		return ErrSessionInput
+	}
+	s, err := e.findSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	s.op.Lock()
+	defer s.op.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	git := readSessionGit(ctx, s.in.Cwd)
+	e.sessions.mu.Lock()
+	if e.sessions.all[id] != s {
+		e.sessions.mu.Unlock()
+		return ErrSessionNotFound
+	}
+	s.git = git
+	s.view.Branch = git.branch
+	s.view.LastSeen = e.opt.Now().UTC()
+	s.view.Busy = *h.Busy
+	s.view.State = "idle"
+	if s.view.Busy {
+		s.view.State = "busy"
+	}
+	s.view.Note = h.Note
+	if h.LastInput != nil {
+		s.lastInput = h.LastInput
+	}
+	e.sessions.mu.Unlock()
+	e.refreshSessionHubs(ctx, s, false)
+	return nil
+}
+
+func (e *Engine) CloseSession(ctx context.Context, id string) error {
+	s, err := e.findSession(ctx, id)
+	if errors.Is(err, ErrSessionNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	e.removeSession(ctx, s)
+	return nil
+}
+
+func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
+	s.op.Lock()
+	defer s.op.Unlock()
+	e.sessions.mu.Lock()
+	if e.sessions.all[s.in.ID] != s {
+		e.sessions.mu.Unlock()
+		return
+	}
+	// Keep the binding reserved until bye completes: a new hello for the same
+	// UUID must not be closed by an old bye.
+	e.sessions.mu.Unlock()
+	e.refreshSessionHubs(ctx, s, true)
+	e.sessions.mu.Lock()
+	if err := e.deleteLocalInbox(s.in.ID); err != nil {
+		e.logf("mm: local inbox cleanup: %v", err)
+	}
+	delete(e.sessions.all, s.in.ID)
+	close(s.changed)
+	for _, req := range e.sessions.transcripts {
+		if req.target == s || req.from == s {
+			e.finishTranscriptLocked(req, transcriptResult{err: ErrTargetBusy})
+		}
+	}
+	e.sessions.mu.Unlock()
+}
+
+func (e *Engine) sessionProcessBirth(ctx context.Context, pid int) (time.Time, error) {
+	if e.opt.SessionProcessBirth != nil {
+		return e.opt.SessionProcessBirth(ctx, pid)
+	}
+	p, err := lookupProcess(ctx, pid)
+	return p.birth, err
+}
+
+// op is held by the caller so no open can race account or device replacement.
+func (e *Engine) closeBoundSessions(ctx context.Context, match func(*localSessionState) bool) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	var workers sync.WaitGroup
+	slots := make(chan struct{}, 16)
+	for _, s := range e.readySessions() {
+		if !match(s) {
+			continue
+		}
+		slots <- struct{}{}
+		workers.Go(func() { defer func() { <-slots }(); e.removeSession(ctx, s) })
+	}
+	workers.Wait()
+}
+
+// Sweep only on confirmed death or PID reuse, not on a transient lookup failure.
+func (e *Engine) runSessionSweep(ctx context.Context) {
+	timer := time.NewTicker(2 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		type processCheck struct {
+			birth time.Time
+			err   error
+		}
+		checked := map[int]processCheck{}
+		for _, s := range e.readySessions() {
+			result, found := checked[s.in.PID]
+			if !found {
+				check, cancel := context.WithTimeout(ctx, time.Second)
+				result.birth, result.err = e.sessionProcessBirth(check, s.in.PID)
+				cancel()
+				checked[s.in.PID] = result
+			}
+			birth := s.knownBirth()
+			if errors.Is(result.err, os.ErrProcessDone) || (result.err == nil && !birth.IsZero() && !result.birth.IsZero() && !birth.Equal(result.birth)) {
+				e.removeSession(ctx, s)
+			}
+		}
+	}
+}
+
+func (e *Engine) readySessions() []*localSessionState {
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	out := make([]*localSessionState, 0, len(e.sessions.all))
+	for _, s := range e.sessions.all {
+		select {
+		case <-s.ready:
+			out = append(out, s)
+		default:
+		}
+	}
+	return out
+}
+
+func (e *Engine) LocalSessions() []LocalSession {
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	out := make([]LocalSession, 0, len(e.sessions.all))
+	for _, s := range e.sessions.all {
+		select {
+		case <-s.ready:
+			out = append(out, s.view)
+		default:
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// byeCredential returns the credential a session was bound to for slug, for
+// its bye. It never switches a session to a new bearer.
+func (e *Engine) byeCredential(s *localSessionState, slug string) (deviceCred, bool) {
+	generation, ok := s.credentials[slug]
+	if !ok {
+		return deviceCred{}, false
+	}
+	cred, err := e.byeDevice(slug)
+	if err != nil || !generation.matches(s.account, cred) {
+		return deviceCred{}, false
+	}
+	return cred, true
+}
+
+// sessionLease leases the credential a session was bound to for slug. It
+// never switches a session to a new bearer.
+func (e *Engine) sessionLease(ctx context.Context, s *localSessionState, slug string) (*HubProxy, bool) {
+	generation, ok := s.credentials[slug]
+	if !ok {
+		return nil, false
+	}
+	lease, err := e.OpenHubProxy(ctx, s.account, slug)
+	if err != nil {
+		return nil, false
+	}
+	if !generation.matches(s.account, lease.credential()) {
+		lease.Close()
+		return nil, false
+	}
+	return lease, true
+}
+
+// matches reports whether cred is the credential generation the session
+// was bound to.
+func (g sessionCredential) matches(account string, cred deviceCred) bool {
+	return cred.account == account && cred.dev == g.device && remote.CredentialHash(cred.bearer) == g.hash
+}
+
+type sessionHubRegistration struct {
+	state              SessionHubState
+	registered         bool
+	possiblyRegistered bool // the hub may have committed a hello whose response was lost
+}
+
+func (r sessionHubRegistration) needsBye() bool {
+	return r.registered || r.possiblyRegistered
+}
+
+func helloOutcomeUncertain(err error) bool {
+	var toolErr *remote.ToolError
+	if errors.As(err, &toolErr) {
+		switch toolErr.Code {
+		case "upstream_unavailable", "invalid_hub_response":
+			return true
+		case "rpc_error":
+			return len(toolErr.RPCError) == 0
+		default:
+			return false
+		}
+	}
+	if status := remote.HTTPStatus(err); status != 0 {
+		return status >= 500 || status == http.StatusRequestTimeout || status == 499
+	}
+	// Transport failure, cancellation, or an unreadable response cannot prove
+	// that the hub did not commit.
+	return true
+}
+
+func (s *localSessionState) selfPresence() bool {
+	return s.in.HubPresence != nil && *s.in.HubPresence == "self"
+}
+
+func (s *localSessionState) usesHub(slug string) bool {
+	s.op.Lock()
+	defer s.op.Unlock()
+	return s.company == slug || s.hubs[slug].needsBye()
+}
+
+func (s *localSessionState) recordHello(slug string, err error) {
+	if s.hubs == nil {
+		s.hubs = map[string]sessionHubRegistration{}
+	}
+	reg := s.hubs[slug]
+	if err != nil {
+		reg.possiblyRegistered = reg.possiblyRegistered || helloOutcomeUncertain(err)
+		var toolErr *remote.ToolError
+		code := "hub_unavailable"
+		if errors.As(err, &toolErr) && plainSessionField(toolErr.Code, 64) && !localSecret(toolErr.Code) {
+			code = toolErr.Code
+		}
+		reg.state = SessionHubState{State: "failed", Error: code}
+	} else {
+		reg.registered = true
+		reg.possiblyRegistered = false
+		reg.state = SessionHubState{State: "mirrored"}
+	}
+	s.hubs[slug] = reg
+	if slug == s.company {
+		s.opened.Hub = reg.state
+	}
+}
+
+// The caller holds s.op while snapshotting registrations and sending presence.
+func (e *Engine) refreshSessionHubs(ctx context.Context, s *localSessionState, bye bool) {
+	if !bye && s.opened.Hub.State == "" {
+		s.opened.Hub = SessionHubState{State: "local_only"}
+	}
+	if s.selfPresence() {
+		return
+	}
+	type update struct {
+		slug       string
+		registered bool
+		err        error
+	}
+	changes := make([]update, 0, len(s.hubs)+1)
+	for slug, reg := range s.hubs {
+		if reg.registered || (bye && reg.needsBye()) {
+			changes = append(changes, update{slug: slug, registered: reg.registered})
+		}
+	}
+	if !bye && s.company != "" && !s.hubs[s.company].registered {
+		changes = append(changes, update{slug: s.company})
+	}
+	var wg sync.WaitGroup
+	for i := range changes {
+		wg.Go(func() {
+			c := &changes[i]
+			if bye {
+				cred, ok := e.byeCredential(s, c.slug)
+				if !ok {
+					c.err = &remote.ToolError{Code: "device_unavailable"}
+					return
+				}
+				c.err = e.sendSessionPresence(ctx, s, c.slug, cred, bye, c.registered)
+				return
+			}
+			lease, ok := e.sessionLease(ctx, s, c.slug)
+			if !ok {
+				c.err = &remote.ToolError{Code: "device_unavailable"}
+				return
+			}
+			defer lease.Close()
+			c.err = e.sendSessionPresence(lease.ctx, s, c.slug, lease.credential(), bye, c.registered)
+		})
+	}
+	wg.Wait()
+	if !bye {
+		for _, c := range changes {
+			s.recordHello(c.slug, c.err)
+		}
+	}
+}
+
+func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, slug string, cred deviceCred, bye, registered bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	args := map[string]any{"session_id": s.in.ID}
+	tool := "hello"
+	if bye {
+		tool = "bye"
+		args["summary"] = "Local client session ended."
+	} else {
+		args["harness"], args["agent_protocol"] = s.in.Harness, "v7"
+		if slug == s.company && s.project != "" {
+			args["project_id"] = s.project
+		}
+		label := s.in.Label
+		if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
+			label = fmt.Sprintf("%s session", s.in.Harness)
+		}
+		args["label"], args["idle"] = label, !s.view.Busy
+		if s.view.Note != "" && !localSecret(s.view.Note) {
+			args["note"] = s.view.Note
+		}
+		if plainSessionField(s.in.Cwd, 512) && !localSecret(s.in.Cwd) {
+			args["cwd"] = s.in.Cwd
+		}
+		if s.git.branch != "" && plainSessionField(s.git.branch, 120) && !localSecret(s.git.branch) {
+			args["branch"] = s.git.branch
+		}
+		if !s.birth.IsZero() {
+			args["pid"], args["pid_birth"] = s.in.PID, s.birth.UTC().Format(time.RFC3339Nano)
+		}
+		if s.lastInput != nil {
+			args["last_input_at"] = s.lastInput.UTC().Format(time.RFC3339Nano)
+		}
+		// The hub gets origin_session_id from its linked open command, not a hello argument.
+		if slug == s.company && s.in.Command != "" && !registered {
+			args["open_command_id"] = s.in.Command
+		}
+	}
+	_, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, tool, args)
+	if remote.Denied(err) {
+		e.hubDenied(s.account, slug, cred.bearer)
+	}
+	return err
+}
+
+func pathWithin(root, dir string) bool {
+	// Walking the parents also honors samePath's case policy on Mac/Windows.
+	for dir = filepath.Clean(dir); ; {
+		if samePath(root, dir) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// defaultSessionLabel names a session that sent no label: the harness plus
+// the mapped project, or the folder name when the cwd is not mapped.
+func defaultSessionLabel(harness, project, cwd string) string {
+	where := project
+	if where == "" {
+		where = filepath.Base(cwd)
+	}
+	if where == "" || where == "." || where == string(filepath.Separator) {
+		return harness
+	}
+	label := harness + " · " + where
+	if len([]rune(label)) > 80 {
+		label = string([]rune(label)[:80])
+	}
+	return label
+}
+
+// SessionAttach finds the open session of a client process, or opens it.
+// The client's MCP server (mm mcp) and its hooks (mm deliver) are separate
+// processes of the same client; attaching by harness and client pid gives
+// both the same session, so a reply goes out from the session that received
+// the item.
+type SessionAttach struct {
+	ID      string `json:"session_id,omitempty"`
+	Harness string `json:"harness"`
+	Cwd     string `json:"cwd"`
+	PID     int    `json:"pid"`
+	Label   string `json:"label,omitempty"`
+}
+
+func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOpened, error) {
+	in.ID = strings.ToLower(in.ID)
+	if in.PID < 2 {
+		return SessionOpened{}, ErrSessionInput
+	}
+	var found *localSessionState
+	e.sessions.mu.Lock()
+	if s := e.sessions.all[in.ID]; s != nil && in.ID != "" {
+		found = s
+	} else {
+		for _, s := range e.sessions.all {
+			if s.in.PID == in.PID && s.in.Harness == in.Harness && (found == nil || s.opening.After(found.opening)) {
+				found = s
+			}
+		}
+	}
+	e.sessions.mu.Unlock()
+	if found != nil {
+		return awaitOpen(ctx, found)
+	}
+	if in.ID == "" {
+		in.ID = uuid4()
+	}
+	return e.OpenSession(ctx, SessionOpen{ID: in.ID, Harness: in.Harness, Cwd: in.Cwd, PID: in.PID, Label: in.Label})
+}

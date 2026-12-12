@@ -1,0 +1,6 @@
+$.approvers array
+$.authority string
+$.autonomous boolean
+$.org string
+$.reason string
+$.stale boolean

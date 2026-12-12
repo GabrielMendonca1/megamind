@@ -1,0 +1,23 @@
+{
+  "numStartups": 3,
+  "mcpServers": {
+    "canvas": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "canvas-mcp"
+      ]
+    },
+    "megamind": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "/Users/x/ARCA/arca/bin/megamind-mcp.mjs",
+        "--harness",
+        "claude-code"
+      ],
+      "env": {}
+    }
+  },
+  "projects": {}
+}

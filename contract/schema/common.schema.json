@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "common.schema.json",
+  "title": "Megamind MCP v6: shared definitions",
+  "description": "Value rules shared by the tool schemas. String lengths count code points; where the server counts bytes the description says so.",
+  "$defs": {
+    "sessionId": {
+      "description": "Session id chosen by the client: lowercase UUID.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "requestId": {
+      "description": "Idempotency key of a write: lowercase UUID, unique per session.",
+      "$ref": "#/$defs/sessionId"
+    },
+    "recordId": {
+      "description": "Server record id (message, request, approval, handoff).",
+      "type": "string",
+      "pattern": "^[a-z0-9]{15}$"
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+    },
+    "handle": {
+      "description": "Person handle without @.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}$"
+    },
+    "v5Address": {
+      "description": "Legacy address: session UUID, device:<id> or actor:pb:<user id>.",
+      "anyOf": [
+        { "$ref": "#/$defs/sessionId" },
+        { "type": "string", "pattern": "^device:[A-Za-z0-9_-]{1,64}$" },
+        { "type": "string", "pattern": "^actor:pb:[A-Za-z0-9_-]{1,64}$" }
+      ]
+    },
+    "personAddress": {
+      "description": "@handle of a person. The server lowercases the handle before matching.",
+      "type": "string",
+      "pattern": "^@[A-Za-z][A-Za-z0-9-]{1,31}$"
+    },
+    "v6Address": {
+      "description": "One free-form line the server resolves, in order: #channel, @handle, full session id, hex session prefix (>= 6), session label (case-insensitive), device:<id>, actor:pb:<id>. 1..200 bytes; no control, line/paragraph separator or format characters.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}\\p{Cf}]+$"
+    },
+    "label": {
+      "description": "Session label: 8..80 code points, no surrounding spaces, no control characters, at least one letter or digit.",
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 80,
+      "pattern": "^(?=.*[\\p{L}\\p{N}])[^\\s\\p{Cc}](?:[^\\p{Cc}]*[^\\s\\p{Cc}])?$"
+    },
+    "harness": {
+      "type": "string",
+      "enum": ["pi", "claude-code", "codex", "desktop"]
+    },
+    "note": {
+      "description": "Single-line presence note, at most 120 code points after trimming.",
+      "type": "string",
+      "maxLength": 120,
+      "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}\\p{Cf}]*$"
+    },
+    "branch": {
+      "type": "string",
+      "maxLength": 120,
+      "pattern": "^[^\\s\\p{Cc}]*$"
+    },
+    "paths": {
+      "description": "Repo-relative paths: at most 100, each 1..200 bytes, never absolute (/, drive letter, UNC) and never containing '..'.",
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "pattern": "^(?![/\\\\])(?![A-Za-z]:[\\\\/])(?!.*\\.\\.)[^\\p{Cc}]+$"
+      }
+    },
+    "cwd": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^[^\\p{Cc}]*$"
+    },
+    "lastPrompt": {
+      "description": "Preview of the last human prompt; the server truncates it. Empty clears it.",
+      "type": "string",
+      "maxLength": 1000,
+      "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+    },
+    "title": {
+      "description": "Non-blank, at most 200 code points.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "\\S"
+    },
+    "body": {
+      "description": "Message or request body: 1..8192 bytes, no NUL.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192,
+      "pattern": "^[^\\u0000]+$"
+    },
+    "result": {
+      "description": "Optional reply text: 0..8192 bytes, no NUL. The wire accepts it empty for every status.",
+      "type": "string",
+      "maxLength": 8192,
+      "pattern": "^[^\\u0000]*$"
+    },
+    "summary": {
+      "description": "Handoff summary: 1..8192 bytes, no NUL.",
+      "$ref": "#/$defs/body"
+    },
+    "inputCursor": {
+      "description": "Opaque cursor as returned by the server. read: empty string starts confirmed inbox delivery.",
+      "type": "string",
+      "maxLength": 4096
+    },
+    "since": {
+      "description": "Id of an item already read or an RFC3339 instant.",
+      "anyOf": [{ "$ref": "#/$defs/recordId" }, { "type": "string", "format": "date-time" }]
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "replyStatus": {
+      "type": "string",
+      "enum": ["accepted", "declined", "in_progress", "done", "failed"]
+    },
+    "requestStatus": {
+      "type": "string",
+      "enum": ["sent", "accepted", "declined", "in_progress", "done", "failed", "expired"]
+    },
+    "approvalAction": {
+      "type": "string",
+      "enum": ["push", "pr", "merge", "deploy", "production", "destructive", "third_party", "other"]
+    },
+    "timestamp": {
+      "description": "RFC3339 UTC instant.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "nullableTimestamp": {
+      "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/timestamp" }]
+    },
+    "stringList": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "senderOwnerId": {
+      "description": "Server-recorded account ID of the author of this item's body only. Absent when body provenance is unknown.",
+      "$ref": "#/$defs/recordId"
+    },
+    "senderVia": {
+      "description": "Credential recorded when this item's body was written, attesting only body: oauth for an OAuth device, device otherwise. Absent when body provenance is unknown.",
+      "type": "string",
+      "enum": ["oauth", "device"]
+    },
+    "fromSelf": {
+      "description": "Output-only. Present as true when the authenticated delivery author is the recipient session's owner; omitted otherwise. An update attests the transition's author, not inherited text.",
+      "const": true
+    },
+    "requestItem": {
+      "description": "A tracked request. from_owner_id and from_via attest only body, not title or result. result_owner_id and result_via attest only result. Required fields with unresolved string values are empty strings.",
+      "type": "object",
+      "required": [
+        "id", "request_id", "title", "body", "status", "result", "project_id",
+        "from_session", "from_device", "from_owner", "from_owner_name", "from_label",
+        "to", "to_kind", "to_owner", "handled_by_session", "handled_by", "handled_by_name",
+        "created_at", "updated_at", "expires_at"
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/recordId" },
+        "request_id": { "$ref": "#/$defs/requestId" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "status": { "$ref": "#/$defs/requestStatus" },
+        "result": { "type": "string" },
+        "result_owner_id": {
+          "description": "Account ID of the author of result only, recorded when result was written. Omitted with result_via if the provenance is unknown.",
+          "$ref": "#/$defs/recordId"
+        },
+        "result_via": {
+          "description": "Credential recorded when result was written, attesting only result: oauth for an OAuth device, device otherwise. Omitted with result_owner_id if the provenance is unknown.",
+          "type": "string",
+          "enum": ["oauth", "device"]
+        },
+        "project_id": { "type": "string" },
+        "space_id": { "type": "string" },
+        "from_session": { "$ref": "#/$defs/sessionId" },
+        "from_device": { "type": "string" },
+        "from_owner": { "type": "string" },
+        "from_owner_id": { "$ref": "#/$defs/senderOwnerId" },
+        "from_via": { "$ref": "#/$defs/senderVia" },
+        "from_self": { "$ref": "#/$defs/fromSelf" },
+        "from_owner_name": { "type": "string" },
+        "from_label": { "type": "string" },
+        "to": {
+          "description": "Stored destination, always a v5 address: a request created for @handle is stored as actor:pb:<user id>.",
+          "$ref": "#/$defs/v5Address"
+        },
+        "to_kind": { "type": "string", "enum": ["session", "device", "actor"] },
+        "to_owner": { "type": "string" },
+        "handled_by_session": { "type": "string" },
+        "handled_by": { "type": "string" },
+        "handled_by_name": { "type": "string" },
+        "created_at": { "$ref": "#/$defs/timestamp" },
+        "updated_at": { "$ref": "#/$defs/timestamp" },
+        "expires_at": { "$ref": "#/$defs/timestamp" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

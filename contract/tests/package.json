@@ -1,0 +1,9 @@
+{
+  "name": "megamind-contract-tests",
+  "private": true,
+  "type": "module",
+  "description": "Contract tests of the Megamind MCP/HTTP v6 against the real hub binary. No dependencies.",
+  "scripts": {
+    "test": "bun test"
+  }
+}

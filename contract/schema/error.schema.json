@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "error.schema.json",
+  "title": "Megamind error envelope",
+  "description": "Body of an HTTP error and text of an MCP tool result with isError: true. A tool contract failure is never a JSON-RPC error.",
+  "type": "object",
+  "required": ["error"],
+  "properties": {
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Stable hub error codes, including v8 tool codes (directory-contract §8.2) and HTTP route-specific codes.",
+          "enum": ["invalid_request", "no_active_session", "unauthenticated", "forbidden", "not_found", "conflict", "rate_limited", "upstream_failure", "upstream_unavailable", "not_your_session", "unknown_session", "no_desktop_online", "harness_unsupported", "scope_missing", "area_claimed", "claim_stale", "not_a_member", "invalid_assertion", "invalid_login", "assertion_used", "credential_conflict", "hub_deregistered", "feature_disabled", "payload_too_large", "request_timeout", "ssh_key_exists", "secret_detected", "unsupported_feature", "github_not_connected", "github_org_mismatch", "github_token_expired", "bad_signature", "stale_signature"]
+        },
+        "message": { "type": "string" },
+        "field": { "type": "string", "description": "v8 tools on the v8 wire: the argument to fix." },
+        "expected": { "type": "string", "description": "v8 tools on the v8 wire: the accepted shape of field." },
+        "hint": { "type": "string", "description": "v8 tools on the v8 wire: the next step." },
+        "candidates": { "description": "v8 tools on the v8 wire: values the caller can use instead (addresses, projects, holders of a claim)." },
+        "detail": { "description": "Optional server-written JSON. A request reply conflict carries reason (closed, expired or transition), current status, allowed next statuses (an empty array for terminal requests), and optionally updated_at and the caller's own handled_by_session. A request ID, caller session or destination resolution miss can carry lookup (request, session, caller_session, handle, group, device or actor), tenant and the caller's input stripped of control and invisible formatting characters and trimmed to at most 120 characters. Other failures may have different detail, such as candidate sessions for an ambiguous address." }
+      },
+      "additionalProperties": false
+    },
+    "flag": { "type": "string", "description": "Legacy mirror of error.detail.flag on feature_disabled responses." },
+    "fingerprint": { "type": "string", "description": "Legacy mirror of error.detail.fingerprint on ssh_key_exists responses." }
+  },
+  "additionalProperties": false
+}

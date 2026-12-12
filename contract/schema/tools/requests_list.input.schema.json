@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/requests_list.input.schema.json",
+  "title": "requests_list arguments",
+  "description": "Legacy, listed: requests addressed to this session/device/person (inbox) or created by this session (outbox), newest first, at most 50.",
+  "type": "object",
+  "required": ["session_id", "box"],
+  "properties": {
+    "session_id": { "$ref": "../common.schema.json#/$defs/sessionId" },
+    "box": { "type": "string", "enum": ["inbox", "outbox"] },
+    "status": { "$ref": "../common.schema.json#/$defs/requestStatus" }
+  },
+  "additionalProperties": false
+}

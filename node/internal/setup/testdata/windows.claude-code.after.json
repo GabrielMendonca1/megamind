@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "megamind": {
+      "type": "stdio",
+      "command": "C:\\Users\\x\\AppData\\Local\\Megamind\\mm.exe",
+      "args": [
+        "mcp",
+        "--harness",
+        "claude-code"
+      ],
+      "env": {}
+    }
+  }
+}

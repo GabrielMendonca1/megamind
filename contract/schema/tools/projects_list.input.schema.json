@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/projects_list.input.schema.json",
+  "title": "projects_list arguments",
+  "description": "Legacy, listed: the imported projects.json catalog, ordered by id.",
+  "type": "object",
+  "properties": {
+    "cursor": { "$ref": "../common.schema.json#/$defs/inputCursor" },
+    "limit": { "$ref": "../common.schema.json#/$defs/limit" }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "mm-context-v1.schema.json",
+  "title": "mm §9 V1 session, context, and local presence API",
+  "description": "Each $defs entry describes an individual request, response, or SSE event. All routes require the loopback API bearer.",
+  "$defs": {
+    "sessionId": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+    },
+    "itemId": {
+      "type": "string",
+      "pattern": "^[A-Z2-7]{26}$"
+    },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error", "message"],
+      "properties": {"error": {"type": "string"}, "message": {"type": "string"}}
+    },
+    "openRequest": {
+      "description": "POST /v1/sessions",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_id", "harness", "cwd", "pid"],
+      "properties": {"session_id": {"$ref": "#/$defs/sessionId"}, "harness": {"type": "string", "enum": ["pi", "claude-code", "codex", "gemini", "antigravity"]}, "cwd": {"type": "string", "minLength": 1, "maxLength": 4096}, "pid": {"type": "integer", "minimum": 1, "maximum": 2147483647}, "label": {"type": "string", "maxLength": 80}, "origin_session_id": {"$ref": "#/$defs/sessionId"}, "open_command_id": {"type": "string", "maxLength": 128}, "hub_presence": {"type": "string", "enum": ["self", "mm"], "description": "Defaults to mm when omitted."}}
+    },
+    "openResponse": {
+      "description": "200 POST /v1/sessions",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_id", "context", "hub"],
+      "properties": {"session_id": {"$ref": "#/$defs/sessionId"}, "company": {"type": "string"}, "project_id": {"type": "string"}, "hub": {"$ref": "#/$defs/sessionHubState"}, "context": {"type": "object", "additionalProperties": false, "required": ["static"], "properties": {"static": {"$ref": "#/$defs/staticResponse"}}}}
+    },
+    "sessionHubState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {"state": {"enum": ["mirrored", "local_only", "failed"]}, "error": {"type": "string"}}
+    },
+    "heartbeatRequest": {
+      "description": "PUT /v1/sessions/{id} (204 on success)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["busy"],
+      "properties": {"busy": {"type": "boolean"}, "note": {"type": "string", "maxLength": 120}, "last_input_at": {"type": "string", "format": "date-time"}}
+    },
+    "staticResponse": {
+      "description": "200 GET /v1/sessions/{id}/context/static",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hash", "text"],
+      "properties": {"hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "text": {"type": "string"}}
+    },
+    "deltaQuery": {
+      "description": "GET /v1/sessions/{id}/context/delta query",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {"since": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}
+    },
+    "deltaResponse": {
+      "description": "200 GET /v1/sessions/{id}/context/delta (204 if unchanged)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hash", "text"],
+      "properties": {"hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "text": {"type": "string", "maxLength": 800}}
+    },
+    "listResponse": {
+      "description": "200 GET /v1/local/sessions",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items"],
+      "properties": {"items": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["session_id", "harness", "label", "cwd", "busy", "last_seen", "state"], "properties": {"session_id": {"$ref": "#/$defs/sessionId"}, "harness": {"type": "string", "enum": ["pi", "claude-code", "codex", "gemini", "antigravity"]}, "label": {"type": "string"}, "cwd": {"type": "string"}, "project_id": {"type": "string"}, "branch": {"type": "string"}, "busy": {"type": "boolean"}, "note": {"type": "string", "maxLength": 120}, "last_seen": {"type": "string", "format": "date-time"}, "state": {"type": "string", "enum": ["idle", "busy"]}}}}}
+    },
+    "sendRequest": {
+      "description": "POST /v1/local/messages",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_session_id", "to_session_id", "body"],
+      "properties": {"from_session_id": {"$ref": "#/$defs/sessionId"}, "to_session_id": {"$ref": "#/$defs/sessionId"}, "body": {"type": "string", "minLength": 1, "maxLength": 8192, "description": "At most 8192 UTF-8 bytes."}, "reply_to": {"$ref": "#/$defs/itemId"}, "ask": {"type": "boolean"}, "steer": {"$ref": "#/$defs/steer"}, "label": {"type": "string", "description": "Ready label line built by mm (§10)"}}
+    },
+    "sendResponse": {
+      "description": "200 POST /v1/local/messages",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "state"],
+      "properties": {"id": {"$ref": "#/$defs/itemId"}, "state": {"type": "string", "enum": ["queued", "delivered"]}}
+    },
+    "inboxQuery": {
+      "description": "GET /v1/sessions/{id}/inbox query. At most four waiting polls per session and 256 per daemon.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {"wait_s": {"type": "integer", "minimum": 0, "maximum": 25, "description": "Defaults to 0 when omitted."}, "cursor": {"type": "string", "pattern": "^(?:[A-Z2-7]{26}\\.[0-9]+)?$"}}
+    },
+    "inboxResponse": {
+      "description": "200 GET /v1/sessions/{id}/inbox",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "cursor"],
+      "properties": {"items": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/inboxItem"}}, "cursor": {"type": "string", "pattern": "^(?:[A-Z2-7]{26}\\.[0-9]+)?$"}}
+    },
+    "inboxItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "from_session_id", "from_label", "body", "from_harness", "created_at"],
+      "properties": {"id": {"$ref": "#/$defs/itemId"}, "from_session_id": {"$ref": "#/$defs/sessionId"}, "from_label": {"type": "string"}, "body": {"type": "string"}, "reply_to": {"$ref": "#/$defs/itemId"}, "ask": {"type": "boolean"}, "control": {"$ref": "#/$defs/transcriptControl"}, "from_harness": {"type": "string", "enum": ["pi", "claude-code", "codex", "gemini", "antigravity"]}, "created_at": {"type": "string", "format": "date-time"}, "steer": {"$ref": "#/$defs/steer"}, "label": {"type": "string", "description": "Ready label line built by mm (§10)"}}
+    },
+    "ackRequest": {
+      "description": "POST /v1/sessions/{id}/inbox/ack (204 on success)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cursor"],
+      "properties": {"cursor": {"type": "string", "pattern": "^(?:[A-Z2-7]{26}\\.[0-9]+)?$"}}
+    },
+    "localMessageEvent": {
+      "description": "GET /v1/events: local_message data",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "to_session_id"],
+      "properties": {"id": {"$ref": "#/$defs/itemId"}, "to_session_id": {"$ref": "#/$defs/sessionId"}}
+    },
+    "localMessageReceiptEvent": {
+      "description": "GET /v1/events: local_message_receipt data",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "from_session_id", "to_session_id", "state"],
+      "properties": {"id": {"$ref": "#/$defs/itemId"}, "from_session_id": {"$ref": "#/$defs/sessionId"}, "to_session_id": {"$ref": "#/$defs/sessionId"}, "state": {"const": "delivered"}}
+    },
+    "transcriptRequest": {
+      "description": "POST /v1/local/transcript",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_session_id", "to_session_id", "max_chars"],
+      "properties": {"from_session_id": {"$ref": "#/$defs/sessionId"}, "to_session_id": {"$ref": "#/$defs/sessionId"}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 24000}}
+    },
+    "transcriptControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "request_id", "max_chars"],
+      "properties": {"kind": {"const": "transcript"}, "request_id": {"$ref": "#/$defs/itemId"}, "max_chars": {"type": "integer", "minimum": 1, "maximum": 24000}}
+    },
+    "transcriptResponse": {
+      "description": "200 POST /v1/local/transcript",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turns", "text"],
+      "properties": {"text": {"type": "string", "maxLength": 24000}, "turns": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/transcriptTurn"}}}
+    },
+    "transcriptResultRequest": {
+      "description": "POST /v1/local/transcript/{req}/result (204 on success)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {"text": {"type": "string"}}
+    },
+    "companyWriteHeaders": {
+      "description": "Required for PUT company prefs and PUT/DELETE project folder after negotiating account_bound_company_writes_v1. Header names are case-insensitive on the wire.",
+      "type": "object",
+      "required": ["Megamind-Account"],
+      "properties": {"Megamind-Account": {"type": "string", "minLength": 1, "description": "ID of the profile that originated the operation"}}
+    },
+    "companyWriteAccountError": {
+      "description": "Account precondition refusal with no local or remote effects: 400 account_required or 409 account_changed. Never retry with another account ID.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error"],
+      "properties": {"error": {"enum": ["account_required", "account_changed"]}, "message": {"type": "string"}}
+    },
+    "statusExtension": {
+      "description": "GET /v1/status extension; existing status fields are unchanged",
+      "type": "object",
+      "required": ["features"],
+      "properties": {
+        "features": {
+          "description": "Additive feature strings. account_bound_company_writes_v1 (mm 0.2.1) is required by callers before sending local company writes.",
+          "type": "array",
+          "items": {"type": "string"},
+          "allOf": [
+            {"contains": {"const": "sessions_v1"}},
+            {"contains": {"const": "context_v1"}},
+            {"contains": {"const": "local_messages_v1"}},
+            {"contains": {"const": "mcp_v1"}},
+            {"contains": {"const": "hub_proxy_v1"}}
+          ]
+        }
+      }
+    },
+    "sessionLookupResponse": {
+      "description": "200 GET /v1/sessions/{id}",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session_id", "hub", "hubs"],
+      "properties": {"session_id": {"$ref": "#/$defs/sessionId"}, "company": {"type": "string"}, "project_id": {"type": "string"}, "hub": {"$ref": "#/$defs/sessionHubState"}, "hubs": {"type": "object", "additionalProperties": {"$ref": "#/$defs/sessionHubState"}}}
+    },
+    "steer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {"mode": {"type": "string", "enum": ["queue", "interrupt"]}}
+    },
+    "transcriptTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "at", "text"],
+      "properties": {"role": {"type": "string", "minLength": 1, "maxLength": 32}, "at": {"type": "string", "format": "date-time"}, "text": {"type": "string", "maxLength": 400}}
+    },
+    "transcriptPublishRequest": {
+      "description": "PUT /v1/sessions/{id}/transcript (204 on success)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turns"],
+      "properties": {"turns": {"type": "array", "maxItems": 20, "items": {"$ref": "#/$defs/transcriptTurn"}}}
+    },
+    "attachRequest": {
+      "type": "object", "additionalProperties": false, "required": ["harness", "cwd", "pid"],
+      "properties": {"session_id": {"$ref": "#/$defs/sessionId"}, "harness": {"type": "string", "enum": ["pi", "claude-code", "codex", "gemini", "antigravity"]}, "cwd": {"type": "string"}, "pid": {"type": "integer", "minimum": 2}, "label": {"type": "string", "maxLength": 80}}
+    },
+    "deliveryItem": {
+      "type": "object", "additionalProperties": false, "required": ["key", "source", "kind", "id", "label", "text", "wake", "raw"],
+      "properties": {"key": {"type": "string"}, "source": {"enum": ["local", "hub"]}, "company": {"type": "string"}, "kind": {"type": "string"}, "id": {"type": "string"}, "label": {"type": "string"}, "text": {"type": "string"}, "wake": {"type": "boolean"}, "steer": {"type": "string"}, "raw": {"type": "object"}}
+    },
+    "deliveriesResponse": {
+      "type": "object", "additionalProperties": false, "required": ["items"],
+      "properties": {"token": {"type": "string"}, "items": {"type": "array", "items": {"$ref": "#/$defs/deliveryItem"}}, "notices": {"type": "array", "items": {"type": "string"}}}
+    },
+    "deliveriesAckRequest": {"type": "object", "additionalProperties": false, "required": ["token"], "properties": {"token": {"type": "string"}}},
+    "localStartRequest": {
+      "type": "object", "additionalProperties": false, "required": ["from_session_id", "cwd"],
+      "properties": {"from_session_id": {"$ref": "#/$defs/sessionId"}, "cwd": {"type": "string"}, "harness": {"enum": ["pi", "claude", "codex"]}, "prompt": {"type": "string"}, "title": {"type": "string", "maxLength": 256}, "worktree": {}, "wait_s": {"type": "integer", "minimum": 0, "maximum": 50}}
+    },
+    "localStartResponse": {
+      "type": "object", "additionalProperties": false, "required": ["command_id", "state", "cwd"],
+      "properties": {"command_id": {"type": "string"}, "state": {"enum": ["started", "launched"]}, "cwd": {"type": "string"}, "session": {"type": "object", "additionalProperties": false, "required": ["session_id", "label", "cwd"], "properties": {"session_id": {"$ref": "#/$defs/sessionId"}, "label": {"type": "string"}, "cwd": {"type": "string"}}}}
+    }
+  }
+}

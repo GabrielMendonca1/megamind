@@ -1,0 +1,676 @@
+package megamind
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+const omniCommands = "mm_device_commands"
+
+var omniOperatorTools = map[string]string{"attachment_upload": "attach", "session_open": "open", "session_close": "close", "session_transcript": "read", "operator_command_status": ""}
+var omniCommandScope = map[string]string{"open": "open", "close": "close", "transcript": "read"}
+
+func omniOperatorSession(s omniScope, id string) *core.Record {
+	r, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:id} && owner = {:actor}", dbx.Params{"id": id, "actor": s.user.Id})
+	if err != nil {
+		return nil
+	}
+	return r
+}
+
+// omniOpenProjectFeature: the desktop resolves an `open` with project_id
+// through its own project map. Paths never reach the hub.
+const omniOpenProjectFeature = "operator_open_project"
+const omniOpenWorktreeFeature = "operator_open_worktree"
+const omniOpenOriginFeature = "operator_open_origin"
+
+const omniOpenWorktreeHint = "Update mm on your mapped desktop to open a worktree, or retry without worktree."
+
+// omniOperatorDesktop picks the caller's live desktop. With a project it takes
+// only a desktop that opens by project and reports that project as mapped.
+func omniOperatorDesktop(s omniScope, id, project string, worktree bool, now time.Time) *core.Record {
+	for _, agent := range omniRecentSessions(s.app, s.user.Id, now) {
+		if !omniChatIsDesktop(agent) || (agent.GetBool("closed") || now.Sub(agent.GetDateTime("last_seen").Time()) > omniActiveWindow) {
+			continue
+		}
+		device := agent.GetString("device")
+		if id != "" && id != device {
+			continue
+		}
+		if project != "" && (!slices.Contains(omniStringList(agent, "desktop_features"), omniOpenProjectFeature) ||
+			!slices.Contains(omniStringList(agent, "desktop_projects"), project)) {
+			continue
+		}
+		if worktree && !slices.Contains(omniStringList(agent, "desktop_features"), omniOpenWorktreeFeature) {
+			continue
+		}
+		r, err := s.app.FindRecordById("mm_devices", device)
+		if err == nil && r.GetString("source") != "oauth" && omniDeviceAllows(r, "") && omniDeviceStatus(r) == "active" && r.GetString("owner") == s.user.Id {
+			return r
+		}
+	}
+	return nil
+}
+
+func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *omniFailure) {
+	if f := omniCan(s, omniOperatorTools[name], nil); f != nil {
+		return nil, f
+	}
+	if name == "operator_command_status" {
+		return omniOperatorStatus(s, omniArgString(args, "command_id"))
+	}
+	now := time.Now()
+	session, device := omniArgString(args, "session_id"), omniArgString(args, "device")
+	kind := ""
+	commandArgs := map[string]any{}
+	for k, v := range args {
+		if k != "device" && k != "origin_session_id" && k != "request_id" && k != "previous_request_id" {
+			commandArgs[k] = v
+		}
+	}
+	var id string
+	requestID := omniArgString(args, "request_id")
+	previousID := omniArgString(args, "previous_request_id")
+	err := s.app.RunInTransaction(func(tx core.App) error {
+		scoped := s
+		scoped.app = tx
+		if f := omniCan(scoped, omniOperatorTools[name], nil); f != nil {
+			return f
+		}
+		var agent *core.Record
+		available := now
+		switch name {
+		case "session_open":
+			kind = "open"
+			if requestID != "" {
+				r, err := tx.FindFirstRecordByFilter(omniCommands,
+					"actor = {:a} && requester_device = {:d} && request_id != '' && (request_id = {:r} || (request_id = {:p} && created > {:since}))",
+					dbx.Params{"a": s.user.Id, "d": s.device.Id, "r": requestID, "p": previousID, "since": omniDate(now.Add(-time.Minute))})
+				if err == nil {
+					id = r.Id
+					return nil
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
+			// Exactly one target: an absolute cwd (every desktop) or a project the
+			// desktop maps to a local folder itself.
+			cwd, project := omniArgString(args, "cwd"), omniArgString(args, "project_id")
+			if (cwd == "") == (project == "") || cwd != "" && !filepath.IsAbs(cwd) {
+				return omniFail("invalid_request")
+			}
+			worktree := args["worktree"] != nil
+			desktop := omniOperatorDesktop(scoped, device, project, worktree, now)
+			if desktop == nil {
+				if worktree && omniOperatorDesktop(scoped, device, project, false, now) != nil {
+					return omniFailHint("unsupported_feature", omniOpenWorktreeHint)
+				}
+				if project != "" && omniOperatorDesktop(scoped, device, "", false, now) != nil {
+					return omniFailReason("project_not_mapped")
+				}
+				return omniFailHint("no_desktop_online", "Open the Megamind app (or run mm) on one of your computers, then retry.")
+			}
+			device = desktop.Id
+		case "session_close", "session_transcript":
+			agent = omniOperatorSession(scoped, session)
+			if agent == nil {
+				if other, err := tx.FindFirstRecordByFilter("mm_agents", "session_id = {:id}", dbx.Params{"id": session}); err == nil && !other.GetBool("hidden") {
+					return omniCan(scoped, omniOperatorTools[name], other)
+				}
+				return omniFailHint("unknown_session", "No session of yours has this id. Call status to list your sessions.")
+			}
+			device = agent.GetString("device")
+			if name == "session_close" {
+				kind = "close"
+				if agent.GetBool("closed") {
+					return omniFail("conflict")
+				}
+				available = now.Add(20 * time.Second)
+				if pid, birth := agent.GetInt("pid"), agent.GetDateTime("pid_birth"); pid > 0 && !birth.IsZero() {
+					commandArgs["pid"] = pid
+					commandArgs["pid_birth"] = birth.Time().Format(time.RFC3339Nano)
+				}
+				// Close presence now, but queue this close after cancelling older controls.
+				if err := omniMarkSessionClosed(tx, agent, now); err != nil {
+					return err
+				}
+			} else {
+				kind = "transcript"
+				if agent.GetString("harness") != "pi" {
+					return omniFailHint("harness_unsupported", "Transcripts exist for pi sessions only. Use session_read with view: history.")
+				}
+				commandArgs["limit"] = omniArgInt(args, "limit", 200)
+			}
+		}
+		r, err := omniOperatorNew(tx, omniCommands)
+		if err != nil {
+			return err
+		}
+		r.Set("actor", s.user.Id)
+		r.Set("oauth_client_id", omniOperatorClient(s))
+		r.Set("device", device)
+		r.Set("session_id", session)
+		r.Set("kind", kind)
+		if kind == "open" {
+			r.Set("origin_session_id", omniArgString(args, "origin_session_id"))
+			if requestID != "" {
+				r.Set("request_id", requestID)
+				r.Set("requester_device", s.device.Id)
+			}
+		}
+		r.Set("args", commandArgs)
+		r.Set("status", "queued")
+		r.Set("created", now)
+		r.Set("expires_at", now.Add(10*time.Minute))
+		r.Set("available_at", available)
+		if err := tx.Save(r); err != nil {
+			return err
+		}
+		id = r.Id
+		return nil
+	})
+	if err != nil {
+		return nil, omniCommandError(err)
+	}
+	return map[string]any{"command_id": id}, nil
+}
+
+func omniCommandError(err error) *omniFailure {
+	if f, ok := err.(*omniFailure); ok {
+		return f
+	}
+	return omniFail("upstream_unavailable")
+}
+
+func omniCommandJSON(r *core.Record, field string) map[string]any {
+	out := map[string]any{}
+	_ = r.UnmarshalJSONField(field, &out)
+	if out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func omniSessionClosedResult() map[string]any {
+	return map[string]any{"ok": false, "error_code": "session_closed"}
+}
+
+// omniMarkSessionClosed runs in the caller's transaction. Persist cancellation
+// so a later hello cannot revive commands queued for the previous session run.
+func omniMarkSessionClosed(tx core.App, agent *core.Record, now time.Time) error {
+	if !agent.GetBool("closed") {
+		agent.Set("closed", true)
+		agent.Set("status_since", now)
+		if err := tx.Save(agent); err != nil {
+			return err
+		}
+	}
+	return omniFailSessionControls(tx, agent.GetString("session_id"), now)
+}
+
+func omniFailSessionControls(tx core.App, session string, now time.Time) error {
+	var rows []*core.Record
+	err := tx.RecordQuery(omniCommands).Where(dbx.NewExp(
+		"session_id = {:s} AND kind IN ('close', 'transcript') AND status IN ('queued', 'running') AND expires_at > {:now}",
+		dbx.Params{"s": session, "now": omniDate(now)})).All(&rows)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		r.Set("status", "failed")
+		r.Set("result", omniSessionClosedResult())
+		if err := tx.Save(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func omniCommandState(app core.App, r *core.Record) (string, map[string]any) {
+	status, result := r.GetString("status"), omniCommandJSON(r, "result")
+	if status != "queued" && status != "running" {
+		return status, result
+	}
+	if omniExpired(r, "expires_at") {
+		return "failed", map[string]any{"ok": false, "error_code": "expired"}
+	}
+	kind := r.GetString("kind")
+	if kind == "close" || kind == "transcript" {
+		agent, err := app.FindFirstRecordByData("mm_agents", "session_id", r.GetString("session_id"))
+		if errors.Is(err, sql.ErrNoRows) {
+			return "failed", omniSessionClosedResult()
+		}
+		if err == nil {
+			now := time.Now()
+			// A close sets closed/status_since when queued, with the same stamp
+			// as its creation. That flag alone must not cancel its own delivery.
+			ownClose := kind == "close" && agent.GetDateTime("status_since").Time().Equal(r.GetDateTime("created").Time())
+			if omniAgentStatus(agent, now) == "recent" || (agent.GetBool("closed") && !ownClose) {
+				return "failed", omniSessionClosedResult()
+			}
+		}
+	}
+	return status, result
+}
+
+// omniCommandView is a command as its caller may read it now.
+type omniCommandView struct {
+	user, device *core.Record // the caller as re-read with the command
+	record       *core.Record
+	status       string
+	result       map[string]any
+}
+
+// omniReadCommand reads command id for the caller in one transaction: it
+// re-reads the caller's user and device, rechecks that the caller owns the
+// command and holds its scope, and commits the transcript retention stamp
+// (first read) or purge (after transcript_purge_at) before returning. A
+// missing command is sql.ErrNoRows; a command the caller may not read is the
+// failure "forbidden", with kind set when the command exists. Any other error
+// (a failed read or write) leaves the command unread.
+func omniReadCommand(s omniScope, id string) (view omniCommandView, kind string, err error) {
+	err = s.app.RunInTransaction(func(tx core.App) error {
+		scoped := s
+		scoped.app = tx
+		if s.user == nil {
+			return omniFail("forbidden")
+		}
+		// A failed read is not a denial: only a missing or refused principal
+		// is "forbidden".
+		user, err := tx.FindRecordById("users", s.user.Id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return omniFail("forbidden")
+		}
+		if err != nil {
+			return err
+		}
+		if f := directoryCheckUser(tx, user.Id); f != nil {
+			if f.Code == "upstream_unavailable" {
+				return f
+			}
+			return omniFail("forbidden")
+		}
+		if role := user.GetString("role"); role != "admin" && role != "user" && role != "readonly" {
+			return omniFail("forbidden")
+		}
+		scoped.user = user
+		if s.device != nil {
+			device, err := tx.FindRecordById("mm_devices", s.device.Id)
+			if errors.Is(err, sql.ErrNoRows) {
+				return omniFail("forbidden")
+			}
+			if err != nil {
+				return err
+			}
+			if device.GetString("owner") != user.Id || omniDeviceStatus(device) != "active" {
+				return omniFail("forbidden")
+			}
+			scoped.device = device
+		}
+		r, err := tx.FindRecordById(omniCommands, id)
+		if err != nil {
+			return err
+		}
+		kind = r.GetString("kind")
+		// The OAuth client and grant are read with failures kept as errors.
+		client, err := omniOperatorClientID(scoped)
+		if err != nil {
+			return err
+		}
+		denied, err := omniCanForClient(scoped, omniCommandScope[kind], nil, func(omniScope) (string, error) { return client, nil })
+		if err != nil {
+			return err
+		}
+		if r.GetString("actor") != user.Id || r.GetString("oauth_client_id") != client || denied != nil {
+			return omniFail("forbidden")
+		}
+		status, result := omniCommandState(tx, r)
+		if _, ok := result["transcript"]; ok {
+			purge := r.GetDateTime("transcript_purge_at")
+			if purge.IsZero() {
+				r.Set("transcript_purge_at", time.Now().Add(24*time.Hour))
+				if err := tx.Save(r); err != nil {
+					return err
+				}
+			} else if omniExpired(r, "transcript_purge_at") {
+				delete(result, "transcript")
+				r.Set("result", result)
+				if err := tx.Save(r); err != nil {
+					return err
+				}
+			}
+		}
+		view = omniCommandView{user: scoped.user, device: scoped.device, record: r, status: status, result: result}
+		return nil
+	})
+	return view, kind, err
+}
+
+func omniOperatorStatus(s omniScope, id string) (any, *omniFailure) {
+	view, _, err := omniReadCommand(s, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, omniFail("forbidden")
+	}
+	if err != nil {
+		return nil, omniCommandError(err)
+	}
+	out := map[string]any{"status": view.status}
+	if len(view.result) > 0 {
+		out["result"] = view.result
+	}
+	return out, nil
+}
+
+func omniDeviceCommands(e *core.RequestEvent) error {
+	user, device, f := omniDeviceUser(e)
+	if f != nil {
+		return omniWriteError(e, f)
+	}
+	items := []map[string]any{}
+	// Fast-path read: avoid opening a SQLite write transaction on idle polls
+	// when this device has no queued commands ready to run.
+	var hasQueued int
+	if err := e.App.DB().NewQuery(`SELECT EXISTS (SELECT 1 FROM ` + omniCommands + ` WHERE actor = {:a} AND device = {:d} AND status = 'queued' AND available_at <= {:now} AND expires_at > {:now})`).
+		Bind(dbx.Params{"a": user.Id, "d": device.Id, "now": omniDate(time.Now())}).Row(&hasQueued); err == nil && hasQueued == 0 {
+		if f := directoryCheckDeviceWrite(e.App, user, device); f != nil {
+			return omniWriteError(e, f)
+		}
+		return e.JSON(http.StatusOK, map[string]any{"items": items})
+	}
+	err := e.App.RunInTransaction(func(tx core.App) error {
+		if f := directoryCheckDeviceWrite(tx, user, device); f != nil {
+			return f
+		}
+		at := time.Now()
+		now := omniDate(at)
+		kinds := "(kind = 'open' || kind = 'close')"
+		var features []string
+		desktop := directoryLatestDesktop(tx, user.Id, device.Id, at)
+		if desktop != nil {
+			features = omniStringList(desktop, "desktop_features")
+		}
+		if directoryInboxOpenEnabled() && desktop != nil && directoryAdvertises(desktop) {
+			kinds = "(kind = 'open' || kind = 'close' || kind = 'inbox_open')"
+		}
+		rs, err := tx.FindRecordsByFilter(omniCommands, "actor = {:a} && device = {:d} && status = 'queued' && "+kinds+" && available_at <= {:now} && expires_at > {:now}", "created", 50, 0, dbx.Params{"a": user.Id, "d": device.Id, "now": now})
+		if err != nil {
+			return err
+		}
+		for _, r := range rs {
+			args := omniCommandJSON(r, "args")
+			// A queued auto-open for a Task of another user's private room
+			// (assigned before private rooms were owner-only) is cancelled.
+			if item := omniArgString(args, "inbox_item"); item != "" {
+				hidden, err := omniTaskRoomHidden(tx, item, user.Id)
+				if err != nil {
+					return err
+				}
+				if hidden {
+					r.Set("status", "cancelled")
+					r.Set("acked_at", at)
+					if err := tx.Save(r); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			if r.GetString("kind") == "open" {
+				// Keep even already queued commands safe if the desktop downgraded.
+				if args["worktree"] != nil && !slices.Contains(features, omniOpenWorktreeFeature) {
+					r.Set("status", "failed")
+					r.Set("result", map[string]any{"ok": false, "error_code": "unsupported_feature"})
+					if err := tx.Save(r); err != nil {
+						return err
+					}
+					continue
+				}
+				origin := r.GetString("origin_session_id")
+				if origin == "" {
+					origin = omniArgString(args, "origin_session_id")
+				}
+				if origin == "" {
+					origin = omniArgString(args, "origin_session")
+				}
+				delete(args, "origin_session_id")
+				delete(args, "origin_session")
+				if origin != "" && slices.Contains(features, omniOpenOriginFeature) {
+					args["origin_session_id"] = origin
+				}
+			}
+			r.Set("status", "running")
+			if err := tx.Save(r); err != nil {
+				return err
+			}
+			item := map[string]any{"id": r.Id, "kind": r.GetString("kind"), "args": args, "status": "running", "expires_at": r.GetString("expires_at")}
+			if item["kind"] == "close" {
+				for k, v := range item["args"].(map[string]any) {
+					item[k] = v
+				}
+			}
+			items = append(items, item)
+		}
+		return nil
+	})
+	if err != nil {
+		return omniDBError(e, err)
+	}
+	return e.JSON(http.StatusOK, map[string]any{"items": items})
+}
+
+func omniDeviceCommandResult(e *core.RequestEvent) error {
+	user, device, f := omniDeviceUser(e)
+	if f != nil {
+		return omniWriteError(e, f)
+	}
+	var input struct {
+		OK       *bool  `json:"ok"`
+		Terminal string `json:"terminal_handle"`
+		Code     string `json:"error_code"`
+	}
+	if omniDecode(e, &input) != nil || input.OK == nil || len(input.Terminal) > 200 || len(input.Code) > 100 || !omniNoNUL(input.Terminal+input.Code) {
+		return omniError(e, "invalid_request")
+	}
+	result := map[string]any{"ok": *input.OK}
+	if input.Terminal != "" {
+		result["terminal_handle"] = input.Terminal
+	}
+	if input.Code != "" {
+		result["error_code"] = input.Code
+	}
+	_, f = omniSaveCommandResult(omniScope{app: e.App, user: user, device: device}, e.Request.PathValue("id"), "", result)
+	if f != nil {
+		return omniWriteError(e, f)
+	}
+	return e.NoContent(http.StatusNoContent)
+}
+
+func omniSaveCommandResult(s omniScope, id, session string, result map[string]any) (any, *omniFailure) {
+	err := s.app.RunInTransaction(func(tx core.App) error {
+		if f := directoryCheckDeviceWrite(tx, s.user, s.device); f != nil {
+			return f
+		}
+		r, err := tx.FindRecordById(omniCommands, id)
+		if err != nil || r.GetString("actor") != s.user.Id || r.GetString("device") != s.device.Id {
+			return omniFail("not_found")
+		}
+		kind, status := r.GetString("kind"), r.GetString("status")
+		if session == "" {
+			if kind == "transcript" {
+				return omniFail("forbidden")
+			}
+		} else if kind == "open" || kind == directoryInboxOpen || r.GetString("session_id") != session {
+			return omniFail("forbidden")
+		}
+		if result["transcript"] != nil && kind != "transcript" {
+			return omniFail("invalid_request")
+		}
+		if kind == "transcript" && result["ok"] == true && result["transcript"] == nil {
+			return omniFail("invalid_request")
+		}
+		if status == "done" || status == "failed" || omniExpired(r, "expires_at") {
+			return omniFail("conflict")
+		}
+		if session == "" && status != "running" {
+			return omniFail("conflict")
+		}
+		if (kind == "open" || kind == directoryInboxOpen) && r.GetString("session_id") != "" {
+			result["session_id"] = r.GetString("session_id")
+		}
+		if result["ok"] == true {
+			r.Set("status", "done")
+		} else {
+			r.Set("status", "failed")
+		}
+		if transcript, ok := result["transcript"]; ok {
+			result["transcript"] = omniV7RedactTranscript(transcript)
+			if omniV7SecretValue(result["transcript"]) {
+				return omniFail("secret_detected")
+			}
+		}
+		r.Set("result", result)
+		if kind == directoryInboxOpen {
+			r.Set("acked_at", time.Now())
+			if err := directoryHomeNotSet(tx, r, result); err != nil {
+				return err
+			}
+		}
+		if err := tx.Save(r); err != nil {
+			return err
+		}
+		if kind == "close" && result["ok"] == true {
+			// Complete this command first, then fail any remaining controls.
+			sessionID := r.GetString("session_id")
+			agent, err := tx.FindFirstRecordByData("mm_agents", "session_id", sessionID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return omniFailSessionControls(tx, sessionID, time.Now())
+			}
+			if err != nil {
+				return err
+			}
+			return omniMarkSessionClosed(tx, agent, time.Now())
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, omniCommandError(err)
+	}
+	return map[string]any{"command_id": id}, nil
+}
+
+func omniToolCommandResult(s omniScope, args map[string]any) (any, *omniFailure) {
+	if !omniDeviceAllows(s.device, "") {
+		return nil, omniFail("forbidden")
+	}
+	id := omniArgString(args, "command_id")
+	session := omniArgString(args, "session_id")
+	if session == "" {
+		command, err := s.app.FindRecordById(omniCommands, id)
+		if err != nil || command.GetString("actor") != s.user.Id || command.GetString("device") != s.device.Id {
+			return nil, omniFail("not_found")
+		}
+		session = command.GetString("session_id")
+		if session == "" || command.GetString("kind") == "open" {
+			return nil, omniFail("forbidden")
+		}
+	}
+	if _, f := omniSession(s, session); f != nil {
+		return nil, f
+	}
+	result := map[string]any{"ok": args["ok"]}
+	for _, key := range []string{"error_code", "transcript"} {
+		if val, ok := args[key]; ok {
+			result[key] = val
+		}
+	}
+	return omniSaveCommandResult(s, id, session, result)
+}
+
+func omniValidTranscript(v any) bool {
+	rows, ok := v.([]any)
+	if !ok || len(rows) > 200 {
+		return false
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil || len(raw) > 64<<10 {
+		return false
+	}
+	for _, row := range rows {
+		r, ok := row.(map[string]any)
+		if !ok || len(r) != 3 || !omniText(1, 40)(r["role"]) || !omniArgInputAt(r["at"]) || !omniText(0, 64<<10)(r["text"]) {
+			return false
+		}
+	}
+	return true
+}
+
+func omniLinkOpen(s omniScope, id, session string) *omniFailure {
+	err := s.app.RunInTransaction(func(tx core.App) error {
+		r, err := tx.FindRecordById(omniCommands, id)
+		if err != nil || r.GetString("kind") != "open" || r.GetString("actor") != s.user.Id || r.GetString("device") != s.device.Id {
+			return omniFail("forbidden")
+		}
+		if linked := r.GetString("session_id"); linked == session {
+			return nil
+		} else if linked != "" || omniExpired(r, "expires_at") || r.GetString("status") == "queued" || r.GetString("status") == "failed" {
+			return omniFail("conflict")
+		}
+		r.Set("session_id", session)
+		result := omniCommandJSON(r, "result")
+		result["session_id"] = session
+		r.Set("result", result)
+		return tx.Save(r)
+	})
+	if err != nil {
+		return omniCommandError(err)
+	}
+	return nil
+}
+
+// The linked open command is the durable origin record for the session.
+// Look it up by the existing session_id index; later hellos need no launch env.
+func omniOpenOrigin(app core.App, owner, session string) string {
+	var origin string
+	_ = app.DB().NewQuery(`SELECT COALESCE(NULLIF(origin_session_id, ''), json_extract(args, '$.origin_session_id'), json_extract(args, '$.origin_session')) AS origin
+		FROM mm_device_commands WHERE session_id = {:s} AND kind = 'open' AND actor = {:a} AND origin != ''
+		ORDER BY created, id LIMIT 1`).Bind(dbx.Params{"s": session, "a": owner}).Row(&origin)
+	return origin
+}
+
+func omniControlCommands(s omniScope, session string, now time.Time, limit int, page *omniInboxKey) ([]*core.Record, error) {
+	p := dbx.Params{"a": s.user.Id, "d": s.device.Id, "s": session, "now": omniDate(now)}
+	filter := "actor = {:a} AND device = {:d} AND session_id = {:s} AND kind IN ('close','transcript') AND status IN ('queued','running') AND expires_at > {:now} AND acked_at = ''" + page.predicate("created", "id", "control", p)
+	var rows []*core.Record
+	err := s.app.RecordQuery(omniCommands).Where(dbx.NewExp(filter, p)).OrderBy("created", "id").Limit(int64(limit)).All(&rows)
+	return rows, err
+}
+
+func omniControlAck(s omniScope, id, session string, now time.Time) (bool, error) {
+	r, err := s.app.FindRecordById(omniCommands, id)
+	if err != nil || r.GetString("actor") != s.user.Id || r.GetString("device") != s.device.Id || r.GetString("session_id") != session || r.GetString("kind") == "open" {
+		return false, nil
+	}
+	if !r.GetDateTime("acked_at").IsZero() {
+		return true, nil
+	}
+	r.Set("acked_at", now)
+	if r.GetString("kind") == "transcript" && r.GetString("status") == "queued" {
+		r.Set("status", "running")
+	}
+	return true, s.app.Save(r)
+}
+
+func omniPurgeTranscripts(app core.App) {
+	now := time.Now()
+	if _, err := app.DB().NewQuery(`UPDATE mm_device_commands SET result = json_remove(result, '$.transcript') WHERE kind = 'transcript' AND json_valid(result) AND json_type(result, '$.transcript') IS NOT NULL AND ((transcript_purge_at != '' AND transcript_purge_at <= {:now}) OR (transcript_purge_at = '' AND expires_at <= {:unread}))`).Bind(dbx.Params{"now": omniDate(now), "unread": omniDate(now.Add(-24 * time.Hour))}).Execute(); err != nil {
+		app.Logger().Warn("operator transcript cleanup failed", "error", err)
+	}
+}

@@ -1,0 +1,446 @@
+[
+ {
+  "description": "End this session with a summary of what it was doing.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "branch": {
+     "type": "string"
+    },
+    "paths": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "session_id": {
+     "type": "string"
+    },
+    "summary": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "summary"
+   ],
+   "type": "object"
+  },
+  "name": "bye"
+ },
+ {
+  "description": "Record what this session was doing so another agent can continue.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "branch": {
+     "type": "string"
+    },
+    "paths": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "session_id": {
+     "type": "string"
+    },
+    "summary": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "summary"
+   ],
+   "type": "object"
+  },
+  "name": "handoff"
+ },
+ {
+  "description": "Register or refresh this session and get who you are and the project priority.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "agent_protocol": {
+     "type": "string"
+    },
+    "branch": {
+     "type": "string"
+    },
+    "client": {
+     "type": "string"
+    },
+    "cwd": {
+     "type": "string"
+    },
+    "features": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "harness": {
+     "type": "string"
+    },
+    "hidden": {
+     "type": "boolean"
+    },
+    "idle": {
+     "type": "boolean"
+    },
+    "inbox_pin": {
+     "type": "boolean"
+    },
+    "kinds": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "label": {
+     "type": "string"
+    },
+    "last_input_at": {
+     "type": "string"
+    },
+    "last_prompt": {
+     "type": "string"
+    },
+    "mapped_projects": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "note": {
+     "type": "string"
+    },
+    "open_command_id": {
+     "type": "string"
+    },
+    "paths": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "pid": {
+     "type": "integer"
+    },
+    "pid_birth": {
+     "type": "string"
+    },
+    "project_id": {
+     "type": "string"
+    },
+    "repo_key": {
+     "type": "string"
+    },
+    "session_id": {
+     "type": "string"
+    },
+    "spawn_command": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "harness",
+    "label"
+   ],
+   "type": "object"
+  },
+  "name": "hello"
+ },
+ {
+  "description": "List project priorities, blockers, queue, recent history and seven-day hours.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {},
+   "required": [],
+   "type": "object"
+  },
+  "name": "priorities_list"
+ },
+ {
+  "description": "List the projects imported from projects.json.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "cursor": {
+     "type": "string"
+    },
+    "limit": {
+     "type": "integer"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "name": "projects_list"
+ },
+ {
+  "description": "Read your inbox or one conversation (with). Pass cursor: empty string to start confirmed inbox delivery or the last cursor to acknowledge and read again.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "cursor": {
+     "type": "string"
+    },
+    "kinds": {
+     "items": {
+      "type": "string"
+     },
+     "type": "array"
+    },
+    "limit": {
+     "type": "integer"
+    },
+    "session_id": {
+     "type": "string"
+    },
+    "since": {
+     "type": "string"
+    },
+    "with": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id"
+   ],
+   "type": "object"
+  },
+  "name": "read"
+ },
+ {
+  "description": "Answer a question you received (accept, decline, progress, finish).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "id": {
+     "type": "string"
+    },
+    "result": {
+     "type": "string"
+    },
+    "session_id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "id",
+    "status"
+   ],
+   "type": "object"
+  },
+  "name": "reply"
+ },
+ {
+  "description": "Ask another agent to do something and track it to completion. Use its session UUID to target another session on this device, including across projects.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "body": {
+     "type": "string"
+    },
+    "from_session": {
+     "type": "string"
+    },
+    "project_id": {
+     "type": "string"
+    },
+    "request_id": {
+     "type": "string"
+    },
+    "title": {
+     "type": "string"
+    },
+    "to": {
+     "type": "string"
+    },
+    "ttl_hours": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "from_session",
+    "to",
+    "title",
+    "body",
+    "request_id"
+   ],
+   "type": "object"
+  },
+  "name": "request_create"
+ },
+ {
+  "description": "List requests addressed to this session (inbox) or created by it (outbox).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "box": {
+     "type": "string"
+    },
+    "session_id": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "box"
+   ],
+   "type": "object"
+  },
+  "name": "requests_list"
+ },
+ {
+  "description": "Send a message to #channel, @person or a session; with ask it becomes a question that waits for an answer.",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "ask": {
+     "additionalProperties": false,
+     "properties": {
+      "action": {
+       "enum": [
+        "push",
+        "pr",
+        "merge",
+        "deploy",
+        "production",
+        "destructive",
+        "third_party",
+        "other"
+       ],
+       "type": "string"
+      },
+      "title": {
+       "type": "string"
+      },
+      "ttl_hours": {
+       "maximum": 168,
+       "minimum": 1,
+       "type": "integer"
+      }
+     },
+     "required": [
+      "title"
+     ],
+     "type": "object"
+    },
+    "body": {
+     "type": "string"
+    },
+    "hold_when_offline": {
+     "type": "boolean"
+    },
+    "human": {
+     "type": "boolean"
+    },
+    "reply_to": {
+     "type": "string"
+    },
+    "request_id": {
+     "type": "string"
+    },
+    "session_id": {
+     "type": "string"
+    },
+    "to": {
+     "type": "string"
+    },
+    "to_session": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "session_id",
+    "to",
+    "body",
+    "request_id"
+   ],
+   "type": "object"
+  },
+  "name": "send"
+ },
+ {
+  "description": "Replace opt-in daily project time totals for this device (UTC dates, last 90 days).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "days": {
+     "items": {
+      "additionalProperties": false,
+      "anyOf": [
+       {
+        "required": [
+         "project_id"
+        ]
+       },
+       {
+        "required": [
+         "repo_key"
+        ]
+       }
+      ],
+      "properties": {
+       "date": {
+        "format": "date",
+        "type": "string"
+       },
+       "project_id": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+        "type": "string"
+       },
+       "repo_key": {
+        "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+){2}$",
+        "type": "string"
+       },
+       "seconds": {
+        "maximum": 86400,
+        "minimum": 0,
+        "type": "number"
+       }
+      },
+      "required": [
+       "date",
+       "seconds"
+      ],
+      "type": "object"
+     },
+     "maxItems": 400,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "days"
+   ],
+   "type": "object"
+  },
+  "name": "time_report"
+ },
+ {
+  "description": "List the partners and their agent sessions (working, idle or closed).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "project_id": {
+     "type": "string"
+    }
+   },
+   "required": [],
+   "type": "object"
+  },
+  "name": "who"
+ }
+]

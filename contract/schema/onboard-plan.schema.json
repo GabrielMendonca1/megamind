@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "onboard-plan.schema.json",
+  "title": "mm local onboarding plan",
+  "description": "GET /v1/onboard/plan and the onboard SSE event. The local apply and undo bodies are in $defs.",
+  "type": "object",
+  "required": ["plan_id", "generated_at", "partial", "companies"],
+  "properties": {
+    "plan_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "generated_at": {"type": "string", "format": "date-time"},
+    "partial": {"type": "boolean"},
+    "companies": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/company"}
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "move": {
+      "type": "object",
+      "required": ["from", "to"],
+      "properties": {
+        "from": {"type": "string"},
+        "to": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "proposedMove": {
+      "type": "object",
+      "required": ["from", "to"],
+      "properties": {
+        "from": {"type": "string"},
+        "to": {"type": "string"},
+        "movable": {"type": "boolean", "description": "Omitted for a normal move; false for a preview-only pair."},
+        "reason": {"type": "string", "enum": ["cross_volume", "outside_base"]}
+      },
+      "additionalProperties": false
+    },
+    "match": {
+      "type": "object",
+      "required": ["project_id", "title", "folder", "repo_key", "by", "alternatives"],
+      "properties": {
+        "project_id": {"type": "string"},
+        "title": {"type": "string"},
+        "folder": {"type": "string"},
+        "repo_key": {"type": "string"},
+        "by": {"type": "string", "enum": ["already_mapped", "remote", "name"]},
+        "alternatives": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "layout": {
+      "type": "object",
+      "required": ["spread", "parents", "choices", "organize_target", "moves"],
+      "properties": {
+        "spread": {"type": "boolean"},
+        "parents": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "choices": {
+          "type": "array",
+          "items": {"type": "string", "enum": ["keep", "organize"]}
+        },
+        "organize_target": {"type": "string"},
+        "moves": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/proposedMove"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "missing": {
+      "type": "object",
+      "required": ["project_id", "title", "clone_url", "target"],
+      "properties": {
+        "project_id": {"type": "string"},
+        "title": {"type": "string"},
+        "clone_url": {"type": "string"},
+        "target": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "conflict": {
+      "type": "object",
+      "required": ["folder", "projects"],
+      "properties": {
+        "folder": {"type": "string"},
+        "projects": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "company": {
+      "type": "object",
+      "required": ["slug", "name", "base", "matched", "layout", "missing", "conflicts"],
+      "properties": {
+        "slug": {"type": "string"},
+        "name": {"type": "string"},
+        "base": {"type": "string"},
+        "matched": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/match"}
+        },
+        "layout": {"$ref": "#/$defs/layout"},
+        "missing": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/missing"}
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/conflict"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "applyRequest": {
+      "type": "object",
+      "required": ["plan_id", "accept", "layout", "clone"],
+      "properties": {
+        "plan_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+        "accept": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "layout": {
+          "type": "object",
+          "additionalProperties": {"type": "string", "enum": ["keep", "organize"]}
+        },
+        "clone": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "applyResult": {
+      "type": "object",
+      "required": ["applied", "moved", "cloned", "failed"],
+      "properties": {
+        "applied": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "moved": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/move"}
+        },
+        "cloned": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "failed": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/failure"}
+        }
+      },
+      "additionalProperties": false
+    },
+    "failure": {
+      "type": "object",
+      "required": ["project_id", "error"],
+      "properties": {
+        "project_id": {"type": "string"},
+        "error": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "undoRequest": {
+      "type": "object",
+      "required": ["plan_id"],
+      "properties": {
+        "plan_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+      },
+      "additionalProperties": false
+    },
+    "undoResult": {
+      "type": "object",
+      "required": ["moved"],
+      "properties": {
+        "moved": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/move"}
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

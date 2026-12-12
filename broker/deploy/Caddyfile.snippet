@@ -1,0 +1,23 @@
+route {
+    @broker_no_log path /megamind/oauth/* /pessoal/oauth/* /.well-known/openid-configuration/pessoal
+    log_skip @broker_no_log
+
+    @megamind_discovery path /.well-known/oauth-protected-resource/megamind/mcp /.well-known/oauth-authorization-server/megamind /.well-known/openid-configuration/megamind /megamind/.well-known/oauth-authorization-server
+    handle @megamind_discovery {
+        reverse_proxy 127.0.0.1:8790 {
+            header_up X-Megamind-Route megamind
+        }
+    }
+    handle_path /megamind/* {
+        reverse_proxy 127.0.0.1:8790 {
+            header_up X-Megamind-Route megamind
+        }
+    }
+
+    @pessoal_broker path /pessoal/* /.well-known/oauth-protected-resource/pessoal/mcp /.well-known/oauth-authorization-server/pessoal /.well-known/openid-configuration/pessoal
+    handle @pessoal_broker {
+        reverse_proxy 127.0.0.1:8790 {
+            header_up X-Megamind-Route pessoal
+        }
+    }
+}

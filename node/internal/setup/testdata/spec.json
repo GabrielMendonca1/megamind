@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "server_name": "megamind",
+  "command": "<absolute path of the running mm binary (os.Executable, symlinks resolved)>",
+  "rules": [
+    "Back up the file to <file>.megamind-bak-<UTC yyyymmddThhmmssZ> before any write; never back up if nothing changes (idempotent).",
+    "Missing file or a file that is empty/whitespace: treat as an empty document of the client's format; create parent dirs (0700) and the file (0600).",
+    "A file that does not parse: do not touch it; report <client>: unreadable config <path> (left unchanged).",
+    "Only the 'megamind' server is written. Every other server and key keeps its value and order.",
+    "An existing 'megamind' entry is replaced (it is ours: the legacy ~/ARCA/arca/bin/megamind-mcp.mjs or an older mm); report the old command.",
+    "Write atomically: temp file in the same dir + rename. Preserve the file mode when it exists.",
+    "--dry-run prints the diff per client and writes nothing.",
+    "Paths use the user home (os.UserHomeDir: $HOME on Mac, %USERPROFILE% on Windows); CODEX_HOME overrides ~/.codex."
+  ],
+  "clients": {
+    "claude-code": {
+      "path": "~/.claude.json",
+      "format": "json",
+      "pointer": "/mcpServers/megamind",
+      "entry": {
+        "type": "stdio",
+        "command": "<mm>",
+        "args": [
+          "mcp",
+          "--harness",
+          "claude-code"
+        ],
+        "env": {}
+      }
+    },
+    "codex": {
+      "path": "${CODEX_HOME:-~/.codex}/config.toml",
+      "format": "toml",
+      "table": "mcp_servers.megamind",
+      "entry": {
+        "command": "<mm>",
+        "args": [
+          "mcp",
+          "--harness",
+          "codex"
+        ],
+        "env_vars": [
+          "HOME",
+          "USERPROFILE",
+          "MEGAMIND_HOME"
+        ]
+      },
+      "note": "Replace the whole [mcp_servers.megamind] table and its subtables ([mcp_servers.megamind.env] etc.); keep comments and other tables untouched (edit the text block, not a re-serialization of the file)."
+    },
+    "gemini": {
+      "path": "~/.gemini/settings.json",
+      "format": "json",
+      "pointer": "/mcpServers/megamind",
+      "entry": {
+        "command": "<mm>",
+        "args": [
+          "mcp",
+          "--harness",
+          "gemini"
+        ]
+      }
+    },
+    "antigravity": {
+      "path": "~/.gemini/antigravity/mcp_config.json",
+      "format": "json",
+      "pointer": "/mcpServers/megamind",
+      "entry": {
+        "command": "<mm>",
+        "args": [
+          "mcp",
+          "--harness",
+          "antigravity"
+        ]
+      }
+    },
+    "pi": {
+      "path": null,
+      "format": null,
+      "note": "No file. Verify that <root>/mm/api.json exists and GET /v1/status answers; report 'pi: the Agent finds mm (features: \u2026)' or the reason."
+    }
+  }
+}

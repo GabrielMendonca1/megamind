@@ -1,0 +1,23 @@
+{
+  "numStartups": 3,
+  "mcpServers": {
+    "canvas": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "canvas-mcp"
+      ]
+    },
+    "megamind": {
+      "type": "stdio",
+      "command": "/Users/x/.local/bin/mm",
+      "args": [
+        "mcp",
+        "--harness",
+        "claude-code"
+      ],
+      "env": {}
+    }
+  },
+  "projects": {}
+}

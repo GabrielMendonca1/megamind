@@ -1,0 +1,9 @@
+.env
+*.env
+node_modules/
+internal/site/node_modules/
+internal/site/dist/
+*.log
+*.exit
+__pycache__/
+.DS_Store

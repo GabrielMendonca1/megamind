@@ -1,0 +1,109 @@
+#!/bin/sh
+# Regression checks that need no release or signing keys.
+set -eu
+cd "$(dirname "$0")/.."
+node_dir=$PWD
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/bin" "$work/home"
+export HOME="$work/home" MM_REVIEW_ROOT="$work" MM_REVIEW_PIN="$node_dir/install/mm-release.pub.pem"
+PATH="$work/bin:$PATH"; export PATH
+cat > "$work/bin/uname" <<'SH'
+#!/bin/sh
+touch "$MM_REVIEW_ROOT/installer-ran"
+case "$1" in -s) echo Darwin;; -m) echo arm64;; esac
+SH
+chmod +x "$work/bin/uname"
+# Test all truncations near the end, including after the bare word `main`.
+# Once the final closing brace is present, the shell program is complete.
+installer=install/install.sh
+size=$(wc -c < "$installer")
+tail_size=$(tail -n 3 "$installer" | wc -c)
+end=$((size - 1))
+if [ "$(tail -n 1 "$installer")" = '}' ]; then end=$((size - 2)); fi
+for offset in $(awk -v start="$((size - tail_size))" -v end="$end" 'BEGIN {for(i=start;i<=end;i++)print i}'); do
+  head -c "$offset" "$installer" > "$work/truncated.sh"
+  if sh "$work/truncated.sh" >/dev/null 2>&1 || [ -e "$work/installer-ran" ]; then
+    echo "partial installer executed at byte $offset" >&2; exit 1
+  fi
+  if sh -n "$work/truncated.sh" >/dev/null 2>&1; then
+    echo "partial installer parsed at byte $offset" >&2; exit 1
+  fi
+done
+cat > "$work/bin/openssl" <<'SH'
+#!/bin/sh
+# Model a key whose derived **public** key is exactly the production pin.
+cat "$MM_REVIEW_PIN"
+SH
+cat > "$work/bin/go" <<'SH'
+#!/bin/sh
+touch "$MM_REVIEW_ROOT/compiled"
+exit 1
+SH
+chmod +x "$work/bin/openssl" "$work/bin/go"
+: > "$work/fixture.key"
+for signing in '' "$work/fixture.key"; do
+  if MM_TAGS=testing MM_RELEASE_KEY="$work/fixture.key" MM_SIGNING_KEY="$signing" MM_RELEASES_OUT="$work/out" sh release.sh 1.2.3 >/dev/null 2>&1; then
+    echo 'unexpected testing release' >&2; exit 1
+  fi
+  [ ! -e "$work/compiled" ] || { echo 'testing release reached build without a distinct fixture key' >&2; exit 1; }
+done
+
+# Stub the network and signature verifier to isolate checksum/promotion behavior.
+cat > "$work/bin/curl" <<'SH'
+#!/bin/sh
+[ "$1" = -q ] || exit 1
+while [ "$#" -gt 1 ]; do
+  if [ "$1" = -o ]; then out=$2; shift; fi
+  shift
+done
+case "$1" in
+  */SHA256SUMS) printf 'version 1.2.3\nchannel testing\n%s\n' "$MM_REVIEW_ENTRY" > "$out";;
+  *) printf fixture > "$out";;
+esac
+printf '%s' "${MM_REVIEW_HTTP_STATUS:-200}"
+SH
+cat > "$work/bin/shasum" <<'SH'
+#!/bin/sh
+case "$MM_REVIEW_DIGEST" in
+    fail) printf '%s  fixture\n' "$MM_REVIEW_HASH"; exit 1;;
+    staged) case "$3" in */.mm.*) echo 'wrong  fixture'; exit 0;; esac;;
+esac
+printf '%s  fixture\n' "$MM_REVIEW_HASH"
+SH
+chmod +x "$work/bin/curl" "$work/bin/shasum"
+export MM_BASE_URL=http://127.0.0.1:9999 MM_NO_AUTOSTART=1 MM_TEST_PUBLIC_KEY="$MM_REVIEW_PIN" MM_VERSION=1.2.3
+MM_REVIEW_HASH=$(printf '%064d' 0); export MM_REVIEW_HASH
+for scenario in missing malformed digest_failure staged_tampering redirect; do
+  MM_REVIEW_ENTRY="$MM_REVIEW_HASH  mm-darwin-arm64"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200
+  case "$scenario" in
+    missing) MM_REVIEW_ENTRY='';;
+    malformed) MM_REVIEW_ENTRY='nothash  mm-darwin-arm64';;
+    digest_failure) MM_REVIEW_DIGEST=fail;;
+    staged_tampering) MM_REVIEW_DIGEST=staged;;
+    redirect) MM_REVIEW_HTTP_STATUS=302;;
+  esac
+  export MM_REVIEW_ENTRY MM_REVIEW_DIGEST MM_REVIEW_HTTP_STATUS
+  if sh install/install.sh >/dev/null 2>&1 || [ -e "$HOME/.local/bin/mm" ]; then
+    echo "installer accepted $scenario" >&2; exit 1
+  fi
+done
+
+# The Windows installer must edit the user Path in the registry, unexpanded and
+# as REG_EXPAND_SZ. The .NET environment API expands %VAR% and stores REG_SZ.
+ps1=install/install.ps1
+if grep -n -i -E "(Get|Set)EnvironmentVariable\([[:space:]]*['\"]Path['\"]" "$ps1" >&2; then
+  echo 'install.ps1 reads or writes Path through the environment API' >&2; exit 1
+fi
+grep -q "OpenSubKey('Environment', \$true)" "$ps1" || { echo 'install.ps1 does not open HKCU\Environment for writing' >&2; exit 1; }
+grep -q "GetValue('Path', '', \[Microsoft.Win32.RegistryValueOptions\]::DoNotExpandEnvironmentNames)" "$ps1" ||
+  { echo 'install.ps1 does not read the user Path unexpanded' >&2; exit 1; }
+grep -q "SetValue('Path', \$newPath, \[Microsoft.Win32.RegistryValueKind\]::ExpandString)" "$ps1" ||
+  { echo 'install.ps1 does not write the user Path as REG_EXPAND_SZ' >&2; exit 1; }
+[ "$(grep -c "SetValue('Path'" "$ps1")" = 1 ] || { echo 'install.ps1 writes the user Path more than once' >&2; exit 1; }
+if command -v pwsh >/dev/null 2>&1; then
+  for f in install/install.ps1 install/smoke.ps1; do
+    MM_REVIEW_PS1="$node_dir/$f" pwsh -NoProfile -Command '$e=$null; [void][Management.Automation.Language.Parser]::ParseFile($env:MM_REVIEW_PS1,[ref]$null,[ref]$e); if ($e) { $e | ForEach-Object { [Console]::Error.WriteLine($_.ToString()) }; exit 1 }' ||
+      { echo "$f does not parse" >&2; exit 1; }
+  done
+fi

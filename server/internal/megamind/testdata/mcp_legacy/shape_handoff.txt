@@ -1,0 +1,6 @@
+$.branch string
+$.created_at string
+$.id string
+$.paths[] string
+$.project_id string
+$.session_id string

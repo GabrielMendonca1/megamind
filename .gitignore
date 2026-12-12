@@ -1,0 +1,11 @@
+.dryrun/
+
+/node/release-dist/
+
+# Private deployer credentials (see deploy/hubs/README.md).
+/deploy/hubs/*.board.env
+
+# Self-host local secrets & env (see deploy/selfhost/README.md).
+/deploy/selfhost/.env
+/deploy/selfhost/keys/
+/deploy/selfhost/secrets/

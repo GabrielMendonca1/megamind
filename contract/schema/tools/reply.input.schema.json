@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/reply.input.schema.json",
+  "title": "reply arguments",
+  "description": "Transition a request addressed to this session: sent -> accepted|declined; accepted -> in_progress|done|failed; in_progress -> done|failed. A disallowed transition returns conflict with error.detail describing the reason, current status and allowed next statuses. Only open requests can expire; a repeated reply to a closed request is still conflict.",
+  "type": "object",
+  "required": ["session_id", "id", "status"],
+  "properties": {
+    "session_id": { "$ref": "../common.schema.json#/$defs/sessionId" },
+    "id": { "$ref": "../common.schema.json#/$defs/recordId" },
+    "status": { "$ref": "../common.schema.json#/$defs/replyStatus" },
+    "result": { "$ref": "../common.schema.json#/$defs/result" }
+  },
+  "additionalProperties": false
+}

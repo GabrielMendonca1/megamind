@@ -1,0 +1,117 @@
+# mm: Megamind client daemon and CLI
+
+`mm` is the only implementation of the Megamind client protocol on a machine. It handles:
+
+- site login (OIDC PKCE in the system browser);
+- device exchange, rotation and self-revoke;
+- the Agent company files;
+- the local project → folder map;
+- `inbox_open` v2 and the operator commands `open` and `close`;
+- switching between the accounts signed in on the machine.
+
+The App calls its local API. The Agent reads the files it writes.
+
+The design, behaviour and decisions are in [docs/client-daemon.md](../docs/client-daemon.md). The wire contract is [docs/directory-contract.md](../docs/directory-contract.md).
+
+## Build and test
+
+```sh
+GOTOOLCHAIN=go1.26.3 go test -race ./...   # unit tests
+./build.sh                                  # dist/darwin-arm64/mm, dist/windows-amd64/mm.exe, dist/linux-amd64/mm
+MM_TAGS=testing ./build.sh                  # test variant in dist-testing/, honours MEGAMIND_TEST_CA
+../e2e/directory/mm.sh                      # against the real site and hubs of the directory harness
+```
+
+There are no dependencies outside the Go standard library. Every target builds with `CGO_ENABLED=0`.
+
+## Use
+
+```sh
+export MEGAMIND_DIRECTORY_URL=https://<site>
+mm daemon &          # local API, sync loop, inbox_open runners
+mm login             # opens the browser; --no-browser prints the URL
+mm companies
+mm onboard           # preview folder matches and any moves, then confirm once
+mm map --company lumen site ~/src/site
+mm status
+mm setup             # MCP entry and delivery hooks of Claude Code, Codex, Gemini, Antigravity
+mm deliver --harness claude-code --event prompt   # what the hooks run
+mm accounts
+mm switch acc_…
+mm logout
+mm stop              # POST /v1/shutdown
+```
+
+| Variable | Meaning |
+|---|---|
+| `MEGAMIND_DIRECTORY_URL` | Site origin (bare HTTPS). `mm login --site` overrides it. |
+| `MEGAMIND_HOME` | Root instead of `~/.config/megamind`, one per persona. |
+| `MEGAMIND_VAULT=file` | 0600 file vault instead of the Keychain, Credential Manager or Secret Service. |
+| `MEGAMIND_AGENT_COMMAND`, `MEGAMIND_AGENT_ARGS` | The headless Agent command. The default is `pi --mode rpc`. |
+| `MEGAMIND_TEST_CA` | PEM roots trusted for HTTPS. Only builds with `-tags testing` read it; release builds ignore it. |
+
+Headless Agents started by this build stay running across daemon restarts and `mm stop`. The daemon that next opens the same root can still handle operator `close` for them. On Windows, the npm `pi.cmd` shim runs as `node.exe` directly; custom batch wrappers are not supported.
+
+Upgrading from 0.2.0 does not replace a running `agent-host` or relaunch its
+Agent. The new daemon can still send authenticated `close` to those v3 hosts,
+but they keep their compiled three-second stop timeout. They also cannot honor
+the new daemon's cancellation or expiry once a stop request has reached them.
+The daemon itself stops scanning and does not send further requests after
+cancellation or expiry. The longer stop budget and host-side cancellation
+apply to hosts started by the new build, not to existing sessions.
+
+To verify on macOS, start an Agent headless (no App handler), then run `launchctl kickstart -k gui/$(id -u)/br.com.ogtecnologia.megamind.mm` in the login session. Check that the Agent still has the same PID and session, then send an operator `close` and confirm it exits. Use an Agent started with the new build, not one inherited from an older release.
+
+## Local API
+
+- `mm daemon` listens on `127.0.0.1:<random>`. It writes `{"url","token","pid","version"}` to `<root>/mm/api.json`, with mode 0600.
+- Every request needs `Authorization: Bearer <token>` and the exact `Host`. Requests that carry an `Origin` header are refused.
+- Bodies are JSON. Errors are `{"error","message"}`.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /v1/status` | Account, login state, number of companies, pending revocations, App subscribers, stream state for each company |
+| `POST /v1/account/login` `{"open_browser"?, "site"?}` | Starts the sign-in. Returns `202 {"authorize_url"}`. The end shows in `/v1/status`. |
+| `POST /v1/account/logout` | Revokes the devices, removes the Agent files and sets `active.json` to `signed_out` |
+| `GET /v1/accounts` | Accounts known on this computer: `id, email, name, active, signed_in, companies` |
+| `POST /v1/account/switch` `{"account"}` | Makes another signed-in account active. The old account keeps its session, companies, prefs and folder map; its devices are self-revoked (§6). |
+| `POST /v1/shutdown` | Deletes `api.json`, answers `202` and stops the daemon (the clean stop on Windows) |
+| `POST /v1/sync` | Syncs now |
+| `GET /v1/companies` | Companies with `origin`, `api_prefix`, `mcp_url`, `events_url`, enrollment, `auto_open`, the base folder and the project map |
+| `PUT /v1/companies/{slug}/prefs` `{"auto_open"?, "base_folder"?}` | Changes the local prefs and pushes §7 prefs (no paths) |
+| `GET /v1/companies/{slug}/projects` | The hub catalog joined with the local folders |
+| `PUT /v1/companies/{slug}/projects/{project}/folder` `{"folder"}` | Maps a project (canonical, local, not owned by another company) |
+| `DELETE /v1/companies/{slug}/projects/{project}/folder` | Removes a project mapping |
+| `GET …/people`, `GET …/conversations`, `GET …/conversations/{with}/messages`, `POST …/messages`, `POST …/requests` | Device-authenticated person chat and person-initiated requests (`chat_person_v1`, `person_requests_v1`); see [route examples](../REPORT-mm-chat.md). |
+| `GET/POST …/spaces`, `GET/DELETE …/spaces/{id}`, `POST …/spaces/{id}/join` or `leave` | Shared project spaces (`spaces_v1`), membership and live activity. Prefix: `/v1/companies/{slug}`. All mutations require `Megamind-Account`. |
+| `POST /v1/companies/{slug}/rotate` | Rotates the device bearer |
+| `GET /v1/companies/{slug}/owner-consent?origin=…[&client=…]` | Returns `{"url"}` for `https://<company origin>/static/owner-consent`. Only for the exact HTTPS company origin. |
+| `POST /v1/device-commands/{id}/result` `{"ok", "terminal_handle"?, "error_code"?}` | The App's outcome for a device command it handled. `POST /v1/inbox-open/{id}/result` is the same route. |
+| `GET /v1/onboard/plan` and `POST /v1/onboard/apply` | Preview and apply [project onboarding](../docs/project-onboarding.md#2-mm-onboard-mm--local-api) |
+| `POST /v1/sessions/attach`, `GET /v1/sessions/{id}/deliveries`, `POST /v1/sessions/{id}/deliveries/ack` | Delivery into live sessions, with mm's labels ([amendment 10](../docs/mm-context-mcp.md#amendment-10-delivery-into-live-sessions-labels-local-starts-mm-030)) |
+| `POST /v1/local/sessions/start` | `session_start` in any local folder, without the hub |
+| `GET /v1/events[?handle=inbox_open,operator]` | SSE: `status`, `account`, `companies`, `agent_launched`, `onboard`, `chat` (refresh this account/company), and `inbox_open` / `device_command` (handlers only) |
+
+The prefs PUT and project-folder PUT/DELETE require `Megamind-Account` with
+the originating account ID and the `account_bound_company_writes_v1` status
+feature. See [account-bound company writes](../docs/client-daemon.md#local-api)
+for errors and retry rules. `mm map` also refuses to write through an older
+daemon or through a pane whose `MEGAMIND_ACCOUNT` is no longer active.
+
+- An App that subscribes with `?handle=inbox_open` receives `inbox_open` frames: `{id, company, account, target, title, inbox_item, cwd, config_path, env, expires_at}`. It opens the Agent and posts the result.
+- With `?handle=operator` (or a kind name such as `open`) it receives `device_command` frames for every other kind: `{id, kind, company, account, args, config_path, env, expires_at}`.
+- If no handler takes a command, `mm` runs `inbox_open` and `open` (Pi only, `cwd` inside a folder of that company) headless and answers `close` only for Agents it started. Other kinds get `unsupported`.
+- An `open` with `project_id` is resolved through the local map first. If `session_start` requested a `worktree`, mm creates it inside the mapped Git repository; the App or headless launcher gets the resolved `cwd`. An origin UUID is passed in `MEGAMIND_ORIGIN_SESSION`. The presence hello reports mapped project ids, never the folders.
+
+## Layout
+
+| Package | Role |
+|---|---|
+| `cmd/mm` | CLI and daemon entry point |
+| `internal/engine` | Account session, sync and enrollment, prefs and folder map, inbox runners, headless launcher, event bus |
+| `internal/remote` | Wire client: site OIDC and API, hub device routes, MCP `tools/call`, SSE |
+| `internal/agentfiles` | The Agent file layout and its `JSON.stringify`-exact encoder |
+| `internal/vault` | OS secret stores and the file vault |
+| `internal/api` | Local API server and client |
+| `internal/fsx`, `internal/paths` | Atomic private files, the root lock, `MEGAMIND_HOME` |
+| `internal/fake` | In-memory site and hub for the unit tests |

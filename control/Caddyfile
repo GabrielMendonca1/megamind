@@ -1,0 +1,5 @@
+{$CONTROL_DOMAIN:localhost} {
+	reverse_proxy unix//run/control/control.sock {
+		header_up X-Control-Client-IP {http.request.remote.host}
+	}
+}

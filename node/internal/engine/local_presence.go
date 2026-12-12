@@ -1,0 +1,430 @@
+package engine
+
+import (
+	"context"
+	"crypto/rand"
+	"megamind/node/internal/labels"
+	"net/url"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Mirrors the hub's conservative textual detector (server and node are separate
+// Go modules), including configured literals, without ever surfacing a match.
+var localCredential = regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{12,})\b|\b(?:https?|ssh)://[^/\s]+:[^/\s]+@|[?&](?:access_token|auth|client_secret|credential|key|password|secret|signature|token|x-amz-signature)=[^&#\s]+|\b(?:bearer\s+|(?:api[_-]?key|client[_-]?secret|password|access[_-]?token)\s*[:=]\s*["']?)[A-Za-z0-9_./+=-]{12,}`)
+
+func localSecret(text string) bool {
+	for range 2 {
+		if localCredential.MatchString(text) {
+			return true
+		}
+		for v := range strings.SplitSeq(os.Getenv("MEGAMIND_SECRET_VALUES"), "\n") {
+			if v != "" && strings.Contains(text, v) {
+				return true
+			}
+		}
+		decoded, err := url.PathUnescape(text)
+		if err != nil || decoded == text {
+			break
+		}
+		text = decoded
+	}
+	return false
+}
+
+type LocalSteer struct {
+	Mode string `json:"mode"`
+}
+
+type LocalSend struct {
+	From    string      `json:"from_session_id"`
+	To      string      `json:"to_session_id"`
+	Body    string      `json:"body"`
+	ReplyTo string      `json:"reply_to,omitempty"`
+	Ask     bool        `json:"ask,omitempty"`
+	Steer   *LocalSteer `json:"steer,omitempty"`
+}
+type LocalSent struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+}
+type LocalControl struct {
+	Kind      string `json:"kind"`
+	RequestID string `json:"request_id"`
+	MaxChars  int    `json:"max_chars"`
+}
+type LocalInboxItem struct {
+	FromHarness string        `json:"from_harness"`
+	CreatedAt   time.Time     `json:"created_at"`
+	Steer       *LocalSteer   `json:"steer,omitempty"`
+	ID          string        `json:"id"`
+	From        string        `json:"from_session_id"`
+	FromLabel   string        `json:"from_label"`
+	Body        string        `json:"body"`
+	ReplyTo     string        `json:"reply_to,omitempty"`
+	Ask         bool          `json:"ask,omitempty"`
+	Control     *LocalControl `json:"control,omitempty"`
+	// Label is built by mm (see package labels); clients print it as is.
+	Label string `json:"label,omitempty"`
+	seq   uint64
+}
+type LocalInboxPage struct {
+	Items  []LocalInboxItem `json:"items"`
+	Cursor string           `json:"cursor"`
+}
+type LocalMessageReceipt struct {
+	ID    string `json:"id"`
+	From  string `json:"from_session_id"`
+	To    string `json:"to_session_id"`
+	State string `json:"state"`
+}
+
+type LocalMessageEvent struct {
+	ID string `json:"id"`
+	To string `json:"to_session_id"`
+}
+
+var localMessageID = regexp.MustCompile(`^[A-Z2-7]{26}$`)
+
+const maxLocalPending = 256
+const localPageSize = 32
+
+func (s *localSessionState) signalInbox() { close(s.changed); s.changed = make(chan struct{}) }
+func (e *Engine) enqueueLocalLocked(from, to *localSessionState, item LocalInboxItem) error {
+	to.nextItem++
+	item.seq = to.nextItem
+	item.From, item.FromLabel, item.FromHarness = from.in.ID, from.in.Label, from.in.Harness
+	item.CreatedAt = e.opt.Now().UTC()
+	to.inbox = append(to.inbox, item)
+	if item.Control == nil {
+		if to.cursorKey == "" {
+			to.cursorKey = rand.Text()
+		}
+		if err := e.saveLocalInbox(to, to.inbox, to.issued, to.acked); err != nil {
+			to.inbox[len(to.inbox)-1] = LocalInboxItem{}
+			to.inbox = to.inbox[:len(to.inbox)-1]
+			to.nextItem--
+			return err
+		}
+	}
+	to.signalInbox()
+	e.Bus.Publish("local_message", LocalMessageEvent{item.ID, to.in.ID})
+	return nil
+}
+func (e *Engine) localPair(ctx context.Context, fromID, toID string) (from, to *localSessionState, err error) {
+	from, err = e.findSession(ctx, fromID)
+	if err != nil {
+		return
+	}
+	to, err = e.findSession(ctx, toID)
+	return
+}
+func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error) {
+	if strings.TrimSpace(in.Body) == "" || len(in.Body) > 8192 || strings.ContainsRune(in.Body, 0) || (in.ReplyTo != "" && !localMessageID.MatchString(in.ReplyTo)) {
+		return LocalSent{}, ErrSessionInput
+	}
+	if in.Steer != nil && in.Steer.Mode != "queue" && in.Steer.Mode != "interrupt" {
+		return LocalSent{}, ErrSessionInput
+	}
+	if localSecret(in.Body) {
+		return LocalSent{}, ErrLocalSecret
+	}
+	from, to, err := e.localPair(ctx, in.From, in.To)
+	if err != nil {
+		return LocalSent{}, err
+	}
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	if e.sessions.all[in.From] != from || e.sessions.all[in.To] != to {
+		return LocalSent{}, ErrSessionNotFound
+	}
+	if len(to.inbox) >= maxLocalPending {
+		return LocalSent{}, ErrSessionCapacity
+	}
+	id := rand.Text()
+	// Use the same opaque identifier format for messages and reply_to.
+	if err := e.enqueueLocalLocked(from, to, LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer}); err != nil {
+		return LocalSent{}, err
+	}
+	state := "queued"
+	if to.waiting > 0 {
+		state = "delivered"
+	}
+	return LocalSent{ID: id, State: state}, nil
+}
+func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Duration) (LocalInboxPage, error) {
+	s, err := e.findSession(ctx, id)
+	if err != nil {
+		return LocalInboxPage{}, err
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	timedOut := wait == 0
+	var after uint64
+	registered := false
+	defer func() {
+		if registered {
+			e.sessions.mu.Lock()
+			s.waiting--
+			e.sessions.waiting--
+			e.sessions.mu.Unlock()
+		}
+	}()
+	for {
+		e.sessions.mu.Lock()
+		if e.sessions.all[id] != s {
+			e.sessions.mu.Unlock()
+			return LocalInboxPage{}, ErrSessionNotFound
+		}
+		if cursor != "" {
+			var ok bool
+			after, ok = s.parseCursor(cursor)
+			if !ok {
+				e.sessions.mu.Unlock()
+				return LocalInboxPage{}, ErrSessionInput
+			}
+		}
+		seq := max(after, s.acked)
+		first := 0
+		for first < len(s.inbox) && s.inbox[first].seq <= seq {
+			first++
+		}
+		if first < len(s.inbox) || timedOut {
+			items := make([]LocalInboxItem, min(len(s.inbox)-first, localPageSize))
+			copy(items, s.inbox[first:])
+			for i := range items {
+				if items[i].Control == nil {
+					items[i].Label = labels.Local(items[i].ID, items[i].FromLabel, items[i].FromHarness, items[i].From, items[i].ReplyTo, items[i].Ask)
+				}
+			}
+			if len(items) > 0 {
+				seq = items[len(items)-1].seq
+			}
+			if seq > s.issued {
+				if s.cursorKey == "" {
+					s.cursorKey = rand.Text()
+				}
+				if err := e.saveLocalInbox(s, s.inbox, seq, s.acked); err != nil {
+					e.sessions.mu.Unlock()
+					return LocalInboxPage{}, err
+				}
+				s.issued = seq
+			}
+			page := LocalInboxPage{Items: items}
+			if s.cursorKey != "" {
+				page.Cursor = s.cursorKey + "." + strconv.FormatUint(seq, 10)
+			}
+			e.sessions.mu.Unlock()
+			return page, nil
+		}
+		if !registered {
+			if s.waiting >= 4 || e.sessions.waiting >= 256 {
+				e.sessions.mu.Unlock()
+				return LocalInboxPage{}, ErrSessionCapacity
+			}
+			e.sessions.waiting++
+			s.waiting++
+			registered = true
+		}
+		changed := s.changed
+		e.sessions.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return LocalInboxPage{}, ctx.Err()
+		case <-timer.C:
+			timedOut = true
+		case <-changed:
+		}
+	}
+}
+
+func (s *localSessionState) parseCursor(cursor string) (uint64, bool) {
+	prefix, raw, ok := strings.Cut(cursor, ".")
+	seq, err := strconv.ParseUint(raw, 10, 64)
+	return seq, ok && err == nil && prefix != "" && prefix == s.cursorKey && seq <= s.issued
+}
+
+func (e *Engine) AckLocal(ctx context.Context, id, cursor string) error {
+	s, err := e.findSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	if e.sessions.all[id] != s {
+		return ErrSessionNotFound
+	}
+	if cursor == "" {
+		return nil
+	}
+	seq, ok := s.parseCursor(cursor)
+	if !ok {
+		return ErrSessionInput
+	}
+	if seq <= s.acked {
+		return nil
+	}
+	n := 0
+	for n < len(s.inbox) && s.inbox[n].seq <= seq {
+		n++
+	}
+	if err := e.saveLocalInbox(s, s.inbox[n:], s.issued, seq); err != nil {
+		return err
+	}
+	s.acked = seq
+	for _, item := range s.inbox[:n] {
+		if item.Control == nil {
+			e.Bus.Publish("local_message_receipt", LocalMessageReceipt{item.ID, item.From, id, "delivered"})
+		}
+	}
+	clear(s.inbox[:n])
+	s.inbox = s.inbox[n:]
+	return nil
+}
+
+type LocalTranscriptRequest struct {
+	From     string `json:"from_session_id"`
+	To       string `json:"to_session_id"`
+	MaxChars int    `json:"max_chars"`
+}
+type TranscriptTurn struct {
+	Role string    `json:"role"`
+	At   time.Time `json:"at"`
+	Text string    `json:"text"`
+}
+type LocalTranscriptResult struct {
+	Turns []TranscriptTurn `json:"turns"`
+	Text  string           `json:"text"`
+}
+
+func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []TranscriptTurn) error {
+	if turns == nil || len(turns) > 20 {
+		return ErrSessionInput
+	}
+	for _, turn := range turns {
+		if strings.TrimSpace(turn.Role) == "" || !plainSessionField(turn.Role, 32) || turn.At.IsZero() || utf8.RuneCountInString(turn.Text) > 400 {
+			return ErrSessionInput
+		}
+	}
+	s, err := e.findSession(ctx, id)
+	if err != nil {
+		return err
+	}
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	if e.sessions.all[id] != s {
+		return ErrSessionNotFound
+	}
+	s.transcript = append(make([]TranscriptTurn, 0, len(turns)), turns...)
+	return nil
+}
+
+func transcriptExcerpt(turns []TranscriptTurn, limit int) LocalTranscriptResult {
+	first := len(turns)
+	for first > 0 && limit > 0 {
+		first--
+		limit -= utf8.RuneCountInString(turns[first].Text) + 1
+	}
+	excerpt := append(make([]TranscriptTurn, 0, len(turns)-first), turns[first:]...)
+	if limit < -1 {
+		excerpt[0].Text = clipChars(excerpt[0].Text, utf8.RuneCountInString(excerpt[0].Text)+limit+1)
+	}
+	lines := make([]string, len(excerpt))
+	for i, turn := range excerpt {
+		lines[i] = turn.Text
+	}
+	return LocalTranscriptResult{Turns: excerpt, Text: strings.Join(lines, "\n")}
+}
+
+type localTranscript struct {
+	id, itemID   string
+	from, target *localSessionState
+	deadline     time.Time
+	limit        int
+	result       chan transcriptResult
+}
+type transcriptResult struct {
+	text string
+	err  error
+}
+
+func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest) (LocalTranscriptResult, error) {
+	if in.MaxChars < 1 || in.MaxChars > 24000 {
+		return LocalTranscriptResult{}, ErrSessionInput
+	}
+	from, to, err := e.localPair(ctx, in.From, in.To)
+	if err != nil {
+		return LocalTranscriptResult{}, err
+	}
+	e.sessions.mu.Lock()
+	if e.sessions.all[in.From] != from || e.sessions.all[in.To] != to {
+		e.sessions.mu.Unlock()
+		return LocalTranscriptResult{}, ErrSessionNotFound
+	}
+	if to.transcript != nil {
+		out := transcriptExcerpt(to.transcript, in.MaxChars)
+		e.sessions.mu.Unlock()
+		return out, nil
+	}
+	if len(to.inbox) >= maxLocalPending || len(e.sessions.transcripts) >= maxLocalSessions {
+		e.sessions.mu.Unlock()
+		return LocalTranscriptResult{}, ErrSessionCapacity
+	}
+	req := &localTranscript{id: rand.Text(), itemID: rand.Text(), from: from, target: to, deadline: time.Now().Add(10 * time.Second), limit: in.MaxChars, result: make(chan transcriptResult, 1)}
+	if e.sessions.transcripts == nil {
+		e.sessions.transcripts = map[string]*localTranscript{}
+	}
+	e.sessions.transcripts[req.id] = req
+	_ = e.enqueueLocalLocked(from, to, LocalInboxItem{ID: req.itemID, Control: &LocalControl{Kind: "transcript", RequestID: req.id, MaxChars: in.MaxChars}})
+	e.sessions.mu.Unlock()
+	timer := time.NewTimer(time.Until(req.deadline))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		e.sessions.mu.Lock()
+		e.finishTranscriptLocked(req, transcriptResult{err: ErrTargetBusy})
+		e.sessions.mu.Unlock()
+	case <-ctx.Done():
+		e.sessions.mu.Lock()
+		e.finishTranscriptLocked(req, transcriptResult{err: ctx.Err()})
+		e.sessions.mu.Unlock()
+	case result := <-req.result:
+		return LocalTranscriptResult{Turns: []TranscriptTurn{}, Text: result.text}, result.err
+	}
+	result := <-req.result
+	return LocalTranscriptResult{Turns: []TranscriptTurn{}, Text: result.text}, result.err
+}
+func (e *Engine) finishTranscriptLocked(req *localTranscript, result transcriptResult) {
+	if e.sessions.transcripts[req.id] != req {
+		return
+	}
+	delete(e.sessions.transcripts, req.id)
+	s := req.target
+	for i, item := range s.inbox {
+		if item.ID == req.itemID {
+			copy(s.inbox[i:], s.inbox[i+1:])
+			last := len(s.inbox) - 1
+			s.inbox[last] = LocalInboxItem{}
+			s.inbox = s.inbox[:last]
+			break
+		}
+	}
+	req.result <- result
+}
+func (e *Engine) CompleteLocalTranscript(id, text string) {
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	req := e.sessions.transcripts[id]
+	if req == nil {
+		return
+	}
+	if !time.Now().Before(req.deadline) {
+		e.finishTranscriptLocked(req, transcriptResult{err: ErrTargetBusy})
+		return
+	}
+	e.finishTranscriptLocked(req, transcriptResult{text: clipChars(text, req.limit)})
+}

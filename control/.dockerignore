@@ -1,0 +1,8 @@
+*
+!*.go
+!go.mod
+!go.sum
+!schema.sql
+!mm-install/
+!mm-install/**
+!Dockerfile

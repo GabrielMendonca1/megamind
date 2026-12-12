@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/bye.output.schema.json",
+  "title": "bye result",
+  "type": "object",
+  "required": ["id"],
+  "properties": { "id": { "description": "Handoff id.", "$ref": "../common.schema.json#/$defs/recordId" } },
+  "additionalProperties": false
+}

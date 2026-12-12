@@ -1,0 +1,23 @@
+{
+  "contract": "megamind-mcp",
+  "version": "6.0.0",
+  "protocolVersion": "2025-03-26",
+  "serverVersion": "6",
+  "listed": {
+    "core": ["bye", "hello", "read", "reply", "send", "who"],
+    "legacy": ["handoff", "priorities_list", "projects_list", "request_create", "requests_list", "time_report"]
+  },
+  "hidden": {
+    "register_agent": { "substitute": "hello", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "list_agents": { "substitute": "who", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "chat_members": { "substitute": "who", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "send_message": { "substitute": "send", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "chat_post": { "substitute": "send", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "inbox": { "substitute": "read (cursor: \"\")", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "acknowledge": { "substitute": "read with the returned cursor", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "chat_read": { "substitute": "read with", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "request_update": { "substitute": "reply", "status": "deprecated", "removal": { "version": "7.0.0", "notBefore": "2027-06-01" } },
+    "can": { "substitute": null, "status": "compatibility no-op", "removal": { "version": "7.0.0", "notBefore": "2027-03-01" } },
+    "approval_request": { "substitute": null, "status": "compatibility no-op", "removal": { "version": "7.0.0", "notBefore": "2027-03-01" } }
+  }
+}

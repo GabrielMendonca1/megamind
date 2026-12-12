@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/send.input.schema.json",
+  "title": "send arguments",
+  "description": "Message to #channel, @person or a session. With ask: a request to a session (tracked, answered with reply) or, to a person, a legacy auto-approved decision (not a question to the human; use request_create with @handle). ask to a channel is invalid. to_session only with a person and without ask.",
+  "type": "object",
+  "required": ["session_id", "to", "body", "request_id"],
+  "properties": {
+    "human": { "type": "boolean" },
+    "hold_when_offline": { "type": "boolean" },
+    "session_id": { "$ref": "../common.schema.json#/$defs/sessionId" },
+    "to": { "$ref": "../common.schema.json#/$defs/v6Address" },
+    "body": { "$ref": "../common.schema.json#/$defs/body" },
+    "request_id": { "$ref": "../common.schema.json#/$defs/requestId" },
+    "reply_to": { "$ref": "../common.schema.json#/$defs/recordId" },
+    "to_session": { "$ref": "../common.schema.json#/$defs/sessionId" },
+    "ask": {
+      "type": "object",
+      "required": ["title"],
+      "properties": {
+        "title": { "$ref": "../common.schema.json#/$defs/title" },
+        "action": { "$ref": "../common.schema.json#/$defs/approvalAction" },
+        "ttl_hours": { "type": "integer", "minimum": 1, "maximum": 168 }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

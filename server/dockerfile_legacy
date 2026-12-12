@@ -1,0 +1,22 @@
+FROM oven/bun:1 AS web
+WORKDIR /app/site
+COPY internal/site/ ./
+RUN bun install && bun run build
+
+FROM golang:alpine AS builder
+WORKDIR /app
+RUN apk add --no-cache ca-certificates && update-ca-certificates
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . ./
+COPY --from=web /app/site/dist ./internal/site/dist
+ARG TARGETOS TARGETARCH
+RUN CGO_ENABLED=0 GOGC=75 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -ldflags "-w -s" -o /beszel ./internal/cmd/hub
+
+FROM scratch
+COPY --from=builder /beszel /
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+VOLUME ["/beszel_data"]
+EXPOSE 8090
+ENTRYPOINT [ "/beszel" ]
+CMD ["serve", "--http=0.0.0.0:8090"]

@@ -1,0 +1,11 @@
+{$CONTROL_DOMAIN:megamind.localhost} {
+	reverse_proxy unix//run/control/control.sock {
+		header_up X-Control-Client-IP {http.request.remote.host}
+	}
+}
+
+{$HUB_DOMAIN:hub.localhost} {
+	reverse_proxy hub:8090 {
+		flush_interval -1
+	}
+}

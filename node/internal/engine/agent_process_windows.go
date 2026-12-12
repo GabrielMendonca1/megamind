@@ -1,0 +1,87 @@
+//go:build windows
+
+package engine
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const processQueryLimitedInformation = 0x1000
+
+func groupAgent(*exec.Cmd) {} // taskkill follows the Windows process tree.
+
+func lookupProcess(ctx context.Context, pid int) (processInfo, error) {
+	proc, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
+	if err == syscall.Errno(87) { // ERROR_INVALID_PARAMETER: no such PID
+		return processInfo{}, os.ErrProcessDone
+	}
+	if err != nil {
+		return processInfo{}, err
+	}
+	defer syscall.CloseHandle(proc)
+	snapshot, err := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return processInfo{}, err
+	}
+	defer syscall.CloseHandle(snapshot)
+	entry := syscall.ProcessEntry32{Size: uint32(unsafe.Sizeof(syscall.ProcessEntry32{}))}
+	for err = syscall.Process32First(snapshot, &entry); err == nil; err = syscall.Process32Next(snapshot, &entry) {
+		if err := ctx.Err(); err != nil {
+			return processInfo{}, err
+		}
+		if entry.ProcessID != uint32(pid) {
+			continue
+		}
+		var birth, exit, kernel, user syscall.Filetime
+		if err := syscall.GetProcessTimes(proc, &birth, &exit, &kernel, &user); err != nil {
+			return processInfo{}, err
+		}
+		if exit != (syscall.Filetime{}) {
+			return processInfo{}, os.ErrProcessDone
+		}
+		return processInfo{parent: int(entry.ParentProcessID), birth: time.Unix(0, birth.Nanoseconds())}, nil
+	}
+	return processInfo{}, err
+}
+
+func reapAgent(cmd *exec.Cmd, mu *sync.Mutex, reaped *bool) {
+	_ = cmd.Wait()
+	mu.Lock()
+	*reaped = true
+	mu.Unlock()
+}
+
+func stopAgentTree(ctx context.Context, proc *os.Process, _ int) error {
+	root := os.Getenv("SystemRoot")
+	if !filepath.IsAbs(root) {
+		return errors.New("missing Windows system root for taskkill")
+	}
+	// Retain the original process handle while taskkill uses its numeric PID,
+	// so a concurrent Wait cannot allow that PID to be recycled.
+	var result error
+	if err := proc.WithHandle(func(handle uintptr) {
+		var birth, exit, kernel, user syscall.Filetime
+		result = syscall.GetProcessTimes(syscall.Handle(handle), &birth, &exit, &kernel, &user)
+		if result != nil {
+			return
+		}
+		if exit != (syscall.Filetime{}) {
+			result = os.ErrProcessDone
+			return
+		}
+		result = exec.CommandContext(ctx, filepath.Join(root, "System32", "taskkill.exe"),
+			"/PID", strconv.Itoa(proc.Pid), "/T", "/F").Run()
+	}); err != nil {
+		return err
+	}
+	return result
+}

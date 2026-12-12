@@ -1,0 +1,18 @@
+model = "gpt-5"
+
+# user comment kept
+[mcp_servers.node_repl]
+command = "node"
+args = ["repl.mjs"]
+
+[mcp_servers.node_repl.env]
+NODE_ENV = "production"
+
+[mcp_servers.megamind]
+command = "/Users/x/.local/bin/mm"
+args = ["mcp", "--harness", "codex"]
+env_vars = ["HOME", "USERPROFILE", "MEGAMIND_HOME"]
+
+
+[profiles.fast]
+model = "gpt-5-mini"

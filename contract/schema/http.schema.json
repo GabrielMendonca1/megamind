@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "http.schema.json",
+  "title": "Megamind HTTP v6: routes the MCP contract depends on",
+  "description": "Routes under /api/<tenant>. Every route requires a TLS connection, or a peer inside OMNI_TRUSTED_PROXY_CIDRS sending X-Forwarded-Proto: https; otherwise 403 forbidden. Errors use error.schema.json.",
+  "$defs": {
+    "sshIssuerPublic": {
+      "description": "GET /devices/ssh-ca (public over TLS). Pin out of band before trusting.",
+      "type": "object", "required": ["public_key"],
+      "properties": { "public_key": { "type": "string", "pattern": "^ssh-ed25519 " } }
+    },
+    "sshGrantRequest": {
+      "description": "POST /devices/ssh-cert (ordinary device bearer). No caller-selected key, principal, TTL or extensions.",
+      "type": "object", "required": ["target", "session_id"], "additionalProperties": false,
+      "properties": { "target": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" }, "session_id": { "type": "string", "minLength": 1 } }
+    },
+    "sshGrant": {
+      "type": "object", "required": ["certificate", "serial", "expires_unix"],
+      "properties": {
+        "certificate": { "type": "string", "minLength": 1 },
+        "serial": { "type": "integer", "minimum": 1 }, "expires_unix": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "projectsList": {
+      "description": "GET /projects?limit=&cursor= with Projects V1 enabled and a browser or device credential.",
+      "$ref": "tools/projects_list.output.schema.json"
+    },
+    "directoryGitHubConfig": {
+      "description": "Signed PUT /directory/github request.",
+      "type": "object",
+      "required": ["rev", "org", "org_id", "installation_id"],
+      "properties": {
+        "rev": { "type": "integer", "minimum": 1 },
+        "org": { "type": "string", "minLength": 1 },
+        "org_id": { "type": "integer", "minimum": 1 },
+        "installation_id": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "directoryGitHubToken": {
+      "description": "Signed PUT /directory/github/token request. The token is never returned.",
+      "type": "object",
+      "required": ["rev", "token", "expires_at"],
+      "properties": {
+        "rev": { "type": "integer", "minimum": 1 },
+        "token": { "type": "string", "minLength": 1, "description": "Write-only installation token." },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "initializeResult": {
+      "description": "POST /mcp method initialize. Stateless: no session is created.",
+      "type": "object",
+      "required": ["protocolVersion", "serverInfo", "capabilities"],
+      "properties": {
+        "protocolVersion": { "const": "2025-03-26" },
+        "serverInfo": {
+          "type": "object",
+          "required": ["name", "version"],
+          "properties": { "name": { "type": "string", "pattern": "-megamind$" }, "version": { "const": "6" } },
+          "additionalProperties": false
+        },
+        "capabilities": {
+          "description": "tools plus one object named after the tenant (omni, arca, ...) with the feature flags.",
+          "type": "object",
+          "required": ["tools", "resources", "extensions"],
+          "properties": {
+            "tools": { "type": "object" }, "resources": { "type": "object" },
+            "extensions": { "type": "object", "required": ["io.modelcontextprotocol/skills"], "properties": { "io.modelcontextprotocol/skills": { "type": "object" } } }
+          },
+          "additionalProperties": { "$ref": "#/$defs/tenantCapabilities" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "tenantCapabilities": {
+      "type": "object",
+      "required": ["core", "inbox_cursor", "user_requests"],
+      "properties": {
+        "core": { "const": 6 },
+        "inbox_cursor": { "const": true },
+        "user_requests": { "const": true },
+        "attachments": { "type": "boolean" },
+        "agent_last_prompt": { "type": "boolean" },
+        "agent_cwd": { "type": "boolean" },
+        "session_device": { "type": "boolean" },
+        "features": { "type": "array", "items": { "type": "string" } },
+        "chat_last_message": { "type": "boolean" },
+        "user_mentions": { "type": "boolean" },
+        "session_history": { "type": "boolean" },
+        "telemetry": { "type": "boolean" },
+        "direct_delivery": { "type": "boolean" }
+      },
+      "additionalProperties": { "type": "boolean" }
+    },
+    "toolsListResult": {
+      "description": "POST /mcp method tools/list. Names are sorted. Every tool stays callable whether listed or not.",
+      "type": "object",
+      "required": ["tools"],
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "description", "inputSchema"],
+            "properties": {
+              "name": { "type": "string" },
+              "description": { "type": "string" },
+              "inputSchema": {
+                "type": "object",
+                "required": ["type", "properties", "required", "additionalProperties"],
+                "properties": {
+                  "type": { "const": "object" },
+                  "properties": { "type": "object" },
+                  "required": { "type": "array", "items": { "type": "string" } },
+                  "additionalProperties": { "const": false }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "toolCallResult": {
+      "description": "POST /mcp method tools/call. The tool payload is JSON inside content[0].text; isError: true carries error.schema.json.",
+      "type": "object",
+      "required": ["content"],
+      "properties": {
+        "content": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["type", "text"],
+            "properties": { "type": { "const": "text" }, "text": { "type": "string" } },
+            "additionalProperties": false
+          }
+        },
+        "isError": { "const": true }
+      },
+      "additionalProperties": false
+    },
+    "enrollmentStart": {
+      "description": "POST /devices/enrollments {label, credential_hash: sha256 hex of the bearer the device chose}. No authentication; 5 per client IP per minute.",
+      "type": "object",
+      "required": ["enrollment_id", "user_code", "verification_uri", "expires_at", "poll_interval_seconds"],
+      "properties": {
+        "enrollment_id": { "type": "string" },
+        "user_code": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{12}$" },
+        "verification_uri": { "type": "string", "pattern": "^https?://[^/]+/devices/approve$" },
+        "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "poll_interval_seconds": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "enrollmentApprove": {
+      "description": "POST /devices/enrollments/approve {user_code, confirm: true} with the PocketBase token of the owning user.",
+      "type": "object",
+      "required": ["device_id", "status"],
+      "properties": { "device_id": { "type": "string" }, "status": { "const": "approved" } },
+      "additionalProperties": false
+    },
+    "enrollmentPoll": {
+      "description": "POST /devices/enrollments/{id}/poll with Authorization: Bearer <device credential>.",
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "type": "string", "enum": ["pending", "approved", "denied", "expired"] },
+        "device_id": { "type": "string" },
+        "device_expires_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    },
+    "rotateResult": {
+      "description": "POST /devices/rotate with the current device bearer. The old bearer stops working on every other route at once; repeating the call with the old bearer within 2 minutes, and before the new bearer is first used, returns the same credential. Limited to 30 calls per minute per IP and 5 per device.",
+      "type": "object",
+      "required": ["credential", "device_id", "expires_at"],
+      "properties": {
+        "credential": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "device_id": { "type": "string" },
+        "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" }
+      },
+      "additionalProperties": false
+    },
+    "userRequestItem": {
+      "description": "Item of GET /me/requests and body of POST /me/requests/{id}/reply.",
+      "allOf": [
+        { "$ref": "common.schema.json#/$defs/requestItem" },
+        {
+          "required": ["to_owner_name", "to_label"],
+          "properties": {
+            "to_owner_name": { "type": "string" },
+            "to_label": { "type": "string" },
+            "reply_via": {
+              "description": "Present in both the list and the reply response once a reply went through POST /me/requests/{id}/reply: session (PocketBase login) or device (device credential). It decides from.kind (human|agent) of the reply item the requester reads.",
+              "type": "string",
+              "enum": ["session", "device"]
+            }
+          }
+        }
+      ]
+    },
+    "userRequestList": {
+      "description": "GET /me/requests?box=inbox|outbox|all&status=&cursor=&limit=1..100, newest first.",
+      "type": "object",
+      "required": ["items", "next_cursor"],
+      "properties": {
+        "items": { "type": "array", "items": { "$ref": "#/$defs/userRequestItem" } },
+        "next_cursor": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    }
+  }
+}

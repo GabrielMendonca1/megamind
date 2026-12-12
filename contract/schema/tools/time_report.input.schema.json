@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/time_report.input.schema.json",
+  "title": "time_report arguments",
+  "description": "Legacy, listed, write: replace the daily totals of this device. Dates are UTC, within the last 90 days; each day names a catalog project by project_id or repo_key; one entry per (project, date).",
+  "type": "object",
+  "required": ["days"],
+  "properties": {
+    "days": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 400,
+      "items": {
+        "type": "object",
+        "required": ["date", "seconds"],
+        "anyOf": [{ "required": ["project_id"] }, { "required": ["repo_key"] }],
+        "properties": {
+          "date": { "type": "string", "format": "date" },
+          "project_id": { "$ref": "../common.schema.json#/$defs/projectId" },
+          "repo_key": { "type": "string", "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+){2}$" },
+          "seconds": { "type": "number", "minimum": 0, "maximum": 86400 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

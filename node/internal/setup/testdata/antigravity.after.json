@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "megamind": {
+      "command": "/Users/x/.local/bin/mm",
+      "args": [
+        "mcp",
+        "--harness",
+        "antigravity"
+      ]
+    }
+  }
+}

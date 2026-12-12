@@ -1,0 +1,20 @@
+model = "gpt-5"
+
+# user comment kept
+[mcp_servers.node_repl]
+command = "node"
+args = ["repl.mjs"]
+
+[mcp_servers.node_repl.env]
+NODE_ENV = "production"
+
+[mcp_servers.megamind]
+command = "node"
+args = ["/Users/x/ARCA/arca/bin/megamind-mcp.mjs", "--harness", "codex"]
+env_vars = ["MEGAMIND_CONFIG", "OMNI_MEGAMIND_CONFIG", "OMNI_MEGAMIND_TOKEN", "HOME", "USERPROFILE"]
+
+[mcp_servers.megamind.env]
+ARCA_MEGAMIND_HARNESS = "codex"
+
+[profiles.fast]
+model = "gpt-5-mini"

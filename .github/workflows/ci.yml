@@ -1,0 +1,57 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # Repository variable CI_RUNNER_SERVER holds a JSON runs-on value, e.g.
+    # ["self-hosted","macOS","megamind"]. Empty falls back to the hosted runner.
+    # See docs/ci-runners.md.
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_SERVER || '"ubuntu-24.04"') }}
+    timeout-minutes: 45
+    env:
+      GOTOOLCHAIN: go1.26.3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          # A self-hosted runner keeps its own module and build caches.
+          cache: ${{ vars.CI_RUNNER_SERVER == '' }}
+          cache-dependency-path: server/go.sum
+      - name: Build site
+        working-directory: server/internal/site
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Build, vet and test server
+        working-directory: server
+        run: |
+          go build ./...
+          go vet -tags=testing ./internal/hub/... ./internal/megamind/...
+          go test -tags=testing -p 2 ./internal/hub/... -run 'Omni|EmailCode|PasswordReset'
+          go test -tags=testing -p 2 -timeout 25m ./internal/megamind/...
+      - name: Contract tests (real hub binary)
+        # Reuses the site built above; builds the hub and runs contract/tests offline.
+        run: bash contract/run.sh
+      - name: Check shell scripts
+        shell: bash
+        run: |
+          for script in server/scripts/*.sh; do
+            bash -n "$script"
+            if [[ "$script" == server/scripts/megamind-owners-sync.sh ]]; then
+              # EXTRA_ALLOW is intentionally split into separate owners.
+              shellcheck --exclude=SC2086 "$script"
+            else
+              shellcheck "$script"
+            fi
+          done
+      - name: Test owners sync script
+        # Unprivileged stub harness; needs jq and ssh-keygen (preinstalled on ubuntu-24.04; a self-hosted runner also needs shellcheck).
+        run: bash server/scripts/tests/owners-sync-test.sh

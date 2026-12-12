@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "read.schema.json",
+  "title": "Megamind read envelopes",
+  "description": "Output of read. Three shapes: inbox with confirmed delivery (cursor sent, also empty), legacy inbox (no cursor: only items, auto-acknowledged by id) and conversation (with: only items).",
+  "$defs": {
+    "from": {
+      "description": "Author of an item. kind: agent (a session, or a request reply sent with a device credential), human (web login or chat as a person), system (Megamind itself, e.g. auto-approved legacy decisions).",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["human", "agent", "system"] },
+        "handle": { "type": "string" },
+        "label": { "type": "string" },
+        "session_id": { "$ref": "common.schema.json#/$defs/sessionId" },
+        "project_id": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "attachment": {
+      "type": "object",
+      "required": ["name", "size", "mime"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "size": { "type": "integer", "minimum": 0 },
+        "mime": { "type": "string" }
+      },
+      "additionalProperties": true
+    },
+    "item": {
+      "description": "from_owner_id and from_via attest only body. On a reply, ask.title is from the original request, not the author of the reply body.",
+      "type": "object",
+      "required": ["id", "kind", "from", "to", "body", "created_at"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/recordId" },
+        "author_kind": { "description": "Label field: who sent it.", "type": "string", "enum": ["person", "agent", "system"] },
+        "author_name": { "description": "Label field: the person (the sender, or the owner of the sending agent).", "type": "string" },
+        "author_label": { "description": "Label field: the sending agent's label.", "type": "string" },
+        "author_session": { "description": "Label field: the sending session.", "type": "string" },
+        "company": { "description": "Label field: tenant slug of this hub.", "type": "string" },
+        "project_id": { "description": "Label field: the project the item is about; absent when unscoped.", "type": "string" },
+        "title": { "description": "Label field: request or task title.", "type": "string" },
+        "reply_awaited": { "description": "Label field: a request whose reply is awaited (reply with the item id).", "type": "boolean" },
+        "kind": {
+          "description": "message: text (session message or chat); ask: a request addressed to this session; reply: an update of a request this session created; decision: legacy approval (always auto-approved).",
+          "type": "string",
+          "enum": ["message", "channel", "ask", "reply", "decision"]
+        },
+        "from": { "$ref": "#/$defs/from" },
+        "from_owner_id": { "$ref": "common.schema.json#/$defs/senderOwnerId" },
+        "from_via": { "$ref": "common.schema.json#/$defs/senderVia" },
+        "from_self": { "$ref": "common.schema.json#/$defs/fromSelf" },
+        "reply_ref": { "type": "string", "pattern": "^(chat|direct|request):[a-z0-9]{15}$" },
+        "repo": { "type": "string" },
+        "message": { "type": "object" },
+        "steer": {
+          "description": "Hub-supplied session_steer delivery mode; absent on ordinary messages.",
+          "type": "object",
+          "properties": { "mode": { "enum": ["queue", "interrupt"] } },
+          "required": ["mode"]
+        },
+        "parts": { "type": "array" },
+        "version": { "type": "integer", "minimum": 1 },
+        "generation": { "type": "integer", "minimum": 1 },
+        "to_kind": { "enum": ["session", "device", "actor", "channel"] },
+        "project": { "type": "string" },
+        "routed": { "enum": ["direct", "elected"] },
+        "to": {
+          "description": "Recipient of this item: the reading session id in the inbox; in a conversation #channel, @handle (or actor:pb:<id>) of the other side of a DM, or the session address.",
+          "type": "string",
+          "minLength": 1
+        },
+        "body": { "type": "string" },
+        "created_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "ask": {
+          "type": "object",
+          "required": ["title", "status"],
+          "properties": {
+            "title": { "type": "string" },
+            "status": { "type": "string", "enum": ["sent", "accepted", "declined", "in_progress", "done", "failed", "expired", "approved", "denied", "pending"] }
+          },
+          "additionalProperties": false
+        },
+        "attachments": { "type": "array", "items": { "$ref": "#/$defs/attachment" } },
+        "body_placeholder": { "type": "boolean" },
+        "explicit": { "type": "boolean" },
+        "handled": { "const": true },
+        "chat_kind": { "const": "channel" },
+        "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "notified_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "handled_at": { "$ref": "common.schema.json#/$defs/timestamp" },
+        "handled_by_session": { "$ref": "common.schema.json#/$defs/sessionId" },
+        "held": { "description": "Only on the author's conversation item when the chat post woke no session.", "const": true },
+        "held_reason": { "description": "Why the chat post did not enter a session inbox; it is still stored in the conversation.", "type": "string", "minLength": 1 },
+        "auto_approved": {
+          "description": "Only on decision items: the legacy approval was granted by Megamind, not by a person.",
+          "const": true
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "description": "held and held_reason appear together, only on a message.",
+          "anyOf": [
+            { "not": { "anyOf": [{ "required": ["held"] }, { "required": ["held_reason"] }] } },
+            { "properties": { "kind": { "const": "message" } }, "required": ["held", "held_reason"] }
+          ]
+        },
+        {
+          "description": "ask, reply and decision carry ask; message never does.",
+          "anyOf": [
+            { "properties": { "kind": { "enum": ["message", "channel"] } }, "not": { "required": ["ask"] } },
+            { "properties": { "kind": { "enum": ["ask", "reply", "decision"] } }, "required": ["ask"] }
+          ]
+        },
+        {
+          "description": "auto_approved only on a decision from system.",
+          "anyOf": [
+            { "not": { "required": ["auto_approved"] } },
+            { "properties": { "kind": { "const": "decision" }, "from": { "properties": { "kind": { "const": "system" } } } } }
+          ]
+        }
+      ]
+    },
+    "control": {
+      "type": "object",
+      "required": ["id", "kind", "action", "command_id"],
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/recordId" },
+        "kind": { "const": "control" },
+        "action": { "enum": ["close", "transcript"] },
+        "command_id": { "$ref": "common.schema.json#/$defs/recordId" },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+        "since": { "type": "string", "format": "date-time" },
+        "from_via": { "description": "Who queued it, always the session owner: through a granted OAuth client (oauth) or, from hub v8, one of the owner's device credentials (device).", "enum": ["oauth", "device"] },
+        "from_owner_id": { "description": "The account that queued it: the session owner.", "$ref": "common.schema.json#/$defs/recordId" },
+        "from_self": { "$ref": "common.schema.json#/$defs/fromSelf" }
+      },
+      "additionalProperties": false
+    },
+    "items": { "type": "array", "items": { "oneOf": [{ "$ref": "#/$defs/item" }, { "$ref": "#/$defs/control" }] } },
+    "cursor": {
+      "description": "Receipt of exactly the items returned. Empty string: nothing to confirm. Pass it back to read (or acknowledge) after processing the batch.",
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^$|^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$"
+    },
+    "confirmedInbox": {
+      "type": "object",
+      "required": ["items", "cursor"],
+      "properties": {
+        "items": { "$ref": "#/$defs/items" },
+        "cursor": { "$ref": "#/$defs/cursor" },
+        "waiting_for_project": {
+          "description": "Person items about a project in which none of the owner's sessions is live: held in the person's inbox. For a one-line notice to the person, never for the model.",
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+            "type": "object",
+            "required": ["kind", "id", "project_id", "company"],
+            "properties": {
+              "kind": { "type": "string", "enum": ["request", "message"] },
+              "id": { "type": "string" },
+              "project_id": { "type": "string" },
+              "company": { "type": "string" },
+              "title": { "type": "string" },
+              "author_name": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "itemsOnly": {
+      "description": "Legacy inbox read (no cursor argument) and conversation read (with).",
+      "type": "object",
+      "required": ["items"],
+      "properties": { "items": { "$ref": "#/$defs/items" } },
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [{ "$ref": "#/$defs/confirmedInbox" }, { "$ref": "#/$defs/itemsOnly" }]
+}

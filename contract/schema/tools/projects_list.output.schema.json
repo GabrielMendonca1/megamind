@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/projects_list.output.schema.json",
+  "title": "projects_list result",
+  "type": "object",
+  "required": ["items", "next_cursor"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "status", "repos", "synced_at"],
+        "properties": {
+          "id": { "$ref": "../common.schema.json#/$defs/projectId" },
+          "title": { "type": "string" },
+          "status": { "type": "string" },
+          "repos": { "description": "Repo keys host/owner/name.", "$ref": "../common.schema.json#/$defs/stringList" },
+          "source": { "enum": ["github", "manual"] },
+          "repo_keys": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9.-]+(/[a-z0-9._-]+){2}$", "maxLength": 200 } },
+          "synced_at": { "$ref": "../common.schema.json#/$defs/timestamp" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "next_cursor": { "description": "Id of the last item when more remain, else null.", "anyOf": [{ "type": "null" }, { "$ref": "../common.schema.json#/$defs/projectId" }] }
+  },
+  "additionalProperties": false
+}

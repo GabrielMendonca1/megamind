@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/requests_list.output.schema.json",
+  "title": "requests_list result",
+  "type": "object",
+  "required": ["items", "next_cursor"],
+  "properties": {
+    "items": { "type": "array", "items": { "$ref": "../common.schema.json#/$defs/requestItem" } },
+    "next_cursor": { "description": "Always null: no pagination.", "type": "null" }
+  },
+  "additionalProperties": false
+}

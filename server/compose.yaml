@@ -1,0 +1,90 @@
+name: omni-mainframe
+services:
+  hub:
+    build:
+      context: .
+      target: hub
+    image: omni-mainframe:local
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "/beszel", "health", "--url", "http://127.0.0.1:8090"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    ports:
+      - "127.0.0.1:8090:8090"
+    env_file:
+      # .env (0600, não versionado). Além de USER_PASSWORD, o Megamind lê:
+      #   OMNI_EMAIL_CODE_LOGIN=true        liga o login por código de e-mail (exige SMTP configurado)
+      #   OMNI_DESKTOP_UPDATES_DIR=/desktop-updates   diretório servido em /api/omni/desktop/updates
+      #   OMNI_DESKTOP_PUBLISH_TOKEN=       token do CI que publica instaladores (PUT); vazio desliga o upload
+      #   OMNI_GITHUB_ORG=omni-ogtech
+      #   MEGAMIND_SSH_HOST=hub.example.com
+      #   OMNI_GITHUB_TOKEN=                leitura de STATUS.md/contexto dos repos (opcional)
+      #   OMNI_ALLOW_LOCAL_HTTP=            só para teste em loopback; não usar em produção
+      # Nunca versionar valores: tudo fica apenas no .env da VM.
+      - .env
+    environment:
+      # Origem pública: base dos links de matrícula (/devices/approve) e do e-mail de código.
+      MEGAMIND_TENANT: ${MEGAMIND_TENANT:-omni}
+      APP_URL: https://mainframe.ogtecnologia.com.br
+      # OAuth MCP só é habilitado com esta URL pública explícita.
+      OMNI_PUBLIC_URL: https://mainframe.ogtecnologia.com.br
+      OMNI_OAUTH_REDIRECT_ALLOWLIST: https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://mainframe.ogtecnologia.com.br/megamind/oauth/hub-callback,https://mainframe.ogtecnologia.com.br/pessoal/oauth/hub-callback
+      # O Caddy (network_mode: host) chega ao hub pelo gateway da rede `edge` abaixo; o hub só
+      # aceita X-Forwarded-Proto/For desse endereço. Sub-rede fixa = gateway determinístico.
+      OMNI_TRUSTED_PROXY_CIDRS: 172.30.0.1/32
+      # Catálogo de projetos: clone read-only de omni-ogtech/omni em /opt/omni-projects/repo,
+      # atualizado por /etc/cron.d/omni-projects-pull.
+      OMNI_PROJECTS_FILE: /omni-projects/projects.json
+    networks:
+      - edge
+    volumes:
+      - hub_data:/beszel_data
+      - agent_socket:/beszel_socket
+      # Instaladores do Prometheus servidos em /api/omni/desktop/updates/<canal>/<arquivo>
+      # (exige OMNI_DESKTOP_UPDATES_DIR=/desktop-updates no .env).
+      - desktop_updates:/desktop-updates
+      - /opt/omni-projects/repo:/omni-projects:ro
+    cpus: 1.0
+    mem_limit: 768m
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+  agent:
+    build:
+      context: .
+      target: agent
+    image: omni-mainframe-agent:local
+    profiles: [monitoring]
+    restart: unless-stopped
+    network_mode: host
+    env_file:
+      - agent.env
+    environment:
+      LISTEN: /beszel_socket/beszel.sock
+      HUB_URL: http://127.0.0.1:8090
+    volumes:
+      - agent_data:/var/lib/beszel-agent
+      - agent_socket:/beszel_socket
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    cpus: 0.5
+    mem_limit: 256m
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  hub_data:
+  agent_data:
+  agent_socket:
+  # Instaladores do Prometheus publicados pelo CI (PUT com OMNI_DESKTOP_PUBLISH_TOKEN).
+  desktop_updates:
+networks:
+  edge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1

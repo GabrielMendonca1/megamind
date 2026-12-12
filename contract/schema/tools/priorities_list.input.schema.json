@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tools/priorities_list.input.schema.json",
+  "title": "priorities_list arguments",
+  "description": "Legacy, listed: no arguments.",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}

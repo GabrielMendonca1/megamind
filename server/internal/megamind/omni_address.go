@@ -1,0 +1,288 @@
+package megamind
+
+import (
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// v6 addressing: one string, resolved here. The clients (Pi, Claude/Codex and
+// the desktop app) only forward what the human typed, so the rule exists once.
+//
+// Order: #channel, @handle, full session id, hex prefix (>= 6), session label
+// (case-insensitive), and the v5 legacy forms device:<id> / actor:pb:<id>.
+const omniAddressPrefixMin = 6
+
+var omniHexPrefix = regexp.MustCompile(`^[0-9a-fA-F]{6,32}$`)
+
+// omniTarget is a resolved address. Exactly one of channel/user/agent is set,
+// except for the legacy device form, which only carries deviceID.
+type omniTarget struct {
+	kind     string // channel | person | session | device
+	channel  string
+	user     *core.Record
+	agent    *core.Record
+	deviceID string
+}
+
+// descriptor is the `to` object of a send response.
+func (t omniTarget) descriptor(app core.App) map[string]any {
+	out := map[string]any{"kind": t.kind}
+	switch t.kind {
+	case "channel":
+		out["label"] = "#" + t.channel
+	case "person":
+		handle := omniChatHandleOf(app, t.user)
+		out["label"] = omniOwnerName(t.user)
+		if handle != "" {
+			out["handle"] = handle
+			out["label"] = "@" + handle
+		}
+	case "session":
+		out["label"] = t.agent.GetString("label")
+		out["session_id"] = t.agent.GetString("session_id")
+		if owner, err := app.FindRecordById("users", t.agent.GetString("owner")); err == nil {
+			if handle := omniChatHandleOf(app, owner); handle != "" {
+				out["handle"] = handle
+			}
+		}
+	case "device":
+		out["label"] = "device:" + t.deviceID
+	}
+	return out
+}
+
+// omniRecentSessions lists the open sessions of one person inside the one-hour
+// presence window, newest first. Shared by chat_members (v5) and who (v6).
+func omniRecentSessions(app core.App, ownerID string, now time.Time) []*core.Record {
+	records, err := app.FindRecordsByFilter("mm_agents", "owner = {:o} && closed = false && last_seen >= {:since} && harness != 'mcp'", "-last_seen", omniListLimit, 0,
+		dbx.Params{"o": ownerID, "since": omniDate(now.Add(-omniRecentWindow))})
+	if err != nil {
+		return nil
+	}
+	return records
+}
+
+// omniRecentSessionsByOwner is omniRecentSessions for every owner of the
+// tenant in one query: each owner keeps up to omniListLimit sessions, newest
+// first, however many sessions other owners have.
+func omniRecentSessionsByOwner(app core.App, now time.Time) map[string][]*core.Record {
+	byOwner := map[string][]*core.Record{}
+	var records []*core.Record
+	err := app.RecordQuery("mm_agents").Where(dbx.NewExp(`id IN (
+  SELECT id FROM (
+    SELECT id, ROW_NUMBER() OVER (PARTITION BY owner ORDER BY last_seen DESC, id) AS position
+    FROM mm_agents WHERE closed = false AND last_seen >= {:since} AND harness != 'mcp'
+  ) WHERE position <= {:limit}
+ )`, dbx.Params{"since": omniDate(now.Add(-omniRecentWindow)), "limit": omniListLimit})).
+		OrderBy("last_seen DESC", "id").All(&records)
+	if err != nil {
+		return byOwner
+	}
+	for _, r := range records {
+		owner := r.GetString("owner")
+		byOwner[owner] = append(byOwner[owner], r)
+	}
+	return byOwner
+}
+
+// omniPreloadDeviceLabels loads device labels in a single batch query.
+func omniPreloadDeviceLabels(app core.App, sessionsByOwner map[string][]*core.Record) map[string]string {
+	labels := map[string]string{}
+	seen := map[string]bool{}
+	ids := make([]string, 0, 16)
+	for _, list := range sessionsByOwner {
+		for _, a := range list {
+			id := a.GetString("device")
+			if id != "" && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+				labels[id] = ""
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return labels
+	}
+	if devs, err := app.FindRecordsByIds("mm_devices", ids); err == nil {
+		for _, d := range devs {
+			labels[d.Id] = d.GetString("label")
+		}
+	}
+	return labels
+}
+
+// omniOrgAccessMap loads all org-access snapshots in one query to avoid N+1.
+func omniOrgAccessMap(app core.App) map[string]*core.Record {
+	out := map[string]*core.Record{}
+	if rs, err := app.FindAllRecords("mm_org_access"); err == nil {
+		for _, r := range rs {
+			out[r.GetString("user")] = r
+		}
+	}
+	return out
+}
+
+// omniSessionDeviceLabel reads the current label, caching it per directory response.
+// A missing device record leaves the label empty without hiding the session.
+func omniSessionDeviceLabel(app core.App, labels map[string]string, deviceID string) string {
+	if label, ok := labels[deviceID]; ok {
+		return label
+	}
+	label := ""
+	if deviceID != "" {
+		if device, err := app.FindRecordById("mm_devices", deviceID); err == nil {
+			label = device.GetString("label")
+		}
+	}
+	labels[deviceID] = label
+	return label
+}
+
+// omniAddressCandidates is the set a prefix or a label may match: the sessions
+// `who` would list (last hour), minus the desktop presence (it executes
+// nothing) and minus the sessions closed by `bye`.
+func omniAddressCandidates(app core.App, now time.Time) []*core.Record {
+	records, err := app.FindRecordsByFilter("mm_agents", "last_seen >= {:since} && hidden = false && harness != 'mcp'", "-last_seen", omniListLimit, 0,
+		dbx.Params{"since": omniDate(now.Add(-omniRecentWindow))})
+	if err != nil {
+		return nil
+	}
+	out := make([]*core.Record, 0, len(records))
+	for _, r := range records {
+		if omniChatIsDesktop(r) || r.GetBool("closed") {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// omniAddressConflict turns an ambiguous match into the contract failure, with
+// the candidates the human has to choose between.
+func omniAddressConflict(app core.App, matches []*core.Record, now time.Time) *omniFailure {
+	candidates := make([]map[string]any, 0, len(matches))
+	for _, r := range matches {
+		owner := r.GetString("owner_name")
+		if user, err := app.FindRecordById("users", r.GetString("owner")); err == nil {
+			if handle := omniChatHandleOf(app, user); handle != "" {
+				owner = handle
+			}
+		}
+		candidates = append(candidates, map[string]any{"session_id": r.GetString("session_id"),
+			"label": r.GetString("label"), "owner": owner, "status": omniSessionStatus(r, now)})
+	}
+	f := omniFail("conflict")
+	f.Detail = map[string]any{"candidates": candidates}
+	return f
+}
+
+// omniSessionStatus is the v6 vocabulary of presence: working (in use), idle
+// (open and waiting) and closed (gone, still listed for an hour).
+func omniSessionStatus(r *core.Record, now time.Time) string {
+	if r.GetBool("closed") {
+		return "closed"
+	}
+	switch omniAgentStatus(r, now) {
+	case "active":
+		return "working"
+	case "idle":
+		return "idle"
+	}
+	return "closed"
+}
+
+// omniResolve maps one address string to its destination.
+func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return nil, omniFail("invalid_request")
+	}
+	now := time.Now()
+	switch {
+	case strings.HasPrefix(address, "#"):
+		channel := strings.ToLower(strings.TrimPrefix(address, "#"))
+		if channel != omniChatChannel() {
+			return nil, omniLookupMiss("group", address) // the group channel is the only one
+		}
+		return &omniTarget{kind: "channel", channel: omniChatChannel()}, nil
+	case strings.HasPrefix(address, "@"):
+		user, f := omniChatUserByHandle(s.app, address)
+		if f != nil {
+			return nil, f
+		}
+		return &omniTarget{kind: "person", user: user}, nil
+	case omniActorAddress.MatchString(address):
+		user, err := s.app.FindRecordById("users", strings.TrimPrefix(address, "actor:pb:"))
+		if err != nil {
+			return nil, omniLookupMiss("actor", address)
+		}
+		if _, f := omniCurrentUser(s.app, user.Id); f != nil {
+			return nil, omniLookupMiss("actor", address)
+		}
+		return &omniTarget{kind: "person", user: user}, nil
+	case omniDeviceAddress.MatchString(address):
+		id := strings.TrimPrefix(address, "device:")
+		device, err := s.app.FindRecordById("mm_devices", id)
+		if err != nil || omniDeviceStatus(device) != "active" {
+			return nil, omniLookupMiss("device", address)
+		}
+		return &omniTarget{kind: "device", deviceID: id}, nil
+	case omniUUID.MatchString(strings.ToLower(address)):
+		// A full id is explicit: it reaches the session whatever its presence is.
+		agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": strings.ToLower(address)})
+		if err != nil || agent.GetBool("hidden") {
+			return nil, omniLookupMiss("session", address)
+		}
+		return &omniTarget{kind: "session", agent: agent}, nil
+	}
+	candidates := omniAddressCandidates(s.app, now)
+	if compact := strings.ReplaceAll(address, "-", ""); omniHexPrefix.MatchString(compact) && len(compact) >= omniAddressPrefixMin {
+		matches := []*core.Record{}
+		for _, r := range candidates {
+			if strings.HasPrefix(strings.ReplaceAll(r.GetString("session_id"), "-", ""), strings.ToLower(compact)) {
+				matches = append(matches, r)
+			}
+		}
+		if len(matches) > 1 {
+			return nil, omniAddressConflict(s.app, matches, now)
+		}
+		if len(matches) == 1 {
+			return &omniTarget{kind: "session", agent: matches[0]}, nil
+		}
+		return nil, omniLookupMiss("session", address)
+	}
+	matches := []*core.Record{}
+	for _, r := range candidates {
+		if strings.EqualFold(strings.TrimSpace(r.GetString("label")), address) {
+			matches = append(matches, r)
+		}
+	}
+	if len(matches) > 1 {
+		return nil, omniAddressConflict(s.app, matches, now)
+	}
+	if len(matches) == 1 {
+		return &omniTarget{kind: "session", agent: matches[0]}, nil
+	}
+	return nil, omniLookupMiss("session", address)
+}
+
+// Only a known, addressable closed session can fall back. An unknown or
+// hidden UUID remains a lookup miss and cannot reveal its owner.
+func omniClosedSessionOwner(s omniScope, session string) (string, *omniFailure) {
+	a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	if err != nil {
+		return "", omniLookupMiss("session", session)
+	}
+	if !a.GetBool("closed") {
+		return "", nil
+	}
+	owner := a.GetString("owner")
+	if _, f := omniCurrentUser(s.app, owner); f != nil {
+		return "", f
+	}
+	return owner, nil
+}
