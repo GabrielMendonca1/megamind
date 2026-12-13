@@ -30,6 +30,14 @@ func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (m
 	}
 	defer lease.Close()
 
+	if method == "tools/call" {
+		if p, ok := params.(mcp.CallParams); ok {
+			if held, ok := e.maybeHoldOutbox(ctx, slug, lease, p); ok {
+				return held, nil
+			}
+		}
+	}
+
 	reply, err := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, method, params)
 	var status mcp.HubHTTPError
 	if errors.As(err, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {

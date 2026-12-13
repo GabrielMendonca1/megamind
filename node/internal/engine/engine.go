@@ -72,6 +72,8 @@ type Options struct {
 	// OnboardHome and OnboardFS override the local scan inputs in tests.
 	OnboardHome string
 	OnboardFS   OnboardFS
+	// OutboxHold overrides the default 30 s auto-reply hold window in tests.
+	OutboxHold time.Duration
 }
 
 // Engine owns the state of one MEGAMIND_HOME root.
@@ -96,6 +98,7 @@ type Engine struct {
 	sessions   sessionStore
 	delivery   deliveryState
 	proxies    hubProxies
+	outbox     outboxStore
 	autostart  autostartCache
 	agentPaths sync.Mutex                   // serializes headless launches with onboarding renames
 	onboard    map[string]*savedOnboardPlan // guarded by op
@@ -1036,6 +1039,7 @@ func (e *Engine) Run(ctx context.Context) {
 	go func() { defer close(sweepDone); e.runSessionSweep(ctx) }()
 	defer func() { <-sweepDone }()
 	defer e.bg.Wait()
+	defer e.stopOutboxTimers()
 	defer e.runners.stopAll()
 	delay := time.Duration(0)
 	for {

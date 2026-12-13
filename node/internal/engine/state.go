@@ -19,11 +19,14 @@ type State struct {
 	Accounts map[string]*Account `json:"accounts"`
 	// Pending are bearers awaiting devices/self/revoke (contract §6
 	// "revogação pendente"). The bearer is in the vault under Key.
-	Pending   []*Pending            `json:"pending"`
-	ScanRoots []string              `json:"scan_roots,omitempty"`
+	Pending   []*Pending `json:"pending"`
+	ScanRoots []string   `json:"scan_roots,omitempty"`
 	// Passes are temporary Space-scoped guest credentials joined across any hub
 	// domain via `mm join` / `POST /v1/passes/join`. Bearers live only in the vault.
 	Passes map[string]*SpacePass `json:"passes,omitempty"`
+	// OutboxAuto controls whether cross-person agent replies auto-send after
+	// the hold window (default true when nil).
+	OutboxAuto *bool `json:"outbox_auto,omitempty"`
 }
 
 // SpacePass is a temporary guest credential scoped to a single Space on any hub.

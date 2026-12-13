@@ -188,6 +188,7 @@ func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	s.sessionRoutes(m)
 	s.personRoutes(m)
+	s.outboxRoutes(m)
 	e := s.E
 	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, e.Status())
