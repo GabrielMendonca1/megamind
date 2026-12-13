@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -33,7 +34,8 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(layout.State, "outbox.json"))
-	if err != nil || info.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits; fsx applies its own ACL there.
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("outbox file: %v %v", info, err)
 	}
 
