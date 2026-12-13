@@ -346,6 +346,11 @@ func (s *site) authorizeConfirm(w http.ResponseWriter, r *http.Request) {
 	dest.RawQuery = url.Values{"code": {code}, "state": {state}}.Encode()
 	http.Redirect(w, r, dest.String(), 303)
 }
+
+// refreshReuseGrace is how long a just-rotated refresh token may be replayed
+// once (lost response) before reuse revokes the family.
+const refreshReuseGrace = 60
+
 func (s *site) token(w http.ResponseWriter, r *http.Request) {
 	form(r)
 	if r.URL.RawQuery != "" {
@@ -401,20 +406,29 @@ func (s *site) token(w http.ResponseWriter, r *http.Request) {
 			family = secret(16)
 			exec(tx, `INSERT INTO families(id,account,client) VALUES(?,?,?)`, family, a.ID, client)
 		case "refresh_token":
-			var exp int64
+			var exp, spentAt int64
 			var spent, revoked bool
 			old := hash(get("refresh_token"))
-			if !scan(tx.QueryRow(`SELECT t.family,t.expires_at,t.spent,f.revoked FROM refresh_tokens t JOIN families f ON f.id=t.family WHERE t.hash=? AND f.client=?`, old, client), &family, &exp, &spent, &revoked) || revoked {
+			if !scan(tx.QueryRow(`SELECT t.family,t.expires_at,t.spent,t.spent_at,f.revoked FROM refresh_tokens t JOIN families f ON f.id=t.family WHERE t.hash=? AND f.client=?`, old, client), &family, &exp, &spent, &spentAt, &revoked) || revoked {
 				return
 			}
 			if spent {
-				exec(tx, `UPDATE families SET revoked=1 WHERE id=?`, family)
-				return
+				// A client whose rotation response was lost (connection reset)
+				// retries with the token it still holds. Within a short window,
+				// and only while its successor was never presented, replace that
+				// unused successor instead of revoking the whole family. Any
+				// other reuse is treated as theft.
+				if spentAt <= 0 || now-spentAt > refreshReuseGrace || exp <= now || count(tx, `SELECT count(*) FROM refresh_tokens WHERE family=? AND spent=1 AND hash<>? AND spent_at>=?`, family, old, spentAt) > 0 {
+					exec(tx, `UPDATE families SET revoked=1 WHERE id=?`, family)
+					return
+				}
+				exec(tx, `UPDATE refresh_tokens SET spent=1,spent_at=? WHERE family=? AND spent=0`, spentAt, family)
+				break
 			}
 			if exp <= now {
 				return
 			}
-			exec(tx, `UPDATE refresh_tokens SET spent=1 WHERE hash=?`, old)
+			exec(tx, `UPDATE refresh_tokens SET spent=1,spent_at=? WHERE hash=?`, now, old)
 		}
 		exec(tx, `INSERT INTO refresh_tokens(hash,family,expires_at) VALUES(?,?,?)`, hash(refresh), family, now+browserAge)
 		exec(tx, `INSERT INTO access_tokens VALUES(?,?,?)`, hash(access), family, now+900)

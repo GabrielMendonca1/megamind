@@ -68,6 +68,10 @@ func openSite(path string, s site) (*site, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = migrateRefreshSpentAt(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s.db = db
 	s.readDB, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)")
 	if err != nil {
@@ -340,4 +344,15 @@ func siteOrigin(v string) (*url.URL, error) {
 		return nil, fmt.Errorf("expected a bare HTTPS origin")
 	}
 	return u, nil
+}
+
+// migrateRefreshSpentAt adds refresh_tokens.spent_at (rotation time, used by
+// the lost-response grace window) to databases created before it existed.
+func migrateRefreshSpentAt(db *sql.DB) error {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pragma_table_info('refresh_tokens') WHERE name='spent_at'`).Scan(&n); err != nil || n > 0 {
+		return err
+	}
+	_, err := db.Exec(`ALTER TABLE refresh_tokens ADD COLUMN spent_at INTEGER NOT NULL DEFAULT 0`)
+	return err
 }

@@ -383,6 +383,21 @@ func TestAppOIDCAndRefreshFamilies(t *testing.T) {
 	if next["refresh_token"] == first["refresh_token"] {
 		t.Fatal("refresh not rotated")
 	}
+	// A lost rotation response: replaying the old token within the grace
+	// window replaces the unused successor instead of revoking the family.
+	retried := f.token(refresh)
+	status(t, retried, 200)
+	retry := parse[map[string]any](t, retried)
+	stale := url.Values{"grant_type": {"refresh_token"}, "client_id": {appClient}, "refresh_token": {next["refresh_token"].(string)}}
+	status(t, f.api("GET", "/me", access(next), ""), 200)
+	// The replaced successor is now spent; presenting it is theft.
+	errorCode(t, f.token(stale), 400, "invalid_grant")
+	status(t, f.api("GET", "/me", access(retry), ""), 401)
+	// A fresh family: reuse after the grace window revokes it.
+	first = f.authenticate(t, b, appClient, loopback)
+	refresh.Set("refresh_token", first["refresh_token"].(string))
+	next = parse[map[string]any](t, f.token(refresh))
+	f.clock.Add(refreshReuseGrace + 1)
 	errorCode(t, f.token(refresh), 400, "invalid_grant")
 	for _, token := range []string{access(first), access(next)} {
 		status(t, f.api("GET", "/me", token, ""), 401)
@@ -509,5 +524,28 @@ func TestProductionSMTPRequiresRelay(t *testing.T) {
 	}
 	if _, err := loadSMTP(); err == nil {
 		t.Fatal("accepted world-readable password file")
+	}
+}
+
+func TestRefreshSpentAtMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`CREATE TABLE refresh_tokens (hash TEXT PRIMARY KEY, family TEXT NOT NULL, expires_at INTEGER NOT NULL, spent INTEGER NOT NULL DEFAULT 0); INSERT INTO refresh_tokens VALUES('h','f',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	for range 2 { // idempotent
+		s, err := openSite(path, site{issuer: issuer})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var at int64
+		if err := s.db.QueryRow(`SELECT spent_at FROM refresh_tokens WHERE hash='h'`).Scan(&at); err != nil || at != 0 {
+			t.Fatal(at, err)
+		}
+		s.close()
 	}
 }
