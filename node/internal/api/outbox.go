@@ -44,6 +44,11 @@ func (s *Server) outboxRoutes(m *http.ServeMux) {
 			fail(w, 404, "not_found", err)
 			return
 		}
+		var refused *engine.OutboxHubError
+		if errors.As(err, &refused) {
+			writeJSON(w, 409, map[string]any{"error": "hub_rejected", "message": err.Error(), "hub": refused})
+			return
+		}
 		if err != nil {
 			fail(w, 502, "hub_unavailable", err)
 			return

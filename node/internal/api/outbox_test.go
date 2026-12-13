@@ -127,6 +127,7 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 
 	var mu sync.Mutex
 	var hubReplies []map[string]any
+	sentAccepted := false
 	openRequests := []map[string]any{
 		{
 			"id":              "req_other_1",
@@ -145,6 +146,18 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 			"title":           "Revisar PR",
 			"from_owner":      "user_bernardo",
 			"from_owner_name": "Bernardo",
+		},
+		{
+			"id":              "req_sent",
+			"title":           "Ainda nao aceito",
+			"from_owner":      "user_danilo",
+			"from_owner_name": "Danilo",
+		},
+		{
+			"id":              "req_reject",
+			"title":           "Hub recusa",
+			"from_owner":      "user_danilo",
+			"from_owner_name": "Danilo",
 		},
 		{
 			"id":              "req_other_3",
@@ -182,7 +195,28 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 				}
 				_ = json.NewDecoder(r.Body).Decode(&rpc)
 				if rpc.Method == "tools/call" && rpc.Params.Name == "reply" {
+					id, _ := rpc.Params.Arguments["id"].(string)
+					st, _ := rpc.Params.Arguments["status"].(string)
+					conflict := func(allowed []string) {
+						_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{
+							"isError": true,
+							"content": []map[string]any{{"type": "text", "text": mustJSON(map[string]any{"error": map[string]any{"code": "conflict", "message": "Cannot change request status", "detail": map[string]any{"allowed": allowed}}})}},
+						}})
+					}
 					mu.Lock()
+					if id == "req_reject" && st != "accepted" {
+						mu.Unlock()
+						conflict([]string{"done"})
+						return
+					}
+					if id == "req_sent" && (st == "done" || st == "failed") && !sentAccepted {
+						mu.Unlock()
+						conflict([]string{"accepted", "declined"})
+						return
+					}
+					if id == "req_sent" && st == "accepted" {
+						sentAccepted = true
+					}
 					hubReplies = append(hubReplies, rpc.Params.Arguments)
 					mu.Unlock()
 					_ = json.NewEncoder(w).Encode(map[string]any{
@@ -350,4 +384,45 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 		t.Fatalf("discarded draft reached hub: %+v", hubReplies)
 	}
 	mu.Unlock()
+
+	// 7. A final reply to a never-accepted request: mm accepts first, then sends.
+	callMCPReply(t, c, sid, "req_sent", "done", "feito sem aceitar antes")
+	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
+	_ = json.Unmarshal(raw, &ob)
+	if len(ob.Items) != 1 || ob.Items[0].RequestID != "req_sent" {
+		t.Fatalf("expected req_sent held, got %+v", ob)
+	}
+	code, raw = doAPIJSON(t, c, http.MethodPost, "/v1/outbox/"+ob.Items[0].ID+"/send", map[string]any{})
+	if code != 200 || !strings.Contains(string(raw), "feito sem aceitar antes") {
+		t.Fatalf("send after auto-accept %d: %s", code, raw)
+	}
+	mu.Lock()
+	n := len(hubReplies)
+	if n != 6 || hubReplies[4]["status"] != "accepted" || hubReplies[5]["status"] != "done" {
+		t.Fatalf("expected accepted then done, got %+v", hubReplies)
+	}
+	mu.Unlock()
+
+	// 8. A hub refusal never loses the reply: 409 and the draft stays held.
+	callMCPReply(t, c, sid, "req_reject", "done", "nao pode")
+	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
+	_ = json.Unmarshal(raw, &ob)
+	if len(ob.Items) != 1 {
+		t.Fatalf("expected req_reject held, got %+v", ob)
+	}
+	rid := ob.Items[0].ID
+	code, raw = doAPIJSON(t, c, http.MethodPost, "/v1/outbox/"+rid+"/send", map[string]any{})
+	if code != 409 || !strings.Contains(string(raw), `"hub_rejected"`) || !strings.Contains(string(raw), `"conflict"`) {
+		t.Fatalf("expected 409 hub_rejected, got %d: %s", code, raw)
+	}
+	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
+	_ = json.Unmarshal(raw, &ob)
+	if len(ob.Items) != 1 || ob.Items[0].ID != rid || ob.Items[0].SendAt != nil {
+		t.Fatalf("refused draft must stay held, got %+v", ob)
+	}
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }

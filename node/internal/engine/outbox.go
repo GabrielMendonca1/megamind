@@ -13,7 +13,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -527,23 +529,114 @@ func (e *Engine) lookupOpenHubRequest(ctx context.Context, lease *HubProxy, id s
 	return hubInboxRequest{}, false
 }
 
+// OutboxHubError is a hub refusal of a held reply (MCP tool error or non-2xx
+// person route). The draft stays held so the reply is never lost silently.
+type OutboxHubError struct {
+	Code    string   `json:"code"`
+	Message string   `json:"message"`
+	Allowed []string `json:"allowed,omitempty"`
+}
+
+func (e *OutboxHubError) Error() string {
+	if e.Message != "" {
+		return "hub refused the reply: " + e.Message
+	}
+	return "hub refused the reply: " + e.Code
+}
+
+// toolError extracts a hub tool failure from an MCP tools/call result.
+func toolError(raw json.RawMessage) *OutboxHubError {
+	var env struct {
+		IsError           bool            `json:"isError"`
+		StructuredContent json.RawMessage `json:"structuredContent"`
+		Content           []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &env) != nil {
+		return nil
+	}
+	parse := func(b []byte) *OutboxHubError {
+		var doc struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(b, &doc) != nil || len(doc.Error) == 0 || string(doc.Error) == "null" {
+			return nil
+		}
+		var detail struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Detail  struct {
+				Allowed []string `json:"allowed"`
+			} `json:"detail"`
+		}
+		if json.Unmarshal(doc.Error, &detail) != nil {
+			var code string
+			_ = json.Unmarshal(doc.Error, &code)
+			return &OutboxHubError{Code: code}
+		}
+		return &OutboxHubError{Code: detail.Code, Message: detail.Message, Allowed: detail.Detail.Allowed}
+	}
+	if len(env.StructuredContent) > 0 {
+		if he := parse(env.StructuredContent); he != nil {
+			return he
+		}
+	}
+	for _, c := range env.Content {
+		if he := parse([]byte(c.Text)); he != nil {
+			return he
+		}
+	}
+	if env.IsError {
+		msg := ""
+		if len(env.Content) > 0 {
+			msg = env.Content[0].Text
+		}
+		return &OutboxHubError{Code: "tool_error", Message: msg}
+	}
+	return nil
+}
+
+// acceptFirst reports whether a final status was refused only because the
+// request was never accepted (sent -> done is not a valid transition).
+func acceptFirst(he *OutboxHubError) bool {
+	return he != nil && he.Code == "conflict" && slices.Contains(he.Allowed, "accepted")
+}
+
 func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.RawMessage, error) {
 	// Prefer replaying the original MCP tool call while the originating agent
 	// session is still live so session provenance is preserved.
 	if lease, err := e.mcpLease(ctx, entry.item.Company, "tools/call", entry.call); err == nil {
 		defer lease.Close()
-		reply, callErr := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", entry.call)
-		var status mcp.HubHTTPError
-		if errors.As(callErr, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
-			e.hubDenied(lease.account, entry.item.Company, lease.bearer)
+		call := func(p mcp.CallParams) (json.RawMessage, error) {
+			reply, callErr := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", p)
+			var status mcp.HubHTTPError
+			if errors.As(callErr, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
+				e.hubDenied(lease.account, entry.item.Company, lease.bearer)
+			}
+			if callErr != nil {
+				return nil, callErr
+			}
+			if len(reply.Error) > 0 {
+				return nil, fmt.Errorf("hub rpc error: %s", string(reply.Error))
+			}
+			if he := toolError(reply.Result); he != nil {
+				return nil, he
+			}
+			return unwrapMCPReply(reply.Result), nil
 		}
-		if callErr != nil {
-			return nil, callErr
+		out, err := call(entry.call)
+		var he *OutboxHubError
+		if errors.As(err, &he) && acceptFirst(he) {
+			accept := cloneCallParams(entry.call)
+			accept.Arguments["status"] = json.RawMessage(`"accepted"`)
+			delete(accept.Arguments, "result")
+			if _, aerr := call(accept); aerr != nil {
+				return nil, aerr
+			}
+			out, err = call(entry.call)
 		}
-		if len(reply.Error) > 0 {
-			return nil, fmt.Errorf("hub rpc error: %s", string(reply.Error))
-		}
-		return unwrapMCPReply(reply.Result), nil
+		return out, err
 	} else if !errors.Is(err, mcp.ErrSessionClosed) {
 		return nil, err
 	}
@@ -555,32 +648,47 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.
 		return nil, err
 	}
 	defer lease.Close()
-	payload, _ := json.Marshal(map[string]string{
-		"status": entry.item.Status,
-		"result": entry.item.Result,
-	})
-	dest := lease.Company.API() + "/me/requests/" + url.PathEscape(entry.item.RequestID) + "/reply"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dest, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
+	post := func(status, result string) (json.RawMessage, error) {
+		body := map[string]string{"status": status}
+		if result != "" {
+			body["result"] = result
+		}
+		payload, _ := json.Marshal(body)
+		dest := lease.Company.API() + "/me/requests/" + url.PathEscape(entry.item.RequestID) + "/reply"
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, dest, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := lease.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if he := toolError(json.RawMessage(`{"content":[{"text":` + strconv.Quote(string(raw)) + `}]}`)); he != nil {
+				return nil, he
+			}
+			return nil, &OutboxHubError{Code: fmt.Sprintf("http_%d", resp.StatusCode), Message: strings.TrimSpace(string(raw))}
+		}
+		if len(raw) == 0 {
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+		return json.RawMessage(raw), nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := lease.Do(req)
-	if err != nil {
-		return nil, err
+	out, err := post(entry.item.Status, entry.item.Result)
+	var he *OutboxHubError
+	if errors.As(err, &he) && acceptFirst(he) {
+		if _, aerr := post("accepted", ""); aerr != nil {
+			return nil, aerr
+		}
+		out, err = post(entry.item.Status, entry.item.Result)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("hub reply failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(raw)))
-	}
-	if len(raw) == 0 {
-		return json.RawMessage(`{"ok":true}`), nil
-	}
-	return json.RawMessage(raw), nil
+	return out, err
 }
 
 func unwrapMCPReply(raw json.RawMessage) json.RawMessage {
