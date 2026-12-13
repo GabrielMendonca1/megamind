@@ -87,3 +87,37 @@ In the GitHub App settings, set the user authorization callback to
 permission and subscribe to `installation`, `installation_repositories`, and
 `repository`. The site pushes config and short-lived installation tokens to the
 hub over the signed directory outbox; the hub never calls the site for tokens.
+
+## Web onboarding and installers
+
+- `/` is public until sign-in; `/app` requires a session. `/docs` and `/baixar` require no account. Server-rendered forms do not require JavaScript. The account page reports an **authorized client** based on a live refresh family, not local installation or agent presence.
+- `/baixar/{completo,terminal,agente}/megamind.{ps1,sh}` serves Windows x64 / Apple Silicon setup assistants. `completo` adds desktop, `terminal` installs Agent and `mm`, `agente` skips `mm`. Desktop is offered only when the release files and installer are present. Standalone `/install.*` remains `mm` only. The installer must be run by the user; it does not bypass execution policies, sign in without consent or replace an existing account. First-time users still need an AI provider.
+- The assistant checks existing launchers, and checks SHA-256 of each downloaded bootstrap before running it. Trust for the assistant itself comes from HTTPS. Agent bootstraps are pinned to one release: update `agentRelease` and both `bootstrapHash` values together after reviewing the published scripts. Keep the desktop manifest and versioned script in sync. A stale installer should be downloaded again if a hash changes. Self-hosted sites use the configured HTTPS issuer for `mm login --site`. The stock `mm` installer still gets signed releases from the managed release channel. An external network connection is required. Never put invite links or login data into installer URLs.
+- Browser login uses a redirect after sending a code. Refreshing does not issue a second code. Resend is explicit; a failed resend restores the earlier challenge if still valid. Original verification and send budgets remain enforced. `Accept: application/json` keeps API error semantics.
+- Invites and their queued email are committed together. `control serve` drains the queue (single worker per database; at most two invitation sends concurrently). No second service is needed. The queue stores no raw code. Changing the issuer or sync key before a queued invite is sent prevents its reconstruction; issue a new invite. SMTP may duplicate an email across a crash; Resend retries reuse an idempotency key. Never infer delivery from provider acceptance. Only owners see recent invitation and outbound webhook history. Emails, codes and provider payloads are not included in outgoing events.
+
+### Optional delivery confirmation
+
+For Resend use `MAIL_TRANSPORT=resend_api`, `SMTP_FROM`, `RESEND_API_KEY_FILE` and a **separate** `RESEND_WEBHOOK_SECRET_FILE` containing the `whsec_…` signing secret. All secret files must be regular files mode 0600 readable in the container, e.g. under `/keys`. Configure the provider to POST `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.failed`, `email.suppressed` to `<CONTROL_ISSUER>/webhooks/resend`. Without a signing secret the endpoint is absent. Keep clocks synchronized (5-minute tolerance). A valid event may arrive before the send response. Message hashes, not raw payloads, correlate the two. A late delayed event never downgrades confirmed delivery. Delivery means the destination server accepted the message, not that someone read it. No changes to existing GitHub webhook configuration are required.
+
+### Optional outbound onboarding webhook
+
+To opt in for **one** organization on this instance, set all three variables together:
+
+```
+ONBOARDING_HOOK_COMPANY=example
+ONBOARDING_HOOK_URL=https://hooks.example.org/megamind
+ONBOARDING_HOOK_SECRET_FILE=/keys/onboarding-secret
+```
+
+Use an independent high-entropy secret (at least 32 bytes as text, 0600). HTTPS public targets only; no credentials, query parameters or redirects. Restart `control` to apply configuration. Defaults are off. The events `invite.created`, `invite.accepted`, `email.delivered`, `email.failed` cover invitations, never OTPs. Failures reported by the provider include bounces and suppression. Example body:
+
+```json
+{"id":"opaque-event-id","type":"invite.accepted","company":"example","invite_id":"opaque-invite-id","created_at":1800000000}
+```
+
+Validate `Megamind-Timestamp` (Unix seconds, reject stale requests), then compare `Megamind-Signature` in constant time to `v1=` + lowercase hex HMAC-SHA256 of `timestamp + "." + raw_request_body` using the trimmed secret. Deduplicate by event `id` (`Idempotency-Key`); delivery may be out of order. Return 2xx after durable acceptance. Network failures, 408, 429 and 5xx retry with 5, 10, 20, 40, 80 and 160 seconds of backoff. Changing destination does not forward old queued events to a new receiver. History expires after seven days. An owner can check the last 20 deliveries from the organization page.
+
+### Before release
+
+Run `go test -race ./...`, `go vet ./...`, `shellcheck web/setup/megamind.sh` and parse the Windows file with PowerShell. On clean Windows x64, then Mac Apple Silicon, test all modes, cancellation, rerun, existing account, delayed email and recovery. Measure bytes, interactive actions and elapsed time from invitation to the first reply, not just time to return the invite link. Verify Git/Agent, desktop launch, `mm status`, `mm companies` and a round trip between two separate machines. Do not clean up the old machine until migration has been checked.

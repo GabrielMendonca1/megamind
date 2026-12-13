@@ -59,17 +59,25 @@ func (e resendError) Error() string {
 }
 
 func (m resendMailer) Send(to, subject, body string) error {
+	_, err := m.sendWithID(to, subject, body, "")
+	return err
+}
+
+func (m resendMailer) sendWithID(to, subject, body, key string) (string, error) {
 	payload, err := json.Marshal(map[string]any{"from": m.from, "to": []string{to}, "subject": subject, "text": body})
 	if err != nil {
-		return errors.New("resend api: cannot encode message")
+		return "", errors.New("resend api: cannot encode message")
 	}
-	var idem [16]byte
-	if _, err = rand.Read(idem[:]); err != nil {
-		return errors.New("resend api: cannot create idempotency key")
+	if key == "" {
+		var idem [16]byte
+		if _, err = rand.Read(idem[:]); err != nil {
+			return "", errors.New("resend api: cannot create idempotency key")
+		}
+		key = hex.EncodeToString(idem[:])
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), m.deadline)
 	defer cancel()
-	key := hex.EncodeToString(idem[:])
+
 	var last error
 	for attempt := 1; attempt <= m.attempts; attempt++ {
 		if attempt > 1 {
@@ -77,14 +85,14 @@ func (m resendMailer) Send(to, subject, body string) error {
 			select {
 			case <-ctx.Done():
 				log.Printf("resend api: gave up after %d attempt(s): deadline", attempt-1)
-				return last
+				return "", last
 			case <-time.After(wait):
 			}
 		}
 		id, err := m.post(ctx, payload, key)
 		if err == nil {
 			log.Printf("resend api: accepted id=%s attempt=%d", id, attempt)
-			return nil
+			return id, nil
 		}
 		last = err
 		var re resendError
@@ -93,7 +101,7 @@ func (m resendMailer) Send(to, subject, body string) error {
 		}
 	}
 	log.Printf("resend api: delivery failed: %v", last)
-	return last
+	return "", last
 }
 
 func (m resendMailer) post(parent context.Context, payload []byte, idempotencyKey string) (string, error) {

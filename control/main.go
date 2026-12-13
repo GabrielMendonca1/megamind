@@ -178,11 +178,19 @@ func configure() (*site, error) {
 	if err != nil {
 		return nil, err
 	}
+	sink, err := loadEventSink()
+	if err != nil {
+		return nil, err
+	}
+	hookKey, err := loadMailHook(os.Getenv("RESEND_WEBHOOK_SECRET_FILE"))
+	if err != nil {
+		return nil, err
+	}
 	github, err := loadGitHub()
 	if err != nil {
 		return nil, err
 	}
-	return openSite(env("CONTROL_DB", "control.db"), site{issuer: issuer, key: key, syncKey: syncKey, previous: previous, founders: founders, mail: m, github: github})
+	return openSite(env("CONTROL_DB", "control.db"), site{issuer: issuer, key: key, syncKey: syncKey, previous: previous, founders: founders, mail: m, mailHookKey: hookKey, events: sink, github: github})
 }
 func loadSMTP() (smtpMailer, error) {
 	m := smtpMailer{os.Getenv("SMTP_HOST"), env("SMTP_PORT", "587"), normalize(os.Getenv("SMTP_FROM")), os.Getenv("SMTP_USER"), os.Getenv("SMTP_PASSWORD")}

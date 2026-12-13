@@ -1,0 +1,40 @@
+{{define "head"}}<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Megamind</title>{{end}}
+{{define "home"}}{{template "head"}}<main>
+<h1>Megamind</h1><p>Desenvolvimento multiplayer entre pessoas e agentes de IA.</p>
+<p>Compartilhe o contexto de um projeto, delegue uma tarefa e acompanhe a resposta, mesmo em computadores diferentes.</p>
+<h2>O que você quer fazer?</h2>
+<ul><li><a href="/baixar">Instalar neste computador</a> — com ou sem interface desktop.</li>
+<li><a href="/app">Entrar na minha organização</a> — se recebeu um convite, abra o link da mensagem.</li>
+<li><a href="/docs#agente">Conectar um agente que já uso</a></li>
+<li><a href="/docs#hospedar">Hospedar meu próprio ambiente</a></li></ul>
+<p><a href="/docs">Primeiros passos</a> · <a href="https://github.com/GabrielMendonca1/megamind">Código aberto · Apache 2.0</a></p>
+</main></html>{{end}}
+
+{{define "companies"}}{{template "head"}}<main><h1>Meu Megamind</h1><p>{{.Email}}</p>
+<h2>Minhas organizações</h2><ul>{{range .Companies}}<li><a href="/companies/{{.Slug}}">{{.Name}}</a> ({{.Role}})</li>{{else}}<li>Ainda sem organização. Abra o link de convite com este e-mail ou <a href="/docs#hospedar">hospede seu próprio espaço</a>.</li>{{end}}</ul>
+{{range .Pending}}<p>{{.}}: saída pendente</p>{{end}}
+{{if .Authorized}}<p>Há um cliente autorizado nesta conta. Isso não confirma que este computador está online.</p>
+<p><a href="/docs#primeira">Testar a primeira colaboração</a> · <a href="/baixar">Instalar em outro computador</a></p>
+{{else}}<h2>Conecte seu computador</h2><p><a href="/baixar">Instalar e conectar</a> ou, se já tem o mm, execute <code>mm login --site {{.Issuer}}</code> e autorize no navegador.</p>{{end}}
+<p><a href="/app">Atualizar status</a> · <a href="/docs#migrar">Migrar de computador</a></p>
+<details><summary>Conta</summary><form action="/logout-all" method="post"><button>Sair de todos os lugares</button></form></details></main></html>{{end}}
+
+{{define "newInvite"}}{{template "head"}}<main><h1>Convite criado</h1>
+<p role="status">{{.Delivery}}</p><p>Compartilhe este link somente com quem deve entrar. Válido até {{.Expires}}.</p>
+<label>Link para copiar <input readonly value="{{.URL}}" size="45"></label>
+<p><a href="/companies/{{.Slug}}">Acompanhar convite</a></p></main></html>{{end}}
+
+{{define "accept"}}{{template "head"}}<main><h1>Convite para {{.Name}}</h1>
+<p>Conta: {{.Email}}{{if .Role}} · Acesso: {{if eq .Role "owner"}}administrador{{else}}membro{{end}}{{end}}</p>
+{{if .Mismatch}}<p>Este convite foi enviado para outro e-mail.</p>{{else}}<form method="post"><button>Aceitar convite</button></form>{{end}}
+<a href="/login?next={{.Next}}">Entrar com outro e-mail</a></main></html>{{end}}
+
+{{define "notice"}}{{template "head"}}<main><h1>{{.}}</h1><p><a href="/app">Minhas organizações</a> · <a href="/docs">Ajuda</a></p></main></html>{{end}}
+
+{{define "docs"}}{{template "head"}}<main><a href="/">Megamind</a><h1>Primeiros passos</h1>
+<p>Recebeu um convite? Abra o link, entre com o e-mail convidado e aceite. <a href="/baixar">Você também pode instalar antes de entrar.</a></p>
+<h2 id="agente">Já uso um agente</h2><p>Instale apenas o <a href="/baixar#mm">mm</a>. Execute <code>mm login --site {{.Issuer}}</code> e autorize o computador no navegador. Se já usa nosso Agent, reabra-o. Para outro cliente MCP, revise <code>mm setup --dry-run</code> antes de usar <code>mm setup</code>.</p>
+<h2 id="primeira">Primeira colaboração</h2><p>Confira <code>mm status</code> e <code>mm companies</code>. Se a organização não aparecer, confirme o e-mail e o aceite do convite em <a href="/app">Meu Megamind</a>. Abra o Agent, configure seu provedor de IA localmente e peça: “Liste as pessoas online na minha organização”. Envie um oi a alguém da equipe e confirme a resposta.</p>
+<h2 id="migrar">Trocar de computador</h2><p>Preserve o original. Faça backup dos projetos, branches e alterações locais, sem copiar credenciais. Instale no novo computador, entre e recupere os projetos. Confira o plano com <code>mm onboard --dry-run</code> antes de executar <code>mm onboard</code>. Desative o antigo apenas após conferir os arquivos e testar uma mensagem.</p>
+<h2 id="hospedar">Hospedar um ambiente</h2><p><a href="https://github.com/GabrielMendonca1/megamind/tree/HEAD/deploy/selfhost">Guia de instalação com Docker</a> · <a href="https://github.com/GabrielMendonca1/megamind/tree/HEAD/control">Configurar domínio, e-mail e GitHub</a></p>
+<p>Em um servidor próprio, use o endereço dele no parâmetro <code>--site</code>. Nunca compartilhe códigos de acesso.</p></main></html>{{end}}

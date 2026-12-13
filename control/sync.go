@@ -310,13 +310,20 @@ func (s *site) dueWork(ctx context.Context) []work {
 		scan(r, &d.slug, &d.origin, &d.prefix, &d.generation, &secret)
 		out = append(out, work{"verify:" + d.slug, func() { s.verifyHub(ctx, d, secret) }})
 	}, `SELECT slug,origin,api_prefix,generation,registration_secret FROM companies WHERE state='pending' AND verify_at<=? AND slug NOT IN (SELECT company FROM hub_replacements)`, s.unix())
+	// Cap concurrent email work so it cannot starve directory changes.
+	rows(s.readDB, func(r *sql.Rows) {
+		var ref string
+		scan(r, &ref)
+		out = append(out, work{ref, func() { s.deliverInvite(strings.TrimPrefix(ref, "invite:")) }})
+	}, `SELECT ref FROM mail_receipts WHERE state='queued' AND expires_at>? ORDER BY expires_at LIMIT 2`, s.unix())
+	out = append(out, s.eventWork(ctx)...)
 	return out
 }
 func (s *site) periodic(ctx context.Context) []work {
 	now := s.unix()
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `DELETE FROM login_limits WHERE at<=?`, now-3600)
-		for _, table := range []string{"login_codes", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "github_states", "github_webhook_deliveries"} {
+		for _, table := range []string{"onboarding_events", "mail_receipts", "mail_events", "login_codes", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "github_states", "github_webhook_deliveries"} {
 			exec(tx, `DELETE FROM `+table+` WHERE expires_at<=?`, now)
 		}
 		// Spent refresh tokens remain recognizable for the lifetime of the family.
@@ -350,11 +357,17 @@ func (s *site) nextWakeDelay() time.Duration {
 	const idleDelay = 60 * time.Second
 	now := s.unix()
 	var earliest sql.NullInt64
+	destination := ""
+	if s.events != nil {
+		destination = s.events.destination
+	}
 	err := s.readDB.QueryRow(`SELECT min(t) FROM (
 		SELECT min(due) AS t FROM deliveries WHERE due IS NOT NULL
 		UNION ALL SELECT min(due) AS t FROM github_refresh
-		UNION ALL SELECT min(verify_at) AS t FROM companies WHERE state='pending'
-	)`).Scan(&earliest)
+ UNION ALL SELECT 0 AS t WHERE EXISTS (SELECT 1 FROM mail_receipts WHERE state='queued' AND expires_at>?)
+		UNION ALL SELECT min(due) AS t FROM onboarding_events WHERE destination=? AND expires_at>?
+ UNION ALL SELECT min(verify_at) AS t FROM companies WHERE state='pending'
+	)`, now, destination, now).Scan(&earliest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("directory worker: next wake query failed, retrying in %s: %v", wakeRetryDelay, err)
 		return wakeRetryDelay
