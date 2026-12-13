@@ -9,3 +9,6 @@
 /deploy/selfhost/.env
 /deploy/selfhost/keys/
 /deploy/selfhost/secrets/
+
+# Local planning notes (archived in private megamind-ops/archive).
+/.pi/
