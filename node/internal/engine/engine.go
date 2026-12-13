@@ -1035,6 +1035,7 @@ func (e *Engine) rotateDue(ctx context.Context, maxAge time.Duration) {
 // kick), rotate bearers older than 30 days, and keep inbox runners alive.
 func (e *Engine) Run(ctx context.Context) {
 	e.runners.enable()
+	e.restoreOutbox()
 	sweepDone := make(chan struct{})
 	go func() { defer close(sweepDone); e.runSessionSweep(ctx) }()
 	defer func() { <-sweepDone }()

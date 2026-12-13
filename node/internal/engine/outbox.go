@@ -11,15 +11,22 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"megamind/node/internal/fsx"
 	"megamind/node/internal/mcp"
 )
 
 const defaultOutboxHold = 30 * time.Second
+
+// outboxRestoreDelay is the minimum wait before auto-sending a draft restored
+// at start, so the daemon can sync its account and companies first.
+const outboxRestoreDelay = 5 * time.Second
 
 // ErrOutboxNotFound is returned when an outbox draft id does not exist.
 var ErrOutboxNotFound = errors.New("outbox item not found")
@@ -169,6 +176,7 @@ func (e *Engine) SetOutboxAuto(auto bool) (OutboxSettingsView, error) {
 				companies[entry.item.Company] = struct{}{}
 			}
 		}
+		e.saveOutboxLocked()
 		e.outbox.mu.Unlock()
 	}
 	if len(companies) == 0 {
@@ -197,6 +205,7 @@ func (e *Engine) HoldOutbox(id string) (OutboxItem, error) {
 	entry.item.SendAt = nil
 	out := cloneOutboxItem(entry.item)
 	company := entry.item.Company
+	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
 	e.Bus.Publish("outbox", map[string]string{"company": company})
 	return out, nil
@@ -216,6 +225,7 @@ func (e *Engine) DiscardOutbox(id string) error {
 	}
 	company := entry.item.Company
 	delete(e.outbox.items, id)
+	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
 	e.Bus.Publish("outbox", map[string]string{"company": company})
 	return nil
@@ -244,6 +254,7 @@ func (e *Engine) SendOutbox(ctx context.Context, id string, editedResult *string
 			entry.call.Arguments["result"] = raw
 		}
 	}
+	e.saveOutboxLocked()
 	snapshot := outboxEntry{
 		item:    cloneOutboxItem(entry.item),
 		account: entry.account,
@@ -260,6 +271,7 @@ func (e *Engine) SendOutbox(ctx context.Context, id string, editedResult *string
 			cur.sending = false
 			cur.item.SendAt = nil
 		}
+		e.saveOutboxLocked()
 		e.outbox.mu.Unlock()
 		e.Bus.Publish("outbox", map[string]string{"company": snapshot.item.Company})
 		return nil, err
@@ -267,6 +279,7 @@ func (e *Engine) SendOutbox(ctx context.Context, id string, editedResult *string
 
 	e.outbox.mu.Lock()
 	delete(e.outbox.items, id)
+	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
 	e.Bus.Publish("outbox", map[string]string{"company": snapshot.item.Company})
 	return reply, nil
@@ -379,6 +392,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 		e.outbox.items[id] = entry
 		item = cloneOutboxItem(entry.item)
 	}
+	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
 
 	e.Bus.Publish("outbox", map[string]string{"company": slug})
@@ -446,7 +460,7 @@ func jsonStringArg(args map[string]json.RawMessage, key string) string {
 }
 
 func cloneCallParams(p mcp.CallParams) mcp.CallParams {
-	out := mcp.CallParams{Name: p.Name}
+	out := mcp.CallParams{Name: p.Name, Meta: append(json.RawMessage(nil), p.Meta...)}
 	if len(p.Arguments) > 0 {
 		out.Arguments = make(map[string]json.RawMessage, len(p.Arguments))
 		for k, v := range p.Arguments {
@@ -601,4 +615,81 @@ func (e *Engine) stopOutboxTimers() {
 		}
 	}
 	e.outbox.mu.Unlock()
+}
+
+// persistedOutboxEntry is one held draft on disk (outbox.json, mode 0600), so
+// held replies survive an mm restart or crash.
+type persistedOutboxEntry struct {
+	Item    OutboxItem     `json:"item"`
+	Account string         `json:"account"`
+	Call    mcp.CallParams `json:"call"`
+}
+
+func (e *Engine) outboxFile() string { return filepath.Join(e.opt.Layout.State, "outbox.json") }
+
+// saveOutboxLocked writes the queue; e.outbox.mu must be held.
+func (e *Engine) saveOutboxLocked() {
+	items := make([]persistedOutboxEntry, 0, len(e.outbox.items))
+	for _, entry := range e.outbox.items {
+		items = append(items, persistedOutboxEntry{Item: entry.item, Account: entry.account, Call: entry.call})
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Item.ID < items[j].Item.ID })
+	data, err := json.MarshalIndent(items, "", "  ")
+	if err == nil {
+		err = fsx.WriteFile(e.outboxFile(), data)
+	}
+	if err != nil {
+		e.opt.Logf("mm: could not save outbox: %v", err)
+	}
+}
+
+// restoreOutbox reloads held drafts and re-arms countdowns. A draft whose
+// send time passed while mm was down is sent shortly after start, once the
+// daemon had a moment to sync.
+func (e *Engine) restoreOutbox() {
+	data, err := os.ReadFile(e.outboxFile())
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			e.opt.Logf("mm: could not read outbox: %v", err)
+		}
+		return
+	}
+	var items []persistedOutboxEntry
+	if err := json.Unmarshal(data, &items); err != nil {
+		e.opt.Logf("mm: could not parse outbox: %v", err)
+		return
+	}
+	auto := e.outboxAutoEnabled()
+	now := e.opt.Now()
+	companies := map[string]struct{}{}
+	e.outbox.mu.Lock()
+	if e.outbox.items == nil {
+		e.outbox.items = map[string]*outboxEntry{}
+	}
+	for _, p := range items {
+		if p.Item.ID == "" || e.outbox.items[p.Item.ID] != nil {
+			continue
+		}
+		entry := &outboxEntry{item: p.Item, account: p.Account, call: p.Call}
+		if !auto {
+			entry.item.SendAt = nil
+		}
+		if entry.item.SendAt != nil {
+			wait := entry.item.SendAt.Sub(now)
+			if wait < outboxRestoreDelay {
+				wait = outboxRestoreDelay
+			}
+			t := now.Add(wait).UTC()
+			entry.item.SendAt = &t
+			id := entry.item.ID
+			entry.timer = time.AfterFunc(wait, func() { e.autoSendOutbox(id) })
+		}
+		e.outbox.items[entry.item.ID] = entry
+		companies[entry.item.Company] = struct{}{}
+	}
+	e.saveOutboxLocked()
+	e.outbox.mu.Unlock()
+	for company := range companies {
+		e.Bus.Publish("outbox", map[string]string{"company": company})
+	}
 }
