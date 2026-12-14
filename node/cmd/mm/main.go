@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"megamind/node/internal/agentlogin"
 	"megamind/node/internal/api"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/fsx"
@@ -41,6 +42,8 @@ Usage:
   mm onboard approve PLAN_ID             approve an agent's onboarding plan; prints a token
   mm rotate COMPANY                      rotate the device bearer
   mm accounts [--json]                   accounts known on this computer
+  mm usage login PROVIDER NAME           sign in to a new, named Agent account
+  mm usage save PROVIDER NAME            name the current unsaved Agent login
   mm switch ACCOUNT                      make another signed-in account active
   mm logout                              revoke devices and remove Agent files
   mm daemon                              run the daemon and the local API
@@ -78,6 +81,8 @@ func run(args []string, out io.Writer) error {
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
+	case "usage":
+		return agentlogin.Run(rest, out)
 	case "version":
 		fmt.Fprintln(out, engine.Version)
 		return nil

@@ -13,6 +13,8 @@ The App calls its local API. The Agent reads the files it writes.
 
 The design, behaviour and decisions are in [docs/client-daemon.md](../docs/client-daemon.md). The wire contract is [docs/directory-contract.md](../docs/directory-contract.md).
 
+Agent accounts (`anthropic` and `openai-codex`) belong to the local Agent profile, not a Megamind company. `mm usage login` runs `agent auth login` in a temporary private profile and adds a new name to `accounts.json` under the Agent locks. It never edits `auth.json`. Switch via Projects or `/accounts use anthropic work` in Agent.
+
 ## Build and test
 
 ```sh
@@ -37,6 +39,8 @@ mm status
 mm setup             # MCP entry and delivery hooks of Claude Code, Codex, Gemini, Antigravity
 mm deliver --harness claude-code --event prompt   # what the hooks run
 mm accounts
+mm usage save anthropic current  # name an existing unnamed Agent login before switching
+mm usage login anthropic work    # browser sign-in; does not replace the active login
 mm switch acc_…
 mm logout
 mm stop              # POST /v1/shutdown
