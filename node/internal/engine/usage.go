@@ -1,0 +1,27 @@
+package engine
+
+import (
+	"context"
+
+	"megamind/node/internal/agentlogin"
+)
+
+func (e *Engine) Usage(ctx context.Context, account string) ([]agentlogin.Provider, error) {
+	if e.checkWriteAccountLocked(account) != nil {
+		return nil, ErrAccountChanged
+	}
+	providers, err := agentlogin.Usage(ctx)
+	if e.checkWriteAccountLocked(account) != nil {
+		return nil, ErrAccountChanged
+	}
+	return providers, err
+}
+
+func (e *Engine) SwitchAgent(ctx context.Context, account, provider, name string) error {
+	e.op.Lock()
+	defer e.op.Unlock()
+	if e.checkWriteAccountLocked(account) != nil {
+		return ErrAccountChanged
+	}
+	return agentlogin.Switch(ctx, provider, name)
+}

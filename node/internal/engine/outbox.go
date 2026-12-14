@@ -121,12 +121,23 @@ func newOutboxID() string {
 }
 
 // Outbox returns the current auto-reply setting and queued drafts.
-func (e *Engine) Outbox() OutboxView {
+func (e *Engine) Outbox() OutboxView { return e.outboxFor("") }
+
+// AccountOutbox scopes the desktop API to the caller's current identity. Older
+// clients without an account header still use the machine-level Outbox.
+func (e *Engine) AccountOutbox(account string) (OutboxView, error) {
+	if err := e.checkWriteAccountLocked(account); err != nil {
+		return OutboxView{}, err
+	}
+	return e.outboxFor(account), nil
+}
+
+func (e *Engine) outboxFor(account string) OutboxView {
 	auto := e.outboxAutoEnabled()
 	e.outbox.mu.Lock()
 	items := make([]OutboxItem, 0, len(e.outbox.items))
 	for _, entry := range e.outbox.items {
-		if entry.sending {
+		if entry.sending || (account != "" && entry.account != account) {
 			continue
 		}
 		items = append(items, cloneOutboxItem(entry.item))
@@ -349,7 +360,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 	}
 	var existing *outboxEntry
 	for _, cur := range e.outbox.items {
-		if !cur.sending && cur.item.Company == slug && cur.item.RequestID == canonicalReqID {
+		if !cur.sending && cur.account == lease.account && cur.item.Company == slug && cur.item.RequestID == canonicalReqID {
 			existing = cur
 			break
 		}

@@ -15,6 +15,12 @@ The design, behaviour and decisions are in [docs/client-daemon.md](../docs/clien
 
 Agent accounts (`anthropic` and `openai-codex`) belong to the local Agent profile, not a Megamind company. `mm usage login` runs `agent auth login` in a temporary private profile and adds a new name to `accounts.json` under the Agent locks. It never edits `auth.json`. Switch via Projects or `/accounts use anthropic work` in Agent.
 
+### Desktop usage and account scope
+
+`usage_v1`: `GET /v1/usage` returns `{providers:[{id,unsaved,drift,accounts}]}`. The desktop gets display names, switchability, current selection and limit windows, never provider credentials or raw responses. `POST /v1/usage/switch` accepts `{provider,name}` and returns 204 only after the Agent profile confirms the switch. Both require the normal local bearer and the active `Megamind-Account` header. The Agent profile is per computer, not per company. Name unsaved logins first; resolve drift in Agent itself.
+
+`account_outbox_v1`: supply the active `Megamind-Account` on `/v1/outbox` reads and actions. Other accounts' drafts are excluded and cannot be operated on through that binding. The auto-send setting is machine-wide. Older clients without the header retain the local machine-wide view for compatibility.
+
 ## Build and test
 
 ```sh

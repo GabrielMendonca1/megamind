@@ -30,6 +30,12 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 	e.outbox.mu.Lock()
 	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
+	if got := e.outboxFor("acc_2"); len(got.Items) != 0 {
+		t.Fatal("another account saw private drafts")
+	}
+	if got := e.outboxFor("acc_1"); len(got.Items) != 3 {
+		t.Fatal("missing own drafts")
+	}
 	if err := e.DiscardOutbox("out_gone"); err != nil {
 		t.Fatal(err)
 	}
