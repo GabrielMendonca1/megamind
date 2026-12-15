@@ -78,8 +78,13 @@ func TestBrowserJourney(t *testing.T) {
 	path := "/invites/" + f.s.inviteCode(id, mail)
 	pageContains(t, w, path)
 	w = f.page(owner, path, nil)
-	pageContains(t, w, "outro e-mail")
+	pageContains(t, w, "Você já participa de arca", "continua válido")
 	if strings.Contains(w.Body.String(), mail) || strings.Contains(w.Body.String(), "<button>Aceitar") {
+		t.Fatal("member view leaked identity or offered acceptance")
+	}
+	w = f.page(f.signIn(t, "other@example.com"), path, nil)
+	pageContains(t, w, "outro e-mail", "Trocar de conta")
+	if strings.Contains(w.Body.String(), mail) || strings.Contains(w.Body.String(), "arca") || strings.Contains(w.Body.String(), "<button>Aceitar") {
 		t.Fatal("mismatch leaked identity or offered acceptance")
 	}
 	w = f.page(user, path, nil)
@@ -118,7 +123,7 @@ func TestBrowserJourney(t *testing.T) {
 	w = f.page(user, path, url.Values{})
 	status(t, w, 303)
 	pageContains(t, f.page(user, w.Header().Get("Location"), nil), "Você entrou", "Conectar este computador")
-	status(t, f.page(user, path, nil), 410)
+	pageContains(t, f.page(user, path, nil), "Você já participa de arca", "/companies/arca")
 	pageContains(t, f.page(owner, "/companies/arca", nil), "Últimos convites", "Aceito")
 	if strings.Contains(f.page(user, "/companies/arca", nil).Body.String(), "Últimos convites") {
 		t.Fatal("member saw owner history")
