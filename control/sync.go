@@ -227,10 +227,20 @@ func retryDelay(d delivery) int64 {
 	}
 	return 1 << d.attempts
 }
+
+// A positive observation is about some device in this company, not this
+// browser or current presence. Do not store hardware identifiers or history.
+type registrationSnapshot struct {
+	generation, at int64
+	revisions      map[string]int64
+}
+
 func (s *site) reconcile(ctx context.Context, d destination) {
 	type entry struct {
-		Account string
-		Rev     int64
+		Account    string
+		Rev        int64
+		State      string
+		Registered bool `json:"has_exchange_device"`
 	}
 	res, err := s.callHub(ctx, d, http.MethodGet, "/directory/members", "", s.unix(), true)
 	var remote []entry
@@ -244,8 +254,12 @@ func (s *site) reconcile(ctx context.Context, d destination) {
 		healthy = err == nil && res.status == 200 && res.decode(&remote) == nil && remote != nil
 	}
 	byAccount := map[string]int64{}
+	seen := registrationSnapshot{d.generation, s.unix(), map[string]int64{}}
 	for _, r := range remote {
 		byAccount[r.Account] = r.Rev
+		if r.Registered && r.State == "active" && r.Rev > 0 {
+			seen.revisions[r.Account] = r.Rev
+		}
 	}
 	s.write(func(tx *sql.Tx) {
 		if count(tx, `SELECT count(*) FROM companies WHERE slug=? AND generation=? AND state='active'`, d.slug, d.generation) == 0 {
@@ -271,6 +285,11 @@ func (s *site) reconcile(ctx context.Context, d destination) {
 			}
 		}
 	})
+	if healthy && len(seen.revisions) > 0 {
+		s.registrations.Store(d.slug, seen)
+	} else {
+		s.registrations.Delete(d.slug)
+	}
 	s.kick()
 }
 
@@ -310,13 +329,23 @@ func (s *site) dueWork(ctx context.Context) []work {
 		scan(r, &d.slug, &d.origin, &d.prefix, &d.generation, &secret)
 		out = append(out, work{"verify:" + d.slug, func() { s.verifyHub(ctx, d, secret) }})
 	}, `SELECT slug,origin,api_prefix,generation,registration_secret FROM companies WHERE state='pending' AND verify_at<=? AND slug NOT IN (SELECT company FROM hub_replacements)`, s.unix())
+	// Cap concurrent email work so it cannot starve directory changes.
+	// Invitations only: login codes are never sent in the background.
+	rows(s.readDB, func(r *sql.Rows) {
+		var ref string
+		scan(r, &ref)
+		out = append(out, work{ref, func() { s.deliverInvite(strings.TrimPrefix(ref, "invite:")) }})
+	}, `SELECT r.ref FROM mail_receipts r LEFT JOIN mail_outbox o ON o.ref=r.ref
+ WHERE r.ref LIKE 'invite:%' AND r.state IN ('queued','retrying','sending') AND r.expires_at>? AND coalesce(o.due,0)<=?
+ ORDER BY coalesce(o.due,0),r.expires_at LIMIT 2`, s.unix(), s.unix())
+	out = append(out, s.eventWork(ctx)...)
 	return out
 }
 func (s *site) periodic(ctx context.Context) []work {
 	now := s.unix()
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `DELETE FROM login_limits WHERE at<=?`, now-3600)
-		for _, table := range []string{"login_codes", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "github_states", "github_webhook_deliveries"} {
+		for _, table := range []string{"onboarding_events", "mail_receipts", "mail_outbox", "mail_events", "login_codes", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "github_states", "github_webhook_deliveries"} {
 			exec(tx, `DELETE FROM `+table+` WHERE expires_at<=?`, now)
 		}
 		// Spent refresh tokens remain recognizable for the lifetime of the family.
@@ -350,11 +379,18 @@ func (s *site) nextWakeDelay() time.Duration {
 	const idleDelay = 60 * time.Second
 	now := s.unix()
 	var earliest sql.NullInt64
+	destination := ""
+	if s.events != nil {
+		destination = s.events.destination
+	}
 	err := s.readDB.QueryRow(`SELECT min(t) FROM (
 		SELECT min(due) AS t FROM deliveries WHERE due IS NOT NULL
 		UNION ALL SELECT min(due) AS t FROM github_refresh
-		UNION ALL SELECT min(verify_at) AS t FROM companies WHERE state='pending'
-	)`).Scan(&earliest)
+ UNION ALL SELECT min(coalesce(o.due,0)) AS t FROM mail_receipts r LEFT JOIN mail_outbox o ON o.ref=r.ref
+   WHERE r.ref LIKE 'invite:%' AND r.state IN ('queued','retrying','sending') AND r.expires_at>?
+		UNION ALL SELECT min(due) AS t FROM onboarding_events WHERE destination=? AND expires_at>?
+ UNION ALL SELECT min(verify_at) AS t FROM companies WHERE state='pending'
+	)`, now, destination, now).Scan(&earliest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("directory worker: next wake query failed, retrying in %s: %v", wakeRetryDelay, err)
 		return wakeRetryDelay
@@ -372,7 +408,16 @@ func (s *site) nextWakeDelay() time.Duration {
 	return delta
 }
 
+// One worker per database: a claim still marked 'sending' at start belongs to
+// a process that stopped mid-send. Resolve it now instead of after the lease.
+func (s *site) recoverMail() {
+	s.write(func(tx *sql.Tx) {
+		exec(tx, `UPDATE mail_outbox SET due=? WHERE ref IN (SELECT ref FROM mail_receipts WHERE state='sending')`, s.unix())
+	})
+}
+
 func (s *site) worker(ctx context.Context) {
+	workerSafe(s.recoverMail)
 	timer := time.NewTimer(s.nextWakeDelay())
 	defer timer.Stop()
 	reconcile := time.NewTicker(10 * time.Minute)

@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -92,6 +93,42 @@ func loadRetired(dir string) ([]retiredKey, error) {
 
 type smtpMailer struct{ host, port, from, user, password string }
 
+// smtpError carries only the stage and reply code, never the server text,
+// which can echo the recipient.
+type smtpError struct {
+	stage string
+	code  int
+	final bool // after the DATA terminator was (possibly) written
+}
+
+func (e smtpError) Error() string {
+	if e.code != 0 {
+		return fmt.Sprintf("smtp: %s: status %d", e.stage, e.code)
+	}
+	return "smtp: " + e.stage + " failed"
+}
+
+// SMTP has no idempotency key. Before the final reply to DATA the relay has
+// not taken the message (an interrupted DATA is discarded), so a retry is
+// safe. A lost final reply is ambiguous: the relay may have queued it.
+func (e smtpError) outcome() sendOutcome {
+	switch {
+	case e.code >= 500 && (e.stage == "recipient" || e.stage == "data" || e.final):
+		return sendPermanent
+	case e.code == 0 && e.final:
+		return sendAmbiguous
+	}
+	return sendTransient
+}
+
+func smtpFail(stage string, err error, final bool) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) {
+		return smtpError{stage: stage, code: reply.Code, final: final}
+	}
+	return smtpError{stage: stage, final: final}
+}
+
 func (m smtpMailer) Send(to, subject, body string) error {
 	tc := &tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12}
 	dial := net.Dialer{Timeout: 5 * time.Second}
@@ -104,44 +141,46 @@ func (m smtpMailer) Send(to, subject, body string) error {
 		conn, e = dial.Dial("tcp", addr)
 	}
 	if e != nil {
-		return e
+		return smtpFail("connect", e, false)
 	}
 	defer conn.Close()
 	if e = conn.SetDeadline(time.Now().Add(10 * time.Second)); e != nil {
-		return e
+		return smtpFail("connect", e, false)
 	}
 	client, e := smtp.NewClient(conn, m.host)
 	if e != nil {
-		return e
+		return smtpFail("connect", e, false)
 	}
 	defer client.Close()
 	if m.port != "465" {
 		if e = client.StartTLS(tc); e != nil {
-			return e
+			return smtpFail("tls", e, false)
 		}
 	}
 	if m.user != "" {
 		if e = client.Auth(smtp.PlainAuth("", m.user, m.password, m.host)); e != nil {
-			return e
+			return smtpFail("auth", e, false)
 		}
 	}
 	if e = client.Mail(m.from); e != nil {
-		return e
+		return smtpFail("sender", e, false)
 	}
 	if e = client.Rcpt(to); e != nil {
-		return e
+		return smtpFail("recipient", e, false)
 	}
 	w, e := client.Data()
 	if e != nil {
-		return e
+		return smtpFail("data", e, false)
 	}
 	if _, e = fmt.Fprintf(w, "From: %s\r\nTo: %s\r\nSubject: %s\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s", m.from, to, subject, body); e != nil {
-		return e
+		return smtpFail("data", e, false)
 	}
 	if e = w.Close(); e != nil {
-		return e
+		return smtpFail("data", e, true)
 	}
-	return client.Quit()
+	// The relay accepted the message; a failed QUIT must not trigger a resend.
+	_ = client.Quit()
+	return nil
 }
 func configure() (*site, error) {
 	issuer := env("CONTROL_ISSUER", "https://localhost")
@@ -178,11 +217,22 @@ func configure() (*site, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = checkMailPolicy(issuer, m); err != nil {
+		return nil, err
+	}
+	sink, err := loadEventSink()
+	if err != nil {
+		return nil, err
+	}
+	hookKey, err := loadMailHook(os.Getenv("RESEND_WEBHOOK_SECRET_FILE"))
+	if err != nil {
+		return nil, err
+	}
 	github, err := loadGitHub()
 	if err != nil {
 		return nil, err
 	}
-	return openSite(env("CONTROL_DB", "control.db"), site{issuer: issuer, key: key, syncKey: syncKey, previous: previous, founders: founders, mail: m, github: github})
+	return openSite(env("CONTROL_DB", "control.db"), site{issuer: issuer, key: key, syncKey: syncKey, previous: previous, founders: founders, mail: m, mailHookKey: hookKey, events: sink, github: github})
 }
 func loadSMTP() (smtpMailer, error) {
 	m := smtpMailer{os.Getenv("SMTP_HOST"), env("SMTP_PORT", "587"), normalize(os.Getenv("SMTP_FROM")), os.Getenv("SMTP_USER"), os.Getenv("SMTP_PASSWORD")}

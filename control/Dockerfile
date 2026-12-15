@@ -4,6 +4,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY *.go schema.sql ./
 COPY mm-install/ ./mm-install/
+COPY web/ ./web/
 RUN CGO_ENABLED=0 go build -trimpath -o /control .
 
 FROM alpine:3.23

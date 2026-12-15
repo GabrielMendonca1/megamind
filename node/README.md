@@ -31,6 +31,8 @@ export MEGAMIND_DIRECTORY_URL=https://<site>
 mm daemon &          # local API, sync loop, inbox_open runners
 mm login             # opens the browser; --no-browser prints the URL
 mm companies
+mm doctor            # is this computer ready? one state and the next step (--json, --company SLUG)
+mm sync              # sync now, retrying companies that wait on a schedule
 mm onboard           # preview folder matches and any moves, then confirm once
 mm map --company lumen site ~/src/site
 mm status
@@ -49,6 +51,10 @@ mm stop              # POST /v1/shutdown
 | `MEGAMIND_VAULT=file` | 0600 file vault instead of the Keychain, Credential Manager or Secret Service. |
 | `MEGAMIND_AGENT_COMMAND`, `MEGAMIND_AGENT_ARGS` | The headless Agent command. The default is `pi --mode rpc`. |
 | `MEGAMIND_TEST_CA` | PEM roots trusted for HTTPS. Only builds with `-tags testing` read it; release builds ignore it. |
+
+**Company sync.** The site may add `sync_state` to each `/api/me/companies` row. mm enrolls a device only when it is absent or `ready`: `pending` and `link_required` wait without asking the hub, and `failed` is retried only by an explicit sync (`mm sync`, `POST /v1/sync`, sign-in). An enrolled device is kept whatever the state. A company whose enrollment or setup fails is retried on its own schedule (5 s doubling to 5 min after network errors and 5xx/429, 1 min doubling to 1 h after other refusals), so one blocked company does not keep the loop busy or delay the others; a change of `sync_state` retries at once.
+
+**mm doctor.** Prints one state, the next action and one line per company; `--json` gives `{state, action, message, command?, company?, version, daemon{running, version?}, signed_in, companies:[{slug, name, state, action, message, command?, enrolled, directory_state?, stream?, pass?, reason?, detail?}]}` with no tokens, e-mails, device ids or paths. States: `signed_out`, `signing_in`, `daemon_stopped`, `personal`, `not_member` (with `--company`), `pending`, `link_required`, `failed`, `not_enrolled`, `connecting`, `ready`. Only an enrolled company with a live stream in a running mm is `ready`. An explicit `link_required` or `failed` blocks that result even if a previously registered device is still cached. Exit status 0 for `ready` and `personal`, 2 otherwise. `mm sync` prints the same report after a sync, plus `sync{ok, message?}`.
 
 Headless Agents started by this build stay running across daemon restarts and `mm stop`. The daemon that next opens the same root can still handle operator `close` for them. On Windows, the npm `pi.cmd` shim runs as `node.exe` directly; custom batch wrappers are not supported.
 
@@ -76,8 +82,8 @@ To verify on macOS, start an Agent headless (no App handler), then run `launchct
 | `GET /v1/accounts` | Accounts known on this computer: `id, email, name, active, signed_in, companies` |
 | `POST /v1/account/switch` `{"account"}` | Makes another signed-in account active. The old account keeps its session, companies, prefs and folder map; its devices are self-revoked (§6). |
 | `POST /v1/shutdown` | Deletes `api.json`, answers `202` and stops the daemon (the clean stop on Windows) |
-| `POST /v1/sync` | Syncs now |
-| `GET /v1/companies` | Companies with `origin`, `api_prefix`, `mcp_url`, `events_url`, enrollment, `auto_open`, the base folder and the project map |
+| `POST /v1/sync` | Syncs now. Companies waiting on a retry schedule are retried (at most every 10 s); a company the site reports as `pending` or `link_required` is not enrolled and is not a failure. |
+| `GET /v1/companies` | Companies with `origin`, `api_prefix`, `mcp_url`, `events_url`, enrollment, `auto_open`, the base folder and the project map. `sync_error` is mm's last failure; `directory_state` (`ready`, `pending`, `link_required`, `failed`) is the site's `sync_state`, omitted when the site does not send it. |
 | `PUT /v1/companies/{slug}/prefs` `{"auto_open"?, "base_folder"?}` | Changes the local prefs and pushes §7 prefs (no paths) |
 | `GET /v1/companies/{slug}/projects` | The hub catalog joined with the local folders |
 | `PUT /v1/companies/{slug}/projects/{project}/folder` `{"folder"}` | Maps a project (canonical, local, not owned by another company) |

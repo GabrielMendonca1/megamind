@@ -1,13 +1,17 @@
 package main
 
 import (
-	"encoding/json"
-	"html/template"
-	"io"
 	"net/http"
+	"strings"
 )
 
-var downloadPage = template.Must(template.New("baixar").Parse(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Baixar o Megamind</title><main><h1>Baixar o Megamind</h1><p>Aplicativo desktop para os sócios.{{if .Version}} Versão: {{.Version}}.{{end}}</p><h2>Windows x64</h2>{{if .Windows}}<p><a download="install.ps1" href="/app-releases/app/{{.Version}}/install.ps1">Baixar instalador PowerShell</a>. Salve o arquivo, confira a origem e execute pelo PowerShell como usuário normal. Se a política da empresa impedir a execução, procure o administrador.</p>{{else}}<p>Instalador ainda não disponível.</p>{{end}}<h2>Mac com Apple Silicon</h2>{{if .DMG}}<p><a href="/app-releases/app/{{.Version}}/Megamind.dmg" download>Baixar Megamind.dmg</a>. Abra o arquivo e arraste o Megamind para Aplicativos.</p>{{else if .Mac}}<p><a href="/app-releases/app/{{.Version}}/install.sh" download="install.sh">Baixar instalador para Terminal</a>. Confira o arquivo e execute com Bash.</p>{{else}}<p>Instalador ainda não disponível.</p>{{end}}</main></html>`))
+type downloadView struct {
+	Version                  string
+	Mac, Windows, DMG        bool
+	MacScript, WindowsScript bool
+	Preferred                string
+	NativeMac, NativeWindows string
+}
 
 func releaseFileReady(name string) bool {
 	f, info, closeFile := openAppRelease(name)
@@ -18,33 +22,44 @@ func releaseFileReady(name string) bool {
 	return info.Size() > 0
 }
 
-func serveDownload(w http.ResponseWriter, r *http.Request) {
-	var view struct {
-		Version           string
-		Mac, Windows, DMG bool
+func availableDownloads() downloadView {
+	var view downloadView
+	// A full setup embeds the verified Desktop package, not the older
+	// standalone bootstrap. Never advertise a link its own handler rejects.
+	win, wok := desktopRelease("", setupPlatform["ps1"])
+	mac, mok := desktopRelease("", setupPlatform["sh"])
+	if wok && mok && win.Version != mac.Version {
+		return view
+	} // feed switched during this request
+	view.Windows, view.Mac = wok, mok
+	if wok {
+		view.Version = win.Version
+	} else if mok {
+		view.Version = mac.Version
+	} else {
+		return view
 	}
-	f, info, closeFile := openAppRelease("app/latest.json")
-	if f != nil {
-		defer closeFile()
-		var doc struct {
-			Version string
-			Targets map[string]json.RawMessage
-		}
-		raw, err := io.ReadAll(io.LimitReader(f, 65537))
-		if info.Size() <= 65536 && len(raw) <= 65536 && err == nil && json.Unmarshal(raw, &doc) == nil && mmVersion.MatchString(doc.Version) {
-			view.Version = doc.Version
-			prefix := "app/" + doc.Version + "/"
-			ready := func(platform string) bool {
-				return len(doc.Targets[platform]) > 0 && releaseFileReady(prefix+"herdr-app-"+platform+".tar.gz")
-			}
-			view.Windows = ready("windows-x86_64") && releaseFileReady(prefix+"install.ps1")
-			view.Mac = ready("macos-aarch64") && releaseFileReady(prefix+"install.sh")
-			view.DMG = ready("macos-aarch64") && releaseFileReady(prefix+"Megamind.dmg")
-		}
+	prefix := "app/" + view.Version + "/"
+	view.WindowsScript = wok && releaseFileReady(prefix+"install.ps1")
+	view.MacScript = mok && releaseFileReady(prefix+"install.sh")
+	view.DMG = mok && releaseFileReady(prefix+"Megamind.dmg")
+	return view
+}
+
+func serveDownloadPage(w http.ResponseWriter, r *http.Request, v downloadView) {
+	ua := strings.ToLower(r.UserAgent())
+	switch {
+	case strings.Contains(ua, "mobile"), strings.Contains(ua, "android"), strings.Contains(ua, "ipad"), strings.Contains(ua, "iphone"):
+		v.Preferred = "mobile"
+	case strings.Contains(ua, "windows nt") && !strings.Contains(ua, "arm") && !strings.Contains(ua, "win32; x86"):
+		v.Preferred = "windows"
+	case strings.Contains(ua, "macintosh"):
+		v.Preferred = "mac"
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Add("Vary", "User-Agent")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if r.Method != "HEAD" {
-		_ = downloadPage.Execute(w, view)
+		render(w, "download", v)
 	}
 }
