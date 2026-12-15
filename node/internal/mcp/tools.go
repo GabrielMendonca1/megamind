@@ -71,7 +71,10 @@ func localTools() []object {
 	}
 }
 
-var hubTools = []string{"status", "delegate", "await", "search", "session_start", "session_read", "session_steer", "session_stop", "board", "send", "read", "who", "task", "fetch", "projects", "inbox", "reply", "handoff", "acknowledge"}
+var hubTools = []string{"status", "delegate", "await", "search", "session_start", "session_read", "session_steer", "session_stop", "board", "send", "read", "who", "task", "fetch", "projects", "inbox", "reply", "handoff", "acknowledge", "space_work", "space_work_list"}
+
+// connectionBoundTools act only for the session of the MCP connection itself.
+var connectionBoundTools = []string{"space_work", "space_work_list"}
 
 const toolsListCacheTTL = 60 * time.Second
 
@@ -112,7 +115,7 @@ func (s *Server) list(ctx context.Context) Reply {
 			out := v8.Tools
 			if len(out) > 0 {
 				for _, t := range legacy.Tools {
-					if name, _ := t["name"].(string); slices.Contains([]string{"read", "who", "board", "fetch", "acknowledge"}, name) {
+					if name, _ := t["name"].(string); slices.Contains([]string{"read", "who", "board", "fetch", "acknowledge", "space_work", "space_work_list"}, name) {
 						out = append(out, t)
 					}
 				}

@@ -547,7 +547,7 @@ func directoryRemove(tx core.App, user, account string, rev int64) error {
 		`UPDATE mm_device_commands SET status='cancelled',acked_at={:now} WHERE status IN ('queued','running') AND (actor={:user} OR device IN (SELECT id FROM mm_devices WHERE owner={:user}))`,
 		`UPDATE mm_operator_grants SET revoked_at={:now} WHERE actor={:user} AND revoked_at=''`,
 		`UPDATE mm_requests SET board_state='open',claim_session='',revision=revision+1,acked_at='',handled_at='',inbox_handled_by_session='',updated_at={:now} WHERE board_state='claimed' AND claim_session IN (SELECT session_id FROM mm_agents WHERE owner={:user})`,
-		`UPDATE mm_agents SET closed=1 WHERE owner={:user}`,
+		`UPDATE mm_agents SET closed=1,work=NULL WHERE owner={:user}`,
 		`INSERT INTO mm_directory_outbox(kind,slug,user,account,rev,created_at) VALUES ('member_removed',{:slug},{:user},{:account},{:rev},{:now})`,
 	} {
 		if _, err := tx.DB().NewQuery(q).Bind(p).Execute(); err != nil {

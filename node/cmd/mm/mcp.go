@@ -43,7 +43,7 @@ func runMCP(layout paths.Layout, args []string, out io.Writer) error {
 	// Unblock a read of stdin on termination so RunStdio can close the session.
 	stopRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
 	defer stopRead()
-	session := mcp.Session{Harness: *harness, CWD: cwd, PID: os.Getppid(), Diagnostics: os.Stderr}
+	session := mcp.Session{Harness: *harness, CWD: cwd, PID: os.Getppid(), Space: os.Getenv("MEGAMIND_SPACE"), Diagnostics: os.Stderr}
 	if *harness == "claude-code" {
 		// Claude Code gives its MCP servers and hooks the same session id.
 		session.ID = strings.ToLower(os.Getenv("CLAUDE_CODE_SESSION_ID"))

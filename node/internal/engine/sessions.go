@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +38,9 @@ type SessionOpen struct {
 	Origin      string  `json:"origin_session_id,omitempty"`
 	Command     string  `json:"open_command_id,omitempty"`
 	HubPresence *string `json:"hub_presence,omitempty"`
+	// Space is the launch hint "<company>:<space_id>" (MEGAMIND_SPACE). It
+	// never fails the registration; see SessionOpened.Space.
+	Space string `json:"space,omitempty"`
 }
 
 type ContextText struct {
@@ -57,6 +61,8 @@ type SessionOpened struct {
 	Context struct {
 		Static ContextText `json:"static"`
 	} `json:"context"`
+	// Space is present when the open carried a space hint.
+	Space *SessionSpace `json:"space,omitempty"`
 }
 
 type SessionHeartbeat struct {
@@ -100,6 +106,7 @@ type localSessionState struct {
 	git                       sessionGit
 	lastInput                 *time.Time
 	hubs                      map[string]sessionHubRegistration // guarded by op
+	space                     SessionSpace                      // guarded by op
 	changed                   chan struct{}
 	inbox                     []LocalInboxItem
 	cursorKey                 string
@@ -186,6 +193,10 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		}
 	}
 	s := &localSessionState{credentials: credentials, birth: birth, opening: e.opt.Now(), account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{})}
+	s.space = e.sessionSpaceFor(in.Space, account, company)
+	if s.space.State == spaceRejected {
+		e.logf("mm: session %s space hint refused: %s", in.ID, s.space.Reason)
+	}
 	s.op.Lock()
 	defer s.op.Unlock()
 	e.sessions.mu.Lock()
@@ -215,6 +226,9 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	s.git = readSessionGit(ctx, cwd)
 	s.view = LocalSession{ID: in.ID, Harness: in.Harness, Label: in.Label, Cwd: cwd, Project: s.project, Branch: s.git.branch, State: "idle", LastSeen: e.opt.Now().UTC()}
 	s.opened = SessionOpened{ID: in.ID, Company: s.company, Project: s.project}
+	if in.Space != "" {
+		s.opened.Space = &SessionSpace{}
+	}
 	s.opened.Context.Static = e.buildStaticContext(ctx, s, snapshot)
 	s.handoff = e.takeSessionLaunch(s)
 	if s.handoff == "" && in.Command != "" {
@@ -224,7 +238,17 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		}
 	}
 	e.refreshSessionHubs(ctx, s, false)
+	s.syncOpenedSpace()
 	return s.opened, nil
+}
+
+// syncOpenedSpace mirrors the current Space state into the open response.
+// The caller holds s.op.
+func (s *localSessionState) syncOpenedSpace() {
+	if s.opened.Space != nil {
+		space := s.space
+		s.opened.Space = &space
+	}
 }
 
 func awaitOpen(ctx context.Context, s *localSessionState) (SessionOpened, error) {
@@ -251,6 +275,7 @@ type SessionIdentity struct {
 	ID      string                     `json:"session_id"`
 	Company string                     `json:"company,omitempty"`
 	Project string                     `json:"project_id,omitempty"`
+	Space   SessionSpace               `json:"space"`
 }
 
 func (e *Engine) SessionIdentity(ctx context.Context, id string) (SessionIdentity, error) {
@@ -264,7 +289,7 @@ func (e *Engine) SessionIdentity(ctx context.Context, id string) (SessionIdentit
 	for slug, registration := range s.hubs {
 		states[slug] = registration.state
 	}
-	return SessionIdentity{Hub: s.opened.Hub, Hubs: states, ID: s.in.ID, Company: s.company, Project: s.project}, nil
+	return SessionIdentity{Hub: s.opened.Hub, Hubs: states, ID: s.in.ID, Company: s.company, Project: s.project, Space: s.space}, nil
 }
 
 func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeartbeat) error {
@@ -300,6 +325,7 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	}
 	e.sessions.mu.Unlock()
 	e.refreshSessionHubs(ctx, s, false)
+	s.syncOpenedSpace()
 	return nil
 }
 
@@ -617,10 +643,76 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 			args["open_command_id"] = s.in.Command
 		}
 	}
-	_, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, tool, args)
-	if remote.Denied(err) {
-		e.hubDenied(s.account, slug, cred.bearer)
+	if bye {
+		_, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, tool, args)
+		if remote.Denied(err) {
+			e.hubDenied(s.account, slug, cred.bearer)
+		}
+		return err
 	}
+	return e.sendSessionHello(ctx, s, slug, cred, args)
+}
+
+// sendSessionHello sends hello and links the session's Space on its own
+// company: space_id goes only to a hub that announced space_sessions_v1, on
+// every hello until the hub refuses it. A refusal never costs the
+// registration: mm records the reason and repeats the hello without it.
+func (e *Engine) sendSessionHello(ctx context.Context, s *localSessionState, slug string, cred deviceCred, args map[string]any) error {
+	wantSpace := slug == s.company && s.space.Company == slug && (s.space.State == spacePending || s.space.State == spaceLinked)
+	call := func() (map[string]any, error) {
+		payload, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, "hello", args)
+		if remote.Denied(err) {
+			e.hubDenied(s.account, slug, cred.bearer)
+		}
+		if err == nil {
+			e.features.set(s.account, slug, payload)
+		}
+		return payload, err
+	}
+	supported := func() (bool, bool) {
+		features, seen := e.features.get(s.account, slug)
+		return slices.Contains(features, SpaceSessionsFeature), seen
+	}
+	if wantSpace {
+		if ok, _ := supported(); ok {
+			args["space_id"] = s.space.SpaceID
+		}
+	}
+	payload, err := call()
+	if !wantSpace {
+		return err
+	}
+	if _, sent := args["space_id"]; !sent && err == nil {
+		// First contact with this hub: learn its features, then link.
+		ok, seen := supported()
+		if !ok {
+			if seen {
+				s.space = SessionSpace{State: spaceRejected, Company: s.space.Company, SpaceID: s.space.SpaceID, Reason: "unsupported"}
+				e.logf("mm: session %s space: %s hub does not support Space sessions", s.in.ID, slug)
+			}
+			return nil
+		}
+		args["space_id"] = s.space.SpaceID
+		payload, err = call()
+	}
+	if _, sent := args["space_id"]; !sent {
+		return err
+	}
+	if err == nil {
+		session, _ := payload["session"].(map[string]any)
+		if linked, _ := session["space_id"].(string); linked == s.space.SpaceID {
+			s.space.State, s.space.Reason = spaceLinked, ""
+		}
+		return nil
+	}
+	reason, refused := spaceHubReason(err)
+	if !refused {
+		return err // the outcome is unknown; keep the state and retry on the next hello
+	}
+	s.space = SessionSpace{State: spaceRejected, Company: s.space.Company, SpaceID: s.space.SpaceID, Reason: reason}
+	e.logf("mm: session %s space refused by %s: %s", s.in.ID, slug, reason)
+	delete(args, "space_id")
+	_, err = call()
 	return err
 }
 
@@ -666,6 +758,7 @@ type SessionAttach struct {
 	Cwd     string `json:"cwd"`
 	PID     int    `json:"pid"`
 	Label   string `json:"label,omitempty"`
+	Space   string `json:"space,omitempty"`
 }
 
 func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOpened, error) {
@@ -691,5 +784,5 @@ func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOp
 	if in.ID == "" {
 		in.ID = uuid4()
 	}
-	return e.OpenSession(ctx, SessionOpen{ID: in.ID, Harness: in.Harness, Cwd: in.Cwd, PID: in.PID, Label: in.Label})
+	return e.OpenSession(ctx, SessionOpen{ID: in.ID, Harness: in.Harness, Cwd: in.Cwd, PID: in.PID, Label: in.Label, Space: in.Space})
 }

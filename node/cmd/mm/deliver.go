@@ -88,14 +88,20 @@ func runDeliver(layout paths.Layout, args []string, out io.Writer) error {
 		return quietHook(err)
 	}
 	client.HTTP = &http.Client{Timeout: 45 * time.Second}
-	attach := engine.SessionAttach{Harness: *harness, Cwd: in.Cwd, PID: clientPID()}
+	attach := engine.SessionAttach{Harness: *harness, Cwd: in.Cwd, PID: clientPID(), Space: os.Getenv("MEGAMIND_SPACE")}
 	if hookUUID.MatchString(in.SessionID) {
 		attach.ID = strings.ToLower(in.SessionID)
 	}
 	var opened struct {
 		ID string `json:"session_id"`
 	}
-	if err := client.Do(ctx, http.MethodPost, "/v1/sessions/attach", attach, &opened); err != nil {
+	err = client.Do(ctx, http.MethodPost, "/v1/sessions/attach", attach, &opened)
+	if err != nil && attach.Space != "" {
+		// An older daemon refuses the unknown field; the hint is optional.
+		attach.Space = ""
+		err = client.Do(ctx, http.MethodPost, "/v1/sessions/attach", attach, &opened)
+	}
+	if err != nil {
 		return quietHook(err)
 	}
 	path := "/v1/sessions/" + opened.ID + "/deliveries"

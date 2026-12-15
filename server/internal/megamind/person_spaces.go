@@ -104,9 +104,16 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 	}
 	type ownerProject struct{ owner, project string }
 	agents := map[ownerProject][]*core.Record{}
+	// With Space sessions on, a member's agents are only the sessions
+	// explicitly linked to this Space (mm_agents.space), never a guess from
+	// project and branch. The key's second half is then the Space id.
+	exact := spaceSessionsEnabled()
 	for _, a := range live {
 		if !omniChatIsDesktop(a) && omniSessionStatus(a, now) != "closed" {
 			k := ownerProject{a.GetString("owner"), a.GetString("project")}
+			if exact {
+				k.project = a.GetString("space")
+			}
 			agents[k] = append(agents[k], a)
 		}
 	}
@@ -121,20 +128,30 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 		spaceBranch := r.GetString("branch")
 		ownerID := r.GetString("owner")
 		members := []map[string]any{}
+		// With Space sessions on, a session note is shown only to members.
+		hideNote := exact && (s.user == nil || s.guestPass != nil || !spaceMember(r, s.user.Id))
 		for _, u := range r.GetStringSlice("members") {
 			sessions := []map[string]any{}
-			for _, a := range agents[ownerProject{u, key}] {
+			match := ownerProject{u, key}
+			if exact {
+				match.project = r.Id
+			}
+			for _, a := range agents[match] {
 				branch := a.GetString("branch")
-				if branch != "" && spaceBranch != "" && branch != spaceBranch {
+				if !exact && branch != "" && spaceBranch != "" && branch != spaceBranch {
 					continue
 				}
 				state := omniSessionStatus(a, now)
+				note := a.GetString("note")
+				if hideNote {
+					note = ""
+				}
 				sessions = append(sessions, map[string]any{
 					"session_id": a.GetString("session_id"),
 					"project":    key,
 					"branch":     branch,
 					"label":      a.GetString("label"),
-					"note":       a.GetString("note"),
+					"note":       note,
 					"state":      state,
 					"busy":       state == "working",
 					"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),
@@ -159,6 +176,14 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 		items = append(items, map[string]any{"id": r.Id, "company": Tenant(), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "members": members})
 	}
 	if id != "" {
+		// Members (never guests) also see each linked session's goal and tasks.
+		if exact && s.guestPass == nil && s.user != nil && spaceMember(rows[0], s.user.Id) {
+			sessions, err := spaceSessionItems(s.app, rows[0], now)
+			if err != nil {
+				return omniError(e, "upstream_unavailable")
+			}
+			items[0]["sessions"] = sessions
+		}
 		return e.JSON(200, items[0])
 	}
 	return e.JSON(200, map[string]any{"items": items})
@@ -219,6 +244,10 @@ func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 					return omniFail("conflict")
 				}
 				members = slices.DeleteFunc(members, func(m string) bool { return m == s.user.Id })
+				// A member who leaves no longer publishes work into this Space.
+				if _, err := tx.DB().NewQuery("UPDATE mm_agents SET work = NULL WHERE space = {:space} AND owner = {:owner}").Bind(dbx.Params{"space": r.Id, "owner": s.user.Id}).Execute(); err != nil {
+					return err
+				}
 			}
 			r.Set("members", members)
 			return tx.Save(r)

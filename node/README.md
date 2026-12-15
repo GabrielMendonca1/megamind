@@ -110,6 +110,7 @@ To verify on macOS, start an Agent headless (no App handler), then run `launchct
 | `POST /v1/device-commands/{id}/result` `{"ok", "terminal_handle"?, "error_code"?}` | The App's outcome for a device command it handled. `POST /v1/inbox-open/{id}/result` is the same route. |
 | `GET /v1/onboard/plan` and `POST /v1/onboard/apply` | Preview and apply [project onboarding](../docs/project-onboarding.md#2-mm-onboard-mm--local-api) |
 | `POST /v1/sessions/attach`, `GET /v1/sessions/{id}/deliveries`, `POST /v1/sessions/{id}/deliveries/ack` | Delivery into live sessions, with mm's labels ([amendment 10](../docs/mm-context-mcp.md#amendment-10-delivery-into-live-sessions-labels-local-starts-mm-030)) |
+| `POST /v1/sessions` `{…, "space"?}`, `GET /v1/sessions/{id}/space` | Optional Space link hint `"<company>:<space_id>"` (`MEGAMIND_SPACE` for `mm mcp`/`mm deliver`); the response and `GET …/space` carry `space: {state: none\|pending\|linked\|rejected, company?, space_id?, reason?}`. Never fails the registration. See [Space sessions](../docs/space-sessions.md) (`space_sessions_v1`; per hub in `GET /v1/companies[].features`). |
 | `POST /v1/local/sessions/start` | `session_start` in any local folder, without the hub |
 | `GET /v1/events[?handle=inbox_open,operator]` | SSE: `status`, `account`, `companies`, `agent_launched`, `onboard`, `chat` (refresh this account/company), and `inbox_open` / `device_command` (handlers only) |
 

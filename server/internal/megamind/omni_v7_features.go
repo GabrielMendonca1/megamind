@@ -67,5 +67,8 @@ func omniFeatures(app core.App) []string {
 			features = append(features, "hidden_sessions")
 		}
 	}
+	if spaceSessionsEnabled() {
+		features = append(features, spaceSessionsFeature)
+	}
 	return append(features, directoryFeatures(app)...)
 }
