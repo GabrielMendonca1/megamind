@@ -95,6 +95,17 @@ func (s *site) codeMAC(txn, email, code string) string {
 	fmt.Fprintf(m, "megamind-login-v1\n%s\n%s\n%s", txn, email, code)
 	return raw64.EncodeToString(m.Sum(nil))
 }
+
+// The single Control writer releases the database during the mail call.
+// Don't let a parallel resend restore a failed code, or a verification
+// consume a provisional challenge. Distinct browsers never block each other.
+func (s *site) beginLoginRequest(key string) func() {
+	if _, busy := s.loginBusy.LoadOrStore(key, struct{}{}); busy {
+		fail(http.StatusConflict, "login_busy", "Login in progress. Try again shortly.")
+	}
+	return func() { s.loginBusy.Delete(key) }
+}
+
 func (s *site) sendCode(w http.ResponseWriter, r *http.Request) {
 	form(r)
 	email := normalize(r.FormValue("email"))
@@ -106,6 +117,7 @@ func (s *site) sendCode(w http.ResponseWriter, r *http.Request) {
 		txn = secret(32)
 	}
 	key := hash(txn)
+	defer s.beginLoginRequest(key)()
 	next := localNext(r.FormValue("next"))
 	browser := strings.Contains(r.Header.Get("Accept"), "text/html")
 	resume := func() { http.Redirect(w, r, "/login?step=code&next="+url.QueryEscape(next), 303) }
@@ -164,6 +176,7 @@ func (s *site) verifyCode(w http.ResponseWriter, r *http.Request) {
 		fail(400, "invalid_code", "Invalid or expired code")
 	}
 	key := hash(txn)
+	defer s.beginLoginRequest(key)()
 	code, provided := r.FormValue("code"), normalize(r.FormValue("email"))
 	now, ip := s.unix(), ipOf(r)
 	status := 400

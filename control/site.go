@@ -40,6 +40,7 @@ type retiredKey struct {
 	retired time.Time
 }
 type site struct {
+	loginBusy                              *sync.Map // in-flight requests per browser challenge; no DB lock during mail delivery
 	registrations                          *sync.Map // transient hub observations by slug
 	events                                 *eventSink
 	mailHookKey                            []byte
@@ -81,6 +82,7 @@ func openSite(path string, s site) (*site, error) {
 	}
 	s.db = db
 	s.registrations = new(sync.Map)
+	s.loginBusy = new(sync.Map)
 	s.readDB, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)")
 	if err != nil {
 		db.Close()

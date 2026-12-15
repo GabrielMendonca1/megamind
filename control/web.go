@@ -93,6 +93,8 @@ func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
 	if r.URL.Path == "/login/send" || r.URL.Path == "/login/verify" {
 		d := s.loginStep(r, localNext(r.PostForm.Get("next")))
 		switch f.code {
+		case "login_busy":
+			d.Message = "Aguarde o envio em andamento. Depois, atualize a página para continuar."
 		case "invalid_email":
 			d.Message = "Confira o endereço de e-mail."
 			d.Sent = false
@@ -141,6 +143,11 @@ func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
 
 func (s *site) webRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
+		// Give the form a challenge before a double click can send two
+		// independent cookie-less requests. Never rotate a live challenge.
+		if cookieValue(r, loginCookie) == "" {
+			setCookie(w, loginCookie, secret(32), 3600)
+		}
 		d := loginData{Next: localNext(r.URL.Query().Get("next"))}
 		if r.URL.Query().Get("step") == "code" {
 			d = s.loginStep(r, d.Next)
