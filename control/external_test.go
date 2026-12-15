@@ -213,8 +213,9 @@ func TestExternalLifecycleInviteAssertionAndRemoval(t *testing.T) {
 	h.next(t, func(m seenSync) bool {
 		return m.member.Rev == 1 && m.member.Email == founderEmail && m.member.Role == "owner"
 	})
+	eventually(t, func() bool { return f.activeCompanies(t, owner)[0].SyncState == syncReady })
 	companies := f.activeCompanies(t, owner)
-	if len(companies) != 1 || companies[0] != (company{"arca", "arca", hubOrigin + hubPrefix + "/mcp", hubOrigin + hubPrefix + "/events", hubPrefix, "owner", "active", nil}) {
+	if len(companies) != 1 || companies[0] != (company{"arca", "arca", hubOrigin + hubPrefix + "/mcp", hubOrigin + hubPrefix + "/events", hubPrefix, "owner", "active", nil, syncReady}) {
 		t.Fatalf("unexpected directory: %+v", companies)
 	}
 	j := f.api("GET", "/companies/arca/jobs/"+reg.Job, owner, "")

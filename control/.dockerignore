@@ -6,3 +6,6 @@
 !mm-install/
 !mm-install/**
 !Dockerfile
+
+!web/
+!web/**

@@ -119,3 +119,39 @@ CREATE TABLE IF NOT EXISTS github_webhook_deliveries (
  hash TEXT PRIMARY KEY, delivery TEXT UNIQUE, expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS github_webhook_deliveries_expiry ON github_webhook_deliveries(expires_at);
+
+-- Delivery metadata only. Never retain an invite link, OTP or webhook body.
+CREATE TABLE IF NOT EXISTS mail_receipts (
+ ref TEXT PRIMARY KEY, message_hash TEXT NOT NULL, state TEXT NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_receipts_expiry ON mail_receipts(expires_at);
+CREATE TABLE IF NOT EXISTS mail_events (
+ message_hash TEXT PRIMARY KEY, phase INTEGER NOT NULL, expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_events_expiry ON mail_events(expires_at);
+CREATE INDEX IF NOT EXISTS invite_recent ON invites(company,expires_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS family_account ON families(account,revoked);
+CREATE INDEX IF NOT EXISTS mail_queue ON mail_receipts(state,expires_at);
+
+-- Optional, organization-scoped event sink. Only opaque invitation IDs leave
+-- the service. Bind backlog to destination and company, not just current URL.
+CREATE TABLE IF NOT EXISTS onboarding_events (
+ id TEXT PRIMARY KEY, destination TEXT NOT NULL, company TEXT NOT NULL, invitation TEXT NOT NULL,
+ kind TEXT NOT NULL, created INTEGER NOT NULL, due INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+ status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER NOT NULL,
+ UNIQUE(destination,invitation,kind)
+);
+CREATE INDEX IF NOT EXISTS onboarding_events_due ON onboarding_events(destination,due);
+CREATE INDEX IF NOT EXISTS onboarding_events_expiry ON onboarding_events(expires_at);
+CREATE INDEX IF NOT EXISTS mail_message ON mail_receipts(message_hash) WHERE message_hash<>'';
+
+-- Durable, bounded retries for invitation email only (never login codes).
+-- Metadata only: no address, link, body or provider text. maybe_sent records
+-- that an attempt could have reached the transport; with a transport that
+-- cannot deduplicate it ends retries. Additive: existing receipts keep working.
+CREATE TABLE IF NOT EXISTS mail_outbox (
+ ref TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL,
+ transport TEXT NOT NULL DEFAULT '', first_try INTEGER, maybe_sent INTEGER NOT NULL DEFAULT 0,
+ reason TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_outbox_expiry ON mail_outbox(expires_at);
