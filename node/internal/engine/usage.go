@@ -25,3 +25,14 @@ func (e *Engine) SwitchAgent(ctx context.Context, account, provider, name string
 	}
 	return agentlogin.Switch(ctx, provider, name)
 }
+
+func (e *Engine) AgentProviders(account string) ([]agentlogin.LinkedProvider, error) {
+	if e.checkWriteAccountLocked(account) != nil {
+		return nil, ErrAccountChanged
+	}
+	providers, err := agentlogin.Providers()
+	if e.checkWriteAccountLocked(account) != nil {
+		return nil, ErrAccountChanged
+	}
+	return providers, err
+}

@@ -60,3 +60,23 @@ func TestUsageUnnamedKey(t *testing.T) {
 		t.Fatal("missing unnamed login")
 	}
 }
+
+func TestProvidersReadOnlyLabels(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", dir)
+	put(t, dir, "auth.json", `{"custom":{"type":"api_key","key":"secret"},"anthropic":{"type":"oauth","access":"unsaved"},"another":{"access":"changed"}}`)
+	put(t, dir, "accounts.json", `{"active":{"custom":"work","another":"old"},"accounts":{"custom":{"work":{"type":"api_key","key":"secret"},"home":{"access":"private"}},"another":{"old":{"access":"previous"}}}}`)
+	providers, err := Providers()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(providers)
+	want := `[{"id":"another","accounts":[{"name":"old","default":false}]},{"id":"anthropic","accounts":[{"name":"","default":false}]},{"id":"custom","accounts":[{"name":"home","default":false},{"name":"work","default":true}]}]`
+	if string(got) != want {
+		t.Fatalf("wrong labels or extra fields: %s", got)
+	}
+	put(t, dir, "auth.json", `{`)
+	if data, err := Providers(); err == nil || data != nil {
+		t.Fatal("invalid profile")
+	}
+}

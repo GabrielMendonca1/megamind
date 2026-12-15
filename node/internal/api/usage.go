@@ -18,6 +18,15 @@ func usageError(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) usageRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /v1/agent/providers", companyWrite(func(w http.ResponseWriter, r *http.Request, account string) {
+		w.Header().Set("Cache-Control", "no-store")
+		providers, err := s.E.AgentProviders(account)
+		if err != nil {
+			usageError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"providers": providers})
+	}))
 	m.HandleFunc("GET /v1/usage", companyWrite(func(w http.ResponseWriter, r *http.Request, account string) {
 		w.Header().Set("Cache-Control", "no-store")
 		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)

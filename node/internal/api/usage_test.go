@@ -30,3 +30,22 @@ func TestUsageRequiresCurrentAccount(t *testing.T) {
 		t.Fatal("unbound write")
 	}
 }
+
+func TestAgentProvidersBoundToCurrentAccount(t *testing.T) {
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	c, _, _, _ := start(t)
+	var result struct{ Providers []agentlogin.LinkedProvider }
+	get := func(id string) error {
+		return c.DoForAccount(context.Background(), id, "GET", "/v1/agent/providers", nil, &result)
+	}
+	if get(acc) == nil {
+		t.Fatal("signed out")
+	}
+	signInMappedSession(t, c, t.TempDir())
+	if get("") == nil || get("wrong") == nil {
+		t.Fatal("unbound read")
+	}
+	if err := get(acc); err != nil || result.Providers == nil || len(result.Providers) != 0 {
+		t.Fatalf("empty profile: %v", err)
+	}
+}

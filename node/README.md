@@ -17,6 +17,8 @@ Agent accounts (`anthropic` and `openai-codex`) belong to the local Agent profil
 
 ### Desktop usage and account scope
 
+`agent_providers_v1`: `GET /v1/agent/providers` lists the local Agent profile’s provider IDs and account labels (`name`, `default`; empty name for an unnamed login). Requires the local bearer and active `Megamind-Account`. Read-only: no credential fields, external calls, CLI fallback or session overrides.
+
 `usage_v1`: `GET /v1/usage` returns `{providers:[{id,unsaved,drift,accounts}]}`. The desktop gets display names, switchability, current selection and limit windows, never provider credentials or raw responses. `POST /v1/usage/switch` accepts `{provider,name}` and returns 204 only after the Agent profile confirms the switch. Both require the normal local bearer and the active `Megamind-Account` header. The Agent profile is per computer, not per company. Name unsaved logins first; resolve drift in Agent itself.
 
 `account_outbox_v1`: supply the active `Megamind-Account` on `/v1/outbox` reads and actions. Other accounts' drafts are excluded and cannot be operated on through that binding. The auto-send setting is machine-wide. Older clients without the header retain the local machine-wide view for compatibility.
