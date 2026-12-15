@@ -26,6 +26,28 @@ type Company struct {
 	APIPrefix string `json:"api_prefix"`
 	Role      string `json:"role"`
 	State     string `json:"state"`
+	// SyncState is the optional, additive delivery state of this membership
+	// to the company hub: ready, pending, link_required or failed. Older
+	// sites omit it; unknown values are kept but read as absent.
+	SyncState string `json:"sync_state,omitempty"`
+}
+
+// Directory sync states of GET /api/me/companies.
+const (
+	SyncReady        = "ready"
+	SyncPending      = "pending"
+	SyncLinkRequired = "link_required"
+	SyncFailed       = "failed"
+)
+
+// DirectoryState is SyncState when it is one of the known values, or ""
+// (unknown: an older site, or a value this client does not understand).
+func (c Company) DirectoryState() string {
+	switch c.SyncState {
+	case SyncReady, SyncPending, SyncLinkRequired, SyncFailed:
+		return c.SyncState
+	}
+	return ""
 }
 
 func (c Company) DisplayName() string {
