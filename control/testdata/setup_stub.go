@@ -1,5 +1,6 @@
-// Local stand-ins for curl, mm, git, tar and agent. No network, credentials,
-// desktop processes, system installers or user configuration in the smoke test.
+// Local stand-ins for curl, uname, git, mm, agent and the Desktop executable.
+// No network, credentials, system installers or user configuration: every
+// state lives in MM_FIXTURE_DIR, a temporary profile created by the test.
 package main
 
 import (
@@ -7,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func must(err error) {
@@ -14,6 +16,15 @@ func must(err error) {
 		panic(err)
 	}
 }
+
+func read(home, name, fallback string) string {
+	raw, err := os.ReadFile(filepath.Join(home, name))
+	if err != nil {
+		return fallback
+	}
+	return strings.TrimSpace(string(raw))
+}
+
 func main() {
 	home := os.Getenv("MM_FIXTURE_DIR")
 	if home == "" {
@@ -23,39 +34,62 @@ func main() {
 	trace, err := os.OpenFile(filepath.Join(home, "trace"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	must(err)
 	defer trace.Close()
+	args := os.Args[1:]
 	switch name {
 	case "curl":
-		args := os.Args
 		src, dst := args[len(args)-3], args[len(args)-1]
 		part := strings.TrimSuffix(filepath.Base(dst), filepath.Ext(dst))
-		if !strings.HasPrefix(src, "https://control.test/") && !strings.HasPrefix(src, "https://github.com/GabrielMendonca1/agent/releases/download/") {
-			panic("unexpected origin")
+		part = strings.TrimSuffix(part, ".tar")
+		if !strings.HasPrefix(src, "https://control.test/") && !strings.HasPrefix(src, "https://github.com/GabrielMendonca1/agent/releases/download/v1.0.4/") {
+			fmt.Fprintln(trace, "download refused", src)
+			os.Exit(22)
 		}
 		fmt.Fprintln(trace, "download", part)
-		data, err := os.ReadFile(filepath.Join(home, filepath.Base(dst)))
+		if os.Getenv("MM_FIXTURE_OFFLINE") == part {
+			os.Exit(7)
+		}
+		data, err := os.ReadFile(filepath.Join(home, "serve", filepath.Base(dst)))
 		must(err)
 		if os.Getenv("MM_FIXTURE_CORRUPT") == part {
 			data = append(data, ' ')
 		}
 		must(os.WriteFile(dst, data, 0600))
+	case "uname":
+		if len(args) > 0 && args[0] == "-m" {
+			fmt.Println(os.Getenv("MM_FIXTURE_UNAME_M"))
+		} else {
+			fmt.Println("Darwin")
+		}
+	case "git":
+		fmt.Println("git version fixture")
+	case "Megamind", "herdr-app":
+		// A running Desktop: stays alive until the test stops it.
+		time.Sleep(2 * time.Minute)
 	case "mm":
-		fmt.Fprintln(trace, strings.Join(os.Args[1:], " "))
-		switch os.Args[1] {
+		fmt.Fprintln(trace, "mm", strings.Join(args, " "))
+		switch args[0] {
+		case "version":
+			fmt.Println(read(home, "mm-version", "0.3.5"))
 		case "status":
 			_, err := os.Stat(filepath.Join(home, "signed"))
-			site := "https://control.test"
-			if os.Getenv("MM_FIXTURE_OTHER") != "" {
-				site = "https://other.test"
-			}
-			fmt.Printf(`{"daemon":true,"status":{"signed_in":%t,"site":%q}}`, err == nil, site)
+			fmt.Printf(`{"daemon":%s,"status":{"version":"0.3.5","site":%q,"signed_in":%t,"account":{"id":%q,"email":"pessoa@example.test","name":"Pessoa"},"login":{"state":"idle"},"companies":0}}`,
+				read(home, "daemon", "true"), read(home, "site", "https://control.test"), err == nil, read(home, "account", "acct-1"))
 		case "login":
 			must(os.WriteFile(filepath.Join(home, "signed"), nil, 0600))
 		case "companies":
-			fmt.Println("example")
+			fmt.Println(read(home, "companies.json", "[]"))
 		default:
 			panic("unexpected mm command")
 		}
+	case "agent":
+		fmt.Fprintln(trace, "agent", strings.Join(args, " "))
+		if len(args) != 1 || args[0] != "overlay-status" {
+			panic("unexpected agent command")
+		}
+		fmt.Println("Agent overlay status")
+		fmt.Println(read(home, "agent-status", "Release: unknown (local install or unrecorded release)"))
 	default:
-		panic("unexpected command: " + name)
+		fmt.Fprintln(trace, "unexpected", name)
+		os.Exit(99)
 	}
 }
