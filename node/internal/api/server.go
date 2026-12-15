@@ -189,6 +189,7 @@ func (s *Server) Handler() http.Handler {
 	s.sessionRoutes(m)
 	s.personRoutes(m)
 	s.outboxRoutes(m)
+	s.usageRoutes(m)
 	e := s.E
 	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, e.Status())
@@ -267,7 +268,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 200, e.Status())
 	})
 	m.HandleFunc("POST /v1/sync", func(w http.ResponseWriter, r *http.Request) {
-		if err := e.Sync(r.Context()); err != nil {
+		if err := e.SyncNow(r.Context()); err != nil {
 			fail(w, 502, "sync_failed", err)
 			return
 		}

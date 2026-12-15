@@ -40,7 +40,7 @@ type StatusView struct {
 // Status reports the engine state.
 func (e *Engine) Status() StatusView {
 	e.mu.Lock()
-	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "space_pass_v1", "outbox_v1", AccountBoundCompanyWrites}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site,
+	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "space_pass_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", AccountBoundCompanyWrites}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site,
 		Login: e.login, PendingRevocations: len(e.st.Pending)}
 	if v.Site == "" {
 		e.imu.Lock()
@@ -99,6 +99,11 @@ type CompanyView struct {
 	// SyncError is the last sync failure for this company: route, HTTP
 	// status and hub code. Empty after a good sync.
 	SyncError string `json:"sync_error,omitempty"`
+	// DirectoryState is the site's delivery state of this membership to
+	// the hub (sync_state of GET /api/me/companies): ready, pending,
+	// link_required or failed. Omitted when the site does not report it
+	// (older sites) and for Space Passes. Enrolled stays the device fact.
+	DirectoryState string `json:"directory_state,omitempty"`
 }
 
 // Companies lists the active account's companies with local prefs, plus active
@@ -111,7 +116,8 @@ func (e *Engine) Companies() []CompanyView {
 	if a := e.st.Accounts[e.st.Active]; a != nil {
 		for _, c := range a.Companies {
 			v := CompanyView{Slug: c.Slug, Name: c.DisplayName(), Role: c.Role, Origin: c.Origin(), APIPrefix: c.APIPrefix, MCPURL: c.MCPURL,
-				EventsURL: c.EventsURL, AutoOpen: "projects", Projects: map[string]string{}, Stream: streams[c.Slug], SyncError: e.syncErrors[e.st.Active][c.Slug]}
+				EventsURL: c.EventsURL, AutoOpen: "projects", Projects: map[string]string{}, Stream: streams[c.Slug], SyncError: e.syncErrors[e.st.Active][c.Slug],
+				DirectoryState: c.DirectoryState()}
 			if d := a.Devices[c.Slug]; d != nil && !d.Retired {
 				v.Enrolled, v.User, v.DeviceID = true, d.User, d.DeviceID
 				v.ConfigPath = e.files.ConfigPath(e.st.Active, c.Slug)

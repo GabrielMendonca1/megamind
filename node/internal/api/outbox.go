@@ -12,9 +12,50 @@ import (
 func (s *Server) outboxRoutes(m *http.ServeMux) {
 	e := s.E
 	m.HandleFunc("GET /v1/outbox", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, e.Outbox())
+		w.Header().Set("Cache-Control", "no-store")
+		if len(r.Header.Values("Megamind-Account")) == 0 {
+			writeJSON(w, 200, e.Outbox())
+			return
+		}
+		companyWrite(func(w http.ResponseWriter, r *http.Request, account string) {
+			view, err := e.AccountOutbox(account)
+			if err != nil {
+				fail(w, 409, "account_changed", nil)
+				return
+			}
+			writeJSON(w, 200, view)
+		})(w, r)
 	})
-	m.HandleFunc("PUT /v1/outbox/settings", func(w http.ResponseWriter, r *http.Request) {
+	// Draft IDs are immutable and unique across accounts. Never accept a draft
+	// from a different identity, even if a stale desktop still knows its ID.
+	scoped := func(pattern string, handler http.HandlerFunc) {
+		m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			if len(r.Header.Values("Megamind-Account")) == 0 {
+				handler(w, r)
+				return
+			}
+			companyWrite(func(w http.ResponseWriter, r *http.Request, account string) {
+				view, err := e.AccountOutbox(account)
+				if err != nil {
+					fail(w, 409, "account_changed", nil)
+					return
+				}
+				id := r.PathValue("id")
+				if id == "" {
+					handler(w, r)
+					return
+				}
+				for _, item := range view.Items {
+					if item.ID == id {
+						handler(w, r)
+						return
+					}
+				}
+				fail(w, 404, "not_found", engine.ErrOutboxNotFound)
+			})(w, r)
+		})
+	}
+	scoped("PUT /v1/outbox/settings", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Auto *bool `json:"auto"`
 		}
@@ -29,7 +70,7 @@ func (s *Server) outboxRoutes(m *http.ServeMux) {
 		}
 		writeJSON(w, 200, v)
 	})
-	m.HandleFunc("POST /v1/outbox/{id}/send", func(w http.ResponseWriter, r *http.Request) {
+	scoped("POST /v1/outbox/{id}/send", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Result *string `json:"result"`
 		}
@@ -58,7 +99,7 @@ func (s *Server) outboxRoutes(m *http.ServeMux) {
 		w.WriteHeader(200)
 		_, _ = w.Write(reply)
 	})
-	m.HandleFunc("POST /v1/outbox/{id}/hold", func(w http.ResponseWriter, r *http.Request) {
+	scoped("POST /v1/outbox/{id}/hold", func(w http.ResponseWriter, r *http.Request) {
 		item, err := e.HoldOutbox(r.PathValue("id"))
 		if errors.Is(err, engine.ErrOutboxNotFound) {
 			fail(w, 404, "not_found", err)
@@ -70,7 +111,7 @@ func (s *Server) outboxRoutes(m *http.ServeMux) {
 		}
 		writeJSON(w, 200, item)
 	})
-	m.HandleFunc("DELETE /v1/outbox/{id}", func(w http.ResponseWriter, r *http.Request) {
+	scoped("DELETE /v1/outbox/{id}", func(w http.ResponseWriter, r *http.Request) {
 		if err := e.DiscardOutbox(r.PathValue("id")); err != nil {
 			if errors.Is(err, engine.ErrOutboxNotFound) {
 				fail(w, 404, "not_found", err)
