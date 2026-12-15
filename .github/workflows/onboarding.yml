@@ -1,0 +1,58 @@
+name: Onboarding assistants
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['control/**', 'installer/**', '.github/workflows/onboarding.yml']
+  pull_request:
+    paths: ['control/**', 'installer/**', '.github/workflows/onboarding.yml']
+permissions:
+  contents: read
+jobs:
+  setup:
+    # Offline stand-ins only: no network downloads, real packages or sign-in.
+    name: setup (${{ matrix.interpreter }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            interpreter: bash
+          - os: windows-latest
+            interpreter: powershell
+          - os: windows-latest
+            interpreter: pwsh
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.3
+          cache: false
+      - name: Offline clean profile, resume, session preservation and integrity
+        working-directory: control
+        env:
+          MM_SETUP_SHELL: ${{ matrix.interpreter }}
+        run: go test -timeout=30m -count=1 -v -run '^(TestSetupAssistant|TestDownloadBundles)$' .
+  control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.3
+          cache: false
+      - name: Control, login, invitations and signed delivery events
+        working-directory: control
+        shell: bash
+        run: |
+          go vet ./...
+          # The native installer contract needs the sibling installer/ tree.
+          if [[ -d ../installer ]]; then export MM_TEST_NATIVE_CONTRACT=1; fi
+          go test -race -count=1 ./...
