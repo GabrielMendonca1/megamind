@@ -301,6 +301,7 @@ func (s *site) handler() http.Handler {
 	s.identityRoutes(mux)
 	s.directoryRoutes(mux)
 	s.webRoutes(mux)
+	s.syncRoutes(mux)
 	if s.github != nil {
 		s.githubRoutes(mux)
 	}

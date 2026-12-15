@@ -17,6 +17,8 @@ type company struct {
 	Role   string      `json:"role"`
 	State  string      `json:"state"`
 	GitHub *githubView `json:"github"`
+	// Additive: see membership_sync.go. Set by /me/companies only.
+	SyncState string `json:"sync_state,omitempty"`
 }
 type member struct {
 	Account       string `json:"account"`
@@ -26,6 +28,8 @@ type member struct {
 	Joined        string `json:"joined"`
 	LinkRequired  bool   `json:"-"`
 	LogoutPending bool   `json:"-"`
+	// Additive: visible to owners and to the member only (see membership_sync.go).
+	SyncState string `json:"sync_state,omitempty"`
 }
 type invite struct {
 	ID      string  `json:"id"`
@@ -156,7 +160,7 @@ func (s *site) companies(id string) []company {
 		var origin string
 		var org sql.NullString
 		var connected sql.NullInt64
-		scan(r, &c.Slug, &c.Name, &origin, &c.Prefix, &c.Role, &c.State, &org, &connected)
+		scan(r, &c.Slug, &c.Name, &origin, &c.Prefix, &c.Role, &c.State, &org, &connected, &c.SyncState)
 		if c.Slug == "lumen" {
 			c.Name = "Personal"
 		}
@@ -165,7 +169,7 @@ func (s *site) companies(id string) []company {
 		c.Events = origin + c.Prefix + "/events"
 		out = append(out, c)
 	},
-		`SELECT c.slug,c.name,c.origin,c.api_prefix,m.role,c.state,g.org,g.connected_at FROM companies c JOIN memberships m ON c.slug=m.company LEFT JOIN company_github g ON c.slug=g.company WHERE m.account=? AND m.state='active' AND c.state='active' ORDER BY c.slug`, id)
+		`SELECT c.slug,c.name,c.origin,c.api_prefix,m.role,c.state,g.org,g.connected_at,`+memberSyncSQL+` FROM companies c JOIN memberships m ON c.slug=m.company LEFT JOIN company_github g ON c.slug=g.company WHERE m.account=? AND m.state='active' AND c.state='active' ORDER BY c.slug`, id)
 	return out
 }
 func (s *site) members(slug, id string) ([]member, bool) {
@@ -176,13 +180,17 @@ func (s *site) members(slug, id string) ([]member, bool) {
 		rows(tx, func(r *sql.Rows) {
 			var m member
 			var joined int64
-			scan(r, &m.Account, &m.Email, &m.Name, &m.Role, &joined, &m.LinkRequired, &m.LogoutPending)
+			scan(r, &m.Account, &m.Email, &m.Name, &m.Role, &joined, &m.LinkRequired, &m.LogoutPending, &m.SyncState)
 			m.Joined = date(joined)
+			if !owner && m.Account != id {
+				m.SyncState, m.LinkRequired, m.LogoutPending = "", false, false
+			}
 			list = append(list, m)
 		},
 			`SELECT a.id,a.email,a.name,m.role,m.joined,
     EXISTS(SELECT 1 FROM deliveries d WHERE d.company=m.company AND d.account=m.account AND d.kind='member' AND d.link_required=1),
-    EXISTS(SELECT 1 FROM deliveries d WHERE d.company=m.company AND d.account=m.account AND d.kind='logout')
+    EXISTS(SELECT 1 FROM deliveries d WHERE d.company=m.company AND d.account=m.account AND d.kind='logout'),
+    `+memberSyncSQL+`
    FROM memberships m JOIN accounts a ON a.id=m.account WHERE m.company=? AND m.state='active' ORDER BY a.email`, slug)
 	})
 	return list, owner

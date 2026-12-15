@@ -1,10 +1,12 @@
-{{define "people"}}{{template "head"}}<a href="/app">Minhas organizações</a><h1>{{.Name}} — Pessoas</h1>
-{{if .Joined}}<p role="status">Você entrou em {{.Name}}. <a href="/baixar">Conectar este computador</a> · <a href="/app">Já instalei</a></p>{{end}}<p>Última resposta do hub: {{.Health}}</p>
+{{define "people"}}{{template "head"}}{{.Sync.Refresh}}<a href="/app">Minhas organizações</a><h1>{{.Name}} — Pessoas</h1>
+{{template "syncStatus" .}}{{if .Owner}}<p>Última resposta do servidor da equipe: {{.Health}}. Isso não confirma o acesso de cada pessoa; veja a lista abaixo.</p>{{end}}
 {{if .GitHubEnabled}}<section><h2>GitHub</h2>
 {{if .GitHub}}<p>Organização conectada: {{.GitHub.Org}} (<time datetime="{{.GitHub.ConnectedAt}}">{{.GitHub.ConnectedAt}}</time>)</p>
 {{if .Owner}}<form method="post" action="/companies/{{.Slug}}/github/disconnect"><button>Desconectar</button></form>{{end}}
 {{else}}{{if .Owner}}<form method="post" action="/companies/{{.Slug}}/github/connect"><button>Conectar GitHub</button></form>{{end}}{{end}}</section>{{end}}
-<ul>{{range .People}}<li>{{.Email}} ({{.Role}}) {{if .LinkRequired}}— precisa vincular{{end}} {{if .LogoutPending}}— saída pendente{{end}}
+<ul>{{range .People}}<li>{{.Email}} ({{.Role}}){{template "memberSync" .}} {{if .LogoutPending}}— saída pendente{{end}}
+{{if and $.Owner (ne .Account $.Actor) (eq .SyncState "failed")}}<form method="post" action="/companies/{{$.Slug}}/members/{{.Account}}/sync"><button>Tentar novamente</button></form>{{end}}
+{{/* link_required: a ação "Revisar vínculo" da frente 5 (legado) será integrada aqui pela coordenação. */}}
 {{if $.Owner}}<form method="post" action="/companies/{{$.Slug}}/members/{{.Account}}/role"><select name="role"><option {{if eq .Role "creator"}}selected{{end}}>creator</option><option {{if eq .Role "owner"}}selected{{end}}>owner</option></select><button>Mudar função</button></form>{{end}}
 {{if or $.Owner (eq .Account $.Actor)}}<form method="post" action="/companies/{{$.Slug}}/members/{{.Account}}/remove"><button>{{if eq .Account $.Actor}}Sair da empresa{{else}}Remover{{end}}</button></form>{{end}}</li>{{end}}</ul>
 {{if .Owner}}<form method="post" action="/companies/{{.Slug}}/invites"><label>E-mail (em branco para convite por link) <input type="email" name="email"></label><label>Permissão <select name="role"><option value="creator">Membro</option><option value="owner">Administrador</option></select></label><button>Convidar</button></form>

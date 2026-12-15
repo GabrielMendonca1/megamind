@@ -117,7 +117,12 @@ func TestBrowserJourney(t *testing.T) {
 	pageContains(t, w, "Convite para arca", "Aceitar convite")
 	w = f.page(user, path, url.Values{})
 	status(t, w, 303)
-	pageContains(t, f.page(user, w.Header().Get("Location"), nil), "Você entrou", "Conectar este computador")
+	// No hub acknowledged the membership yet: accepted, not confirmed.
+	landing := f.page(user, w.Header().Get("Location"), nil)
+	pageContains(t, landing, "Convite aceito", "conectando você", "conectar este computador")
+	if strings.Contains(landing.Body.String(), "Você entrou") || strings.Contains(landing.Body.String(), "Acesso confirmado") {
+		t.Fatal("success shown before the hub confirmed the membership")
+	}
 	status(t, f.page(user, path, nil), 410)
 	pageContains(t, f.page(owner, "/companies/arca", nil), "Últimos convites", "Aceito")
 	if strings.Contains(f.page(user, "/companies/arca", nil).Body.String(), "Últimos convites") {
