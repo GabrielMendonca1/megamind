@@ -326,6 +326,23 @@ func (b *omniEvents) bind(app core.App) {
 	app.OnRecordAfterUpdateSuccess("mm_approvals").BindFunc(approvalDecision)
 }
 
+// publishPerson hints the person streams (Desktop) of the given owners.
+func (b *omniEvents) publishPerson(owners []string, event omniEvent) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, subs := range b.subs {
+		for sub := range subs {
+			if !sub.personChat || !slices.Contains(owners, sub.owner) {
+				continue
+			}
+			select {
+			case sub.events <- event:
+			default:
+			}
+		}
+	}
+}
+
 func (b *omniEvents) personPost(app core.App, message *core.Record) {
 	var members []string
 	if id := message.GetString("space"); id != "" {

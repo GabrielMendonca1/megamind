@@ -452,6 +452,10 @@ func omniDispatch(s omniScope, name string, args map[string]any) (any, *omniFail
 		return omniToolReply(s, args)
 	case "bye":
 		return omniToolBye(s, args)
+	case "space_work":
+		return omniToolSpaceWork(s, args)
+	case "space_work_list":
+		return omniToolSpaceWorkList(s, args)
 	}
 	return nil, omniFail("not_found")
 }
@@ -541,6 +545,14 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	}
 	if !isNew && (agent.GetString("device") != s.device.Id || agent.GetString("owner") != s.user.Id) {
 		return nil, omniFail("forbidden") // do not inspect a foreign session's hidden state
+	}
+	var existing *core.Record
+	if !isNew {
+		existing = agent
+	}
+	spaceID, spaceWarning, f := spaceLinkHello(s, existing, args)
+	if f != nil {
+		return nil, f
 	}
 	if args["hidden"] == true {
 		mode, e := omniRouting(s.app)
@@ -655,6 +667,12 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	if task, ok := args["active_task"]; ok {
 		agent.Set("active_task", task)
 	}
+	if spaceID != "" {
+		agent.Set("space", spaceID)
+	} else if spaceSessionsEnabled() && !isNew {
+		// Membership is re-checked on every hello; a revoked member's work goes.
+		spaceRevalidate(s, agent)
+	}
 	agent.Set("closed", false) // the session is back, whatever `bye` said
 	agent.Set("last_seen", now)
 	if err := omniSavePersonPresence(s.app, agent, now); err != nil {
@@ -697,6 +715,14 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 		}
 	}
 	item["overlaps"] = overlaps
+	if spaceSessionsEnabled() {
+		if space := agent.GetString("space"); space != "" {
+			item["space_id"] = space
+			if spaceWarning != "" {
+				item["space_warning"] = spaceWarning
+			}
+		}
+	}
 	return item, nil
 }
 

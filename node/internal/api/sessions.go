@@ -71,6 +71,14 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 		}
 		writeJSON(w, 200, out)
 	})
+	m.HandleFunc("GET /v1/sessions/{id}/space", func(w http.ResponseWriter, r *http.Request) {
+		out, err := e.SessionSpaceView(r.Context(), sessionID(r))
+		if err != nil {
+			sessionFailure(w, err)
+			return
+		}
+		writeJSON(w, 200, out)
+	})
 	m.HandleFunc("PUT /v1/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var in engine.SessionHeartbeat
 		if !sessionBody(w, r, &in) {

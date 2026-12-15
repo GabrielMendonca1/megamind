@@ -421,6 +421,7 @@ func init() {
         }
         if projects_v1:
             cfg['MEGAMIND_PROJECTS_V1'] = '1'
+        cfg.update(getattr(self, 'hub_extra_env', {}))
         if slug == 'omni-test':
             cfg.update(MEGAMIND_PROJECTS_V1='1', MEGAMIND_GITHUB_APP_ID='42',
                        MEGAMIND_GITHUB_INSTALLATION_ID='7', MEGAMIND_GITHUB_ORG='directory-fixture',

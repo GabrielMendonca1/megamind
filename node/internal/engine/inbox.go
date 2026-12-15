@@ -221,7 +221,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 	go func() { // presence
 		defer wg.Done()
 		for {
-			_, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
+			payload, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
 				"session_id": r.session, "project_id": "desktop", "harness": "desktop",
 				"label": deviceLabel(runtime.GOOS, e.opt.Hostname), "note": "Desktop inbox; no agent execution",
 				"features":        []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature},
@@ -232,6 +232,8 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			}
 			if err != nil {
 				e.logf("mm: %s hello: %v", r.slug, err)
+			} else {
+				e.features.set(r.account, r.slug, payload)
 			}
 			select {
 			case <-ctx.Done():

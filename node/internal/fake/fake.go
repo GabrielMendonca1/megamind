@@ -68,6 +68,12 @@ type Server struct {
 	SelfRevokeMissing    bool
 	RejectV7Hello        bool
 	RequireStatusSession bool
+	// HelloFeatures is the features list hello answers (space_sessions_v1…).
+	HelloFeatures []string
+	// SpaceRefusal, when set, makes hello with space_id fail with this code
+	// and detail.reason SpaceRefusalReason.
+	SpaceRefusal       string
+	SpaceRefusalReason string
 	// ProxyHandler handles authenticated fixture traffic on the proxy surface.
 	ProxyHandler http.Handler
 	// PrefsDisabled lists slugs whose hub has device prefs turned off.
@@ -524,8 +530,21 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 				payload = map[string]any{"error": map[string]string{"code": "invalid_request", "message": "fixture hello rejected"}}
 				break
 			}
+			if _, ok := rpc.Params.Arguments["space_id"]; ok && s.SpaceRefusal != "" {
+				isError = true
+				payload = map[string]any{"error": map[string]any{"code": s.SpaceRefusal, "message": "fixture space refused", "detail": map[string]string{"reason": s.SpaceRefusalReason}}}
+				break
+			}
 			d.Hellos = append(d.Hellos, rpc.Params.Arguments)
-			payload = map[string]any{"session": map[string]any{"owner_id": "u", "device_id": d.ID}}
+			session := map[string]any{"owner_id": "u", "device_id": d.ID}
+			if space, ok := rpc.Params.Arguments["space_id"].(string); ok {
+				session["space_id"] = space
+			}
+			features := s.HelloFeatures
+			if features == nil {
+				features = []string{}
+			}
+			payload = map[string]any{"session": session, "features": features}
 		case "bye":
 			d.Byes = append(d.Byes, rpc.Params.Arguments)
 		case "status":

@@ -207,11 +207,19 @@ func omniSessionClosedResult() map[string]any {
 // omniMarkSessionClosed runs in the caller's transaction. Persist cancellation
 // so a later hello cannot revive commands queued for the previous session run.
 func omniMarkSessionClosed(tx core.App, agent *core.Record, now time.Time) error {
-	if !agent.GetBool("closed") {
+	// A closed session no longer publishes its Space work.
+	hadWork := spaceHasWork(agent)
+	if !agent.GetBool("closed") || hadWork {
+		if !agent.GetBool("closed") {
+			agent.Set("status_since", now)
+		}
 		agent.Set("closed", true)
-		agent.Set("status_since", now)
+		agent.Set("work", nil)
 		if err := tx.Save(agent); err != nil {
 			return err
+		}
+		if space, f := spaceRecord(tx, agent.GetString("space")); hadWork && f == nil {
+			spaceWorkChanged(tx, space)
 		}
 	}
 	return omniFailSessionControls(tx, agent.GetString("session_id"), now)

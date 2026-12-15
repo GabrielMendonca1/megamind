@@ -99,6 +99,7 @@ type Engine struct {
 	retries map[string]map[string]*companyRetry
 
 	sessions   sessionStore
+	features   hubFeatures
 	delivery   deliveryState
 	proxies    hubProxies
 	outbox     outboxStore
