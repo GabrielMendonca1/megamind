@@ -203,6 +203,35 @@ jti (128-bit random), cnf { credential_hash }, iat, exp (iat + 120 s)
    - `done` after confirmation;
    - `deregister_unconfirmed` if the external hub does not answer. The site keeps refusing access, and the slot stays taken until a founder runs `--force`.
 
+### 3.3.1 Membership synchronization (additive)
+
+`GET /api/me/companies` returns the caller's active associations even while a
+hub is processing them. An additive `sync_state` field indicates the outcome
+of membership delivery, **not** registration of a device or live presence:
+
+| `sync_state` | Meaning | Recovery |
+|---|---|---|
+| `pending` | The current revision or a prior required removal is queued. | Let synchronization finish. |
+| `link_required` | The hub found a legacy identity; invitation acceptance is recorded. | Reviewed link (§4.3), never a match by email alone. |
+| `failed` | The hub has repeatedly failed to acknowledge delivery. | Bounded retry; no new invitation or sign-in needed. |
+| `ready` | No outstanding membership delivery through the current revision. | Check the intended device's enrollment and connection separately. |
+
+`state` retains its original meaning. When `sync_state` is absent, old servers
+remain supported; clients should use the normal enrollment result, not assume
+success. `GET /api/companies/{slug}/members` shows the additional field only
+for one's own membership and, for owners, for members of their organization.
+A hub may include `has_exchange_device: true` in its signed directory listing
+when the active member has a non-revoked, unexpired client exchange. No device
+identifier or device label is sent. On reconciliation (normally every 10 min)
+the control may show this last positive observation on the membership page to
+that member and to owners only, for the same hub generation and revision. It is
+transient, expires after 15 min, and never grants access or proves presence.
+Absence means unknown, including a hub that predates this signal.
+
+Neither an active browser session nor a successful invite acceptance proves
+membership delivery. An invite for the verified account can also be explicitly
+accepted in `/app`; a link without a recipient still requires the original URL.
+
 ### 3.4 Invites
 
 - The code has 128 bits. The site stores only its hash. An invite lives 7 days, is used once and can be revoked.
