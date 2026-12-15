@@ -27,7 +27,10 @@ redeploying control so it serves the newly pinned installers.
 ## Publish a release (authorized operator only)
 
 With the pin provisioned and the matching control image deployed, run from the
-repo root (replace `SITE_HOST` with the site deployment's SSH hostname):
+root of a clean standalone Git clone (not a linked worktree). Before signing,
+`release.sh` checks that Go stamped each binary with this checkout's exact
+`HEAD` and `vcs.modified=false`. Keep outputs ignored or outside the clone.
+Replace `SITE_HOST` with the site deployment's SSH hostname:
 
 ```sh
 version=1.2.3
