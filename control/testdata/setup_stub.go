@@ -69,10 +69,10 @@ func main() {
 		fmt.Fprintln(trace, "mm", strings.Join(args, " "))
 		switch args[0] {
 		case "version":
-			fmt.Println(read(home, "mm-version", "0.3.5"))
+			fmt.Println(read(home, "mm-version", "0.3.7"))
 		case "status":
 			_, err := os.Stat(filepath.Join(home, "signed"))
-			fmt.Printf(`{"daemon":%s,"status":{"version":"0.3.5","site":%q,"signed_in":%t,"account":{"id":%q,"email":"pessoa@example.test","name":"Pessoa"},"login":{"state":"idle"},"companies":0}}`,
+			fmt.Printf(`{"daemon":%s,"status":{"version":"0.3.7","site":%q,"signed_in":%t,"account":{"id":%q,"email":"pessoa@example.test","name":"Pessoa"},"login":{"state":"idle"},"companies":0}}`,
 				read(home, "daemon", "true"), read(home, "site", "https://control.test"), err == nil, read(home, "account", "acct-1"))
 		case "login":
 			must(os.WriteFile(filepath.Join(home, "signed"), nil, 0600))

@@ -31,7 +31,7 @@
 <p>Avançado: <a href="/docs#hospedar">hospedar seu próprio ambiente</a>.</p></details></main></html>{{end}}
 
 {{define "newInvite"}}{{template "head"}}<main><h1>Convite {{if .Code}}pronto{{else}}ativo{{end}}</h1>
-<p role="status">{{.Delivery}}</p><p>Válido até {{.Expires}}.{{if .Code}} Compartilhe este link somente com quem deve entrar.{{end}}</p>
+<p>Permissão: {{if eq .Role "owner"}}Administrador{{else}}Membro{{end}}</p><p role="status">{{.Delivery}}</p><p>Válido até {{.Expires}}.{{if .Code}} Compartilhe este link somente com quem deve entrar.{{end}}</p>
 {{if .URL}}<label>Link para copiar <input readonly value="{{.URL}}" size="45"></label>{{end}}
 <p><a href="/companies/{{.Slug}}#convites">Acompanhar convite</a></p></main></html>{{end}}
 

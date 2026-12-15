@@ -145,7 +145,7 @@ limited() {
 
 # ver_ge A B: 0 se A >= B, 1 se menor, 2 se A não é uma versão.
 ver_ge() {
-  local re='^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$' a1 a2 a3 ap b1 b2 b3 bp
+  local re='^v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?$' a1 a2 a3 ap b1 b2 b3 bp
   [[ $1 =~ $re ]] || return 2
   a1=$((10#${BASH_REMATCH[1]})) a2=$((10#${BASH_REMATCH[2]})) a3=$((10#${BASH_REMATCH[3]})) ap=${BASH_REMATCH[4]}
   [[ $2 =~ $re ]] || return 2
@@ -155,7 +155,14 @@ ver_ge() {
   ((a3 != b3)) && { ((a3 > b3)) && return 0 || return 1; }
   [[ -z $ap ]] && return 0
   [[ -z $bp ]] && return 1
-  [[ $ap == "$bp" || $ap > $bp ]] && return 0 || return 1
+  [[ $ap != "$bp" ]] || return 0
+  # Números do canal Desktop não são lexicográficos (.10 > .2).
+  # Para canais diferentes ou desconhecidos não autorize a substituição.
+  local suffix='^-megamind\.([0-9]{1,9})$' n
+  [[ $ap =~ $suffix ]] || return 2
+  n=$((10#${BASH_REMATCH[1]}))
+  [[ $bp =~ $suffix ]] || return 2
+  ((n >= 10#${BASH_REMATCH[1]}))
 }
 
 ask() { # ask PERGUNTA: só com terminal interativo; padrão é não.
@@ -209,14 +216,15 @@ inspect_agent() {
   # Outro programa chamado agent (outro fornecedor) não é executado nem trocado.
   is_agent_launcher "$agent" || { agent_state=foreign; return; }
   local out line tag repo
-  if ! out=$(limited 60 "$agent" overlay-status 2>/dev/null); then agent_state=outdated; return; fi
+  if ! out=$(limited 60 "$agent" overlay-status 2>/dev/null); then agent_state=foreign; return; fi
   line=$(grep -m 1 '^Release: ' <<<"$out" || true)
   if [[ $line =~ ^Release:\ ([^ ]+)\ \(assetId\ [^,]+,\ repo\ ([^\)]+)\) ]]; then
-    tag=$(clean "${BASH_REMATCH[1]}") repo=${BASH_REMATCH[2]}
-    agent_release=$tag
+    tag=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]}
+    agent_release=$(clean "$tag")
     if [[ $repo != "$agent_repo" ]]; then agent_state=foreign
-    elif [[ $tag == "$agent_tag" ]]; then agent_state=current
-    else agent_state=outdated; fi
+    elif ver_ge "$tag" "$agent_tag"; then agent_state=current
+    elif [[ $? == 1 ]]; then agent_state=outdated
+    else agent_state=foreign; fi
   else
     # Release: unknown = checkout ou instalação local; preservada.
     agent_state=foreign
@@ -269,7 +277,10 @@ inspect_desktop() {
     ours)
       if [[ $desktop_ver == "$desktop_version" && $target_ok == 1 ]]; then desktop_state=current
       elif [[ $desktop_ver == "$desktop_version" ]]; then desktop_state=damaged
-      else desktop_state=outdated; fi ;;
+      elif ver_ge "$desktop_ver" "$desktop_version"; then
+        if [[ $target_ok == 1 ]]; then desktop_state=current; else desktop_state=foreign; fi
+      elif [[ $? == 1 ]]; then desktop_state=outdated
+      else desktop_state=foreign; fi ;;
     foreign) desktop_state=foreign ;;
     *) desktop_state=missing ;;
   esac
@@ -308,8 +319,10 @@ install_desktop() {
       finish error install_failed retry true 'Não foi possível preparar o Megamind. Nada foi alterado.'
     fi
   fi
+  local before="$target|$desktop_state|$desktop_ver|$legacy_version"
   # Revalida e troca: o anterior vai para backup (nunca é apagado) e volta se algo falhar.
   inspect_desktop
+  [[ $before == "$target|$desktop_state|$desktop_ver|$legacy_version" ]] || finish error verify_failed retry true 'O aplicativo mudou durante a instalação. Verifique novamente.'
   [[ $desktop_running == false ]] || finish action_required app_running close_app false 'Feche o Megamind e execute novamente. Nada foi alterado.'
   mkdir -p "${target%/*}" 2>/dev/null
   swap_target=$target swap_new=''

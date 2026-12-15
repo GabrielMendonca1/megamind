@@ -69,7 +69,7 @@ function Sha256Of($file) {
 }
 # Compara versoes x.y.z[-pre]: 0 se A >= B, 1 se menor, 2 se A nao e versao.
 function VersionAtLeast($a, $b) {
-    $re = '^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$'
+    $re = '^v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?$'
     $ma = [regex]::Match([string]$a, $re); $mb = [regex]::Match([string]$b, $re)
     if (!$ma.Success -or !$mb.Success) { return 2 }
     for ($i = 1; $i -le 3; $i++) {
@@ -79,7 +79,11 @@ function VersionAtLeast($a, $b) {
     $pa = $ma.Groups[4].Value; $pb = $mb.Groups[4].Value
     if (!$pa) { return 0 }
     if (!$pb) { return 1 }
-    if ([string]::CompareOrdinal($pa, $pb) -ge 0) { return 0 } else { return 1 }
+    if ($pa -ceq $pb) { return 0 }
+    $suffix = '^-megamind\.([0-9]{1,9})$'
+    $aBuild = [regex]::Match($pa, $suffix); $bBuild = [regex]::Match($pb, $suffix)
+    if (!$aBuild.Success -or !$bBuild.Success) { return 2 }
+    if ([long]$aBuild.Groups[1].Value -ge [long]$bBuild.Groups[1].Value) { return 0 } else { return 1 }
 }
 # Identidade de um executavel: nome do produto, versao e maquina do cabecalho PE.
 function Get-ExeInfo($exe) {
@@ -174,13 +178,18 @@ function Inspect-Agent {
     # Outro programa chamado agent nao e executado nem trocado.
     if (!(Test-AgentLauncher $agentLauncher)) { $Parts.agent.state = 'foreign'; return }
     $r = Run-Captured $agentLauncher 'overlay-status' 60
-    if ($r.code -ne 0) { $Parts.agent.state = 'outdated'; return }
+    if ($r.code -ne 0) { $Parts.agent.state = 'foreign'; return }
     $m = [regex]::Match([string]$r.out, '(?m)^Release: (\S+) \(assetId [^,]+, repo ([^)\r\n]+)\)')
     if (!$m.Success) { $Parts.agent.state = 'foreign'; return }
     $Parts.agent.release = Clean $m.Groups[1].Value
     if ($m.Groups[2].Value -ne $agentRepo) { $Parts.agent.state = 'foreign' }
-    elseif ($Parts.agent.release -eq $agentTag) { $Parts.agent.state = 'current' }
-    else { $Parts.agent.state = 'outdated' }
+    else {
+        switch (VersionAtLeast $m.Groups[1].Value $agentTag) {
+            0 { $Parts.agent.state = 'current' }
+            1 { $Parts.agent.state = 'outdated' }
+            default { $Parts.agent.state = 'foreign' }
+        }
+    }
 }
 function Inspect-Desktop {
     $Parts.desktop.identity = $null; $Parts.desktop.version = $null; $Parts.desktop.running = $false
@@ -200,10 +209,17 @@ function Inspect-Desktop {
         if ($info.name -ne 'herdr-app') { $Parts.desktop.state = 'foreign'; $Parts.desktop.identity = $(if ($info.name) { Clean $info.name } else { $null }) }
         else {
             $Parts.desktop.identity = 'herdr-app'
-            $Parts.desktop.version = Clean $info.version
-            if ($info.machine -ne '8664') { $Parts.desktop.state = 'damaged' }
-            elseif ($info.version -eq $desktopVersion -or $info.file_version -eq $desktopVersion) { $Parts.desktop.state = 'current'; $Parts.desktop.version = $desktopVersion }
-            else { $Parts.desktop.state = 'outdated' }
+            $version = if ($info.version) { $info.version } else { $info.file_version }
+            $Parts.desktop.version = Clean $version
+            switch (VersionAtLeast $version $desktopVersion) {
+                0 {
+                    if ($info.machine -eq '8664') { $Parts.desktop.state = 'current' }
+                    elseif ($version -eq $desktopVersion) { $Parts.desktop.state = 'damaged' }
+                    else { $Parts.desktop.state = 'foreign' }
+                }
+                1 { $Parts.desktop.state = 'outdated' }
+                default { $Parts.desktop.state = 'foreign' }
+            }
         }
     }
     if ($Parts.desktop.state -ne 'missing' -and $Parts.desktop.state -ne 'foreign') { $Parts.desktop.running = Test-Running $appDir }
@@ -233,7 +249,9 @@ function Install-Desktop {
     if ($entries.Count -ne 1 -or $entries[0].Name -ne 'herdr-app' -or !(Test-Path -LiteralPath $newExe -PathType Leaf)) { Finish 'error' 'verify_failed' 'none' $false 'O pacote nao contem so o Megamind esperado. Nada foi alterado.' }
     $info = Get-ExeInfo $newExe
     if ($info.name -ne 'herdr-app' -or $info.machine -ne '8664' -or ($info.version -ne $desktopVersion -and $info.file_version -ne $desktopVersion)) { Finish 'error' 'verify_failed' 'none' $false 'O pacote baixado nao corresponde ao manifesto (identidade, versao ou arquitetura). Nada foi alterado.' }
+    $before = "$($Parts.desktop.state)|$($Parts.desktop.version)|$($Result.legacy.version)"
     Inspect-Desktop
+    if ($before -ne "$($Parts.desktop.state)|$($Parts.desktop.version)|$($Result.legacy.version)") { Finish 'error' 'verify_failed' 'retry' $true 'O aplicativo mudou durante a instalacao. Verifique novamente.' }
     if ($Parts.desktop.running) { Finish 'action_required' 'app_running' 'close_app' $false 'Feche o Megamind e execute novamente. Nada foi alterado.' }
     $was = $Parts.desktop.state
     if (Test-Path -LiteralPath $appDir) {

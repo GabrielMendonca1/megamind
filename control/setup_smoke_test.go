@@ -139,14 +139,14 @@ func (h *setupHarness) desktopPackage(id, version string) []byte {
 // Fixture bootstraps: what the official mm and Agent bootstraps leave behind.
 var fixtureInstallers = map[string]map[string]string{
 	"sh": {
-		"mm": `mkdir -p "$HOME/.local/bin" && cp "$MM_STUB" "$HOME/.local/bin/mm" && printf '%s\n' "${MM_FIXTURE_NEW_MM:-0.3.5}" > "$MM_FIXTURE_DIR/mm-version"`,
+		"mm": `mkdir -p "$HOME/.local/bin" && cp "$MM_STUB" "$HOME/.local/bin/mm" && printf '%s\n' "${MM_FIXTURE_NEW_MM:-0.3.7}" > "$MM_FIXTURE_DIR/mm-version"`,
 		"agent": `mkdir -p "$HOME/.local/bin" && printf '#!/bin/bash\n# OVERLAY_REPO agent-update.mjs fixture\nexec "$MM_STUB_AGENT" "$@"\n' > "$HOME/.local/bin/agent" && chmod 755 "$HOME/.local/bin/agent" &&
 printf 'Release: %s (assetId fixture, repo GabrielMendonca1/agent)\n' "$AGENT_VERSION" > "$MM_FIXTURE_DIR/agent-status"`,
 	},
 	"ps1": {
 		"mm": `$dir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'Megamind'); New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item -LiteralPath $env:MM_STUB -Destination ([IO.Path]::Combine($dir, 'mm.exe'))
-$v = if ($env:MM_FIXTURE_NEW_MM) { $env:MM_FIXTURE_NEW_MM } else { '0.3.5' }
+$v = if ($env:MM_FIXTURE_NEW_MM) { $env:MM_FIXTURE_NEW_MM } else { '0.3.7' }
 [IO.File]::WriteAllText([IO.Path]::Combine($env:MM_FIXTURE_DIR, 'mm-version'), $v)`,
 		"agent": `$dir = [IO.Path]::Combine($env:USERPROFILE, '.local', 'bin'); New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $f = [IO.Path]::Combine($dir, 'agent.cmd'); $nl = [string][char]10; $crlf = [string][char]13 + $nl
@@ -449,7 +449,7 @@ func TestSetupAssistant(t *testing.T) {
 				t.Fatal(c, r.res)
 			}
 		}
-		if r.str("components.agent.release") != "v1.0.4" || r.str("components.mm.version") != "0.3.5" || r.str("components.desktop.version") != fixtureDesktop {
+		if r.str("components.agent.release") != "v1.0.4" || r.str("components.mm.version") != "0.3.7" || r.str("components.desktop.version") != fixtureDesktop {
 			t.Fatal("versions", r.res)
 		}
 		if id, v := s.installed(); id != h.appID() || v != fixtureDesktop {
@@ -542,6 +542,25 @@ func TestSetupAssistant(t *testing.T) {
 		}
 	})
 
+	t.Run("never downgrade newer components", func(t *testing.T) {
+		s := h.home()
+		s.run("terminal").expect(t, "action_required", "login_required", 3)
+		s.set("mm-version", "0.4.0")
+		s.set("agent-status", "Release: v1.0.10 (assetId newer, repo GabrielMendonca1/agent)")
+		s.desktop(h.appID(), "1.2.10")
+		r := s.run("completo", "MEGAMIND_SETUP_CONSENT=update-desktop")
+		r.expect(t, "action_required", "login_required", 3)
+		if strings.Contains(r.trace, "download") || r.str("components.agent.release") != "v1.0.10" || r.str("components.mm.version") != "0.4.0" || r.str("components.desktop.version") != "1.2.10" || r.get("backup") != nil {
+			t.Fatal(r.res, r.trace)
+		}
+		s.set("agent-status", "Release: nightly (assetId dev, repo GabrielMendonca1/agent)")
+		r = s.run("agente")
+		r.expect(t, "action_required", "foreign_agent", 3)
+		if strings.Contains(r.trace, "download") {
+			t.Fatal("overwrote unknown Agent")
+		}
+	})
+
 	t.Run("agent release pin, unknown and foreign agents", func(t *testing.T) {
 		s := h.home()
 		s.run("agente")
@@ -587,13 +606,13 @@ func TestSetupAssistant(t *testing.T) {
 		if !strings.Contains(r.trace, "download mm") || r.str("components.mm.state") != "installed" {
 			t.Fatal("PATH mm counted as installed", r.trace)
 		}
-		s.set("mm-version", "0.3.4")
+		s.set("mm-version", "0.3.6")
 		r = s.run("terminal")
-		if r.str("components.mm.state") != "updated" || r.str("components.mm.version") != "0.3.5" {
+		if r.str("components.mm.state") != "updated" || r.str("components.mm.version") != "0.3.7" {
 			t.Fatal(r.res)
 		}
-		s.set("mm-version", "0.3.4")
-		r = s.run("terminal", "MM_FIXTURE_NEW_MM=0.3.4")
+		s.set("mm-version", "0.3.6")
+		r = s.run("terminal", "MM_FIXTURE_NEW_MM=0.3.6")
 		r.expect(t, "error", "mm_outdated", 1)
 		s.set("mm-version", "dev")
 		r = s.run("terminal")
