@@ -148,6 +148,9 @@ function Invoke-Verified($file, $sha, $seconds) {
         $argv += @('-EncodedCommand', $encoded)
         if ($interactive) { & $ps @argv | Out-Host; return $LASTEXITCODE }
         $p = Start-Process -FilePath $ps -ArgumentList $argv -NoNewWindow -PassThru -RedirectStandardInput ([IO.Path]::Combine($Setup.work, 'empty'))
+        # Windows PowerShell 5.1 reports a null ExitCode unless the handle is
+        # opened while the child runs; a successful install then looks failed.
+        try { $null = $p.Handle } catch {}
         if (!$p.WaitForExit($seconds * 1000)) { try { $p.Kill() } catch {}; return 124 }
         $p.WaitForExit()
         return $p.ExitCode
