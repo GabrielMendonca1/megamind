@@ -3,6 +3,7 @@ package megamind
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -101,10 +102,32 @@ func omniPersonMayTake(owner string, scope ...string) string {
 // treated as unscoped for that person. Items without a project, chat wakes
 // and thread replies to an origin session are not scoped.
 func omniPersonProjectScope(table, row, session, owner string) string {
+	if omniPersonInboxFirst() && (table == "mm_messages" || table == "mm_chat_messages") {
+		// Inbox first: a message or chat DM from someone else is never
+		// injected into whichever session had the latest input. Only a
+		// session in the item's own project, or one pinned "receive here",
+		// may take it; otherwise it stays unbound in the person's inbox (the
+		// desktop app) until a matching session exists. Own items keep the
+		// usual election; origin replies, leases and assignments come first.
+		sender := row + ".from_owner"
+		if table == "mm_chat_messages" {
+			sender = row + ".author"
+		}
+		return "(" + sender + " = " + owner + " OR " + session + ".inbox_pin OR (" + row + ".project NOT IN ('', 'unscoped') AND " + session + ".project = " + row + ".project))"
+	}
 	if table != "mm_messages" && table != "mm_requests" {
 		return ""
 	}
 	return "(" + row + ".project IN ('', 'unscoped') OR " + session + ".project = " + row + ".project OR NOT " + omniOwnerKnowsProjectSQL(row, owner) + ")"
+}
+
+// omniPersonInboxFirst reads MEGAMIND_PERSON_INBOX_FIRST[_<TENANT>]=1.
+func omniPersonInboxFirst() bool {
+	v := os.Getenv("MEGAMIND_PERSON_INBOX_FIRST_" + strings.ToUpper(Tenant()))
+	if v == "" {
+		v = os.Getenv("MEGAMIND_PERSON_INBOX_FIRST")
+	}
+	return v == "1"
 }
 
 func omniOwnerKnowsProjectSQL(row, owner string) string {
