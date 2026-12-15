@@ -62,15 +62,36 @@ func TestDeliverRedeliversUnacknowledgedAndSupersedesWaiters(t *testing.T) {
 	}
 	old := make(chan error, 1)
 	go func() { _, err := h.e.Deliver(ctx, to, 5*time.Second, true, false); old <- err }()
-	time.Sleep(100 * time.Millisecond)
-	go func() { _, _ = h.e.Deliver(ctx, to, 200*time.Millisecond, true, false) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		h.e.delivery.mu.Lock()
+		registered := h.e.delivery.waiters[to] != 0
+		h.e.delivery.mu.Unlock()
+		if registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("older waiter did not register")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The new waiter owns the first delivery. A concurrent poll could otherwise
+	// consume the simulated retry before the assertion, especially on Windows.
+	first := make(chan Delivery, 1)
+	go func() {
+		d, err := h.e.Deliver(ctx, to, 5*time.Second, true, false)
+		if err != nil {
+			t.Errorf("new waiter: %v", err)
+		}
+		first <- d
+	}()
 	if err := <-old; !errors.Is(err, ErrDeliverySuperseded) {
 		t.Fatalf("older waiter: %v", err)
 	}
 	if _, err := h.e.SendLocal(ctx, LocalSend{From: from, To: to, Body: "x"}); err != nil {
 		t.Fatal(err)
 	}
-	d, _ := h.e.Deliver(ctx, to, 0, false, false)
+	d := <-first
 	if len(d.Items) != 1 {
 		t.Fatalf("%+v", d)
 	}
