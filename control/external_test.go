@@ -213,8 +213,9 @@ func TestExternalLifecycleInviteAssertionAndRemoval(t *testing.T) {
 	h.next(t, func(m seenSync) bool {
 		return m.member.Rev == 1 && m.member.Email == founderEmail && m.member.Role == "owner"
 	})
+	eventually(t, func() bool { return f.activeCompanies(t, owner)[0].SyncState == syncReady })
 	companies := f.activeCompanies(t, owner)
-	if len(companies) != 1 || companies[0] != (company{"arca", "arca", hubOrigin + hubPrefix + "/mcp", hubOrigin + hubPrefix + "/events", hubPrefix, "owner", "active", nil}) {
+	if len(companies) != 1 || companies[0] != (company{"arca", "arca", hubOrigin + hubPrefix + "/mcp", hubOrigin + hubPrefix + "/events", hubPrefix, "owner", "active", nil, syncReady}) {
 		t.Fatalf("unexpected directory: %+v", companies)
 	}
 	j := f.api("GET", "/companies/arca/jobs/"+reg.Job, owner, "")
@@ -270,7 +271,8 @@ func TestExternalLifecycleInviteAssertionAndRemoval(t *testing.T) {
 		return m.member.Email == "bob@example.com" && m.member.Rev == 1 && m.member.Role == "creator"
 	})
 	errorCode(t, f.api("POST", "/companies/arca/invites", bob, `{"role":"owner"}`), 403, "forbidden")
-	upgrade := f.createInvite(t, owner, "arca", "", "owner")
+	errorCode(t, f.api("POST", "/companies/arca/invites", owner, `{"role":"owner"}`), 400, "owner_email_required")
+	upgrade := f.createInvite(t, owner, "arca", "bob@example.com", "owner")
 	status(t, f.api("POST", "/invites/"+upgrade.Code+"/accept", bob, ""), 204)
 	if list := f.activeCompanies(t, bob); len(list) != 1 || list[0].Role != "creator" {
 		t.Fatal("invite changed an existing role")

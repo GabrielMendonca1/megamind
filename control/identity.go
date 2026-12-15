@@ -95,6 +95,17 @@ func (s *site) codeMAC(txn, email, code string) string {
 	fmt.Fprintf(m, "megamind-login-v1\n%s\n%s\n%s", txn, email, code)
 	return raw64.EncodeToString(m.Sum(nil))
 }
+
+// The single Control writer releases the database during the mail call.
+// Don't let a parallel resend restore a failed code, or a verification
+// consume a provisional challenge. Distinct browsers never block each other.
+func (s *site) beginLoginRequest(key string) func() {
+	if _, busy := s.loginBusy.LoadOrStore(key, struct{}{}); busy {
+		fail(http.StatusConflict, "login_busy", "Login in progress. Try again shortly.")
+	}
+	return func() { s.loginBusy.Delete(key) }
+}
+
 func (s *site) sendCode(w http.ResponseWriter, r *http.Request) {
 	form(r)
 	email := normalize(r.FormValue("email"))
@@ -106,6 +117,16 @@ func (s *site) sendCode(w http.ResponseWriter, r *http.Request) {
 		txn = secret(32)
 	}
 	key := hash(txn)
+	defer s.beginLoginRequest(key)()
+	next := localNext(r.FormValue("next"))
+	browser := strings.Contains(r.Header.Get("Accept"), "text/html")
+	resume := func() { http.Redirect(w, r, "/login?step=code&next="+url.QueryEscape(next), 303) }
+	if browser && r.PostForm.Get("resend") != "1" && count(s.readDB, `SELECT count(*) FROM login_codes WHERE txn=? AND email=? AND code_hash<>'' AND expires_at>?`, key, email, s.unix()) > 0 {
+		resume()
+		return
+	}
+	var old, previousEmail string
+	var expiry int64
 	v, e := rand.Int(rand.Reader, big.NewInt(1_000_000))
 	must(e)
 	code := fmt.Sprintf("%06d", v.Int64())
@@ -116,9 +137,7 @@ func (s *site) sendCode(w http.ResponseWriter, r *http.Request) {
 		}
 		exec(tx, `INSERT INTO login_limits VALUES ('send',?,?,?)`, email, ip, now)
 		// Do not accidentally reissue the previous six digits on a resend.
-		var old string
-		var expiry int64
-		scan(tx.QueryRow(`SELECT code_hash,expires_at FROM login_codes WHERE txn=?`, key), &old, &expiry)
+		scan(tx.QueryRow(`SELECT code_hash,expires_at,email FROM login_codes WHERE txn=?`, key), &old, &expiry, &previousEmail)
 		if expiry <= now {
 			exec(tx, `DELETE FROM login_attempts WHERE txn=?`, key)
 		} else if count(tx, `SELECT attempts FROM login_attempts WHERE txn=?`, key) >= 10 {
@@ -130,10 +149,25 @@ func (s *site) sendCode(w http.ResponseWriter, r *http.Request) {
 		exec(tx, `INSERT INTO login_codes VALUES (?,?,?,?) ON CONFLICT(txn) DO UPDATE SET email=excluded.email,code_hash=excluded.code_hash,expires_at=excluded.expires_at`, key, email, s.codeMAC(key, email, code), now+600)
 	})
 	setCookie(w, loginCookie, txn, 3600)
-	if err := s.mail.Send(email, "Megamind login code", "Your Megamind login code: "+code+"\r\nExpires in 10 minutes.\r\n"); err != nil {
+	digest := s.codeMAC(key, email, code)
+	ref := "otp:" + hash(digest)
+	if err := s.sendTracked(ref, now+600, email, "Megamind login code", "Your Megamind login code: "+code+"\r\nVálido por 10 minutos. Não compartilhe este código.\r\n"); err != nil {
+		// Never overwrite a later send or resurrect a consumed challenge. Keep the
+		// attempt counters; an unavailable mail service must not reset OTP budgets.
+		s.write(func(tx *sql.Tx) {
+			if expiry > s.unix() && email == previousEmail {
+				exec(tx, `UPDATE login_codes SET code_hash=?,expires_at=? WHERE txn=? AND code_hash=? AND expires_at=?`, old, expiry, key, digest, now+600)
+			} else {
+				exec(tx, `UPDATE login_codes SET code_hash='' WHERE txn=? AND code_hash=? AND expires_at=?`, key, digest, now+600)
+			}
+		})
 		fail(503, "mail_unavailable", "Unable to send a code right now")
 	}
-	s.loginPage(w, loginData{Email: email, Next: localNext(r.FormValue("next")), Sent: true})
+	if browser {
+		resume()
+		return
+	}
+	s.loginPage(w, loginData{Email: email, Next: next, Sent: true, Delivery: s.deliveryLabel(ref)})
 }
 func (s *site) verifyCode(w http.ResponseWriter, r *http.Request) {
 	form(r)
@@ -142,6 +176,7 @@ func (s *site) verifyCode(w http.ResponseWriter, r *http.Request) {
 		fail(400, "invalid_code", "Invalid or expired code")
 	}
 	key := hash(txn)
+	defer s.beginLoginRequest(key)()
 	code, provided := r.FormValue("code"), normalize(r.FormValue("email"))
 	now, ip := s.unix(), ipOf(r)
 	status := 400

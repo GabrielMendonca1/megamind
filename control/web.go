@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"embed"
 	"html/template"
 	"net"
 	"net/http"
@@ -10,42 +11,15 @@ import (
 )
 
 type loginData struct {
-	Email, Next, Issuer string
-	Sent                bool
+	Email, Next, Issuer, Message, Delivery string
+	Invite                                 bool
+	Sent                                   bool
 }
 
-var pages = template.Must(template.New("pages").Parse(`
-{{define "head"}}<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Megamind</title>{{end}}
-{{define "login"}}{{template "head"}}<h1>Entrar no Megamind</h1>
-<details><summary>Instalar mm</summary><p>macOS:</p><pre>f=$(mktemp) &amp;&amp; c=$(curl -qfsS --proto '=https' --tlsv1.2 -o &quot;$f&quot; -w '%{http_code}' {{.Issuer}}/install.sh) &amp;&amp; [ &quot;$c&quot; = 200 ] &amp;&amp; sh &quot;$f&quot;; s=$?; rm -f &quot;$f&quot;; (exit $s)</pre><p>Windows:</p><pre>&amp; { $r = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop {{.Issuer}}/install.ps1; if ([int]$r.StatusCode -ne 200) { throw 'MM bootstrap requires HTTP 200' }; iex $r.Content }</pre>{{if ne .Issuer "https://megamind.ogtecnologia.com.br"}}<p>Conectar neste site:</p><pre>mm login --site {{.Issuer}}</pre>{{end}}</details>
-<form method="post" action="/login/send"><input type="hidden" name="next" value="{{.Next}}"><label>E-mail <input name="email" type="email" required value="{{.Email}}" autocomplete="email"></label><button>{{if .Sent}}Reenviar{{else}}Enviar código{{end}}</button></form>
-{{if .Sent}}<form method="post" action="/login/verify"><input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="email" value="{{.Email}}"><label>Código <input name="code" required inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label><button>Entrar</button></form>{{end}}
-<hr><section><p><strong>Megamind Open-Core (Apache 2.0)</strong> · <a href="/baixar">Baixar App Desktop</a> · <a href="https://github.com/GabrielMendonca1/megamind" rel="noopener">Código aberto &amp; Self-Host (GitHub)</a></p><p>Quer hospedagem gerenciada, implantação e atualizações prioritárias para sua empresa, escola ou universidade (incluindo módulos comerciais como RSI)? Fale com a equipe Megamind.</p></section>{{end}}
-{{define "companies"}}{{template "head"}}<h1>Minhas empresas</h1><p>{{.Email}}</p><ul>{{range .Companies}}<li><a href="/companies/{{.Slug}}">{{.Name}}</a> ({{.Role}})</li>{{else}}<li>Nenhuma empresa</li>{{end}}</ul>
-{{range .Pending}}<p>{{.}}: saída pendente</p>{{end}}<form action="/logout-all" method="post"><button>Sair de todos os lugares</button></form>{{end}}
-{{define "people"}}{{template "head"}}<a href="/">Minhas empresas</a><h1>{{.Name}} — Pessoas</h1><p>Última resposta do hub: {{.Health}}</p>
-{{if .GitHubEnabled}}<section><h2>GitHub</h2>
-{{if .GitHub}}<p>Organização conectada: {{.GitHub.Org}} (<time datetime="{{.GitHub.ConnectedAt}}">{{.GitHub.ConnectedAt}}</time>)</p>
-{{if .Owner}}<form method="post" action="/companies/{{.Slug}}/github/disconnect"><button>Desconectar</button></form>{{end}}
-{{else}}{{if .Owner}}<form method="post" action="/companies/{{.Slug}}/github/connect"><button>Conectar GitHub</button></form>{{end}}{{end}}</section>{{end}}
-<ul>{{range .People}}<li>{{.Email}} ({{.Role}}) {{if .LinkRequired}}— precisa vincular{{end}} {{if .LogoutPending}}— saída pendente{{end}}
-{{if $.Owner}}<form method="post" action="/companies/{{$.Slug}}/members/{{.Account}}/role"><select name="role"><option {{if eq .Role "creator"}}selected{{end}}>creator</option><option {{if eq .Role "owner"}}selected{{end}}>owner</option></select><button>Mudar função</button></form>{{end}}
-{{if or $.Owner (eq .Account $.Actor)}}<form method="post" action="/companies/{{$.Slug}}/members/{{.Account}}/remove"><button>{{if eq .Account $.Actor}}Sair da empresa{{else}}Remover{{end}}</button></form>{{end}}</li>{{end}}</ul>
-{{if .Owner}}<form method="post" action="/companies/{{.Slug}}/invites"><label>E-mail opcional <input type="email" name="email"></label><select name="role"><option>creator</option><option>owner</option></select><button>Convidar</button></form>{{end}}{{end}}
-{{define "githubSelect"}}{{template "head"}}<h1>Escolher organização do GitHub</h1>
-{{if .MissingMembers}}<p>Algumas organizações não puderam ser verificadas: o App megamind-app precisa da permissão Organization → Members: Read-only (aprovada em cada organização).</p>{{end}}<ul>
-{{range .Orgs}}<li>{{if .BoundTo}}<span>{{.Login}} — já conectada à empresa {{.BoundTo}}</span>{{else}}<form method="post" action="/companies/{{$.Slug}}/github/select">
-<input type="hidden" name="state" value="{{$.State}}"><input type="hidden" name="org_id" value="{{.ID}}">
-<button>{{.Login}}</button> — App instalado</form>{{end}}</li>
-{{else}}<li>O App ainda não está instalado em nenhuma organização que você administra.</li>{{end}}</ul>
-<form method="post" action="/companies/{{.Slug}}/github/select"><input type="hidden" name="state" value="{{.State}}"><input type="hidden" name="org_id" value="new"><button>Instalar em nova organização</button></form>
-<a href="/companies/{{.Slug}}">Voltar à empresa</a>{{end}}
-{{define "githubInstall"}}{{template "head"}}<h1>Instalar o App do GitHub</h1><p>{{if .Org}}Selecione a organização {{.Org}} no GitHub.{{else}}No GitHub, escolha a organização (você precisa ser Owner) e conclua a instalação. Depois o GitHub confirma sua conta e você volta para cá.{{end}}</p>
-<a href="{{.URL}}">Instalar App</a> · <a href="/companies/{{.Slug}}">Voltar à empresa</a>{{end}}
-{{define "authorizeConfirm"}}{{template "head"}}<h1>Autorizar acesso ao Megamind</h1><p>Conta: {{.Email}}</p><p>Aplicativo: {{.Client}}</p><p>Destino: <code>{{.Redirect}}</code></p><form method="post" action="/authorize"><input type="hidden" name="consent" value="{{.Consent}}"><button>Autorizar</button></form>{{end}}
-{{define "newInvite"}}{{template "head"}}<h1>Convite criado</h1><p>Copie o link: <a href="{{.URL}}">{{.URL}}</a></p><p>Válido até {{.Expires}}</p><a href="/">Minhas empresas</a>{{end}}
-{{define "accept"}}{{template "head"}}<h1>Convite Megamind</h1><p>{{.Email}}</p><form method="post"><button>Aceitar convite</button></form>{{end}}
-`))
+//go:embed web/*.html web/setup/*
+var webFiles embed.FS
+
+var pages = template.Must(template.ParseFS(webFiles, "web/*.html"))
 
 func render(w http.ResponseWriter, page string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -56,7 +30,7 @@ func render(w http.ResponseWriter, page string, data any) {
 func localNext(v string) string {
 	u, e := url.Parse(v)
 	if e == nil && !u.IsAbs() && u.Host == "" && u.Fragment == "" && strings.HasPrefix(v, "/") && !strings.HasPrefix(v, "//") && !strings.ContainsAny(u.Path, "\\\r\n") && len(v) < 8192 {
-		if u.Path == "/" || u.Path == "/authorize" || strings.HasPrefix(u.Path, "/invites/") || strings.HasPrefix(u.Path, "/companies/") {
+		if u.Path == "/" || u.Path == "/app" || u.Path == "/authorize" || strings.HasPrefix(u.Path, "/invites/") || strings.HasPrefix(u.Path, "/companies/") {
 			return u.RequestURI()
 		}
 	}
@@ -66,6 +40,7 @@ func (s *site) loginPage(w http.ResponseWriter, d loginData) {
 	if d.Issuer == "" {
 		d.Issuer = s.issuer
 	}
+	d.Invite = strings.HasPrefix(d.Next, "/invites/")
 	render(w, "login", d)
 }
 func (s *site) signedIn(w http.ResponseWriter, r *http.Request) (account, bool) {
@@ -97,22 +72,116 @@ func webForm(r *http.Request) {
 	}
 	form(r)
 }
+func (s *site) loginStep(r *http.Request, next string) loginData {
+	d := loginData{Next: next}
+	if token := cookieValue(r, loginCookie); token != "" {
+		var digest string
+		d.Sent = scan(s.readDB.QueryRow(`SELECT email,code_hash FROM login_codes WHERE txn=? AND code_hash<>'' AND expires_at>?`, hash(token), s.unix()), &d.Email, &digest)
+		if d.Sent {
+			d.Delivery = s.deliveryLabel("otp:" + hash(digest))
+		}
+	}
+	return d
+}
+
+// Keep machine-facing JSON errors unchanged. Browsers can resume the same
+// challenge and invitation without re-sending or seeing raw API errors.
+func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
+	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
+		return false
+	}
+	if r.URL.Path == "/login/send" || r.URL.Path == "/login/verify" {
+		d := s.loginStep(r, localNext(r.PostForm.Get("next")))
+		switch f.code {
+		case "login_busy":
+			d.Message = "Aguarde o envio em andamento. Depois, atualize a página para continuar."
+		case "invalid_email":
+			d.Message = "Confira o endereço de e-mail."
+			d.Sent = false
+		case "invalid_code":
+			d.Message = "Código inválido ou expirado. Confira o último e-mail ou solicite outro código."
+		case "mail_unavailable":
+			d.Message = "Não foi possível enviar. Tente novamente em instantes."
+		case "rate_limited":
+			d.Message = "Limite de tentativas atingido. Aguarde antes de tentar novamente."
+		default:
+			return false
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(f.status)
+		s.loginPage(w, d)
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, "/invites/") || strings.HasPrefix(r.URL.Path, "/app/invites/") || strings.HasPrefix(r.URL.Path, "/companies/") {
+		msg := map[string]string{
+			"owner_email_required": "Para convidar um administrador, informe o e-mail dele. Convites apenas por link são para membros.",
+			"invite_role_conflict": "Há convites com permissões diferentes para este endereço. Peça ao administrador para revisar e revogar os convites incorretos antes de continuar.",
+		}[f.code]
+		if msg != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(f.status)
+			render(w, "notice", msg)
+			return true
+		}
+	}
+	if strings.HasPrefix(r.URL.Path, "/invites/") && (f.code == "invite_invalid" || f.code == "email_mismatch" || f.code == "company_inactive") {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(f.status)
+		render(w, "notice", "Não foi possível aceitar. Verifique a conta ou solicite outro convite.")
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, "/app/invites/") && (f.code == "invite_invalid" || f.code == "company_inactive") {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(f.status)
+		render(w, "notice", "Este convite não está mais disponível. Atualize seus convites ou peça outro ao administrador.")
+		return true
+	}
+	if strings.HasPrefix(r.URL.Path, "/companies/") && strings.Contains(r.URL.Path, "/invites/") {
+		message := map[string]string{
+			"invite_used":     "Este convite já foi aceito. Nada foi alterado.",
+			"invite_replaced": "Este link já foi revogado ou substituído. Para outro link, crie um novo convite.",
+			"already_member":  "Esta pessoa já participa da organização. Nada foi alterado.",
+		}[f.code]
+		if message == "" {
+			return false
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(f.status)
+		render(w, "notice", message)
+		return true
+	}
+	return false
+}
+
 func (s *site) webRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
-		s.loginPage(w, loginData{Next: localNext(r.URL.Query().Get("next"))})
+		// Give the form a challenge before a double click can send two
+		// independent cookie-less requests. Never rotate a live challenge.
+		if cookieValue(r, loginCookie) == "" {
+			setCookie(w, loginCookie, secret(32), 3600)
+		}
+		d := loginData{Next: localNext(r.URL.Query().Get("next"))}
+		if r.URL.Query().Get("step") == "code" {
+			d = s.loginStep(r, d.Next)
+			if !d.Sent {
+				d.Message = "Este código expirou ou já foi usado. Solicite outro para continuar."
+			}
+		}
+		s.loginPage(w, d)
 	})
+	m.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) { render(w, "docs", struct{ Issuer string }{s.issuer}) })
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.signedIn(w, r)
-		if !ok {
+		a := s.browser(r)
+		if a.ID == "" {
+			render(w, "home", nil)
 			return
 		}
-		pending := []string{}
-		rows(s.readDB, func(r *sql.Rows) { var slug string; scan(r, &slug); pending = append(pending, slug) }, `SELECT DISTINCT company FROM deliveries WHERE account=? AND kind='logout' ORDER BY company`, a.ID)
-		render(w, "companies", struct {
-			Email     string
-			Companies []company
-			Pending   []string
-		}{a.Email, s.companies(a.ID), pending})
+		s.accountPage(w, a)
+	})
+	m.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
+		if a, ok := s.signedIn(w, r); ok {
+			s.accountPage(w, a)
+		}
 	})
 	m.HandleFunc("GET /companies/{slug}", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.signedIn(w, r)
@@ -133,12 +202,24 @@ func (s *site) webRoutes(m *http.ServeMux) {
 		if health.Valid {
 			last = date(health.Int64)
 		}
+		var recent []inviteRow
+		var hooks []hookProgress
+		if owner {
+			recent = s.inviteHistory(slug, a.ID)
+			hooks = s.recentHooks(slug, a.ID)
+		}
+		sync := s.ownSyncView(slug, a.ID, r.URL.Query())
 		render(w, "people", struct {
+			Events                    []hookProgress
+			Recent                    []inviteRow
+			Joined                    bool
 			Slug, Actor, Name, Health string
 			People                    []member
 			Owner, GitHubEnabled      bool
 			GitHub                    *githubView
-		}{slug, a.ID, name, last, p, owner, s.github != nil, viewGitHub(org, connected)})
+			Sync                      syncView
+			CanReview                 bool
+		}{hooks, recent, sync.Joined, slug, a.ID, name, last, p, owner, s.github != nil, viewGitHub(org, connected), sync, owner && s.legacyReviewAvailable(slug, a.ID)})
 	})
 	m.HandleFunc("POST /companies/{slug}/invites", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.signedIn(w, r)
@@ -175,18 +256,91 @@ func (s *site) webRoutes(m *http.ServeMux) {
 	})
 	m.HandleFunc("GET /invites/{code}", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.signedIn(w, r)
-		if ok {
-			render(w, "accept", a)
+		if !ok {
+			return
 		}
+		l, found := s.inviteByCode(a, r.PathValue("code"))
+		if found && l.Member {
+			// Returning to a used (or any) link of a company the account already
+			// belongs to: open it, never consume or re-offer the invitation.
+			render(w, "inviteMember", struct {
+				Name, Slug, SyncState string
+				Valid                 bool
+			}{l.Name, l.Slug, memberSync(s.readDB, l.Slug, a.ID), l.Valid})
+			return
+		}
+		if !found || !l.Valid {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusGone)
+			render(w, "inviteGone", struct {
+				Email, Next string
+				Pending     int
+			}{a.Email, r.URL.Path, len(s.pendingInvites(a))})
+			return
+		}
+		mismatch := l.Email != "" && l.Email != a.Email
+		if mismatch {
+			l.Name, l.Role, l.Expires = "outra conta", "", ""
+		}
+		render(w, "accept", struct {
+			Name, Email, Role, Next, Expires string
+			Mismatch                         bool
+			Pending                          int
+		}{l.Name, a.Email, l.Role, r.URL.Path, l.Expires, mismatch, len(s.pendingInvites(a))})
 	})
 	m.HandleFunc("POST /invites/{code}", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.browserPost(w, r, r.URL.Path)
+		if !ok {
+			return
+		}
+		webForm(r)
+		if l, found := s.inviteByCode(a, r.PathValue("code")); found && l.Member {
+			// Repeated submit or back button after acceptance: same destination,
+			// no second consumption. Other accounts still go through acceptInvite.
+			http.Redirect(w, r, "/companies/"+l.Slug, 303)
+			return
+		}
+		slug := s.acceptInvite(a, r.PathValue("code"))
+		http.Redirect(w, r, "/companies/"+slug+"?joined=1", 303)
+	})
+	// Explicit acceptance from the private list in /app. The ID alone is not a
+	// capability: the invitation must be addressed to the session's email.
+	m.HandleFunc("POST /app/invites/{id}", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.browserPost(w, r, "/app")
+		if !ok {
+			return
+		}
+		webForm(r)
+		slug := s.acceptInviteID(a, r.PathValue("id"))
+		http.Redirect(w, r, "/companies/"+slug+"?joined=1", 303)
+	})
+	m.HandleFunc("POST /companies/{slug}/invites/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.signedIn(w, r)
 		if !ok {
 			return
 		}
 		webForm(r)
-		slug := s.acceptInvite(a, r.PathValue("code"))
-		http.Redirect(w, r, "/companies/"+slug, 303)
+		slug, id := r.PathValue("slug"), r.PathValue("id")
+		switch r.PathValue("action") {
+		case "revoke":
+			s.revokeInvite(slug, a.ID, id)
+			http.Redirect(w, r, "/companies/"+slug+"#convites", 303)
+		case "reissue":
+			result, _ := s.reissueInvite(slug, a.ID, id)
+			render(w, "newInvite", result)
+		default:
+			notFound()
+		}
+	})
+	// Ends only this browser session. Switching accounts (/login) also replaces
+	// only this browser's session; other devices and clients are kept.
+	m.HandleFunc("POST /logout", func(w http.ResponseWriter, r *http.Request) {
+		webForm(r)
+		if v := cookieValue(r, sessionCookie); v != "" {
+			s.write(func(tx *sql.Tx) { exec(tx, `DELETE FROM browser_sessions WHERE hash=?`, hash(v)) })
+		}
+		setCookie(w, sessionCookie, "", -1)
+		http.Redirect(w, r, "/login?next=/app", 303)
 	})
 	m.HandleFunc("POST /logout-all", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.signedIn(w, r)
@@ -209,4 +363,28 @@ func withFrontendIP(h http.Handler) http.Handler {
 		}
 		h.ServeHTTP(w, r)
 	})
+}
+
+// browserPost resumes a browser form after the session expired: back to the
+// login with the same destination, without performing the action.
+func (s *site) browserPost(w http.ResponseWriter, r *http.Request, next string) (account, bool) {
+	a := s.browser(r)
+	if a.ID == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(localNext(next)), 303)
+		return a, false
+	}
+	return s.signedIn(w, r)
+}
+
+func (s *site) accountPage(w http.ResponseWriter, a account) {
+	pending := []string{}
+	rows(s.readDB, func(r *sql.Rows) { var slug string; scan(r, &slug); pending = append(pending, slug) }, `SELECT DISTINCT company FROM deliveries WHERE account=? AND kind='logout' ORDER BY company`, a.ID)
+	authorized := count(s.readDB, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, a.ID, appClient, s.unix()) == 1
+	render(w, "companies", struct {
+		Email, Issuer string
+		Companies     []company
+		Pending       []string
+		Invites       []pendingInvite
+		Authorized    bool
+	}{a.Email, s.issuer, s.companies(a.ID), pending, s.pendingInvites(a), authorized})
 }

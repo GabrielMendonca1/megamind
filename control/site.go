@@ -40,6 +40,10 @@ type retiredKey struct {
 	retired time.Time
 }
 type site struct {
+	loginBusy                              *sync.Map // in-flight requests per browser challenge; no DB lock during mail delivery
+	registrations                          *sync.Map // transient hub observations by slug
+	events                                 *eventSink
+	mailHookKey                            []byte
 	db, readDB                             *sql.DB
 	requestSlots, tokenSlots, webhookSlots chan struct{}
 	tokenRate                              *tokenRate
@@ -72,7 +76,13 @@ func openSite(path string, s site) (*site, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err = db.Exec(legacySchema); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s.db = db
+	s.registrations = new(sync.Map)
+	s.loginBusy = new(sync.Map)
 	s.readDB, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)")
 	if err != nil {
 		db.Close()
@@ -295,10 +305,16 @@ func (s *site) handler() http.Handler {
 	})
 	mmReleaseRoutes(mux)
 	appReleaseRoutes(mux)
-	mux.HandleFunc("GET /baixar", serveDownload)
+	s.downloadRoutes(mux)
+	s.setupRoutes(mux)
+	if len(s.mailHookKey) > 0 {
+		mux.HandleFunc("POST /webhooks/resend", s.receiveMailEvent)
+	}
 	s.identityRoutes(mux)
 	s.directoryRoutes(mux)
 	s.webRoutes(mux)
+	s.syncRoutes(mux)
+	s.legacyRoutes(mux)
 	if s.github != nil {
 		s.githubRoutes(mux)
 	}
@@ -316,6 +332,9 @@ func (s *site) handler() http.Handler {
 		defer func() {
 			if p := recover(); p != nil {
 				if f, ok := p.(fault); ok {
+					if s.webError(w, r, f) {
+						return
+					}
 					if r.URL.Path == "/token" {
 						oauthFail(w, f.status, f.code, f.message)
 					} else {

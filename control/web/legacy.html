@@ -1,0 +1,28 @@
+{{define "legacyList"}}{{template "head"}}<main><a href="/companies/{{.Slug}}">{{.Name}} — Pessoas</a>
+<h1>Perfis anteriores aguardando vínculo</h1>
+<p>Estas pessoas aceitaram o convite, mas o hub já tem um perfil anterior com o mesmo e-mail. O e-mail sozinho não comprova que é a mesma pessoa: revise cada par antes de vincular.</p>
+{{if .Pending}}<ul>{{range .Pending}}<li>{{.Email}}{{if .Name}} ({{.Name}}){{end}} · {{if eq .Role "owner"}}Administrador{{else}}Membro{{end}} · <code>{{.Account}}</code>
+{{if .Self}} — outro fundador administrador precisa revisar o seu vínculo.{{else}}<form method="post" action="/companies/{{$.Slug}}/legacy-links/{{.Account}}/review"><button>Revisar vínculo</button></form>{{end}}</li>{{end}}</ul>
+{{else}}<p role="status">Nenhum vínculo pendente.</p>{{end}}
+<p><a href="/companies/{{.Slug}}/legacy-links">Atualizar</a></p></main></html>{{end}}
+
+{{define "legacyConfirm"}}{{template "head"}}<main><a href="/companies/{{.Slug}}/legacy-links">Vínculos pendentes</a>
+<h1>{{if eq .State "linked"}}Vínculo confirmado{{else}}Revisar vínculo{{end}}</h1>
+<table>
+<tr><th>Conta Megamind</th><td>{{.Email}} · <code>{{.Account}}</code> · acesso: {{if eq .Role "owner"}}administrador{{else}}membro{{end}} (revisão {{.Rev}})</td></tr>
+<tr><th>Perfil anterior no hub</th><td>{{.Candidate.Email}}{{if .Candidate.Name}} ({{.Candidate.Name}}){{end}} · <code>{{.User}}</code> · função anterior: {{.Candidate.LegacyRole}} · criado em {{.Candidate.Created}}</td></tr>
+</table>
+<p>Ao vincular, a conta passa a usar o histórico desse perfil com o acesso definido pela empresa ({{if eq .Role "owner"}}administrador{{else}}membro{{end}}). A função anterior não é mantida.</p>
+{{if eq .State "linked"}}<p role="status">Vinculado. O acesso será sincronizado sem novo login.</p>
+{{else if eq .State "failed"}}<p role="alert">{{.Message}}</p>
+{{else if and .Expired (eq .State "pending")}}<p role="alert">A revisão expirou. Volte à lista e revise novamente.</p>
+{{else}}{{if eq .State "sending"}}<p role="alert">A última tentativa não foi confirmada pelo hub: {{.Message}} Você pode repetir com segurança.</p>{{end}}
+<form method="post" action="/companies/{{.Slug}}/legacy-links/reviews/{{.ID}}/confirm">
+<input type="hidden" name="pair" value="{{.Pair}}">
+<label><input type="checkbox" name="confirm" value="yes" required> Confirmo que {{.Email}} e o perfil anterior <code>{{.User}}</code> são a mesma pessoa.</label>
+<button>Vincular este par</button></form><p>Válido até {{.ExpiresAt}}.</p>{{end}}
+</main></html>{{end}}
+
+{{define "legacyNotice"}}{{template "head"}}<main><h1>Vínculo não realizado</h1><p role="alert">{{.Message}}</p>
+<p><small>Código: <code>{{.Code}}</code></small></p>
+{{if .Slug}}<p><a href="/companies/{{.Slug}}/legacy-links">Vínculos pendentes</a> · <a href="/companies/{{.Slug}}">Pessoas</a></p>{{end}}</main></html>{{end}}
