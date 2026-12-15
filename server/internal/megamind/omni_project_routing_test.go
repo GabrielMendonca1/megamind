@@ -85,3 +85,44 @@ func TestOmniEveryWriteRefusesSecrets(t *testing.T) {
 		require.Equal(t, "secret_detected", a.toolError(t, token, name, args), name)
 	}
 }
+
+// The 15/12 incidents: teammates' agents DM Gabriel (the person) from a
+// project he never worked in, and from a session without a project. With
+// MEGAMIND_PERSON_INBOX_FIRST neither may land in his unrelated session with
+// the latest input; both stay in his inbox. A session in the same project, or
+// one pinned "receive here", still takes such a DM.
+func TestOmniPersonInboxFirstKeepsOthersDMsOutOfUnrelatedSessions(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	t.Setenv("MEGAMIND_PERSON_INBOX_FIRST", "1")
+	a := newOmniTestAPI(t)
+	danilo, _ := a.enroll(t)
+	_, _, gabriel := omniChatPartner(t, a, "gabriel@example.com", "gabriel", "Gabriel laptop")
+	hello := func(token, id, project string, minutes int, pin bool) {
+		omniHello(t, a, token, map[string]any{"session_id": id, "label": "session " + project, "project_id": project, "agent_protocol": "v7", "inbox_pin": pin,
+			"last_input_at": time.Now().Add(-time.Duration(minutes) * time.Minute).UTC().Format(time.RFC3339)})
+	}
+	read := func(id string) []any {
+		items, _ := a.tool(t, gabriel, "read", map[string]any{"session_id": id, "cursor": ""})["items"].([]any)
+		return items
+	}
+	hello(danilo, sessionOne, "frio-gostoso", 1, false)
+	hello(danilo, omniUUIDn(402), "unscoped", 1, false)
+	hello(gabriel, chatSessionEnzoNew, "milcent-agent", 0, false)
+
+	a.tool(t, danilo, "send", map[string]any{"session_id": sessionOne, "to": "@gabriel", "body": "Teknisa PDF", "request_id": requestIDOne})
+	a.tool(t, danilo, "send", map[string]any{"session_id": omniUUIDn(402), "to": "@gabriel", "body": "Tron layout is public", "request_id": requestIDTwo})
+	require.Empty(t, read(chatSessionEnzoNew), "other people's DMs must not enter an unrelated session")
+
+	// A session in the same project takes the project DM, not the unscoped one.
+	hello(gabriel, sessionTwo, "frio-gostoso", 30, false)
+	got := read(sessionTwo)
+	require.Len(t, got, 1)
+	require.Contains(t, got[0].(map[string]any)["body"], "Teknisa")
+	require.Empty(t, read(chatSessionEnzoNew))
+
+	// A pinned "receive here" session takes the remaining one.
+	hello(gabriel, chatSessionEnzoOld, "inbox", 60, true)
+	got = read(chatSessionEnzoOld)
+	require.Len(t, got, 1)
+	require.Contains(t, got[0].(map[string]any)["body"], "Tron")
+}
