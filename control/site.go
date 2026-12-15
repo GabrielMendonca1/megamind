@@ -70,6 +70,10 @@ func openSite(path string, s site) (*site, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err = db.Exec(legacySchema); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s.db = db
 	s.readDB, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)")
 	if err != nil {
@@ -301,6 +305,7 @@ func (s *site) handler() http.Handler {
 	s.identityRoutes(mux)
 	s.directoryRoutes(mux)
 	s.webRoutes(mux)
+	s.legacyRoutes(mux)
 	if s.github != nil {
 		s.githubRoutes(mux)
 	}

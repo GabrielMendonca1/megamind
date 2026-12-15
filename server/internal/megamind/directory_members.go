@@ -191,6 +191,7 @@ func directoryRegister(g *router.RouterGroup[*core.RequestEvent], events *omniEv
 	g.GET("/directory/members", sync)
 	g.PUT("/directory/members/{account}", sync)
 	g.POST("/directory/members/{account}/sessions/revoke", sync)
+	directoryRegisterLinkReview(g)
 	verifier := newDirectoryVerifier()
 	g.POST("/devices/exchange", verifier.exchange)
 	g.GET("/me/device-prefs", directoryPrefs)
