@@ -1,0 +1,60 @@
+name: ${STAGE_PROJECT:-megamind-onboarding-local}
+services:
+  proxy:
+    image: caddy:2.11-alpine
+    ports:
+      - '127.0.0.1:${STAGE_HTTPS_PORT:-18443}:${STAGE_HTTPS_PORT:-18443}'
+      - '127.0.0.1:${STAGE_PREVIEW_PORT:-18088}:${STAGE_PREVIEW_PORT:-18088}'
+    environment:
+      STAGE_HTTPS_PORT: ${STAGE_HTTPS_PORT:-18443}
+      STAGE_PREVIEW_PORT: ${STAGE_PREVIEW_PORT:-18088}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - pki:/data
+    networks: [edge, lab]
+    depends_on: [control]
+  control:
+    image: alpine:3.23
+    user: '${STAGE_UID:?}:${STAGE_GID:?}'
+    command: [/stage/control, serve]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    networks: [lab]
+    environment:
+      CONTROL_ISSUER: https://localhost:${STAGE_HTTPS_PORT:-18443}
+      CONTROL_LISTEN: 0.0.0.0:8080
+      CONTROL_DB: /state/stage.db
+      CONTROL_OIDC_KEY: /stage/oidc.pem
+      CONTROL_SYNC_KEY: /stage/sync.pem
+      MAIL_TRANSPORT: resend_api
+      SMTP_FROM: test@example.test
+      RESEND_API_URL: http://mail:8090/emails
+      RESEND_API_KEY_FILE: /stage/fixture-key
+      RESEND_WEBHOOK_SECRET_FILE: /stage/webhook
+    volumes:
+      - ${STAGE_DIR:?}/control:/stage/control:ro
+      - ${STAGE_DIR}/oidc.pem:/stage/oidc.pem:ro
+      - ${STAGE_DIR}/sync.pem:/stage/sync.pem:ro
+      - ${STAGE_DIR}/fixture-key:/stage/fixture-key:ro
+      - ${STAGE_DIR}/webhook:/stage/webhook:ro
+      - ${STAGE_DIR}/releases:/app-releases:ro
+      - ${STAGE_DIR}/db:/state
+    depends_on: [mail]
+  mail:
+    image: alpine:3.23
+    user: '${STAGE_UID:?}:${STAGE_GID:?}'
+    command: [/stage/mail]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    networks: [lab]
+    volumes:
+      - ${STAGE_DIR:?}/mail:/stage/mail:ro
+      - ${STAGE_DIR}/webhook:/stage/webhook:ro
+networks:
+  lab:
+    internal: true
+  edge: {}
+volumes:
+  pki: {}
