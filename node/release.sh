@@ -27,6 +27,14 @@ version=$1
 case $version in *[!A-Za-z0-9.-]*) exit 2;; esac
 printf '%s\n' "$version" | grep -Eq '^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$' || exit 2
 [ -f "$key" ] || { echo 'Signing key is missing; use release.sh --init-key.' >&2; exit 1; }
+# Go 1.26 looks for a .git directory. In a linked worktree (.git file)
+# under another repository it can stamp the enclosing repository instead.
+if [ "$channel" = production ]; then
+    [ -d ../.git ] || { echo 'Production requires a standalone Git clone, not a linked worktree.' >&2; exit 1; }
+    revision=$(git rev-parse --verify HEAD)
+    changes=$(git status --porcelain --untracked-files=normal)
+    [ -z "$changes" ] || { echo 'Production requires a clean checkout.' >&2; exit 1; }
+fi
 base=${MM_RELEASES_OUT:-release-dist}
 mkdir -p "$base"
 [ ! -e "$base/$version" ] || { echo 'Release already exists.' >&2; exit 1; }
@@ -46,6 +54,14 @@ for target in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64; do
     os=${target%/*}; arch=${target#*/}; name=mm-$os-$arch
     [ "$os" != windows ] || name="$name.exe"
     GOOS=$os GOARCH=$arch go build -trimpath -tags "$tags" -ldflags "-s -w -X megamind/node/internal/engine.Version=$version -X megamind/node/internal/engine.ReleaseChannel=$channel" -o "$stage/$name" ./cmd/mm
+    if [ "$channel" = production ]; then
+        metadata=$(go version -m "$stage/$name")
+        printf '%s\n' "$metadata" | awk -v rev="$revision" '
+            $1 == "build" && $2 == "vcs.revision=" rev { matched = 1 }
+            $1 == "build" && $2 == "vcs.modified=false" { clean = 1 }
+            END { exit !(matched && clean) }
+        ' || { echo "Incorrect or dirty build revision for $name; refusing to sign." >&2; exit 1; }
+    fi
 done
 (
     cd "$stage"

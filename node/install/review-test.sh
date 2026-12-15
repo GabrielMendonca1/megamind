@@ -49,6 +49,17 @@ for signing in '' "$work/fixture.key"; do
   [ ! -e "$work/compiled" ] || { echo 'testing release reached build without a distinct fixture key' >&2; exit 1; }
 done
 
+# A linked worktree has a .git file, not a .git directory. Never trust
+# metadata inferred from a parent checkout or reach the compiler here.
+mkdir -p "$work/linked/node"
+cp release.sh "$work/linked/node/"
+printf 'gitdir: /unused\n' > "$work/linked/.git"
+if MM_TAGS='' MM_SIGNING_KEY="$work/fixture.key" sh "$work/linked/node/release.sh" 1.2.3 >"$work/log" 2>&1; then
+  echo 'linked worktree accepted for production' >&2; exit 1
+fi
+grep -Fq 'standalone Git clone' "$work/log"
+[ ! -e "$work/compiled" ]
+
 # Stub the network and signature verifier to isolate checksum/promotion behavior.
 cat > "$work/bin/curl" <<'SH'
 #!/bin/sh
