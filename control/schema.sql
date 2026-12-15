@@ -144,3 +144,14 @@ CREATE TABLE IF NOT EXISTS onboarding_events (
 CREATE INDEX IF NOT EXISTS onboarding_events_due ON onboarding_events(destination,due);
 CREATE INDEX IF NOT EXISTS onboarding_events_expiry ON onboarding_events(expires_at);
 CREATE INDEX IF NOT EXISTS mail_message ON mail_receipts(message_hash) WHERE message_hash<>'';
+
+-- Durable, bounded retries for invitation email only (never login codes).
+-- Metadata only: no address, link, body or provider text. maybe_sent records
+-- that an attempt could have reached the transport; with a transport that
+-- cannot deduplicate it ends retries. Additive: existing receipts keep working.
+CREATE TABLE IF NOT EXISTS mail_outbox (
+ ref TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL,
+ transport TEXT NOT NULL DEFAULT '', first_try INTEGER, maybe_sent INTEGER NOT NULL DEFAULT 0,
+ reason TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS mail_outbox_expiry ON mail_outbox(expires_at);

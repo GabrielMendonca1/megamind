@@ -23,6 +23,7 @@ services:
       CONTROL_OIDC_RETIRED_DIR: /keys/retired
       CONTROL_SYNC_KEY: /keys/sync.pem
       MAIL_TRANSPORT: ${MAIL_TRANSPORT:-smtp}
+      CONTROL_MAIL_CAPTURE: ${CONTROL_MAIL_CAPTURE:-}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_FROM: ${SMTP_FROM:-}
