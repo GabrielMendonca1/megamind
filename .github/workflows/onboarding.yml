@@ -2,6 +2,7 @@ name: Onboarding assistants
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     paths: ['control/**', 'installer/**', '.github/workflows/onboarding.yml']
   pull_request:
     paths: ['control/**', 'installer/**', '.github/workflows/onboarding.yml']
