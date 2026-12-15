@@ -54,6 +54,15 @@ func main() {
 			data = append(data, ' ')
 		}
 		must(os.WriteFile(dst, data, 0600))
+		// Another updater finishes while the assistant downloads its bootstrap.
+		if part == os.Getenv("MM_FIXTURE_CONCURRENT") {
+			switch part {
+			case "mm":
+				must(os.WriteFile(filepath.Join(home, "mm-version"), []byte("0.9.0"), 0600))
+			case "agent":
+				must(os.WriteFile(filepath.Join(home, "agent-status"), []byte("Release: v1.5.0 (assetId newer, repo GabrielMendonca1/agent)"), 0600))
+			}
+		}
 	case "uname":
 		if len(args) > 0 && args[0] == "-m" {
 			fmt.Println(os.Getenv("MM_FIXTURE_UNAME_M"))

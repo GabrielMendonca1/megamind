@@ -139,14 +139,14 @@ func (h *setupHarness) desktopPackage(id, version string) []byte {
 // Fixture bootstraps: what the official mm and Agent bootstraps leave behind.
 var fixtureInstallers = map[string]map[string]string{
 	"sh": {
-		"mm": `mkdir -p "$HOME/.local/bin" && cp "$MM_STUB" "$HOME/.local/bin/mm" && printf '%s\n' "${MM_FIXTURE_NEW_MM:-0.3.7}" > "$MM_FIXTURE_DIR/mm-version"`,
+		"mm": `mkdir -p "$HOME/.local/bin" && cp "$MM_STUB" "$HOME/.local/bin/mm" && printf '%s\n' "${MM_FIXTURE_NEW_MM:-$MM_VERSION}" > "$MM_FIXTURE_DIR/mm-version"`,
 		"agent": `mkdir -p "$HOME/.local/bin" && printf '#!/bin/bash\n# OVERLAY_REPO agent-update.mjs fixture\nexec "$MM_STUB_AGENT" "$@"\n' > "$HOME/.local/bin/agent" && chmod 755 "$HOME/.local/bin/agent" &&
 printf 'Release: %s (assetId fixture, repo GabrielMendonca1/agent)\n' "$AGENT_VERSION" > "$MM_FIXTURE_DIR/agent-status"`,
 	},
 	"ps1": {
 		"mm": `$dir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Programs', 'Megamind'); New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item -LiteralPath $env:MM_STUB -Destination ([IO.Path]::Combine($dir, 'mm.exe'))
-$v = if ($env:MM_FIXTURE_NEW_MM) { $env:MM_FIXTURE_NEW_MM } else { '0.3.7' }
+$v = if ($env:MM_FIXTURE_NEW_MM) { $env:MM_FIXTURE_NEW_MM } else { $env:MM_VERSION }
 [IO.File]::WriteAllText([IO.Path]::Combine($env:MM_FIXTURE_DIR, 'mm-version'), $v)`,
 		"agent": `$dir = [IO.Path]::Combine($env:USERPROFILE, '.local', 'bin'); New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $f = [IO.Path]::Combine($dir, 'agent.cmd'); $nl = [string][char]10; $crlf = [string][char]13 + $nl
@@ -206,6 +206,7 @@ func newSetupHarness(t *testing.T) *setupHarness {
 	writeFile(t, filepath.Join(release, "app", "latest.json"), []byte(`{"version":"`+fixtureDesktop+`","targets":{"`+platform+`":{"url":"https://elsewhere.example/x","sha256":"`+hash(string(pkg))+`"}}}`), 0600)
 	writeFile(t, filepath.Join(release, "app", fixtureDesktop, "herdr-app-"+platform+".tar.gz"), pkg, 0600)
 	h.packages = map[string][]byte{
+		"latest.txt":     []byte("0.3.7\n"),
 		"mm." + h.ext:    []byte(fixtureInstallers[h.ext]["mm"]),
 		"agent." + h.ext: []byte(fixtureInstallers[h.ext]["agent"]),
 		"desktop.tar.gz": pkg,
@@ -558,6 +559,35 @@ func TestSetupAssistant(t *testing.T) {
 		r.expect(t, "action_required", "foreign_agent", 3)
 		if strings.Contains(r.trace, "download") {
 			t.Fatal("overwrote unknown Agent")
+		}
+	})
+
+	t.Run("reject stale feed and concurrent upgrades", func(t *testing.T) {
+		s := h.home()
+		s.run("terminal").expect(t, "action_required", "login_required", 3)
+		s.set("mm-version", "0.3.6")
+		s.set("serve/latest.txt", "0.3.5\n")
+		r := s.run("terminal")
+		r.expect(t, "error", "mm_outdated", 1)
+		if strings.Contains(r.trace, "download mm") {
+			t.Fatal("started stale bootstrap")
+		}
+		s.set("serve/latest.txt", "0.3.8\n")
+		r = s.run("terminal", "MM_VERSION=0.2.0")
+		if r.str("components.mm.version") != "0.3.8" {
+			t.Fatal("did not pin selected version", r.res)
+		}
+		s.set("mm-version", "0.3.6")
+		r = s.run("terminal", "MM_FIXTURE_CONCURRENT=mm")
+		r.expect(t, "error", "verify_failed", 1)
+		if r.str("components.mm.version") != "0.9.0" {
+			t.Fatal("replaced newer mm", r.res)
+		}
+		s.set("agent-status", "Release: v1.0.3 (assetId old, repo GabrielMendonca1/agent)")
+		r = s.run("agente", "MM_FIXTURE_CONCURRENT=agent")
+		r.expect(t, "error", "verify_failed", 1)
+		if r.str("components.agent.release") != "v1.5.0" {
+			t.Fatal("replaced newer agent", r.res)
 		}
 	})
 

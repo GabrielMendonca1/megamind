@@ -190,7 +190,9 @@ inspect_mm() {
   if [[ ! -f $mm || ! -x $mm ]]; then mm_state=foreign; return; fi
   arch=$(file -b "$mm" 2>/dev/null)
   out=$(limited 20 "$mm" version 2>/dev/null) || { mm_state=foreign; return; }
-  mm_version=$(clean "$(printf '%s\n' "$out" | head -n 1)")
+  out=${out%%$'\n'*}
+  mm_version=$(clean "$out")
+  [[ $mm_version == "$out" ]] || { mm_state=foreign; return; }
   ver_ge "$mm_version" "$mm_min"
   r=$?
   case $r in
@@ -237,7 +239,8 @@ bundle_info() {
   bi_id='' bi_ver='' bi_ok=0
   [[ -f $plist ]] || return 0
   bi_id=$(clean "$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null)")
-  bi_ver=$(clean "$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null)")
+  bi_ver=$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null)
+  [[ $bi_ver == "$(clean "$bi_ver")" ]] || bi_ver=''
   exe=$(plutil -extract CFBundleExecutable raw -o - "$plist" 2>/dev/null)
   if [[ -n $exe && $exe != */* && -f "$1/Contents/MacOS/$exe" && -x "$1/Contents/MacOS/$exe" ]]; then
     kind=$(file -b "$1/Contents/MacOS/$exe" 2>/dev/null)
@@ -469,8 +472,20 @@ fi
 if [[ -z $check ]]; then
   if [[ $mm_state == missing || $mm_state == outdated ]]; then
     step=mm was=$mm_state
+    # Resolva latest uma vez. O bootstrap exige manifesto assinado para
+    # a versão escolhida; nem rollback do feed nem MM_VERSION herdada
+    # podem rebaixar uma instalação (inclusive de outra arquitetura).
+    if ! curl -qfsS --proto '=https' --retry 2 --max-time 120 --max-filesize 128 "$site/mm/latest" -o "$work/latest.txt"; then
+      finish error download_failed retry true 'Não foi possível consultar a versão do mm.'
+    fi
+    candidate=$(<"$work/latest.txt")
+    ver_ge "$candidate" "$mm_min" || finish error mm_outdated retry true "A versão publicada do mm não atende ao mínimo $mm_min."
     fetch mm "$site/install.sh" "$mm_sha" sh
-    limited 600 /bin/sh "$work/mm.sh" >&2 || finish error install_failed retry true 'Falha ao instalar o mm. A versão anterior, se havia, foi mantida.'
+    inspect_mm
+    if [[ $mm_state != "$was" ]] || { [[ $was == outdated ]] && ! ver_ge "$candidate" "$mm_version"; }; then
+      finish error verify_failed retry true 'O mm mudou ou é mais recente que o pacote disponível. A instalação foi preservada.'
+    fi
+    MM_VERSION=$candidate limited 600 /bin/sh "$work/mm.sh" >&2 || finish error install_failed retry true 'Falha ao instalar o mm. A versão anterior, se havia, foi mantida.'
     inspect_mm
     [[ $mm_state == current ]] || { mm_state=failed; finish error mm_outdated retry true "O mm instalado não atende à versão mínima $mm_min."; }
     [[ $was == missing ]] && mm_state=installed || mm_state=updated
@@ -478,6 +493,8 @@ if [[ -z $check ]]; then
   if [[ $agent_state == missing || $agent_state == outdated ]]; then
     step=agent was=$agent_state
     fetch agent "https://github.com/$agent_repo/releases/download/$agent_tag/install.sh" "$agent_sha" sh
+    inspect_agent
+    [[ $agent_state == "$was" ]] || finish error verify_failed retry true 'O Agent mudou durante a instalação. Verifique novamente.'
     if [[ $interactive == 1 ]]; then AGENT_VERSION=$agent_tag /bin/bash "$work/agent.sh" >&2 </dev/tty
     else AGENT_VERSION=$agent_tag limited 1800 /bin/bash "$work/agent.sh" >&2; fi || finish error install_failed retry true 'Falha ao instalar o Agent. A instalação anterior, se havia, foi preservada.'
     inspect_agent

@@ -161,7 +161,9 @@ function Inspect-MM {
     $info = Get-ExeInfo $mmExe
     $r = Run-Captured $mmExe 'version' 20
     if ($r.code -ne 0) { $Parts.mm.state = 'foreign'; return }
-    $Parts.mm.version = Clean (([string]$r.out).Trim() -split "`n")[0]
+    $version = (([string]$r.out).Trim() -split "`r?`n")[0]
+    $Parts.mm.version = Clean $version
+    if ($Parts.mm.version -cne $version) { $Parts.mm.state = 'foreign'; return }
     switch (VersionAtLeast $Parts.mm.version $mmMin) { 0 { $Parts.mm.state = 'current' } 1 { $Parts.mm.state = 'outdated' } default { $Parts.mm.state = 'foreign'; return } }
     # O mm oficial para este Windows e x64 (0x8664); outro binario e reinstalado.
     if ($info.machine -and $info.machine -ne '8664') { $Parts.mm.state = 'outdated' }
@@ -436,8 +438,22 @@ try {
         }
         if ($Parts.mm.state -eq 'missing' -or $Parts.mm.state -eq 'outdated') {
             $Result.step = 'mm'; $was = $Parts.mm.state
+            # Resolva latest uma vez e exija manifesto assinado da versao
+            # escolhida. Nem rollback do feed nem MM_VERSION devem rebaixar o mm.
+            $latest = [IO.Path]::Combine($Setup.work, 'latest.txt')
+            & $curl -qfsS --proto '=https' --retry 2 --max-time 120 --max-filesize 128 "$site/mm/latest" -o $latest
+            if ($LASTEXITCODE -ne 0) { Finish 'error' 'download_failed' 'retry' $true 'Nao foi possivel consultar a versao do mm.' }
+            $candidate = [IO.File]::ReadAllText($latest).Trim()
+            if ((VersionAtLeast $candidate $mmMin) -ne 0) { Finish 'error' 'mm_outdated' 'retry' $true "A versao publicada do mm nao atende ao minimo $mmMin." }
             $file = Fetch 'mm' "$site/install.ps1" $mmSha 'ps1'
-            if ((Invoke-Verified $file $mmSha 600) -ne 0) { Finish 'error' 'install_failed' 'retry' $true 'Falha ao instalar o mm. A versao anterior, se havia, foi mantida.' }
+            Inspect-MM
+            if ($Parts.mm.state -ne $was -or ($was -eq 'outdated' -and (VersionAtLeast $candidate $Parts.mm.version) -ne 0)) {
+                Finish 'error' 'verify_failed' 'retry' $true 'O mm mudou ou e mais recente que o pacote disponivel. A instalacao foi preservada.'
+            }
+            $oldVersion = $env:MM_VERSION
+            $env:MM_VERSION = $candidate
+            try { $rc = Invoke-Verified $file $mmSha 600 } finally { $env:MM_VERSION = $oldVersion }
+            if ($rc -ne 0) { Finish 'error' 'install_failed' 'retry' $true 'Falha ao instalar o mm. A versao anterior, se havia, foi mantida.' }
             Inspect-MM
             if ($Parts.mm.state -ne 'current') { $Parts.mm.state = 'failed'; Finish 'error' 'mm_outdated' 'retry' $true "O mm instalado nao atende a versao minima $mmMin." }
             $Parts.mm.state = $(if ($was -eq 'missing') { 'installed' } else { 'updated' })
@@ -445,6 +461,8 @@ try {
         if ($Parts.agent.state -eq 'missing' -or $Parts.agent.state -eq 'outdated') {
             $Result.step = 'agent'; $was = $Parts.agent.state
             $file = Fetch 'agent' "https://github.com/$agentRepo/releases/download/$agentTag/install.ps1" $agentSha 'ps1'
+            Inspect-Agent
+            if ($Parts.agent.state -ne $was) { Finish 'error' 'verify_failed' 'retry' $true 'O Agent mudou durante a instalacao. Verifique novamente.' }
             $oldVersion = $env:AGENT_VERSION
             $env:AGENT_VERSION = $agentTag
             try { $rc = Invoke-Verified $file $agentSha 1800 } finally { $env:AGENT_VERSION = $oldVersion }
