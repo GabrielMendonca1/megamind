@@ -171,6 +171,10 @@ func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState
 }
 
 func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened, error) {
+	// Resolve the folder before taking e.op: a folder the OS holds (a macOS
+	// privacy prompt for ~/Documents after an upgrade, a stalled mount) must
+	// not stop every other session from opening.
+	canonical, canonicalErr := e.boundedCanonicalFolder(ctx, in.Cwd)
 	e.op.Lock()
 	defer e.op.Unlock()
 	if in.HubPresence != nil && *in.HubPresence != "mm" && *in.HubPresence != "self" {
@@ -195,10 +199,10 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	if existing != nil {
 		return awaitOpen(ctx, existing)
 	}
-	cwd, err := CanonicalFolder(in.Cwd)
-	if err != nil {
+	if canonicalErr != nil {
 		return SessionOpened{}, ErrSessionInput
 	}
+	cwd := canonical
 	in.Cwd = cwd
 	in.Label = strings.TrimSpace(in.Label)
 	birthCtx, birthCancel := context.WithTimeout(ctx, time.Second)
@@ -851,4 +855,39 @@ func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOp
 		in.ID = uuid4()
 	}
 	return e.OpenSession(ctx, SessionOpen{ID: in.ID, Harness: in.Harness, Cwd: in.Cwd, PID: in.PID, Label: in.Label, Space: in.Space})
+}
+
+// canonicalWait bounds how long opening a session waits for its folder.
+var canonicalWait = 3 * time.Second
+
+// resolveFolder is CanonicalFolder; tests replace it to hold a folder.
+var resolveFolder = CanonicalFolder
+
+// boundedCanonicalFolder is CanonicalFolder with a deadline. When the OS
+// does not answer in time, the cleaned absolute path stands in (only the
+// letter case may differ) and the lookup finishes in the background.
+func (e *Engine) boundedCanonicalFolder(ctx context.Context, cwd string) (string, error) {
+	type result struct {
+		path string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		path, err := resolveFolder(cwd)
+		done <- result{path, err}
+	}()
+	timer := time.NewTimer(canonicalWait)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.path, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		if !filepath.IsAbs(cwd) {
+			return "", ErrSessionInput
+		}
+		e.logf("mm: folder %s did not answer in %s (macOS privacy prompt?); using it as given", filepath.Base(cwd), canonicalWait)
+		return filepath.Clean(cwd), nil
+	}
 }
