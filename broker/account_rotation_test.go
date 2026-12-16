@@ -57,12 +57,12 @@ func (s *rotatingSite) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // rotationBroker opens a broker on dbPath, as one process of a deploy would.
-func rotationBroker(t testing.TB, dbPath, site string) *broker {
+func rotationBroker(t *testing.T, dbPath, site string) *broker {
 	t.Helper()
 	cfgJSON, _ := json.Marshal([]company{{ID: "arca", Label: "ARCA", Issuer: "http://127.0.0.1:1", Prefix: "/api/arca", MCP: "http://127.0.0.1:1/api/arca/mcp"}})
 	for k, v := range map[string]string{"BROKER_PUBLIC_URL": "https://broker.example/megamind", "BROKER_ENCRYPTION_KEY": base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32)),
 		"BROKER_COMPANIES_JSON": string(cfgJSON), "BROKER_SITE_ISSUER": site, "BROKER_DB": dbPath} {
-		os.Setenv(k, v)
+		t.Setenv(k, v)
 	}
 	cfg, err := loadConfig()
 	if err != nil {
