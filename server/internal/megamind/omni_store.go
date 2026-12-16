@@ -387,15 +387,6 @@ func omniDispatch(s omniScope, name string, args map[string]any) (any, *omniFail
 	if v := args["v7"]; v != nil && (name == "read" || name == "who" || name == "reply") {
 		return omniV7CollabTool(s, name, v)
 	}
-	if id := omniArgString(args, "session_id"); s.device != nil && id != "" && id == omniPersonalSessionID(s.device.Id) {
-		switch name {
-		case "hello", "register_agent", "bye", "handoff", "space_work":
-			return nil, omniFail("invalid_request") // the personal identity has no presence
-		}
-		if _, f := omniEnsureImplicit(s, id, "Personal agent", "mm/personal"); f != nil {
-			return nil, f
-		}
-	}
 	if isSpaceTool(name) {
 		return omniSpaceTool(s, name, args)
 	}
@@ -2170,4 +2161,26 @@ func omniReplyMayAnswer(r, agent *core.Record, device, user string) bool {
 		return r.GetString("to_value") == user && agent.GetString("owner") == user
 	}
 	return omniItemAddressed(r, agent.GetString("session_id"), device, user, agent.GetString("project"))
+}
+
+// omniPersonalCaller prepares the device's personal identity (see
+// omniPersonalSessionID) when a call carries it, before any tool resolves
+// its caller: legacy, v7 and v8 tools alike. Presence tools are refused.
+func omniPersonalCaller(s omniScope, name string, args map[string]any) *omniFailure {
+	if s.device == nil {
+		return nil
+	}
+	id := omniArgString(args, "session_id")
+	if v7, ok := args["v7"].(map[string]any); ok && id == "" {
+		id = omniArgString(v7, "session_id")
+	}
+	if id == "" || id != omniPersonalSessionID(s.device.Id) {
+		return nil
+	}
+	switch name {
+	case "hello", "register_agent", "bye", "handoff", "space_work":
+		return omniFail("invalid_request") // the personal identity has no presence
+	}
+	_, f := omniEnsureImplicit(s, id, "Personal agent", "mm/personal")
+	return f
 }
