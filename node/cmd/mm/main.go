@@ -767,6 +767,7 @@ func stopDaemon(layout paths.Layout, out io.Writer) error {
 func writeJSON(out io.Writer, v any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false) // read by people and programs, never embedded in HTML
 	return enc.Encode(v)
 }
 
