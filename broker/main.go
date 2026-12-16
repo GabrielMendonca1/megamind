@@ -52,7 +52,10 @@ type broker struct {
 	refresh          [2][128]chan struct{}
 	cacheMu          sync.Mutex
 	catalogs         map[catalogKey]catalogEntry
-	accountMu        sync.Mutex // serializes account link refreshes
+	accountMu        sync.Mutex     // serializes account link refreshes in this process
+	rotations        sync.WaitGroup // site token rotations in flight (shutdown waits for them)
+	rotationMu       sync.Mutex
+	stopping         bool // set on shutdown: no new site token rotation starts
 	eventsHTTP       *http.Client
 	streams          streamCounter // open events/stream per grant
 }
@@ -76,6 +79,7 @@ func main() {
 	go func() {
 		defer close(stopped)
 		<-ctx.Done()
+		b.stopRotations()
 		shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = s.Shutdown(shutdown)
@@ -85,6 +89,15 @@ func main() {
 		log.Fatal(err)
 	}
 	<-stopped
+	// A rotation in flight holds the only usable site refresh token until it
+	// is saved: let it finish (bounded by its own deadline) before exiting.
+	finished := make(chan struct{})
+	go func() { b.rotations.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(accountRotationTime + 2*time.Second):
+		log.Printf("shutdown: a site token rotation did not finish")
+	}
 }
 
 type connector struct {
