@@ -274,6 +274,8 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 		return e.personalStop(ctx, cmd.ID, s)
 	case "start":
 		return e.personalStart(ctx, cmd.ID, a)
+	case "spaces", "space":
+		return e.personalSpaces(ctx, cmd)
 	}
 	return nil, "unsupported"
 }

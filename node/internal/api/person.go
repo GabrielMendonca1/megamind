@@ -21,7 +21,7 @@ type personEndpoint struct{ method, path, query string }
 func (s *Server) personRoutes(m *http.ServeMux) {
 	for _, route := range []personEndpoint{
 		{"GET", "/people", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/{with}/messages", "since"}, {"POST", "/messages", ""}, {"POST", "/requests", ""},
-		{"GET", "/spaces", "project"}, {"GET", "/spaces/{id}", ""}, {"POST", "/spaces", ""}, {"POST", "/spaces/{id}/join", ""}, {"POST", "/spaces/{id}/leave", ""}, {"DELETE", "/spaces/{id}", ""},
+		{"GET", "/spaces", "project"}, {"GET", "/spaces/{id}", ""}, {"POST", "/spaces", ""}, {"POST", "/spaces/{id}/join", ""}, {"POST", "/spaces/{id}/leave", ""}, {"PATCH", "/spaces/{id}", ""}, {"DELETE", "/spaces/{id}", ""},
 		{"GET", "/spaces/{id}/passes", ""}, {"POST", "/spaces/{id}/passes", ""}, {"DELETE", "/spaces/{id}/passes/{passId}", ""}} {
 		handle := func(w http.ResponseWriter, r *http.Request, account string) { s.personRequest(w, r, account, route) }
 		pattern := route.method + " /v1/companies/{slug}" + route.path
@@ -75,7 +75,7 @@ func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, account s
 	}
 	defer lease.Close()
 	var body io.Reader
-	if route.method == "POST" {
+	if route.method == "POST" || route.method == "PATCH" {
 		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 		if err != nil {
 			fail(w, 413, "request_too_large", nil)
