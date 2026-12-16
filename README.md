@@ -10,6 +10,7 @@ Created and architected by **Gabriel Mendonça**.
 - **One Hub per organization (`server/`):** lightweight Go + SQLite server, zero cloud lock-in, identical self-hosted or managed.
 - **One local daemon per machine (`mm`):** OS keychain vault, project-to-folder routing, local MCP server (with `spaces_list`, `space_read`, `local_list`), Amendment 10 live deliveries, and loopback API for desktop apps.
 - **Temporary Multiplayer (`Space Pass`):** invite external collaborators into a single Space with TTL (`2h / 1d / 7d`), single-use invite exchange (`mm join <url>`), strict hub-side isolation, instant revocation (`410 guest_expired`), and inbox-only prompt-injection defense (guest requests never auto-spawn local agents).
+- **One account:** the Megamind account, the same as the site. `mm login` is the only place to sign in; companies, devices, the personal area and integrations come from it, and `mm` shows it in one line with the next step. See [docs/conta.md](docs/conta.md).
 - **Interoperable with any AI:** works with **Agent** (recommended), Claude Code, Claude Desktop, Codex, and MCP/OAuth clients.
 - **Safe by default:** AI API keys never leave your machine, server-side secret scanning blocks credential leaks, cross-company writes require confirmation, and SSH grants are temporary and audited.
 

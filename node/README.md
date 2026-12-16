@@ -36,6 +36,10 @@ There are no dependencies outside the Go standard library. Every target builds w
 
 ## Use
 
+One account, the same as the site: `mm login` is the only sign-in, and `mm`
+alone prints the account, companies, integrations and the next step in one
+line ([docs/conta.md](../docs/conta.md)).
+
 ```sh
 export MEGAMIND_DIRECTORY_URL=https://<site>
 mm daemon &          # local API, sync loop, inbox_open runners

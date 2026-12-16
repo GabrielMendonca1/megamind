@@ -49,7 +49,10 @@ type integrationItem struct {
 }
 
 type integrationList struct {
-	Version      int               `json:"version"`
+	Version int `json:"version"`
+	// Account is the Megamind account (docs/conta.md); absent only when mm
+	// cannot read its own state.
+	Account      *accountBlock     `json:"account,omitempty"`
 	Integrations []integrationItem `json:"integrations"`
 }
 
@@ -76,9 +79,10 @@ type connectOptions struct {
 }
 
 type integrationEnv struct {
-	layout paths.Layout
-	setup  setup.Options
-	err    error // setup options could not be built
+	layout  paths.Layout
+	setup   setup.Options
+	err     error         // setup options could not be built
+	account *accountBlock // nil: unknown
 }
 
 func integrationTable() []integration {
@@ -133,7 +137,11 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		verb = "connect"
 	}
-	env := newIntegrationEnv(layout)
+	var account *accountBlock
+	if a, err := readAccount(layout); err == nil {
+		account = &a
+	}
+	env := newIntegrationEnv(layout, account)
 	if verb == "list" {
 		var table []integration
 		if name == "" {
@@ -145,7 +153,11 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		items := listIntegrations(env, table)
 		if *asJSON {
-			return writeJSON(out, integrationList{Version: integrationsVersion, Integrations: items})
+			return writeJSON(out, integrationList{Version: integrationsVersion, Account: account, Integrations: items})
+		}
+		if name == "" && account != nil {
+			fmt.Fprintln(out, account.Summary)
+			fmt.Fprintln(out)
 		}
 		printIntegrations(out, items, name == "")
 		return nil
@@ -187,8 +199,8 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 	return nil
 }
 
-func newIntegrationEnv(layout paths.Layout) *integrationEnv {
-	env := &integrationEnv{layout: layout}
+func newIntegrationEnv(layout paths.Layout, account *accountBlock) *integrationEnv {
+	env := &integrationEnv{layout: layout, account: account}
 	env.setup, env.err = clientSetup(layout)
 	return env
 }
@@ -434,7 +446,13 @@ var (
 	errDaemonOld = errors.New("o serviço do mm ainda roda a versão anterior: rode mm stop (ele volta sozinho, atualizado)")
 )
 
+// errSignedOut: the Duet comes from the account; without it mm cannot ask.
+var errSignedOut = errors.New("entre na conta Megamind: rode mm login")
+
 func duetItem(env *integrationEnv) integrationItem {
+	if !accountSignedIn(env.account) {
+		return duetItemFrom(engine.DuetStatus{}, errSignedOut)
+	}
 	st, err := duetStatus(env.layout)
 	return duetItemFrom(st, err)
 }
@@ -444,7 +462,11 @@ func duetItemFrom(st engine.DuetStatus, err error) integrationItem {
 	if it.URL == "" {
 		it.URL = engine.DuetConnector
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, errSignedOut):
+		it.State, it.Summary, it.Actions = "unavailable", "Entre na conta Megamind para ver e conectar o Duet: rode mm login.", []string{}
+		return it
+	case err != nil:
 		it.State, it.Summary, it.Actions = "unavailable", "Não foi possível consultar: "+err.Error()+".", []string{}
 		return it
 	}
@@ -489,6 +511,9 @@ func joinPT(list []string) string {
 }
 
 func duetConnect(env *integrationEnv, opt connectOptions) (integrationItem, string, error) {
+	if !accountSignedIn(env.account) {
+		return duetItemFrom(engine.DuetStatus{}, errSignedOut), "", errSignedOut
+	}
 	st, err := duetStatus(env.layout)
 	item := duetItemFrom(st, err)
 	if err != nil {
@@ -549,6 +574,9 @@ func duetConnect(env *integrationEnv, opt connectOptions) (integrationItem, stri
 }
 
 func duetDisconnect(env *integrationEnv) (integrationItem, string, error) {
+	if !accountSignedIn(env.account) {
+		return duetItemFrom(engine.DuetStatus{}, errSignedOut), "", errSignedOut
+	}
 	c, err := api.Dial(env.layout)
 	if err != nil {
 		return duetItemFrom(engine.DuetStatus{}, errDaemonOff), "", errDaemonOff
