@@ -111,7 +111,14 @@ func omniEnsureInboxSession(app core.App, r *core.Record, now time.Time) (string
 		if hidden, err := omniTaskRoomHidden(tx, r.Id, owner); err != nil || hidden {
 			return err
 		}
-		if online, err := omniPersonOnline(tx, owner, now); err != nil || online {
+		// Only when no live session of the person can take it in its
+		// project (omniPersonProjectScope): a session in another project
+		// never stands in.
+		if omniStrictAddressing() {
+			if taker, err := omniFindPersonSession(tx, r, owner, omniPersonRecordKind(r), r.Id, now); err != nil || taker != nil {
+				return err
+			}
+		} else if online, err := omniPersonOnline(tx, owner, now); err != nil || online {
 			return err
 		}
 		if command, handled, err := directoryQueueInboxOpen(tx, r, now); handled || err != nil {
@@ -228,6 +235,48 @@ func omniSpawnSweep(app core.App) {
 			app.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
 		}
 	}
+	wakes, err := app.FindRecordsByFilter("mm_chat_wakes", "recipient != '' && session = '' && acked_at = '' && digest = false", "created", 200, 0)
+	if err != nil {
+		app.Logger().Warn("megamind spawn sweep failed", "error", err)
+		return
+	}
+	for _, w := range wakes {
+		if err := omniEnsureWakeSession(app, w, now); err != nil {
+			app.Logger().Warn("megamind spawn failed", "wake", w.Id, "error", err)
+		}
+	}
+}
+
+// omniEnsureWakeSession opens a session for a direct message or mention that
+// no live session of its recipient can take in its project. A mention in the
+// company channel without a project stays a notice in the app.
+func omniEnsureWakeSession(app core.App, w *core.Record, now time.Time) error {
+	recipient := w.GetString("recipient")
+	if !omniStrictAddressing() || recipient == "" || w.GetString("session") != "" || !w.GetDateTime("acked_at").IsZero() || w.GetBool("digest") {
+		return nil
+	}
+	if mode, err := omniRouting(app); err != nil || mode != omniRoutingV7 {
+		return err
+	}
+	message, err := app.FindRecordById("mm_chat_messages", w.GetString("message"))
+	if err != nil || message.GetString("author") == recipient {
+		return nil
+	}
+	project := message.GetString("project")
+	if message.GetString("channel") == omniChatChannel() && omniUnscopedProject(project) {
+		return nil
+	}
+	return app.RunInTransaction(func(tx core.App) error {
+		if taker, err := omniFindPersonSession(tx, message, recipient, "chat", w.Id, now); err != nil || taker != nil {
+			return err
+		}
+		title := "Megamind"
+		if name := message.GetString("author_name"); name != "" {
+			title = "Megamind: " + name
+		}
+		_, _, err := directoryQueueInboxOpenFor(tx, recipient, project, title, w.Id, now)
+		return err
+	})
 }
 
 // omniSpawnBind starts the fresh Agent as soon as an item needs one: when it
@@ -242,6 +291,12 @@ func omniSpawnBind(app core.App) {
 		return e.Next()
 	}
 	app.OnRecordAfterCreateSuccess("mm_requests").BindFunc(ensure)
+	app.OnRecordAfterCreateSuccess("mm_chat_wakes").BindFunc(func(e *core.RecordEvent) error {
+		if err := omniEnsureWakeSession(app, e.Record, time.Now()); err != nil {
+			app.Logger().Warn("megamind spawn failed", "wake", e.Record.Id, "error", err)
+		}
+		return e.Next()
+	})
 	app.OnRecordAfterUpdateSuccess("mm_requests").BindFunc(func(e *core.RecordEvent) error {
 		old := e.Record.Original()
 		for _, field := range []string{"status", "board_state", "to_value"} {

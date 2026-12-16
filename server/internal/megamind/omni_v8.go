@@ -154,6 +154,7 @@ func init() {
 				{"body", true, v8str("Text"), omniArgBody, "text, 1 to 8192 bytes"},
 				{"reply_to", false, v8str("Message id"), omniArgRecordID, "15-character record id"},
 				{"ask", false, map[string]any{"type": "object", "description": "Question {title}", "properties": map[string]any{"title": map[string]any{"type": "string"}}, "required": []string{"title"}}, omniValidAsk, "{title}"},
+				{"project_id", false, v8str(`Project of a message to @person (default: your session's). "home" for work on their machine outside any project`), omniArgID, "project id, or home"},
 				v8SessionArg, {"request_id", false, v8str("Idempotency UUID"), omniArgUUID, "UUID"}},
 			output: v8out("id", "string", "to", "object", "status", "string"),
 			run:    omniV8Send, text: omniV8SentText},

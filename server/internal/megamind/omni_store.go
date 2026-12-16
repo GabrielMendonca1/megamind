@@ -690,6 +690,10 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	if err := omniSavePersonPresence(s.app, agent, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
+	if !omniChatIsDesktop(agent) && omniStrictAddressing() {
+		// Items waiting for an heir in this session's project move to it now.
+		omniRehome(s.app, agent.GetString("owner"), now)
+	}
 	// Overlaps: any active agent of the same project whose paths intersect,
 	// on any branch. same_branch tells the caller how urgent it is.
 	// An idle peer is not editing anything, so it is not an overlap.
@@ -810,6 +814,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 		}
 	}
 	var kind, value string
+	waitsForHeir := false
 	if parent != nil {
 		if !omniReplyParticipant(s, parent) {
 			return nil, omniFail("not_found")
@@ -819,10 +824,19 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 			return nil, f
 		}
 		if kind == "session" && s.steerMode == "" {
-			// A reply to a session that has ended goes to its owner, who
-			// receives it in a live session instead of a dead address.
-			if owner := omniEndedSessionOwner(s.app, value, now); owner != "" {
-				kind, value = "actor", owner
+			// A reply to a session that has ended goes to its heir: the
+			// owner's live session in the same project (omniSessionDestination).
+			if !omniStrictAddressing() {
+				// Without strict addressing: to the ended session's owner.
+				if owner := omniEndedSessionOwner(s.app, value, now); owner != "" {
+					kind, value = "actor", owner
+				}
+			} else {
+				heir, dead, err := omniSessionDestination(s.app, value, now)
+				if err != nil {
+					return nil, omniFail("upstream_unavailable")
+				}
+				value, waitsForHeir = heir, dead
 			}
 		}
 		if _, f := omniCurrentUser(s.app, parent.GetString("from_owner")); f != nil {
@@ -840,11 +854,20 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 		if kind == "session" {
 			if owner, f := omniClosedSessionOwner(s, value); f != nil {
 				return nil, f
-			} else if owner != "" {
-				if s.steerMode != "" {
-					return nil, omniFailHint("conflict", "That session is closed. Start one with session_start.")
-				}
+			} else if owner != "" && s.steerMode != "" {
+				return nil, omniFailHint("conflict", "That session is closed. Start one with session_start.")
+			} else if owner != "" && !omniStrictAddressing() {
 				kind, value = "actor", owner
+			}
+			if s.steerMode == "" && kind == "session" {
+				// Exactly that session; once it has ended, its heir in the
+				// same project (omniSessionDestination). Never the person's
+				// other sessions.
+				heir, dead, err := omniSessionDestination(s.app, value, now)
+				if err != nil {
+					return nil, omniFail("upstream_unavailable")
+				}
+				value, waitsForHeir = heir, dead
 			}
 		}
 	}
@@ -886,6 +909,12 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 		message.Set("reply_to", parent.Id)
 	}
 	message.Set("expires_at", now.Add(omniMessageTTL))
+	if kind == "session" {
+		if a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil && omniOAuthPresence(s.app, a) {
+			// The Duet broker reads what it awaits; the rest expires in a day.
+			message.Set("expires_at", now.Add(omniOAuthSessionTTL))
+		}
+	}
 	if len(attachments) > 0 {
 		message.Set("to_owner", omniOwnerOfAddress(s.app, kind, value))
 	}
@@ -912,6 +941,15 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 			return replay, nil
 		}
 		return nil, omniFail("upstream_unavailable")
+	}
+	if waitsForHeir {
+		// No live session of the owner in that project: ask their desktop to
+		// open one there; on hello the item moves to it (omniRehome).
+		if dead, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil && !dead.GetBool("hidden") {
+			if _, _, err := directoryQueueInboxOpenFor(s.app, dead.GetString("owner"), dead.GetString("project"), "Megamind", message.Id, now); err != nil {
+				return nil, omniFail("upstream_unavailable")
+			}
+		}
 	}
 	if parent != nil && parent.Collection().Name == "mm_requests" && parent.GetString("board_state") == "" &&
 		omniRequestRecipient(s.app, parent) == s.user.Id && omniReplyMayAnswer(parent, agent, s.device.Id, s.user.Id) &&
@@ -1509,6 +1547,12 @@ func omniInboxPage(s omniScope, agent *core.Record, limit int, desktop, intake b
 				out["steer"] = map[string]any{"mode": mode}
 			}
 			omniWithSelf(out, r.GetString("from_owner"), recipientOwner)
+			if desktop && kind == "actor" {
+				// The app shows a notice; the agent session has the text.
+				if d := omniAddressDelivery(s.app, r); d["state"] != "held" {
+					omniDesktopNotice(s.app, out, omniArgString(d, "session_id"))
+				}
+			}
 			return omniInboxDestination(out, kind, omniAddress(kind, r.GetString("to_value")), r.GetString("project"), kind == "actor" && !omniThreadedDirect(r))
 		}
 		for _, r := range records {
