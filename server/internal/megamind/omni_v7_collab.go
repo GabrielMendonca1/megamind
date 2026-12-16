@@ -502,7 +502,12 @@ func omniV7CollabTool(s omniScope, name string, raw any) (any, *omniFailure) {
 			filter += "(id = {:raw} OR (thread_id != '' AND thread_id = {:id}))"
 			p["raw"] = root.Id
 		}
-		err = s.app.RecordQuery(table).Where(dbx.NewExp(omniInboxSQL(filter), p)).OrderBy("created", "id").Limit(int64(limit + 1)).Offset(int64(offset)).All(&rows)
+		// A room reads from the newest message back; a thread in order.
+		order := []string{"created", "id"}
+		if view == "room" {
+			order = []string{"created DESC", "id DESC"}
+		}
+		err = s.app.RecordQuery(table).Where(dbx.NewExp(omniInboxSQL(filter), p)).OrderBy(order...).Limit(int64(limit + 1)).Offset(int64(offset)).All(&rows)
 		for _, r := range rows {
 			items = append(items, omniV7Message(r))
 		}
@@ -534,7 +539,16 @@ func omniV7CollabTool(s omniScope, name string, raw any) (any, *omniFailure) {
 				items = append(items, map[string]any{"company": Tenant(), "actor": handle, "activity": map[string]any{"session": a["session_id"], "actor": handle, "label": a["label"], "room": a["project_id"], "status": a["status"], "status_since": a["status_since"], "last_seen": a["last_seen"]}})
 			}
 		}
-		sort.SliceStable(items, func(i, j int) bool { return fmt.Sprint(items[i]["actor"]) < fmt.Sprint(items[j]["actor"]) })
+		// A total order (actor, then session): pages never repeat or skip a
+		// session whose presence changed between two calls.
+		key := func(item map[string]any) string {
+			session := ""
+			if activity, ok := item["activity"].(map[string]any); ok {
+				session = fmt.Sprint(activity["session"])
+			}
+			return fmt.Sprint(item["actor"]) + "\x00" + session
+		}
+		sort.SliceStable(items, func(i, j int) bool { return key(items[i]) < key(items[j]) })
 		items = items[min(offset, len(items)):]
 	default:
 		return nil, omniFail("invalid_request")

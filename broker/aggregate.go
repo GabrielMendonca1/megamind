@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -173,6 +174,27 @@ func (b *broker) readHub(ctx context.Context, grant string, c company, p callPar
 	}
 	ctx, cancel := context.WithTimeout(ctx, hubReadTimeout)
 	defer cancel()
+	field := sessionArg(p.Name, schema)
+	supplied := field != "" && args[field] != nil
+	if field != "" && !supplied {
+		session, err := b.brokerSessionIn(ctx, grant, c)
+		if err != nil {
+			out.problem = err.Error()
+			return out
+		}
+		args[field] = session
+	}
+	includeHidden, _ := args["include_hidden"].(bool)
+	delete(args, "include_hidden")
+	if p.Name == "requests_list" {
+		// Plain words for the two boxes; inbox by default.
+		switch args["box"] {
+		case nil, "received", "recebidos":
+			args["box"] = "inbox"
+		case "sent", "enviados":
+			args["box"] = "outbox"
+		}
+	}
 	reply, err := b.relay(ctx, grant, c, "tools/call", callParams{p.Name, args})
 	if ctx.Err() != nil && err != errReconnect {
 		out.problem = errHubTimeout.Error()
@@ -195,10 +217,15 @@ func (b *broker) readHub(ctx context.Context, grant string, c company, p callPar
 		out.problem = hubToolFailure
 		prefix := c.ID + ": "
 		if problem, ok := readHubToolError(result, prefix); ok {
-			out.problem = prefix + problem.Code + " — " + problem.Message
+			out.problem = prefix + problem.Code + " — " + problem.Message + sessionHint(problem.Code, supplied)
 		}
 		return out
 	}
+	defer func() {
+		for _, value := range out.values {
+			shapeRead(p.Name, value, includeHidden)
+		}
+	}()
 	structured, hasStructured := result["structuredContent"]
 	if hasStructured {
 		out.values = append(out.values, structured)
@@ -390,4 +417,37 @@ func (b *broker) aggregate(ctx context.Context, w http.ResponseWriter, id json.R
 		response = textResult(string(data), false)
 	}
 	rpcResult(w, id, response)
+}
+
+// shapeRead adjusts one hub read for the connector: projects_list hides the
+// hidden projects unless asked, chat_read lists the newest message first (its
+// cursor still continues with the messages that arrive later).
+func shapeRead(name string, value any, includeHidden bool) {
+	obj, _ := value.(map[string]any)
+	items, _ := obj["items"].([]any)
+	if obj == nil || items == nil {
+		return
+	}
+	switch name {
+	case "projects_list":
+		if includeHidden {
+			return
+		}
+		kept := []any{}
+		for _, item := range items {
+			if project, _ := item.(map[string]any); project == nil || project["hidden"] != true {
+				kept = append(kept, item)
+			}
+		}
+		obj["items"] = kept
+	case "chat_read":
+		if next, _ := obj["next_cursor"].(string); next == "" && len(items) > 0 {
+			if last, _ := items[len(items)-1].(map[string]any); last != nil {
+				if id, _ := last["id"].(string); id != "" {
+					obj["next_cursor"] = id
+				}
+			}
+		}
+		slices.Reverse(items)
+	}
 }

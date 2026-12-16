@@ -240,16 +240,23 @@ func TestV7Relay(t *testing.T) {
 	}
 	// Legacy send to session:<id>: routed by the company prefix to that session.
 	target := "22222222-2222-4222-8222-222222222222"
-	if _, text, failed = call("send", map[string]any{"session_id": "s1", "to": "session:" + target, "body": "oi"}); !failed || !strings.Contains(text, "Informe 'empresa'") {
+	if _, text, failed = call("send", map[string]any{"session_id": "s1", "to": "session:" + target, "body": "oi"}); !failed || !strings.Contains(text, "informe 'empresa'") {
 		t.Fatalf("session: tratado como empresa: %s", text)
 	}
-	out, text, failed = call("send", map[string]any{"session_id": "omni:s1", "to": "omni:session:" + target, "body": "oi"})
+	// With v7 in the company, plain to+body takes the one v7 contract.
+	_, text, failed = call("send", map[string]any{"session_id": "omni:s1", "to": "omni:session:" + target, "body": "oi"})
 	sent := omni.last()
-	if failed || sent.Name != "send" || sent.Arguments["to"] != target || sent.Arguments["session_id"] != "s1" || sent.Arguments["request_id"] == nil || sent.Arguments["v7"] != nil {
+	if v, _ := sent.Arguments["v7"].(map[string]any); failed || sent.Name != "send" || v["to"] != "session:"+target || v["session_id"] != "s1" || v["request_id"] == nil {
 		t.Fatalf("send session: %s %+v", text, sent)
 	}
-	if out["id"] != "omni:msg1" {
-		t.Fatalf("recibo: %s", text)
+	// Attachments go on the hub's send to one of the owner's sessions.
+	_, text, failed = call("send", map[string]any{"to": "omni:session:" + target, "body": "segue", "attachment_ids": []any{"att1"}})
+	sent = omni.last()
+	if failed || sent.Arguments["v7"] != nil || sent.Arguments["to"] != target || sent.Arguments["attachment_ids"] == nil || sent.Arguments["session_id"] != brokerSession(grantOf(t, b, token)+"\x00omni") {
+		t.Fatalf("send anexos: %s %+v", text, sent)
+	}
+	if _, text, failed = call("send", map[string]any{"to": "omni:#geral", "body": "x", "attachment_ids": []any{"att1"}}); !failed || !strings.Contains(text, "session:<id>") {
+		t.Fatalf("anexo fora de sessão: %s", text)
 	}
 	// Typed reply_to uses v7 send; a hub refusing OAuth reports the grant requirement.
 	_, text, failed = call("send", map[string]any{"session_id": "s1", "reply_to": "arca:direct:abc", "body": "oi"})

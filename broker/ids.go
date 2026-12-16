@@ -124,13 +124,14 @@ func prefixIDs(value any, id string) {
 	})
 }
 
-func rewriteResult(raw json.RawMessage, id string) any {
+func rewriteResult(raw json.RawMessage, id string, supplied bool) any {
 	var result map[string]any
 	if decodeValue(raw, &result) != nil {
 		return raw
 	}
 	if result["isError"] == true {
 		if problem, ok := readHubToolError(result, ""); ok {
+			problem.Message += sessionHint(problem.Code, supplied)
 			// Preserve the hub error envelope for single-hub clients, not the
 			// raw content blocks or any extra fields.
 			encoded, _ := json.Marshal(map[string]hubToolError{"error": problem})

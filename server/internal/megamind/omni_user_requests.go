@@ -61,7 +61,43 @@ func omniRequestConflict(r *core.Record, by omniRequestHandler, reason, message 
 	if updated := r.GetDateTime("updated_at"); !updated.IsZero() {
 		detail["updated_at"] = omniStamp(updated.Time())
 	}
+	if allowed := detail["allowed"].([]string); reason == "transition" && len(allowed) > 0 {
+		message += " Allowed from " + status + ": " + strings.Join(allowed, ", ") + "."
+	}
 	return &omniFailure{Code: "conflict", Message: message, Detail: detail}
+}
+
+// omniRequestCancelledResult is the result a request cancelled by its sender
+// carries. The row is stored as failed: every client already treats failed as
+// final, and the text says who ended it.
+const omniRequestCancelledResult = "Cancelled by the sender."
+
+// omniRequestCancel ends an open request on behalf of the account that sent it.
+func omniRequestCancel(tx core.App, r *core.Record, result string, by omniRequestHandler) *omniFailure {
+	current := r.GetString("status")
+	if current == "expired" || len(omniRequestTransitions[current]) == 0 {
+		return omniRequestConflict(r, by, "closed", "Request is already "+current+".")
+	}
+	if f := omniV7Scan(result, nil); f != nil {
+		return f
+	}
+	text := omniRequestCancelledResult
+	if result != "" {
+		text += " " + result
+	}
+	now := time.Now()
+	r.Set("status", "failed")
+	r.Set("result", text)
+	r.Set("result_session_id", by.session)
+	r.Set("result_owner_id", by.senderOwner)
+	r.Set("result_via", by.senderVia)
+	r.Set("reply_from_owner_id", by.senderOwner)
+	r.Set("reply_from_via", by.senderVia)
+	r.Set("updated_at", now)
+	if err := tx.Save(r); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	return nil
 }
 
 // The caller holds a transaction and has already checked destination ownership.
