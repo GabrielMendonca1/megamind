@@ -49,6 +49,14 @@ func (s *fakeSite) serve(t *testing.T) http.HandlerFunc {
 			var in map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&in)
 			s.commands = append(s.commands, in)
+			if in["kind"] == "spaces" {
+				json.NewEncoder(w).Encode(map[string]any{"id": "c", "state": "done", "result": map[string]any{"spaces": []any{map[string]any{"id": "s9", "name": "Go Live", "visibility": "only_me"}}}})
+				return
+			}
+			if in["kind"] == "space" {
+				json.NewEncoder(w).Encode(map[string]any{"id": "c", "state": "failed", "error": "no_desktop"})
+				return
+			}
 			if in["kind"] == "stop" {
 				json.NewEncoder(w).Encode(map[string]any{"id": "c", "state": "failed", "error": "not_closable"})
 				return
@@ -133,7 +141,7 @@ func TestAccountLinkPersonalTools(t *testing.T) {
 		return do(t, browser, "POST", base+"/mcp", "application/json", tok.Access, body).expect(t, 200).body
 	}
 	list := mcp(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
-	for _, name := range []string{"pessoal_sessoes", "pessoal_ler", "pessoal_enviar", "pessoal_abrir", "pessoal_fechar"} {
+	for _, name := range []string{"pessoal_sessoes", "pessoal_ler", "pessoal_enviar", "pessoal_abrir", "pessoal_fechar", "pessoal_spaces", "pessoal_space_criar", "pessoal_space_renomear", "pessoal_space_apagar", "pessoal_space_visibilidade"} {
 		if !bytes.Contains(list, []byte(`"`+name+`"`)) {
 			t.Fatalf("%s missing: %s", name, list)
 		}
@@ -150,9 +158,24 @@ func TestAccountLinkPersonalTools(t *testing.T) {
 	if out := mcp(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"pessoal_enviar","arguments":{"session_id":"s1","text":"oi","extra":1}}}`); !bytes.Contains(out, []byte("inválidos")) {
 		t.Fatalf("unknown args accepted: %s", out)
 	}
+	// The owner's Desktop spaces: listed per online computer; operations go
+	// to the computer as "space" commands.
+	if out := mcp(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"pessoal_spaces","arguments":{}}}`); !bytes.Contains(out, []byte("Go Live")) || !bytes.Contains(out, []byte(`"device":"mac"`)) {
+		t.Fatalf("spaces: %s", out)
+	}
+	if out := mcp(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"pessoal_space_renomear","arguments":{"space":"s9","name":"Ao vivo"}}}`); !bytes.Contains(out, []byte("Desktop")) || !bytes.Contains(out, []byte(`"isError":true`)) {
+		t.Fatalf("renomear: %s", out)
+	}
+	if out := mcp(`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"pessoal_space_visibilidade","arguments":{"space":"s9","visibilidade":"todos"}}}`); !bytes.Contains(out, []byte("inválidos")) {
+		t.Fatalf("visibilidade inválida aceita: %s", out)
+	}
 	site.mu.Lock()
 	defer site.mu.Unlock()
-	if len(site.commands) != 2 || site.commands[0]["kind"] != "read" || site.commands[1]["kind"] != "stop" {
+	if len(site.commands) != 4 || site.commands[2]["kind"] != "spaces" || site.commands[2]["device"] != "mac" || site.commands[3]["kind"] != "space" ||
+		site.commands[3]["args"].(map[string]any)["op"] != "rename" || site.commands[3]["args"].(map[string]any)["name"] != "Ao vivo" {
+		t.Fatalf("space commands: %v", site.commands)
+	}
+	if site.commands[0]["kind"] != "read" || site.commands[1]["kind"] != "stop" {
 		t.Fatalf("commands: %v", site.commands)
 	}
 }
