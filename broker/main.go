@@ -52,6 +52,7 @@ type broker struct {
 	refresh          [2][128]chan struct{}
 	cacheMu          sync.Mutex
 	catalogs         map[catalogKey]catalogEntry
+	accountMu        sync.Mutex // serializes account link refreshes
 }
 
 func main() {
@@ -165,6 +166,9 @@ func (b *broker) handler() http.Handler {
 	m.HandleFunc("GET /healthz", b.health)
 	m.HandleFunc("GET /service/{tenant}/vms", b.companyVMSnapshot)
 	route("GET "+companiesRoute, main, b.companiesPage)
+	if b.accountEnabled() {
+		route("GET "+accountCallback, main, b.accountCallback)
+	}
 	route("POST "+companiesRoute, main, b.companiesAction)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

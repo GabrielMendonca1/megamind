@@ -419,11 +419,15 @@ func (s *site) accountPage(w http.ResponseWriter, a account) {
 	pending := []string{}
 	rows(s.readDB, func(r *sql.Rows) { var slug string; scan(r, &slug); pending = append(pending, slug) }, `SELECT DISTINCT company FROM deliveries WHERE account=? AND kind='logout' ORDER BY company`, a.ID)
 	authorized := count(s.readDB, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, a.ID, appClient, s.unix()) == 1
+	_, personal := s.personalSnapshot(s.readDB, a.ID)
+	duet := count(s.readDB, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, a.ID, brokerClient, s.unix()) == 1
 	render(w, "companies", struct {
 		Email, Issuer string
 		Companies     []company
 		Pending       []string
 		Invites       []pendingInvite
 		Authorized    bool
-	}{a.Email, s.issuer, s.companies(a.ID), pending, s.pendingInvites(a), authorized})
+		Personal      []personalSession
+		Duet          bool
+	}{a.Email, s.issuer, s.companies(a.ID), pending, s.pendingInvites(a), authorized, personal, duet})
 }

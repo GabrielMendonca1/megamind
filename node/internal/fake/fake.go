@@ -84,6 +84,12 @@ type Server struct {
 	// TokenStatus, when non-zero, makes the token endpoint answer that
 	// HTTP status (e.g. 502/503 from a proxy) without touching any grant.
 	TokenStatus int
+	// PersonalReports are the personal area snapshots by "account/device";
+	// PersonalQueue is handed out (once) to the next command poll, and
+	// PersonalResults keeps the answers by command id.
+	PersonalReports map[string]map[string]any
+	PersonalQueue   []map[string]any
+	PersonalResults map[string]map[string]any
 	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
 	CompaniesStatus int
 	Projects        map[string][]map[string]any
@@ -337,6 +343,40 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			out["id_token"] = s.jwt(map[string]any{"iss": issuer, "sub": account, "aud": "megamind-app", "azp": "megamind-app", "iat": now, "exp": now + 900, "nonce": nonce})
 		}
 		reply(w, 200, out)
+	case strings.HasPrefix(p, "/api/me/personal/"):
+		a := s.bearerAccount(r)
+		if a == "" {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		rest := strings.TrimPrefix(p, "/api/me/personal/")
+		switch {
+		case r.Method == http.MethodPut && strings.HasPrefix(rest, "devices/"):
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if s.PersonalReports == nil {
+				s.PersonalReports = map[string]map[string]any{}
+			}
+			s.PersonalReports[a+"/"+strings.TrimPrefix(rest, "devices/")] = in
+			reply(w, 200, map[string]any{"ok": true})
+		case r.Method == http.MethodGet && strings.HasSuffix(rest, "/commands"):
+			cmds := s.PersonalQueue
+			s.PersonalQueue = nil
+			if cmds == nil {
+				cmds = []map[string]any{}
+			}
+			reply(w, 200, map[string]any{"commands": cmds})
+		case r.Method == http.MethodPost && strings.HasSuffix(rest, "/result"):
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if s.PersonalResults == nil {
+				s.PersonalResults = map[string]map[string]any{}
+			}
+			s.PersonalResults[strings.TrimSuffix(strings.TrimPrefix(rest, "commands/"), "/result")] = in
+			w.WriteHeader(204)
+		default:
+			failw(w, 404, "not_found")
+		}
 	case p == "/api/me":
 		a := s.bearerAccount(r)
 		if a == "" {
@@ -548,7 +588,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		case "bye":
 			d.Byes = append(d.Byes, rpc.Params.Arguments)
 		case "status":
-			if s.RequireStatusSession && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
+			if s.RequireStatusSession && rpc.Params.Arguments["session_id"] != personalSessionID(d.ID) && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": "not_found", "message": "No caller session with this id"}}
 				break
@@ -691,4 +731,12 @@ func (s *Server) ExpireAllAccess() {
 		g.expires = time.Now().Add(-time.Minute)
 		s.access[k] = g
 	}
+}
+
+// personalSessionID mirrors remote.PersonalSessionID (the hub derives the
+// same id); fake cannot import remote, whose tests import fake.
+func personalSessionID(device string) string {
+	sum := sha256.Sum256([]byte("megamind-mcp-personal:" + device))
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }

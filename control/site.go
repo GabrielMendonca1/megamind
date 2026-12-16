@@ -312,6 +312,7 @@ func (s *site) handler() http.Handler {
 	}
 	s.identityRoutes(mux)
 	s.directoryRoutes(mux)
+	s.personalRoutes(mux)
 	s.webRoutes(mux)
 	s.syncRoutes(mux)
 	s.legacyRoutes(mux)
@@ -327,6 +328,9 @@ func (s *site) handler() http.Handler {
 		limit := int64(32 << 10)
 		if s.github != nil && r.Method == http.MethodPost && r.URL.Path == "/github/webhook" {
 			limit = 4 << 20
+		}
+		if r.Method == http.MethodPost && personalPath(r.URL.Path) && strings.HasSuffix(r.URL.Path, "/result") {
+			limit = personalMaxResult + 64<<10
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		defer func() {
@@ -346,7 +350,9 @@ func (s *site) handler() http.Handler {
 				respond(w, 500, map[string]string{"error": "internal_error", "message": "Internal server error"})
 			}
 		}()
-		if r.URL.Path != "/health" || (r.Method != "GET" && r.Method != "HEAD") {
+		// Personal routes may wait; they take a request slot only around their
+		// own database work.
+		if (r.URL.Path != "/health" || (r.Method != "GET" && r.Method != "HEAD")) && !personalPath(r.URL.Path) {
 			defer admit(s.requestSlots)()
 		}
 		if badMMReleasePath(r.URL.Path) || badAppReleasePath(r.URL.Path) {

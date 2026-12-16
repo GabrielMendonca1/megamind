@@ -220,3 +220,74 @@ func editJSON(before []byte, command, client string) (change, error) {
 	c.data = splice(before, old.start, old.end, renderJSON(want, style, keyIndent))
 	return c, nil
 }
+
+// editMuse registers mm in Muse Code's settings.json: schema_version 1 and
+// mcp_servers.megamind as a stdio server. Everything else is kept.
+func editMuse(before []byte, command string) (change, error) {
+	entry := struct {
+		Transport string   `json:"transport"`
+		Command   string   `json:"command"`
+		Args      []string `json:"args"`
+		Mode      string   `json:"mode"`
+	}{"stdio", command, []string{"mcp", "--harness", "muse"}, "optional"}
+	want, err := json.Marshal(entry)
+	if err != nil {
+		return change{}, err
+	}
+	c := change{preview: string(renderJSON(want, jsonStyle{multiline: true, indent: "  "}, ""))}
+	serversValue := append(append([]byte(`{"megamind":`), want...), '}')
+	if len(bytes.TrimSpace(before)) == 0 {
+		root := append(append([]byte(`{"schema_version":1,"mcp_servers":`), serversValue...), '}')
+		c.data = append(renderJSON(root, jsonStyle{multiline: true, indent: "  ", nl: "\n"}, ""), '\n')
+		return c, nil
+	}
+	if !utf8.Valid(before) || !json.Valid(before) {
+		return change{}, errors.New("invalid JSON")
+	}
+	root, err := scanObject(before, 0)
+	if err != nil {
+		return change{}, err
+	}
+	if v, ok := root.members["schema_version"]; ok && strings.TrimSpace(string(before[v.start:v.end])) != "1" {
+		return change{}, errors.New("unsupported Muse settings schema_version")
+	}
+	rootStyle := styleJSON(before, root, "", "")
+	m, exists := root.members["mcp_servers"]
+	if !exists {
+		data := insertJSON(before, root, rootStyle, "mcp_servers", serversValue)
+		if _, ok := root.members["schema_version"]; !ok {
+			if root, err = scanObject(data, 0); err != nil {
+				return change{}, err
+			}
+			data = insertJSON(data, root, styleJSON(data, root, "", ""), "schema_version", []byte("1"))
+		}
+		c.data = data
+		return c, nil
+	}
+	servers, err := scanObject(before[m.start:m.end], m.start)
+	if err != nil {
+		return change{}, err
+	}
+	base, ok := lineIndent(before, m.key)
+	if !ok {
+		base = rootStyle.indent
+	}
+	style := styleJSON(before, servers, base, rootStyle.indent)
+	old, exists := servers.members["megamind"]
+	if !exists {
+		c.data = insertJSON(before, servers, style, "megamind", want)
+		return c, nil
+	}
+	var prior, next any
+	_ = json.Unmarshal(before[old.start:old.end], &prior)
+	_ = json.Unmarshal(want, &next)
+	if reflect.DeepEqual(prior, next) {
+		c.data = before
+		return c, nil
+	}
+	var p struct{ Command string }
+	_ = json.Unmarshal(before[old.start:old.end], &p)
+	c.replaced, c.oldCommand = true, p.Command
+	c.data = splice(before, old.start, old.end, renderJSON(want, style, base+style.indent))
+	return c, nil
+}

@@ -110,6 +110,8 @@ type Engine struct {
 	Bus        *Bus
 	runners    *runners
 	kick       chan struct{}
+	// personalKick asks for a personal report now.
+	personalKick chan struct{}
 	// bg tracks goroutines that touch state, so Run returns only after them.
 	bg sync.WaitGroup
 }
@@ -144,7 +146,7 @@ func New(opt Options) (*Engine, error) {
 		return nil, fmt.Errorf("read %s: %w", opt.Layout.StateFile(), err)
 	}
 	e := &Engine{opt: opt, files: agentfiles.New(opt.Layout.Root), hub: &remote.Hub{HTTP: opt.HTTP}, st: st,
-		access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1)}
+		access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1)}
 	e.runners = newRunners(e)
 	e.gcLocalInboxes()
 	return e, nil
@@ -1080,6 +1082,9 @@ func (e *Engine) Run(ctx context.Context) {
 	sweepDone := make(chan struct{})
 	go func() { defer close(sweepDone); e.runSessionSweep(ctx) }()
 	defer func() { <-sweepDone }()
+	personalDone := make(chan struct{})
+	go func() { defer close(personalDone); e.runPersonal(ctx) }()
+	defer func() { <-personalDone }()
 	defer e.bg.Wait()
 	defer e.stopOutboxTimers()
 	defer e.runners.stopAll()

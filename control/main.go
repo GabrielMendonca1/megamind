@@ -232,6 +232,9 @@ func configure() (*site, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := loadBrokerRedirects(); err != nil {
+		return nil, err
+	}
 	return openSite(env("CONTROL_DB", "control.db"), site{issuer: issuer, key: key, syncKey: syncKey, previous: previous, founders: founders, mail: m, mailHookKey: hookKey, events: sink, github: github})
 }
 func loadSMTP() (smtpMailer, error) {

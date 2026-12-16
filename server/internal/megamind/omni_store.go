@@ -387,6 +387,18 @@ func omniDispatch(s omniScope, name string, args map[string]any) (any, *omniFail
 	if v := args["v7"]; v != nil && (name == "read" || name == "who" || name == "reply") {
 		return omniV7CollabTool(s, name, v)
 	}
+	if id := omniArgString(args, "session_id"); s.device != nil && id != "" && id == omniPersonalSessionID(s.device.Id) {
+		switch name {
+		case "hello", "register_agent", "bye", "handoff", "space_work":
+			return nil, omniFail("invalid_request") // the personal identity has no presence
+		}
+		if _, f := omniEnsureImplicit(s, id, "Personal agent", "mm/personal"); f != nil {
+			return nil, f
+		}
+	}
+	if isSpaceTool(name) {
+		return omniSpaceTool(s, name, args)
+	}
 	switch name {
 	case "session_open", "session_close", "session_transcript", "operator_command_status":
 		return omniOperatorCommand(s, name, args)

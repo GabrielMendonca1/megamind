@@ -87,7 +87,7 @@ func omniChooseLegacyInboxSession(agents []*core.Record, now time.Time) *core.Re
 	var bestRank int
 	var bestAt time.Time
 	for _, a := range agents {
-		if a.GetBool("hidden") || omniChatIsDesktop(a) || omniSessionStatus(a, now) == "closed" {
+		if a.GetBool("hidden") || omniChatIsDesktop(a) || omniImplicit(a) || omniSessionStatus(a, now) == "closed" {
 			continue
 		}
 		rank := 0
@@ -176,7 +176,7 @@ func omniChooseInboxSession(agents []*core.Record, project string, now time.Time
 	var bestAt time.Time
 	var bestRank int
 	for _, a := range agents {
-		if a.GetBool("hidden") || omniChatIsDesktop(a) || omniSessionStatus(a, now) == "closed" || !route.inProject(a, project) {
+		if a.GetBool("hidden") || omniChatIsDesktop(a) || omniImplicit(a) || omniSessionStatus(a, now) == "closed" || !route.inProject(a, project) {
 			continue
 		}
 		rank := 0

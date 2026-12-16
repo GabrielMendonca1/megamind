@@ -29,6 +29,9 @@ type HubProxy struct {
 	Company               remote.Company
 	ctx                   context.Context
 	cancel                context.CancelFunc
+	// asDevice, when set, is the device's own hub session that replaces the
+	// caller's session_id: a personal session acting without presence.
+	asDevice string
 }
 
 var ErrHubProxyAccountChanged = errors.New("active signed-in account changed")

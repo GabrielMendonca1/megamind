@@ -51,6 +51,7 @@ Usage:
   mm daemon                              run the daemon and the local API
   mm mcp [--harness CLIENT]               serve MCP over stdio
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries
+  mm integrations [duet|codex|muse]      Duet connector (owner permission, renew), Codex and Muse
   mm stop                                stop the daemon of this root
   mm version
 
@@ -103,6 +104,8 @@ func run(args []string, out io.Writer) error {
 		return nil
 	case "setup":
 		return runSetup(layout, rest, out)
+	case "integrations":
+		return integrations(layout, rest, out)
 	case "login":
 		return login(layout, rest, out)
 	case "join":

@@ -28,11 +28,14 @@ type flow struct {
 	pending, ip                                                       string
 	busy                                                              bool
 	audience                                                          string
+	account                                                           *accountLink
 }
 
 type hubState struct {
 	flowID, verifier, client string
 	company                  int
+	account                  bool   // the account link (site), not a hub
+	nonce                    string // account link only
 	as                       hubAS
 	expires                  time.Time
 }
@@ -602,10 +605,17 @@ func (b *broker) renderCompanies(w http.ResponseWriter, r *http.Request, id stri
 		ID, CSRF, Client, Redirect, Action, Nonce string
 		Failed, Ready                             bool
 		Companies                                 []pageCompany
-	}{ID: f.id, CSRF: f.csrf, Client: f.clientName, Redirect: target.Host, Action: b.publicPath + companiesRoute, Nonce: nonce, Failed: failed, Ready: len(f.links) > 0 && !f.busy}
+	}{ID: f.id, CSRF: f.csrf, Client: f.clientName, Redirect: target.Host, Action: b.publicPath + companiesRoute, Nonce: nonce, Failed: failed, Ready: (len(f.links) > 0 || f.account != nil) && !f.busy}
 	for _, c := range b.companies {
 		link, ok := f.links[c.ID]
 		data.Companies = append(data.Companies, pageCompany{c.ID, c.Label, companyInitials(c.Label), link.Identity.Handle, ok})
+	}
+	if b.accountEnabled() && !b.connector(r.Context()).personal {
+		email := ""
+		if f.account != nil {
+			email = f.account.Email
+		}
+		data.Companies = append(data.Companies, pageCompany{accountLinkID, "Conta Megamind (sessões pessoais)", "MM", email, f.account != nil})
 	}
 	b.flowMu.Unlock()
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'nonce-"+nonce+"'; frame-ancestors 'none'; base-uri 'none'")
@@ -643,7 +653,7 @@ func (b *broker) companiesAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch q.Get("action") {
 	case "cancel", "confirm":
-		if q.Get("action") == "confirm" && len(f.links) == 0 {
+		if q.Get("action") == "confirm" && len(f.links) == 0 && f.account == nil {
 			b.flowMu.Unlock()
 			oauthErrorReason(w, 400, "invalid_request", "companies_post:confirm_without_links")
 			return
@@ -667,6 +677,14 @@ func (b *broker) companiesAction(w http.ResponseWriter, r *http.Request) {
 		}
 		redirect(w, r, f.redirect, out)
 	case "":
+		if q.Get("company") == accountLinkID && b.accountEnabled() && !b.connector(r.Context()).personal && f.account == nil {
+			delete(b.states, f.pending)
+			f.pending = ""
+			f.busy = true
+			b.flowMu.Unlock()
+			b.startAccount(w, r, f)
+			return
+		}
 		idx := slices.IndexFunc(b.companies, func(c company) bool { return c.ID == q.Get("company") })
 		_, linked := f.links[q.Get("company")]
 		if idx < 0 || linked {
@@ -710,6 +728,15 @@ func (b *broker) saveFlow(r *http.Request, f *flow) (string, error) {
 			return "", err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO links(grant_id,company,sealed) VALUES (?,?,?)`, grant, c.ID, sealed); err != nil {
+			return "", err
+		}
+	}
+	if f.account != nil {
+		sealed, err := b.sealAccount(grant, *f.account)
+		if err != nil {
+			return "", err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO account_links(grant_id,sealed) VALUES (?,?)`, grant, sealed); err != nil {
 			return "", err
 		}
 	}
@@ -779,7 +806,7 @@ func (b *broker) hubCallback(w http.ResponseWriter, r *http.Request) {
 	b.flowMu.Lock()
 	state, exists := b.states[q.Get("state")]
 	f, reason := b.browserFlow(r, state.flowID)
-	if !exists {
+	if !exists || state.account {
 		b.flowMu.Unlock()
 		oauthErrorReason(w, 400, "invalid_request", "hub_callback:state_not_found")
 		return

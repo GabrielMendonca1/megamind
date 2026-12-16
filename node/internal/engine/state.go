@@ -50,6 +50,9 @@ type Account struct {
 	Companies []remote.Company   `json:"companies"`
 	Devices   map[string]*Device `json:"devices"`
 	Prefs     map[string]*Prefs  `json:"prefs"`
+	// PersonalDevice is this computer's id in the account's personal area
+	// on the site (sessions outside company projects).
+	PersonalDevice string `json:"personal_device,omitempty"`
 
 	// leaving is set while deactivate runs for the account. epoch moves when
 	// the account signs out or deactivation starts. Both are guarded by

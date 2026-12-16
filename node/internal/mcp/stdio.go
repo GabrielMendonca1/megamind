@@ -28,7 +28,7 @@ type Session struct {
 }
 
 func ValidHarness(h string) bool {
-	return slices.Contains([]string{"pi", "claude-code", "codex", "gemini", "antigravity"}, h)
+	return slices.Contains([]string{"pi", "claude-code", "codex", "gemini", "antigravity", "muse"}, h)
 }
 
 // RunStdio holds one mm session for a line-delimited MCP connection. The
