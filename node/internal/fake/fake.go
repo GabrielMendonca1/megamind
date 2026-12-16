@@ -84,6 +84,12 @@ type Server struct {
 	// TokenStatus, when non-zero, makes the token endpoint answer that
 	// HTTP status (e.g. 502/503 from a proxy) without touching any grant.
 	TokenStatus int
+	// PersonalReports are the personal area snapshots by "account/device";
+	// PersonalQueue is handed out (once) to the next command poll, and
+	// PersonalResults keeps the answers by command id.
+	PersonalReports map[string]map[string]any
+	PersonalQueue   []map[string]any
+	PersonalResults map[string]map[string]any
 	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
 	CompaniesStatus int
 	Projects        map[string][]map[string]any
@@ -337,6 +343,40 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			out["id_token"] = s.jwt(map[string]any{"iss": issuer, "sub": account, "aud": "megamind-app", "azp": "megamind-app", "iat": now, "exp": now + 900, "nonce": nonce})
 		}
 		reply(w, 200, out)
+	case strings.HasPrefix(p, "/api/me/personal/"):
+		a := s.bearerAccount(r)
+		if a == "" {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		rest := strings.TrimPrefix(p, "/api/me/personal/")
+		switch {
+		case r.Method == http.MethodPut && strings.HasPrefix(rest, "devices/"):
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if s.PersonalReports == nil {
+				s.PersonalReports = map[string]map[string]any{}
+			}
+			s.PersonalReports[a+"/"+strings.TrimPrefix(rest, "devices/")] = in
+			reply(w, 200, map[string]any{"ok": true})
+		case r.Method == http.MethodGet && strings.HasSuffix(rest, "/commands"):
+			cmds := s.PersonalQueue
+			s.PersonalQueue = nil
+			if cmds == nil {
+				cmds = []map[string]any{}
+			}
+			reply(w, 200, map[string]any{"commands": cmds})
+		case r.Method == http.MethodPost && strings.HasSuffix(rest, "/result"):
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if s.PersonalResults == nil {
+				s.PersonalResults = map[string]map[string]any{}
+			}
+			s.PersonalResults[strings.TrimSuffix(strings.TrimPrefix(rest, "commands/"), "/result")] = in
+			w.WriteHeader(204)
+		default:
+			failw(w, 404, "not_found")
+		}
 	case p == "/api/me":
 		a := s.bearerAccount(r)
 		if a == "" {

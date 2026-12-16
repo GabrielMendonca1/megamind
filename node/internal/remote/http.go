@@ -135,10 +135,16 @@ type request struct {
 	json    any
 	form    url.Values
 	out     any
+	// timeout replaces RequestTimeout for a long poll.
+	timeout time.Duration
 }
 
 func do(ctx context.Context, client *http.Client, r request) error {
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	limit := RequestTimeout
+	if r.timeout > 0 {
+		limit = r.timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	var body io.Reader
 	contentType := ""

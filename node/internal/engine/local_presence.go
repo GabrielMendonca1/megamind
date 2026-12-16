@@ -197,7 +197,7 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 			items := make([]LocalInboxItem, min(len(s.inbox)-first, localPageSize))
 			copy(items, s.inbox[first:])
 			for i := range items {
-				if items[i].Control == nil {
+				if items[i].Control == nil && items[i].FromHarness != "owner" {
 					items[i].Label = labels.Local(items[i].ID, items[i].FromLabel, items[i].FromHarness, items[i].From, items[i].ReplyTo, items[i].Ask)
 				}
 			}

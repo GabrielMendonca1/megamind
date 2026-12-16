@@ -86,6 +86,16 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 			lease.Close()
 			return nil, &remote.ToolError{Code: "personal_session", Result: personalSessionRefusal(slug)}
 		}
+		// The device presence is normally kept by its inbox runner; make
+		// sure the hub knows it before the first call.
+		if _, seen := e.features.get(s.account, slug); !seen {
+			payload, err := e.hub.CallTool(lease.ctx, lease.Company, lease.bearer, "hello", e.desktopHelloArgs(s.account, slug, lease.dev.Session))
+			if err != nil {
+				lease.Close()
+				return nil, err
+			}
+			e.features.set(s.account, slug, payload)
+		}
 		lease.asDevice = lease.dev.Session
 		return lease, nil
 	}
