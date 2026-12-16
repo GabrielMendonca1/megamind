@@ -143,6 +143,9 @@ func (b *broker) listTools(ctx context.Context, w http.ResponseWriter, id json.R
 		return
 	}
 	tools = append(tools, b.remoteSchemas(access)...)
+	if b.accountListed(ctx, grant) {
+		tools = append(tools, accountSchemas()...)
+	}
 	ids := companyIDs(companies)
 	flags := b.companyFeatures(ctx, grant, companies)
 	collab, eligible := anyFeature(flags, featureCollab), anyFeature(flags, featureEligible)
@@ -206,6 +209,10 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 	var p callParams
 	if decodeValue(rpc.Params, &p) != nil || p.Name == "" {
 		rpcError(w, rpc.ID, -32602, "Invalid params")
+		return
+	}
+	if accountTools[p.Name] {
+		b.accountCall(ctx, w, rpc.ID, grant, p)
 		return
 	}
 	if p.Name == "empresas" {

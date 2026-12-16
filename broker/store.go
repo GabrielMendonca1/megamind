@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS whatsapp_audit (
  id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, hub_user TEXT NOT NULL, empresa TEXT NOT NULL,
  tool TEXT NOT NULL, recipient TEXT NOT NULL, text_hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account_links (
+ grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE, sealed BLOB NOT NULL
+);
 CREATE INDEX IF NOT EXISTS codes_grant ON codes(grant_id);
 CREATE INDEX IF NOT EXISTS tokens_grant ON tokens(grant_id);
 CREATE INDEX IF NOT EXISTS grants_expiry ON grants(expires);

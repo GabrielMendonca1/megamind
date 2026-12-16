@@ -35,6 +35,9 @@ type config struct {
 	remote                                          remoteConfig
 	trustedProxy                                    *net.IPNet
 	serviceTokens, ownersSync                       map[string]string
+	// siteIssuer is the Megamind site (control) of the account link; empty
+	// turns the personal-area tools off.
+	siteIssuer string
 }
 
 var companyID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -128,6 +131,12 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("empresa inválida: %q", hub.ID)
 		}
 		seen[hub.ID] = true
+	}
+	if raw := strings.TrimRight(os.Getenv("BROKER_SITE_ISSUER"), "/"); raw != "" {
+		if !origin(raw, true) {
+			return c, errors.New("BROKER_SITE_ISSUER deve ser a origem HTTPS do site Megamind, sem caminho")
+		}
+		c.siteIssuer = raw
 	}
 	if raw := strings.TrimRight(os.Getenv("BROKER_PERSONAL_PUBLIC_URL"), "/"); raw != "" {
 		p, ok := webURL(raw, false)
