@@ -84,6 +84,7 @@ type eventsHarness struct {
 	events  *fakeEvents
 	session string
 	handler http.Handler
+	b       *broker
 }
 
 // newEventsHarness: a broker with only the account (personal area) linked.
@@ -152,7 +153,7 @@ func newEventsHarness(t *testing.T) *eventsHarness {
 	target, _ := url.Parse(getLocation(t, post("/oauth/companies", action)))
 	code := url.Values{"grant_type": {"authorization_code"}, "code": {target.Query().Get("code")}, "client_id": {reg.ID}, "redirect_uri": {loopback}, "resource": {base + "/mcp"}, "code_verifier": {verifier}}
 	tok := jsonAs[tokens](t, post("/oauth/token", code).expect(t, 200).body)
-	return &eventsHarness{t: t, base: base, tok: tok, client: browser, events: events, session: "01a27f30-61e9-739e-b2aa-0f82665c296b", handler: ingress}
+	return &eventsHarness{t: t, base: base, tok: tok, client: browser, events: events, session: "01a27f30-61e9-739e-b2aa-0f82665c296b", handler: ingress, b: b}
 }
 
 var rpcSeq int
@@ -228,7 +229,7 @@ func TestEventsModernProtocolAndPoll(t *testing.T) {
 	}
 	_, list := h.modern("events/list", nil, nil)
 	types := list["result"].(map[string]any)["events"].([]any)
-	if len(types) != 1 || types[0].(map[string]any)["name"] != "megamind.session.turn_finished" {
+	if len(types) != 6 || types[0].(map[string]any)["name"] != "megamind.session.turn_finished" {
 		t.Fatalf("%v", list)
 	}
 	// Errors.
@@ -245,9 +246,6 @@ func TestEventsModernProtocolAndPoll(t *testing.T) {
 		if _, out := h.modern("events/poll", c.params, nil); errorCode(out) != c.code {
 			t.Fatalf("%v: %v", c.params, out)
 		}
-	}
-	if _, out := h.modern("events/subscribe", map[string]any{"name": "megamind.session.turn_finished"}, nil); errorCode(out) != codeUnsupported {
-		t.Fatalf("%v", out)
 	}
 	// Poll: null cursor starts from now.
 	h.events.add("session.turn_finished", "old-session")

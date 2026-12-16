@@ -8,6 +8,7 @@ import (
 
 	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -121,7 +122,10 @@ func TestEventLogRetentionAndWait(t *testing.T) {
 
 	// wait: a held read returns as soon as an event lands.
 	cur = got["cursor"]
+	hellos := make(chan struct{})
+	t.Cleanup(func() { <-hellos })
 	go func() {
+		defer close(hellos)
 		time.Sleep(300 * time.Millisecond)
 		matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
 		matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": true})
@@ -151,3 +155,28 @@ func TestEventLogSweepMarksStalledAndResumed(t *testing.T) {
 }
 
 func megamindEventSweep(a *omniTestAPI) { megamind.EventLogSweepForTest(a.app) }
+
+func TestEventLogSpacePostsAndTasks(t *testing.T) {
+	a, owner, member, outsider, sp1, _ := spaceSessionsFixture(t)
+	start := func(tok string) any { return eventFeed(t, a, tok, map[string]any{"after": nil})["cursor"] }
+	co, cm, cx := start(owner), start(member), start(outsider)
+	col, err := a.app.FindCollectionByNameOrId("mm_chat_messages")
+	require.NoError(t, err)
+	m := core.NewRecord(col)
+	m.Set("channel", "omni")
+	m.Set("author_kind", "human")
+	m.Set("author", a.user.Id)
+	m.Set("author_name", "gabriel")
+	m.Set("body", "post no space")
+	m.Set("space", sp1)
+	m.Set("expires_at", time.Now().Add(time.Hour))
+	require.NoError(t, a.app.Save(m))
+	for tok, cur := range map[string]any{owner: co, member: cm} {
+		got := eventFeed(t, a, tok, map[string]any{"after": cur})
+		require.Equal(t, []string{"space.post"}, eventKinds(got))
+		data := got["events"].([]any)[0].(map[string]any)["data"].(map[string]any)
+		require.Equal(t, sp1, data["space_id"])
+		require.NotContains(t, data, "body")
+	}
+	require.Empty(t, eventFeed(t, a, outsider, map[string]any{"after": cx})["events"], "a non-member sees no post")
+}

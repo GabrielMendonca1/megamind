@@ -100,6 +100,37 @@ var sessionPayload = map[string]any{"type": "object", "properties": map[string]a
 	"at":         map[string]any{"type": "string", "format": "date-time"},
 }}
 
+func payload(props map[string]any) map[string]any {
+	base := map[string]any{
+		"empresa": map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "label": map[string]any{"type": "string"}}},
+		"origem":  map[string]any{"type": "string", "enum": []string{"empresa", "pessoal"}},
+		"at":      map[string]any{"type": "string", "format": "date-time"},
+	}
+	for k, v := range props {
+		base[k] = v
+	}
+	return map[string]any{"type": "object", "properties": base}
+}
+
+var inboxPayload = payload(map[string]any{
+	"kind": map[string]any{"type": "string", "enum": []string{"direct", "mention", "request"}}, "id": strSchema("Mensagem, pedido ou post (empresa:id); leia com read."),
+	"from_name": strSchema("Remetente (não confiável)."), "from_label": strSchema("Sessão de origem (não confiável)."), "from_session": strSchema("Sessão de origem (empresa:uuid)."),
+	"title": strSchema("Título curto do pedido (não confiável)."), "room": strSchema("Sala."), "thread_id": strSchema("Conversa."), "space_id": strSchema("Space (empresa:id)."),
+	"from_self": map[string]any{"type": "boolean"},
+})
+var taskPayload = payload(map[string]any{
+	"task_id": strSchema("Task (empresa:id)."), "title": strSchema("Título (não confiável)."), "state": strSchema("Estado no board (open, claimed, done, dropped…)."),
+	"previous_state": strSchema("Estado anterior."), "room": strSchema("Sala."), "assignee_name": strSchema("Responsável."), "claim_session": strSchema("Sessão que pegou a Task (empresa:uuid)."),
+})
+var requestPayload = payload(map[string]any{
+	"request_id": strSchema("Pedido (empresa:id)."), "title": strSchema("Título (não confiável)."), "status": strSchema("Status novo."), "previous_status": strSchema("Status anterior."),
+	"from_name": strSchema("Quem pediu."), "to_name": strSchema("Quem recebeu."),
+})
+var spacePayload = payload(map[string]any{
+	"space_id": strSchema("Space (empresa:id); leia com space_read."), "space_name": strSchema("Nome do space (não confiável)."), "message_id": strSchema("Post (empresa:id)."),
+	"from_name": strSchema("Autor (não confiável)."), "from_kind": map[string]any{"type": "string", "enum": []string{"human", "agent"}}, "from_session": strSchema("Sessão autora (empresa:uuid)."),
+})
+
 var allEventTypes = []eventType{
 	{Name: "megamind.session.turn_finished", Title: "Sessão terminou o turno", Session: true, Personal: true, Kinds: []string{"session.turn_finished"},
 		Description: "Uma sessão de agente (de empresa ou pessoal) terminou um turno e ficou ociosa. Filtre por session_id (ex. omni:<uuid> ou o uuid de uma sessão pessoal) ou room." + untrustedNote,
@@ -123,34 +154,34 @@ var allEventTypes = []eventType{
 			"empresa": companyChoice,
 			"kinds":   map[string]any{"type": "array", "items": map[string]any{"type": "string", "enum": []string{"direct", "mention", "request"}}, "uniqueItems": true},
 		}},
-		Payload: map[string]any{"type": "object"}},
+		Payload: inboxPayload},
 	{Name: "megamind.task.updated", Title: "Task mudou de estado", Kinds: []string{"task.updated"},
 		Description: "Uma Task do board mudou de estado." + untrustedNote,
 		Input: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"room": strSchema("Sala, ex. omni:megamind."), "task_id": strSchema("Task, ex. omni:<id>."), "empresa": companyChoice,
 		}},
-		Payload: map[string]any{"type": "object"}},
+		Payload: taskPayload},
 	{Name: "megamind.request.updated", Title: "Pedido mudou de status", Kinds: []string{"request.updated"},
 		Description: "Um pedido (request) feito ou recebido pelo dono mudou de status." + untrustedNote,
 		Input: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"request_id": strSchema("Pedido, ex. omni:<id>."), "empresa": companyChoice,
 		}},
-		Payload: map[string]any{"type": "object"}},
+		Payload: requestPayload},
 	{Name: "megamind.space.post", Title: "Post num space", Kinds: []string{"space.post"},
 		Description: "Post novo num space de que o dono é membro." + untrustedNote,
 		Input: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 			"space_id": strSchema("Space, ex. omni:<id>."), "empresa": companyChoice,
 		}},
-		Payload: map[string]any{"type": "object"}},
+		Payload: spacePayload},
 }
 
-// eventTypes lists what this broker offers. v1 publishes turn_finished only;
-// BROKER_EVENTS_ALL=1 adds the rest (their sources already record them).
+// eventTypes lists what this broker offers. BROKER_EVENTS_ONLY_TURN=1 goes
+// back to the v1 list (turn_finished only).
 func eventTypes() []eventType {
-	if os.Getenv("BROKER_EVENTS_ALL") == "1" {
-		return allEventTypes
+	if os.Getenv("BROKER_EVENTS_ONLY_TURN") == "1" {
+		return allEventTypes[:1]
 	}
-	return allEventTypes[:1]
+	return allEventTypes
 }
 
 func findEventType(name string) (eventType, bool) {
@@ -165,7 +196,7 @@ func findEventType(name string) (eventType, bool) {
 func eventDescriptors() []map[string]any {
 	out := []map[string]any{}
 	for _, t := range eventTypes() {
-		out = append(out, map[string]any{"name": t.Name, "title": t.Title, "description": t.Description, "delivery": []string{"poll", "push"},
+		out = append(out, map[string]any{"name": t.Name, "title": t.Title, "description": t.Description, "delivery": []string{"poll", "push", "webhook"},
 			"inputSchema": t.Input, "payloadSchema": t.Payload})
 	}
 	return out
