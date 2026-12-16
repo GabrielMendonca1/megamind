@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +40,9 @@ type SessionOpen struct {
 	// Space is the launch hint "<company>:<space_id>" (MEGAMIND_SPACE). It
 	// never fails the registration; see SessionOpened.Space.
 	Space string `json:"space,omitempty"`
+	// Terminal is the client's HC_TERMINAL_ID, a hint mm checks against the
+	// Desk before trusting it.
+	Terminal string `json:"terminal,omitempty"`
 }
 
 type ContextText struct {
@@ -82,6 +84,17 @@ type LocalSession struct {
 	State    string    `json:"state"`
 	Note     string    `json:"note,omitempty"`
 	LastSeen time.Time `json:"last_seen"`
+	// Lineage and life cycle (session_lineage.go).
+	Origin      string     `json:"origin_session_id,omitempty"`
+	Command     string     `json:"open_command_id,omitempty"`
+	OpenedBy    string     `json:"opened_by"`  // person, session or hub
+	Visibility  string     `json:"visibility"` // desktop, background or other
+	Terminal    string     `json:"terminal,omitempty"`
+	Activity    string     `json:"activity"` // working, idle or done
+	IdleSince   *time.Time `json:"idle_since,omitempty"`
+	AutoCloseAt *time.Time `json:"auto_close_at,omitempty"`
+	Kept        bool       `json:"kept,omitempty"`
+	Depth       int        `json:"depth"`
 }
 
 type sessionCredential struct {
@@ -113,6 +126,11 @@ type localSessionState struct {
 	nextItem, issued, acked   uint64
 	waiting                   int
 	transcript                []TranscriptTurn
+	// Life cycle, guarded by the store lock (session_lineage.go).
+	terminal                  string
+	background, kept          bool
+	everBusy, orphan, closing bool
+	idleSince, deskChecked    time.Time
 }
 
 func (s *localSessionState) knownBirth() time.Time {
@@ -131,6 +149,9 @@ type sessionStore struct {
 	onboardMissing map[string]map[string]map[string]bool
 	transcripts    map[string]*localTranscript
 	ended          map[string]endedLocalSession // see local_heir.go
+	tasks          map[string]pendingTask
+	deskLaunches   map[string]string // command id -> Desk terminal
+	closed         []ClosedSession
 }
 
 func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState, error) {
@@ -164,6 +185,9 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	default:
 		return SessionOpened{}, ErrSessionInput
 	}
+	if !deskAddress.MatchString(in.Terminal) {
+		in.Terminal = "" // only a hint
+	}
 	e.sessions.mu.Lock()
 	existing := e.sessions.all[in.ID]
 	e.sessions.mu.Unlock()
@@ -195,6 +219,12 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	}
 	s := &localSessionState{credentials: credentials, birth: birth, opening: e.opt.Now(), account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{})}
 	s.space = e.sessionSpaceFor(in.Space, account, company)
+	s.idleSince = s.opening
+	if in.Command != "" && !birth.IsZero() {
+		if owner, ok := e.opt.Launcher.(launchOwner); ok {
+			s.background = e.ownsProcess(ctx, owner, in.PID, birth)
+		}
+	}
 	if s.space.State == spaceRejected {
 		e.logf("mm: session %s space hint refused: %s", in.ID, s.space.Reason)
 	}
@@ -217,6 +247,9 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		return SessionOpened{}, err
 	}
 	e.sessions.all[in.ID] = s
+	if address := e.sessions.deskLaunches[in.Command]; address != "" && in.Command != "" {
+		s.terminal, s.background = address, false
+	}
 	e.sessions.mu.Unlock()
 
 	// Once accepted, finish the bounded initialization even if the caller retries.
@@ -240,6 +273,27 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	}
 	e.refreshSessionHubs(ctx, s, false)
 	s.syncOpenedSpace()
+	e.sessions.mu.Lock()
+	e.refreshLineageLocked(s)
+	e.takeTaskLocked(s)
+	e.sessions.mu.Unlock()
+	if s.terminal == "" && (e.opt.Desk != nil || s.in.Command != "") {
+		// Not tracked in e.bg: it only reads the Desk and host records, and
+		// must not hold up a daemon shutdown.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			<-s.ready
+			e.classifySessions(ctx, true)
+			if s.in.Command != "" {
+				select { // a headless host publishes its record just after start
+				case <-time.After(3 * time.Second):
+					e.classifySessions(ctx, true)
+				case <-ctx.Done():
+				}
+			}
+		}()
+	}
 	return s.opened, nil
 }
 
@@ -321,6 +375,8 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 		s.view.State = "busy"
 	}
 	s.view.Note = h.Note
+	e.noteBusyLocked(s, s.view.Busy)
+	e.refreshLineageLocked(s)
 	if h.LastInput != nil {
 		s.lastInput = h.LastInput
 	}
@@ -360,6 +416,7 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 	}
 	e.recordEndedLocked(s)
 	delete(e.sessions.all, s.in.ID)
+	e.markOrphansLocked(s.in.ID)
 	close(s.changed)
 	for _, req := range e.sessions.transcripts {
 		if req.target == s || req.from == s {
@@ -397,12 +454,17 @@ func (e *Engine) closeBoundSessions(ctx context.Context, match func(*localSessio
 func (e *Engine) runSessionSweep(ctx context.Context) {
 	timer := time.NewTicker(2 * time.Second)
 	defer timer.Stop()
-	for {
+	for tick := 0; ; tick++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
+		if tick%15 == 0 {
+			e.classifySessions(ctx, false)
+			e.refreshKept(ctx)
+		}
+		e.sweepChildren(ctx)
 		type processCheck struct {
 			birth time.Time
 			err   error
@@ -445,12 +507,12 @@ func (e *Engine) LocalSessions() []LocalSession {
 	for _, s := range e.sessions.all {
 		select {
 		case <-s.ready:
+			e.refreshLineageLocked(s)
 			out = append(out, s.view)
 		default:
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	return sortChildrenAfterParents(out)
 }
 
 // byeCredential returns the credential a session was bound to for slug, for

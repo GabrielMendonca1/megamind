@@ -24,6 +24,8 @@ type Launch struct {
 	OriginSession string
 	// Input is the first prompt, sent as an RPC prompt on stdin.
 	Input string
+	// Title names the session for the Desktop (optional).
+	Title string
 }
 
 // Launcher starts an Agent without the App.
@@ -36,6 +38,11 @@ type Launcher interface {
 	Stop(ctx context.Context, pid int, birth time.Time) error
 	// Close ends every Agent this launcher started.
 	Close()
+}
+
+// launchOwner is a Launcher that tells whether it started a live Agent.
+type launchOwner interface {
+	Owns(ctx context.Context, pid int, birth time.Time) bool
 }
 
 // ErrNotLaunched means no running Agent of this launcher matches.

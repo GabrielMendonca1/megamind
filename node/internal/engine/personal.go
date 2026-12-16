@@ -335,6 +335,15 @@ func (e *Engine) personalStop(ctx context.Context, id string, s *localSessionSta
 	if res, ok := e.runners.offer(ctx, event.ID, "device_command", "close", event, 20*time.Second); ok && res.OK {
 		return map[string]any{"closed": true, "by": "desktop"}, ""
 	}
+	// An Agent mm started (open command): its Desk terminal, or headless
+	// (session_lineage.go). A session the person opened is closed only by
+	// the Desktop above.
+	if s.in.Command != "" {
+		e.classifySessions(ctx, true)
+		if e.closeAgent(ctx, s, "closed") == nil {
+			return map[string]any{"closed": true, "by": "mm"}, ""
+		}
+	}
 	if e.opt.Launcher != nil && s.in.PID > 1 && !s.birth.IsZero() {
 		if err := e.opt.Launcher.Stop(ctx, s.in.PID, s.birth); err == nil {
 			return map[string]any{"closed": true, "by": "mm"}, ""
@@ -371,12 +380,11 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 	by := "desktop"
 	res, ok := e.runners.offer(ctx, commandID, "device_command", "open", event, 30*time.Second)
 	if !ok || !res.OK {
-		if a.Harness != "pi" || e.opt.Launcher == nil {
+		if a.Harness != "pi" || (e.opt.Launcher == nil && e.opt.Desk == nil) {
 			return nil, "no_desktop"
 		}
-		e.agentPaths.Lock()
-		handle, err := e.opt.Launcher.Start(Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt})
-		e.agentPaths.Unlock()
+		// A Desk terminal (a linked Desktop space, else Background), headless without one.
+		handle, err := e.launchAgent(ctx, Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt, Title: a.Title})
 		if err != nil {
 			return nil, "execution_failed"
 		}

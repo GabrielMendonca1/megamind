@@ -401,7 +401,7 @@ func (rs *runners) execute(ctx context.Context, r *runner, cmd remote.Command, d
 	if res, ok := rs.offer(ctx, cmd.ID, "inbox_open", "inbox_open", event, min(time.Until(deadline), appResultLimit)); ok {
 		return res
 	}
-	if e.opt.Launcher == nil {
+	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return fail("execution_failed")
 	}
 	return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account})
@@ -439,9 +439,7 @@ func (rs *runners) offer(ctx context.Context, id, event, kind string, data any, 
 
 func (rs *runners) launch(r *runner, l Launch) remote.Result {
 	e := rs.e
-	e.agentPaths.Lock()
-	handle, err := e.opt.Launcher.Start(l)
-	e.agentPaths.Unlock()
+	handle, err := e.launchAgent(context.Background(), l)
 	if err != nil {
 		e.logf("mm: %s headless Agent: %v", r.slug, err)
 		return fail("execution_failed")
@@ -583,7 +581,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 	if res, ok := rs.offer(ctx, cmd.ID, "device_command", cmd.Kind, event, time.Until(deadline)); ok {
 		return res
 	}
-	if e.opt.Launcher == nil {
+	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return fail("unsupported")
 	}
 	switch cmd.Kind {
@@ -603,10 +601,20 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 				input += " " + a.Prompt
 			}
 		}
-		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession})
+		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession, Title: a.Title})
 	case "close":
 		var a CloseArgs
 		if json.Unmarshal(cmd.Args, &a) != nil || a.SessionID == "" || a.PID < 2 || a.PIDBirth.IsZero() {
+			return fail("not_found")
+		}
+		// A session in a Desk terminal (or started headless) that this
+		// daemon knows by the same process closes like the person's close.
+		if s, err := e.findSession(ctx, strings.ToLower(a.SessionID)); err == nil && s.in.PID == a.PID && s.account == r.account && s.isChild() {
+			if e.closeAgent(ctx, s, "closed") == nil {
+				return remote.Result{OK: true}
+			}
+		}
+		if e.opt.Launcher == nil {
 			return fail("not_found")
 		}
 		if err := e.opt.Launcher.Stop(ctx, a.PID, a.PIDBirth); err != nil {

@@ -62,7 +62,8 @@ func localTools() []object {
 		tool("session_info", "Read your local session identity and hub mirroring state", object{"session_id": id}, "session_id"),
 		tool("context_static", "Read the fixed context for your session", object{"session_id": id}, "session_id"),
 		tool("context_delta", "Read changes to your session context since a hash", object{"session_id": id, "since": str("Previous delta hash")}, "session_id"),
-		tool("local_list", "List all local agent sessions running on this computer (including projects outside company hubs)", object{}),
+		tool("local_list", "List all local agent sessions running on this computer (including projects outside company hubs): who opened each one (origin_session_id, opened_by), whether the person sees it (visibility desktop) or it runs in the background, its activity (working, idle, done) and when mm closes an idle child (auto_close_at)", object{}),
+		tool("local_close", "Close a session you opened (session_start) once you have its result. Its history stays resumable with pi --session <id>.", object{"session_id": id, "target_session_id": target}, "session_id", "target_session_id"),
 		tool("local_send", "Send a message to a local session", object{"from_session_id": id, "to_session_id": target, "body": object{"type": "string", "maxLength": 8192}, "reply_to": str("Message ID"), "ask": object{"type": "boolean"}, "steer": schema(object{"mode": object{"type": "string", "enum": []string{"queue", "interrupt"}}}, []string{"mode"})}, "from_session_id", "to_session_id", "body"),
 		tool("local_read", "Read your local inbox. Pass the preceding cursor to acknowledge those items before reading.", object{"session_id": id, "cursor": str("Cursor returned by the preceding read"), "wait_s": integer(25)}, "session_id"),
 		tool("local_transcript", "Request an excerpt from a local session", object{"from_session_id": id, "to_session_id": target, "max_chars": integer(24000)}, "from_session_id", "to_session_id"),
@@ -344,6 +345,12 @@ func (s *Server) callLocal(ctx context.Context, p CallParams) (Reply, bool) {
 		path += "/context/delta?since=" + url.QueryEscape(arg(a, "since"))
 	case "local_list":
 		path = "/v1/local/sessions"
+	case "local_close":
+		target := strings.ToLower(arg(a, "target_session_id"))
+		if !uuidPattern.MatchString(target) {
+			return toolError("invalid_request", "target_session_id must be a session UUID.", nil), true
+		}
+		method, path, body = http.MethodPost, "/v1/local/sessions/"+target+"/close", raw(object{"from_session_id": arg(a, "session_id")})
 	case "spaces_list":
 		company := arg(a, "company")
 		if company == "" || strings.ContainsAny(company, "/\\") {
@@ -404,7 +411,7 @@ func localFailure(err error) Reply {
 	return toolError("local_api_error", "The local API did not answer successfully.", nil)
 }
 func isLocalSessionTool(name string) bool {
-	return slices.Contains([]string{"session_info", "context_static", "context_delta", "local_read", "local_send", "local_transcript"}, name)
+	return slices.Contains([]string{"session_info", "context_static", "context_delta", "local_read", "local_send", "local_transcript", "local_close"}, name)
 }
 func sessionArgument(name string) string {
 	if name == "local_send" || name == "local_transcript" {

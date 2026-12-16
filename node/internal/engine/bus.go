@@ -28,9 +28,10 @@ type Subscriber struct {
 }
 
 // Takes reports whether the subscriber executes device commands of kind.
-// A handle is a kind name, or "operator" for every kind but inbox_open.
+// A handle is a kind name, or "operator" for every kind but inbox_open and
+// session_open (which only an App that names them takes).
 func (s *Subscriber) Takes(kind string) bool {
-	return s.Handles[kind] || (kind != HandleInboxOpen && s.Handles[HandleOperator])
+	return s.Handles[kind] || (kind != HandleInboxOpen && kind != HandleSessionOpen && s.Handles[HandleOperator])
 }
 
 // Bus fans events out to local API subscribers. A slow subscriber loses
