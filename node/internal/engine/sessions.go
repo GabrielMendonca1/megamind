@@ -159,7 +159,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		return SessionOpened{}, ErrSessionInput
 	}
 	switch in.Harness {
-	case "pi", "claude-code", "codex", "gemini", "antigravity":
+	case "pi", "claude-code", "codex", "gemini", "antigravity", "muse":
 	default:
 		return SessionOpened{}, ErrSessionInput
 	}

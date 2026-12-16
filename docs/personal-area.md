@@ -27,8 +27,7 @@ approves the Megamind broker again. Only the person can do it, in the browser.
 Today only the Claude Code CLI consumes MCP events; the Duet connectors do not.
 The design is ready to switch on without changing the data path:
 
-- The broker already relays per-hub events on `/events` for the hubs; the
-  personal area would add `GET /api/me/personal/events` on the site, a stream
+- The hubs already stream events (SSE) to mm; the personal area would add `GET /api/me/personal/events` on the site, a stream
   of `personal.session` (snapshot changed) and `personal.command` (result
   ready) for the account, fed by the same in-process bus the long polls use.
 - The broker would announce `capabilities.experimental.events` only when the

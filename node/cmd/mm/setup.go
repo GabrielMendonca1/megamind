@@ -21,7 +21,7 @@ import (
 func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	flags.SetOutput(out)
-	client := flags.String("client", "all", "all, claude-code, codex, gemini, antigravity, or pi")
+	client := flags.String("client", "all", "all, claude-code, codex, gemini, antigravity, muse, or pi")
 	dry := flags.Bool("dry-run", false, "show proposed changes without writing")
 	noHooks := flags.Bool("no-hooks", false, "configure only the MCP server, not the delivery hooks")
 	if err := flags.Parse(args); err != nil {
@@ -31,7 +31,7 @@ func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 		return err
 	}
 	if flags.NArg() != 0 {
-		return errors.New("usage: mm setup [--client all|claude-code|codex|gemini|antigravity|pi] [--dry-run] [--no-hooks]")
+		return errors.New("usage: mm setup [--client all|claude-code|codex|gemini|antigravity|muse|pi] [--dry-run] [--no-hooks]")
 	}
 	opt := setup.Options{Hooks: !*noHooks, APIFile: layout.APIFile(), Probe: func() ([]string, error) { return setupProbe(layout.APIFile()) }}
 	if *client != "pi" {
@@ -52,6 +52,9 @@ func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 			return err
 		}
 		opt.Home, opt.Command, opt.CodexHome = home, exe, os.Getenv("CODEX_HOME")
+		if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
+			opt.MuseConfig = filepath.Join(xdg, "muse")
+		}
 	}
 	if !*dry && *client != "pi" {
 		fmt.Fprintln(out, "Close Claude Code, Codex, Gemini and Antigravity before applying; they rewrite these files while running.")
