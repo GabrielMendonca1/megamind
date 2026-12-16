@@ -369,3 +369,29 @@ func TestAddressingDuetReadsCountAndExpire(t *testing.T) {
 	require.Len(t, got["items"], 1)
 	require.Equal(t, float64(0), unread(), "read by the Duet through the broker is read")
 }
+
+// T22: an item enters one session once. While its offer is held, another
+// session of the person (even with newer input) does not get it, and after
+// the acknowledgement nobody gets it again.
+func TestAddressingNoDuplicateAcrossOwnerSessions(t *testing.T) {
+	strictAddressing(t)
+	a := newOmniTestAPI(t)
+	gabriel, _ := a.enroll(t)
+	_, _, enzo := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
+	g, first, second := omniUUIDn(580), omniUUIDn(581), omniUUIDn(582)
+	matrixSession(t, a, gabriel, g, "x", nil)
+	matrixSession(t, a, enzo, first, "x", map[string]any{"last_input_at": matrixInput(5)})
+	matrixSession(t, a, enzo, second, "x", map[string]any{"last_input_at": matrixInput(30)})
+	dm, _ := a.v8(t, gabriel, "send", map[string]any{"session_id": g, "to": "@enzo", "body": "once"})
+	id := dm["id"].(string)
+	// first reads it without acknowledging yet.
+	held := a.tool(t, enzo, "read", map[string]any{"session_id": first, "cursor": ""})
+	require.Len(t, held["items"], 1)
+	// second becomes the latest input: the held offer does not move.
+	matrixSession(t, a, enzo, second, "x", map[string]any{"last_input_at": matrixInput(0)})
+	require.Empty(t, matrixInbox(t, a, enzo, second))
+	a.tool(t, enzo, "acknowledge", map[string]any{"session_id": first, "cursor": held["cursor"]})
+	require.Empty(t, matrixInbox(t, a, enzo, first))
+	require.Empty(t, matrixInbox(t, a, enzo, second))
+	_ = id
+}
