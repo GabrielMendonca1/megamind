@@ -91,24 +91,35 @@ func omniPersonMayTake(owner string, scope ...string) string {
 	return "(" + omniPersonHasInput + " OR (a.last_seen >= {:person_active} AND NOT EXISTS (SELECT 1 FROM mm_agents b WHERE b.owner = " + owner + " AND " + other + ")))"
 }
 
-// omniPersonProjectScope keeps an item about a project for the owner's
-// sessions in that project: a teammate's request in sushi belongs in the
-// owner's sushi session, never in whichever of his sessions had the latest
-// input. With no live session there it stays held in the person's inbox
-// (read lists it under waiting_for_project so his other sessions can show a
-// notice without putting it in their model's context). A project the owner
-// has never worked in or mapped (no session of theirs in it, not in their
-// desktops' mapped projects) does not hold anything back: such an item is
-// treated as unscoped for that person. Items without a project, chat wakes
-// and thread replies to an origin session are not scoped.
+// omniPersonProjectScope keeps an item for a person in its project: an item
+// of project X is only ever taken by the person's sessions in X, never by a
+// session of another project (a pin only ranks sessions within the project).
+// An item without a project belongs to the person's home: their sessions
+// without a project. A personal (hidden) session takes only its owner's own
+// items. With no session in the project the item waits (and the desktop is
+// asked to open one there); read lists it under waiting_for_project so other
+// sessions can show a notice without putting it in their model's context.
+// Thread replies to an origin session are routed before this scope applies.
 func omniPersonProjectScope(table, row, session, owner string) string {
+	if !omniStrictAddressing() {
+		return omniPersonProjectScopeLegacy(table, row, session, owner)
+	}
+	if table != "mm_messages" && table != "mm_requests" && table != "mm_chat_messages" {
+		return ""
+	}
+	sender := row + ".from_owner"
+	if table == "mm_chat_messages" {
+		sender = row + ".author"
+	}
+	return "((CASE WHEN " + row + ".project IN ('', 'unscoped') THEN " + session + ".project IN ('', 'unscoped') ELSE " + session + ".project = " + row + ".project END)" +
+		" AND (" + session + ".hidden = 0 OR " + sender + " = " + owner + "))"
+}
+
+// omniPersonProjectScopeLegacy is the scope without strict addressing: an
+// item of a project the owner never worked in is treated as unscoped, and
+// with inbox first a pinned session takes others' DMs of any project.
+func omniPersonProjectScopeLegacy(table, row, session, owner string) string {
 	if omniPersonInboxFirst() && (table == "mm_messages" || table == "mm_chat_messages") {
-		// Inbox first: a message or chat DM from someone else is never
-		// injected into whichever session had the latest input. Only a
-		// session in the item's own project, or one pinned "receive here",
-		// may take it; otherwise it stays unbound in the person's inbox (the
-		// desktop app) until a matching session exists. Own items keep the
-		// usual election; origin replies, leases and assignments come first.
 		sender := row + ".from_owner"
 		if table == "mm_chat_messages" {
 			sender = row + ".author"

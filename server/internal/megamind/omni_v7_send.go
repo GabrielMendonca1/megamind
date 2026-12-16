@@ -30,14 +30,14 @@ func omniV7KnownKeys(m map[string]any, keys ...string) bool {
 
 func omniV7SendShape(v any) bool {
 	a, ok := v.(map[string]any)
-	if !ok || !omniV7KnownKeys(a, "session_id", "request_id", "to", "thread", "reply_to", "repo", "body", "parts", "refs", "include_user_request", "turn_origin", "prompt_parts") || !omniArgUUID(a["session_id"]) || !omniArgUUID(a["request_id"]) {
+	if !ok || !omniV7KnownKeys(a, "session_id", "request_id", "to", "thread", "reply_to", "repo", "body", "parts", "refs", "include_user_request", "turn_origin", "prompt_parts", "project_id") || !omniArgUUID(a["session_id"]) || !omniArgUUID(a["request_id"]) {
 		return false
 	}
 	if a["to"] == nil && a["thread"] == nil && a["reply_to"] == nil || a["body"] != nil && a["parts"] != nil {
 		return false
 	}
 	for key, check := range map[string]func(any) bool{
-		"to": omniArgAddress6, "thread": omniV7RefOrID, "reply_to": omniV7RefOrID, "repo": omniMatch(omniRepoKey), "body": omniArgBody, "include_user_request": omniBool,
+		"to": omniArgAddress6, "thread": omniV7RefOrID, "reply_to": omniV7RefOrID, "repo": omniMatch(omniRepoKey), "body": omniArgBody, "include_user_request": omniBool, "project_id": omniArgID,
 	} {
 		if x, ok := a[key]; ok && !check(x) {
 			return false
@@ -480,6 +480,17 @@ func omniToolV7SendTx(s omniScope, a map[string]any, attachments []*omniChatAtta
 	}
 	if f != nil {
 		return nil, f
+	}
+	if ref == "" && destination == "" && to != "" && !strings.HasPrefix(to, "#") {
+		// A message to a person names its project: project_id ("home" for
+		// none), else the sender session's. Never guessed (R2).
+		if target, f := omniResolve(s, to); f == nil && target.kind == "person" {
+			project, home := omniItemProject(omniArgString(a, "project_id"), room)
+			if project == "" && !home {
+				return nil, omniProjectRequired(s.app, target.user.Id, time.Now())
+			}
+			room = project
+		}
 	}
 	s.v7 = &omniV7Metadata{parts: parts, refs: refs, repo: repo, room: room, destinationRoom: destination, thread: thread, replyParent: replyParent, operator: oauth}
 	legacy := map[string]any{"session_id": agent.GetString("session_id"), "to": to, "body": body, "request_id": a["request_id"], "hold_when_offline": true}

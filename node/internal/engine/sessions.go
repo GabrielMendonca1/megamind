@@ -130,6 +130,7 @@ type sessionStore struct {
 	launches       map[string]sessionLaunch
 	onboardMissing map[string]map[string]map[string]bool
 	transcripts    map[string]*localTranscript
+	ended          map[string]endedLocalSession // see local_heir.go
 }
 
 func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState, error) {
@@ -357,6 +358,7 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 	if err := e.deleteLocalInbox(s.in.ID); err != nil {
 		e.logf("mm: local inbox cleanup: %v", err)
 	}
+	e.recordEndedLocked(s)
 	delete(e.sessions.all, s.in.ID)
 	close(s.changed)
 	for _, req := range e.sessions.transcripts {

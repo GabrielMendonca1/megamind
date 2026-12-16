@@ -237,9 +237,14 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 // person or one of their sessions.
 func omniV8Unread(s omniScope) (int, error) {
 	var n int
+	// Only what someone can still receive: items for the person, and for
+	// sessions that are alive, may resume (ended under an hour ago) or are a
+	// client presence. A dead session's items count once its heir has them.
+	now := time.Now()
 	err := s.app.DB().NewQuery(`SELECT COUNT(*) FROM mm_messages WHERE acked_at = '' AND expires_at > {:now} AND
-    ((to_kind = 'actor' AND to_value = {:u}) OR (to_kind = 'session' AND to_value IN (SELECT session_id FROM mm_agents WHERE owner = {:u})))`).
-		Bind(dbx.Params{"u": s.user.Id, "now": omniDate(time.Now())}).Row(&n)
+    ((to_kind = 'actor' AND to_value = {:u}) OR (to_kind = 'session' AND to_value IN (SELECT session_id FROM mm_agents
+      WHERE owner = {:u} AND (last_seen >= {:resume} OR harness = 'desktop'))))`).
+		Bind(dbx.Params{"u": s.user.Id, "now": omniDate(now), "resume": omniDate(now.Add(-omniEndedRerouteAfter))}).Row(&n)
 	return n, err
 }
 
@@ -450,9 +455,15 @@ func omniV8Send(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, omniV8AddressMiss(s, "to", omniArgString(a, "to"), f)
 	}
 	if ask, ok := a["ask"].(map[string]any); ok && target.kind == "person" {
+		if f := omniPersonProjectArg(s, session, target.user.Id, a, send); f != nil {
+			return nil, f
+		}
 		// A v8 ask to a person is a tracked request (the legacy name keeps its
 		// auto-approved approval shape).
 		create := map[string]any{"from_session": session, "to": "actor:pb:" + target.user.Id, "title": ask["title"], "body": a["body"], "request_id": send["request_id"]}
+		if project, ok := send["project_id"].(string); ok && project != "" && project != omniHomeProject {
+			create["project_id"] = project
+		}
 		if ttl, ok := ask["ttl_hours"]; ok {
 			create["ttl_hours"] = ttl
 		}
@@ -470,6 +481,9 @@ func omniV8Send(s omniScope, a map[string]any) (any, *omniFailure) {
 	if target.kind == "person" {
 		// A person without an open session still gets the message when back.
 		send["hold_when_offline"] = true
+		if f := omniPersonProjectArg(s, session, target.user.Id, a, send); f != nil {
+			return nil, f
+		}
 	}
 	return omniToolSend(s, send)
 }
@@ -601,6 +615,19 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	if p := omniArgString(a, "project_id"); p != "" {
 		project = p
+	}
+	if strings.HasPrefix(to, "actor:pb:") && omniStrictAddressing() {
+		// A task for a person names its project (or the person's home).
+		caller, _ := omniSession(s, session)
+		sender := ""
+		if caller != nil {
+			sender = caller.GetString("project")
+		}
+		resolved, home := omniItemProject(project, sender)
+		if resolved == "" && !home {
+			return nil, omniProjectRequired(s.app, strings.TrimPrefix(to, "actor:pb:"), time.Now())
+		}
+		project = resolved
 	}
 	args := map[string]any{"from_session": session, "to": to, "title": a["title"], "body": a["body"],
 		"request_id": omniDerivedRequestID(s.device.Id, "delegate", a, time.Now())}
@@ -1384,4 +1411,27 @@ func omniV8Search(s omniScope, a map[string]any) (any, *omniFailure) {
 		hits = hits[:limit]
 	}
 	return map[string]any{"hits": hits, "more": more}, nil
+}
+
+// omniPersonProjectArg resolves the project of a message or ask to a person
+// (R2: the explicit project_id, "home", or the sender session's project) into
+// send["project_id"]; without any, the sender gets project_required.
+func omniPersonProjectArg(s omniScope, session, recipient string, a, send map[string]any) *omniFailure {
+	if omniArgString(a, "reply_to") != "" {
+		return nil // a reply follows its thread
+	}
+	sender := ""
+	if agent, f := omniSession(s, session); f == nil && s.device.GetString("source") != "oauth" {
+		sender = agent.GetString("project")
+	}
+	project, home := omniItemProject(omniArgString(a, "project_id"), sender)
+	if project == "" && !home {
+		return omniProjectRequired(s.app, recipient, time.Now())
+	}
+	if home {
+		send["project_id"] = omniHomeProject
+	} else {
+		send["project_id"] = project
+	}
+	return nil
 }

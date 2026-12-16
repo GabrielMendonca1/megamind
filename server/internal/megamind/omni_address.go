@@ -272,29 +272,6 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 
 // Only a known, addressable closed session can fall back. An unknown or
 // hidden UUID remains a lookup miss and cannot reveal its owner.
-// omniEndedRerouteAfter is how long an ended session keeps its replies held
-// for a resume before they go to its owner.
-const omniEndedRerouteAfter = time.Hour
-
-// omniEndedSessionOwner returns the owner of an agent session that ended
-// (closed or no longer seen) more than omniEndedRerouteAfter ago, or "" when
-// the session may still resume, is unknown, or is a desktop or OAuth client
-// presence, which keeps its own address.
-func omniEndedSessionOwner(app core.App, session string, now time.Time) string {
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
-	if err != nil || omniChatIsDesktop(a) || omniSessionStatus(a, now) != "closed" || now.Sub(a.GetDateTime("last_seen").Time()) < omniEndedRerouteAfter {
-		return ""
-	}
-	if device, err := app.FindRecordById("mm_devices", a.GetString("device")); err != nil || device.GetString("source") == "oauth" {
-		return ""
-	}
-	owner := a.GetString("owner")
-	if _, f := omniCurrentUser(app, owner); f != nil {
-		return ""
-	}
-	return owner
-}
-
 func omniClosedSessionOwner(s omniScope, session string) (string, *omniFailure) {
 	a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
 	if err != nil {

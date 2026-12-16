@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"megamind/node/internal/labels"
 	"net/url"
 	"os"
@@ -51,6 +52,10 @@ type LocalSend struct {
 type LocalSent struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
+	// To is the session that got the message when the addressed one had
+	// ended (its heir in the same project); empty when it went where sent.
+	To      string `json:"to_session_id,omitempty"`
+	Project string `json:"project_id,omitempty"`
 }
 type LocalControl struct {
 	Kind      string `json:"kind"`
@@ -134,12 +139,19 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 		return LocalSent{}, ErrLocalSecret
 	}
 	from, to, err := e.localPair(ctx, in.From, in.To)
+	heir := false
+	if errors.Is(err, ErrSessionNotFound) && from != nil {
+		// The addressed session ended: its heir in the same project, never
+		// a session of another project (local_heir.go).
+		to, err = e.localHeir(in.To, in.From)
+		heir = to != nil
+	}
 	if err != nil {
 		return LocalSent{}, err
 	}
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if e.sessions.all[in.From] != from || e.sessions.all[in.To] != to {
+	if e.sessions.all[in.From] != from || e.sessions.all[to.in.ID] != to {
 		return LocalSent{}, ErrSessionNotFound
 	}
 	if len(to.inbox) >= maxLocalPending {
@@ -154,7 +166,11 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	if to.waiting > 0 {
 		state = "delivered"
 	}
-	return LocalSent{ID: id, State: state}, nil
+	sent := LocalSent{ID: id, State: state}
+	if heir {
+		sent.To, sent.Project = to.in.ID, to.project
+	}
+	return sent, nil
 }
 func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Duration) (LocalInboxPage, error) {
 	s, err := e.findSession(ctx, id)
@@ -361,7 +377,7 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 		return LocalTranscriptResult{}, err
 	}
 	e.sessions.mu.Lock()
-	if e.sessions.all[in.From] != from || e.sessions.all[in.To] != to {
+	if e.sessions.all[in.From] != from || e.sessions.all[to.in.ID] != to {
 		e.sessions.mu.Unlock()
 		return LocalTranscriptResult{}, ErrSessionNotFound
 	}

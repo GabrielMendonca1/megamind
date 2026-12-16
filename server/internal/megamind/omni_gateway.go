@@ -865,6 +865,7 @@ func RegisterRoutes(se *core.ServeEvent) {
 	g.POST("/device/commands/{id}/result", omniDeviceCommandResult)
 	se.App.Cron().MustAdd("omni-operator-retention", "*/5 * * * *", func() { omniPurgeTranscripts(se.App); omniCleanupUploads(se.App) })
 	omniSpawnBind(se.App)
+	omniDeliveryRulesBind(se.App)
 	registerOmniOAuth(se, g)
 	registerOmniOwnerConsent(se, g)
 	g.POST("/telemetry", newOmniTelemetry().ingest)
