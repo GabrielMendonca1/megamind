@@ -850,6 +850,7 @@ func RegisterRoutes(se *core.ServeEvent) {
 	events := newOmniEvents()
 	events.bind(se.App)
 	omniEventsBus = events
+	eventLog.bind(se.App)
 	omniWakeBind(se.App)
 	directoryRegister(g, events)
 	registerCompanyProjects(se.App, g)

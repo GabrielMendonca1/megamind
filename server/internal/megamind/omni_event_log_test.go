@@ -1,0 +1,153 @@
+//go:build testing
+
+package megamind_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/pocketbase/dbx"
+	"github.com/stretchr/testify/require"
+)
+
+func eventFeed(t *testing.T, a *omniTestAPI, token string, params map[string]any) map[string]any {
+	t.Helper()
+	res := omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniRPCBody("megamind/events", params)), 200)
+	require.NotContains(t, res, "error", res)
+	return res["result"].(map[string]any)
+}
+
+func eventKinds(result map[string]any) []string {
+	out := []string{}
+	for _, e := range result["events"].([]any) {
+		ev := e.(map[string]any)
+		data := ev["data"].(map[string]any)
+		label := ev["kind"].(string)
+		if s, ok := data["state"].(string); ok {
+			label += ":" + s
+		}
+		if k, ok := data["kind"].(string); ok {
+			label += ":" + k
+		}
+		out = append(out, label)
+	}
+	return out
+}
+
+func TestEventLogFeedVisibility(t *testing.T) {
+	strictAddressing(t)
+	a := newOmniTestAPI(t)
+	gabriel, _ := a.enroll(t)
+	_, _, enzo := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
+	g, hidden, e := omniUUIDn(601), omniUUIDn(602), omniUUIDn(603)
+
+	// null cursor: start from now, no events.
+	start := eventFeed(t, a, enzo, map[string]any{"after": nil})
+	require.Empty(t, start["events"])
+	cursor := start["cursor"]
+
+	matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
+	matrixSession(t, a, gabriel, hidden, "x", map[string]any{"idle": false, "hidden": true})
+	matrixSession(t, a, enzo, e, "x", nil)
+	matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": true})
+	matrixSession(t, a, gabriel, hidden, "x", map[string]any{"idle": true})
+
+	// The partner sees Gabriel's company session open and finish its turn,
+	// never the personal (hidden) one, and no note/cwd/last_prompt.
+	got := eventFeed(t, a, enzo, map[string]any{"after": cursor})
+	require.Equal(t, []string{"session.status:opened", "session.status:opened", "session.turn_finished:idle"}, eventKinds(got))
+	for _, ev := range got["events"].([]any) {
+		data := ev.(map[string]any)["data"].(map[string]any)
+		require.NotEqual(t, hidden, data["session_id"])
+		require.NotContains(t, data, "last_prompt")
+		require.NotContains(t, data, "note")
+		require.NotContains(t, data, "cwd")
+	}
+	// The owner sees both.
+	mine := eventFeed(t, a, gabriel, map[string]any{"after": cursor})
+	require.Len(t, mine["events"], 5)
+
+	// Inbox: a DM and an ask to Enzo reach only Enzo.
+	cursor = got["cursor"]
+	gCursor := mine["cursor"]
+	a.v8(t, gabriel, "send", map[string]any{"session_id": g, "to": "@enzo", "body": "oi"})
+	enzoID := matrixUserID(t, a, "enzo@example.com")
+	ask := a.tool(t, gabriel, "request_create", map[string]any{"from_session": g, "to": "actor:pb:" + enzoID, "project_id": "x", "title": "Revisar PR", "body": "?", "request_id": requestIDTwo})
+	got = eventFeed(t, a, enzo, map[string]any{"after": cursor})
+	require.Equal(t, []string{"inbox.message:direct", "inbox.message:request"}, eventKinds(got))
+	last := got["events"].([]any)[1].(map[string]any)["data"].(map[string]any)
+	require.Equal(t, "Revisar PR", last["title"])
+	require.Equal(t, ask["id"], last["id"])
+	require.NotContains(t, last, "body")
+	require.Empty(t, eventFeed(t, a, gabriel, map[string]any{"after": gCursor})["events"])
+
+	// Request status: both sides.
+	gCursor = eventFeed(t, a, gabriel, map[string]any{"after": gCursor})["cursor"]
+	req, err := a.app.FindRecordById("mm_requests", ask["id"].(string))
+	require.NoError(t, err)
+	req.Set("status", "accepted")
+	require.NoError(t, a.app.Save(req))
+	require.Equal(t, []string{"request.updated"}, eventKinds(eventFeed(t, a, gabriel, map[string]any{"after": gCursor})))
+
+	// Limit and order: one at a time, in order, with more.
+	page := eventFeed(t, a, enzo, map[string]any{"after": cursor, "limit": 1})
+	require.Equal(t, []string{"inbox.message:direct"}, eventKinds(page))
+	require.Equal(t, true, page["more"])
+	page = eventFeed(t, a, enzo, map[string]any{"after": page["cursor"], "limit": 1})
+	require.Equal(t, []string{"inbox.message:request"}, eventKinds(page))
+}
+
+func TestEventLogRetentionAndWait(t *testing.T) {
+	strictAddressing(t)
+	a := newOmniTestAPI(t)
+	gabriel, _ := a.enroll(t)
+	g := omniUUIDn(611)
+	start := eventFeed(t, a, gabriel, map[string]any{"after": nil})["cursor"].(float64)
+	matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
+	// Old cursor behind pruned rows: truncated, resumes at the retained floor.
+	_, err := a.app.DB().NewQuery(`UPDATE mm_event_log_meta SET pruned_through = (SELECT MAX(seq) FROM mm_event_log) WHERE id = 1`).Execute()
+	require.NoError(t, err)
+	got := eventFeed(t, a, gabriel, map[string]any{"after": start})
+	require.Equal(t, true, got["truncated"])
+	require.Empty(t, got["events"])
+
+	// min_at past an event: skipped and truncated.
+	cur := got["cursor"]
+	matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": true})
+	got = eventFeed(t, a, gabriel, map[string]any{"after": cur, "min_at": time.Now().Add(time.Minute).UnixMilli()})
+	require.Equal(t, true, got["truncated"])
+	require.Empty(t, got["events"])
+
+	// wait: a held read returns as soon as an event lands.
+	cur = got["cursor"]
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
+		matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": true})
+	}()
+	began := time.Now()
+	got = eventFeed(t, a, gabriel, map[string]any{"after": cur, "wait": 10})
+	require.Less(t, time.Since(began), 5*time.Second)
+	require.Equal(t, []string{"session.turn_finished:idle"}, eventKinds(got))
+}
+
+func TestEventLogSweepMarksStalledAndResumed(t *testing.T) {
+	strictAddressing(t)
+	a := newOmniTestAPI(t)
+	gabriel, _ := a.enroll(t)
+	g := omniUUIDn(621)
+	matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
+	cur := eventFeed(t, a, gabriel, map[string]any{"after": nil})["cursor"]
+	_, err := a.app.DB().NewQuery(`UPDATE mm_agents SET last_seen = {:at} WHERE session_id = {:s}`).
+		Bind(dbx.Params{"at": time.Now().Add(-5 * time.Minute).UTC().Format("2006-01-02 15:04:05.000Z"), "s": g}).Execute()
+	require.NoError(t, err)
+	megamindEventSweep(a)
+	megamindEventSweep(a) // idempotent
+	got := eventFeed(t, a, gabriel, map[string]any{"after": cur})
+	require.Equal(t, []string{"session.status:stalled"}, eventKinds(got))
+	matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
+	require.Equal(t, []string{"session.status:resumed"}, eventKinds(eventFeed(t, a, gabriel, map[string]any{"after": got["cursor"]})))
+}
+
+func megamindEventSweep(a *omniTestAPI) { megamind.EventLogSweepForTest(a.app) }

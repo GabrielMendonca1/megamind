@@ -201,6 +201,15 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 			return omniRPCResult(e, rpc.ID, finish(map[string]any{}))
 		}
 		return omniRPCResult(e, rpc.ID, json.RawMessage(`{}`))
+	case omniEventsMethod:
+		// MCP Events source for the broker. Not an MCP method: the broker serves
+		// io.modelcontextprotocol/events and reads the hub's log through it.
+		_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(omniEventWaitMax + 10*time.Second))
+		result, f := omniEventFeed(s, rpc.Params)
+		if f != nil {
+			return omniRPCErrorData(e, rpc.ID, -32603, "Event feed failed", map[string]any{"code": f.Code})
+		}
+		return omniRPCResult(e, rpc.ID, finish(result))
 	case "notifications/initialized":
 		return omniRPCError(e, rpc.ID, -32600, "Invalid Request") // a notification carries no id
 	case "tools/call":
