@@ -81,7 +81,10 @@ var (
 	personalDeviceID  = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 	personalSessionID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	personalWord      = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
-	personalKinds     = map[string]bool{"read": true, "send": true, "start": true, "stop": true}
+	personalKinds     = map[string]bool{"read": true, "send": true, "start": true, "stop": true, "spaces": true, "space": true}
+	// Kinds for the computer rather than one session: a new session, and the
+	// spaces of the computer's Megamind Desktop.
+	personalDeviceKinds = map[string]bool{"start": true, "spaces": true, "space": true}
 )
 
 // personalWaiters bounds long polls; they hold no request slot.
@@ -460,7 +463,7 @@ func (s *site) personalQueue(w http.ResponseWriter, r *http.Request) {
 		var args map[string]any
 		if !personalKinds[in.Kind] || len(in.Args) > personalMaxArgs || json.Unmarshal(in.Args, &args) != nil || args == nil ||
 			(in.Session != "" && !personalSessionID.MatchString(in.Session)) || (in.Device != "" && !personalDeviceID.MatchString(in.Device)) ||
-			(in.Kind != "start" && in.Session == "") {
+			(!personalDeviceKinds[in.Kind] && in.Session == "") || (personalDeviceKinds[in.Kind] && in.Kind != "start" && in.Session != "") {
 			fail(400, "invalid_request", "Invalid personal command")
 		}
 		now := s.unix()

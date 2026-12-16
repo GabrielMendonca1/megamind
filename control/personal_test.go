@@ -93,6 +93,14 @@ func TestPersonalAreaIsolatedAndControlledByOwner(t *testing.T) {
 	if q := parse[personalCommand](t, queued); q.Device != "mac-device-01" || q.State != "queued" {
 		t.Fatalf("%+v", q)
 	}
+	// The computer's spaces: a device command, never tied to a session.
+	spaces := f.api("POST", "/me/personal/commands", access(duet), `{"kind":"spaces"}`)
+	status(t, spaces, 202)
+	if q := parse[personalCommand](t, spaces); q.Device != "mac-device-01" || q.Kind != "spaces" {
+		t.Fatalf("%+v", q)
+	}
+	status(t, f.api("POST", "/me/personal/commands", access(duet), `{"kind":"space","args":{"op":"rename","space":"s1","name":"Go Live 2"}}`), 202)
+	errorCode(t, f.api("POST", "/me/personal/commands", access(duet), `{"kind":"space","session_id":"`+sessionA+`","args":{"op":"delete","space":"s1"}}`), 400, "invalid_request")
 	// Offline computers take no commands.
 	f.clock.Add(personalOnline + 1)
 	errorCode(t, f.api("POST", "/me/personal/commands", access(duet), `{"kind":"stop","session_id":"`+sessionA+`"}`), 409, "device_offline")
