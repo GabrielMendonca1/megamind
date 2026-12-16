@@ -1223,11 +1223,9 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 		if status == "cancelled" || !addressed && sender {
 			// The sender may only cancel; the recipient answers.
 			if !sender || status != "cancelled" {
-				detail := map[string]any{"field": "status", "expected": "cancelled", "status": r.GetString("status")}
-				if !sender {
-					detail["expected"] = strings.Join(omniRequestTransitions[r.GetString("status")], ", ")
-				}
-				failure = &omniFailure{Code: "invalid_request", Message: "Only the sender cancels a request (status cancelled); the recipient answers with accepted, declined, in_progress, done or failed.", Detail: detail}
+				// forbidden, as before (no detail): the sender does not answer
+				// its own request, the recipient does not cancel it.
+				failure = &omniFailure{Code: "forbidden", Message: "Only the sender cancels a request (status cancelled); the recipient answers it (" + strings.Join(omniRequestTransitions[r.GetString("status")], ", ") + ")."}
 				return nil
 			}
 			failure = omniRequestCancel(tx, r, result, by)

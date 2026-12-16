@@ -476,7 +476,7 @@ var omniTools = map[string]omniTool{
 		{"title", true, omniArgTitle, "string"}, {"body", true, omniArgBody, "string"},
 		{"request_id", true, omniArgUUID, "string"}, {"project_id", false, omniArgID, "string"},
 		{"ttl_hours", false, omniInt(1, 168), "integer"}}},
-	"request_update": {write: true, desc: "Answer a received request (accept, decline, progress, finish), or cancel one you sent (status cancelled).", args: []omniArg{
+	"request_update": {write: true, desc: "Answer a received request (accept, decline, progress, finish).", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"}, {"id", true, omniArgRecordID, "string"},
 		{"status", true, omniEnum("accepted", "declined", "in_progress", "done", "failed", "cancelled"), "string"},
 		{"result", false, omniArgResult, "string"}}},
@@ -533,7 +533,7 @@ var omniTools = map[string]omniTool{
 	"read": {write: true, desc: "Read your inbox or one conversation (with). Pass cursor: empty string to start confirmed inbox delivery or the last cursor to acknowledge and read again.", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"}, {"kinds", false, omniArgReadKinds, "array"}, {"with", false, omniArgAddress6, "string"},
 		{"cursor", false, omniArgCursor, "string"}, {"since", false, omniArgChatSince, "string"}, {"limit", false, omniArgLimit, "integer"}}},
-	"reply": {write: true, desc: "Answer a question you received (accept, decline, progress, finish), or cancel one you sent (status cancelled).", args: []omniArg{
+	"reply": {write: true, desc: "Answer a question you received (accept, decline, progress, finish).", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"}, {"id", true, omniArgRecordID, "string"},
 		{"status", true, omniEnum("accepted", "declined", "in_progress", "done", "failed", "cancelled"), "string"},
 		{"result", false, omniArgResult, "string"}}},

@@ -61,9 +61,6 @@ func omniRequestConflict(r *core.Record, by omniRequestHandler, reason, message 
 	if updated := r.GetDateTime("updated_at"); !updated.IsZero() {
 		detail["updated_at"] = omniStamp(updated.Time())
 	}
-	if allowed := detail["allowed"].([]string); reason == "transition" && len(allowed) > 0 {
-		message += " Allowed from " + status + ": " + strings.Join(allowed, ", ") + "."
-	}
 	return &omniFailure{Code: "conflict", Message: message, Detail: detail}
 }
 

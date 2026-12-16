@@ -11,8 +11,8 @@ import (
 
 // TestOmniRequestSenderCancels: the sender ends its own open request with
 // status cancelled (stored as failed, with the reason); the recipient cannot
-// cancel and the sender cannot answer. A refused transition names the allowed
-// statuses.
+// cancel and the sender cannot answer. A refused transition carries the allowed
+// statuses in its detail.
 func TestOmniRequestSenderCancels(t *testing.T) {
 	a := newOmniTestAPI(t)
 	owner, _ := a.enroll(t)
@@ -29,9 +29,9 @@ func TestOmniRequestSenderCancels(t *testing.T) {
 	id := create()
 	// The recipient cannot cancel; the sender cannot answer.
 	f := a.toolFailure(t, partner, "reply", map[string]any{"session_id": theirs, "id": id, "status": "cancelled"})
-	require.Equal(t, "invalid_request", f["code"])
+	require.Equal(t, "forbidden", f["code"])
 	f = a.toolFailure(t, owner, "reply", map[string]any{"session_id": mine, "id": id, "status": "done"})
-	require.Equal(t, "invalid_request", f["code"])
+	require.Equal(t, "forbidden", f["code"])
 	require.Contains(t, f["message"], "cancelled")
 
 	out := a.tool(t, owner, "reply", map[string]any{"session_id": mine, "id": id, "status": "cancelled", "result": "não precisa mais"})
@@ -44,5 +44,5 @@ func TestOmniRequestSenderCancels(t *testing.T) {
 	other := create()
 	f = a.toolFailure(t, partner, "reply", map[string]any{"session_id": theirs, "id": other, "status": "done"})
 	require.Equal(t, "conflict", f["code"])
-	require.Contains(t, f["message"], "Allowed from sent: accepted, declined.")
+	require.Equal(t, []any{"accepted", "declined"}, f["detail"].(map[string]any)["allowed"])
 }
