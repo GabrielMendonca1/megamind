@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mm reports personal sessions (no company) to the site, never company ones,
@@ -60,5 +61,48 @@ func TestPersonalReportAndOwnerCommands(t *testing.T) {
 	page, err := h.e.LocalInbox(ctx, personal, "", 0)
 	if err != nil || len(page.Items) != 1 || page.Items[0].Body != "olá do Duet" || page.Items[0].Steer == nil || !strings.Contains(page.Items[0].Label, "from you (the owner)") {
 		t.Fatalf("owner message: %+v %v", page, err)
+	}
+}
+
+// A personal session that ends its turn is reported at once (MCP Events
+// turn_finished), not at the next periodic report.
+func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
+	site := newSite(t)
+	h := newHarness(t, site, accA)
+	h.login()
+	ctx := context.Background()
+	personal := uuid4()
+	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
+		t.Fatal(err)
+	}
+	runDaemon(t, h)
+	busy := func(want bool) func() bool {
+		return func() bool {
+			ok := false
+			site.Lock(func() {
+				for _, r := range site.PersonalReports {
+					for _, s := range r["sessions"].([]any) {
+						if s := s.(map[string]any); s["session_id"] == personal && s["busy"] == want {
+							ok = true
+						}
+					}
+				}
+			})
+			return ok
+		}
+	}
+	eventually(t, "first report", busy(false))
+	yes, no := true, false
+	if err := h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	eventually(t, "busy reported", busy(true))
+	if err := h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &no}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "idle reported", busy(false))
+	if time.Since(began) >= personalReportEvery {
+		t.Fatalf("turn end took %v, the periodic interval", time.Since(began))
 	}
 }
