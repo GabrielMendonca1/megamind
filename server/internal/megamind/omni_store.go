@@ -806,6 +806,13 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 		if f != nil {
 			return nil, f
 		}
+		if kind == "session" && s.steerMode == "" {
+			// A reply to a session that has ended goes to its owner, who
+			// receives it in a live session instead of a dead address.
+			if owner := omniEndedSessionOwner(s.app, value, now); owner != "" {
+				kind, value = "actor", owner
+			}
+		}
 		if _, f := omniCurrentUser(s.app, parent.GetString("from_owner")); f != nil {
 			return nil, omniFail("not_found")
 		}

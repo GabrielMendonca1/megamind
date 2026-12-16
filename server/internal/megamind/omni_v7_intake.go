@@ -261,7 +261,7 @@ func omniToolIntake(s omniScope, agent *core.Record, args map[string]any) (any, 
 					item[field] = v
 				}
 			}
-			omniWithLabelFields(tx, item, entry)
+			omniWithLabelFields(tx, item, entry, s.user.Id)
 			if r.Kind == "request_update" {
 				// Raw updates retain the original request address for legacy clients.
 				item["to_kind"], item["to"] = "session", session

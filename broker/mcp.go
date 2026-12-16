@@ -113,7 +113,11 @@ func (b *broker) mcp(w http.ResponseWriter, r *http.Request) {
 			}
 			cancel()
 		}
-		rpcResult(w, rpc.ID, map[string]any{"protocolVersion": p.Version, "capabilities": capabilities, "serverInfo": info})
+		result := map[string]any{"protocolVersion": p.Version, "capabilities": capabilities, "serverInfo": info}
+		if !conn.personal {
+			result["instructions"] = ownerVoiceInstructions
+		}
+		rpcResult(w, rpc.ID, result)
 	case "ping":
 		rpcResult(w, rpc.ID, map[string]any{})
 	case "tools/list", "tools/call":
