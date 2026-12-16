@@ -293,8 +293,8 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 			return answer(nil, omniFail("secret_detected"))
 		}
 		payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
-			if f := omniPersonalCaller(work, params.Name, params.Arguments); f != nil {
-				return nil, f
+			if out, f := omniPersonalCaller(work, params.Name, params.Arguments, params.Meta); out != nil || f != nil {
+				return out, f
 			}
 			return omniDispatch(work, params.Name, params.Arguments)
 		})
@@ -320,8 +320,8 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	var after []func(core.App)
 	s.after = &after
 	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
-		if f := omniPersonalCaller(work, params.Name, params.Arguments); f != nil {
-			return nil, f
+		if out, f := omniPersonalCaller(work, params.Name, params.Arguments, params.Meta); out != nil || f != nil {
+			return out, f
 		}
 		return tool.run(work, params.Arguments)
 	})

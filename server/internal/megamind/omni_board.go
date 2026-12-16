@@ -102,7 +102,7 @@ func omniV8Task(s omniScope, a map[string]any) (any, *omniFailure) {
 	switch op {
 	case "board":
 		limit := omniArgInt(a, "limit", 20)
-		claims := omniClaimsOf(s.app, "project = {:v}", project, now)
+		claims := omniClaimsOf(s.app, "project = {:v}", project, now, s.user.Id)
 		out := map[string]any{"project": project, "board": omniBoardEntries(s.app, project, limit, now), "claims": claims}
 		if overlaps := omniClaimOverlaps(claims); len(overlaps) > 0 {
 			out["overlaps"] = overlaps

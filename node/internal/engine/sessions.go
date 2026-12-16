@@ -119,6 +119,7 @@ type localSessionState struct {
 	git                       sessionGit
 	lastInput                 *time.Time
 	hubs                      map[string]sessionHubRegistration // guarded by op
+	personalHubs              map[string]bool                   // hubs a personal session called; guarded by op
 	space                     SessionSpace                      // guarded by op
 	changed                   chan struct{}
 	inbox                     []LocalInboxItem
@@ -410,6 +411,7 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 	// UUID must not be closed by an old bye.
 	e.sessions.mu.Unlock()
 	e.refreshSessionHubs(ctx, s, true)
+	e.personalBye(ctx, s)
 	e.sessions.mu.Lock()
 	if err := e.deleteLocalInbox(s.in.ID); err != nil {
 		e.logf("mm: local inbox cleanup: %v", err)
@@ -590,7 +592,7 @@ func (s *localSessionState) selfPresence() bool {
 func (s *localSessionState) usesHub(slug string) bool {
 	s.op.Lock()
 	defer s.op.Unlock()
-	return s.company == slug || s.hubs[slug].needsBye()
+	return s.company == slug || s.hubs[slug].needsBye() || s.personalHubs[slug]
 }
 
 func (s *localSessionState) recordHello(slug string, err error) {

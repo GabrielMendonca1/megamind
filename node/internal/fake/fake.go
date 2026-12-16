@@ -585,6 +585,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			Params struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
+				Meta      map[string]any `json:"_meta"`
 			} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&rpc)
@@ -592,6 +593,9 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		isError := false
 		if d.Calls == nil {
 			d.Calls = make(map[string][]map[string]any)
+		}
+		if rpc.Params.Meta != nil {
+			rpc.Params.Arguments["_meta"] = rpc.Params.Meta
 		}
 		d.Calls[rpc.Params.Name] = append(d.Calls[rpc.Params.Name], rpc.Params.Arguments)
 		switch rpc.Params.Name {
@@ -619,7 +623,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		case "bye":
 			d.Byes = append(d.Byes, rpc.Params.Arguments)
 		case "status":
-			if s.RequireStatusSession && rpc.Params.Arguments["session_id"] != personalSessionID(d.ID) && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
+			if s.RequireStatusSession && rpc.Params.Arguments["session_id"] != personalSessionID(d.ID) && rpc.Params.Meta["megamind/personal"] == nil && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": "not_found", "message": "No caller session with this id"}}
 				break

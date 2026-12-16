@@ -405,7 +405,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			}
 		}
 	}
-	var direct *core.Record
+	var direct, ownerCopy *core.Record
 	if toSession != "" {
 		if !omniUUID.MatchString(toSession) || partner == nil {
 			return nil, omniFail("invalid_request")
@@ -510,6 +510,16 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, omniFail("not_found") // never reply across channels
 		}
 		message.Set("reply_to", replyTo)
+		// A reply in a thread a personal session opened returns to that
+		// session: from the partner it asked, or from its own owner.
+		if row := omniLivePersonalSession(app, parent.GetString("author_session"), time.Now()); row != nil && direct == nil {
+			switch {
+			case partner != nil && row.GetString("owner") == partner.Id:
+				direct = row
+			case row.GetString("owner") == author.user.Id && row.GetString("session_id") != author.session:
+				ownerCopy = row
+			}
+		}
 	}
 	omniStoreV7Metadata(message, author.v7)
 	if partner != nil && direct == nil {
@@ -533,6 +543,11 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		return omniChatResponse(app, message, []map[string]any{}), nil
 	}
 	woken, err := omniChatWake(app, message, author, partner, mentions, direct)
+	if err == nil && ownerCopy != nil {
+		// The owner's own answer in the thread also reaches the personal
+		// session that opened it.
+		_, err = omniChatWake(app, message, author, author.user, nil, ownerCopy)
+	}
 	if err != nil {
 		return nil, omniCommandError(err)
 	}
@@ -1469,4 +1484,17 @@ func omniStatusLine(item map[string]any) {
 	item["body"] = body
 	delete(item, "parts")
 	delete(item, "attachments")
+}
+
+// omniLivePersonalSession is the personal session identity session, while it
+// still receives replies (omniDeadAgentSession).
+func omniLivePersonalSession(app core.App, session string, now time.Time) *core.Record {
+	if session == "" {
+		return nil
+	}
+	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	if err != nil || !omniPersonalSessionRow(a) || omniDeadAgentSession(app, a, now) {
+		return nil
+	}
+	return a
 }

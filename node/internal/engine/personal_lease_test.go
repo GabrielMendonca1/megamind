@@ -26,7 +26,7 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 		t.Fatalf("personal session opened as %+v", opened)
 	}
 	h.e.mu.Lock()
-	device := remote.PersonalSessionID(h.e.st.Accounts[accA].Devices["lumen"].DeviceID)
+	device := remote.PersonalSessionIDFor(h.e.st.Accounts[accA].Devices["lumen"].DeviceID, id)
 	h.e.mu.Unlock()
 	args := map[string]json.RawMessage{"session_id": jsonString(id)}
 	reply, err := h.e.MCPHub(ctx, "lumen", "tools/call", mcp.CallParams{Name: "who", Arguments: args})
@@ -47,7 +47,7 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 			t.Fatalf("personal session registered on the company hub: %v", hello)
 		}
 	}
-	if len(calls) != 1 || calls[0]["session_id"] != device {
+	if len(calls) != 1 || calls[0]["session_id"] != device || calls[0]["_meta"] == nil {
 		t.Fatalf("who did not run as the device identity: %v (device %s)", calls, device)
 	}
 	if string(args["session_id"]) != `"`+id+`"` {
@@ -59,8 +59,7 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 	for _, refused := range []mcp.CallParams{
 		{Name: "hello", Arguments: args},
 		{Name: "bye", Arguments: args},
-		{Name: "read", Arguments: args},
-		{Name: "acknowledge", Arguments: args},
+		{Name: "command_result", Arguments: args},
 	} {
 		reply, err := h.e.MCPHub(ctx, "lumen", "tools/call", refused)
 		var te *remote.ToolError
@@ -68,10 +67,26 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 			t.Fatalf("%s from a personal session was not refused: %v %s", refused.Name, err, reply.Result)
 		}
 	}
-	// Reading one conversation is not the inbox: it runs as the device.
-	with := map[string]json.RawMessage{"session_id": jsonString(id), "with": jsonString("#general")}
-	if _, err := h.e.MCPHub(ctx, "lumen", "tools/call", mcp.CallParams{Name: "read", Arguments: with}); err != nil {
+	// The inbox of a personal session is its own identity's.
+	if _, err := h.e.MCPHub(ctx, "lumen", "tools/call", mcp.CallParams{Name: "read", Arguments: args}); err != nil {
 		t.Fatal(err)
+	}
+	// Deliveries read the hubs it used: replies reach this session.
+	if got := h.e.sessionCompanies(ctx, id); len(got) != 1 || got[0] != "lumen" {
+		t.Fatalf("delivery hubs: %v", got)
+	}
+	// Closing the session closes its identity on the hubs it used.
+	if err := h.e.CloseSession(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	var byes []map[string]any
+	h.site.Lock(func() {
+		for _, d := range h.site.Devices {
+			byes = append(byes, d.Calls["bye"]...)
+		}
+	})
+	if len(byes) != 1 || byes[0]["session_id"] != device {
+		t.Fatalf("personal bye: %v", byes)
 	}
 }
 
