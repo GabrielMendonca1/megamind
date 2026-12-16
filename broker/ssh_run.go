@@ -28,6 +28,7 @@ type sshResult struct {
 	ExitCode  *int   `json:"exit_code"`
 	Bytes     int64  `json:"bytes_saida"`
 	Truncated bool   `json:"truncado"`
+	TimedOut  bool   `json:"tempo_esgotado,omitempty"`
 	Warning   string `json:"aviso,omitempty"`
 	Problem   string `json:"erro,omitempty"`
 }
@@ -186,17 +187,37 @@ func pinnedHostKeyAlgorithms(key ssh.PublicKey) []string {
 
 // A VM command holds a broker-owned stdin lease. EOF or an expired lease
 // kills the foreground process group as root, including children of sudo.
+// The target also enforces the time limit itself ($2 seconds): TERM to the
+// group, KILL 5 s later, and exit 124 with vmTimeoutMarker on stderr, so the
+// caller learns for certain that the process ended instead of guessing.
 // Programs which detach into another process group are intentionally excluded.
 const vmLeaseScript = `
 set -m
+exec 4>&2 2>/dev/null
+flag=$(mktemp) || exit 125
 exec 3<&0
-bash -lc "$1" </dev/null 3<&- &
+bash -lc "$1" </dev/null 3<&- 2>&4 4>&- &
 child=$!
 (while IFS= read -r -t 5 <&3; do :; done; kill -KILL -- "-$child" 2>/dev/null) &
 watch=$!
-trap 'kill "$watch" 2>/dev/null; kill -KILL -- "-$child" 2>/dev/null; true' EXIT
+(sleep "$2"; rm -f "$flag"; kill -TERM -- "-$child" 2>/dev/null; sleep 5; kill -KILL -- "-$child" 2>/dev/null) </dev/null 3<&- &
+timer=$!
+trap 'kill -- "-$watch" "-$timer" 2>/dev/null; kill -KILL -- "-$child" 2>/dev/null; rm -f "$flag"; true' EXIT
 wait "$child"
+code=$?
+if [ ! -e "$flag" ]; then
+  printf '%s\n' "megamind: tempo limite de $2 s; processo encerrado no destino" >&4
+  exit 124
+fi
+exit "$code"
 `
+
+// vmTimeoutMarker is how vmLeaseScript reports that it ended the command.
+const vmTimeoutMarker = "megamind: tempo limite de "
+
+// vmTimeoutGrace is how long the broker waits past the time limit for the
+// target to report the kill before it drops the connection (and the lease).
+const vmTimeoutGrace = 15 * time.Second
 
 type supervisedSSHKey struct{}
 

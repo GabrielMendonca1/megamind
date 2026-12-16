@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -239,7 +242,7 @@ func TestVMLeaseKillsForegroundOnDisconnect(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 7*time.Second)
 	defer cancel()
 	// Exercise the exact remote lease script without requiring sudo or a host.
-	cmd := exec.CommandContext(ctx, "bash", "-c", vmLeaseScript, "megamind-vm", "echo started; exec sleep 6")
+	cmd := exec.CommandContext(ctx, "bash", "-c", vmLeaseScript, "megamind-vm", "echo started; exec sleep 6", "60")
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -265,5 +268,73 @@ func TestVMLeaseKillsForegroundOnDisconnect(t *testing.T) {
 	}
 	if err := cmd.Wait(); err == nil || time.Since(start) > 2*time.Second {
 		t.Fatalf("foreground process did not die promptly on EOF: %s, %v", time.Since(start), err)
+	}
+}
+
+// leaseRun runs the remote lease script locally, feeding the lease like the broker.
+func leaseRun(t *testing.T, command, seconds string) (string, string, int, time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", vmLeaseScript, "megamind-vm", command, seconds)
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := io.WriteString(input, "\n"); err != nil {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	}()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	start := time.Now()
+	err = cmd.Run()
+	code := 0
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return stdout.String(), stderr.String(), code, time.Since(start)
+}
+
+func TestVMLeaseEndsCommandAtTimeLimit(t *testing.T) {
+	// A child that ignores TERM is killed 5 s later; its exit says so.
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	out, errOut, code, took := leaseRun(t, "echo started; (trap '' TERM; echo $BASHPID > "+pidFile+"; while :; do sleep 1; done) & sleep 30", "1")
+	if code != 124 || !strings.Contains(errOut, vmTimeoutMarker) || !strings.Contains(out, "started") || took > 9*time.Second {
+		t.Fatalf("timeout: code=%d took=%s stderr=%q", code, took, errOut)
+	}
+	r := sshResult{Stderr: errOut, ExitCode: &code}
+	vmTimeoutResult(&r, time.Second)
+	if !r.TimedOut || !strings.Contains(r.Problem, "encerrado no destino") {
+		t.Fatalf("resultado: %+v", r)
+	}
+	// Exit codes and output of a command within its limit are kept.
+	out, errOut, code, _ = leaseRun(t, "echo ok; exit 7", "10")
+	if code != 7 || out != "ok\n" || errOut != "" {
+		t.Fatalf("normal: code=%d out=%q err=%q", code, out, errOut)
+	}
+	r = sshResult{ExitCode: &code}
+	if vmTimeoutResult(&r, 10*time.Second); r.TimedOut {
+		t.Fatal("exit 7 tomado por timeout")
+	}
+	// Even exit 124 from the command itself is not a timeout without the marker.
+	_, _, code, _ = leaseRun(t, "exit 124", "10")
+	r = sshResult{ExitCode: &code}
+	if vmTimeoutResult(&r, 10*time.Second); code != 124 || r.TimedOut {
+		t.Fatalf("exit 124 do comando: %d %+v", code, r)
+	}
+	raw, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec.Command("kill", "-0", strings.TrimSpace(string(raw))).Run() == nil {
+		t.Fatal("processo que ignora TERM sobreviveu")
 	}
 }
