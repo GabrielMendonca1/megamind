@@ -492,7 +492,7 @@ func personGuestPeople(e *core.RequestEvent, s omniScope) error {
 				"project":    projKey,
 				"branch":     branch,
 				"label":      a.GetString("label"),
-				"note":       "", // a guest never reads a session's note
+				"note":       a.GetString("note"),
 				"state":      state,
 				"busy":       state == "working",
 				"last_seen":  omniStamp(last),

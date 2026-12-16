@@ -926,7 +926,7 @@ func omniToolChatMembers(s omniScope, args map[string]any) (any, *omniFailure) {
 				online = online || status != "recent"
 			}
 			deviceID := agent.GetString("device")
-			sessions = append(sessions, omniForViewer(map[string]any{
+			sessions = append(sessions, map[string]any{
 				"device_id": deviceID, "device_label": omniSessionDeviceLabel(s.app, deviceLabels, deviceID),
 				"session_id": agent.GetString("session_id"), "label": agent.GetString("label"),
 				"project": agent.GetString("project"), "harness": agent.GetString("harness"),
@@ -935,7 +935,7 @@ func omniToolChatMembers(s omniScope, args map[string]any) (any, *omniFailure) {
 				"branch": agent.GetString("branch"), "last_prompt": agent.GetString("last_prompt"),
 				"last_prompt_at": omniLastPromptAt(agent),
 				"cwd":            agent.GetString("cwd"), "status_since": omniStatusSince(agent),
-			}, agent, s.user.Id))
+			})
 		}
 		// A person without an addressable handle is still a member of the team:
 		// it is listed with handle "" and simply cannot be addressed.

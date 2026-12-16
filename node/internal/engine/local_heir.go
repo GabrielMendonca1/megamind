@@ -20,6 +20,11 @@ const maxEndedLocal = 256
 type endedLocalSession struct {
 	company, project, cwd string
 	at                    time.Time
+	// A personal session stays listed, ended, for a while (personal.go).
+	personal       bool
+	harness, label string
+	opened         time.Time
+	turns          []TranscriptTurn
 }
 
 // recordEndedLocked remembers where a closing session worked. Caller holds
@@ -37,7 +42,12 @@ func (e *Engine) recordEndedLocked(s *localSessionState) {
 		}
 		delete(e.sessions.ended, oldest)
 	}
-	e.sessions.ended[s.in.ID] = endedLocalSession{company: s.company, project: s.project, cwd: s.view.Cwd, at: e.opt.Now()}
+	ended := endedLocalSession{company: s.company, project: s.project, cwd: s.view.Cwd, at: e.opt.Now()}
+	if s.company == "" {
+		ended.personal, ended.harness, ended.label, ended.opened = true, s.in.Harness, s.view.Label, s.opening
+		ended.turns = e.sessionTurnsLocked(s)
+	}
+	e.sessions.ended[s.in.ID] = ended
 }
 
 // localHeir returns the heir of the ended session id, or ErrSessionNotFound.

@@ -309,36 +309,8 @@ func omniAgentStatus(r *core.Record, now time.Time) string {
 	return "recent"
 }
 
-// omniOwnerOnlyFields are what a session shows to its own account alone: the
-// preview of what the person typed, the agent's note and the folder. Other
-// accounts (partners, guests) get the same keys, empty.
-var omniOwnerOnlyFields = map[string]any{"note": "", "last_prompt": "", "last_prompt_at": nil, "cwd": ""}
-
-// omniForViewer blanks the owner-only fields of a session item unless viewer
-// is the session's owner.
-func omniForViewer(item map[string]any, r *core.Record, viewer string) map[string]any {
-	if viewer != "" && r.GetString("owner") == viewer {
-		return item
-	}
-	for key, empty := range omniOwnerOnlyFields {
-		if _, ok := item[key]; ok {
-			item[key] = empty
-		}
-	}
-	return item
-}
-
-// omniViewerNote is the session's note for its owner, empty for anyone else.
-func omniViewerNote(r *core.Record, viewer *core.Record) string {
-	if viewer == nil || r.GetString("owner") != viewer.Id {
-		return ""
-	}
-	return r.GetString("note")
-}
-
-// omniAgentItem is a session as viewer sees it (see omniForViewer).
-func omniAgentItem(r *core.Record, now time.Time, viewer string) map[string]any {
-	return omniForViewer(map[string]any{
+func omniAgentItem(r *core.Record, now time.Time) map[string]any {
+	return map[string]any{
 		"session_id": r.GetString("session_id"), "project_id": r.GetString("project"),
 		"harness": r.GetString("harness"), "label": r.GetString("label"), "note": r.GetString("note"),
 		"branch": r.GetString("branch"), "paths": omniStringList(r, "paths"),
@@ -349,7 +321,7 @@ func omniAgentItem(r *core.Record, now time.Time, viewer string) map[string]any 
 		"idle":          r.GetBool("idle"), "status": omniAgentStatus(r, now),
 		"cwd": r.GetString("cwd"), "status_since": omniStatusSince(r),
 		"last_prompt": r.GetString("last_prompt"), "last_prompt_at": omniLastPromptAt(r),
-	}, r, viewer)
+	}
 }
 
 // Legacy sessions have no transition instant until they change state.
@@ -704,7 +676,12 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 		// Membership is re-checked on every hello; a revoked member's work goes.
 		spaceRevalidate(s, agent)
 	}
-	agent.Set("closed", false) // the session is back, whatever `bye` said
+	// The session is back, whatever `bye` said; a close in flight keeps it closed.
+	closing, err := omniPendingClose(s.app, sessionID, now)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	agent.Set("closed", closing != nil && !isNew)
 	agent.Set("last_seen", now)
 	if err := omniSavePersonPresence(s.app, agent, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
@@ -739,7 +716,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 			})
 		}
 	}
-	item := omniAgentItem(agent, now, s.user.Id)
+	item := omniAgentItem(agent, now)
 	if agent.GetString("agent_protocol") == "v7" {
 		item["agent_protocol"] = "v7"
 		if repo := agent.GetString("repo_key"); repo != "" {
@@ -774,7 +751,7 @@ func omniToolListAgents(s omniScope, args map[string]any) (any, *omniFailure) {
 	}
 	items := make([]map[string]any, 0, len(records))
 	for _, r := range records {
-		items = append(items, omniAgentItem(r, now, s.user.Id))
+		items = append(items, omniAgentItem(r, now))
 	}
 	return map[string]any{"items": items, "next_cursor": nil}, nil
 }

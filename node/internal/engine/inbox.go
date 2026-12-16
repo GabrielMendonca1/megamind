@@ -607,12 +607,13 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 		if json.Unmarshal(cmd.Args, &a) != nil || a.SessionID == "" || a.PID < 2 || a.PIDBirth.IsZero() {
 			return fail("not_found")
 		}
-		// A session in a Desk terminal (or started headless) that this
-		// daemon knows by the same process closes like the person's close.
-		if s, err := e.findSession(ctx, strings.ToLower(a.SessionID)); err == nil && s.in.PID == a.PID && s.account == r.account && s.isChild() {
-			if e.closeAgent(ctx, s, "closed") == nil {
+		// The owner's close: whatever opened the session and wherever it
+		// runs, when this daemon knows it by the same process.
+		if s, err := e.findSession(ctx, strings.ToLower(a.SessionID)); err == nil && s.in.PID == a.PID && s.account == r.account {
+			if _, err := e.ownerClose(ctx, s, "hub close", false); err == nil {
 				return remote.Result{OK: true}
 			}
+			return fail("not_closable")
 		}
 		if e.opt.Launcher == nil {
 			return fail("not_found")
