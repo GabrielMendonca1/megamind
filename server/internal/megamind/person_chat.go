@@ -89,7 +89,7 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 				"project":    a.GetString("project"),
 				"branch":     a.GetString("branch"),
 				"label":      a.GetString("label"),
-				"note":       omniViewerNote(a, s.user),
+				"note":       a.GetString("note"),
 				"state":      state,
 				"busy":       state == "working",
 				"last_seen":  omniStamp(last),

@@ -365,11 +365,7 @@ func transcriptExcerpt(turns []TranscriptTurn, limit int) LocalTranscriptResult 
 	if limit < -1 {
 		excerpt[0].Text = clipChars(excerpt[0].Text, utf8.RuneCountInString(excerpt[0].Text)+limit+1)
 	}
-	lines := make([]string, len(excerpt))
-	for i, turn := range excerpt {
-		lines[i] = turn.Text
-	}
-	return LocalTranscriptResult{Turns: excerpt, Text: strings.Join(lines, "\n")}
+	return LocalTranscriptResult{Turns: excerpt, Text: transcriptLines(excerpt)}
 }
 
 type localTranscript struct {
@@ -397,8 +393,8 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 		e.sessions.mu.Unlock()
 		return LocalTranscriptResult{}, ErrSessionNotFound
 	}
-	if to.transcript != nil {
-		out := transcriptExcerpt(to.transcript, in.MaxChars)
+	if to.transcript != nil || len(to.received) > 0 {
+		out := transcriptExcerpt(e.sessionTurnsLocked(to), in.MaxChars)
 		e.sessions.mu.Unlock()
 		return out, nil
 	}

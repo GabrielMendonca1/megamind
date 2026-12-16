@@ -193,15 +193,22 @@ func TestOmniOperatorCommandsAndAttachments(t *testing.T) {
 		require.Equal(t, 403, a.request("GET", path, other, nil).Code)
 	}
 	id = command("session_close", map[string]any{"session_id": sessionOne})
-	require.Equal(t, "conflict", a.toolError(t, duet, "session_close", map[string]any{"session_id": sessionOne}))
+	// A repeated close is the same close, and the session's heartbeat neither
+	// conflicts with it nor cancels it.
+	require.Equal(t, id, command("session_close", map[string]any{"session_id": sessionOne}))
+	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "Still running"})
+	require.Equal(t, id, command("session_close", map[string]any{"session_id": sessionOne}))
+	require.Equal(t, "queued", status(id)["status"])
 	require.Empty(t, poll())
-	_, err = a.app.DB().Update("mm_device_commands", dbx.Params{"available_at": "2000-01-01 00:00:00.000Z"}, dbx.HashExp{"id": id}).Execute()
-	require.NoError(t, err)
+	// An older mm answers the session's control with unsupported: the close
+	// waits for the device, available at once.
+	require.Contains(t, fmt.Sprint(inbox()["items"]), id)
+	a.tool(t, pi, "command_result", map[string]any{"session_id": sessionOne, "command_id": id, "ok": false, "error_code": "unsupported"})
+	require.Equal(t, "queued", status(id)["status"])
 	close := poll()[0].(map[string]any)
 	require.Equal(t, device, a.appRecordDeviceForOperator(t, id))
 	require.Equal(t, float64(123), close["pid"])
-	require.Contains(t, fmt.Sprint(inbox()["items"]), id)
-	a.tool(t, pi, "command_result", map[string]any{"session_id": sessionOne, "command_id": id, "ok": true})
+	require.Equal(t, 204, a.request("POST", operatorCommands+"/"+id+"/result", pi, map[string]any{"ok": true}).Code)
 	require.Equal(t, "done", status(id)["status"])
 	audit := a.request("GET", "/api/omni/me/operator-audit", pi, nil)
 	require.Equal(t, 200, audit.Code)

@@ -152,7 +152,7 @@ func TestAccountLinkPersonalTools(t *testing.T) {
 	if out := mcp(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"pessoal_ler","arguments":{"session_id":"s1"}}}`); !bytes.Contains(out, []byte("conversa")) {
 		t.Fatalf("ler: %s", out)
 	}
-	if out := mcp(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"pessoal_fechar","arguments":{"session_id":"s1"}}}`); !bytes.Contains(out, []byte(`"isError":true`)) || !bytes.Contains(out, []byte("Megamind")) {
+	if out := mcp(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"pessoal_fechar","arguments":{"session_id":"s1"}}}`); !bytes.Contains(out, []byte(`"isError":true`)) || !bytes.Contains(out, []byte("encerrou")) {
 		t.Fatalf("fechar: %s", out)
 	}
 	if out := mcp(`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"pessoal_enviar","arguments":{"session_id":"s1","text":"oi","extra":1}}}`); !bytes.Contains(out, []byte("inválidos")) {

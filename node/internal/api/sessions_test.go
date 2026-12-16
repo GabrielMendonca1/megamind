@@ -441,7 +441,7 @@ func TestPublishedTranscriptReplacesSnapshot(t *testing.T) {
 	if err := c.Do(ctx, "POST", "/v1/local/transcript", req, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Text != "ábcd" || len(out.Turns) != 1 || out.Turns[0].Role != "assistant" || out.Turns[0].At != at || out.Turns[0].Text != "ábcd" {
+	if out.Text != "assistant: ábcd" || len(out.Turns) != 1 || out.Turns[0].Role != "assistant" || out.Turns[0].At != at || out.Turns[0].Text != "ábcd" {
 		t.Fatalf("excerpt: %+v", out)
 	}
 	sessionCall(t, c, "PUT", path, map[string]any{"turns": []any{}}, nil)

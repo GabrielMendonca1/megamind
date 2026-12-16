@@ -27,7 +27,12 @@ const (
 	personalReadDefault = 8000
 )
 
-// personalSessions are the ready sessions of no company.
+// personalEndedFor is how long an ended personal session stays listed.
+const personalEndedFor = time.Hour
+
+// personalSessions are the ready sessions of no company, and the ones that
+// ended within personalEndedFor (state "ended"). Labels tell them apart: the
+// title or folder, when the session opened, and its last message as the note.
 func (e *Engine) personalSessions() []remote.PersonalSession {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
@@ -42,29 +47,94 @@ func (e *Engine) personalSessions() []remote.PersonalSession {
 			continue
 		}
 		v := s.view
-		label := v.Label
-		if !plainSessionField(label, 80) || localSecret(label) {
-			label = v.Harness + " session"
-		}
-		cwd := v.Cwd
-		if !plainSessionField(cwd, 1024) || localSecret(cwd) {
-			cwd = ""
-		}
 		note := v.Note
-		if !plainSessionField(note, 280) || localSecret(note) {
-			note = ""
-		}
-		branch := v.Branch
-		if !plainSessionField(branch, 200) || localSecret(branch) {
-			branch = ""
+		if note == "" {
+			note = lastTurnNote(e.sessionTurnsLocked(s))
 		}
 		state := v.State
 		if state == "" {
 			state = "idle"
 		}
-		out = append(out, remote.PersonalSession{ID: v.ID, Harness: v.Harness, Label: label, Cwd: cwd, Branch: branch, State: state, Busy: v.Busy, Note: note, Origin: s.in.Origin})
+		out = append(out, personalEntry(v.ID, v.Harness, personalLabel(v.Label, "desde", s.opening), v.Cwd, v.Branch, state, v.Busy, note, s.in.Origin))
+	}
+	now := e.opt.Now()
+	for id, ended := range e.sessions.ended {
+		if !ended.personal || now.Sub(ended.at) > personalEndedFor || e.sessions.all[id] != nil {
+			continue
+		}
+		label := ended.label + " · " + ended.opened.Local().Format("15:04") + "–" + ended.at.Local().Format("15:04")
+		if ended.opened.IsZero() {
+			label = personalLabel(ended.label, "encerrada", ended.at)
+		}
+		note := "encerrada"
+		for _, c := range e.sessions.closed {
+			if c.ID == id {
+				note += " (" + c.Reason + ")"
+				break
+			}
+		}
+		if last := lastTurnNote(ended.turns); last != "" {
+			note += " · " + last
+		}
+		out = append(out, personalEntry(id, ended.harness, label, ended.cwd, "", "ended", false, note, ""))
 	}
 	return out
+}
+
+// personalLabel is "label · <what> HH:MM" in this computer's time.
+func personalLabel(label, what string, at time.Time) string {
+	if at.IsZero() {
+		return label
+	}
+	return label + " · " + what + " " + at.Local().Format("15:04")
+}
+
+// lastTurnNote is the last turn of a transcript as one short line.
+func lastTurnNote(turns []TranscriptTurn) string {
+	if len(turns) == 0 {
+		return ""
+	}
+	t := turns[len(turns)-1]
+	text := strings.Join(strings.Fields(t.Text), " ")
+	if text == "" {
+		return ""
+	}
+	who := "última do agente: "
+	if t.Role == "user" {
+		who = "última mensagem: "
+	}
+	return who + lastRunesHead(text, 200)
+}
+
+// lastRunesHead keeps the first n code points, with an ellipsis.
+func lastRunesHead(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// personalEntry checks each field the site accepts and drops what it would
+// refuse or what looks like a secret.
+func personalEntry(id, harness, label, cwd, branch, state string, busy bool, note, origin string) remote.PersonalSession {
+	if !plainSessionField(label, 80) || localSecret(label) {
+		if r := []rune(label); len(r) > 80 && plainSessionField(string(r[:80]), 80) && !localSecret(string(r[:80])) {
+			label = string(r[:80])
+		} else {
+			label = harness + " session"
+		}
+	}
+	if !plainSessionField(cwd, 1024) || localSecret(cwd) {
+		cwd = ""
+	}
+	if !plainSessionField(note, 280) || localSecret(note) {
+		note = ""
+	}
+	if !plainSessionField(branch, 200) || localSecret(branch) {
+		branch = ""
+	}
+	return remote.PersonalSession{ID: id, Harness: harness, Label: label, Cwd: cwd, Branch: branch, State: state, Busy: busy, Note: note, Origin: origin}
 }
 
 // personalDevice returns this computer's id in the account's personal area,
@@ -244,6 +314,15 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 	switch cmd.Kind {
 	case "read":
 		s, code := e.personalSession(ctx, cmd.Session)
+		if code == "unknown_session" {
+			if ended, ok := e.endedPersonal(cmd.Session); ok {
+				out := transcriptExcerpt(ended.turns, min(max(a.MaxChars, 1), 24000))
+				if a.MaxChars <= 0 {
+					out = transcriptExcerpt(ended.turns, personalReadDefault)
+				}
+				return map[string]any{"session_id": cmd.Session, "label": ended.label, "state": "ended", "turns": out.Turns, "text": out.Text}, ""
+			}
+		}
 		if code != "" {
 			return nil, code
 		}
@@ -259,25 +338,39 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 			}
 			return nil, "execution_failed"
 		}
-		return map[string]any{"session_id": s.in.ID, "label": s.view.Label, "turns": out.Turns, "text": out.Text}, ""
+		return map[string]any{"session_id": s.in.ID, "label": s.view.Label, "state": "live", "turns": out.Turns, "text": out.Text}, ""
 	case "send":
 		s, code := e.personalSession(ctx, cmd.Session)
+		if _, ended := e.endedPersonal(cmd.Session); code == "unknown_session" && ended {
+			return nil, "session_ended"
+		}
 		if code != "" {
 			return nil, code
 		}
 		return e.ownerSend(s, a.Text, a.Interrupt)
 	case "stop":
 		s, code := e.personalSession(ctx, cmd.Session)
+		if _, ended := e.endedPersonal(cmd.Session); code == "unknown_session" && ended {
+			return map[string]any{"closed": true, "already": true}, ""
+		}
 		if code != "" {
 			return nil, code
 		}
-		return e.personalStop(ctx, cmd.ID, s)
+		return e.personalStop(ctx, s)
 	case "start":
 		return e.personalStart(ctx, cmd.ID, a)
 	case "spaces", "space":
 		return e.personalSpaces(ctx, cmd)
 	}
 	return nil, "unsupported"
+}
+
+// endedPersonal is a personal session that ended recently.
+func (e *Engine) endedPersonal(id string) (endedLocalSession, bool) {
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	ended, ok := e.sessions.ended[strings.ToLower(id)]
+	return ended, ok && ended.personal && e.opt.Now().Sub(ended.at) <= personalEndedFor
 }
 
 // ownerSend queues text in the session as its owner's own input.
@@ -335,29 +428,14 @@ func (e *Engine) enqueueOwnerLocked(to *localSessionState, item LocalInboxItem) 
 	return nil
 }
 
-// personalStop closes a personal session: the Desktop closes its tab when
-// it runs the session, else mm stops an Agent it launched.
-func (e *Engine) personalStop(ctx context.Context, id string, s *localSessionState) (any, string) {
-	args, _ := json.Marshal(CloseArgs{SessionID: s.in.ID, PID: s.in.PID, PIDBirth: s.birth})
-	event := DeviceCommandEvent{ID: "personal-" + id, Kind: "close", Account: s.account, Args: args, Env: map[string]string{}, ExpiresAt: e.opt.Now().Add(20 * time.Second)}
-	if res, ok := e.runners.offer(ctx, event.ID, "device_command", "close", event, 20*time.Second); ok && res.OK {
-		return map[string]any{"closed": true, "by": "desktop"}, ""
+// personalStop closes a personal session for real (owner_close.go).
+func (e *Engine) personalStop(ctx context.Context, s *localSessionState) (any, string) {
+	by, err := e.ownerClose(ctx, s, "personal area", true)
+	if err != nil {
+		e.logf("mm: personal close %s: %v", s.in.ID, err)
+		return nil, "not_closable"
 	}
-	// An Agent mm started (open command): its Desk terminal, or headless
-	// (session_lineage.go). A session the person opened is closed only by
-	// the Desktop above.
-	if s.in.Command != "" {
-		e.classifySessions(ctx, true)
-		if e.closeAgent(ctx, s, "closed") == nil {
-			return map[string]any{"closed": true, "by": "mm"}, ""
-		}
-	}
-	if e.opt.Launcher != nil && s.in.PID > 1 && !s.birth.IsZero() {
-		if err := e.opt.Launcher.Stop(ctx, s.in.PID, s.birth); err == nil {
-			return map[string]any{"closed": true, "by": "mm"}, ""
-		}
-	}
-	return nil, "not_closable"
+	return map[string]any{"closed": true, "by": by}, ""
 }
 
 // personalStart opens a session in a folder of this computer outside company

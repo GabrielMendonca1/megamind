@@ -148,7 +148,7 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 					continue
 				}
 				state := omniSessionStatus(a, now)
-				note := omniViewerNote(a, s.user)
+				note := a.GetString("note")
 				if hideNote {
 					note = ""
 				}

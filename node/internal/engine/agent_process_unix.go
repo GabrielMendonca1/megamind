@@ -153,3 +153,12 @@ func groupExited(ctx context.Context, pgid int) bool {
 	}
 	return true
 }
+
+// terminateProcess asks one process to end (SIGTERM), as a terminal's close
+// does. The caller checked that pid is the session's own process.
+func terminateProcess(pid int) error {
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
+}

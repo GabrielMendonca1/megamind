@@ -127,6 +127,7 @@ type localSessionState struct {
 	nextItem, issued, acked   uint64
 	waiting                   int
 	transcript                []TranscriptTurn
+	received                  []receivedTurn // what mm delivered to it (transcript_merge.go)
 	// Life cycle, guarded by the store lock (session_lineage.go).
 	terminal                  string
 	background, kept          bool
@@ -276,12 +277,13 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 			s.handoff += " from session " + in.Origin
 		}
 	}
-	e.refreshSessionHubs(ctx, s, false)
-	s.syncOpenedSpace()
+	// The opener's title names the session before its first hello.
 	e.sessions.mu.Lock()
 	e.refreshLineageLocked(s)
 	e.takeTaskLocked(s)
 	e.sessions.mu.Unlock()
+	e.refreshSessionHubs(ctx, s, false)
+	s.syncOpenedSpace()
 	if s.terminal == "" && (e.opt.Desk != nil || s.in.Command != "") {
 		// Not tracked in e.bg: it only reads the Desk and host records, and
 		// must not hold up a daemon shutdown.
@@ -421,6 +423,10 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 		e.logf("mm: local inbox cleanup: %v", err)
 	}
 	e.recordEndedLocked(s)
+	e.logf("mm: session %s ended (%s)", s.in.ID, s.view.Label)
+	if s.company == "" {
+		defer e.personalChanged()
+	}
 	delete(e.sessions.all, s.in.ID)
 	e.markOrphansLocked(s.in.ID)
 	close(s.changed)
@@ -688,7 +694,13 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 		if slug == s.company && s.project != "" {
 			args["project_id"] = s.project
 		}
-		label := s.in.Label
+		// The view's label: a title the opener gave replaces the default one.
+		e.sessions.mu.Lock()
+		label := s.view.Label
+		e.sessions.mu.Unlock()
+		if label == "" {
+			label = s.in.Label
+		}
 		if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
 			label = fmt.Sprintf("%s session", s.in.Harness)
 		}
