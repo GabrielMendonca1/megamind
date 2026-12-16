@@ -114,9 +114,15 @@ func (e *Engine) personalTarget(ctx context.Context) (personalTarget, error) {
 	return personalTarget{account: account, device: device, access: access, site: site}, nil
 }
 
+// personalStartDelay is overridden in tests.
+var personalStartDelay = 3 * time.Second
+
 // runPersonal reports personal sessions and serves the owner's commands
 // until ctx ends. Errors only delay the next attempt.
 func (e *Engine) runPersonal(ctx context.Context) {
+	// Let the start-up sync refresh the site token first; refreshes are
+	// serialized anyway (accessToken), this only spares the site a burst.
+	sleepCtx(ctx, personalStartDelay)
 	done := make(chan struct{})
 	go func() { defer close(done); e.personalReports(ctx) }()
 	defer func() { <-done }()

@@ -29,6 +29,7 @@ func main() {
 		site.Names["fixture"] = "Fixture"
 		site.Members[account] = []string{"fixture"}
 		site.Projects["fixture"] = []map[string]any{{"id": "smoke", "title": "Smoke", "repos": []string{"github.com/example/smoke"}}}
+		site.RevokeFamilyOnReuse = os.Getenv("FIXTURE_REVOKE_FAMILY") == "1"
 	})
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

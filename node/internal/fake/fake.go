@@ -58,6 +58,8 @@ type Server struct {
 	// refresh token -> account; spent tokens are remembered for reuse detection
 	refresh  map[string]string
 	spent    map[string]bool
+	// spentBy remembers whose spent token it was (RevokeFamilyOnReuse).
+	spentBy map[string]string
 	access   map[string]accessGrant
 	Reused   int
 	Devices  map[string]*Device // by hash
@@ -84,6 +86,9 @@ type Server struct {
 	// TokenStatus, when non-zero, makes the token endpoint answer that
 	// HTTP status (e.g. 502/503 from a proxy) without touching any grant.
 	TokenStatus int
+	// RevokeFamilyOnReuse makes a reused refresh token revoke every refresh
+	// and access token of that account, like the real site.
+	RevokeFamilyOnReuse bool
 	// PersonalReports are the personal area snapshots by "account/device";
 	// PersonalQueue is handed out (once) to the next command poll, and
 	// PersonalResults keeps the answers by command id.
@@ -322,6 +327,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			rt := f.Get("refresh_token")
 			if s.spent[rt] {
 				s.Reused++
+				if who := s.spentBy[rt]; s.RevokeFamilyOnReuse && who != "" {
+					for k, a := range s.refresh {
+						if a == who {
+							delete(s.refresh, k)
+						}
+					}
+					for k, g := range s.access {
+						if g.account == who {
+							delete(s.access, k)
+						}
+					}
+				}
 				failw(w, 400, "invalid_grant")
 				return
 			}
@@ -332,6 +349,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			delete(s.refresh, rt)
 			s.spent[rt] = true
+			if s.spentBy == nil {
+				s.spentBy = map[string]string{}
+			}
+			s.spentBy[rt] = a
 			account = a
 		default:
 			failw(w, 400, "unsupported_grant_type")
