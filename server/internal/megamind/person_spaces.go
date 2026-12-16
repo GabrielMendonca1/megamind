@@ -10,6 +10,7 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 const visibleSpace = "project.hidden = false && project.private_owner = ''"
@@ -118,6 +119,10 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 		}
 	}
 	handles := omniChatHandleIndex(omniChatDirectoryUsers(s.app))
+	lastActive, err := spaceLastActive(s.app, rows)
+	if err != nil {
+		return omniError(e, "upstream_unavailable")
+	}
 	items := []map[string]any{}
 	for _, r := range rows {
 		project := r.ExpandedOne("project")
@@ -173,7 +178,7 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 				"agents":     []map[string]any{},
 			})
 		}
-		items = append(items, map[string]any{"id": r.Id, "company": Tenant(), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "members": members})
+		items = append(items, map[string]any{"id": r.Id, "company": Tenant(), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "last_active_at": omniStamp(lastActive[r.Id]), "members": members})
 	}
 	if id != "" {
 		// Members (never guests) also see each linked session's goal and tasks.
@@ -188,6 +193,48 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 	}
 	return e.JSON(200, map[string]any{"items": items})
 }
+
+// The latest sign that a Space is used: its creation, a message in its
+// conversation, or a session linked to it (closed ones too). Clients use it to
+// suggest archiving a Space nobody uses; it says nothing about who or what.
+func spaceLastActive(app core.App, rows []*core.Record) (map[string]time.Time, error) {
+	out := map[string]time.Time{}
+	if len(rows) == 0 {
+		return out, nil
+	}
+	ids, channels := []any{}, []any{}
+	for _, r := range rows {
+		out[r.Id] = r.GetDateTime("created").Time()
+		ids = append(ids, r.Id)
+		channels = append(channels, "space:"+r.Id)
+	}
+	type stamp struct {
+		Key string `db:"k"`
+		At  string `db:"at"`
+	}
+	var messages, sessions []stamp
+	if err := app.DB().Select("channel AS k", "MAX(created) AS at").From("mm_chat_messages").
+		Where(dbx.In("channel", channels...)).GroupBy("channel").All(&messages); err != nil {
+		return nil, err
+	}
+	if err := app.DB().Select("space AS k", "MAX(last_seen) AS at").From("mm_agents").
+		Where(dbx.In("space", ids...)).GroupBy("space").All(&sessions); err != nil {
+		return nil, err
+	}
+	later := func(id, at string) {
+		if t, err := types.ParseDateTime(at); err == nil && t.Time().After(out[id]) {
+			out[id] = t.Time()
+		}
+	}
+	for _, m := range messages {
+		later(strings.TrimPrefix(m.Key, "space:"), m.At)
+	}
+	for _, a := range sessions {
+		later(a.Key, a.At)
+	}
+	return out, nil
+}
+
 func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 	return func(e *core.RequestEvent, s omniScope) error {
 		if s.guestPass != nil {
