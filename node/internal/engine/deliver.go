@@ -354,6 +354,11 @@ func (e *Engine) sessionCompanies(ctx context.Context, id string) []string {
 	if ident.Company != "" && !slices.Contains(out, ident.Company) {
 		out = append(out, ident.Company)
 	}
+	for _, company := range e.personalHubsOf(ctx, id) {
+		if !slices.Contains(out, company) {
+			out = append(out, company)
+		}
+	}
 	slices.Sort(out)
 	return out
 }

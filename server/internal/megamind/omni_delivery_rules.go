@@ -58,6 +58,13 @@ func omniOAuthPresence(app core.App, a *core.Record) bool {
 // longer seen) at least omniEndedRerouteAfter ago. Desktop and OAuth client
 // presences never count: they keep their address.
 func omniDeadAgentSession(app core.App, a *core.Record, now time.Time) bool {
+	if omniPersonalSessionRow(a) {
+		// A personal session identity keeps the replies to what it sent until
+		// it says bye; then the ended session rule applies. A week of
+		// silence (a crash without bye) also ends it.
+		age := now.Sub(a.GetDateTime("last_seen").Time())
+		return a.GetBool("closed") && age >= omniEndedRerouteAfter || age >= 7*24*time.Hour
+	}
 	if a != nil && a.GetString("harness") == "mcp" {
 		// The implicit v8 session and the device's personal MCP identity
 		// never receive items: an address to one is no session at all.

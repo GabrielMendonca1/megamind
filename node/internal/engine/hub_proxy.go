@@ -32,6 +32,9 @@ type HubProxy struct {
 	// asDevice, when set, is the device's own hub session that replaces the
 	// caller's session_id: a personal session acting without presence.
 	asDevice string
+	// personalFolder is the folder name sent with a personal session
+	// identity; the hub shows it to the owner only.
+	personalFolder string
 }
 
 var ErrHubProxyAccountChanged = errors.New("active signed-in account changed")

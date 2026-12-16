@@ -234,7 +234,9 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 	case omniUUID.MatchString(strings.ToLower(address)):
 		// A full id is explicit: it reaches the session whatever its presence is.
 		agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": strings.ToLower(address)})
-		if err != nil || agent.GetBool("hidden") || omniImplicit(agent) {
+		// mcp rows are no address, except a personal session identity for
+		// its own owner (a reply from another of the owner's sessions).
+		if err != nil || agent.GetBool("hidden") || omniImplicit(agent) && !(omniPersonalSessionRow(agent) && agent.GetString("owner") == s.user.Id) {
 			return nil, omniLookupMiss("session", address)
 		}
 		return &omniTarget{kind: "session", agent: agent}, nil

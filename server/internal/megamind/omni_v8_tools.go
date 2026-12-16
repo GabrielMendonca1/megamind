@@ -227,7 +227,7 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 		"inbox":       map[string]any{"unread": unread, "asks_for_me": asks},
 		"delegations": delegations,
 	}
-	if claims := omniClaimsOf(s.app, "owner = {:v}", s.user.Id, now); len(claims) > 0 {
+	if claims := omniClaimsOf(s.app, "owner = {:v}", s.user.Id, now, s.user.Id); len(claims) > 0 {
 		out["claims"] = claims
 	}
 	return out, nil
@@ -281,7 +281,7 @@ func omniV8StatusProject(s omniScope, project string, detailed bool) (map[string
 		people = append(people, map[string]any{"handle": handle, "sessions": sessions})
 	}
 	sort.Slice(people, func(i, j int) bool { return people[i]["handle"].(string) < people[j]["handle"].(string) })
-	claims := omniClaimsOf(s.app, "project = {:v}", project, now)
+	claims := omniClaimsOf(s.app, "project = {:v}", project, now, s.user.Id)
 	out := map[string]any{"project": info, "people": people, "board": omniBoardEntries(s.app, project, 20, now), "claims": claims}
 	if overlaps := omniClaimOverlaps(claims); len(overlaps) > 0 {
 		out["overlaps"] = overlaps

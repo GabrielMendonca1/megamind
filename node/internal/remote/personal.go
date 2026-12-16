@@ -80,6 +80,17 @@ func itoa(n int) string {
 	return string(b)
 }
 
+// PersonalSessionIDFor is the hub identity of one personal session (mm
+// 0.4.3+): any id the device sends with the _meta "megamind/personal" is a
+// session identity on the hub, labelled "Personal agent"; replies in the
+// threads it opens come back to it.
+func PersonalSessionIDFor(device, session string) string {
+	return PersonalSessionID(device + ":" + session)
+}
+
+// PersonalMeta is the _meta key that marks a personal session identity.
+const PersonalMeta = "megamind/personal"
+
 // PersonalSessionID is the hub caller identity of a device's personal
 // sessions (folders outside company projects). The hub derives the same id
 // (server omniPersonalSessionID): it reaches the hub as the owner's agent,

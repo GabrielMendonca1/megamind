@@ -796,7 +796,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 		if parent == nil {
 			return nil, omniFail("not_found")
 		}
-		if parent.Collection().Name == "mm_messages" {
+		if parent.Collection().Name == "mm_messages" && !omniOwnPersonalThread(s, parent) {
 			if parent.GetString("to_kind") == "actor" || !omniItemAddressed(parent, agent.GetString("session_id"), s.device.Id, s.user.Id, agent.GetString("project")) {
 				if f := omniRequireDirectReplyReceipt(s, agent, parent); f != nil {
 					return nil, f
@@ -2163,24 +2163,92 @@ func omniReplyMayAnswer(r, agent *core.Record, device, user string) bool {
 	return omniItemAddressed(r, agent.GetString("session_id"), device, user, agent.GetString("project"))
 }
 
-// omniPersonalCaller prepares the device's personal identity (see
-// omniPersonalSessionID) when a call carries it, before any tool resolves
-// its caller: legacy, v7 and v8 tools alike. Presence tools are refused.
-func omniPersonalCaller(s omniScope, name string, args map[string]any) *omniFailure {
+// omniPersonalCaller prepares a personal identity when a call carries one,
+// before any tool resolves its caller: legacy, v7 and v8 tools alike.
+//
+//   - The device identity (omniPersonalSessionID) stands for every personal
+//     session of the device (mm before 0.4.3).
+//   - A session identity is any new id the device sends with the _meta
+//     "megamind/personal" object (mm 0.4.3+): one per local session, created
+//     for this device and owner only, labelled "Personal agent" for everyone;
+//     its folder name (cwd) is shown to the owner alone.
+//
+// Neither has presence: hello, register_agent, handoff and space_work are
+// refused. bye closes a session identity (replies then follow the ended
+// session rule). A non-nil result is the whole answer.
+func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omniMCPMeta) (any, *omniFailure) {
 	if s.device == nil {
-		return nil
+		return nil, nil
 	}
 	id := omniArgString(args, "session_id")
 	if v7, ok := args["v7"].(map[string]any); ok && id == "" {
 		id = omniArgString(v7, "session_id")
 	}
-	if id == "" || id != omniPersonalSessionID(s.device.Id) {
-		return nil
+	personal, _ := meta[omniPersonalMeta].(map[string]any)
+	device := id != "" && id == omniPersonalSessionID(s.device.Id)
+	if id == "" || !device && personal == nil {
+		return nil, nil
+	}
+	if !device {
+		if a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id}); err == nil && a.GetString("client") != omniPersonalSessionClient {
+			return nil, omniFail("forbidden") // an id of another kind of session
+		}
 	}
 	switch name {
-	case "hello", "register_agent", "bye", "handoff", "space_work":
-		return omniFail("invalid_request") // the personal identity has no presence
+	case "hello", "register_agent", "handoff", "space_work":
+		return nil, omniFail("invalid_request") // a personal identity has no presence
+	case "bye":
+		if device {
+			return nil, omniFail("invalid_request")
+		}
+		a, f := omniSession(s, id)
+		if f != nil {
+			return nil, f
+		}
+		if err := s.app.RunInTransaction(func(tx core.App) error { return omniMarkSessionClosed(tx, a, time.Now()) }); err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		return map[string]any{"id": a.Id}, nil
 	}
-	_, f := omniEnsureImplicit(s, id, "Personal agent", "mm/personal")
-	return f
+	if device {
+		_, f := omniEnsureImplicit(s, id, "Personal agent", "mm/personal", "")
+		return nil, f
+	}
+	folder, _ := personal["folder"].(string)
+	if !omniStringIs(omniLabel)(folder) {
+		folder = ""
+	}
+	_, f := omniEnsureImplicit(s, id, "Personal agent", omniPersonalSessionClient, folder)
+	return nil, f
+}
+
+const omniPersonalMeta = "megamind/personal"
+const omniPersonalSessionClient = "mm/personal-session"
+
+// omniPersonalSessionRow is a session identity of omniPersonalCaller: it
+// receives the replies to what it sent, unlike the other mcp rows.
+func omniPersonalSessionRow(a *core.Record) bool {
+	return a != nil && a.GetString("harness") == omniImplicitHarness && a.GetString("client") == omniPersonalSessionClient
+}
+
+// omniPersonalLabel is a session's label as viewer sees it: the owner also
+// sees the folder of a personal session identity.
+func omniPersonalLabel(a *core.Record, viewer string) string {
+	label := a.GetString("label")
+	if omniPersonalSessionRow(a) && viewer != "" && viewer == a.GetString("owner") && a.GetString("cwd") != "" {
+		label += " · " + a.GetString("cwd")
+	}
+	return label
+}
+
+// omniOwnPersonalThread: the owner answers, from another session or the
+// Duet, a thread one of their personal sessions opened. The reply returns to
+// that personal session (omniReplyDestination) without a receipt: the owner
+// is its author.
+func omniOwnPersonalThread(s omniScope, parent *core.Record) bool {
+	if parent.GetString("from_owner") != s.user.Id {
+		return false
+	}
+	a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": parent.GetString("from_session")})
+	return err == nil && omniPersonalSessionRow(a) && a.GetString("owner") == s.user.Id
 }

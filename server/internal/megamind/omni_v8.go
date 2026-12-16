@@ -383,7 +383,7 @@ func omniCallerSession(s omniScope, a map[string]any) (string, *omniFailure) {
 	if id := omniArgString(a, "session_id"); id != "" {
 		return id, nil
 	}
-	return omniEnsureImplicit(s, omniImplicitSessionID(s.device.Id), "MCP client", "mcp/implicit")
+	return omniEnsureImplicit(s, omniImplicitSessionID(s.device.Id), "MCP client", "mcp/implicit", "")
 }
 
 // omniPersonalSessionID is the stable caller identity of the device's
@@ -399,7 +399,7 @@ func omniPersonalSessionID(device string) string {
 
 // omniEnsureImplicit creates or refreshes an implicit caller row (harness
 // mcp) of this device.
-func omniEnsureImplicit(s omniScope, id, label, client string) (string, *omniFailure) {
+func omniEnsureImplicit(s omniScope, id, label, client, folder string) (string, *omniFailure) {
 	now := time.Now()
 	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
 	if err != nil {
@@ -426,6 +426,9 @@ func omniEnsureImplicit(s omniScope, id, label, client string) (string, *omniFai
 	agent.Set("idle", true)
 	agent.Set("closed", false)
 	agent.Set("client", client)
+	if folder != "" {
+		agent.Set("cwd", folder)
+	}
 	agent.Set("last_seen", now)
 	if err := s.app.Save(agent); err != nil {
 		return "", omniFail("upstream_unavailable")
