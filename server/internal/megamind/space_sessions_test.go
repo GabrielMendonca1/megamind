@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
@@ -274,4 +275,34 @@ func TestSpaceSessionsListedWhenEnabled(t *testing.T) {
 	}
 	require.Contains(t, names, "space_work")
 	require.Contains(t, names, "space_work_list")
+}
+
+func TestSpaceListLastActive(t *testing.T) {
+	t.Setenv("MEGAMIND_SPACE_SESSIONS", "1")
+	a, owner, member, _, sp1, sp2 := spaceSessionsFixture(t)
+	active := func(id string) time.Time {
+		at, err := time.Parse(time.RFC3339, omniJSON(t, a.request("GET", "/api/omni/person/spaces/"+id, owner, nil), 200)["last_active_at"].(string))
+		require.NoError(t, err)
+		return at
+	}
+	created := active(sp2)
+	require.False(t, created.IsZero())
+	stale := time.Now().Add(-10 * 24 * time.Hour)
+	// created is an autodate: only SQL can move it back.
+	_, err := a.app.DB().NewQuery("UPDATE mm_spaces SET created = {:at}").Bind(dbx.Params{"at": stale.UTC().Format("2006-01-02 15:04:05.000Z")}).Execute()
+	require.NoError(t, err)
+	require.WithinDuration(t, stale, active(sp2), 2*time.Second)
+
+	// A message in its conversation counts as use.
+	omniJSON(t, a.request("POST", "/api/omni/person/messages", member, map[string]any{"to": "space:" + sp1, "body": "still here"}), 200)
+	require.WithinDuration(t, time.Now(), active(sp1), time.Minute)
+	require.WithinDuration(t, stale, active(sp2), 2*time.Second)
+
+	// So does a session linked to it.
+	a.tool(t, owner, "hello", spaceHello(uuid.NewString(), "beta", map[string]any{"space_id": sp2}))
+	require.WithinDuration(t, time.Now(), active(sp2), time.Minute)
+	items := omniJSON(t, a.request("GET", "/api/omni/person/spaces", owner, nil), 200)["items"].([]any)
+	for _, it := range items {
+		require.NotEmpty(t, it.(map[string]any)["last_active_at"])
+	}
 }
