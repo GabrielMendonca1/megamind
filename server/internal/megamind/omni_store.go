@@ -387,6 +387,9 @@ func omniDispatch(s omniScope, name string, args map[string]any) (any, *omniFail
 	if v := args["v7"]; v != nil && (name == "read" || name == "who" || name == "reply") {
 		return omniV7CollabTool(s, name, v)
 	}
+	if isSpaceTool(name) {
+		return omniSpaceTool(s, name, args)
+	}
 	switch name {
 	case "session_open", "session_close", "session_transcript", "operator_command_status":
 		return omniOperatorCommand(s, name, args)
