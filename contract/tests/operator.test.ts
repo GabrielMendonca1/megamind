@@ -96,7 +96,8 @@ test("commands are owner and device bound; open result links hello and transcrip
   expect(await status(readId)).toMatchObject({status:"done",result:{transcript}});
   const {command_id:closeId} = await ok(duet,"session_close",{session_id:launched});
   expect((await ok(pi,"inbox",{session_id:launched})).items).toContainEqual({kind:"control",action:"close",id:closeId,command_id:closeId,from_via:"oauth",from_owner_id:owner.id,from_self:true});
-  await failure(duet,"session_close",{session_id:launched},"conflict");
+  // A repeated close is the close in flight, never a conflict with the heartbeat.
+  expect((await ok(duet,"session_close",{session_id:launched})).command_id).toBe(closeId);
   await ok(pi,"command_result",{command_id:closeId,ok:true});
   const audit = (await hub.api("GET","/me/operator-audit?limit=100",{bearer:pi.bearer})).json.items;
   expect(audit).toContainEqual(expect.objectContaining({action:"session_close",ok:false,error_code:"forbidden",target_session:foreign}));
