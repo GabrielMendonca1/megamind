@@ -572,6 +572,8 @@ func omniChatResponse(app core.App, message *core.Record, woken []map[string]any
 			now := time.Now()
 			a, _ := omniFindPersonSession(app, message, wake.GetString("recipient"), "chat", wake.Id, now)
 			delivery = omniPersonDelivery(a, now)
+		} else if err == nil {
+			omniWithHeldReason(app, delivery, wake.GetString("recipient"), message.GetString("project"))
 		}
 	}
 	return map[string]any{"message_id": message.Id, "channel": message.GetString("channel"),

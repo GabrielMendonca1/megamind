@@ -295,13 +295,17 @@ func omniAddressDelivery(app core.App, r *core.Record) map[string]any {
 	switch value := r.GetString("to_value"); r.GetString("to_kind") {
 	case "actor":
 		a, _ = omniFindPersonSession(app, r, value, omniPersonRecordKind(r), r.Id, now)
-		return omniPersonDelivery(a, now)
+		return omniWithHeldReason(app, omniPersonDelivery(a, now), value, r.GetString("project"))
 	case "device":
 		a = omniDeviceSession(app, value, r.GetString("project"), now, true, omniStampedParts(r))
 	case "session":
 		a, _ = app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value})
 	}
 	delivery := omniDelivery(a, now)
+	if a != nil && r.GetString("to_kind") == "session" && omniDeadAgentSession(app, a, now) {
+		// Waiting for an heir in that project.
+		omniWithHeldReason(app, delivery, a.GetString("owner"), a.GetString("project"))
+	}
 	if a != nil && a.GetBool("hidden") {
 		delete(delivery, "session_id")
 		delete(delivery, "session_label")

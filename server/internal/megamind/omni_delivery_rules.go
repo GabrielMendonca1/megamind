@@ -368,3 +368,36 @@ func omniEndedSessionOwner(app core.App, session string, now time.Time) string {
 	}
 	return owner
 }
+
+// omniHeldReason says once, in the sender's receipt, why an item for owner in
+// project waits: "opening" (their desktop is opening a session there),
+// "not_mapped" (their app is online but does not map the project) or
+// "no_device" (no app of theirs that can open sessions is online).
+func omniHeldReason(app core.App, owner, project string, now time.Time) string {
+	target := "home"
+	if !omniUnscopedProject(project) {
+		target = "project:" + project
+	}
+	online := false
+	for _, a := range omniRecentSessions(app, owner, now) {
+		if !directoryDesktopPresence(a, now) || !directoryAdvertises(a) {
+			continue
+		}
+		online = true
+		if omniDesktopMapsProject(a, target) {
+			return "opening"
+		}
+	}
+	if online {
+		return "not_mapped"
+	}
+	return "no_device"
+}
+
+// omniWithHeldReason adds the reason to a held delivery (strict addressing).
+func omniWithHeldReason(app core.App, delivery map[string]any, owner, project string) map[string]any {
+	if delivery["state"] == "held" && owner != "" && omniStrictAddressing() {
+		delivery["reason"] = omniHeldReason(app, owner, project, time.Now())
+	}
+	return delivery
+}

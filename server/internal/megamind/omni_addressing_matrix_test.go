@@ -162,6 +162,8 @@ func TestAddressingOpensSessionInProject(t *testing.T) {
 
 	// T9: the only desktop does not map x: nothing opens, nobody gets it.
 	held, _ := a.v8(t, gabriel, "send", map[string]any{"session_id": g, "to": "@enzo", "body": "for x"})
+	raw := a.tool(t, gabriel, "send", map[string]any{"session_id": g, "to": "@enzo", "body": "for x, legacy", "request_id": omniUUIDn(803)})
+	require.Equal(t, "not_mapped", raw["delivery"].(map[string]any)["reason"], "the sender is told why it waits")
 	require.Empty(t, matrixCommands(t, a, enzo))
 	require.Empty(t, matrixInbox(t, a, enzo, ey))
 
@@ -174,7 +176,7 @@ func TestAddressingOpensSessionInProject(t *testing.T) {
 	require.Equal(t, "inbox_open", commands[0]["kind"])
 	require.Equal(t, "project:x", args["target"])
 	omniHello(t, a, enzo, map[string]any{"session_id": opened, "label": "Opened in x", "harness": "pi", "project_id": "x", "agent_protocol": "v7", "spawn_command": commands[0]["id"], "last_input_at": nil})
-	require.ElementsMatch(t, []string{held["id"].(string), next["id"].(string)}, matrixInbox(t, a, enzo, opened))
+	require.ElementsMatch(t, []string{held["id"].(string), raw["id"].(string), next["id"].(string)}, matrixInbox(t, a, enzo, opened))
 	require.Empty(t, matrixInbox(t, a, enzo, ey))
 }
 
@@ -230,6 +232,12 @@ func TestAddressingReplyToEndedOrigin(t *testing.T) {
 	_, to = matrixStored(t, a, "mm_messages", direct)
 	require.Contains(t, []string{heir, opened}, to)
 	require.NotEqual(t, other, to)
+	// The sender's receipt says where it went.
+	explicit := a.tool(t, enzo, "send", map[string]any{"session_id": e, "to": origin, "body": "to the ended id", "request_id": omniUUIDn(802)})
+	woke := explicit["woke"].([]any)
+	require.Len(t, woke, 1)
+	require.Equal(t, false, explicit["held"])
+	require.Contains(t, []string{heir, opened}, woke[0].(map[string]any)["session_id"])
 
 	// MCP identities never receive: an address to one goes to the heir.
 	mcp := omniUUIDn(536)
