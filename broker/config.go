@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +32,7 @@ type config struct {
 	personal                                        connector
 	personalHub                                     int
 	redirects                                       map[string]bool
+	loopbackRedirects                               bool
 	companies                                       []company
 	remote                                          remoteConfig
 	trustedProxy                                    *net.IPNet
@@ -92,6 +94,7 @@ func loadConfig() (config, error) {
 		}
 		c.redirects[raw] = true
 	}
+	c.loopbackRedirects = os.Getenv("BROKER_LOOPBACK_REDIRECTS") == "1"
 	if raw := os.Getenv("BROKER_TRUSTED_PROXY_CIDR"); raw != "" {
 		_, c.trustedProxy, err = net.ParseCIDR(raw)
 		if err != nil {
@@ -188,4 +191,27 @@ func decodeJSONFromString(raw string, out any) error {
 		return errors.New("JSON extra")
 	}
 	return nil
+}
+
+// redirectAllowed accepts the configured redirects and, with
+// BROKER_LOOPBACK_REDIRECTS=1, a native client's loopback callback
+// (http://localhost:<port>/callback, RFC 8252 §7.3), the form Claude Code
+// uses. PKCE is mandatory for every client, so a code sent to a loopback
+// address is useless to anyone but the app that started the flow.
+func (c config) redirectAllowed(raw string) bool {
+	if c.redirects[raw] {
+		return true
+	}
+	if !c.loopbackRedirects {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/callback" {
+		return false
+	}
+	if host := u.Hostname(); host != "localhost" && host != "127.0.0.1" {
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port >= 1024 && port <= 65535 && u.Host == u.Hostname()+":"+u.Port()
 }

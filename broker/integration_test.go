@@ -552,7 +552,7 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 	if _, exists := catalog.Tools[4].Schema.Properties["empresa"]; !exists {
 		t.Fatal("time_report modifica dados e deve usar uma empresa")
 	}
-	if len(catalog.Tools) != 8 || catalog.Tools[0].Name != "empresas" || catalog.Tools[1].Name != "projects_list" || !slices.Equal(catalog.Tools[2].Schema.Properties["empresa"].Enum, []string{"arca", "omni"}) || slices.Contains(catalog.Tools[2].Schema.Required, "empresa") {
+	if len(catalog.Tools) != 9 || catalog.Tools[8].Name != awaitToolName || catalog.Tools[0].Name != "empresas" || catalog.Tools[1].Name != "projects_list" || !slices.Equal(catalog.Tools[2].Schema.Properties["empresa"].Enum, []string{"arca", "omni"}) || slices.Contains(catalog.Tools[2].Schema.Required, "empresa") {
 		t.Fatalf("unexpected tools/list: %+v", catalog)
 	}
 	_ = mcp("tools/list", "")

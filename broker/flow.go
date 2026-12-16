@@ -83,7 +83,7 @@ func (b *broker) authorize(w http.ResponseWriter, r *http.Request) {
 		oauthErrorReason(w, 400, "invalid_request", "authorize:bad_client_id")
 		return
 	}
-	if !b.redirects[q.Get("redirect_uri")] {
+	if !b.redirectAllowed(q.Get("redirect_uri")) {
 		oauthErrorReason(w, 400, "invalid_request", "authorize:redirect_not_allowed")
 		return
 	}

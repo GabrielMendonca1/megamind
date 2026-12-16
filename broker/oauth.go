@@ -109,7 +109,7 @@ func (b *broker) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, uri := range in.Redirects {
-		if !b.redirects[uri] {
+		if !b.redirectAllowed(uri) {
 			oauthErrorReason(w, 400, "invalid_redirect_uri", "register:redirect_not_allowed")
 			return
 		}
@@ -236,7 +236,7 @@ func (b *broker) token(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *broker) redeem(ctx context.Context, client, code, redirectURI, verifier string) (tokens, error) {
-	if !secretPattern.MatchString(code) || !verifierPattern.MatchString(verifier) || !b.redirects[redirectURI] {
+	if !secretPattern.MatchString(code) || !verifierPattern.MatchString(verifier) || !b.redirectAllowed(redirectURI) {
 		return tokens{}, invalidGrant
 	}
 	tx, err := b.db.BeginTx(ctx, nil)
