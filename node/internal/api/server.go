@@ -199,6 +199,16 @@ func (s *Server) Handler() http.Handler {
 		defer cancel()
 		writeJSON(w, 200, e.DuetStatus(ctx))
 	})
+	m.HandleFunc("DELETE /v1/integrations/duet", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		st, err := e.DuetDisconnect(ctx)
+		out := map[string]any{"status": st}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+		writeJSON(w, 200, out)
+	})
 	m.Handle("/mcp", &mcp.Server{
 		Local: mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
 		Companies: func() []string {

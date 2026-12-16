@@ -3,41 +3,43 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"time"
+
+	"megamind/node/internal/remote"
 )
 
 // Duet integration: the Claude Duet reaches Megamind through the broker's
-// "Megamind" connector. It acts as the owner in a company only with the
-// owner grant the person approves on that hub; the grant expires (90 days)
-// and is renewed on the hub's consent page.
+// "Megamind" connector. Connecting it (OAuth with the owner's own login on
+// each hub) is the consent: the hub records an owner grant with no expiry,
+// and the Duet acts as the owner there until the owner disconnects. The
+// personal area (the Megamind account) is linked on the site.
 
 // DuetConnector is the public address of the Megamind connector.
 const DuetConnector = "https://mainframe.ogtecnologia.com.br/megamind/mcp"
 
-// ownerConsentPath is the hub's owner-consent page (server
-// omniOwnerConsentPagePath), on the hub origin.
-const ownerConsentPath = "/static/owner-consent"
-
-type DuetGrant struct {
-	Company   string    `json:"company"`
-	Name      string    `json:"name"`
-	Client    string    `json:"client,omitempty"`
-	State     string    `json:"state"` // active, expiring, expired, revoked, none, unavailable
-	ExpiresAt time.Time `json:"expires_at,omitzero"`
-	DaysLeft  int       `json:"days_left,omitempty"`
-	RenewURL  string    `json:"renew_url"`
+// DuetCompany is the Duet link with one company.
+type DuetCompany struct {
+	Company string `json:"company"`
+	Name    string `json:"name"`
+	State   string `json:"state"` // connected, not_connected, unavailable
+	grants  []string
 }
 
 type DuetStatus struct {
-	Connector string      `json:"connector"`
-	Grants    []DuetGrant `json:"grants"`
+	Connector string        `json:"connector"`
+	Companies []DuetCompany `json:"companies"`
+	// Account is the link of the personal area: connected, not_connected or
+	// unknown (signed out, or a site without the route).
+	Account string `json:"account"`
 }
 
 func duetConnector() string {
@@ -47,9 +49,10 @@ func duetConnector() string {
 	return DuetConnector
 }
 
-// DuetStatus reads the owner grants of every enrolled company.
+// DuetStatus reads the owner grants of every enrolled company and the
+// account link.
 func (e *Engine) DuetStatus(ctx context.Context) DuetStatus {
-	out := DuetStatus{Connector: duetConnector(), Grants: []DuetGrant{}}
+	out := DuetStatus{Connector: duetConnector(), Companies: []DuetCompany{}, Account: "unknown"}
 	e.mu.Lock()
 	account := e.st.Active
 	e.mu.Unlock()
@@ -60,74 +63,145 @@ func (e *Engine) DuetStatus(ctx context.Context) DuetStatus {
 			continue
 		}
 		wg.Go(func() {
-			g := e.duetGrant(ctx, account, c)
+			d := e.duetCompany(ctx, account, c)
 			mu.Lock()
-			out.Grants = append(out.Grants, g)
+			out.Companies = append(out.Companies, d)
 			mu.Unlock()
 		})
 	}
+	wg.Go(func() {
+		state := e.duetAccount(ctx)
+		mu.Lock()
+		out.Account = state
+		mu.Unlock()
+	})
 	wg.Wait()
-	sort.Slice(out.Grants, func(i, j int) bool { return out.Grants[i].Company < out.Grants[j].Company })
+	sort.Slice(out.Companies, func(i, j int) bool { return out.Companies[i].Company < out.Companies[j].Company })
 	return out
 }
 
-func (e *Engine) duetGrant(ctx context.Context, account string, c CompanyView) DuetGrant {
-	g := DuetGrant{Company: c.Slug, Name: c.Name, State: "unavailable", RenewURL: strings.TrimRight(c.Origin, "/") + ownerConsentPath}
+func (e *Engine) duetCompany(ctx context.Context, account string, c CompanyView) DuetCompany {
+	d := DuetCompany{Company: c.Slug, Name: c.Name, State: "unavailable"}
 	lease, err := e.OpenHubProxy(ctx, account, c.Slug)
 	if err != nil {
-		return g
+		return d
 	}
 	defer lease.Close()
-	req, err := http.NewRequest(http.MethodGet, lease.Company.API()+"/me/operator-grants", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, lease.Company.API()+"/me/operator-grants", nil)
 	if err != nil {
-		return g
+		return d
 	}
 	resp, err := lease.Do(req)
 	if err != nil {
-		return g
+		return d
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return g
+		return d
 	}
 	var page struct {
 		Items []struct {
-			Client  string   `json:"client_label"`
+			ID      string   `json:"id"`
 			Scopes  []string `json:"scopes"`
-			Expires string   `json:"expires_at"`
 			Revoked string   `json:"revoked_at"`
-			Created string   `json:"created"`
 		} `json:"items"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&page) != nil {
-		return g
+		return d
 	}
-	now := e.opt.Now()
-	g.State = "none"
-	best := time.Time{}
+	// Any live owner grant is the Duet: owner is only granted to a connector
+	// the person authorized with their own login. The expiry is ignored:
+	// owner grants no longer expire (older hubs still write one).
+	d.State = "not_connected"
 	for _, item := range page.Items {
-		if !slices.Contains(item.Scopes, "owner") {
-			continue
-		}
-		expires, _ := time.Parse("2006-01-02 15:04:05.000Z", item.Expires)
-		state := "active"
-		switch {
-		case item.Revoked != "":
-			state = "revoked"
-		case !expires.After(now):
-			state = "expired"
-		case expires.Sub(now) < 14*24*time.Hour:
-			state = "expiring"
-		}
-		// Prefer a live grant, then the latest expiry.
-		live := state == "active" || state == "expiring"
-		bestLive := g.State == "active" || g.State == "expiring"
-		if g.State == "none" || live && !bestLive || live == bestLive && expires.After(best) {
-			g.State, g.Client, g.ExpiresAt, best = state, item.Client, expires, expires
+		if item.Revoked == "" && item.ID != "" && slices.Contains(item.Scopes, "owner") {
+			d.State = "connected"
+			d.grants = append(d.grants, item.ID)
 		}
 	}
-	if !g.ExpiresAt.IsZero() && g.ExpiresAt.After(now) {
-		g.DaysLeft = int(g.ExpiresAt.Sub(now).Hours() / 24)
+	return d
+}
+
+func (e *Engine) duetAccount(ctx context.Context) string {
+	t, err := e.siteTarget(ctx)
+	if err != nil {
+		return "unknown"
 	}
-	return g
+	connected, err := t.site.PersonalDuet(ctx, t.access)
+	switch {
+	case err != nil:
+		return "unknown"
+	case connected:
+		return "connected"
+	}
+	return "not_connected"
+}
+
+type siteTarget struct {
+	access string
+	site   *remote.Site
+}
+
+func (e *Engine) siteTarget(ctx context.Context) (siteTarget, error) {
+	e.mu.Lock()
+	account := e.st.Active
+	e.mu.Unlock()
+	if account == "" {
+		return siteTarget{}, ErrSignedOut
+	}
+	_, site, err := e.issuer()
+	if err != nil {
+		return siteTarget{}, err
+	}
+	access, err := e.accessToken(ctx, account)
+	if err != nil {
+		return siteTarget{}, err
+	}
+	return siteTarget{access: access, site: site}, nil
+}
+
+// DuetDisconnect revokes every live owner grant (the hub drops the
+// connector's link with it) and the account link, then reports the state.
+func (e *Engine) DuetDisconnect(ctx context.Context) (DuetStatus, error) {
+	e.mu.Lock()
+	account := e.st.Active
+	e.mu.Unlock()
+	st := e.DuetStatus(ctx)
+	var errs []error
+	for _, c := range st.Companies {
+		for _, id := range c.grants {
+			if err := e.revokeGrant(ctx, account, c.Company, id); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", c.Name, err))
+			}
+		}
+	}
+	if st.Account != "unknown" {
+		if t, err := e.siteTarget(ctx); err == nil {
+			if err := t.site.PersonalDuetForget(ctx, t.access); err != nil && remote.HTTPStatus(err) != http.StatusNotFound {
+				errs = append(errs, fmt.Errorf("Conta Megamind: %w", err))
+			}
+		}
+	}
+	return e.DuetStatus(ctx), errors.Join(errs...)
+}
+
+func (e *Engine) revokeGrant(ctx context.Context, account, slug, id string) error {
+	lease, err := e.OpenHubProxy(ctx, account, slug)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, lease.Company.API()+"/me/operator-grants/"+url.PathEscape(id), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := lease.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("hub answered %d", resp.StatusCode)
+	}
+	return nil
 }

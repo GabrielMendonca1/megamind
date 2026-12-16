@@ -90,6 +90,9 @@ type Server struct {
 	PersonalReports map[string]map[string]any
 	PersonalQueue   []map[string]any
 	PersonalResults map[string]map[string]any
+	// PersonalDuet is the Duet link of each account; nil answers 404 (a
+	// site without the route).
+	PersonalDuet map[string]bool
 	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
 	CompaniesStatus int
 	Projects        map[string][]map[string]any
@@ -351,6 +354,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		rest := strings.TrimPrefix(p, "/api/me/personal/")
 		switch {
+		case rest == "duet" && s.PersonalDuet == nil:
+			failw(w, 404, "not_found")
+		case rest == "duet" && r.Method == http.MethodGet:
+			reply(w, 200, map[string]any{"connected": s.PersonalDuet[a]})
+		case rest == "duet" && r.Method == http.MethodDelete:
+			delete(s.PersonalDuet, a)
+			w.WriteHeader(204)
 		case r.Method == http.MethodPut && strings.HasPrefix(rest, "devices/"):
 			var in map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&in)

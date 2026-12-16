@@ -89,3 +89,17 @@ func PersonalSessionID(device string) string {
 	h := hex.EncodeToString(sum[:16])
 	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
+
+// PersonalDuet reports whether the account is linked to the Duet connector.
+func (s *Site) PersonalDuet(ctx context.Context, access string) (bool, error) {
+	var out struct {
+		Connected bool `json:"connected"`
+	}
+	err := do(ctx, s.HTTP, request{url: s.Issuer + "/api/me/personal/duet", bearer: access, out: &out})
+	return out.Connected, err
+}
+
+// PersonalDuetForget revokes the Duet connector's link with the account.
+func (s *Site) PersonalDuetForget(ctx context.Context, access string) error {
+	return do(ctx, s.HTTP, request{method: http.MethodDelete, url: s.Issuer + "/api/me/personal/duet", bearer: access})
+}
