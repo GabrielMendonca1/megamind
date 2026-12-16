@@ -588,7 +588,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		case "bye":
 			d.Byes = append(d.Byes, rpc.Params.Arguments)
 		case "status":
-			if s.RequireStatusSession && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
+			if s.RequireStatusSession && rpc.Params.Arguments["session_id"] != personalSessionID(d.ID) && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": "not_found", "message": "No caller session with this id"}}
 				break
@@ -731,4 +731,12 @@ func (s *Server) ExpireAllAccess() {
 		g.expires = time.Now().Add(-time.Minute)
 		s.access[k] = g
 	}
+}
+
+// personalSessionID mirrors remote.PersonalSessionID (the hub derives the
+// same id); fake cannot import remote, whose tests import fake.
+func personalSessionID(device string) string {
+	sum := sha256.Sum256([]byte("megamind-mcp-personal:" + device))
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }

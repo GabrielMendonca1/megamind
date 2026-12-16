@@ -2,6 +2,8 @@ package remote
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -76,4 +78,14 @@ func (s *Site) PersonalResult(ctx context.Context, access, id string, ok bool, r
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// PersonalSessionID is the hub caller identity of a device's personal
+// sessions (folders outside company projects). The hub derives the same id
+// (server omniPersonalSessionID): it reaches the hub as the owner's agent,
+// never as the person at the desktop, and has no presence of its own.
+func PersonalSessionID(device string) string {
+	sum := sha256.Sum256([]byte("megamind-mcp-personal:" + device))
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }

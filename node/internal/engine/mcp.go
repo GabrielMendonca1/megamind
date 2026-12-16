@@ -79,24 +79,15 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 	}
 	if s.personal() {
 		// A personal session (no company project) never registers on a
-		// company hub, not even hidden: it calls as this device's own hub
-		// identity (its desktop presence session) and leaves no trace of
-		// itself there. Presence tools are refused instead of rewritten.
-		if presenceTool[p.Name] || inboxTool(p) || lease.dev == nil || lease.dev.Session == "" {
+		// company hub: it calls with the device's personal identity, which
+		// the hub labels as the owner's agent (never the person at the
+		// desktop), never lists and never routes to. Presence tools are
+		// refused instead of rewritten.
+		if presenceTool[p.Name] || inboxTool(p) || lease.dev == nil || lease.dev.DeviceID == "" {
 			lease.Close()
 			return nil, &remote.ToolError{Code: "personal_session", Result: personalSessionRefusal(slug)}
 		}
-		// The device presence is normally kept by its inbox runner; make
-		// sure the hub knows it before the first call.
-		if _, seen := e.features.get(s.account, slug); !seen {
-			payload, err := e.hub.CallTool(lease.ctx, lease.Company, lease.bearer, "hello", e.desktopHelloArgs(s.account, slug, lease.dev.Session))
-			if err != nil {
-				lease.Close()
-				return nil, err
-			}
-			e.features.set(s.account, slug, payload)
-		}
-		lease.asDevice = lease.dev.Session
+		lease.asDevice = remote.PersonalSessionID(lease.dev.DeviceID)
 		return lease, nil
 	}
 	if !s.selfPresence() && s.hubs[slug].state.State != "mirrored" {

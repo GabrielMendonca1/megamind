@@ -26,11 +26,8 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 		t.Fatalf("personal session opened as %+v", opened)
 	}
 	h.e.mu.Lock()
-	device := h.e.st.Accounts[accA].Devices["lumen"].Session
+	device := remote.PersonalSessionID(h.e.st.Accounts[accA].Devices["lumen"].DeviceID)
 	h.e.mu.Unlock()
-	if device == "" {
-		t.Fatal("device has no hub session")
-	}
 	args := map[string]json.RawMessage{"session_id": jsonString(id)}
 	reply, err := h.e.MCPHub(ctx, "lumen", "tools/call", mcp.CallParams{Name: "who", Arguments: args})
 	if err != nil || len(reply.Error) > 0 {
