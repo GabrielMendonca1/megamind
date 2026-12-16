@@ -38,7 +38,7 @@ func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (m
 		}
 	}
 
-	reply, err := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, method, params)
+	reply, err := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, method, lease.callParams(params))
 	var status mcp.HubHTTPError
 	if errors.As(err, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
 		e.hubDenied(lease.account, slug, lease.bearer)
@@ -77,6 +77,18 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		lease.Close()
 		return nil, mcp.ErrSessionClosed
 	}
+	if s.personal() {
+		// A personal session (no company project) never registers on a
+		// company hub, not even hidden: it calls as this device's own hub
+		// identity (its desktop presence session) and leaves no trace of
+		// itself there. Presence tools are refused instead of rewritten.
+		if presenceTool[p.Name] || inboxTool(p) || lease.dev == nil || lease.dev.Session == "" {
+			lease.Close()
+			return nil, &remote.ToolError{Code: "personal_session", Result: personalSessionRefusal(slug)}
+		}
+		lease.asDevice = lease.dev.Session
+		return lease, nil
+	}
 	if !s.selfPresence() && s.hubs[slug].state.State != "mirrored" {
 		err := e.sendSessionPresence(lease.ctx, s, slug, cred, false, s.hubs[slug].registered)
 		s.recordHello(slug, err)
@@ -86,4 +98,51 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		}
 	}
 	return lease, nil
+}
+
+// presenceTool are hub tools that register, describe or end the calling
+// session itself. A personal session has no presence on a company hub.
+var presenceTool = map[string]bool{"hello": true, "bye": true, "register_agent": true, "space_work": true, "handoff": true}
+
+// inboxTool reports calls that would read or confirm the device's own inbox
+// if they ran under its identity. A personal session has no company inbox.
+func inboxTool(p mcp.CallParams) bool {
+	switch p.Name {
+	case "acknowledge", "await", "inbox", "command_result":
+		return true
+	case "read":
+		return len(p.Arguments["with"]) == 0 && len(p.Arguments["view"]) == 0 && len(p.Arguments["id"]) == 0
+	}
+	return false
+}
+
+// personal reports whether the session belongs to no company: its folder is
+// not a company project. The caller holds s.op or reads immutable fields.
+func (s *localSessionState) personal() bool {
+	return s.company == "" && !s.selfPresence()
+}
+
+func personalSessionRefusal(slug string) json.RawMessage {
+	text := "This is a personal session: it has no presence on the " + slug + " hub. Start a session in a " + slug + " project folder to work there as a session."
+	out, _ := json.Marshal(map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": text}}, "structuredContent": map[string]string{"code": "personal_session", "message": text}})
+	return out
+}
+
+// callParams substitutes the device identity for the caller's session id
+// when the lease acts as the device (see mcpLease). Other params pass as is.
+func (p *HubProxy) callParams(params any) any {
+	if p == nil || p.asDevice == "" {
+		return params
+	}
+	call, ok := params.(mcp.CallParams)
+	if !ok {
+		return params
+	}
+	out := cloneCallParams(call)
+	if out.Arguments == nil {
+		out.Arguments = map[string]json.RawMessage{}
+	}
+	id, _ := json.Marshal(p.asDevice)
+	out.Arguments["session_id"] = id
+	return out
 }

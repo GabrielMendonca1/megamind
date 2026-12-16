@@ -620,7 +620,7 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.
 	if lease, err := e.mcpLease(ctx, entry.item.Company, "tools/call", entry.call); err == nil {
 		defer lease.Close()
 		call := func(p mcp.CallParams) (json.RawMessage, error) {
-			reply, callErr := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", p)
+			reply, callErr := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", lease.callParams(p))
 			var status mcp.HubHTTPError
 			if errors.As(callErr, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
 				e.hubDenied(lease.account, entry.item.Company, lease.bearer)
