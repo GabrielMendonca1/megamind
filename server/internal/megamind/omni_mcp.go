@@ -292,7 +292,12 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		if omniTools[params.Name].write && omniWriteCarriesSecret(params.Name, params.Arguments) {
 			return answer(nil, omniFail("secret_detected"))
 		}
-		payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) { return omniDispatch(work, params.Name, params.Arguments) })
+		payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
+			if f := omniPersonalCaller(work, params.Name, params.Arguments); f != nil {
+				return nil, f
+			}
+			return omniDispatch(work, params.Name, params.Arguments)
+		})
 		if f != nil && (f.Code == "not_a_member" || f.Code == "unauthenticated") {
 			return omniWriteError(e, f)
 		}
@@ -314,7 +319,12 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	}
 	var after []func(core.App)
 	s.after = &after
-	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) { return tool.run(work, params.Arguments) })
+	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
+		if f := omniPersonalCaller(work, params.Name, params.Arguments); f != nil {
+			return nil, f
+		}
+		return tool.run(work, params.Arguments)
+	})
 	s.after = nil
 	for _, fn := range after {
 		fn(e.App)
