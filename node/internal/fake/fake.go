@@ -56,10 +56,10 @@ type Server struct {
 	// codes waiting for /token
 	codes map[string]codeGrant
 	// refresh token -> account; spent tokens are remembered for reuse detection
-	refresh  map[string]string
-	spent    map[string]bool
+	refresh map[string]string
+	spent   map[string]bool
 	// spentBy remembers whose spent token it was (RevokeFamilyOnReuse).
-	spentBy map[string]string
+	spentBy  map[string]string
 	access   map[string]accessGrant
 	Reused   int
 	Devices  map[string]*Device // by hash
