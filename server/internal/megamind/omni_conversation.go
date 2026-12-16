@@ -244,6 +244,10 @@ func omniSendWoke(app core.App, item any, target *omniTarget, project string, no
 	if target.kind == "device" {
 		return omniWoke(omniDeviceSession(app, target.deviceID, project, now, stamped, stamped), now)
 	}
+	if delivery, _ := payload["delivery"].(map[string]any); omniArgString(delivery, "session_id") != "" && omniArgString(delivery, "session_id") != target.agent.GetString("session_id") {
+		// An ended session's item went to its heir: report where it went.
+		return omniDeliveryWoke(payload)
+	}
 	return omniWoke(target.agent, now)
 }
 
