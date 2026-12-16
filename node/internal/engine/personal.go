@@ -335,10 +335,14 @@ func (e *Engine) personalStop(ctx context.Context, id string, s *localSessionSta
 	if res, ok := e.runners.offer(ctx, event.ID, "device_command", "close", event, 20*time.Second); ok && res.OK {
 		return map[string]any{"closed": true, "by": "desktop"}, ""
 	}
-	// A Desk terminal or an Agent mm started headless (session_lineage.go).
-	e.classifySessions(ctx, true)
-	if e.closeAgent(ctx, s, "closed") == nil {
-		return map[string]any{"closed": true, "by": "mm"}, ""
+	// An Agent mm started (open command): its Desk terminal, or headless
+	// (session_lineage.go). A session the person opened is closed only by
+	// the Desktop above.
+	if s.in.Command != "" {
+		e.classifySessions(ctx, true)
+		if e.closeAgent(ctx, s, "closed") == nil {
+			return map[string]any{"closed": true, "by": "mm"}, ""
+		}
 	}
 	if e.opt.Launcher != nil && s.in.PID > 1 && !s.birth.IsZero() {
 		if err := e.opt.Launcher.Stop(ctx, s.in.PID, s.birth); err == nil {
