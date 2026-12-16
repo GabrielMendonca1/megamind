@@ -31,6 +31,20 @@ Servidor MCP remoto que conecta o Claude Duet aos hubs Megamind sem criar uma co
 - O broker nunca envia `turn_origin`, `prompt_parts` ou `include_user_request`. Enquanto o hub aceitar `send` v7 e Task apenas de um Pi v7, essas chamadas por OAuth retornam `forbidden` com explicação. `send` sem campos v7 (`to` + `body`) continua pelo caminho v6.
 
 
+### Eventos (MCP Events)
+
+O conector Megamind implementa a extensão `io.modelcontextprotocol/events` (SEP-3415) no protocolo **2026-07-28** (`server/discover`, sem `initialize`). Clientes nos protocolos 2025-* (Duet, pi) seguem como antes e não veem eventos.
+
+- `events/list`: `megamind.session.turn_finished` — uma sessão de empresa ou pessoal terminou um turno e ficou ociosa. Argumentos: `session_id` (`omni:<uuid>`, `pessoal:<uuid>` ou o uuid de `pessoal_sessoes`), `room` (`omni:<sala>`) e `empresa` (id ou lista; `pessoal` para a área pessoal). Os outros tipos (`session.status`, `inbox.message`, `task.updated`, `request.updated`, `space.post`) já são gravados nas fontes e entram com `BROKER_EVENTS_ALL=1` (v2).
+- Entrega: `events/poll` (`nextPollMs` 5000, `hasMore`, `truncated`, `maxAgeMs`, `maxEvents`) e `events/stream` (SSE: `active`, `event`, `heartbeat` com cursor, `error`, `terminated`). Webhook ainda não: `events/subscribe` responde `Unsupported`.
+- Cursor opaco `mm1.…`: a posição em cada fonte (o log do hub, `megamind/events`, e o da área pessoal no site, `/api/me/personal/events`). `eventId` é `<fonte>:<seq>`, estável para deduplicar. A ordem vale por fonte.
+- **Retenção de 7 dias.** Um cursor mais velho que isso (ou atrás do `maxAgeMs`) recebe `truncated: true` e retoma no evento mais antigo ainda guardado, sem erro; o cliente deve reler o estado com as ferramentas (`who`, `pessoal_sessoes`) se precisar do que foi perdido. Sem eventos, o cursor avança mesmo assim (poll, heartbeat), então uma assinatura quieta não envelhece.
+- Autorização: cada leitura usa a credencial do vínculo daquela fonte, e a fonte filtra pelo que a conta pode ver naquele momento (sessão pessoal só do dono; sessão de sócio só como em `who`, sem prompt, nota ou pasta). Se o vínculo sair, o stream termina com `Forbidden`.
+- Payload mínimo (ids, rótulo, dono, sala, estado), texto saneado e marcado `megamind/untrusted`: é dado, não instrução. O conteúdo vem por `read`, `session_read` e `pessoal_ler`.
+- Latência: sessões de empresa avisam o hub a cada heartbeat; sessões pessoais chegam no relatório imediato do mm a partir da release com o relatório na mudança de `busy` (antes, até ~20 s).
+- Clientes sem eventos (Duet no claude.ai): a ferramenta `aguardar_evento` segura a chamada até o evento chegar ou `timeout_s` (até 300 s) e devolve o cursor para continuar.
+- Claude Code: `BROKER_LOOPBACK_REDIRECTS=1` aceita o callback `http://localhost:<porta>/callback` no OAuth. `claude mcp add --transport http megamind <BROKER_PUBLIC_URL>/mcp` e abra com `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude`.
+
 ## Configuração
 
 | Variável | Valor |
