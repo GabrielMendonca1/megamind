@@ -478,7 +478,7 @@ var omniTools = map[string]omniTool{
 		{"ttl_hours", false, omniInt(1, 168), "integer"}}},
 	"request_update": {write: true, desc: "Answer a received request (accept, decline, progress, finish).", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"}, {"id", true, omniArgRecordID, "string"},
-		{"status", true, omniEnum("accepted", "declined", "in_progress", "done", "failed"), "string"},
+		{"status", true, omniEnum("accepted", "declined", "in_progress", "done", "failed", "cancelled"), "string"},
 		{"result", false, omniArgResult, "string"}}},
 	"requests_list": {desc: "List requests addressed to this session (inbox) or created by it (outbox).", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"}, {"box", true, omniEnum("inbox", "outbox"), "string"},
@@ -535,7 +535,7 @@ var omniTools = map[string]omniTool{
 		{"cursor", false, omniArgCursor, "string"}, {"since", false, omniArgChatSince, "string"}, {"limit", false, omniArgLimit, "integer"}}},
 	"reply": {write: true, desc: "Answer a question you received (accept, decline, progress, finish).", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"}, {"id", true, omniArgRecordID, "string"},
-		{"status", true, omniEnum("accepted", "declined", "in_progress", "done", "failed"), "string"},
+		{"status", true, omniEnum("accepted", "declined", "in_progress", "done", "failed", "cancelled"), "string"},
 		{"result", false, omniArgResult, "string"}}},
 	"bye": {write: true, desc: "End this session with a summary of what it was doing.", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"},

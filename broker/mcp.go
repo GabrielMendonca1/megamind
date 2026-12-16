@@ -255,10 +255,18 @@ func readHubToolError(result map[string]any, prefix string) (hubToolError, bool)
 	}
 	first, _ := blocks[0].(map[string]any)
 	text, _ := first["text"].(string)
+	type fix struct {
+		Field    string   `json:"field"`
+		Expected string   `json:"expected"`
+		Hint     string   `json:"hint"`
+		Allowed  []string `json:"allowed"`
+	}
 	var envelope struct {
 		Error struct {
 			Code    string  `json:"code"`
 			Message *string `json:"message"`
+			fix
+			Detail json.RawMessage `json:"detail"`
 		} `json:"error"`
 	}
 	if first["type"] != "text" || json.Unmarshal([]byte(text), &envelope) != nil || envelope.Error.Message == nil {
@@ -272,6 +280,20 @@ func readHubToolError(result map[string]any, prefix string) (hubToolError, bool)
 	problem := hubToolError{Code: code, Message: sanitizeHubToolMessage(*envelope.Error.Message)}
 	if problem.Message == "" {
 		problem.Message = fallback
+	}
+	// Say what to pass: the field, what it accepts, the allowed next states.
+	var detail fix
+	_ = json.Unmarshal(envelope.Error.Detail, &detail) // a free-text detail is not shown
+	for _, f := range []fix{envelope.Error.fix, detail} {
+		if f.Field != "" && f.Expected != "" && !strings.Contains(problem.Message, f.Expected) {
+			problem.Message += " Campo " + sanitizeHubToolMessage(f.Field) + ": " + sanitizeHubToolMessage(f.Expected) + "."
+		}
+		if len(f.Allowed) > 0 && !strings.Contains(problem.Message, "Allowed") {
+			problem.Message += " Permitidos: " + sanitizeHubToolMessage(strings.Join(f.Allowed, ", ")) + "."
+		}
+		if f.Hint != "" && !strings.Contains(problem.Message, f.Hint) {
+			problem.Message += " " + sanitizeHubToolMessage(f.Hint)
+		}
 	}
 	// Bound the displayed error, including the optional company and code.
 	limit := 300 - len([]rune(prefix+problem.Code+" — "))

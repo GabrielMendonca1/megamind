@@ -1218,6 +1218,25 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 			// belong to its recipient, regardless of the session's project.
 			addressed = r.GetString("to_value") == s.user.Id && agent.GetString("owner") == s.user.Id
 		}
+		by := omniRequestHandler{session: agent.GetString("session_id"), senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
+		sender := r.GetString("from_owner") == s.user.Id
+		if status == "cancelled" || !addressed && sender {
+			// The sender may only cancel; the recipient answers.
+			if !sender || status != "cancelled" {
+				// forbidden, as before (no detail): the sender does not answer
+				// its own request, the recipient does not cancel it.
+				failure = &omniFailure{Code: "forbidden", Message: "Only the sender cancels a request (status cancelled); the recipient answers it (" + strings.Join(omniRequestTransitions[r.GetString("status")], ", ") + ")."}
+				return nil
+			}
+			failure = omniRequestCancel(tx, r, result, by)
+			if failure != nil && failure.Code == "upstream_unavailable" {
+				return failure
+			}
+			if failure == nil {
+				request = r
+			}
+			return nil
+		}
 		if !addressed {
 			failure = omniFail("forbidden")
 			return nil

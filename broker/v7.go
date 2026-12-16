@@ -145,45 +145,52 @@ func v7FollowTool(ids []string) map[string]any {
 		}}}
 }
 
-// withV7Arguments adds the model-facing v7 arguments to the hub's v6 schema of
-// one tool, before the broker's own per-company arguments are added.
+// withV7Arguments replaces the hub's v6 schema of read, who and send by the
+// one model-facing v7 contract (one tool per thing: no legacy variant). Other
+// tools keep the hub schema.
 func withV7Arguments(name string, schema map[string]any, collab, eligible bool) string {
 	props := schemaProperties(schema)
 	if props == nil {
 		return ""
 	}
+	replace := func(next map[string]any) {
+		for key := range props {
+			delete(props, key)
+		}
+		for key, value := range next {
+			props[key] = value
+		}
+		schema["required"] = []any{}
+	}
+	session := str("ID de uma sessão sua nesta empresa (aceita empresa:id)." + sessionDefaultHint)
 	switch {
 	case name == "read" && collab:
-		props["view"] = map[string]any{"type": "string", "enum": []string{"inbox", "rooms", "room", "thread", "board"}, "description": "Visão v7: inbox, rooms, room (mensagens raiz), thread ou board (Tasks). Não consome o inbox."}
-		props["id"] = str("Para view room: a room; para board: a room (opcional, sem ela todas); para view thread: " + v7Ref)
-		props["next"], props["limit"] = v7Next, v7Limit
-		if props["session_id"] != nil {
-			schema["required"] = without(schema["required"], "session_id")
-		}
-		return " Com view ou next usa o Megamind v7 em uma empresa e pagina por `next`; sem eles, a leitura legada agregada."
+		replace(map[string]any{
+			"view": map[string]any{"type": "string", "enum": []string{"inbox", "rooms", "room", "thread", "board"}, "description": "inbox (padrão; não consome), rooms, room (mensagens raiz, das mais novas para trás), thread (em ordem) ou board (Tasks)."},
+			"id":   str("Para view room: a room; para board: a room (opcional, sem ela todas); para view thread: " + v7Ref),
+			"next": v7Next, "limit": v7Limit, "session_id": session,
+		})
+		return " Sem empresa indicada, consulta todas as empresas vinculadas; cada uma devolve seu `next` em next_por_empresa."
 	case name == "who" && collab:
-		props["session_id"] = str(v7SessionID)
-		props["room"] = str("Room (projeto) para filtrar (v7).")
-		props["next"], props["limit"] = v7Next, v7Limit
-		return " Com session_id, room, limit ou next usa o Megamind v7 em uma empresa e pagina por `next`."
-	case name == "send":
-		if props["request_id"] != nil {
-			schema["required"] = without(schema["required"], "request_id")
-			props["request_id"] = str("UUID de idempotência. Opcional: o broker gera um.")
-		}
-		if !eligible {
-			return ""
-		}
-		props["v7"] = map[string]any{"type": "boolean", "description": "Use true para enviar via v7 mesmo com apenas to e body (exige o Duet conectado como dono nesta empresa)."}
-		props["session_id"] = str("ID da sua sessão nesta empresa. Opcional em v7: por padrão usa a sessão do broker.")
-		schema["required"] = without(schema["required"], "session_id")
-		props["to"] = str("Destino: @handle, #canal, session:<id> ou device:<id> (aceita prefixo da empresa).")
-		props["thread"] = str("Responder dentro da thread (v7). " + v7Ref)
-		props["reply_to"] = str("Responder a uma mensagem recebida (v7, use o reply_ref do inbox). " + v7Ref)
-		props["repo"] = str("Repositório (repo_key) da mensagem (v7).")
-		props["parts"], props["refs"] = v7Parts, v7Refs
-		schema["required"] = without(without(schema["required"], "to"), "body")
-		return " Com v7=true, thread, reply_to tipado, repo, parts ou refs usa o envio estruturado v7; informe to, thread ou reply_to e body ou parts."
+		replace(map[string]any{
+			"room": str("Room (projeto) para filtrar."), "next": v7Next, "limit": v7Limit, "session_id": session,
+		})
+		return " Mesmo formato em todas as empresas (items com actor e activity). Sem empresa indicada, consulta todas; cada uma devolve seu `next` em next_por_empresa."
+	case name == "send" && eligible:
+		replace(map[string]any{
+			"to":             str("Destino: @handle, #canal, session:<id> ou device:<id> (aceita prefixo da empresa)."),
+			"thread":         str("Responder dentro da thread. " + v7Ref),
+			"reply_to":       str("Responder a uma mensagem recebida (use o reply_ref do inbox). " + v7Ref),
+			"body":           str("Texto da mensagem."),
+			"parts":          v7Parts,
+			"refs":           v7Refs,
+			"repo":           str("Repositório (repo_key) da mensagem."),
+			"attachment_ids": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "minLength": 1}, "description": "IDs devolvidos por attachment_upload. Só com to de uma sessão sua (session:<id>) e body."},
+			"request_id":     str("UUID de idempotência. Opcional: o broker gera um."),
+			"steer":          map[string]any{"type": "string", "enum": []string{"queue", "interrupt"}, "description": "Para uma sessão sua (to: session:<id>), em qualquer estado: queue entrega quando ela terminar o turno atual; interrupt interrompe o turno. Só com to e body."},
+			"session_id":     session,
+		})
+		return " Informe to, thread ou reply_to e body ou parts."
 	}
 	return ""
 }
@@ -225,7 +232,7 @@ func v7Route(name string, args map[string]any) bool {
 	case "who":
 		return has("session_id", "room", "next", "limit")
 	case "send":
-		if has("v7", "thread", "parts", "refs", "repo", "include_user_request") {
+		if has("v7", "thread", "parts", "refs", "repo", "include_user_request", "attachment_ids") {
 			return true
 		}
 		reply, _ := args["reply_to"].(string)
@@ -235,10 +242,24 @@ func v7Route(name string, args map[string]any) bool {
 	return false
 }
 
+// v7Default: with the v7 feature in a linked company, read, who and send
+// always take the v7 contract (the only one the connector publishes there).
+// Without it anywhere, they stay on the hub's v6 shape.
+func (b *broker) v7Default(ctx context.Context, grant string, companies []company, name string) bool {
+	if name != "read" && name != "who" && name != "send" {
+		return false
+	}
+	need := featureCollab
+	if name == "send" {
+		need = featureEligible
+	}
+	return anyFeature(b.companyFeatures(ctx, grant, companies), need)
+}
+
 var v7Allowed = map[string][]string{
 	"read":   {"session_id", "view", "id", "limit", "next", "empresa", "empresas"},
 	"who":    {"session_id", "room", "limit", "next", "empresa", "empresas"},
-	"send":   {"v7", "session_id", "request_id", "to", "thread", "reply_to", "repo", "body", "parts", "refs", "empresa"},
+	"send":   {"v7", "session_id", "request_id", "to", "thread", "reply_to", "repo", "body", "parts", "refs", "attachment_ids", "steer", "empresa"},
 	"task":   {"session_id", "op", "room", "title", "body", "thread", "repo", "to", "id", "revision", "result", "refs", "bound_repo", "empresa"},
 	"follow": {"kind", "id", "on", "empresa"},
 }
@@ -410,71 +431,178 @@ func (b *broker) v7Call(ctx context.Context, w http.ResponseWriter, id json.RawM
 	}
 	for key := range args {
 		if !slices.Contains(v7Allowed[p.Name], key) {
-			fail(fmt.Sprintf("Argumento %q não se aplica à chamada v7 de %s.", key, p.Name))
+			fail(fmt.Sprintf("Argumento %q não se aplica a %s. Aceitos: %s.", key, p.Name, strings.Join(v7Allowed[p.Name], ", ")))
 			return
 		}
+	}
+	if (p.Name == "read" || p.Name == "who") && len(companies) > 1 && v7Unscoped(args) {
+		b.v7FanOut(ctx, w, id, grant, companies, p.Name, args)
+		return
 	}
 	c, err := v7Target(args, companies)
 	if err != nil {
 		fail(err.Error())
 		return
 	}
+	out, problem := b.v7One(ctx, grant, *c, p.Name, args)
+	if problem != "" {
+		fail(problem)
+		return
+	}
+	encoded, _ := json.Marshal(out)
+	rpcResult(w, id, textResult(string(encoded), false))
+}
+
+// v7Unscoped: nothing in the call names a company, and it reads no one
+// company's room, thread or page (those need the company).
+func v7Unscoped(args map[string]any) bool {
+	for _, key := range []string{"id", "room", "next"} {
+		if _, ok := args[key]; ok {
+			return false
+		}
+	}
+	if _, ok := args["empresa"]; ok {
+		return false
+	}
+	if _, ok := args["empresas"]; ok {
+		return false
+	}
+	if _, ok := args["session_id"].(map[string]any); ok {
+		return false
+	}
+	for _, key := range v7RefFields {
+		if raw, ok := args[key].(string); ok {
+			if prefix, _ := splitID(raw, key == "to"); prefix != "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// v7FanOut runs an unscoped read or who in every linked company: items carry
+// their company, each company's next page is in next_por_empresa and a failing
+// company becomes an aviso.
+func (b *broker) v7FanOut(ctx context.Context, w http.ResponseWriter, id json.RawMessage, grant string, companies []company, name string, args map[string]any) {
+	type answer struct {
+		out     map[string]any
+		problem string
+	}
+	answers := make([]chan answer, len(companies))
+	for i, c := range companies {
+		ch := make(chan answer, 1)
+		answers[i] = ch
+		data, _ := json.Marshal(args)
+		mine := map[string]any{}
+		_ = decodeValue(data, &mine)
+		go func() {
+			ctx, cancel := context.WithTimeout(ctx, hubReadTimeout)
+			defer cancel()
+			out, problem := b.v7One(ctx, grant, c, name, mine)
+			ch <- answer{out, problem}
+		}()
+	}
+	items, warnings, next := []any{}, []warning{}, map[string]string{}
+	for i, c := range companies {
+		a := <-answers[i]
+		if a.problem != "" {
+			warnings = append(warnings, warning{c.tag(), a.problem})
+			continue
+		}
+		list, _ := a.out["items"].([]any)
+		for _, item := range list {
+			if obj, ok := item.(map[string]any); ok {
+				obj["empresa"] = c.tag()
+				items = append(items, obj)
+			}
+		}
+		if token, _ := a.out["next"].(string); token != "" {
+			next[c.ID] = token
+		}
+	}
+	result := map[string]any{"items": items, "avisos": warnings}
+	if len(next) > 0 {
+		result["next_por_empresa"] = next
+	}
+	encoded, _ := json.Marshal(result)
+	rpcResult(w, id, textResult(string(encoded), false))
+}
+
+// v7One runs one v7 call in one company. problem is the text of a failure.
+func (b *broker) v7One(ctx context.Context, grant string, c company, name string, args map[string]any) (map[string]any, string) {
 	need := featureCollab
-	if p.Name == "send" {
+	if name == "send" {
 		need = featureEligible
 	}
-	if features, ok := b.hubFeatures(ctx, grant, *c); ok && !slices.Contains(features, need) {
-		fail(fmt.Sprintf("%s: o hub não habilitou o Megamind v7 (%s); %s v7 não está disponível nesta empresa. Em read, who e send, omita os argumentos v7 para usar a forma legada.", c.Label, need, p.Name))
-		return
+	if features, ok := b.hubFeatures(ctx, grant, c); ok && !slices.Contains(features, need) {
+		return nil, fmt.Sprintf("%s: o hub não habilitou o Megamind v7 (%s); %s não está disponível nesta empresa.", c.Label, need, name)
 	}
-	if p.Name != "follow" && args["session_id"] == nil {
-		// The broker's own idle session, refreshed so the hub knows it.
-		key := grant + "\x00" + c.ID
-		if _, err := b.relay(ctx, grant, *c, "tools/call", helloParams(key)); err != nil {
-			fail(err.Error())
-			return
+	supplied := args["session_id"] != nil
+	if name != "follow" && !supplied {
+		session, err := b.brokerSessionIn(ctx, grant, c)
+		if err != nil {
+			return nil, err.Error()
 		}
-		args["session_id"] = brokerSession(key)
+		args["session_id"] = session
 	}
-	call, err := v7Envelope(p.Name, args)
-	if err != nil {
-		fail(err.Error())
-		return
+	var call callParams
+	var meta map[string]any
+	if name == "send" && args["steer"] != nil {
+		// Steering is the hub's v8 session_steer: it reaches a busy session too.
+		var err error
+		if call, err = steerSend(args); err != nil {
+			return nil, err.Error()
+		}
+		meta = map[string]any{"megamind/surface": "v8"}
+	} else if name == "send" && args["attachment_ids"] != nil {
+		// Attachments travel on the hub's send to one of the owner's sessions.
+		var err error
+		if call, err = attachmentSend(args); err != nil {
+			return nil, err.Error()
+		}
+	} else {
+		var err error
+		if call, err = v7Envelope(name, args); err != nil {
+			return nil, err.Error()
+		}
 	}
-	if p.Name == "follow" {
+	if name == "follow" {
 		hello := helloParams(grant + "\x00" + c.ID)
 		hello.Arguments["follow"] = call.Arguments["follow"]
 		call = hello
 	}
-	reply, err := b.relay(ctx, grant, *c, "tools/call", call)
+	var params any = call
+	if meta != nil {
+		params = map[string]any{"name": call.Name, "arguments": call.Arguments, "_meta": meta}
+	}
+	reply, err := b.relay(ctx, grant, c, "tools/call", params)
 	if err != nil {
-		fail(err.Error())
-		return
+		return nil, err.Error()
 	}
 	if reply.Error != nil {
-		rpcFailure(w, id, reply.Error)
-		return
+		return nil, c.ID + ": o hub rejeitou a chamada."
 	}
 	var result map[string]any
 	if decodeValue(reply.Result, &result) != nil || result == nil {
-		fail("O hub devolveu um resultado inválido.")
-		return
+		return nil, "O hub devolveu um resultado inválido."
 	}
 	if result["isError"] == true {
 		problem, ok := readHubToolError(result, c.ID+": ")
 		if !ok {
-			fail(hubToolFailure)
-			return
+			return nil, hubToolFailure
 		}
-		if problem.Code == "forbidden" && (p.Name == "send" || p.Name == "task") {
-			problem.Message = "o hub recusou a operação v7: o Duet precisa estar conectado como dono nesta empresa (reconecte o conector Megamind e vincule a empresa), além das permissões da operação."
+		if problem.Code == "forbidden" && (name == "send" || name == "task") {
+			problem.Message = "o hub recusou a operação: o Duet precisa estar conectado como dono nesta empresa (reconecte o conector Megamind e vincule a empresa), além das permissões da operação."
+			if call.Arguments["attachment_ids"] != nil {
+				problem.Message = "anexos só podem ir para uma sessão sua (to: session:<id>), com a permissão de anexos do Duet."
+			}
 		}
+		problem.Message += sessionHint(problem.Code, supplied)
 		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": problem.Code, "message": c.ID + ": " + problem.Message}, "empresa": c.tag()})
-		fail(string(encoded))
-		return
+		return nil, string(encoded)
 	}
-	var payload any
-	if blocks, _ := result["content"].([]any); len(blocks) > 0 {
+	var payload any = result["structuredContent"]
+	if blocks, _ := result["content"].([]any); payload == nil && len(blocks) > 0 {
 		block, _ := blocks[0].(map[string]any)
 		text, _ := block["text"].(string)
 		if decodeValue([]byte(text), &payload) != nil {
@@ -483,10 +611,9 @@ func (b *broker) v7Call(ctx context.Context, w http.ResponseWriter, id json.RawM
 	}
 	out, ok := payload.(map[string]any)
 	if !ok {
-		fail("O hub devolveu um resultado inválido.")
-		return
+		return nil, "O hub devolveu um resultado inválido."
 	}
-	if p.Name == "follow" {
+	if name == "follow" {
 		out = map[string]any{"follow": out["follow"]}
 	}
 	next, _ := out["next"].(string)
@@ -496,6 +623,59 @@ func (b *broker) v7Call(ctx context.Context, w http.ResponseWriter, id json.RawM
 		out["next"] = c.ID + ":" + next
 	}
 	out["empresa"] = c.tag()
-	encoded, _ := json.Marshal(out)
-	rpcResult(w, id, textResult(string(encoded), false))
+	return out, ""
+}
+
+// brokerSessionIn is the broker's own idle session in a company, refreshed
+// with hello so the hub knows it.
+func (b *broker) brokerSessionIn(ctx context.Context, grant string, c company) (string, error) {
+	key := grant + "\x00" + c.ID
+	if _, err := b.relay(ctx, grant, c, "tools/call", helloParams(key)); err != nil {
+		return "", err
+	}
+	return brokerSession(key), nil
+}
+
+// sessionHint explains a refusal when the caller passed a session of its own.
+func sessionHint(code string, supplied bool) string {
+	if supplied && (code == "forbidden" || code == "not_found") {
+		return " A sessão informada não é acessível por este conector: omita session_id (ou from_session) para usar a sessão do conector nesta empresa."
+	}
+	return ""
+}
+
+// steerSend builds the hub's session_steer for one of the owner's sessions.
+func steerSend(args map[string]any) (callParams, error) {
+	for key := range args {
+		if !slices.Contains([]string{"session_id", "to", "body", "steer", "request_id"}, key) {
+			return callParams{}, fmt.Errorf("Com steer, informe só to (session:<id> de uma sessão sua), body e steer; %q não se aplica.", key)
+		}
+	}
+	to, _ := args["to"].(string)
+	body, _ := args["body"].(string)
+	mode, _ := args["steer"].(string)
+	if !strings.HasPrefix(to, "session:") || body == "" || (mode != "queue" && mode != "interrupt") {
+		return callParams{}, fmt.Errorf("steer exige to como session:<id> de uma sessão sua, body e steer queue ou interrupt.")
+	}
+	return callParams{"session_steer", map[string]any{"session": strings.TrimPrefix(to, "session:"), "input": body, "mode": mode, "session_id": args["session_id"]}}, nil
+}
+
+// attachmentSend builds the hub's send of uploaded files to one session.
+func attachmentSend(args map[string]any) (callParams, error) {
+	to, _ := args["to"].(string)
+	body, _ := args["body"].(string)
+	for key := range args {
+		if !slices.Contains([]string{"session_id", "to", "body", "attachment_ids", "request_id"}, key) {
+			return callParams{}, fmt.Errorf("Com attachment_ids, informe só to (session:<id> de uma sessão sua), body e attachment_ids; %q não se aplica.", key)
+		}
+	}
+	if !strings.HasPrefix(to, "session:") && !strings.HasPrefix(to, "@") {
+		return callParams{}, fmt.Errorf("Anexos vão para uma sessão sua: informe to como session:<id>.")
+	}
+	request, _ := args["request_id"].(string)
+	if request == "" {
+		request = newUUID()
+	}
+	return callParams{"send", map[string]any{"session_id": args["session_id"], "to": strings.TrimPrefix(to, "session:"), "body": body,
+		"attachment_ids": args["attachment_ids"], "request_id": request}}, nil
 }

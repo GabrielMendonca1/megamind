@@ -318,8 +318,11 @@ func (b *broker) remoteCall(ctx context.Context, grant string, companies []compa
 		}
 		ctx, cancel := context.WithTimeout(ctx, hubReadTimeout)
 		defer cancel()
-		data := []map[string]string{}
+		data := []map[string]any{}
 		verified := map[string]bool{}
+		// One VM reachable through several companies is listed once; its other
+		// IDs stay valid in the vm_* tools.
+		machines := map[string]map[string]any{}
 		for _, v := range vms {
 			allowed, seen := verified[v.Company]
 			if !seen {
@@ -328,9 +331,18 @@ func (b *broker) remoteCall(ctx context.Context, grant string, companies []compa
 				allowed = err == nil
 				verified[v.Company] = allowed
 			}
-			if allowed {
-				data = append(data, map[string]string{"id": v.ref(), "empresa": v.Company})
+			if !allowed {
+				continue
 			}
+			machine := fmt.Sprintf("%s@%s:%d", v.User, v.Host, v.Port)
+			if seen := machines[machine]; seen != nil {
+				seen["empresas"] = append(seen["empresas"].([]string), v.Company)
+				seen["outros_ids"] = append(seen["outros_ids"].([]string), v.ref())
+				continue
+			}
+			entry := map[string]any{"id": v.ref(), "empresa": v.Company, "empresas": []string{v.Company}, "outros_ids": []string{}}
+			machines[machine] = entry
+			data = append(data, entry)
 		}
 		if len(data) == 0 {
 			return fail("Nenhuma VM autorizada: identidade não verificada no hub.")
