@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const claude = "https://claude.ai/api/mcp/auth_callback"
@@ -29,6 +30,7 @@ type fakeHub struct {
 	tokenUnavailable                                bool
 	mu                                              sync.Mutex
 	client, code, access, refresh, challenge        string
+	scope                                           string
 	rotations, toolCalls, catalogs, refreshAttempts int
 	expired, revoked                                bool
 	offline, oversized                              bool
@@ -82,11 +84,12 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(201, map[string]string{"client_id": h.client})
 	case "/discovered/authorize":
 		q := r.URL.Query()
-		if r.Method != "GET" || q.Get("client_id") != h.client || q.Get("redirect_uri") != h.callback || q.Get("resource") != h.MCP || q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) != 43 || q.Get("state") == "" || q.Get("scope") != "megamind" {
+		if r.Method != "GET" || q.Get("client_id") != h.client || q.Get("redirect_uri") != h.callback || q.Get("resource") != h.MCP || q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) != 43 || q.Get("state") == "" || (q.Get("scope") != "megamind owner" && q.Get("scope") != "megamind") {
 			bad()
 			return
 		}
 		h.challenge = q.Get("code_challenge")
+		h.scope = q.Get("scope")
 		http.Redirect(w, r, h.callback+"?"+url.Values{"code": {h.code}, "state": {q.Get("state")}}.Encode(), 303)
 	case "/discovered/token":
 		if h.tokenUnavailable {
@@ -433,6 +436,12 @@ func TestBrokerOAuthAndMCP(t *testing.T) {
 		t.Fatalf("invalid token response: %+v", tok)
 	}
 	post("/oauth/token", code).expect(t, 400)
+	// The Megamind connector asks each hub for owner: linking is the consent.
+	for _, h := range []*fakeHub{arca, omni} {
+		if h.scope != "megamind owner" {
+			t.Fatalf("%s hub scope = %q", h.ID, h.scope)
+		}
+	}
 	checkMCP(t, b, browser, base, tok, arca, omni)
 	// SQLite contains the two links, but neither current nor previous hub credentials in plaintext.
 	var count int
@@ -448,10 +457,18 @@ func TestBrokerOAuthAndMCP(t *testing.T) {
 			t.Fatalf("plaintext in SQLite: %s", prefix)
 		}
 	}
+	if _, err := b.db.Exec(`UPDATE grants SET expires=? WHERE client=?`, time.Now().Add(24*time.Hour).Unix(), reg.ID); err != nil {
+		t.Fatal(err)
+	}
 	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {reg.ID}, "refresh_token": {tok.Refresh}}
 	rotated := jsonAs[tokens](t, post("/oauth/token", refresh).expect(t, 200).body)
 	if rotated.Refresh == "" || rotated.Refresh == tok.Refresh || rotated.Access == tok.Access {
 		t.Fatal("tokens did not rotate")
+	}
+	// Each refresh extends the grant: the connection lasts while it is used.
+	var grantExpires int64
+	if err := b.db.QueryRow(`SELECT g.expires FROM grants g JOIN clients c ON c.id=g.client WHERE c.id=?`, reg.ID).Scan(&grantExpires); err != nil || grantExpires < time.Now().Add(refreshTTL-time.Minute).Unix() {
+		t.Fatalf("grant expiry after refresh = %d, %v", grantExpires, err)
 	}
 	do(t, browser, "POST", base+"/mcp", "application/json", rotated.Access, `{"jsonrpc":"2.0","id":1,"method":"ping"}`).expect(t, 200)
 	nextRefresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {reg.ID}, "refresh_token": {rotated.Refresh}}

@@ -173,7 +173,13 @@ func omniOAuthRefresh(tx core.App, client *core.Record, resource, secret string)
 	if err := tx.Save(r); err != nil {
 		return empty, err
 	}
-	return omniOAuthIssue(tx, client, device, resource, now, r.GetDateTime("expires_at").Time())
+	refreshExpiry := r.GetDateTime("expires_at").Time()
+	if omniOwnerGrantLive(tx, device.GetString("owner"), client.GetString("client_id")) {
+		// A connection with the owner grant lasts until the person disconnects:
+		// each use extends it, so nobody has to connect again to renew it.
+		refreshExpiry = now.Add(omniOAuthRefreshTTL)
+	}
+	return omniOAuthIssue(tx, client, device, resource, now, refreshExpiry)
 }
 
 func omniOAuthIssue(tx core.App, client, device *core.Record, resource string, now, refreshExpiry time.Time) (omniOAuthTokens, error) {

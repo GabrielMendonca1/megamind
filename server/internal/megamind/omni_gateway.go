@@ -867,7 +867,7 @@ func RegisterRoutes(se *core.ServeEvent) {
 	omniSpawnBind(se.App)
 	omniDeliveryRulesBind(se.App)
 	registerOmniOAuth(se, g)
-	registerOmniOwnerConsent(se, g)
+	registerOmniOwnerConsent(se)
 	g.POST("/telemetry", newOmniTelemetry().ingest)
 	registerOmniDesktopRoutes(se)
 	g.GET("/events", events.stream)

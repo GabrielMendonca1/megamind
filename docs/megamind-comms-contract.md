@@ -180,7 +180,7 @@ A device bearer cannot tell the desktop app from Pi, because both use the same b
   - The consent page lists each scope as a checkbox, all unchecked by default, with one-line risk text.
   - Scopes the owner leaves unticked are not granted. The authorization URL uses OAuth `scope`, and form `POST` approval submits the selected names as the space-separated `operator_scopes` field.
   - Operator scopes are unavailable when `AUTO_LOGIN` or `TRUSTED_AUTH_HEADER` is configured (including the `BESZEL_HUB_` forms). The page shows a fixed notice and rejects a scoped approval with `forbidden`; ordinary OAuth is unaffected.
-- Approving consent writes `mm_operator_grants {actor, oauth_client_id, client_label, scopes, created_via: "consent", expires_at = +30 days}`.
+- Approving consent writes `mm_operator_grants {actor, oauth_client_id, client_label, scopes, created_via: "consent", expires_at = ""}` (no expiry: the grant lasts until revoked; revoking an `owner` grant also revokes that client's OAuth credentials for the account).
 - Renewing means running consent again. Re-consent replaces the grant.
 - Any bearer of the same actor may list and revoke grants:
   - `GET /api/<tenant>/me/operator-grants`

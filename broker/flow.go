@@ -790,9 +790,16 @@ func (b *broker) startHub(w http.ResponseWriter, r *http.Request, f *flow, idx i
 		b.backToCompanies(w, r, f.id, true)
 		return
 	}
+	// The Megamind connector asks the hub for owner: approving the link on the
+	// hub with the owner's own login is the consent for the Duet to act as the
+	// owner there, until the owner disconnects. Nothing to renew.
+	hubScope := scope + " owner"
+	if conn.personal {
+		hubScope = scope
+	}
 	redirect(w, r, meta.Authorize, url.Values{
 		"client_id": {client}, "response_type": {"code"}, "redirect_uri": {conn.url + callback}, "resource": {hub.MCP},
-		"scope": {scope}, "state": {state}, "code_challenge_method": {"S256"}, "code_challenge": {challenge(verifier)},
+		"scope": {hubScope}, "state": {state}, "code_challenge_method": {"S256"}, "code_challenge": {challenge(verifier)},
 	})
 }
 

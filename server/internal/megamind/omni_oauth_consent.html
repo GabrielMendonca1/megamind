@@ -14,8 +14,9 @@
   </section>
   <section id="consent" hidden>
     <p>Conta: <b id="account"></b></p>
-    {{if .OperatorAvailable}}{{if .Scopes}}<fieldset>
-      <legend>Permissões opcionais de operador {{if not .OwnerRequested}}(30 dias){{end}}</legend>
+    {{if .OperatorAvailable}}{{if .OwnerRequested}}<p><b>Agir como você</b> nas suas sessões e no Megamind: abrir, encerrar, ler, enviar mensagens e arquivos. Vale até você desconectar (<code>mm integrations disconnect duet</code>); nada para renovar.</p>
+    {{else if .Scopes}}<fieldset>
+      <legend>Permissões opcionais de operador</legend>
       {{range .Scopes}}<p><label><input type="checkbox" name="operator_scope" value="{{.Name}}" autocomplete="off"> <b>{{.Name}}</b>: {{.Risk}}</label></p>{{end}}
     </fieldset>{{end}}{{else}}<p>Permissões de operador indisponíveis neste servidor.</p>{{end}}
     <button id="approve" type="button">Autorizar</button>

@@ -311,6 +311,12 @@ func (b *broker) rotate(ctx context.Context, client, secret string) (tokens, err
 	if _, err = tx.ExecContext(ctx, `UPDATE tokens SET used=1,expires=MIN(expires,?) WHERE hash=?`, now.Add(7*24*time.Hour).Unix(), digest(secret)); err != nil {
 		return tokens{}, err
 	}
+	// The connection lasts while it is used: each refresh extends the grant,
+	// so the Duet never has to connect again just because time passed.
+	expires = max(expires, now.Add(refreshTTL).Unix())
+	if _, err = tx.ExecContext(ctx, `UPDATE grants SET expires=? WHERE id=?`, expires, grant); err != nil {
+		return tokens{}, err
+	}
 	out, err := issue(ctx, tx, grant, true, now, expires)
 	if err != nil {
 		return tokens{}, err
