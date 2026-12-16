@@ -120,6 +120,8 @@ type Engine struct {
 	kick       chan struct{}
 	// personalKick asks for a personal report now.
 	personalKick chan struct{}
+	// refreshMu serializes site token refreshes (accessToken).
+	refreshMu sync.Mutex
 	// deskAnyRoot lets tests use the Desk from a temporary root.
 	deskAnyRoot bool
 	// bg tracks goroutines that touch state, so Run returns only after them.
@@ -282,34 +284,66 @@ func refreshRejected(err error) bool {
 // accessToken returns a valid site access token for account, rotating the
 // refresh token when needed. A refresh token is deleted from the vault
 // before it is sent: a spent token is never reused (contract §2.3).
+//
+// Refreshes are serialized: several loops (sync, the personal area,
+// integrations) ask at once when the daemon starts, and a refresh token
+// presented twice makes the site revoke the whole family.
 func (e *Engine) accessToken(ctx context.Context, account string) (string, error) {
-	e.mu.Lock()
-	cached, ok := e.access[account]
-	e.mu.Unlock()
-	if ok && cached.ExpiresAt.Round(0).After(e.opt.Now().Round(0).Add(30*time.Second)) {
-		return cached.AccessToken, nil
+	return e.freshAccessToken(ctx, account, "")
+}
+
+// freshAccessToken is accessToken for a caller whose token stale was just
+// refused: a token another caller obtained meanwhile is used as is.
+func (e *Engine) freshAccessToken(ctx context.Context, account, stale string) (string, error) {
+	cachedToken := func() (string, bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		cached, ok := e.access[account]
+		if ok && cached.AccessToken != stale && cached.ExpiresAt.Round(0).After(e.opt.Now().Round(0).Add(30*time.Second)) {
+			return cached.AccessToken, true
+		}
+		return "", false
+	}
+	if token, ok := cachedToken(); ok {
+		return token, nil
+	}
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	if token, ok := cachedToken(); ok {
+		return token, nil // another caller refreshed while this one waited
 	}
 	oidc, _, err := e.issuer()
 	if err != nil {
 		return "", err
 	}
-	refresh, err := e.opt.Vault.Get(refreshKey(account))
-	if errors.Is(err, vault.ErrNotFound) {
-		return "", ErrSignedOut
-	}
-	if err != nil {
-		return "", err
-	}
-	if err := e.opt.Vault.Delete(refreshKey(account)); err != nil {
-		return "", err
-	}
-	tokens, err := oidc.Refresh(ctx, refresh)
-	if err != nil {
+	var tokens remote.Tokens
+	for attempt := 0; ; attempt++ {
+		refresh, err := e.opt.Vault.Get(refreshKey(account))
+		if errors.Is(err, vault.ErrNotFound) {
+			return "", ErrSignedOut
+		}
+		if err != nil {
+			return "", err
+		}
+		if err := e.opt.Vault.Delete(refreshKey(account)); err != nil {
+			return "", err
+		}
+		tokens, err = oidc.Refresh(ctx, refresh)
+		if err == nil {
+			break
+		}
 		if !refreshRejected(err) {
 			if restore := e.opt.Vault.Set(refreshKey(account), refresh); restore != nil {
 				e.logf("mm: could not restore refresh token: %v", restore)
 			}
 			return "", err
+		}
+		// Refused. Another process of this root (an mm command next to the
+		// daemon) may have rotated it meanwhile: then the vault holds a newer
+		// token, and that one, not a sign-out, is the answer.
+		if newer, err := e.opt.Vault.Get(refreshKey(account)); attempt == 0 && err == nil && newer != "" && newer != refresh {
+			e.logf("mm: refresh token rotated by another process; retrying with the newer one")
+			continue
 		}
 		return "", fmt.Errorf("%w (%v)", ErrSignedOut, err)
 	}
@@ -742,10 +776,7 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 		// The cached access token may be stale (clock jump, server restart):
 		// refresh once before believing the site. Only a refresh the site
 		// rejects, or a second 401 with a fresh token, ends the session.
-		e.mu.Lock()
-		delete(e.access, account)
-		e.mu.Unlock()
-		access, err = e.accessToken(ctx, account)
+		access, err = e.freshAccessToken(ctx, account, access)
 		if errors.Is(err, ErrSignedOut) {
 			e.siteSignedOut(account, err)
 			return err
