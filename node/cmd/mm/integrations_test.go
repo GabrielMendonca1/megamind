@@ -129,7 +129,9 @@ func TestIntegrationsJSONErrorExitsNonZero(t *testing.T) {
 }
 
 func TestDuetItemStates(t *testing.T) {
-	co := func(name, state string) engine.DuetCompany { return engine.DuetCompany{Company: strings.ToLower(name), Name: name, State: state} }
+	co := func(name, state string) engine.DuetCompany {
+		return engine.DuetCompany{Company: strings.ToLower(name), Name: name, State: state}
+	}
 	for _, tc := range []struct {
 		st      engine.DuetStatus
 		state   string
