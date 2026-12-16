@@ -53,6 +53,8 @@ type broker struct {
 	cacheMu          sync.Mutex
 	catalogs         map[catalogKey]catalogEntry
 	accountMu        sync.Mutex // serializes account link refreshes
+	eventsHTTP       *http.Client
+	streams          streamCounter // open events/stream per grant
 }
 
 func main() {

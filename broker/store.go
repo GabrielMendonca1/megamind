@@ -135,6 +135,8 @@ func newBroker(c config) (*broker, error) {
 		// Never forward tokens, authorization codes or verifiers across redirects.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+	// Event reads are held by the source up to feedWait: their own client.
+	b.eventsHTTP = &http.Client{Timeout: feedTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if err := b.migrateSSHAudit(); err != nil {
 		db.Close()
 		return nil, err

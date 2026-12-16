@@ -202,6 +202,7 @@ func (b *broker) listTools(ctx context.Context, w http.ResponseWriter, id json.R
 	if collab {
 		tools = append(tools, v7TaskTool(ids), v7FollowTool(ids))
 	}
+	tools = append(tools, awaitToolSchema()) // MCP Events bridge for clients without events (events.go)
 	rpcResult(w, id, map[string]any{"tools": tools})
 }
 
