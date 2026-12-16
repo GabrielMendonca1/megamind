@@ -35,6 +35,9 @@ type accountLink struct {
 	Expires time.Time `json:"expires"`
 	Account string    `json:"account"`
 	Email   string    `json:"email"`
+	// Revoked: the site refused the refresh token (invalid_grant). The link
+	// keeps no token to present again; the person links the account anew.
+	Revoked bool `json:"revoked,omitempty"`
 }
 
 func (b *broker) accountEnabled() bool { return b.siteIssuer != "" }
@@ -192,7 +195,11 @@ func (b *broker) accountToken(ctx context.Context, form url.Values) (accountLink
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != 200 {
-		return accountLink{}, "", fmt.Errorf("site token: HTTP %d", resp.StatusCode)
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &e)
+		return accountLink{}, "", &siteTokenError{resp.StatusCode, e.Error}
 	}
 	var out struct {
 		Access  string `json:"access_token"`
@@ -206,41 +213,164 @@ func (b *broker) accountToken(ctx context.Context, form url.Values) (accountLink
 	return accountLink{Access: out.Access, Refresh: out.Refresh, Expires: time.Now().Add(time.Duration(out.Expires) * time.Second)}, out.ID, nil
 }
 
+type siteTokenError struct {
+	Status int
+	Code   string
+}
+
+func (e *siteTokenError) Error() string {
+	return fmt.Sprintf("site token: HTTP %d %s", e.Status, e.Code)
+}
+
+// errAccountRevoked: the site no longer accepts this link's refresh token.
+var errAccountRevoked = errors.New("A Conta Megamind deste conector foi desvinculada pelo site. Vincule a conta de novo em Vincular empresas → Conta Megamind.")
+
 // --- calls ---
 
+// Site refresh tokens rotate on every use and the site revokes the whole
+// family when a spent one comes back. A rotation therefore runs once at a time
+// across every broker process sharing the database (a lease row, then a fresh
+// read of the link), cannot be cut short by the caller once it starts, and is
+// saved with compare-and-swap on the sealed row it replaced. An invalid_grant
+// leaves the link revoked: its old token is never presented again.
+const (
+	accountLeaseTTL     = 25 * time.Second
+	accountRotationTime = 15 * time.Second
+)
+
 // accountAccess returns a current site access token for grant, rotating the
-// refresh token when it is about to expire. Rotation is serialized per grant
-// by the database row: the loser of a race reads the winner's link.
+// refresh token when it is about to expire (or when force says the access
+// token was refused).
 func (b *broker) accountAccess(ctx context.Context, grant string, force bool) (accountLink, error) {
 	link, err := b.getAccount(ctx, grant)
 	if err != nil {
 		return link, err
+	}
+	if link.Revoked {
+		return link, errAccountRevoked
 	}
 	if !force && time.Until(link.Expires) > 30*time.Second {
 		return link, nil
 	}
 	b.accountMu.Lock()
 	defer b.accountMu.Unlock()
-	fresh, err := b.getAccount(ctx, grant)
+	release, err := b.accountLease(ctx, grant)
+	if err != nil {
+		return link, err
+	}
+	defer release()
+	// Read again under the lease: another process may have rotated it.
+	var sealed []byte
+	if err := b.db.QueryRowContext(ctx, `SELECT sealed FROM account_links WHERE grant_id=?`, grant).Scan(&sealed); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return accountLink{}, errNoAccount
+		}
+		return link, err
+	}
+	fresh, err := b.unsealAccount(grant, sealed)
+	if err != nil {
+		return link, err
+	}
+	if fresh.Revoked {
+		return fresh, errAccountRevoked
+	}
+	if fresh.Refresh != link.Refresh || (!force && time.Until(fresh.Expires) > 30*time.Second) {
+		return fresh, nil // another call rotated it
+	}
+	return b.rotateAccount(ctx, grant, fresh, sealed)
+}
+
+// rotateAccount spends fresh.Refresh and saves what replaces it. The caller
+// holds the lease and read fresh from sealed.
+func (b *broker) rotateAccount(ctx context.Context, grant string, fresh accountLink, sealed []byte) (accountLink, error) {
+	if !b.beginRotation() {
+		return fresh, errors.New("site token: the broker is shutting down; try again in a moment")
+	}
+	defer b.rotations.Done()
+	// Once the old token is sent, only the response carries the one that
+	// works: neither a caller that leaves nor a shutdown may drop it.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), accountRotationTime)
+	defer cancel()
+	save := func(next accountLink) error {
+		data, err := b.sealAccount(grant, next)
+		if err != nil {
+			return err
+		}
+		res, err := b.db.ExecContext(rctx, `UPDATE account_links SET sealed=? WHERE grant_id=? AND sealed=?`, data, grant, sealed)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return errors.New("site token: the account link changed during the rotation")
+		}
+		return nil
+	}
+	rotated, _, err := b.accountToken(rctx, url.Values{"grant_type": {"refresh_token"}, "client_id": {accountClient}, "refresh_token": {fresh.Refresh}})
+	var refused *siteTokenError
+	if errors.As(err, &refused) && refused.Code == "invalid_grant" {
+		log.Printf("account link refused by the site (invalid_grant); marked revoked")
+		dead := accountLink{Account: fresh.Account, Email: fresh.Email, Revoked: true}
+		if serr := save(dead); serr != nil {
+			log.Printf("account link: saving the revocation failed: %v", serr)
+		}
+		return dead, errAccountRevoked
+	}
 	if err != nil {
 		return fresh, err
 	}
-	if fresh.Refresh != link.Refresh {
-		return fresh, nil // another call rotated it
-	}
-	rotated, _, err := b.accountToken(ctx, url.Values{"grant_type": {"refresh_token"}, "client_id": {accountClient}, "refresh_token": {link.Refresh}})
-	if err != nil {
-		return link, err
-	}
-	rotated.Account, rotated.Email = link.Account, link.Email
-	sealed, err := b.sealAccount(grant, rotated)
-	if err != nil {
-		return link, err
-	}
-	if _, err := b.db.ExecContext(ctx, `UPDATE account_links SET sealed=? WHERE grant_id=?`, sealed, grant); err != nil {
-		return link, err
+	rotated.Account, rotated.Email = fresh.Account, fresh.Email
+	if err := save(rotated); err != nil {
+		log.Printf("account link: saving the rotated token failed: %v", err)
+		return fresh, err
 	}
 	return rotated, nil
+}
+
+func (b *broker) beginRotation() bool {
+	b.rotationMu.Lock()
+	defer b.rotationMu.Unlock()
+	if b.stopping {
+		return false
+	}
+	b.rotations.Add(1)
+	return true
+}
+
+func (b *broker) stopRotations() {
+	b.rotationMu.Lock()
+	b.stopping = true
+	b.rotationMu.Unlock()
+}
+
+// accountLease takes the database lease that lets one process rotate the
+// grant's site token. It waits while another holds it, up to its expiry.
+func (b *broker) accountLease(ctx context.Context, grant string) (func(), error) {
+	holder := randomSecret()
+	deadline := time.Now().Add(accountLeaseTTL + time.Second)
+	for {
+		now := time.Now()
+		res, err := b.db.ExecContext(ctx, `INSERT INTO account_refresh_lease(grant_id,holder,until) VALUES(?,?,?)
+ON CONFLICT(grant_id) DO UPDATE SET holder=excluded.holder, until=excluded.until WHERE account_refresh_lease.until<?`,
+			grant, holder, now.Add(accountLeaseTTL).UnixMilli(), now.UnixMilli())
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			return func() {
+				done, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				_, _ = b.db.ExecContext(done, `DELETE FROM account_refresh_lease WHERE grant_id=? AND holder=?`, grant, holder)
+			}, nil
+		}
+		if now.After(deadline) {
+			return nil, errors.New("site token: another broker process holds the rotation")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 type siteError struct {
