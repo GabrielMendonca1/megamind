@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -97,4 +98,48 @@ func TestOmniAgentLastPrompt(t *testing.T) {
 	hello := a.tool(t, credential, "hello", map[string]any{"session_id": sessionOne, "project_id": "mainframe",
 		"harness": "pi", "label": "Gateway rewrite work", "last_prompt": "arruma o deploy do mainframe"})
 	require.Equal(t, "arruma o deploy do mainframe", hello["session"].(map[string]any)["last_prompt"])
+}
+
+// TestOmniOwnerOnlySessionFields: the prompt preview, the note and the folder
+// of a session reach its own account only. A partner listing the team (who,
+// chat_members, list_agents, search) sees the session with those fields empty.
+func TestOmniOwnerOnlySessionFields(t *testing.T) {
+	a := newOmniTestAPI(t)
+	owner, _ := a.enroll(t)
+	_, _, partner := omniChatPartner(t, a, "private-partner@example.com", "partner", "Partner laptop")
+	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner main", "project_id": "mainframe",
+		"note": "segredo da nota", "cwd": "/Users/owner/secret", "last_prompt": "o que eu digitei"})
+
+	check := func(item map[string]any, visible bool) {
+		t.Helper()
+		if visible {
+			require.Equal(t, "o que eu digitei", item["last_prompt"])
+			require.Equal(t, "segredo da nota", item["note"])
+			return
+		}
+		require.Empty(t, item["last_prompt"])
+		require.Nil(t, item["last_prompt_at"])
+		require.Empty(t, item["note"])
+		require.Empty(t, item["cwd"])
+	}
+	for _, viewer := range []struct {
+		token string
+		own   bool
+	}{{owner, true}, {partner, false}} {
+		check(omniMemberSession(t, a.tool(t, viewer.token, "chat_members", map[string]any{}), "omni-user", sessionOne), viewer.own)
+		for _, raw := range a.tool(t, viewer.token, "list_agents", map[string]any{"project_id": "mainframe"})["items"].([]any) {
+			if item := raw.(map[string]any); item["session_id"] == sessionOne {
+				check(item, viewer.own)
+			}
+		}
+		for _, raw := range omniPersonByHandle(t, a.tool(t, viewer.token, "who", map[string]any{}), "omni-user")["sessions"].([]any) {
+			if item := raw.(map[string]any); item["session_id"] == sessionOne {
+				require.Equal(t, viewer.own, item["note"] == "segredo da nota")
+				require.Equal(t, viewer.own, item["cwd"] == "/Users/owner/secret")
+			}
+		}
+	}
+	raw, _ := json.Marshal(a.tool(t, partner, "chat_members", map[string]any{}))
+	require.NotContains(t, string(raw), "o que eu digitei")
+	require.NotContains(t, string(raw), "segredo da nota")
 }

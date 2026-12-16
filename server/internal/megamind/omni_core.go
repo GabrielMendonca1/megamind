@@ -174,6 +174,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 				"device_id":     deviceID, "device_label": omniSessionDeviceLabel(s.app, deviceLabels, deviceID),
 				"same_device": deviceID == s.device.Id,
 			}
+			omniForViewer(entry, agent, s.user.Id)
 			if collab {
 				if task := agent.GetString("active_task"); task != "" {
 					entry["active_task"] = task

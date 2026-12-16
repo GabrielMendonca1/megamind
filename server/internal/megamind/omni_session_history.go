@@ -196,7 +196,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 		if attestOwner {
 			sessionOwner = agent.GetString("owner")
 		}
-		session = omniAgentItem(agent, time.Now())
+		session = omniAgentItem(agent, time.Now(), user.Id)
 		add("registered", agent, agent.GetDateTime("registered_at").Time(), "", "", "", "")
 		if agent.GetBool("closed") {
 			// bye saves the agent after setting closed. updated is the best
