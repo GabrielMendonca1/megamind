@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -237,6 +238,35 @@ func (s *site) personalRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/me/personal", s.personalList)
 	m.HandleFunc("POST /api/me/personal/commands", s.personalQueue)
 	m.HandleFunc("GET /api/me/personal/commands/{id}", s.personalShow)
+	// The account's link with the Duet (broker): state and disconnect. Only the
+	// account's own app manages it; the broker cannot.
+	m.HandleFunc("GET /api/me/personal/duet", s.personalDuet)
+	m.HandleFunc("DELETE /api/me/personal/duet", s.personalDuetDisconnect)
+}
+
+// duetConnected reports a live broker login of the account (a refresh token
+// it can still use).
+func (s *site) duetConnected(q queryer, account string) bool {
+	return count(q, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, account, brokerClient, s.unix()) == 1
+}
+
+func (s *site) personalDuet(w http.ResponseWriter, r *http.Request) {
+	defer admit(s.requestSlots)()
+	p := s.personalBearer(r, false)
+	respond(w, 200, map[string]any{"connected": s.duetConnected(s.readDB, p.ID)})
+}
+
+// personalDuetDisconnect revokes every broker login of the account: the
+// Duet stops reaching the personal area at once (access tokens included).
+func (s *site) personalDuetDisconnect(w http.ResponseWriter, r *http.Request) {
+	defer admit(s.requestSlots)()
+	p := s.personalBearer(r, false)
+	var revoked int64
+	s.writeRequest(r.Context(), func(tx *sql.Tx) {
+		revoked = exec(tx, `UPDATE families SET revoked=1 WHERE account=? AND client=? AND revoked=0`, p.ID, brokerClient)
+	})
+	log.Printf("personal: duet disconnected account=%s families=%d", p.ID, revoked)
+	w.WriteHeader(204)
 }
 
 // personalPath reports routes that manage their own request slot because

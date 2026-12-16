@@ -174,7 +174,7 @@ func withV7Arguments(name string, schema map[string]any, collab, eligible bool) 
 		if !eligible {
 			return ""
 		}
-		props["v7"] = map[string]any{"type": "boolean", "description": "Use true para enviar via v7 mesmo com apenas to e body (exige concessão owner)."}
+		props["v7"] = map[string]any{"type": "boolean", "description": "Use true para enviar via v7 mesmo com apenas to e body (exige o Duet conectado como dono nesta empresa)."}
 		props["session_id"] = str("ID da sua sessão nesta empresa. Opcional em v7: por padrão usa a sessão do broker.")
 		schema["required"] = without(schema["required"], "session_id")
 		props["to"] = str("Destino: @handle, #canal, session:<id> ou device:<id> (aceita prefixo da empresa).")
@@ -467,7 +467,7 @@ func (b *broker) v7Call(ctx context.Context, w http.ResponseWriter, id json.RawM
 			return
 		}
 		if problem.Code == "forbidden" && (p.Name == "send" || p.Name == "task") {
-			problem.Message = "o hub recusou a operação v7. Chamadas OAuth exigem uma concessão owner válida para este usuário e cliente, além das permissões da operação."
+			problem.Message = "o hub recusou a operação v7: o Duet precisa estar conectado como dono nesta empresa (reconecte o conector Megamind e vincule a empresa), além das permissões da operação."
 		}
 		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": problem.Code, "message": c.ID + ": " + problem.Message}, "empresa": c.tag()})
 		fail(string(encoded))

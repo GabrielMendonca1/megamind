@@ -105,6 +105,26 @@ func TestPersonalAreaIsolatedAndControlledByOwner(t *testing.T) {
 	if gone := parse[listing](t, f.api("GET", "/me/personal", mm, "")); len(gone.Sessions) != 0 {
 		t.Fatalf("%+v", gone)
 	}
+
+	// The Duet link: only the account's app sees and ends it, never the broker
+	// itself and never another account.
+	type duetState struct{ Connected bool }
+	if !parse[duetState](t, f.api("GET", "/me/personal/duet", mm, "")).Connected {
+		t.Fatal("duet not connected")
+	}
+	if parse[duetState](t, f.api("GET", "/me/personal/duet", partner, "")).Connected {
+		t.Fatal("partner sees the owner's duet")
+	}
+	status(t, f.api("GET", "/me/personal/duet", access(duet), ""), 401)
+	status(t, f.api("DELETE", "/me/personal/duet", access(duet), ""), 401)
+	status(t, f.api("DELETE", "/me/personal/duet", partner, ""), 204)
+	status(t, f.api("GET", "/me/personal", access(duet), ""), 200)
+	status(t, f.api("DELETE", "/me/personal/duet", mm, ""), 204)
+	status(t, f.api("GET", "/me/personal", access(duet), ""), 401)
+	if parse[duetState](t, f.api("GET", "/me/personal/duet", mm, "")).Connected {
+		t.Fatal("duet still connected after disconnect")
+	}
+	status(t, f.api("GET", "/me/personal", mm, ""), 200)
 }
 
 func TestPersonalValidationAndBrokerOff(t *testing.T) {

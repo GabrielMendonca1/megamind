@@ -67,9 +67,6 @@ func (o *omniOAuth) authorizePage(e *core.RequestEvent) error {
 			scopes = append(scopes, scope)
 		}
 	}
-	if a.requested[omniOwnerScope] {
-		scopes = append(scopes, struct{ Name, Risk string }{omniOwnerScope, "Agir como você nas suas sessões e no Megamind: abrir, encerrar, ler, enviar mensagens e arquivos (90 dias)."})
-	}
 	err := omniOAuthConsent.Execute(&out, map[string]any{
 		"LoginURL": directoryLoginURL(), "Scopes": scopes, "OwnerRequested": a.requested[omniOwnerScope], "OperatorAvailable": omniOperatorAvailable(),
 		"Nonce": nonce, "Client": a.client.GetString("client_name"), "Redirect": a.redirect, "RedirectHost": callback.Host,
@@ -115,6 +112,15 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 				return omniOAuthError(e, 400, "invalid_request")
 			}
 			selected = append(selected, scope)
+		}
+		if a.requested[omniOwnerScope] {
+			// Connecting is the consent: a client that asks for owner (the
+			// Megamind broker of the Duet) gets it with this approval, until the
+			// person disconnects. A read-only member connects without it.
+			selected = []string{}
+			if omniOperatorAvailable() && user.GetString("role") != "readonly" {
+				selected = []string{omniOwnerScope}
+			}
 		}
 		if len(selected) > 0 && user.GetString("role") == "readonly" {
 			return omniError(e, "forbidden")

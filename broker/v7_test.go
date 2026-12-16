@@ -254,7 +254,7 @@ func TestV7Relay(t *testing.T) {
 	// Typed reply_to uses v7 send; a hub refusing OAuth reports the grant requirement.
 	_, text, failed = call("send", map[string]any{"session_id": "s1", "reply_to": "arca:direct:abc", "body": "oi"})
 	got = arca.last().Arguments["v7"].(map[string]any)
-	if !failed || !strings.Contains(text, "OAuth") || got["reply_to"] != "direct:abc" || got["request_id"] == nil {
+	if !failed || !strings.Contains(text, "conectado como dono") || got["reply_to"] != "direct:abc" || got["request_id"] == nil {
 		t.Fatalf("send v7 recusado: %s %+v", text, got)
 	}
 	out, text, failed = call("session_open", map[string]any{"empresa": "omni", "harness": "pi", "cwd": "/repo"})

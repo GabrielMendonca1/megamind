@@ -72,13 +72,30 @@ func omniOperatorReplace(app core.App, actor string, client *core.Record, scopes
 	r.Set("scopes", scopes)
 	r.Set("created_via", "consent")
 	r.Set("created", now)
-	days := 30
-	if slices.Contains(scopes, omniOwnerScope) {
-		days = 90
-	}
-	r.Set("expires_at", now.Add(time.Duration(days)*24*time.Hour))
+	// Grants do not expire: connecting is the consent, and it lasts until the
+	// person disconnects (revokes). Nothing to renew.
+	r.Set("expires_at", "")
 	r.Set("revoked_at", "")
 	return app.Save(r)
+}
+
+// omniOperatorLive reports whether a grant is in force: not revoked and, for
+// a legacy grant that still carries a date, not past it.
+func omniOperatorLive(r *core.Record) bool {
+	if !r.GetDateTime("revoked_at").IsZero() {
+		return false
+	}
+	return r.GetDateTime("expires_at").IsZero() || !omniExpired(r, "expires_at")
+}
+
+// omniOwnerGrantLive reports whether actor holds a live owner grant for the
+// OAuth client id.
+func omniOwnerGrantLive(app core.App, actor, clientID string) bool {
+	if clientID == "" {
+		return false
+	}
+	grant, err := omniOperatorGrant(app, actor, clientID)
+	return err == nil && omniOperatorLive(grant) && slices.Contains(omniStringList(grant, "scopes"), omniOwnerScope)
 }
 
 func omniOperatorNew(app core.App, name string) (*core.Record, error) {
@@ -142,7 +159,7 @@ func omniOperatorGrantedFor(s omniScope, id, scope string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !r.GetDateTime("revoked_at").IsZero() || omniExpired(r, "expires_at") {
+	if !omniOperatorLive(r) {
 		return false, nil
 	}
 	scopes := omniStringList(r, "scopes")
@@ -227,7 +244,31 @@ func omniOperatorRevokeGrant(app core.App, actor, id string, now time.Time) erro
 		return nil
 	}
 	r.Set("revoked_at", now)
-	return app.Save(r)
+	if err := app.Save(r); err != nil {
+		return err
+	}
+	if !slices.Contains(omniStringList(r, "scopes"), omniOwnerScope) {
+		return nil
+	}
+	// The owner grant is the connection (the Duet): revoking it disconnects
+	// that client from this account, so its tokens stop working too.
+	return omniOperatorDisconnect(app, actor, r.GetString("oauth_client_id"), now)
+}
+
+// omniOperatorDisconnect revokes the account's OAuth credentials of one
+// client: its access tokens fail at once and its refresh tokens are refused.
+func omniOperatorDisconnect(app core.App, actor, clientID string, now time.Time) error {
+	devices, err := app.FindRecordsByFilter("mm_devices", "owner = {:a} && source = 'oauth' && oauth_client.client_id = {:c} && revoked_at = ''", "", 0, 0, dbx.Params{"a": actor, "c": clientID})
+	if err != nil {
+		return err
+	}
+	for _, d := range devices {
+		d.Set("revoked_at", now)
+		if err := app.Save(d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // A native session send without new attachment arguments keeps its original
@@ -438,9 +479,5 @@ func omniOwnerVoice(app core.App, agent *core.Record) bool {
 	if err != nil {
 		return false
 	}
-	grant, err := omniOperatorGrant(app, agent.GetString("owner"), client.GetString("client_id"))
-	if err != nil || !grant.GetDateTime("revoked_at").IsZero() || omniExpired(grant, "expires_at") {
-		return false
-	}
-	return slices.Contains(omniStringList(grant, "scopes"), omniOwnerScope)
+	return omniOwnerGrantLive(app, agent.GetString("owner"), client.GetString("client_id"))
 }

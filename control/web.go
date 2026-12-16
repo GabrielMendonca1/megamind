@@ -420,7 +420,7 @@ func (s *site) accountPage(w http.ResponseWriter, a account) {
 	rows(s.readDB, func(r *sql.Rows) { var slug string; scan(r, &slug); pending = append(pending, slug) }, `SELECT DISTINCT company FROM deliveries WHERE account=? AND kind='logout' ORDER BY company`, a.ID)
 	authorized := count(s.readDB, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, a.ID, appClient, s.unix()) == 1
 	_, personal := s.personalSnapshot(s.readDB, a.ID)
-	duet := count(s.readDB, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, a.ID, brokerClient, s.unix()) == 1
+	duet := s.duetConnected(s.readDB, a.ID)
 	render(w, "companies", struct {
 		Email, Issuer string
 		Companies     []company
