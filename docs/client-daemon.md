@@ -179,7 +179,6 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 | `GET /v1/companies/{slug}/spaces[?project=]`, `…/spaces/{id}` | – | Company-visible shared spaces with members and live project agents (`spaces_v1`). |
 | `POST …/spaces`, `POST …/spaces/{id}/join`, `POST …/spaces/{id}/leave`, `DELETE …/spaces/{id}` | Create: `{"project","name","branch"}`; otherwise none | `200 {id}`; requires `Megamind-Account`. See [JSON examples](../REPORT-mm-chat.md). |
 | `POST /v1/companies/{slug}/rotate` | – | `200 {"rotated": true}` |
-| `GET /v1/companies/{slug}/owner-consent?origin=<https origin>[&client=<id>]` | – | `200 {"url": "https://<origin>/static/owner-consent[?client=…]"}`. Only for a company of the active account, only when `origin` is exactly its HTTPS origin, otherwise `404`. The caller opens the URL. |
 | `POST /v1/device-commands/{id}/result` | `{"ok": bool, "terminal_handle"?: string, "error_code"?: string}` | `204`, or `404` when no command waits |
 | `POST /v1/inbox-open/{id}/result` | same | the same route under its first name |
 | `GET /v1/onboard/plan?company=<slug>` | – | `200 OnboardPlan`; `company` is optional. |

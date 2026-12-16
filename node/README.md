@@ -46,6 +46,8 @@ mm sync              # sync now, retrying companies that wait on a schedule
 mm onboard           # preview folder matches and any moves, then confirm once
 mm map --company lumen site ~/src/site
 mm status
+mm integrations      # Duet, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
+mm integrations connect codex     # or disconnect; --json for the Desktop (docs/integrations-cli.md)
 mm setup             # MCP entry and delivery hooks of Claude Code, Codex, Gemini, Antigravity
 mm deliver --harness claude-code --event prompt   # what the hooks run
 mm accounts
@@ -108,7 +110,6 @@ To verify on macOS, start an Agent headless (no App handler), then run `launchct
 | `GET /v1/outbox`, `PUT /v1/outbox/settings`, `POST /v1/outbox/{id}/send`, `POST /v1/outbox/{id}/hold`, `DELETE /v1/outbox/{id}` | Auto-reply hold (`outbox_v1`): final `reply`/`task` results (`done`/`failed` + `result`) to requests from another person are held locally and auto-sent after 30 s unless held, edited or discarded. Changes emit `event: outbox {"company"}` on `/v1/events`. Replies to your own requests are never held. Held drafts persist in `outbox.json` (0600) and survive restarts. A final reply to a request that was never accepted is sent as `accepted` then the final status; any hub refusal returns `409 hub_rejected` and the draft stays held. |
 | `GET/POST …/spaces`, `GET/DELETE …/spaces/{id}`, `POST …/spaces/{id}/join` or `leave` | Shared project spaces (`spaces_v1`), membership and live activity. Prefix: `/v1/companies/{slug}`. All mutations require `Megamind-Account`. |
 | `POST /v1/companies/{slug}/rotate` | Rotates the device bearer |
-| `GET /v1/companies/{slug}/owner-consent?origin=…[&client=…]` | Returns `{"url"}` for `https://<company origin>/static/owner-consent`. Only for the exact HTTPS company origin. |
 | `POST /v1/device-commands/{id}/result` `{"ok", "terminal_handle"?, "error_code"?}` | The App's outcome for a device command it handled. `POST /v1/inbox-open/{id}/result` is the same route. |
 | `GET /v1/onboard/plan` and `POST /v1/onboard/apply` | Preview and apply [project onboarding](../docs/project-onboarding.md#2-mm-onboard-mm--local-api) |
 | `POST /v1/sessions/attach`, `GET /v1/sessions/{id}/deliveries`, `POST /v1/sessions/{id}/deliveries/ack` | Delivery into live sessions, with mm's labels ([amendment 10](../docs/mm-context-mcp.md#amendment-10-delivery-into-live-sessions-labels-local-starts-mm-030)) |

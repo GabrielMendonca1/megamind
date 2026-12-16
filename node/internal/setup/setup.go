@@ -101,22 +101,7 @@ func (o Options) configure(client string, dry bool) (Result, error) {
 		}
 		return r, nil
 	}
-	switch client {
-	case "claude-code":
-		r.File = filepath.Join(o.Home, ".claude.json")
-	case "codex":
-		dir := o.CodexHome
-		if dir == "" {
-			dir = filepath.Join(o.Home, ".codex")
-		}
-		r.File = filepath.Join(dir, "config.toml")
-	case "gemini":
-		r.File = filepath.Join(o.Home, ".gemini", "settings.json")
-	case "antigravity":
-		r.File = filepath.Join(o.Home, ".gemini", "antigravity", "mcp_config.json")
-	case "muse":
-		r.File = o.museSettings()
-	}
+	r.File = o.configFile(client)
 	edit := func(before []byte) (change, error) {
 		if client == "codex" {
 			return editTOML(before, o.Command)

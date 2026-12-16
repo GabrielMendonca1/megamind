@@ -14,13 +14,15 @@ companies. Company hubs never see them.
 | mm → company hub | A personal session never registers on a company hub. Its calls carry the device's personal identity (`sha256("megamind-mcp-personal:" + device_id)` as a UUID), which the hub keeps as an implicit `mcp` row: labelled as the owner's agent, never as the person at the desktop; not listed, not addressable, not routed to. Presence and inbox tools are refused. |
 | broker | "Conta Megamind" link on the Megamind connector and the `pessoal_*` tools. |
 | hub | `spaces`, `space_read`, `space_post`, `space_join`, `space_leave` for OAuth clients with the owner grant (the person's own rules apply). |
-| mm CLI / Desktop | `mm integrations` and the Desktop "Megamind: integrations" dialog: Duet connector steps, owner permission per company with its expiry and renewal link, Codex and Muse Code as MCP clients of mm. |
+| mm CLI / Desktop | `mm integrations` (contract in [integrations-cli.md](integrations-cli.md)), mirrored by the Desktop: the Duet link per company and for the personal area, connect and disconnect; Claude Code, Codex, Gemini, Antigravity and Muse Code as MCP clients of mm; Pi. |
 
-## Owner grant renewal
+## Owner grant
 
-The owner grant lasts 90 days. `mm integrations duet` shows each company's
-state and `--renew` opens `<hub origin>/static/owner-consent`, where the person
-approves the Megamind broker again. Only the person can do it, in the browser.
+Connecting the Duet (OAuth with the owner's own login on each hub) is the
+consent: the owner grant has no expiry and nothing is renewed. It ends when
+the owner disconnects: `mm integrations disconnect duet` revokes the owner
+grant on every hub (the hub drops the connector's link with it) and the
+account link on the site (`DELETE /api/me/personal/duet`).
 
 ## MCP Events (SEP-3415), later
 

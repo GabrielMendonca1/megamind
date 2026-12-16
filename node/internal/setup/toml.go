@@ -278,6 +278,11 @@ type tomlBlock struct {
 }
 
 func editTOML(before []byte, command string) (change, error) {
+	return editTOMLEntry(before, command, false)
+}
+
+// editTOMLEntry writes the megamind table, or removes it when remove is set.
+func editTOMLEntry(before []byte, command string, remove bool) (change, error) {
 	bad := errors.New("unsupported or invalid TOML")
 	if !utf8.Valid(before) {
 		return change{}, bad
@@ -409,6 +414,32 @@ func editTOML(before []byte, command string) (change, error) {
 		if active != nil && active.owned {
 			active.lastStatement = p.pos
 		}
+	}
+	if remove {
+		if !c.replaced {
+			return change{data: before}, nil
+		}
+		var out bytes.Buffer
+		pos := 0
+		for _, block := range blocks {
+			if !block.owned {
+				continue
+			}
+			out.WriteString(text[pos:block.start])
+			// Keep comments leading into the next table; blank lines
+			// already separate it.
+			if trivia := text[block.lastStatement:block.end]; strings.TrimSpace(trivia) != "" {
+				out.WriteString(trivia)
+			}
+			pos = block.end
+		}
+		out.WriteString(text[pos:])
+		data := out.Bytes()
+		for bytes.HasSuffix(data, []byte(nl+nl)) {
+			data = data[:len(data)-len(nl)]
+		}
+		c.data = data
+		return c, nil
 	}
 	quotedPath, err := quoteTOMLPath(command)
 	if err != nil {

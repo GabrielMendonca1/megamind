@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -63,20 +62,7 @@ func (o Options) configureHooks(client string, dry bool) (Result, bool, error) {
 		return Result{}, false, nil
 	}
 	r := Result{Client: client + " hooks", Action: "skipped"}
-	switch kind {
-	case "claude":
-		r.File = filepath.Join(o.Home, ".claude", "settings.json")
-	case "codex":
-		dir := o.CodexHome
-		if dir == "" {
-			dir = filepath.Join(o.Home, ".codex")
-		}
-		r.File = filepath.Join(dir, "hooks.json")
-	case "gemini":
-		r.File = filepath.Join(o.Home, ".gemini", "settings.json")
-	case "muse":
-		r.File = o.museSettings()
-	}
+	r.File = o.hooksFile(kind)
 	res, err := o.apply(r, client, func(before []byte) (change, error) { return editHooks(before, o.Command, client, specs) }, dry)
 	if res.Action == "created" || res.Action == "replaced" {
 		res.Reason = "installed megamind delivery hooks"
@@ -157,6 +143,9 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 		} else {
 			hooks[event] = kept
 		}
+	}
+	if specs == nil && !replaced { // removing, and none of ours
+		return change{data: before}, nil
 	}
 	for _, spec := range specs {
 		h := map[string]any{"type": "command", "command": shellQuote(mm) + " deliver --harness " + client + " --event " + spec.args, "timeout": spec.timeout}

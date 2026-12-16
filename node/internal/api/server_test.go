@@ -161,13 +161,6 @@ func TestLoginCompaniesMapConsentAndEvents(t *testing.T) {
 	if err := c.DoForAccount(ctx, acc, http.MethodPut, "/v1/companies/lumen/projects/site/folder", map[string]string{"folder": "relative"}, nil); err == nil {
 		t.Fatal("relative folder accepted")
 	}
-	var consent map[string]string
-	if err := c.Do(ctx, http.MethodGet, "/v1/companies/lumen/owner-consent?origin="+site.URL, nil, &consent); err != nil || consent["url"] != site.URL+"/static/owner-consent" {
-		t.Fatalf("consent %v %v", consent, err)
-	}
-	if err := c.Do(ctx, http.MethodGet, "/v1/companies/lumen/owner-consent?origin=https://evil.example", nil, nil); err == nil {
-		t.Fatal("foreign origin accepted")
-	}
 	if err := c.Do(ctx, http.MethodPost, "/v1/inbox-open/unknown/result", map[string]any{"ok": true}, nil); err == nil {
 		t.Fatal("result for unknown command accepted")
 	}
