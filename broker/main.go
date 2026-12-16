@@ -58,6 +58,8 @@ type broker struct {
 	stopping         bool // set on shutdown: no new site token rotation starts
 	eventsHTTP       *http.Client
 	streams          streamCounter // open events/stream per grant
+	webhookHTTP      *http.Client
+	webhooks         webhookWorkers
 }
 
 func main() {
@@ -74,6 +76,7 @@ func main() {
 	defer stop()
 	b.clean(ctx)
 	b.startCompanyOps(ctx)
+	b.startWebhooks(ctx)
 	s := &http.Server{Addr: c.listen, Handler: b.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	stopped := make(chan struct{})
 	go func() {

@@ -202,13 +202,22 @@ func (b *broker) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 			rpcResult(w, rpc.ID, complete(result))
 		case "events/stream":
 			b.eventsStream(w, r, rpc.ID, grant, req)
-		default:
-			// No event type offers webhook delivery in this version.
-			if _, ok := findEventType(req.Name); !ok {
-				rpcFailure(w, rpc.ID, (&eventError{codeNotFound, "NotFound", map[string]any{"kind": "event"}}).body())
+		case "events/subscribe":
+			// The challenge round trip happens inside this call.
+			ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+			defer cancel()
+			result, e := b.eventsSubscribe(ctx, grant, rpc.Params)
+			if e != nil {
+				rpcFailure(w, rpc.ID, e.body())
 				return
 			}
-			rpcFailure(w, rpc.ID, (&eventError{codeUnsupported, "Unsupported", map[string]any{"feature": "deliveryMode", "value": "webhook"}}).body())
+			rpcResult(w, rpc.ID, complete(result))
+		default:
+			if e := b.eventsUnsubscribe(r.Context(), grant, rpc.Params); e != nil {
+				rpcFailure(w, rpc.ID, e.body())
+				return
+			}
+			rpcResult(w, rpc.ID, complete(map[string]any{}))
 		}
 	default:
 		modernFailure(w, 404, rpc.ID, -32601, "Method not found", nil)
