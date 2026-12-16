@@ -187,6 +187,7 @@ func withV7Arguments(name string, schema map[string]any, collab, eligible bool) 
 			"repo":           str("Repositório (repo_key) da mensagem."),
 			"attachment_ids": map[string]any{"type": "array", "minItems": 1, "items": map[string]any{"type": "string", "minLength": 1}, "description": "IDs devolvidos por attachment_upload. Só com to de uma sessão sua (session:<id>) e body."},
 			"request_id":     str("UUID de idempotência. Opcional: o broker gera um."),
+			"steer":          map[string]any{"type": "string", "enum": []string{"queue", "interrupt"}, "description": "Para uma sessão sua (to: session:<id>), em qualquer estado: queue entrega quando ela terminar o turno atual; interrupt interrompe o turno. Só com to e body."},
 			"session_id":     session,
 		})
 		return " Informe to, thread ou reply_to e body ou parts."
@@ -258,7 +259,7 @@ func (b *broker) v7Default(ctx context.Context, grant string, companies []compan
 var v7Allowed = map[string][]string{
 	"read":   {"session_id", "view", "id", "limit", "next", "empresa", "empresas"},
 	"who":    {"session_id", "room", "limit", "next", "empresa", "empresas"},
-	"send":   {"v7", "session_id", "request_id", "to", "thread", "reply_to", "repo", "body", "parts", "refs", "attachment_ids", "empresa"},
+	"send":   {"v7", "session_id", "request_id", "to", "thread", "reply_to", "repo", "body", "parts", "refs", "attachment_ids", "steer", "empresa"},
 	"task":   {"session_id", "op", "room", "title", "body", "thread", "repo", "to", "id", "revision", "result", "refs", "bound_repo", "empresa"},
 	"follow": {"kind", "id", "on", "empresa"},
 }
@@ -545,7 +546,15 @@ func (b *broker) v7One(ctx context.Context, grant string, c company, name string
 		args["session_id"] = session
 	}
 	var call callParams
-	if name == "send" && args["attachment_ids"] != nil {
+	var meta map[string]any
+	if name == "send" && args["steer"] != nil {
+		// Steering is the hub's v8 session_steer: it reaches a busy session too.
+		var err error
+		if call, err = steerSend(args); err != nil {
+			return nil, err.Error()
+		}
+		meta = map[string]any{"megamind/surface": "v8"}
+	} else if name == "send" && args["attachment_ids"] != nil {
 		// Attachments travel on the hub's send to one of the owner's sessions.
 		var err error
 		if call, err = attachmentSend(args); err != nil {
@@ -562,7 +571,11 @@ func (b *broker) v7One(ctx context.Context, grant string, c company, name string
 		hello.Arguments["follow"] = call.Arguments["follow"]
 		call = hello
 	}
-	reply, err := b.relay(ctx, grant, c, "tools/call", call)
+	var params any = call
+	if meta != nil {
+		params = map[string]any{"name": call.Name, "arguments": call.Arguments, "_meta": meta}
+	}
+	reply, err := b.relay(ctx, grant, c, "tools/call", params)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -588,8 +601,8 @@ func (b *broker) v7One(ctx context.Context, grant string, c company, name string
 		encoded, _ := json.Marshal(map[string]any{"error": map[string]any{"code": problem.Code, "message": c.ID + ": " + problem.Message}, "empresa": c.tag()})
 		return nil, string(encoded)
 	}
-	var payload any
-	if blocks, _ := result["content"].([]any); len(blocks) > 0 {
+	var payload any = result["structuredContent"]
+	if blocks, _ := result["content"].([]any); payload == nil && len(blocks) > 0 {
 		block, _ := blocks[0].(map[string]any)
 		text, _ := block["text"].(string)
 		if decodeValue([]byte(text), &payload) != nil {
@@ -629,6 +642,22 @@ func sessionHint(code string, supplied bool) string {
 		return " A sessão informada não é acessível por este conector: omita session_id (ou from_session) para usar a sessão do conector nesta empresa."
 	}
 	return ""
+}
+
+// steerSend builds the hub's session_steer for one of the owner's sessions.
+func steerSend(args map[string]any) (callParams, error) {
+	for key := range args {
+		if !slices.Contains([]string{"session_id", "to", "body", "steer", "request_id"}, key) {
+			return callParams{}, fmt.Errorf("Com steer, informe só to (session:<id> de uma sessão sua), body e steer; %q não se aplica.", key)
+		}
+	}
+	to, _ := args["to"].(string)
+	body, _ := args["body"].(string)
+	mode, _ := args["steer"].(string)
+	if !strings.HasPrefix(to, "session:") || body == "" || (mode != "queue" && mode != "interrupt") {
+		return callParams{}, fmt.Errorf("steer exige to como session:<id> de uma sessão sua, body e steer queue ou interrupt.")
+	}
+	return callParams{"session_steer", map[string]any{"session": strings.TrimPrefix(to, "session:"), "input": body, "mode": mode, "session_id": args["session_id"]}}, nil
 }
 
 // attachmentSend builds the hub's send of uploaded files to one session.

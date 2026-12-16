@@ -291,6 +291,12 @@ func TestV7Relay(t *testing.T) {
 	if _, text, failed = call("send", map[string]any{"to": "omni:#geral", "body": "x", "attachment_ids": []any{"att1"}}); !failed || !strings.Contains(text, "session:<id>") {
 		t.Fatalf("anexo fora de sessão: %s", text)
 	}
+	// steer reaches a session in any state through the hub's v8 session_steer.
+	_, text, failed = call("send", map[string]any{"to": "omni:session:" + target, "body": "pare e revise", "steer": "interrupt"})
+	sent = omni.last()
+	if failed || sent.Name != "session_steer" || sent.Arguments["session"] != target || sent.Arguments["mode"] != "interrupt" || sent.Arguments["input"] != "pare e revise" {
+		t.Fatalf("send steer: %s %+v", text, sent)
+	}
 	// Typed reply_to uses v7 send; a hub refusing OAuth reports the grant requirement.
 	_, text, failed = call("send", map[string]any{"session_id": "s1", "reply_to": "arca:direct:abc", "body": "oi"})
 	got = arca.last().Arguments["v7"].(map[string]any)
