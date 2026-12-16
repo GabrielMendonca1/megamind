@@ -340,15 +340,6 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	m.HandleFunc("GET /v1/companies/{slug}/owner-consent", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		url, err := e.OwnerConsentURL(r.PathValue("slug"), q.Get("origin"), q.Get("client"))
-		if err != nil {
-			fail(w, 404, "unavailable", err)
-			return
-		}
-		writeJSON(w, 200, map[string]string{"url": url})
-	})
 	result := func(w http.ResponseWriter, r *http.Request) {
 		var in remote.Result
 		if err := decode(r, &in); err != nil {

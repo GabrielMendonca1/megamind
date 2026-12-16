@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -479,30 +478,4 @@ func CanonicalFolder(path string) (string, error) {
 		return "", errors.New("not a folder")
 	}
 	return realFolderCase(real)
-}
-
-// OwnerConsentURL is the owner-consent entry (docs/owner-consent-entry.md):
-// only for a company of the active account, only on its HTTPS origin, and
-// only when origin is exactly that company origin.
-func (e *Engine) OwnerConsentURL(slug, origin, client string) (string, error) {
-	e.mu.Lock()
-	a := e.st.Accounts[e.st.Active]
-	var c remote.Company
-	ok := false
-	if a != nil {
-		c, ok = a.company(slug)
-	}
-	e.mu.Unlock()
-	if !ok {
-		return "", errors.New("the company is no longer available")
-	}
-	endpoint, err := remote.SafeHTTPS(c.MCPURL)
-	if err != nil || endpoint.Scheme+"://"+endpoint.Host != origin {
-		return "", errors.New("origin is not this company's HTTPS origin")
-	}
-	u := &url.URL{Scheme: "https", Host: endpoint.Host, Path: "/static/owner-consent"}
-	if client != "" {
-		u.RawQuery = url.Values{"client": {client}}.Encode()
-	}
-	return u.String(), nil
 }
