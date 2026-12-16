@@ -13,12 +13,16 @@ Servidor MCP remoto que conecta o Claude Duet aos hubs Megamind sem criar uma co
 ### Resultados, sessões e paginação
 
 - As listas retornam mescladas no campo original (ex.: `items`, `people`, `projects`); respostas sem lista ou metadados adicionais ficam em `blocos` por empresa. `avisos` é sempre uma lista nas respostas agregadas, vazia quando não houver falha.
-- Só nas leituras agregadas, `session_id` aceita um ID ou um objeto por empresa, por exemplo `{"arca":"arca:…","omni":"omni:…"}`. A sessão precisa existir e ser acessível à conexão no hub correspondente. É possível registrar uma sessão por hub com `hello`.
+- Só nas leituras agregadas, `session_id` aceita um ID ou um objeto por empresa, por exemplo `{"arca":"arca:…","omni":"omni:…"}`. A sessão precisa existir e ser acessível à conexão no hub correspondente. Omitida (em qualquer ferramenta com `session_id` ou `from_session`), o broker usa a própria sessão naquela empresa.
 - Escritas operam em uma só empresa e usam IDs escalares. Em `request_create`, informe `from_session: "omni:<uuid>"`. Para endereçar uma sessão, use `to: "omni:<uuid-da-sessão>"`; para endereçar um aparelho, use `to: "omni:device:<id>"`. `omni:<device_id>` sozinho não é um endereço de aparelho.
 - No `who` via broker, `same_device` compara a sessão com o aparelho OAuth do vínculo naquele hub, não com o aparelho físico do cliente. `session_device` é uma capability do hub: a presença de `device_id` e `device_label` nas sessões de `who` e `chat_members` pode variar por empresa quando os hubs rodam versões diferentes. No `initialize`, o broker anuncia `capabilities.tools` e as flags de cada hub (veja Megamind v7).
 - Reenvie `cursor` ou `next_cursor` da resposta no argumento `cursor` sem editar, mantendo a consulta e os filtros. Cada posição vale só para sua empresa; uma falha parcial mantém a posição do hub que falhou para nova tentativa. No inbox, reenviar o cursor confirma a entrega da página anterior em cada hub. O broker inicia a leitura do inbox sem confirmação automática.
 - IDs tipados do hub (`session:`, `direct:`, `request:`, `chat:`, `actor:`, `device:`, `dm:`) não são prefixos de empresa. Para indicar a empresa, prefixe-os: `omni:session:<id>`, `omni:direct:<id>`. Nenhuma empresa pode usar esses nomes como ID. No `send` legado, `to: "session:<id>"` chega ao hub como o ID da sessão.
-- `time_report` **grava** totais diários no hub, portanto usa o modelo de escrita, não o de leitura agregada. Para cortar acesso a só uma empresa, revogue o aparelho OAuth **Megamind broker** no hub correspondente.
+- Para cortar acesso a só uma empresa, revogue o aparelho OAuth **Megamind broker** no hub correspondente.
+
+### Catálogo
+
+Uma ferramenta por coisa. O conector não publica `hello`, `handoff`, `bye` (a conta OAuth não registra presença própria), `time_report`, `priorities_list`, `chat_members` nem os aliases legados (`list_agents`, `send_message`, `inbox`, …); chamá-las devolve o que usar. Os hubs continuam aceitando todas para o mm. Onde o hub tem v7, `read`, `who` e `send` só publicam o contrato v7; `read`/`who` sem empresa consultam todas as vinculadas e devolvem o `next` de cada uma em `next_por_empresa`. Tarefas ficam em `task`; `reply` responde ou cancela (quem enviou, `status: cancelled`) um pedido. `send` leva `attachment_ids` de `attachment_upload` para uma sessão do dono.
 
 ### Megamind v7
 
