@@ -376,6 +376,9 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	s.git = git
 	s.view.Branch = git.branch
 	s.view.LastSeen = e.opt.Now().UTC()
+	// A personal session that starts or ends a turn is reported now, not at
+	// the next periodic report: MCP Events wake subscribers on turn ends.
+	personalTurn := s.company == "" && s.view.Busy != *h.Busy
 	s.view.Busy = *h.Busy
 	s.view.State = "idle"
 	if s.view.Busy {
@@ -388,6 +391,9 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 		s.lastInput = h.LastInput
 	}
 	e.sessions.mu.Unlock()
+	if personalTurn {
+		e.personalChanged()
+	}
 	e.refreshSessionHubs(ctx, s, false)
 	s.syncOpenedSpace()
 	return nil
