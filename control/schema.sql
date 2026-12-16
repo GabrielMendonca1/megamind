@@ -175,3 +175,13 @@ CREATE TABLE IF NOT EXISTS personal_commands (
  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, done_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS personal_commands_queue ON personal_commands(account,device,state,created_at);
+-- MCP Events of the personal area (personal_events.go): seq is the cursor.
+CREATE TABLE IF NOT EXISTS personal_events (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
+ at INTEGER NOT NULL, kind TEXT NOT NULL, session TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS personal_events_account ON personal_events(account,seq);
+CREATE INDEX IF NOT EXISTS personal_events_session ON personal_events(account,session,kind,seq);
+CREATE INDEX IF NOT EXISTS personal_events_at ON personal_events(at);
+CREATE TABLE IF NOT EXISTS personal_events_meta (id INTEGER PRIMARY KEY CHECK(id=1), pruned_through INTEGER NOT NULL);
+INSERT OR IGNORE INTO personal_events_meta VALUES(1,0);

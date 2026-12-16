@@ -51,7 +51,7 @@ func omniRouting(app core.App) (omniRoutingMode, error) {
 }
 
 func omniFeatures(app core.App) []string {
-	features := append(append([]string{}, omniCommsFeatures...), "inbox_cursor")
+	features := append(append([]string{}, omniCommsFeatures...), "inbox_cursor", omniEventsFeature)
 	if omniHumanComposerEnabled() {
 		features = append(features, "human_composer")
 	}

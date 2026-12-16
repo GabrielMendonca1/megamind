@@ -236,6 +236,7 @@ func (s *site) personalRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/me/personal/commands/{id}/result", s.personalResult)
 	// Owner side (mm, Desktop, Duet broker): list and control.
 	m.HandleFunc("GET /api/me/personal", s.personalList)
+	m.HandleFunc("GET /api/me/personal/events", s.personalEvents)
 	m.HandleFunc("POST /api/me/personal/commands", s.personalQueue)
 	m.HandleFunc("GET /api/me/personal/commands/{id}", s.personalShow)
 	// The account's link with the Duet (broker): state and disconnect. Only the
@@ -295,7 +296,11 @@ func (s *site) personalReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	now := s.unix()
+	changed := false
 	s.writeRequest(r.Context(), func(tx *sql.Tx) {
+		var seen int64
+		wasOnline := scan(tx.QueryRow(`SELECT seen_at FROM personal_devices WHERE account=? AND device=?`, p.ID, device), &seen) && now-seen <= personalOnline
+		before := personalSnapshotOf(tx, p.ID, device)
 		exec(tx, `DELETE FROM personal_devices WHERE account=? AND seen_at<?`, p.ID, now-personalDeviceAge)
 		if count(tx, `SELECT count(*) FROM personal_devices WHERE account=? AND device<>?`, p.ID, device) >= personalMaxDevices {
 			exec(tx, `DELETE FROM personal_devices WHERE account=? AND device=(SELECT device FROM personal_devices WHERE account=? AND device<>? ORDER BY seen_at LIMIT 1)`, p.ID, p.ID, device)
@@ -308,7 +313,12 @@ func (s *site) personalReport(w http.ResponseWriter, r *http.Request) {
 				ON CONFLICT(account,session) DO UPDATE SET device=excluded.device,harness=excluded.harness,label=excluded.label,cwd=excluded.cwd,branch=excluded.branch,state=excluded.state,busy=excluded.busy,note=excluded.note,origin=excluded.origin,last_seen=excluded.last_seen`,
 				p.ID, device, v.ID, v.Harness, v.Label, v.Cwd, v.Branch, v.State, v.Busy, v.Note, v.Origin, now)
 		}
+		changed = s.personalReportEvents(tx, p.ID, device, in.Label, before, personalSnapshotOf(tx, p.ID, device), wasOnline)
+		s.personalPruneEvents(tx)
 	})
+	if changed {
+		bus.wake(eventsKey(p.ID))
+	}
 	respond(w, 200, map[string]any{"ok": true, "online_seconds": personalOnline})
 }
 

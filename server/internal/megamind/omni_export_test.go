@@ -129,3 +129,6 @@ func OmniAwaitCommandForTest(app core.App, user, device *core.Record, id string)
 
 // PersonalSessionIDForTest is the personal identity mm derives per device.
 func PersonalSessionIDForTest(device string) string { return omniPersonalSessionID(device) }
+
+// EventLogSweepForTest runs the stalled/lost sweep of the event log now.
+func EventLogSweepForTest(app core.App) { eventLog.sweep(app) }
