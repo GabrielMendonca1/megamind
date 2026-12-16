@@ -1,0 +1,83 @@
+{{define "companies"}}{{template "head" "Meu Megamind"}}
+<meta name="robots" content="noindex">
+<meta name="description" content="Minhas organizações, convites e computadores no Megamind.">
+</head><body>{{template "nav" "Meu Megamind"}}{{template "accountMenu" .}}
+<main id="main" class="workspace dashboard">
+  <header class="mast">
+    <h1>Meu {{template "print" "persistence"}} <span class="step">Megamind</span></h1>
+    <p>{{.Email}}</p>
+  </header>
+  <div class="directory">
+    <section>
+      <div class="heading">
+        <h2>Minhas organizações</h2>
+        <a href="/app" aria-label="Atualizar status" title="Atualizar status">{{template "icon" "refresh"}}Atualizar</a>
+      </div>
+      {{if .Companies}}
+      <ul class="panel">
+        {{range .Companies}}
+        <li>
+          <a class="organization" href="/companies/{{.Slug}}">
+            {{template "emblem" .}}
+            <span class="identity"><strong>{{.Name}}</strong>{{template "role" .}}</span>
+            <span class="status {{.SyncState}}">{{template "syncLabel" .}}</span>
+            {{template "icon" "right"}}
+          </a>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <div class="panel empty">
+        <strong>Você ainda não participa de nenhuma organização.</strong>
+        <p><a href="/baixar">Usar sozinho agora</a> · Trabalhe com projetos pessoais neste computador. Isso não cria uma equipe.</p>
+        <p>Para trabalhar em equipe, <a href="#convites">veja seus convites</a> ou peça que um administrador convide {{.Email}}.</p>
+      </div>
+      {{end}}
+      {{range .Pending}}<p role="status">{{.}}: saída pendente</p>{{end}}
+    </section>
+    <details aria-label="Convites para {{.Email}}" id="convites" {{if .Invites}}open{{end}}>
+      <summary>{{template "icon" "mail"}}Convites
+        <span>{{if .Invites}}{{len .Invites}} {{if eq (len .Invites) 1}}pendente{{else}}pendentes{{end}}{{else}}Nenhum convite pendente{{end}}</span>
+      </summary>
+      {{if .Invites}}
+      <ul class="panel">
+        {{range .Invites}}
+        <li class="invitation">
+          {{template "emblem" .}}
+          <span class="identity"><strong>{{.Name}}</strong>{{template "role" .}} · válido até <time datetime="{{.Expires}}">{{.Expires}}</time></span>
+          <form method="post" action="/app/invites/{{.ID}}"><button aria-label="Aceitar convite para {{.Name}}">Aceitar convite</button></form>
+        </li>
+        {{end}}
+      </ul>
+      <p>Depois de aceitar, acompanhe a confirmação do acesso em Minhas organizações.</p>
+      {{else}}
+      <p>Se recebeu um link, abra-o para aceitar o convite. Se o convite foi para outro e-mail, <a href="/login?next=/app">troque de conta</a>.</p>
+      {{end}}
+    </details>
+    <details class="device" {{if not .Authorized}}open{{end}}>
+      <summary>{{template "icon" "computer"}}Computador<span>{{if .Authorized}}cliente autorizado{{else}}Conectar{{end}}</span></summary>
+      {{if .Authorized}}
+      <p>A autorização não indica se este computador está online agora.</p>
+      {{else}}
+      <p>Se já instalou o Megamind, abra o aplicativo, escolha entrar e autorize o acesso no navegador.</p>
+      <a class="button" href="/baixar">Instalar e conectar</a>
+      {{end}}
+      <div class="actions">
+        {{if .Authorized}}
+        <a href="/docs#primeira">{{template "icon" "people"}}Testar a primeira colaboração{{template "icon" "arrow"}}</a>
+        <a href="/baixar">{{template "icon" "download"}}Instalar em outro computador{{template "icon" "arrow"}}</a>
+        {{end}}
+        <a href="/docs#migrar">{{template "icon" "swap"}}Migrar de computador{{template "icon" "arrow"}}</a>
+      </div>
+    </details>
+  </div>
+</main>{{template "footer"}}
+</body></html>{{end}}
+
+{{define "role"}}{{if eq .Role "owner"}}Administrador{{else}}Membro{{end}}{{end}}
+
+{{define "emblem"}}
+  {{if eq .Slug "arca"}}<img class="emblem arca" width="36" height="36" src="/assets/arca.svg" alt="">
+  {{else if eq .Slug "omni"}}<img class="emblem" width="36" height="36" src="/assets/omni.svg" alt="">
+  {{else}}<span class="emblem" aria-hidden="true">{{printf "%.1s" .Name}}</span>{{end}}
+{{end}}

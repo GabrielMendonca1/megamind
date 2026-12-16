@@ -4,11 +4,17 @@ import (
 	"database/sql"
 	"embed"
 	"html/template"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 )
+
+// Public pages derive absolute links from the configured issuer, never Host.
+type PublicPage struct {
+	Issuer, Path, Title, Description string
+}
 
 type loginData struct {
 	Email, Next, Issuer, Message, Delivery string
@@ -16,13 +22,20 @@ type loginData struct {
 	Sent                                   bool
 }
 
-//go:embed web/*.html web/setup/*
+//go:embed web/*.html web/assets/*.png web/assets/*.css web/assets/*.svg web/setup/*
 var webFiles embed.FS
 
 var pages = template.Must(template.ParseFS(webFiles, "web/*.html"))
 
-func render(w http.ResponseWriter, page string, data any) {
+// Set before WriteHeader on error pages too. Only HTML can load the local
+// stylesheet and artwork; scripts, inline styles and external assets stay blocked.
+func htmlHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+}
+
+func render(w http.ResponseWriter, page string, data any) {
+	htmlHeaders(w)
 	if err := pages.ExecuteTemplate(w, page, data); err != nil {
 		panic(err)
 	}
@@ -107,7 +120,7 @@ func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
 		default:
 			return false
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		htmlHeaders(w)
 		w.WriteHeader(f.status)
 		s.loginPage(w, d)
 		return true
@@ -118,20 +131,20 @@ func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
 			"invite_role_conflict": "Há convites com permissões diferentes para este endereço. Peça ao administrador para revisar e revogar os convites incorretos antes de continuar.",
 		}[f.code]
 		if msg != "" {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			htmlHeaders(w)
 			w.WriteHeader(f.status)
 			render(w, "notice", msg)
 			return true
 		}
 	}
 	if strings.HasPrefix(r.URL.Path, "/invites/") && (f.code == "invite_invalid" || f.code == "email_mismatch" || f.code == "company_inactive") {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		htmlHeaders(w)
 		w.WriteHeader(f.status)
 		render(w, "notice", "Não foi possível aceitar. Verifique a conta ou solicite outro convite.")
 		return true
 	}
 	if strings.HasPrefix(r.URL.Path, "/app/invites/") && (f.code == "invite_invalid" || f.code == "company_inactive") {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		htmlHeaders(w)
 		w.WriteHeader(f.status)
 		render(w, "notice", "Este convite não está mais disponível. Atualize seus convites ou peça outro ao administrador.")
 		return true
@@ -145,7 +158,7 @@ func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
 		if message == "" {
 			return false
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		htmlHeaders(w)
 		w.WriteHeader(f.status)
 		render(w, "notice", message)
 		return true
@@ -154,6 +167,18 @@ func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
 }
 
 func (s *site) webRoutes(m *http.ServeMux) {
+	// Serve only public artwork and CSS, never templates or setup scripts.
+	assets, err := webFiles.ReadDir("web/assets")
+	if err != nil {
+		panic(err)
+	}
+	for _, asset := range assets {
+		path := "/assets/" + asset.Name()
+		m.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "public, max-age=300")
+			http.ServeFileFS(w, r, webFiles, "web"+path)
+		})
+	}
 	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) {
 		// Give the form a challenge before a double click can send two
 		// independent cookie-less requests. Never rotate a live challenge.
@@ -169,11 +194,25 @@ func (s *site) webRoutes(m *http.ServeMux) {
 		}
 		s.loginPage(w, d)
 	})
-	m.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) { render(w, "docs", struct{ Issuer string }{s.issuer}) })
+	m.HandleFunc("GET /docs", func(w http.ResponseWriter, r *http.Request) {
+		render(w, "docs", PublicPage{s.issuer, "/docs", "Primeiros passos", "Aprenda a entrar em uma equipe, conectar um agente, trocar de computador e hospedar o Megamind."})
+	})
+	m.HandleFunc("GET /robots.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, "User-agent: *\nAllow: /\nSitemap: "+s.issuer+"/sitemap.xml\n")
+	})
+	m.HandleFunc("GET /sitemap.xml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		io.WriteString(w, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
+		for _, path := range []string{"/", "/docs", "/baixar"} {
+			io.WriteString(w, "<url><loc>"+template.HTMLEscapeString(s.issuer+path)+"</loc></url>")
+		}
+		io.WriteString(w, "</urlset>")
+	})
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		a := s.browser(r)
 		if a.ID == "" {
-			render(w, "home", nil)
+			render(w, "home", PublicPage{s.issuer, "/", "Desenvolvimento multiplayer", "Trabalhe com pessoas e agentes de IA no mesmo projeto. Instale o Megamind, conecte seu agente ou entre na sua equipe."})
 			return
 		}
 		s.accountPage(w, a)
@@ -270,7 +309,7 @@ func (s *site) webRoutes(m *http.ServeMux) {
 			return
 		}
 		if !found || !l.Valid {
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			htmlHeaders(w)
 			w.WriteHeader(http.StatusGone)
 			render(w, "inviteGone", struct {
 				Email, Next string

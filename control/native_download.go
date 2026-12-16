@@ -178,6 +178,7 @@ func (s *site) downloadRoutes(m *http.ServeMux) {
 	win.register(m, s)
 	m.HandleFunc("GET /baixar", func(w http.ResponseWriter, r *http.Request) {
 		v := availableDownloads()
+		v.PublicPage = PublicPage{s.issuer, "/baixar", "Baixar", "Baixe o Megamind para Mac ou Windows. Instale o Desktop, o Agent e o mm juntos ou escolha só o que precisa."}
 		if v.Mac {
 			v.NativeMac = mac.link(s)
 		}

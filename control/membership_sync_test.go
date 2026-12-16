@@ -93,13 +93,13 @@ func TestInviteBlockedByLinkIsNotPresentedAsEntry(t *testing.T) {
 	// The owner: invite accepted, access not confirmed, cause visible.
 	people := f.page(b, "/companies/"+h.slug, nil)
 	status(t, people, 200)
-	pageContains(t, people, mail+" (creator) — aceito, precisa vincular perfil anterior", colleagueMail+" (creator) — acesso confirmado", "Última resposta do servidor da equipe")
+	pageContains(t, people, mail+"</strong> Membro — aceito, precisa vincular perfil anterior", colleagueMail+"</strong> Membro — acesso confirmado", "Última resposta do servidor da equipe")
 
 	// A third member sees neither the cause nor the hub health.
 	other := f.page(colleague, "/companies/"+h.slug, nil)
 	status(t, other, 200)
 	pageLacks(t, other, "precisa vincular", "aguardando", "Última resposta")
-	pageContains(t, other, colleagueMail+" (creator) — acesso confirmado")
+	pageContains(t, other, colleagueMail+"</strong> Membro — acesso confirmado")
 
 	// API: the company stays listed and active; sync_state carries the cause.
 	c := companyState(t, f, token, h.slug)
@@ -128,7 +128,7 @@ func TestInviteBlockedByLinkIsNotPresentedAsEntry(t *testing.T) {
 	status(t, done, 200)
 	pageContains(t, done, "Acesso confirmado em equipe", "Conectar este computador", "não indica quem está online")
 	pageLacks(t, done, "precisa vincular", "http-equiv")
-	pageContains(t, f.page(b, "/companies/"+h.slug, nil), mail+" (creator) — acesso confirmado")
+	pageContains(t, f.page(b, "/companies/"+h.slug, nil), mail+"</strong> Membro — acesso confirmado")
 }
 
 func seedDelivery(f *fixture, slug, account string, rev int64, attempts int, link bool, due any, lastTS int64) {
@@ -240,7 +240,7 @@ func TestSyncPageChecksAndRetryAreBounded(t *testing.T) {
 	w = f.page(memberBrowser, page+"?joined=1", nil)
 	pageContains(t, w, "Convite aceito, mas ainda não conseguimos confirmar", "Tentar agora", "content=\"20;url=")
 	pageLacks(t, w, "Você entrou", "Acesso confirmado", "503", "erro", "online")
-	pageContains(t, f.page(ownerBrowser, page, nil), "member@example.test (creator) — aceito, a equipe ainda não confirmou", "Tentar novamente")
+	pageContains(t, f.page(ownerBrowser, page, nil), "member@example.test</strong> Membro — aceito, a equipe ainda não confirmou", "Tentar novamente")
 	pageLacks(t, f.page(memberBrowser, page+"?check="+strconv.Itoa(syncChecksFailed), nil), "http-equiv")
 
 	retry := "/companies/alfa/members/" + id + "/sync"

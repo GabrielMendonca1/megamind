@@ -246,7 +246,7 @@ func (s *site) legacyHandler(fn func(http.ResponseWriter, *http.Request, account
 				if !isFault {
 					panic(p)
 				}
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				htmlHeaders(w)
 				w.WriteHeader(f.status)
 				render(w, "legacyNotice", legacyNoticeData{r.PathValue("slug"), legacyMessage(f.code), f.code})
 			}

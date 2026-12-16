@@ -353,6 +353,15 @@ func (s *site) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		// The browser gets a way back; leave API and installer errors alone.
+		if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+			if _, pattern := mux.Handler(r); pattern == "" {
+				htmlHeaders(w)
+				w.WriteHeader(http.StatusNotFound)
+				render(w, "missing", nil)
+				return
+			}
+		}
 		mux.ServeHTTP(w, r)
 	}))
 }

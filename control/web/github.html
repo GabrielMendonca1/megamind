@@ -1,11 +1,17 @@
-{{define "githubSelect"}}{{template "head"}}<h1>Escolher organização do GitHub</h1>
+{{define "githubSelect"}}{{template "page" "Escolher organização do GitHub"}}{{template "ticket" "github"}}<h1>Escolher organização do GitHub</h1>
 {{if .MissingMembers}}<p>Algumas organizações não puderam ser verificadas: o App megamind-app precisa da permissão Organization → Members: Read-only (aprovada em cada organização).</p>{{end}}<ul>
 {{range .Orgs}}<li>{{if .BoundTo}}<span>{{.Login}} — já conectada à empresa {{.BoundTo}}</span>{{else}}<form method="post" action="/companies/{{$.Slug}}/github/select">
 <input type="hidden" name="state" value="{{$.State}}"><input type="hidden" name="org_id" value="{{.ID}}">
 <button>{{.Login}}</button> — App instalado</form>{{end}}</li>
 {{else}}<li>O App ainda não está instalado em nenhuma organização que você administra.</li>{{end}}</ul>
 <form method="post" action="/companies/{{.Slug}}/github/select"><input type="hidden" name="state" value="{{.State}}"><input type="hidden" name="org_id" value="new"><button>Instalar em nova organização</button></form>
-<a href="/companies/{{.Slug}}">Voltar à empresa</a>{{end}}
-{{define "githubInstall"}}{{template "head"}}<h1>Instalar o App do GitHub</h1><p>{{if .Org}}Selecione a organização {{.Org}} no GitHub.{{else}}No GitHub, escolha a organização (você precisa ser Owner) e conclua a instalação. Depois o GitHub confirma sua conta e você volta para cá.{{end}}</p>
-<a href="{{.URL}}">Instalar App</a> · <a href="/companies/{{.Slug}}">Voltar à empresa</a>{{end}}
-{{define "authorizeConfirm"}}{{template "head"}}<h1>Autorizar acesso ao Megamind</h1><p>Conta: {{.Email}}</p><p>Aplicativo: {{.Client}}</p><p>Destino: <code>{{.Redirect}}</code></p><form method="post" action="/authorize"><input type="hidden" name="consent" value="{{.Consent}}"><button>Autorizar</button></form>{{end}}
+<a href="/companies/{{.Slug}}">Voltar à empresa</a>{{template "endTicket"}}{{end}}
+{{define "githubInstall"}}{{template "page" "Instalar o App do GitHub"}}{{template "ticket" "github"}}<h1>Instalar o App do GitHub</h1><p>{{if .Org}}Selecione a organização {{.Org}} no GitHub.{{else}}No GitHub, escolha a organização (você precisa ser Owner) e conclua a instalação. Depois o GitHub confirma sua conta e você volta para cá.{{end}}</p>
+<a href="{{.URL}}">Instalar App</a> · <a href="/companies/{{.Slug}}">Voltar à empresa</a>{{template "endTicket"}}{{end}}
+{{define "authorizeConfirm"}}{{template "page" "Autorizar acesso ao Megamind"}}{{template "ticket" "authorization"}}
+<h1>Autorizar acesso ao Megamind</h1>
+<dl class="facts">
+  <div><dt>Conta</dt><dd>{{.Email}}</dd></div>
+  <div><dt>Aplicativo</dt><dd>{{.Client}}</dd></div>
+  <div><dt>Destino</dt><dd><code>{{.Redirect}}</code></dd></div>
+</dl><form method="post" action="/authorize"><input type="hidden" name="consent" value="{{.Consent}}"><button>Autorizar</button></form>{{template "endTicket"}}{{end}}

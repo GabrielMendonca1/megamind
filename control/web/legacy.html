@@ -1,12 +1,12 @@
-{{define "legacyList"}}{{template "head"}}<main><a href="/companies/{{.Slug}}">{{.Name}} — Pessoas</a>
+{{define "legacyList"}}{{template "page" "Revisar vínculo"}}{{template "ticket" "legacy"}}<a href="/companies/{{.Slug}}">{{.Name}} — Pessoas</a>
 <h1>Perfis anteriores aguardando vínculo</h1>
 <p>Estas pessoas aceitaram o convite, mas o hub já tem um perfil anterior com o mesmo e-mail. O e-mail sozinho não comprova que é a mesma pessoa: revise cada par antes de vincular.</p>
 {{if .Pending}}<ul>{{range .Pending}}<li>{{.Email}}{{if .Name}} ({{.Name}}){{end}} · {{if eq .Role "owner"}}Administrador{{else}}Membro{{end}} · <code>{{.Account}}</code>
 {{if .Self}} — outro fundador administrador precisa revisar o seu vínculo.{{else}}<form method="post" action="/companies/{{$.Slug}}/legacy-links/{{.Account}}/review"><button>Revisar vínculo</button></form>{{end}}</li>{{end}}</ul>
 {{else}}<p role="status">Nenhum vínculo pendente.</p>{{end}}
-<p><a href="/companies/{{.Slug}}/legacy-links">Atualizar</a></p></main></html>{{end}}
+<p><a href="/companies/{{.Slug}}/legacy-links">Atualizar</a></p>{{template "endTicket"}}{{end}}
 
-{{define "legacyConfirm"}}{{template "head"}}<main><a href="/companies/{{.Slug}}/legacy-links">Vínculos pendentes</a>
+{{define "legacyConfirm"}}{{template "page" "Revisar vínculo"}}{{template "ticket" "legacy"}}<a href="/companies/{{.Slug}}/legacy-links">Vínculos pendentes</a>
 <h1>{{if eq .State "linked"}}Vínculo confirmado{{else}}Revisar vínculo{{end}}</h1>
 <table>
 <tr><th>Conta Megamind</th><td>{{.Email}} · <code>{{.Account}}</code> · acesso: {{if eq .Role "owner"}}administrador{{else}}membro{{end}} (revisão {{.Rev}})</td></tr>
@@ -21,8 +21,8 @@
 <input type="hidden" name="pair" value="{{.Pair}}">
 <label><input type="checkbox" name="confirm" value="yes" required> Confirmo que {{.Email}} e o perfil anterior <code>{{.User}}</code> são a mesma pessoa.</label>
 <button>Vincular este par</button></form><p>Válido até {{.ExpiresAt}}.</p>{{end}}
-</main></html>{{end}}
+{{template "endTicket"}}{{end}}
 
-{{define "legacyNotice"}}{{template "head"}}<main><h1>Vínculo não realizado</h1><p role="alert">{{.Message}}</p>
+{{define "legacyNotice"}}{{template "page" "Vínculo não realizado"}}{{template "ticket" "legacy"}}<h1>Vínculo não realizado</h1><p role="alert">{{.Message}}</p>
 <p><small>Código: <code>{{.Code}}</code></small></p>
-{{if .Slug}}<p><a href="/companies/{{.Slug}}/legacy-links">Vínculos pendentes</a> · <a href="/companies/{{.Slug}}">Pessoas</a></p>{{end}}</main></html>{{end}}
+{{if .Slug}}<p><a href="/companies/{{.Slug}}/legacy-links">Vínculos pendentes</a> · <a href="/companies/{{.Slug}}">Pessoas</a></p>{{end}}{{template "endTicket"}}{{end}}
