@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/pocketbase/pocketbase/core"
@@ -28,7 +29,18 @@ var spaceTools = map[string]omniTool{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}}},
 	"space_leave": {write: true, desc: "Leave a Space you belong to (its owner cannot leave).", args: []omniArg{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}}},
+	"space_create": {write: true, desc: "Create a Space of " + companyName() + " in a project, shared with the company; you are its owner and first member. Returns the new Space.", args: []omniArg{
+		{"session_id", false, omniArgUUID, "string"}, {"project_id", true, omniArgID, "string"}, {"name", true, omniArgSpaceName, "string"}, {"branch", false, omniStringIs(omniBranch), "string"}}},
+	"space_rename": {write: true, desc: "Rename a Space you own.", args: []omniArg{
+		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}, {"name", true, omniArgSpaceName, "string"}}},
+	"space_delete": {write: true, desc: "Delete a Space you own, with its conversation. Sessions linked to it keep running, unlinked.", args: []omniArg{
+		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}}},
 }
+
+// omniArgSpaceName is a Space name: one line, 1 to 100 bytes.
+var omniArgSpaceName = omniStringIs(func(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= 100 && omniNoNUL(s) && !strings.ContainsAny(s, "\r\n")
+})
 
 func init() {
 	for name, tool := range spaceTools {
@@ -67,6 +79,26 @@ func omniSpaceTool(s omniScope, name string, args map[string]any) (any, *omniFai
 		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/join", map[string]string{"id": id}, nil, nil, spaceMutation("join"))
 	case "space_leave":
 		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/leave", map[string]string{"id": id}, nil, nil, spaceMutation("leave"))
+	case "space_create":
+		branch := omniArgString(args, "branch")
+		if branch == "" {
+			branch = "main"
+		}
+		body := map[string]any{"project": omniArgString(args, "project_id"), "name": omniArgString(args, "name"), "branch": branch}
+		out, f := omniPersonCall(s, http.MethodPost, "/spaces", nil, nil, body, spaceMutation("create"))
+		if f != nil {
+			return nil, f
+		}
+		created, _ := out.(map[string]any)["id"].(string)
+		return omniPersonCall(s, http.MethodGet, "/spaces", map[string]string{"id": created}, nil, nil, spaceList)
+	case "space_rename":
+		return omniPersonCall(s, http.MethodPatch, "/spaces/"+id, map[string]string{"id": id}, nil, map[string]any{"name": omniArgString(args, "name")}, spaceMutation("rename"))
+	case "space_delete":
+		out, f := omniPersonCall(s, http.MethodDelete, "/spaces/"+id, map[string]string{"id": id}, nil, nil, spaceMutation("delete"))
+		if f == nil {
+			out.(map[string]any)["deleted"] = true
+		}
+		return out, f
 	}
 	return nil, omniFail("unknown_tool")
 }

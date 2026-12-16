@@ -63,6 +63,7 @@ func registerSpaceRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 	g.POST("/spaces", personRoute(spaceMutation("create")))
 	g.POST("/spaces/{id}/join", personRoute(spaceMutation("join")))
 	g.POST("/spaces/{id}/leave", personRoute(spaceMutation("leave")))
+	g.PATCH("/spaces/{id}", personRoute(spaceMutation("rename")))
 	g.DELETE("/spaces/{id}", personRoute(spaceMutation("delete")))
 }
 func spaceList(e *core.RequestEvent, s omniScope) error {
@@ -244,6 +245,9 @@ func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 		if action == "create" && (omniDecode(e, &in) != nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Branch) == "" || len(in.Name) > 100 || len(in.Branch) > 255 || !omniNoNUL(in.Name+in.Branch)) {
 			return omniError(e, "invalid_request")
 		}
+		if action == "rename" && (omniDecode(e, &in) != nil || strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || !omniNoNUL(in.Name) || strings.ContainsAny(in.Name, "\r\n")) {
+			return omniError(e, "invalid_request")
+		}
 		id := e.Request.PathValue("id")
 		err := s.app.RunInTransaction(func(tx core.App) error {
 			if f := directoryCheckDeviceWrite(tx, s.user, s.device); f != nil {
@@ -282,6 +286,12 @@ func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 					return omniFail("forbidden")
 				}
 				return tx.Delete(r)
+			case "rename":
+				if r.GetString("owner") != s.user.Id {
+					return omniFail("forbidden")
+				}
+				r.Set("name", strings.TrimSpace(in.Name))
+				return tx.Save(r)
 			case "join":
 				if !slices.Contains(members, s.user.Id) {
 					members = append(members, s.user.Id)
