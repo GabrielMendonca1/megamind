@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -30,8 +31,23 @@ func TestLocalSendEndedSessionGoesToHeirInSameProject(t *testing.T) {
 	if err := h.e.CloseSession(ctx, target); err != nil {
 		t.Fatal(err)
 	}
-	// T3: ended and nobody in its project: not found, never another folder.
-	if _, err := h.e.SendLocal(ctx, LocalSend{From: from, To: target, Body: "two"}); !errors.Is(err, ErrSessionNotFound) {
+	// T3: ended and nobody in its project: a session opens in its folder
+	// (launchAgent) with the message as first prompt; never another folder.
+	sent, err = h.e.SendLocal(ctx, LocalSend{From: from, To: target, Body: "two"})
+	if err != nil || sent.State != "opening" || sent.Command == "" {
+		t.Fatalf("%+v %v", sent, err)
+	}
+	h.launch.mu.Lock()
+	launches := append([]Launch(nil), h.launch.launches...)
+	h.launch.mu.Unlock()
+	if len(launches) != 1 || launches[0].OriginSession != from || !strings.HasSuffix(launches[0].Input, "\n\ntwo") || !strings.Contains(launches[0].Input, "[megamind] local message") {
+		t.Fatalf("launches %+v", launches)
+	}
+	if want, _ := CanonicalFolder(shared); launches[0].Cwd != want {
+		t.Fatalf("opened in %q, want %q", launches[0].Cwd, want)
+	}
+	// Unknown id: still not found.
+	if _, err := h.e.SendLocal(ctx, LocalSend{From: from, To: uuid4(), Body: "x"}); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("want not found, got %v", err)
 	}
 	// T2: an heir in the same folder takes it.

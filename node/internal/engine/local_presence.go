@@ -56,6 +56,8 @@ type LocalSent struct {
 	// ended (its heir in the same project); empty when it went where sent.
 	To      string `json:"to_session_id,omitempty"`
 	Project string `json:"project_id,omitempty"`
+	// Command is the launch that opens a session for it (state "opening").
+	Command string `json:"command_id,omitempty"`
 }
 type LocalControl struct {
 	Kind      string `json:"kind"`
@@ -152,6 +154,10 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 		// a session of another project (local_heir.go).
 		to, err = e.localHeir(in.To, in.From)
 		heir = to != nil
+		if ended, known := e.endedLocal(in.To); errors.Is(err, ErrSessionNotFound) && known {
+			// No heir: open one in that project, visible (launchAgent).
+			return e.openForEnded(ctx, from, in, ended)
+		}
 	}
 	if err != nil {
 		return LocalSent{}, err

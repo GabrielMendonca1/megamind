@@ -1,14 +1,19 @@
 package engine
 
 import (
+	"context"
+	"crypto/rand"
 	"time"
+
+	"megamind/node/internal/labels"
 )
 
 // local_send follows the hub's addressing rule: a session id reaches exactly
 // that session; once it has ended, its heir, the live local session of the
 // same company and project (the same folder when it had no project), with the
-// latest human input. Never a session of another project. Without an heir the
-// sender gets session not found and opens one (session_start) in that project.
+// latest human input. Never a session of another project. Without an heir mm
+// opens one in that folder through launchAgent (visible in the Desktop) and the
+// message is its first prompt.
 
 const maxEndedLocal = 256
 
@@ -78,4 +83,24 @@ func inputAfter(a, b *localSessionState) bool {
 		return at.After(bt)
 	}
 	return a.in.ID < b.in.ID
+}
+
+func (e *Engine) endedLocal(id string) (endedLocalSession, bool) {
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	ended, ok := e.sessions.ended[id]
+	return ended, ok && ended.cwd != ""
+}
+
+// openForEnded starts a session in the ended session's folder with the
+// message as its first prompt, labelled like any local message.
+func (e *Engine) openForEnded(ctx context.Context, from *localSessionState, in LocalSend, ended endedLocalSession) (LocalSent, error) {
+	id := rand.Text()
+	prompt := labels.Local(id, from.in.Label, from.in.Harness, from.in.ID, in.ReplyTo, in.Ask) + "\n\n" + in.Body
+	wait := 0
+	started, err := e.StartLocalSession(ctx, LocalStart{From: from.in.ID, Cwd: ended.cwd, Prompt: prompt, Title: "Megamind: message for an ended session", WaitS: &wait})
+	if err != nil {
+		return LocalSent{}, err
+	}
+	return LocalSent{ID: id, State: "opening", Project: ended.project, Command: started.CommandID}, nil
 }
