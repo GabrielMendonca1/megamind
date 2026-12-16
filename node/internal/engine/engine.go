@@ -59,6 +59,14 @@ type Options struct {
 	Browser func(string) error
 	// Launcher starts a headless Agent; nil disables the fallback.
 	Launcher Launcher
+	// Desk starts Agents as the person's terminals (herdr-core); nil starts
+	// them headless.
+	Desk Desk
+	// ChildIdleClose is how long a child session that delivered stays idle
+	// before mm closes it: 0 is DefaultChildIdleClose, negative never.
+	ChildIdleClose time.Duration
+	// ProcessParent overrides the parent process lookup in tests.
+	ProcessParent func(pid int) int
 	// Hostname overrides the machine name used in device labels.
 	Hostname string
 	// MachineName replaces the OS machine-name lookup when Hostname is unset.
@@ -112,6 +120,8 @@ type Engine struct {
 	kick       chan struct{}
 	// personalKick asks for a personal report now.
 	personalKick chan struct{}
+	// deskAnyRoot lets tests use the Desk from a temporary root.
+	deskAnyRoot bool
 	// bg tracks goroutines that touch state, so Run returns only after them.
 	bg sync.WaitGroup
 }

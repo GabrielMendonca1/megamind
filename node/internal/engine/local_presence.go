@@ -75,7 +75,14 @@ type LocalInboxItem struct {
 	Control     *LocalControl `json:"control,omitempty"`
 	// Label is built by mm (see package labels); clients print it as is.
 	Label string `json:"label,omitempty"`
-	seq   uint64
+	// Task marks the launch prompt of a session mm started (session_lineage.go).
+	Task *LocalTask `json:"task,omitempty"`
+	seq  uint64
+}
+
+// LocalTask is the origin of a launch prompt.
+type LocalTask struct {
+	Company string `json:"company,omitempty"`
 }
 type LocalInboxPage struct {
 	Items  []LocalInboxItem `json:"items"`
@@ -213,7 +220,9 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 			items := make([]LocalInboxItem, min(len(s.inbox)-first, localPageSize))
 			copy(items, s.inbox[first:])
 			for i := range items {
-				if items[i].Control == nil && items[i].FromHarness != "owner" {
+				if items[i].Task != nil {
+					items[i].Label = taskLabel(items[i])
+				} else if items[i].Control == nil && items[i].FromHarness != "owner" {
 					items[i].Label = labels.Local(items[i].ID, items[i].FromLabel, items[i].FromHarness, items[i].From, items[i].ReplyTo, items[i].Ask)
 				}
 			}
@@ -336,6 +345,7 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 		return ErrSessionNotFound
 	}
 	s.transcript = append(make([]TranscriptTurn, 0, len(turns)), turns...)
+	e.noteTranscriptLocked(s)
 	return nil
 }
 
