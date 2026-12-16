@@ -37,6 +37,7 @@ Servidor MCP remoto que conecta o Claude Duet aos hubs Megamind sem criar uma co
 | --- | --- |
 | `BROKER_PUBLIC_URL` | Obrigatória. URL HTTPS pública sem query ou fragmento, com caminho opcional, ex. `https://mainframe.ogtecnologia.com.br/megamind`. É o issuer, independente de `Host`. |
 | `BROKER_PERSONAL_PUBLIC_URL` | Opcional. URL HTTPS com caminho próprio, ex. `https://mainframe.ogtecnologia.com.br/pessoal`. Sem ela, o Pessoal fica desativado. |
+| `BROKER_SITE_ISSUER` | Opcional. Origem HTTPS do site Megamind (control). Liga o vínculo "Conta Megamind" e as ferramentas `pessoal_*`. |
 | `BROKER_PERSONAL_HUB` | ID do hub usado no login do Pessoal. Padrão: `omni`. Deve estar na lista de empresas configuradas. |
 | `BROKER_ENCRYPTION_KEY` | Obrigatória. 32 bytes em base64 padrão (`openssl rand -base64 32`). Guarde fora do repositório e mantenha a mesma chave ao reiniciar; trocar a chave sem migrar os dados invalida os vínculos existentes. |
 | `BROKER_DB` | Arquivo SQLite. Padrão: `broker.sqlite`; no container, `/data/broker.sqlite`. |
@@ -77,6 +78,12 @@ Se houver `MEGAMIND_OAUTH_REDIRECT_ALLOWLIST`, ela prevalece sobre a variável d
 ```dotenv
 OMNI_OAUTH_REDIRECT_ALLOWLIST=https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://mainframe.ogtecnologia.com.br/megamind/oauth/hub-callback,https://mainframe.ogtecnologia.com.br/pessoal/oauth/hub-callback
 ```
+
+### Conta Megamind e sessões pessoais
+
+Com `BROKER_SITE_ISSUER` (origem HTTPS do site, ex. `https://megamind.ogtecnologia.com.br`), a página de vínculo do conector **Megamind** oferece **Conta Megamind (sessões pessoais)**. O login é o do site (cliente OAuth `megamind-broker`, PKCE); o site precisa listar `<BROKER_PUBLIC_URL>/oauth/site-callback` em `CONTROL_BROKER_REDIRECTS`. O token do site só alcança a área pessoal daquela conta (nunca o diretório nem as empresas) e é guardado cifrado em `account_links`, com renovação rotativa.
+
+Com o vínculo, o Duet ganha `pessoal_sessoes`, `pessoal_ler`, `pessoal_enviar` (como o dono), `pessoal_abrir` e `pessoal_fechar`: as sessões dos computadores do dono fora de projetos de empresa. O site enfileira o comando e o `mm` do computador executa; computador desligado responde `device_offline`. Um vínculo só com a conta (sem empresas) é aceito.
 
 ### Conectores separados
 
