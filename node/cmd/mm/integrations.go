@@ -493,7 +493,7 @@ func duetItemFrom(st engine.DuetStatus, err error) integrationItem {
 		it.Details = append(it.Details, "Sessões pessoais (Conta Megamind): conectado")
 	case "not_connected":
 		off = append(off, "sessões pessoais")
-		it.Details = append(it.Details, "Sessões pessoais (Conta Megamind): não conectado")
+		it.Details = append(it.Details, "Sessões pessoais: não vinculadas. Reconecte o conector Megamind no Duet e marque Conta Megamind.")
 	}
 	switch {
 	case len(on) == 0:
@@ -536,7 +536,7 @@ func duetConnect(env *integrationEnv, opt connectOptions) (integrationItem, stri
 		steps.WriteString("Abra o Claude Duet. ")
 	}
 	steps.WriteString("No Duet: Settings > Connectors > Add custom connector, nome Megamind, endereço " + item.URL + ". ")
-	steps.WriteString("Se o Megamind já está lá, use Connect nele. Entre com sua conta e marque cada empresa e a Conta Megamind.")
+	steps.WriteString("Se o Megamind já está lá, reconecte-o. Em Vincular empresas, marque cada empresa e a Conta Megamind (sessões pessoais), entre com sua conta Megamind e confirme.")
 	if !opt.wait {
 		item.State = "pending"
 		return item, steps.String(), nil
