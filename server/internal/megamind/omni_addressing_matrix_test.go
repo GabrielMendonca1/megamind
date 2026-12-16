@@ -245,7 +245,12 @@ func TestAddressingReplyToEndedOrigin(t *testing.T) {
 	identity.Set("project", "x")
 	identity.Set("last_seen", time.Now())
 	require.NoError(t, a.app.Save(identity))
-	m := a.tool(t, enzo, "send", map[string]any{"session_id": e, "to": mcp, "body": "to the MCP identity", "request_id": omniUUIDn(800)})
+	// A thread started by an MCP identity: the reply goes to the owner's
+	// session in the project, as if that session did not exist.
+	root := a.tool(t, gabriel, "send", map[string]any{"session_id": heir, "to": e, "body": "from the MCP identity", "request_id": omniUUIDn(801)})
+	_, err = a.app.DB().NewQuery("UPDATE mm_messages SET from_session = {:m} WHERE id = {:id}").Bind(dbx.Params{"m": mcp, "id": root["id"]}).Execute()
+	require.NoError(t, err)
+	m := a.tool(t, enzo, "send", map[string]any{"session_id": e, "to": mcp, "reply_to": root["id"], "body": "to the MCP identity", "request_id": omniUUIDn(800)})
 	_, to = matrixStored(t, a, "mm_messages", m["id"].(string))
 	require.Contains(t, []string{heir, opened}, to)
 }
