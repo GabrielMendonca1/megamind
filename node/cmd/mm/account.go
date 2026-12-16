@@ -20,8 +20,9 @@ type accountBlock struct {
 	Name  string `json:"name,omitempty"`
 	Email string `json:"email,omitempty"`
 	Site  string `json:"site,omitempty"`
-	// Summary is one short pt-BR line ready to show; Next is the exact
-	// command to run ("" when nothing is needed).
+	// Summary is one short pt-BR line ready to show, without the command
+	// (the Desktop has its Entrar button); Next is the exact command to run
+	// ("" when nothing is needed), which the CLI prints.
 	Summary string `json:"summary"`
 	Next    string `json:"next,omitempty"`
 	// Actions: "login" when the person must sign in (the Desktop's Entrar
@@ -73,10 +74,10 @@ func accountFrom(in doctorInput) accountBlock {
 	case r.State == stateSigningIn:
 		a.State, a.Summary = "signing_in", "Entrando: termine no navegador."
 	case !r.SignedIn && st.Account == nil:
-		a.State, a.Summary = "none", "Sem conta neste computador: rode mm login."
+		a.State, a.Summary = "none", "Sem conta neste computador."
 		a.Next, a.Actions = "mm login", []string{"login"}
 	case !r.SignedIn:
-		a.State, a.Summary = "signed_out", "Conta desconectada"+who+": rode mm login."
+		a.State, a.Summary = "signed_out", "Conta desconectada"+who+"."
 		a.Next, a.Actions = "mm login", []string{"login"}
 	default:
 		a.State = "connected"

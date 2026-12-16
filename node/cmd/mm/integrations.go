@@ -156,7 +156,11 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 			return writeJSON(out, integrationList{Version: integrationsVersion, Account: account, Integrations: items})
 		}
 		if name == "" && account != nil {
-			fmt.Fprintln(out, account.Summary)
+			line := account.Summary
+			if account.Next != "" && account.State != "connected" {
+				line += " Próximo: " + account.Next
+			}
+			fmt.Fprintln(out, line)
 			fmt.Fprintln(out)
 		}
 		printIntegrations(out, items, name == "")

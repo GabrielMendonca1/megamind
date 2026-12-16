@@ -44,8 +44,8 @@ Names, in display order: `duet`, `claude-code`, `codex`, `gemini`,
 
 The list also carries `account` (the Megamind account, see
 [conta.md](conta.md)): `state` (`connected`, `signed_out`, `none`,
-`signing_in`), `name`, `email`, `site`, `summary` (pt-BR line), `next` (exact
-command, e.g. `mm login`), `actions` (`["login"]` when the person must sign
+`signing_in`), `name`, `email`, `site`, `summary` (pt-BR line, without the
+command), `next` (exact command, e.g. `mm login`), `actions` (`["login"]` when the person must sign
 in: the Desktop's Entrar runs `mm login`), `companies` (`slug`, `name`,
 `state`), `readiness` (the `mm doctor` state) and `daemon`. While the account
 is not `connected`, `duet` is `unavailable` with no actions.
