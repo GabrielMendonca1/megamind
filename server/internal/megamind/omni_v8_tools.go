@@ -1397,10 +1397,16 @@ func omniV8Search(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	if in == "all" || in == "sessions" {
 		params := dbx.Params{"u": me}
-		list := ids("mm_agents", []string{"label", "note", "branch"}, "harness != 'mcp' AND (hidden = FALSE OR owner = {:u})", params)
+		// The note is searchable and shown only in the caller's own sessions.
+		list := append(ids("mm_agents", []string{"label", "note", "branch"}, "harness != 'mcp' AND owner = {:u}", params),
+			ids("mm_agents", []string{"label", "branch"}, "harness != 'mcp' AND hidden = FALSE AND owner != {:u}", params)...)
 		p2 := dbx.Params{}
 		if f := run("mm_agents", idFilter(list, p2), "last_seen", p2, func(r *core.Record) {
-			add("session", omniRef(r.GetString("session_id")), r.GetDateTime("last_seen").Time(), r.GetString("label")+" "+r.GetString("note"), r.GetString("project"), r.GetString("owner_name"))
+			text := r.GetString("label")
+			if r.GetString("owner") == me {
+				text += " " + r.GetString("note")
+			}
+			add("session", omniRef(r.GetString("session_id")), r.GetDateTime("last_seen").Time(), text, r.GetString("project"), r.GetString("owner_name"))
 		}); f != nil {
 			return nil, f
 		}
