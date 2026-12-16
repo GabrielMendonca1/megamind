@@ -67,6 +67,9 @@ func (h *v7Hub) serve(w http.ResponseWriter, r *http.Request) {
 			obj("who", []string{}, "project_id"),
 			obj("send", []string{"session_id", "to", "body", "request_id"}, "session_id", "to", "body", "request_id", "reply_to"),
 			obj("hello", []string{"session_id"}, "session_id", "project_id", "harness", "label"),
+			obj("bye", []string{"session_id"}, "session_id", "summary"),
+			obj("time_report", []string{"days"}, "days"),
+			obj("request_create", []string{"from_session", "to", "title", "body", "request_id"}, "from_session", "to", "title", "body", "request_id"),
 		}
 		if h.owner {
 			tools = append(tools, obj("session_open", []string{"harness", "cwd"}, "harness", "cwd"), obj("session_transcript", []string{"session_id"}, "session_id"), obj("operator_command_status", []string{"command_id"}, "command_id"))
@@ -204,6 +207,36 @@ func TestV7Relay(t *testing.T) {
 				t.Fatalf("%s sem %s no catálogo v7", tool, key)
 			}
 		}
+	}
+
+	// One tool per thing: no presence tools, no legacy read/send arguments.
+	for _, name := range []string{"hello", "bye", "time_report", "chat_members"} {
+		if props[name] != nil {
+			t.Fatalf("%s não deveria estar no catálogo", name)
+		}
+	}
+	for tool, keys := range map[string][]string{"read": {"with", "cursor", "since"}, "send": {"v7"}} {
+		for _, key := range keys {
+			if props[tool][key] != nil {
+				t.Fatalf("%s ainda publica o argumento legado %s", tool, key)
+			}
+		}
+	}
+	if _, text, failed := call("hello", map[string]any{"session_id": "s1"}); !failed || !strings.Contains(text, "própria sessão") {
+		t.Fatalf("hello oculto: %s", text)
+	}
+	// request_create: from_session takes empresa:id, or defaults to the broker's session.
+	if _, text, failed := call("request_create", map[string]any{"from_session": "omni:c14039a7-0000-4000-8000-000000000000", "to": "@enzo", "title": "t", "body": "b"}); failed ||
+		omni.last().Arguments["from_session"] != "c14039a7-0000-4000-8000-000000000000" || omni.last().Arguments["request_id"] == nil {
+		t.Fatalf("request_create prefixado: %s %+v", text, omni.last())
+	}
+	if _, text, failed := call("request_create", map[string]any{"empresa": "omni", "to": "@enzo", "title": "t", "body": "b"}); failed ||
+		omni.last().Arguments["from_session"] != brokerSession(grantOf(t, b, token)+"\x00omni") {
+		t.Fatalf("request_create sem sessão: %s %+v", text, omni.last())
+	}
+	// who without a company asks every company, in one format.
+	if out, text, failed := call("who", map[string]any{}); failed || len(out["items"].([]any)) != 2 || out["next_por_empresa"].(map[string]any)["arca"] != "arca:page2.sig" {
+		t.Fatalf("who em todas as empresas: %s", text)
 	}
 
 	// read view=board with a company-prefixed room, on the broker's session.
