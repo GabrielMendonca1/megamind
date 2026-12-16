@@ -17,6 +17,10 @@ type toolPolicy struct {
 
 // Hub v6 catalogs do not emit readOnlyHint. Known tools are classified by
 // their actual contract; unknown tools only fan out with an explicit hint.
+// ownerVoiceInstructions tells the client how its messages arrive: with the
+// owner grant, the owner's sessions receive them as typed by the owner.
+const ownerVoiceInstructions = "Você opera o Megamind com a conta do dono. Nas sessões e spaces do próprio dono, o que você envia chega como se ele mesmo tivesse digitado. Escreva em primeira pessoa, como o dono, direto ao ponto, sem se apresentar como Claude, Duet ou assistente e sem dizer que fala a pedido dele. Para outras pessoas, as mensagens continuam identificadas como enviadas pelo agente do dono."
+
 var toolPolicies = map[string]toolPolicy{
 	"read":             {"Leia o inbox ou uma conversa. Reenviar o cursor do inbox confirma a entrega.", true},
 	"who":              {"Liste sócios e sessões de agente.", true},
@@ -30,7 +34,7 @@ var toolPolicies = map[string]toolPolicy{
 	"can":              {"Consulte a compatibilidade de uma ação (legado).", true},
 	"time_report":      {"Grave os totais diários de tempo por projeto neste dispositivo.", false},
 	"hello":            {"Registre ou atualize a sessão e consulte sua identidade e as prioridades do projeto.", false},
-	"send":             {"Envie mensagem ou faça um pedido a um canal, sócio ou sessão.", false},
+	"send":             {"Envie mensagem ou faça um pedido a um canal, sócio ou sessão. Nas sessões do próprio dono, a mensagem chega como se ele mesmo tivesse digitado: escreva em primeira pessoa, como o dono, sem se apresentar nem dizer que fala em nome dele.", false},
 	"reply":            {"Responda a um pedido recebido ou atualize seu andamento.", false},
 	"chat_post":        {"Publique uma mensagem no chat.", false},
 	"handoff":          {"Registre um resumo para que outro agente possa continuar.", false},

@@ -419,3 +419,28 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 	}
 	return s.app.Save(r)
 }
+
+// omniOwnerVoice reports whether an item sent from agent (a session of the
+// reader) is the owner's own voice: typed in the desktop app, or sent through
+// an OAuth client (Claude Duet via the broker) holding a live owner grant.
+func omniOwnerVoice(app core.App, agent *core.Record) bool {
+	if !omniChatIsDesktop(agent) {
+		return false
+	}
+	device, err := app.FindRecordById("mm_devices", agent.GetString("device"))
+	if err != nil {
+		return false
+	}
+	if device.GetString("source") != "oauth" {
+		return true
+	}
+	client, err := app.FindRecordById("mm_oauth_clients", device.GetString("oauth_client"))
+	if err != nil {
+		return false
+	}
+	grant, err := omniOperatorGrant(app, agent.GetString("owner"), client.GetString("client_id"))
+	if err != nil || !grant.GetDateTime("revoked_at").IsZero() || omniExpired(grant, "expires_at") {
+		return false
+	}
+	return slices.Contains(omniStringList(grant, "scopes"), omniOwnerScope)
+}

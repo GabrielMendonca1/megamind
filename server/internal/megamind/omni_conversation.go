@@ -453,7 +453,7 @@ func omniToolRead(s omniScope, args map[string]any) (any, *omniFailure) {
 					item[field] = v
 				}
 			}
-			omniWithLabelFields(s.app, item, entry)
+			omniWithLabelFields(s.app, item, entry, s.user.Id)
 			if omniArgReadKinds(args["kinds"]) && entry["chat_kind"] == "channel" {
 				item["kind"] = "channel"
 			}

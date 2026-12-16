@@ -203,7 +203,8 @@ func omniPersonWakeProjection(app core.App, item map[string]any, message *core.R
 	parts, _ := item["parts"].([]map[string]any)
 	for _, part := range parts {
 		switch part["provenance"] {
-		case "direct_human", "human_prompt":
+		case "direct_human", "human_prompt", omniOwnerOAuthProvenance:
+			// The owner speaking, directly or through their granted client.
 			return nil
 		}
 	}
