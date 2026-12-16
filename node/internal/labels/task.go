@@ -7,8 +7,8 @@ import "fmt"
 // local_send; without an origin it reports where its instructions say.
 func Task(id, fromLabel, fromHarness, fromSession, company string) string {
 	if fromSession != "" {
-		return fmt.Sprintf("[megamind] task from session %s (%s, %s) [agent, this computer] · report back with local_send to %s · id %s",
-			first(fromLabel, "?"), first(fromHarness, "agent"), fromSession, fromSession, id)
+		return fmt.Sprintf("[megamind] task from session %s (%s, %s) [agent, this computer] · send the result with local_send when done · id %s",
+			first(fromLabel, "?"), first(fromHarness, "agent"), fromSession, id)
 	}
 	if company != "" {
 		return fmt.Sprintf("[megamind] task from the %s hub · id %s", company, id)
