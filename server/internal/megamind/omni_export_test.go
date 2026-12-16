@@ -126,3 +126,6 @@ func OmniChatPostToRoomForTest(app core.App, user *core.Record, room, body strin
 func OmniAwaitCommandForTest(app core.App, user, device *core.Record, id string) (map[string]any, bool) {
 	return omniV8AwaitState(omniScope{app: app, user: user, device: device}, omniAwaitTarget{id, "command"})
 }
+
+// PersonalSessionIDForTest is the personal identity mm derives per device.
+func PersonalSessionIDForTest(device string) string { return omniPersonalSessionID(device) }

@@ -153,7 +153,7 @@ func omniAddressCandidates(app core.App, now time.Time) []*core.Record {
 	}
 	out := make([]*core.Record, 0, len(records))
 	for _, r := range records {
-		if omniChatIsDesktop(r) || r.GetBool("closed") {
+		if omniChatIsDesktop(r) || omniImplicit(r) || r.GetBool("closed") {
 			continue
 		}
 		out = append(out, r)
@@ -234,7 +234,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 	case omniUUID.MatchString(strings.ToLower(address)):
 		// A full id is explicit: it reaches the session whatever its presence is.
 		agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": strings.ToLower(address)})
-		if err != nil || agent.GetBool("hidden") {
+		if err != nil || agent.GetBool("hidden") || omniImplicit(agent) {
 			return nil, omniLookupMiss("session", address)
 		}
 		return &omniTarget{kind: "session", agent: agent}, nil
