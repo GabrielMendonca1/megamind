@@ -155,3 +155,23 @@ CREATE TABLE IF NOT EXISTS mail_outbox (
  reason TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mail_outbox_expiry ON mail_outbox(expires_at);
+CREATE TABLE IF NOT EXISTS personal_devices (
+ account TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE, device TEXT NOT NULL, label TEXT NOT NULL,
+ seen_at INTEGER NOT NULL, PRIMARY KEY(account,device)
+);
+CREATE TABLE IF NOT EXISTS personal_sessions (
+ account TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, harness TEXT NOT NULL,
+ label TEXT NOT NULL, cwd TEXT NOT NULL, branch TEXT NOT NULL, state TEXT NOT NULL,
+ busy INTEGER NOT NULL, note TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '', last_seen INTEGER NOT NULL,
+ PRIMARY KEY(account,session),
+ FOREIGN KEY(account,device) REFERENCES personal_devices(account,device) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS personal_sessions_device ON personal_sessions(account,device);
+CREATE TABLE IF NOT EXISTS personal_commands (
+ id TEXT PRIMARY KEY, account TEXT NOT NULL, device TEXT NOT NULL, kind TEXT NOT NULL,
+ session TEXT NOT NULL, args TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('queued','taken','done','failed','expired')),
+ result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS personal_commands_queue ON personal_commands(account,device,state,created_at);

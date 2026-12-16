@@ -267,6 +267,9 @@ func (s *site) jwt(typ string, claims any) string {
 	return msg + "." + raw64.EncodeToString(ed25519.Sign(s.key, []byte(msg)))
 }
 func redirectOK(q queryer, client, redirect string) bool {
+	if client == brokerClient {
+		return brokerRedirects[redirect]
+	}
 	if client == appClient {
 		if redirect == "megamind://auth/callback" {
 			return true
@@ -288,7 +291,7 @@ func redirectOK(q queryer, client, redirect string) bool {
 
 // Hub OIDC clients receive identity only, and only for active members of that hub.
 func requireClientMember(q queryer, client, id string) {
-	if client != appClient {
+	if !renewableClient(client) {
 		requireMember(q, strings.TrimPrefix(client, "hub-"), id, false)
 	}
 }
@@ -316,7 +319,7 @@ func (s *site) authorize(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), 303)
 		return
 	}
-	if client == appClient {
+	if renewableClient(client) {
 		consent := secret(32)
 		sessionHash := hash(cookieValue(r, sessionCookie))
 		s.write(func(tx *sql.Tx) {
@@ -331,7 +334,7 @@ func (s *site) authorize(w http.ResponseWriter, r *http.Request) {
 		})
 		render(w, "authorizeConfirm", struct {
 			Email, Client, Redirect, Consent string
-		}{a.Email, client, redirect, consent})
+		}{a.Email, clientLabel(client), redirect, consent})
 		return
 	}
 	code := secret(32)
@@ -403,11 +406,11 @@ func (s *site) token(w http.ResponseWriter, r *http.Request) {
 	}
 	switch get("grant_type") {
 	case "authorization_code":
-		if (client != appClient && (!strings.HasPrefix(client, "hub-") || !slugOK(strings.TrimPrefix(client, "hub-")))) || !tokenChars.MatchString(get("code")) || !verifierChars.MatchString(get("code_verifier")) || get("redirect_uri") == "" {
+		if (!renewableClient(client) && (!strings.HasPrefix(client, "hub-") || !slugOK(strings.TrimPrefix(client, "hub-")))) || !tokenChars.MatchString(get("code")) || !verifierChars.MatchString(get("code_verifier")) || get("redirect_uri") == "" {
 			fail(400, "invalid_grant", "Invalid or expired grant")
 		}
 	case "refresh_token":
-		if client != appClient || !tokenChars.MatchString(get("refresh_token")) {
+		if !renewableClient(client) || !tokenChars.MatchString(get("refresh_token")) {
 			fail(400, "invalid_grant", "Invalid or expired grant")
 		}
 	default:
@@ -432,7 +435,7 @@ func (s *site) token(w http.ResponseWriter, r *http.Request) {
 			requireClientMember(tx, client, a.ID)
 			exec(tx, `DELETE FROM auth_codes WHERE hash=?`, hash(get("code")))
 			idToken = s.jwt("JWT", map[string]any{"iss": s.issuer, "sub": a.ID, "aud": client, "azp": client, "iat": now, "exp": now + 900, "nonce": nonce, "email": a.Email, "email_verified": true, "name": a.Name})
-			if client != appClient {
+			if !renewableClient(client) {
 				// Keep the OIDC response shape, but never register this opaque value
 				// as a site API credential or issue a renewable credential.
 				accepted = true
@@ -473,7 +476,7 @@ func (s *site) token(w http.ResponseWriter, r *http.Request) {
 		fail(400, "invalid_grant", "Invalid or expired grant")
 	}
 	result := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 900}
-	if client == appClient {
+	if renewableClient(client) {
 		result["refresh_token"] = refresh
 	}
 	if idToken != "" {

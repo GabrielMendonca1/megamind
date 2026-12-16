@@ -162,7 +162,7 @@ func authQuery(client, redirect string) url.Values {
 func (f *fixture) authorizes(t *testing.T, b *browserTest, client, redirect string) url.Values {
 	t.Helper()
 	w := f.request(b, "GET", "/authorize?"+authQuery(client, redirect).Encode(), "", "", "")
-	if client == appClient {
+	if renewableClient(client) {
 		status(t, w, 200)
 		body := w.Body.String()
 		const marker = `name="consent" value="`
