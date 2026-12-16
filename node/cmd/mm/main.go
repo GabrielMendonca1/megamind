@@ -29,7 +29,11 @@ import (
 
 const usage = `mm — Megamind client
 
+One account: the Megamind account, the same as the site (docs/conta.md).
+mm alone shows it in one line with the next step.
+
 Usage:
+  mm                                     account, companies, integrations and the next step
   mm login [--site URL] [--no-browser]   sign in through the site in the browser
   mm join <PASS_URL> [--label NAME]      join a temporary external Space Pass
   mm leave <SLUG>                        leave and revoke a joined Space Pass
@@ -73,17 +77,20 @@ func main() {
 }
 
 func run(args []string, out io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
 		fmt.Fprint(out, usage)
 		return nil
 	}
 	// Internal child entry point: it must not open the daemon lock or vault.
-	if args[0] == "agent-host" {
+	if len(args) > 0 && args[0] == "agent-host" {
 		return engine.RunAgentHost(os.Stdin)
 	}
 	layout, err := paths.Resolve()
 	if err != nil {
 		return err
+	}
+	if len(args) == 0 {
+		return overview(layout, out)
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -360,12 +367,21 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		st = e.Status()
 	}
+	account, accountErr := readAccount(layout)
 	if asJSON {
 		v := map[string]any{"daemon": daemonUp, "status": st}
 		if sessions != nil {
 			v["sessions"] = sessions
 		}
+		if accountErr == nil {
+			v["account"] = account
+		}
 		return writeJSON(out, v)
+	}
+	if accountErr == nil {
+		items := listIntegrations(newIntegrationEnv(layout, &account), integrationTable())
+		fmt.Fprintln(out, accountLine(account, items))
+		fmt.Fprintln(out)
 	}
 	if err := printStatus(out, st, daemonUp); err != nil || sessions == nil {
 		return err
@@ -751,6 +767,7 @@ func stopDaemon(layout paths.Layout, out io.Writer) error {
 func writeJSON(out io.Writer, v any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false) // read by people and programs, never embedded in HTML
 	return enc.Encode(v)
 }
 
