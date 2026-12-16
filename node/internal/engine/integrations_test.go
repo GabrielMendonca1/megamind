@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// The Duet is connected where a live owner grant exists, whatever its
-// expiry; disconnecting revokes every owner grant and the account link.
+// The Duet is connected where a live owner grant exists (no expiry, or a
+// legacy date still ahead); disconnecting revokes every owner grant and the account link.
 func TestDuetStatusAndDisconnect(t *testing.T) {
 	site := newSite(t)
 	site.Members[accA] = []string{"lumen", "arca-test"}
@@ -19,11 +19,15 @@ func TestDuetStatusAndDisconnect(t *testing.T) {
 	grants := map[string][]map[string]any{
 		"lumen": {
 			{"id": "g-owner", "scopes": []string{"owner"}, "expires_at": "", "revoked_at": ""},
-			{"id": "g-old", "scopes": []string{"owner"}, "expires_at": "2020-01-01 00:00:00.000Z", "revoked_at": ""},
+			{"id": "g-old", "scopes": []string{"owner"}, "expires_at": "2999-01-01 00:00:00.000Z", "revoked_at": ""},
+			{"id": "g-expired", "scopes": []string{"owner"}, "expires_at": "2020-01-01 00:00:00.000Z", "revoked_at": ""},
 			{"id": "g-gone", "scopes": []string{"owner"}, "revoked_at": "2026-01-01 00:00:00.000Z"},
 			{"id": "g-read", "scopes": []string{"read"}, "revoked_at": ""},
 		},
-		"arca-test": {{"id": "g-read2", "scopes": []string{"read", "speak"}, "revoked_at": ""}},
+		"arca-test": {
+			{"id": "g-read2", "scopes": []string{"read", "speak"}, "revoked_at": ""},
+			{"id": "g-expired2", "scopes": []string{"owner"}, "expires_at": "2020-01-01 00:00:00.000Z", "revoked_at": ""},
+		},
 	}
 	var deleted []string
 	site.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

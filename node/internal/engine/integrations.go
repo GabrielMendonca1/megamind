@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"megamind/node/internal/remote"
 )
@@ -104,17 +105,23 @@ func (e *Engine) duetCompany(ctx context.Context, account string, c CompanyView)
 			ID      string   `json:"id"`
 			Scopes  []string `json:"scopes"`
 			Revoked string   `json:"revoked_at"`
+			Expires string   `json:"expires_at"`
 		} `json:"items"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&page) != nil {
 		return d
 	}
 	// Any live owner grant is the Duet: owner is only granted to a connector
-	// the person authorized with their own login. The expiry is ignored:
-	// owner grants no longer expire (older hubs still write one).
+	// the person authorized with their own login. Owner grants carry no
+	// expiry now; a legacy dated one counts until its date.
 	d.State = "not_connected"
+	now := e.opt.Now()
 	for _, item := range page.Items {
-		if item.Revoked == "" && item.ID != "" && slices.Contains(item.Scopes, "owner") {
+		expired := false
+		if t, err := time.Parse("2006-01-02 15:04:05.000Z", item.Expires); err == nil {
+			expired = !t.After(now)
+		}
+		if item.Revoked == "" && !expired && item.ID != "" && slices.Contains(item.Scopes, "owner") {
 			d.State = "connected"
 			d.grants = append(d.grants, item.ID)
 		}
