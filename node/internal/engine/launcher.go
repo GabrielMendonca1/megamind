@@ -24,6 +24,8 @@ type Launch struct {
 	OriginSession string
 	// Input is the first prompt, sent as an RPC prompt on stdin.
 	Input string
+	// OwnerInput is set only by the personal area, never a hub or another session.
+	OwnerInput bool
 	// Title names the session for the Desktop (optional).
 	Title string
 }

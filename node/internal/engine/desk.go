@@ -30,12 +30,16 @@ type Desk interface {
 
 // DeskTerminal is the part of a herdr-core terminal record mm reads.
 type DeskTerminal struct {
-	Address    string            `json:"address"`
-	PID        int               `json:"pid"`
-	Parent     string            `json:"parent,omitempty"`
-	State      string            `json:"state"`
-	Cwd        string            `json:"cwd"`
-	Labels     map[string]string `json:"labels,omitempty"`
+	Address string            `json:"address"`
+	PID     int               `json:"pid"`
+	Parent  string            `json:"parent,omitempty"`
+	State   string            `json:"state"`
+	Cwd     string            `json:"cwd"`
+	Labels  map[string]string `json:"labels,omitempty"`
+	Status  struct {
+		App   string `json:"app"`
+		State string `json:"state"`
+	} `json:"status"`
 	Foreground *struct {
 		PID int `json:"pid"`
 	} `json:"foreground,omitempty"`
@@ -209,4 +213,11 @@ func (h *HerdrCore) Kill(ctx context.Context, address string) error {
 		return ErrDeskNotFound
 	}
 	return h.call(ctx, "terminal.kill", map[string]any{"terminal": address}, nil)
+}
+
+func (h *HerdrCore) Interrupt(ctx context.Context, address string) error {
+	if !deskAddress.MatchString(address) {
+		return ErrDeskNotFound
+	}
+	return h.call(ctx, "terminal.interrupt", map[string]any{"terminal": address, "timeout": 2}, nil)
 }

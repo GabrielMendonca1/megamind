@@ -89,13 +89,56 @@ func personalLabel(label, what string, at time.Time) string {
 	return label + " · " + what + " " + at.Local().Format("15:04")
 }
 
+// Older clients may include the delivery label in a user turn. Never
+// rewrite an assistant quoting it or suppress another session's identity.
+func personalTurnText(t TranscriptTurn) string {
+	if t.Role == "user" {
+		if header, body, ok := strings.Cut(t.Text, "\n\n"); ok && !strings.Contains(header, "\n") &&
+			(strings.HasPrefix(header, "[megamind] message from you (the owner)") || strings.HasPrefix(header, "[megamind] task · id ")) {
+			return body
+		}
+	}
+	return t.Text
+}
+
+// personalRead keeps whole messages, newest first for the budget but in
+// conversation order in the response. Only an oversized latest turn gets
+// a preview. Count the role prefixes and line breaks in the rendered text.
+func personalRead(id, label, state string, out LocalTranscriptResult, limit int) map[string]any {
+	turns := append([]TranscriptTurn{}, out.Turns...)
+	first := len(turns)
+	for first > 0 {
+		t := &turns[first-1]
+		t.Text = personalTurnText(*t)
+		room := limit - utf8.RuneCountInString(t.Role) - 2
+		if room < 1 {
+			break
+		}
+		size := utf8.RuneCountInString(t.Text)
+		if size > room {
+			if first == len(turns) {
+				t.Text = lastRunesHead(t.Text, room)
+				first--
+			}
+			break
+		}
+		limit = room - size - 1
+		first--
+	}
+	text := transcriptLines(turns[first:])
+	if len(turns) == 0 && out.Text != "" { // legacy, text-only transcript control
+		text = lastRunesHead(out.Text, limit)
+	}
+	return map[string]any{"session_id": id, "label": label, "state": state, "turns": turns[first:], "text": text, "omitted": first}
+}
+
 // lastTurnNote is the last turn of a transcript as one short line.
 func lastTurnNote(turns []TranscriptTurn) string {
 	if len(turns) == 0 {
 		return ""
 	}
 	t := turns[len(turns)-1]
-	text := strings.Join(strings.Fields(t.Text), " ")
+	text := strings.Join(strings.Fields(personalTurnText(t)), " ")
 	if text == "" {
 		return ""
 	}
@@ -313,32 +356,29 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 	}
 	switch cmd.Kind {
 	case "read":
+		limit := min(a.MaxChars, 24000)
+		if limit <= 0 {
+			limit = personalReadDefault
+		}
 		s, code := e.personalSession(ctx, cmd.Session)
 		if code == "unknown_session" {
 			if ended, ok := e.endedPersonal(cmd.Session); ok {
-				out := transcriptExcerpt(ended.turns, min(max(a.MaxChars, 1), 24000))
-				if a.MaxChars <= 0 {
-					out = transcriptExcerpt(ended.turns, personalReadDefault)
-				}
-				return map[string]any{"session_id": cmd.Session, "label": ended.label, "state": "ended", "turns": out.Turns, "text": out.Text}, ""
+				return personalRead(cmd.Session, ended.label, "ended", LocalTranscriptResult{Turns: ended.turns}, limit), ""
 			}
 		}
 		if code != "" {
 			return nil, code
 		}
-		limit := a.MaxChars
-		if limit <= 0 {
-			limit = personalReadDefault
-		}
-		limit = min(limit, 24000)
-		out, err := e.LocalTranscript(ctx, LocalTranscriptRequest{From: s.in.ID, To: s.in.ID, MaxChars: limit})
+		// Fetch the whole snapshot (at most 40 x 400 runes). Budget only
+		// after removing delivery metadata, never inside a previous message.
+		out, err := e.LocalTranscript(ctx, LocalTranscriptRequest{From: s.in.ID, To: s.in.ID, MaxChars: 24000})
 		if err != nil {
 			if errors.Is(err, ErrTargetBusy) {
 				return nil, "target_busy"
 			}
 			return nil, "execution_failed"
 		}
-		return map[string]any{"session_id": s.in.ID, "label": s.view.Label, "state": "live", "turns": out.Turns, "text": out.Text}, ""
+		return personalRead(s.in.ID, s.view.Label, "live", out, limit), ""
 	case "send":
 		s, code := e.personalSession(ctx, cmd.Session)
 		if _, ended := e.endedPersonal(cmd.Session); code == "unknown_session" && ended {
@@ -470,7 +510,7 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 			return nil, "no_desktop"
 		}
 		// A Desk terminal (a linked Desktop space, else Background), headless without one.
-		handle, err := e.launchAgent(ctx, Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt, Title: a.Title})
+		handle, err := e.launchAgent(ctx, Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt, OwnerInput: true, Title: a.Title})
 		if err != nil {
 			return nil, "execution_failed"
 		}
