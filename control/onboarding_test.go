@@ -152,7 +152,8 @@ func TestDownloadBundles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "app", "1.2.3"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"latest.json": `{"version":"1.2.3","targets":{"windows-x86_64":{},"macos-aarch64":{}}}`, "1.2.3/herdr-app-windows-x86_64.tar.gz": "windows", "1.2.3/herdr-app-macos-aarch64.tar.gz": "mac", "1.2.3/install.sh": "script", "1.2.3/install.ps1": "script"} {
+	latest := `{"version":"1.2.3","targets":{"windows-x86_64":{"sha256":"` + hash("windows") + `"},"macos-aarch64":{"sha256":"` + hash("mac") + `"}}}`
+	for name, body := range map[string]string{"latest.json": latest, "1.2.3/herdr-app-windows-x86_64.tar.gz": "windows", "1.2.3/herdr-app-macos-aarch64.tar.gz": "mac", "1.2.3/install.sh": "script", "1.2.3/install.ps1": "script"} {
 		if err := os.WriteFile(filepath.Join(dir, "app", name), []byte(body), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -167,8 +168,9 @@ func TestDownloadBundles(t *testing.T) {
 			if !strings.Contains(w.Header().Get("Content-Disposition"), "attachment") || strings.Contains(w.Body.String(), "attacker") || strings.Contains(w.Body.String(), "@SITE@") {
 				t.Fatal("bad bootstrap")
 			}
-			if strings.Contains(w.Body.String(), hash("script")) != (mode == "completo") {
-				t.Fatal("wrong desktop mode")
+			pkg := map[string]string{"ps1": "windows", "sh": "mac"}[ext]
+			if strings.Contains(w.Body.String(), hash(pkg)) != (mode == "completo") || strings.Contains(w.Body.String(), "1.2.3/herdr-app-") != (mode == "completo") {
+				t.Fatal("wrong desktop mode", mode, ext)
 			}
 			if w := f.request(nil, "HEAD", path, "", "", ""); w.Code != 200 || w.Body.Len() != 0 {
 				t.Fatal("HEAD wrote script")
