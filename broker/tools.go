@@ -30,6 +30,8 @@ var toolPolicies = map[string]toolPolicy{
 	"send":           {"Envie mensagem a um canal, sócio ou sessão, ou responda numa thread. Anexos (attachment_ids de attachment_upload) só para sessões do próprio dono. Nas sessões do próprio dono, a mensagem chega como se ele mesmo tivesse digitado: escreva em primeira pessoa, como o dono, sem se apresentar nem dizer que fala em nome dele.", false},
 	"reply":          {"Responda a um pedido recebido (accepted, declined, in_progress, done, failed) ou cancele um pedido que você enviou (cancelled).", false},
 	"request_create": {"Crie um pedido para outra sessão ou sócio e acompanhe sua execução. Quem enviou cancela com reply status=cancelled.", false},
+	"space_join":     {"Vincule uma sessão sua, ativa no projeto do space, e entre como membro. Use o session_id de who.", false},
+	"space_work":     {"Atualize o objetivo e as tarefas da sessão vinculada ao space. Use space_join antes se necessário.", false},
 	"space_create":   {"Crie um space seu.", false},
 	"space_rename":   {"Renomeie um space seu.", false},
 	"space_delete":   {"Apague um space seu.", false},
@@ -62,7 +64,7 @@ var hiddenTools = map[string]string{
 var sessionArgs = map[string]string{
 	"read": "session_id", "who": "session_id", "send": "session_id", "reply": "session_id",
 	"request_create": "from_session", "requests_list": "session_id", "chat_read": "session_id",
-	"space_work": "session_id", "space_work_list": "session_id",
+	"space_join": "session_id", "space_work": "session_id", "space_work_list": "session_id",
 }
 
 // sessionArg is the session argument of a tool: the known one, else a
@@ -82,7 +84,7 @@ const sessionDefaultHint = " Opcional: sem ele, usa a sessão do conector nesta 
 // schemaEnums are the closed values the hub validates but its v6 schema does
 // not list.
 var schemaEnums = map[string]map[string][]string{
-	"requests_list": {"box": {"inbox", "outbox"}, "status": {"sent", "accepted", "declined", "in_progress", "done", "failed", "expired"}},
+	"requests_list": {"box": {"inbox", "outbox"}, "status": {"sent", "accepted", "declined", "in_progress", "done", "failed", "cancelled", "expired"}},
 	"reply":         {"status": {"accepted", "declined", "in_progress", "done", "failed", "cancelled"}},
 }
 
@@ -200,7 +202,12 @@ func (b *broker) listTools(ctx context.Context, w http.ResponseWriter, id json.R
 		delete(props, "v7")
 		if field := sessionArg(name, schema); field != "" && props[field] != nil {
 			schema["required"] = without(schema["required"], field)
-			props[field] = str("ID de uma sessão sua nesta empresa (aceita empresa:id)." + sessionDefaultHint)
+			if requiresLiveSession(name) {
+				schema["required"] = append(schema["required"].([]any), field)
+				props[field] = str("ID de uma sessão sua ativa no projeto do space, obtido em who (aceita empresa:id).")
+			} else {
+				props[field] = str("ID de uma sessão sua nesta empresa (aceita empresa:id)." + sessionDefaultHint)
+			}
 		}
 		for field, values := range schemaEnums[name] {
 			if prop, ok := props[field].(map[string]any); ok {
@@ -228,6 +235,9 @@ func (b *broker) listTools(ctx context.Context, w http.ResponseWriter, id json.R
 		choice := map[string]any{"type": "string", "enum": ids}
 		if policy.read {
 			props["empresas"] = map[string]any{"type": "array", "items": choice, "minItems": 1, "uniqueItems": true, "description": "Filtre pelas empresas vinculadas. Se omitido, consulta todas."}
+			if name == "who" {
+				props["empresa"] = map[string]any{"oneOf": []any{map[string]any{"type": "string", "enum": append(append([]string{}, ids...), "todas")}, props["empresas"]}, "description": "Uma empresa, lista de empresas ou todas. Não combine com empresas."}
+			}
 			if props["since"] != nil {
 				props["since"] = map[string]string{"type": "string", "description": "Limite inicial: data ISO 8601 ou ID de mensagem. Para continuar, use o cursor composto retornado."}
 			}
@@ -282,6 +292,14 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 		rpcResult(w, rpc.ID, textResult("A ferramenta "+p.Name+" não faz parte do conector Megamind: "+instead, true))
 		return
 	}
+	if p.Name == "who" {
+		var err error
+		companies, err = whoCompanies(companies, p.Arguments)
+		if err != nil {
+			rpcResult(w, rpc.ID, textResult(err.Error(), true))
+			return
+		}
+	}
 	if v7Route(p.Name, p.Arguments) || b.v7Default(ctx, grant, companies, p.Name) {
 		b.v7Call(ctx, w, rpc.ID, grant, companies, p)
 		return
@@ -328,8 +346,8 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 		fail(err.Error())
 		return
 	}
-	if p.Name == "send" {
-		// v6 send addresses a session by its bare ID; session:<id> is the v7 form.
+	if p.Name == "send" || p.Name == "request_create" {
+		// Legacy tools take the bare session UUID.
 		if to, _ := args["to"].(string); strings.HasPrefix(to, "session:") {
 			args["to"] = strings.TrimPrefix(to, "session:")
 		}
@@ -347,6 +365,10 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 	}
 	field := sessionArg(p.Name, schema)
 	supplied := field != "" && args[field] != nil
+	if requiresLiveSession(p.Name) && args["session_id"] == nil {
+		fail("Informe o session_id de uma sessão sua ativa neste projeto (use who).")
+		return
+	}
 	if field != "" && !supplied {
 		session, err := b.brokerSessionIn(ctx, grant, *c)
 		if err != nil {
@@ -354,11 +376,6 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 			return
 		}
 		args[field] = session
-	}
-	if p.Name == "request_create" {
-		if _, ok := args["request_id"]; !ok {
-			args["request_id"] = newUUID()
-		}
 	}
 	reply, err := b.relay(ctx, grant, *c, "tools/call", callParams{p.Name, args})
 	if err != nil {
@@ -369,7 +386,7 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 		rpcFailure(w, rpc.ID, reply.Error)
 		return
 	}
-	rpcResult(w, rpc.ID, rewriteResult(reply.Result, c.ID, supplied))
+	rpcResult(w, rpc.ID, rewriteResult(reply.Result, c.ID, supplied && !requiresLiveSession(p.Name)))
 }
 
 func findCompany(companies []company, id string) *company {
@@ -379,4 +396,43 @@ func findCompany(companies []company, id string) *company {
 		}
 	}
 	return nil
+}
+
+func requiresLiveSession(name string) bool { return name == "space_join" || name == "space_work" }
+
+// Restrict the linked companies before dispatch so v6 and v7 both use their
+// normal unscoped response, with no selector forwarded to the hubs.
+func whoCompanies(all []company, args map[string]any) ([]company, error) {
+	raw, singular := args["empresa"]
+	_, plural := args["empresas"]
+	if singular && plural {
+		return nil, fmt.Errorf("Use empresa ou empresas, não os dois.")
+	}
+	if !singular && !plural {
+		return all, nil
+	}
+	if singular {
+		delete(args, "empresa")
+		if id, ok := raw.(string); ok {
+			if id == "todas" {
+				raw = nil
+			} else {
+				raw = []any{id}
+			}
+		} else if raw == nil {
+			return nil, fmt.Errorf("Informe uma empresa, uma lista ou todas.")
+		}
+		if raw != nil {
+			args["empresas"] = raw
+		}
+	}
+	selected, err := selectedCompanies(all, args)
+	if err != nil {
+		return nil, err
+	}
+	delete(args, "empresas")
+	if len(selected) > 1 && !v7Unscoped(args) {
+		return nil, fmt.Errorf("Para room, next ou sessão específica, indique uma única empresa.")
+	}
+	return selected, nil
 }

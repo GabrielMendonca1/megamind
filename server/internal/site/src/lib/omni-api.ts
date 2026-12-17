@@ -107,7 +107,7 @@ export const AGENT_ACTIVE_MS = 120_000
 export const AGENT_TTL_MS = 60 * 60 * 1000
 
 export type ProjectStatus = "active" | "paused" | "archived"
-export type RequestStatus = "sent" | "accepted" | "declined" | "in_progress" | "done" | "failed" | "expired"
+export type RequestStatus = "sent" | "accepted" | "declined" | "in_progress" | "done" | "failed" | "cancelled" | "expired"
 export type ApprovalStatus = "pending" | "approved" | "denied" | "expired"
 export type RequestTargetKind = "session" | "device" | "actor"
 

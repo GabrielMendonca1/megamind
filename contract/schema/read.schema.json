@@ -77,7 +77,7 @@
           "required": ["title", "status"],
           "properties": {
             "title": { "type": "string" },
-            "status": { "type": "string", "enum": ["sent", "accepted", "declined", "in_progress", "done", "failed", "expired", "approved", "denied", "pending"] }
+            "status": { "type": "string", "enum": ["sent", "accepted", "declined", "in_progress", "done", "failed", "cancelled", "expired", "approved", "denied", "pending"] }
           },
           "additionalProperties": false
         },

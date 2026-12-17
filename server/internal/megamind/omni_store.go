@@ -683,6 +683,11 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	}
 	agent.Set("closed", closing != nil && !isNew)
 	agent.Set("last_seen", now)
+	// A heartbeat may have loaded this row before a concurrent Space join
+	// or work update. Do not write back a stale link or snapshot.
+	if !isNew && spaceSessionsEnabled() {
+		agent.IgnoreUnchangedFields(true)
+	}
 	if err := omniSavePersonPresence(s.app, agent, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -1173,6 +1178,9 @@ func omniRequestCreateFilesTx(s omniScope, args map[string]any, to string, attac
 		return nil, omniFail("upstream_unavailable")
 	}
 	if kind == "actor" {
+		if f := omniCheckSelfDestination(s.app, request, now); f != nil {
+			return nil, f
+		}
 		if _, err := s.app.DB().NewQuery(`INSERT INTO mm_person_ttl (kind,item,seconds) VALUES ('request',{:id},{:seconds})`).Bind(dbx.Params{"id": request.Id, "seconds": int64(ttl.Seconds())}).Execute(); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}

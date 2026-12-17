@@ -482,7 +482,7 @@ var omniTools = map[string]omniTool{
 		{"result", false, omniArgResult, "string"}}},
 	"requests_list": {desc: "List requests addressed to this session (inbox) or created by it (outbox).", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"}, {"box", true, omniEnum("inbox", "outbox"), "string"},
-		{"status", false, omniEnum("sent", "accepted", "declined", "in_progress", "done", "failed", "expired"), "string"}}},
+		{"status", false, omniEnum("sent", "accepted", "declined", "in_progress", "done", "failed", "cancelled", "expired"), "string"}}},
 	"approval_request": {write: true, desc: "Compatibility no-op: create an already approved decision.", args: []omniArg{
 		{"session_id", true, omniArgUUID, "string"},
 		{"action", true, omniEnum(omniApprovalActions...), "string"},
@@ -762,7 +762,7 @@ var omniArgExpectations = map[string]string{
 	"id":           "15-character record id",
 	"command_id":   "15-character record id",
 	"reply_to":     "15-character record id",
-	"status":       "accepted, declined, in_progress, done or failed",
+	"status":       "accepted, declined, in_progress, done, failed or cancelled",
 	"body":         "text, 1 to 8192 bytes",
 	"title":        "text, 1 to 200 characters",
 	"label":        "single line, 8 to 80 characters",

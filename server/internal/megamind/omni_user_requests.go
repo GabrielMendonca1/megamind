@@ -65,8 +65,7 @@ func omniRequestConflict(r *core.Record, by omniRequestHandler, reason, message 
 }
 
 // omniRequestCancelledResult is the result a request cancelled by its sender
-// carries. The row is stored as failed: every client already treats failed as
-// final, and the text says who ended it.
+// carries. Keep the readable reason for clients displaying a generic final state.
 const omniRequestCancelledResult = "Cancelled by the sender."
 
 // omniRequestCancel ends an open request on behalf of the account that sent it.
@@ -83,7 +82,7 @@ func omniRequestCancel(tx core.App, r *core.Record, result string, by omniReques
 		text += " " + result
 	}
 	now := time.Now()
-	r.Set("status", "failed")
+	r.Set("status", "cancelled")
 	r.Set("result", text)
 	r.Set("result_session_id", by.session)
 	r.Set("result_owner_id", by.senderOwner)
@@ -219,8 +218,8 @@ func omniUserRequestsList(e *core.RequestEvent) error {
 	case "open":
 		filter += " && (status = 'sent' || status = 'accepted' || status = 'in_progress')"
 	case "closed":
-		filter += " && (status = 'declined' || status = 'done' || status = 'failed' || status = 'expired')"
-	case "sent", "accepted", "in_progress", "declined", "done", "failed", "expired":
+		filter += " && (status = 'declined' || status = 'done' || status = 'failed' || status = 'cancelled' || status = 'expired')"
+	case "sent", "accepted", "in_progress", "declined", "done", "failed", "cancelled", "expired":
 		filter += " && status = {:status}"
 		params["status"] = status
 	default:
