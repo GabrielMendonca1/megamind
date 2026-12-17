@@ -20,7 +20,13 @@ Configure `CONTROL_DOMAIN`, `CONTROL_ISSUER` (the matching bare HTTPS origin),
 `SMTP_FROM`, `SMTP_USER` and `SMTP_PASSWORD` as applicable. SMTP uses implicit TLS
 on port 465 and STARTTLS otherwise. Set `MAIL_TRANSPORT=resend_api` with
 `RESEND_API_KEY_FILE` (0600) and `SMTP_FROM` to send through Resend's HTTPS API
-instead; `MAIL_TRANSPORT=smtp` (default) keeps SMTP and Mailpit for tests and dev. The frontend terminates HTTPS and passes the
+instead; `MAIL_TRANSPORT=smtp` (default) keeps SMTP and Mailpit for tests and dev.
+Capture services (Mailpit, MailHog and similar hostnames, loopback relays, port 1025,
+or a non-official `RESEND_API_URL`) only boot when `CONTROL_ISSUER` is local
+(`localhost`, `*.localhost`, `*.test`, `*.example`, `*.invalid`, loopback) or when
+`CONTROL_MAIL_CAPTURE=1` declares a development site. With
+`CONTROL_REQUIRE_PRODUCTION_SMTP=1` capture is always refused, and so is
+`CONTROL_MAIL_CAPTURE=1`. The frontend terminates HTTPS and passes the
 source IP over a private Unix socket. Keep that socket private; when listening on
 TCP, control ignores forwarding headers. Run only one `control serve` worker per
 SQLite database. Keep the DB and its backups private: pending registrations hold
@@ -98,7 +104,7 @@ hub over the signed directory outbox; the hub never calls the site for tokens.
 
 ### Optional delivery confirmation
 
-For Resend use `MAIL_TRANSPORT=resend_api`, `SMTP_FROM`, `RESEND_API_KEY_FILE` and a **separate** `RESEND_WEBHOOK_SECRET_FILE` containing the `whsec_…` signing secret. All secret files must be regular files mode 0600 readable in the container, e.g. under `/keys`. Configure the provider to POST `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.failed`, `email.suppressed` to `<CONTROL_ISSUER>/webhooks/resend`. Without a signing secret the endpoint is absent. Keep clocks synchronized (5-minute tolerance). A valid event may arrive before the send response. Message hashes, not raw payloads, correlate the two. A late delayed event never downgrades confirmed delivery. Delivery means the destination server accepted the message, not that someone read it. No changes to existing GitHub webhook configuration are required.
+For Resend use `MAIL_TRANSPORT=resend_api`, `SMTP_FROM`, `RESEND_API_KEY_FILE` and a **separate** `RESEND_WEBHOOK_SECRET_FILE` containing the `whsec_…` signing secret. All secret files must be regular files mode 0600 readable in the container, e.g. under `/keys`. Configure the provider to POST `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.failed`, `email.suppressed` to `<CONTROL_ISSUER>/webhooks/resend`. Without a signing secret the endpoint is absent. Keep clocks synchronized (5-minute tolerance). A valid event may arrive before the send response. Message hashes, not raw payloads, correlate the two. A late delayed event never downgrades confirmed delivery. Delivery means the destination server accepted the message, not that someone read it. Invitation email is sent by the worker with durable, bounded retries (`mail_outbox`: 8 attempts, 30 s doubling to 1 h, about 2 h in total) under one Idempotency-Key, so a restart resumes without a second message. Retries stop when the invitation is revoked, used or expired, or the inviter is no longer an owner. Refusals (400/422, SMTP 5xx to RCPT/DATA) are final; 429/5xx/network/401/403 are retried. Plain SMTP has no idempotency: after a lost final reply or a crash mid-send the receipt becomes `uncertain` and is never resent automatically. Login codes are never retried in the background. No changes to existing GitHub webhook configuration are required.
 
 ### Optional outbound onboarding webhook
 

@@ -311,11 +311,14 @@ func (s *site) dueWork(ctx context.Context) []work {
 		out = append(out, work{"verify:" + d.slug, func() { s.verifyHub(ctx, d, secret) }})
 	}, `SELECT slug,origin,api_prefix,generation,registration_secret FROM companies WHERE state='pending' AND verify_at<=? AND slug NOT IN (SELECT company FROM hub_replacements)`, s.unix())
 	// Cap concurrent email work so it cannot starve directory changes.
+	// Invitations only: login codes are never sent in the background.
 	rows(s.readDB, func(r *sql.Rows) {
 		var ref string
 		scan(r, &ref)
 		out = append(out, work{ref, func() { s.deliverInvite(strings.TrimPrefix(ref, "invite:")) }})
-	}, `SELECT ref FROM mail_receipts WHERE state='queued' AND expires_at>? ORDER BY expires_at LIMIT 2`, s.unix())
+	}, `SELECT r.ref FROM mail_receipts r LEFT JOIN mail_outbox o ON o.ref=r.ref
+ WHERE r.ref LIKE 'invite:%' AND r.state IN ('queued','retrying','sending') AND r.expires_at>? AND coalesce(o.due,0)<=?
+ ORDER BY coalesce(o.due,0),r.expires_at LIMIT 2`, s.unix(), s.unix())
 	out = append(out, s.eventWork(ctx)...)
 	return out
 }
@@ -323,7 +326,7 @@ func (s *site) periodic(ctx context.Context) []work {
 	now := s.unix()
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `DELETE FROM login_limits WHERE at<=?`, now-3600)
-		for _, table := range []string{"onboarding_events", "mail_receipts", "mail_events", "login_codes", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "github_states", "github_webhook_deliveries"} {
+		for _, table := range []string{"onboarding_events", "mail_receipts", "mail_outbox", "mail_events", "login_codes", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "github_states", "github_webhook_deliveries"} {
 			exec(tx, `DELETE FROM `+table+` WHERE expires_at<=?`, now)
 		}
 		// Spent refresh tokens remain recognizable for the lifetime of the family.
@@ -364,7 +367,8 @@ func (s *site) nextWakeDelay() time.Duration {
 	err := s.readDB.QueryRow(`SELECT min(t) FROM (
 		SELECT min(due) AS t FROM deliveries WHERE due IS NOT NULL
 		UNION ALL SELECT min(due) AS t FROM github_refresh
- UNION ALL SELECT 0 AS t WHERE EXISTS (SELECT 1 FROM mail_receipts WHERE state='queued' AND expires_at>?)
+ UNION ALL SELECT min(coalesce(o.due,0)) AS t FROM mail_receipts r LEFT JOIN mail_outbox o ON o.ref=r.ref
+   WHERE r.ref LIKE 'invite:%' AND r.state IN ('queued','retrying','sending') AND r.expires_at>?
 		UNION ALL SELECT min(due) AS t FROM onboarding_events WHERE destination=? AND expires_at>?
  UNION ALL SELECT min(verify_at) AS t FROM companies WHERE state='pending'
 	)`, now, destination, now).Scan(&earliest)
@@ -385,7 +389,16 @@ func (s *site) nextWakeDelay() time.Duration {
 	return delta
 }
 
+// One worker per database: a claim still marked 'sending' at start belongs to
+// a process that stopped mid-send. Resolve it now instead of after the lease.
+func (s *site) recoverMail() {
+	s.write(func(tx *sql.Tx) {
+		exec(tx, `UPDATE mail_outbox SET due=? WHERE ref IN (SELECT ref FROM mail_receipts WHERE state='sending')`, s.unix())
+	})
+}
+
 func (s *site) worker(ctx context.Context) {
+	workerSafe(s.recoverMail)
 	timer := time.NewTimer(s.nextWakeDelay())
 	defer timer.Stop()
 	reconcile := time.NewTicker(10 * time.Minute)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -31,6 +32,8 @@ func loadMailHook(path string) ([]byte, error) {
 
 // Only provider-signed events can advance beyond 'accepted'. The provider can
 // notify before the HTTP send completes, so keep events separate from receipts.
+// Used for login codes: the person waits for the result, nothing is retried
+// in the background and a failure is reported in the same request.
 func (s *site) sendTracked(ref string, expires int64, to, subject, body string) error {
 	var err error
 	var messageHash string
@@ -43,9 +46,9 @@ func (s *site) sendTracked(ref string, expires int64, to, subject, body string) 
 		}
 	} else {
 		err = s.mail.Send(to, subject, body)
-		if m, ok := s.mail.(smtpMailer); ok && strings.EqualFold(m.host, "mailpit") {
-			state = "sandbox"
-		}
+	}
+	if err == nil && sandboxMailer(s.mail) {
+		state = "sandbox"
 	}
 	if err != nil {
 		state = "failed"
@@ -57,6 +60,19 @@ func (s *site) sendTracked(ref string, expires int64, to, subject, body string) 
 	return err
 }
 
+// Receipt states. Only 'accepted' (and 'sandbox') follow an explicit provider
+// acceptance; delivery itself is only ever shown from a verified webhook phase.
+//
+//	queued    created, not attempted yet
+//	sending   claimed by the worker (a lease; stale after a crash)
+//	retrying  the last attempt certainly did not hand the message over; retry scheduled
+//	accepted  the provider/relay accepted the message
+//	sandbox   accepted by a local capture service (Mailpit and similar)
+//	rejected  the provider refused this message permanently
+//	gave_up   transient failures exhausted the bounded retry budget
+//	uncertain the message may have left; retrying could duplicate it
+//	cancelled the invitation stopped being valid before any send
+//	failed    login code send failed (reported in the request) or internal mismatch
 func mailLabel(state string, phase int) string {
 	switch phase {
 	case 3:
@@ -71,10 +87,20 @@ func mailLabel(state string, phase int) string {
 		return "Envio cancelado."
 	case "queued":
 		return "Convite na fila de envio."
+	case "sending":
+		return "Enviando ao serviço de e-mail."
+	case "retrying":
+		return "Falha temporária no envio. Nova tentativa automática agendada."
 	case "sandbox":
-		return "Modo de teste: o e-mail não sai do Mailpit."
+		return "Modo de teste: o e-mail fica retido no serviço de captura local."
 	case "accepted":
 		return "Envio aceito pelo serviço de e-mail. Entrega não confirmada."
+	case "rejected":
+		return "O serviço de e-mail recusou o envio. Confira o endereço."
+	case "gave_up":
+		return "Envio não concluído após várias tentativas automáticas."
+	case "uncertain":
+		return "Não foi possível confirmar se o e-mail saiu. Confira com o destinatário antes de reenviar."
 	case "failed":
 		return "Não foi possível confirmar o envio."
 	}
@@ -191,28 +217,174 @@ func (s *site) inviteCode(id, email string) string {
 	return raw64.EncodeToString(h.Sum(nil)[:16])
 }
 
+// Outcome of one transport attempt, as far as the sender can know it.
+type sendOutcome int
+
+const (
+	sendTransient sendOutcome = iota // certainly not handed over; safe to retry
+	sendAmbiguous                    // may have been accepted (lost reply, timeout)
+	sendPermanent                    // refused for this message; never retry
+	sendUncertain                    // provider signals an earlier copy may exist; stop
+)
+
+func (o sendOutcome) String() string {
+	return [...]string{"transient", "ambiguous", "permanent", "uncertain"}[o]
+}
+
+// Unclassified errors are treated as ambiguous: never guess "not sent".
+func mailOutcome(err error) sendOutcome {
+	var c interface{ outcome() sendOutcome }
+	if errors.As(err, &c) {
+		return c.outcome()
+	}
+	return sendAmbiguous
+}
+
+// idempotentMailer deduplicates by key on the provider side (Resend keeps keys
+// for 24 hours). Plain SMTP has no such mechanism: once the final reply to
+// DATA is lost, nobody can tell whether the relay accepted the message.
+type idempotentMailer interface {
+	sendOnce(to, subject, body, key string) (string, error)
+}
+
+const (
+	inviteMailAttempts = 8
+	inviteMailLease    = 300       // seconds a claim is held before it is considered stale
+	idempotencyWindow  = 23 * 3600 // stay inside the provider's 24-hour key retention
+	inviteRetryCap     = 3600
+)
+
+func inviteRetryDelay(attempt int) int64 {
+	d := int64(30) << (attempt - 1)
+	if attempt > 8 || d > inviteRetryCap {
+		return inviteRetryCap
+	}
+	return d
+}
+
+// deliverInvite sends one invitation email at most once per provider key.
+// Retries are durable (mail_outbox), bounded, and stop as soon as the
+// invitation is revoked, used, expired or its inviter is no longer an owner.
+// A retry is only made when the previous attempt certainly did not hand the
+// message over, or when the transport deduplicates by key within its window.
 func (s *site) deliverInvite(id string) {
 	ref := "invite:" + id
+	now := s.unix()
+	_, keyed := s.mail.(idempotentMailer)
+	transport := "unkeyed"
+	if keyed {
+		transport = "keyed"
+	}
 	var email, digest string
 	var expires int64
-	if !scan(s.readDB.QueryRow(`SELECT i.email,i.code_hash,i.expires_at FROM invites i
- JOIN mail_receipts r ON r.ref='invite:'||i.id JOIN companies c ON c.slug=i.company
- JOIN memberships m ON m.company=c.slug AND m.account=i.inviter
- WHERE i.id=? AND r.state='queued' AND i.revoked=0 AND i.used_at IS NULL AND i.expires_at>?
- AND c.state='active' AND m.state='active' AND m.role='owner'`, id, s.unix()), &email, &digest, &expires) {
-		s.write(func(tx *sql.Tx) {
-			exec(tx, `UPDATE mail_receipts SET state='cancelled' WHERE ref=? AND state='queued'`, ref)
-		})
+	attempt := 0
+	s.write(func(tx *sql.Tx) {
+		var state, previous string
+		var attempts int
+		var due int64
+		var first sql.NullInt64
+		var maybeSent bool
+		if !scan(tx.QueryRow(`SELECT r.state,coalesce(o.attempts,0),coalesce(o.due,0),o.first_try,coalesce(o.transport,''),coalesce(o.maybe_sent,0)
+ FROM mail_receipts r LEFT JOIN mail_outbox o ON o.ref=r.ref WHERE r.ref=? AND r.expires_at>?`, ref, now), &state, &attempts, &due, &first, &previous, &maybeSent) {
+			return
+		}
+		if (state != "queued" && state != "retrying" && state != "sending") || due > now {
+			return
+		}
+		if state == "sending" {
+			// A claim outlived its lease: the process stopped mid-send.
+			maybeSent = true
+		}
+		finish := func(final, reason string) {
+			exec(tx, `UPDATE mail_receipts SET state=? WHERE ref=?`, final, ref)
+			exec(tx, `INSERT INTO mail_outbox(ref,attempts,due,transport,maybe_sent,reason,expires_at) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(ref) DO UPDATE SET maybe_sent=excluded.maybe_sent,reason=excluded.reason`, ref, attempts, now, previous, maybeSent, reason, now+86400)
+			log.Printf("invite mail: %s -> %s (%s)", hash(ref)[:12], final, reason)
+		}
+		eligible := scan(tx.QueryRow(`SELECT i.email,i.code_hash,i.expires_at FROM invites i
+ JOIN companies c ON c.slug=i.company JOIN memberships m ON m.company=c.slug AND m.account=i.inviter
+ WHERE i.id=? AND i.revoked=0 AND i.used_at IS NULL AND i.expires_at>?
+ AND c.state='active' AND m.state='active' AND m.role='owner'`, id, now), &email, &digest, &expires)
+		switch {
+		case !eligible && maybeSent:
+			finish("uncertain", "invalidated")
+		case !eligible:
+			finish("cancelled", "invalidated")
+		case hash(s.inviteCode(id, email)) != digest:
+			finish("failed", "code_mismatch")
+		case maybeSent && !(keyed && previous == "keyed" && first.Valid && now-first.Int64 < idempotencyWindow):
+			finish("uncertain", "not_idempotent")
+		case attempts >= inviteMailAttempts && maybeSent:
+			finish("uncertain", "exhausted")
+		case attempts >= inviteMailAttempts:
+			finish("gave_up", "exhausted")
+		default:
+			attempt = attempts + 1
+			exec(tx, `UPDATE mail_receipts SET state='sending' WHERE ref=?`, ref)
+			exec(tx, `INSERT INTO mail_outbox(ref,attempts,due,transport,first_try,maybe_sent,expires_at) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(ref) DO UPDATE SET attempts=excluded.attempts,due=excluded.due,transport=excluded.transport,
+ first_try=coalesce(mail_outbox.first_try,excluded.first_try),maybe_sent=excluded.maybe_sent,expires_at=excluded.expires_at`,
+				ref, attempt, now+inviteMailLease, transport, now, maybeSent, expires)
+		}
+	})
+	if attempt == 0 {
 		return
 	}
-	code := s.inviteCode(id, email)
-	if hash(code) != digest {
-		s.write(func(tx *sql.Tx) {
-			exec(tx, `UPDATE mail_receipts SET state='failed' WHERE ref=? AND state='queued'`, ref)
-		})
-		return
+	link := s.issuer + "/invites/" + s.inviteCode(id, email)
+	subject, body := "Megamind invitation", "Abra o convite para entrar no Megamind: "+link+"\r\nEntre com este e-mail até "+date(expires)+". Não compartilhe o link.\r\n"
+	var messageID string
+	var err error
+	if m, ok := s.mail.(idempotentMailer); ok {
+		// The same key on every attempt, including after restart.
+		messageID, err = m.sendOnce(email, subject, body, hash(ref)[:32])
+	} else {
+		err = s.mail.Send(email, subject, body)
 	}
-	link := s.issuer + "/invites/" + code
-	// Provider retries use the same idempotency key, including after restart.
-	_ = s.sendTracked(ref, expires, email, "Megamind invitation", "Abra o convite para entrar no Megamind: "+link+"\r\nEntre com este e-mail até "+date(expires)+". Não compartilhe o link.\r\n")
+	now = s.unix()
+	s.write(func(tx *sql.Tx) {
+		// Only the holder of this exact claim may record its outcome.
+		if count(tx, `SELECT count(*) FROM mail_receipts r JOIN mail_outbox o ON o.ref=r.ref WHERE r.ref=? AND r.state='sending' AND o.attempts=?`, ref, attempt) == 0 {
+			return
+		}
+		set := func(state, reason string, maybeSent bool, due int64) {
+			exec(tx, `UPDATE mail_receipts SET state=? WHERE ref=?`, state, ref)
+			exec(tx, `UPDATE mail_outbox SET due=?,reason=?,maybe_sent=maybe_sent OR ? WHERE ref=?`, due, reason, maybeSent, ref)
+			log.Printf("invite mail: %s attempt %d -> %s (%s)", hash(ref)[:12], attempt, state, reason)
+		}
+		if err == nil {
+			state := "accepted"
+			if sandboxMailer(s.mail) {
+				state = "sandbox"
+			}
+			messageHash := ""
+			if safeID(messageID) != "unknown" {
+				messageHash = hash(messageID)
+			}
+			exec(tx, `UPDATE mail_receipts SET message_hash=? WHERE ref=?`, messageHash, ref)
+			set(state, "accepted", true, now)
+			s.queueMailEvent(tx, messageHash)
+			return
+		}
+		outcome := mailOutcome(err)
+		switch {
+		case outcome == sendPermanent:
+			set("rejected", outcome.String(), false, now)
+		case outcome == sendUncertain, outcome == sendAmbiguous && !keyed:
+			set("uncertain", outcome.String(), true, now)
+		case attempt >= inviteMailAttempts && outcome == sendAmbiguous:
+			set("uncertain", "exhausted", true, now)
+		case attempt >= inviteMailAttempts:
+			// Earlier ambiguous attempts were idempotent retries of the same key;
+			// keep reporting them truthfully.
+			var earlier bool
+			scan(tx.QueryRow(`SELECT maybe_sent FROM mail_outbox WHERE ref=?`, ref), &earlier)
+			if earlier {
+				set("uncertain", "exhausted", false, now)
+			} else {
+				set("gave_up", "exhausted", false, now)
+			}
+		default:
+			set("retrying", outcome.String(), outcome == sendAmbiguous, now+inviteRetryDelay(attempt))
+		}
+	})
 }
