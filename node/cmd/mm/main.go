@@ -35,6 +35,8 @@ Usage:
   mm leave <SLUG>                        leave and revoke a joined Space Pass
   mm status [--json]                     account, companies, daemon state
   mm companies [--json]                  companies of the active account
+  mm doctor [--company SLUG] [--json]    is this computer ready? one state and the next step
+  mm sync [--company SLUG] [--json]      sync now (retries waiting companies) and show readiness
   mm map [--company SLUG] PROJECT FOLDER map a project to a local folder
   mm map [--company SLUG] --remove PROJECT
   mm map [--company SLUG] --base FOLDER  set the base folder ("home" target)
@@ -60,7 +62,9 @@ Environment:
 `
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdout); errors.Is(err, errNotReady) {
+		os.Exit(2) // the report was printed; not ready yet
+	} else if err != nil {
 		fmt.Fprintln(os.Stderr, "mm:", err)
 		os.Exit(1)
 	}
@@ -109,6 +113,10 @@ func run(args []string, out io.Writer) error {
 		return status(layout, rest, out)
 	case "companies":
 		return companies(layout, rest, out)
+	case "doctor":
+		return runDoctor(layout, rest, out)
+	case "sync":
+		return runSync(layout, rest, out)
 	case "map":
 		return mapFolder(layout, rest, out)
 	case "onboard":
@@ -257,7 +265,14 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return printSignedIn(out, st)
+		if err := printSignedIn(out, st); err != nil {
+			return err
+		}
+		var list []engine.CompanyView
+		if c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &list) == nil {
+			printWaiting(out, list)
+		}
+		return nil
 	}
 	l, err := inProcess(layout, *site)
 	if err != nil {
@@ -280,6 +295,7 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 	if err := printSignedIn(out, st); err != nil {
 		return err
 	}
+	printWaiting(out, l.e.Companies())
 	// Without the background mm nothing retries a failed company sync.
 	fmt.Fprintln(out, "mm is not running in the background: start it (mm daemon) so companies finish setup and stay in sync.")
 	return nil
@@ -390,6 +406,9 @@ func companies(layout paths.Layout, args []string, out io.Writer) error {
 			state = "enrolled"
 		}
 		fmt.Fprintf(out, "%s  %s  (%s, %s, auto_open=%s)\n", c.Slug, c.Name, c.Role, state, c.AutoOpen)
+		if note := companyNote(c); note != "" {
+			fmt.Fprintf(out, "    %s\n", note)
+		}
 		if c.SyncError != "" {
 			fmt.Fprintf(out, "    sync failed: %s\n", c.SyncError)
 		}
@@ -698,6 +717,29 @@ func printSignedIn(out io.Writer, st engine.StatusView) error {
 	}
 	fmt.Fprintln(out, "\nNext: run mm onboard to match your project folders.")
 	return nil
+}
+
+// companyNote explains a company the directory has not delivered to its hub
+// yet; empty when there is nothing to add.
+func companyNote(c engine.CompanyView) string {
+	if c.Enrolled {
+		return ""
+	}
+	switch c.DirectoryState {
+	case "pending", "link_required", "failed":
+		return classify(c, true, nil).Message
+	}
+	return ""
+}
+
+// printWaiting lists, after sign-in, the companies that cannot connect yet
+// and why, so a signed-in account is not mistaken for a connected one.
+func printWaiting(out io.Writer, list []engine.CompanyView) {
+	for _, c := range list {
+		if note := companyNote(c); note != "" {
+			fmt.Fprintf(out, "\n! %s: %s\n", c.Name, note)
+		}
+	}
 }
 
 // loginWaitCap is a safety net only: the daemon bounds every sign-in step

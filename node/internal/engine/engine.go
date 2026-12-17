@@ -94,6 +94,9 @@ type Engine struct {
 	// syncErrors holds the last company sync failure per account and slug
 	// (route, status, hub code), cleared by a good sync. Not persisted.
 	syncErrors map[string]map[string]string
+	// retries holds the retry schedule of failing companies per account and
+	// slug (company_sync.go). Not persisted.
+	retries map[string]map[string]*companyRetry
 
 	sessions   sessionStore
 	delivery   deliveryState
@@ -417,7 +420,7 @@ func (e *Engine) finishLogin(ctx context.Context, site *remote.Site, account str
 	// The account is committed: a sync failure now (network, a hub down) is
 	// retried by the sync loop. A per-company failure is returned as
 	// *SyncIncompleteError, which StartLogin reports as a signed-in warning.
-	if err := e.syncLocked(ctx, true); err != nil {
+	if err := e.syncCompanies(ctx, true, true); err != nil {
 		var inc *SyncIncompleteError
 		if errors.Is(err, ErrSignedOut) || errors.As(err, &inc) {
 			return err
@@ -473,7 +476,7 @@ func (e *Engine) SwitchAccount(ctx context.Context, account string) error {
 		return ErrSignInRequired
 	}
 	if account == active {
-		return e.syncLocked(ctx, false)
+		return e.syncCompanies(ctx, false, true)
 	}
 	if _, err := e.accessToken(ctx, account); err != nil {
 		if errors.Is(err, ErrSignedOut) {
@@ -487,7 +490,7 @@ func (e *Engine) SwitchAccount(ctx context.Context, account string) error {
 		return err
 	}
 	e.deactivate(ctx, false, account)
-	err := e.syncLocked(ctx, false)
+	err := e.syncCompanies(ctx, false, true)
 	e.Bus.Publish("account", e.Status())
 	return err
 }
@@ -574,6 +577,11 @@ func (e *Engine) deactivate(ctx context.Context, forget bool, switchingTo string
 func (e *Engine) dropDevice(account, slug string, revoke bool) {
 	e.closeBoundSessions(context.Background(), func(s *localSessionState) bool { return s.account == account && s.usesHub(slug) })
 	a, dev, _ := e.retireDevice(account, slug)
+	// A dropped device is enrolled again at the next sync, not after the
+	// retry schedule of an earlier failure of the old device.
+	e.mu.Lock()
+	delete(e.retries[account], slug)
+	e.mu.Unlock()
 	if err := e.files.Remove(account, slug); err != nil {
 		e.logf("mm: could not remove %s files: %v", slug, err)
 	}
@@ -680,14 +688,16 @@ func (e *Engine) revokePending(ctx context.Context) {
 }
 
 // Sync refreshes companies, enrolls new ones, removes lost ones and retries
-// pending revocations.
+// pending revocations. A failing company is retried on its own schedule
+// (company_sync.go); SyncNow is the explicit request that retries it now.
 func (e *Engine) Sync(ctx context.Context) error {
 	e.op.Lock()
 	defer e.op.Unlock()
-	return e.syncLocked(ctx, false)
+	return e.syncCompanies(ctx, false, false)
 }
 
-func (e *Engine) syncLocked(ctx context.Context, afterLogin bool) error {
+// syncCompanies is the sync; force retries companies waiting on a schedule.
+func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) error {
 	e.revokePending(ctx)
 	e.mu.Lock()
 	account := e.st.Active
@@ -771,7 +781,36 @@ func (e *Engine) syncLocked(ctx context.Context, afterLogin bool) error {
 	var failed []string
 	causes := map[string]string{}
 	for _, c := range companies {
-		if err := e.ensureDevice(ctx, site, access, account, c); err != nil {
+		e.mu.Lock()
+		dev := a.Devices[c.Slug]
+		enrolled := dev != nil && !dev.Retired
+		now := e.opt.Now()
+		if !enrolled && skipEnrollment(c, force) {
+			// The site says the hub does not know this account yet
+			// (pending, link_required, failed delivery): its directory
+			// state is the cause, shown in directory_state. Enrolling
+			// now would only be refused, so do not try.
+			delete(e.retries[account], c.Slug)
+			e.mu.Unlock()
+			continue
+		}
+		if e.deferCompanyLocked(account, c, force, now) {
+			if prev := e.syncErrors[account][c.Slug]; prev != "" {
+				causes[c.Slug] = prev
+			}
+			e.mu.Unlock()
+			continue
+		}
+		e.mu.Unlock()
+		err := e.ensureDevice(ctx, site, access, account, c)
+		e.mu.Lock()
+		if err != nil {
+			e.noteCompanyFailureLocked(account, c, err, e.opt.Now())
+		} else {
+			delete(e.retries[account], c.Slug)
+		}
+		e.mu.Unlock()
+		if err != nil {
 			e.logf("mm: %s: %v", c.Slug, err)
 			failed = append(failed, c.Slug+": "+err.Error())
 			causes[c.Slug] = err.Error()
@@ -782,6 +821,7 @@ func (e *Engine) syncLocked(ctx context.Context, afterLogin bool) error {
 		e.syncErrors = map[string]map[string]string{}
 	}
 	e.syncErrors[account] = causes
+	e.pruneRetriesLocked(account, companies)
 	e.mu.Unlock()
 	e.revokePending(ctx)
 	e.Bus.Publish("companies", e.Companies())
@@ -1043,6 +1083,7 @@ func (e *Engine) Run(ctx context.Context) {
 	defer e.stopOutboxTimers()
 	defer e.runners.stopAll()
 	delay := time.Duration(0)
+	failures := 0
 	for {
 		timer := time.NewTimer(delay)
 		select {
@@ -1055,10 +1096,11 @@ func (e *Engine) Run(ctx context.Context) {
 		}
 		if err := e.Sync(ctx); err != nil && ctx.Err() == nil {
 			e.logf("mm: sync: %v", err)
-			delay = 5 * time.Second
+			failures++
 		} else {
-			delay = time.Minute
+			failures = 0
 		}
+		delay = loopDelay(failures, e.nextRetry())
 		e.rotateDue(ctx, 30*24*time.Hour)
 		e.runners.reconcile()
 	}
