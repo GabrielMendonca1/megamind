@@ -17,15 +17,20 @@ type company struct {
 	Role   string      `json:"role"`
 	State  string      `json:"state"`
 	GitHub *githubView `json:"github"`
+	// Additive: see membership_sync.go. Set by /me/companies only.
+	SyncState string `json:"sync_state,omitempty"`
 }
 type member struct {
-	Account       string `json:"account"`
-	Email         string `json:"email"`
-	Name          string `json:"name"`
-	Role          string `json:"role"`
-	Joined        string `json:"joined"`
-	LinkRequired  bool   `json:"-"`
-	LogoutPending bool   `json:"-"`
+	RegistrationSeen bool   `json:"-"`
+	Account          string `json:"account"`
+	Email            string `json:"email"`
+	Name             string `json:"name"`
+	Role             string `json:"role"`
+	Joined           string `json:"joined"`
+	LinkRequired     bool   `json:"-"`
+	LogoutPending    bool   `json:"-"`
+	// Additive: visible to owners and to the member only (see membership_sync.go).
+	SyncState string `json:"sync_state,omitempty"`
 }
 type invite struct {
 	ID      string  `json:"id"`
@@ -156,7 +161,7 @@ func (s *site) companies(id string) []company {
 		var origin string
 		var org sql.NullString
 		var connected sql.NullInt64
-		scan(r, &c.Slug, &c.Name, &origin, &c.Prefix, &c.Role, &c.State, &org, &connected)
+		scan(r, &c.Slug, &c.Name, &origin, &c.Prefix, &c.Role, &c.State, &org, &connected, &c.SyncState)
 		if c.Slug == "lumen" {
 			c.Name = "Personal"
 		}
@@ -165,24 +170,33 @@ func (s *site) companies(id string) []company {
 		c.Events = origin + c.Prefix + "/events"
 		out = append(out, c)
 	},
-		`SELECT c.slug,c.name,c.origin,c.api_prefix,m.role,c.state,g.org,g.connected_at FROM companies c JOIN memberships m ON c.slug=m.company LEFT JOIN company_github g ON c.slug=g.company WHERE m.account=? AND m.state='active' AND c.state='active' ORDER BY c.slug`, id)
+		`SELECT c.slug,c.name,c.origin,c.api_prefix,m.role,c.state,g.org,g.connected_at,`+memberSyncSQL+` FROM companies c JOIN memberships m ON c.slug=m.company LEFT JOIN company_github g ON c.slug=g.company WHERE m.account=? AND m.state='active' AND c.state='active' ORDER BY c.slug`, id)
 	return out
 }
 func (s *site) members(slug, id string) ([]member, bool) {
 	list := []member{}
 	owner := false
+	observation, _ := s.registrations.Load(slug)
+	seen, _ := observation.(registrationSnapshot)
+	age := s.unix() - seen.at
 	s.read(func(tx *sql.Tx) {
 		owner = requireMember(tx, slug, id, false) == "owner"
 		rows(tx, func(r *sql.Rows) {
 			var m member
-			var joined int64
-			scan(r, &m.Account, &m.Email, &m.Name, &m.Role, &joined, &m.LinkRequired, &m.LogoutPending)
+			var joined, rev, generation int64
+			scan(r, &rev, &generation, &m.Account, &m.Email, &m.Name, &m.Role, &joined, &m.LinkRequired, &m.LogoutPending, &m.SyncState)
 			m.Joined = date(joined)
+			m.RegistrationSeen = (owner || m.Account == id) && m.SyncState == syncReady && !m.LogoutPending &&
+				generation == seen.generation && age >= 0 && age < 15*60 && rev > 0 && seen.revisions[m.Account] == rev
+			if !owner && m.Account != id {
+				m.SyncState, m.LinkRequired, m.LogoutPending = "", false, false
+			}
 			list = append(list, m)
 		},
-			`SELECT a.id,a.email,a.name,m.role,m.joined,
+			`SELECT m.rev,(SELECT generation FROM companies WHERE slug=m.company),a.id,a.email,a.name,m.role,m.joined,
     EXISTS(SELECT 1 FROM deliveries d WHERE d.company=m.company AND d.account=m.account AND d.kind='member' AND d.link_required=1),
-    EXISTS(SELECT 1 FROM deliveries d WHERE d.company=m.company AND d.account=m.account AND d.kind='logout')
+    EXISTS(SELECT 1 FROM deliveries d WHERE d.company=m.company AND d.account=m.account AND d.kind='logout'),
+    `+memberSyncSQL+`
    FROM memberships m JOIN accounts a ON a.id=m.account WHERE m.company=? AND m.state='active' ORDER BY a.email`, slug)
 	})
 	return list, owner
@@ -219,23 +233,30 @@ func (s *site) makeInvite(slug, actor, email, r string) newInvite {
 	if !roleOK(r) {
 		fail(400, "invalid_role", "Use owner or creator")
 	}
+	var result newInvite
+	s.write(func(tx *sql.Tx) {
+		requireMember(tx, slug, actor, true)
+		result = s.insertInvite(tx, slug, actor, email, r)
+	})
+	s.kick()
+	return result
+}
+
+// insertInvite creates one invitation inside the caller's transaction. The
+// caller has already checked that actor is an active owner of slug.
+func (s *site) insertInvite(tx *sql.Tx, slug, actor, email, r string) newInvite {
 	id := secret(16)
 	code := s.inviteCode(id, email)
 	expires := s.unix() + 7*86400
-	s.write(func(tx *sql.Tx) {
-		requireMember(tx, slug, actor, true)
-		exec(tx, `INSERT INTO invites(id,code_hash,company,inviter,email,role,expires_at) VALUES(?,?,?,?,?,?,?)`, id, hash(code), slug, actor, email, r, expires)
-		s.queueEvent(tx, slug, id, "invite.created")
-		if email != "" {
-			exec(tx, `INSERT INTO mail_receipts VALUES(?, '', 'queued', ?)`, "invite:"+id, expires)
-		}
-	})
-	link := s.issuer + "/invites/" + code
-	result := newInvite{ID: id, Code: code, URL: link, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
+	exec(tx, `INSERT INTO invites(id,code_hash,company,inviter,email,role,expires_at) VALUES(?,?,?,?,?,?,?)`, id, hash(code), slug, actor, email, r, expires)
+	s.queueEvent(tx, slug, id, "invite.created")
+	if email != "" {
+		exec(tx, `INSERT INTO mail_receipts VALUES(?, '', 'queued', ?)`, "invite:"+id, expires)
+	}
+	result := newInvite{ID: id, Code: code, URL: s.issuer + "/invites/" + code, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
 	if email != "" {
 		result.Delivery = mailLabel("queued", 0)
 	}
-	s.kick()
 	return result
 }
 func (s *site) invites(slug, actor string) []invite {
@@ -258,11 +279,27 @@ func (s *site) invites(slug, actor string) []invite {
 	return out
 }
 func (s *site) acceptInvite(a account, code string) string {
+	return s.admitInvite(a, `code_hash=?`, hash(code))
+}
+
+// acceptInviteID accepts an invitation addressed to the verified email of the
+// signed-in account without the link. Link-only invitations (empty email) are
+// never selectable here: they still require their code.
+func (s *site) acceptInviteID(a account, id string) string {
+	if a.Email == "" {
+		fail(400, "invite_invalid", "Invite is invalid or expired")
+	}
+	return s.admitInvite(a, `id=? AND email<>'' AND email=?`, id, a.Email)
+}
+
+// admitInvite revalidates state, expiration, recipient, company and inviter in
+// the same write transaction that consumes the invitation.
+func (s *site) admitInvite(a account, where string, args ...any) string {
 	var slug string
 	s.write(func(tx *sql.Tx) {
 		var id, inviter, email, r string
 		now := s.unix()
-		if !scan(tx.QueryRow(`SELECT id,company,inviter,email,role FROM invites WHERE code_hash=? AND used_at IS NULL AND revoked=0 AND expires_at>?`, hash(code), now), &id, &slug, &inviter, &email, &r) {
+		if !scan(tx.QueryRow(`SELECT id,company,inviter,email,role FROM invites WHERE `+where+` AND used_at IS NULL AND revoked=0 AND expires_at>?`, append(args, now)...), &id, &slug, &inviter, &email, &r) {
 			fail(400, "invite_invalid", "Invite is invalid or expired")
 		}
 		if !active(tx, slug) {

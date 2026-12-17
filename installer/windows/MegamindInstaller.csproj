@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    "Instalar Megamind" for Windows x64. .NET Framework 4.8 ships with
+    Windows 10 1903+ and 11, so nothing else is installed to run it.
+    Built by installer/windows/build.ps1, which stages the assistants into
+    $(StageDir) and generates $(BuildInfoFile). Do not build directly.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>Megamind.Installer</RootNamespace>
+    <AssemblyName>Instalar-Megamind</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <DebugType>none</DebugType>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <Product>Instalar Megamind</Product>
+    <AssemblyTitle>Instalar Megamind</AssemblyTitle>
+    <Company>OG Tecnologia</Company>
+    <Version>$(InstallerVersion)</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Core.cs" />
+    <Compile Include="App.cs" />
+    <Compile Include="$(BuildInfoFile)" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <EmbeddedResource Include="$(StageDir)/manifest.json" LogicalName="manifest.json" />
+    <EmbeddedResource Include="../shared/ux.json" LogicalName="ux.json" />
+    <EmbeddedResource Include="$(StageDir)/completo.ps1" LogicalName="assistants/completo.ps1" />
+    <EmbeddedResource Include="$(StageDir)/terminal.ps1" LogicalName="assistants/terminal.ps1" />
+    <EmbeddedResource Include="$(StageDir)/agente.ps1" LogicalName="assistants/agente.ps1" />
+  </ItemGroup>
+  <Target Name="RequireStage" BeforeTargets="Build">
+    <Error Condition="'$(StageDir)' == '' Or '$(BuildInfoFile)' == '' Or '$(InstallerVersion)' == ''" Text="Use installer/windows/build.ps1" />
+  </Target>
+</Project>

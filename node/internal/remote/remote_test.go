@@ -138,3 +138,15 @@ func TestCredentialHashIsHexOfASCIIBearer(t *testing.T) {
 		t.Fatal("hash rule")
 	}
 }
+
+func TestCompanyDirectoryState(t *testing.T) {
+	for in, want := range map[string]string{"": "", "ready": "ready", "pending": "pending", "link_required": "link_required", "failed": "failed", "suspended": "", "READY": ""} {
+		if got := (Company{SyncState: in}).DirectoryState(); got != want {
+			t.Errorf("DirectoryState(%q) = %q, want %q", in, got, want)
+		}
+	}
+	c := Company{Slug: "acme", Name: "Acme", MCPURL: "https://hub.example/api/acme/mcp", EventsURL: "https://hub.example/api/acme/events", APIPrefix: "/api/acme", Role: "creator", State: "active", SyncState: "something_new"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("an unknown sync_state must not invalidate the row: %v", err)
+	}
+}

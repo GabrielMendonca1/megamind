@@ -87,6 +87,14 @@ type Server struct {
 	Who             map[string]any
 	streams         map[string][]chan string // device hash -> SSE channels
 	nextID          int
+
+	// syncState is the optional sync_state of /api/me/companies per slug
+	// (absent: an older site). hubUnknown lists "account/slug" pairs the
+	// hub does not know yet (exchange answers 403 not_a_member).
+	syncState  map[string]string
+	hubUnknown map[string]bool
+	// counts records calls per kind ("assertion", "exchange", "companies").
+	counts map[string]int
 }
 
 type codeGrant struct{ account, redirect, challenge, nonce string }
@@ -201,6 +209,45 @@ func (s *Server) bearerAccount(r *http.Request) string {
 	return g.account
 }
 
+// SetSyncState sets the sync_state the site reports for slug ("" omits it).
+func (s *Server) SetSyncState(slug, state string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.syncState == nil {
+		s.syncState = map[string]string{}
+	}
+	s.syncState[slug] = state
+}
+
+// SetHubUnknown makes the hub of slug refuse account as not a member.
+func (s *Server) SetHubUnknown(account, slug string, unknown bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hubUnknown == nil {
+		s.hubUnknown = map[string]bool{}
+	}
+	s.hubUnknown[account+"/"+slug] = unknown
+}
+
+// Count returns how many calls of kind the fake served.
+func (s *Server) Count(kind string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.counts[kind]
+}
+
+func (s *Server) count(kind string) {
+	if s.counts == nil {
+		s.counts = map[string]int{}
+	}
+	s.counts[kind]++
+}
+
+// hubMember is membership as the hub sees it.
+func (s *Server) hubMember(account, slug string) bool {
+	return s.member(account, slug) && !s.hubUnknown[account+"/"+slug]
+}
+
 func (s *Server) member(account, slug string) bool {
 	for _, m := range s.Members[account] {
 		if m == slug {
@@ -292,6 +339,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, map[string]string{"id": a, "email": a + "@example.test", "name": "Person " + a[4:8]})
 	case p == "/api/me/companies":
+		s.count("companies")
 		if s.CompaniesStatus != 0 {
 			failw(w, s.CompaniesStatus, "temporarily_unavailable")
 			return
@@ -308,7 +356,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			if name == "" {
 				name = strings.ToUpper(slug)
 			}
-			rows = append(rows, map[string]string{"slug": slug, "name": name, "mcp_url": api + "/mcp", "events_url": api + "/events", "api_prefix": s.prefix(slug), "role": "creator", "state": "active"})
+			row := map[string]string{"slug": slug, "name": name, "mcp_url": api + "/mcp", "events_url": api + "/events", "api_prefix": s.prefix(slug), "role": "creator", "state": "active"}
+			if st := s.syncState[slug]; st != "" {
+				row["sync_state"] = st
+			}
+			rows = append(rows, row)
 		}
 		reply(w, 200, rows)
 	case strings.HasPrefix(p, "/api/hubs/") && strings.HasSuffix(p, "/exchange-assertion"):
@@ -318,6 +370,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			Hash string `json:"credential_hash"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		s.count("assertion")
 		if a == "" {
 			failw(w, 401, "unauthenticated")
 			return
@@ -372,7 +425,7 @@ func (s *Server) device(r *http.Request, slug string) (*Device, int) {
 	if d.Revoked {
 		return nil, 401
 	}
-	if !s.member(d.Account, slug) {
+	if !s.hubMember(d.Account, slug) {
 		return nil, 403
 	}
 	return d, 0
@@ -396,7 +449,8 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			failw(w, 401, "invalid_assertion")
 			return
 		}
-		if !s.member(claims.Sub, slug) {
+		s.count("exchange")
+		if !s.hubMember(claims.Sub, slug) {
 			failw(w, 403, "not_a_member")
 			return
 		}

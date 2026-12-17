@@ -4,6 +4,9 @@ services:
     environment:
       CONTROL_ISSUER: ${CONTROL_ISSUER:-https://localhost}
       CONTROL_FOUNDERS: ${CONTROL_FOUNDERS:-}
+      CONTROL_SETUP_MAC_PIN: ${CONTROL_SETUP_MAC_PIN:-}
+      CONTROL_SETUP_WINDOWS_PIN: ${CONTROL_SETUP_WINDOWS_PIN:-}
+      CONTROL_LEGACY_LINK_REVIEW: ${CONTROL_LEGACY_LINK_REVIEW:-0}
       CONTROL_DB: /data/control.db
       CONTROL_SOCKET: /run/control/control.sock
       CONTROL_OIDC_KEY: /keys/oidc.pem

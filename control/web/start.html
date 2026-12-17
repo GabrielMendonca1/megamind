@@ -4,37 +4,64 @@
 <p>Compartilhe o contexto de um projeto, delegue uma tarefa e acompanhe a resposta, mesmo em computadores diferentes.</p>
 <h2>O que você quer fazer?</h2>
 <ul><li><a href="/baixar">Instalar neste computador</a> — com ou sem interface desktop.</li>
-<li><a href="/app">Entrar na minha organização</a> — se recebeu um convite, abra o link da mensagem.</li>
+<li><a href="/app">Entrar na minha organização</a> — veja seus convites e acessos.</li>
 <li><a href="/docs#agente">Conectar um agente que já uso</a></li>
 <li><a href="/docs#hospedar">Hospedar meu próprio ambiente</a></li></ul>
 <p><a href="/docs">Primeiros passos</a> · <a href="https://github.com/GabrielMendonca1/megamind">Código aberto · Apache 2.0</a></p>
 </main></html>{{end}}
 
-{{define "companies"}}{{template "head"}}<main><h1>Meu Megamind</h1><p>{{.Email}}</p>
-<h2>Minhas organizações</h2><ul>{{range .Companies}}<li><a href="/companies/{{.Slug}}">{{.Name}}</a> ({{.Role}})</li>{{else}}<li>Ainda sem organização. Abra o link de convite com este e-mail ou <a href="/docs#hospedar">hospede seu próprio espaço</a>.</li>{{end}}</ul>
+{{define "companies"}}{{template "head"}}<main><h1>Meu Megamind</h1><p>Conta: {{.Email}}</p>
+<h2>Minhas organizações</h2>{{if .Companies}}<ul>{{range .Companies}}<li><a href="/companies/{{.Slug}}">{{.Name}}</a> ({{if eq .Role "owner"}}administrador{{else}}membro{{end}}){{template "memberSync" .}}</li>{{end}}</ul>
+{{else}}<p>Você ainda não participa de nenhuma organização.</p>
+<ul><li><strong>Usar sozinho agora:</strong> <a href="/baixar">instale e comece com seus projetos</a>. O uso pessoal funciona neste computador sem organização e não cria uma equipe compartilhada.</li>
+<li><strong>Trabalhar em equipe:</strong> <a href="#convites">veja seus convites</a> ou peça a um administrador que convide {{.Email}}.</li></ul>{{end}}
 {{range .Pending}}<p>{{.}}: saída pendente</p>{{end}}
+<h2 id="convites">Convites para {{.Email}}</h2>
+{{if .Invites}}<ul>{{range .Invites}}<li>{{.Name}} · {{if eq .Role "owner"}}administrador{{else}}membro{{end}} · válido até <time datetime="{{.Expires}}">{{.Expires}}</time>
+<form method="post" action="/app/invites/{{.ID}}"><button>Aceitar convite para {{.Name}}</button></form></li>{{end}}</ul>
+<p>Ao aceitar, acompanharemos a confirmação do seu acesso pela equipe. Não é preciso procurar o link no e-mail.</p>
+{{else}}<p>Nenhum convite pendente para este e-mail. Convites por link exigem o link recebido. Se o convite foi para outro endereço, <a href="/login?next=/app">troque de conta</a>.</p>{{end}}
 {{if .Authorized}}<p>Há um cliente autorizado nesta conta. Isso não confirma que este computador está online.</p>
 <p><a href="/docs#primeira">Testar a primeira colaboração</a> · <a href="/baixar">Instalar em outro computador</a></p>
-{{else}}<h2>Conecte seu computador</h2><p><a href="/baixar">Instalar e conectar</a> ou, se já tem o mm, execute <code>mm login --site {{.Issuer}}</code> e autorize no navegador.</p>{{end}}
+{{else}}<h2>Conecte seu computador</h2><p><a href="/baixar">Instalar e conectar</a> ou, se já instalou, abra o Megamind, escolha entrar e autorize este computador no navegador.</p>{{end}}
 <p><a href="/app">Atualizar status</a> · <a href="/docs#migrar">Migrar de computador</a></p>
-<details><summary>Conta</summary><form action="/logout-all" method="post"><button>Sair de todos os lugares</button></form></details></main></html>{{end}}
+<details><summary>Conta</summary><p><a href="/login?next=/app">Trocar de conta</a> — só neste navegador; seus computadores continuam conectados.</p>
+<form action="/logout" method="post"><button>Sair neste navegador</button></form>
+<form action="/logout-all" method="post"><button>Sair de todos os lugares</button></form>
+<p>Avançado: <a href="/docs#hospedar">hospedar seu próprio ambiente</a>.</p></details></main></html>{{end}}
 
-{{define "newInvite"}}{{template "head"}}<main><h1>Convite criado</h1>
-<p role="status">{{.Delivery}}</p><p>Compartilhe este link somente com quem deve entrar. Válido até {{.Expires}}.</p>
-<label>Link para copiar <input readonly value="{{.URL}}" size="45"></label>
-<p><a href="/companies/{{.Slug}}">Acompanhar convite</a></p></main></html>{{end}}
+{{define "newInvite"}}{{template "head"}}<main><h1>Convite {{if .Code}}pronto{{else}}ativo{{end}}</h1>
+<p role="status">{{.Delivery}}</p><p>Válido até {{.Expires}}.{{if .Code}} Compartilhe este link somente com quem deve entrar.{{end}}</p>
+{{if .URL}}<label>Link para copiar <input readonly value="{{.URL}}" size="45"></label>{{end}}
+<p><a href="/companies/{{.Slug}}#convites">Acompanhar convite</a></p></main></html>{{end}}
 
 {{define "accept"}}{{template "head"}}<main><h1>Convite para {{.Name}}</h1>
-<p>Conta: {{.Email}}{{if .Role}} · Acesso: {{if eq .Role "owner"}}administrador{{else}}membro{{end}}{{end}}</p>
-{{if .Mismatch}}<p>Este convite foi enviado para outro e-mail.</p>{{else}}<form method="post"><button>Aceitar convite</button></form>{{end}}
-<a href="/login?next={{.Next}}">Entrar com outro e-mail</a></main></html>{{end}}
+<p>Conta: {{.Email}}{{if .Role}} · Acesso: {{if eq .Role "owner"}}administrador{{else}}membro{{end}}{{end}}{{if .Expires}} · válido até {{.Expires}}{{end}}</p>
+{{if .Mismatch}}<p>Este convite foi enviado para outro e-mail.</p>
+<p><a href="/login?next={{.Next}}">Trocar de conta e voltar a este convite</a> — só neste navegador.</p>
+{{if .Pending}}<p><a href="/app#convites">Ver convites para {{.Email}}</a></p>{{end}}
+{{else}}<form method="post"><button>Aceitar convite</button></form>
+<a href="/login?next={{.Next}}">Entrar com outro e-mail</a>{{end}}</main></html>{{end}}
+
+{{define "inviteGone"}}{{template "head"}}<main><h1>Este link de convite não está mais disponível</h1>
+<p>Ele pode ter sido usado, revogado, substituído ou ter expirado. Nenhum acesso foi alterado.</p>
+{{if .Pending}}<p><a href="/app#convites">Ver convites pendentes para {{.Email}}</a></p>
+{{else}}<p>Peça um novo convite ao administrador. Quando for enviado para {{.Email}}, ele aparece em <a href="/app#convites">Meu Megamind</a>, mesmo sem o e-mail.</p>{{end}}
+<p><a href="/login?next={{.Next}}">Trocar de conta</a> · <a href="/app">Minhas organizações</a> · <a href="/docs">Ajuda</a></p></main></html>{{end}}
+
+{{define "inviteMember"}}{{template "head"}}<main><h1>{{if eq .SyncState "ready"}}Você já participa de {{.Name}}{{else}}Sua conta em {{.Name}}{{template "memberSync" .}}{{end}}</h1>
+{{if .Valid}}<p>Este link ainda não foi usado e continua válido para quem foi convidado.</p>{{end}}
+<p><a href="/companies/{{.Slug}}">{{if eq .SyncState "ready"}}Abrir {{.Name}}{{else}}Verificar acesso{{end}}</a> · <a href="/baixar">Conectar este computador</a> · <a href="/app">Minhas organizações</a></p></main></html>{{end}}
 
 {{define "notice"}}{{template "head"}}<main><h1>{{.}}</h1><p><a href="/app">Minhas organizações</a> · <a href="/docs">Ajuda</a></p></main></html>{{end}}
 
 {{define "docs"}}{{template "head"}}<main><a href="/">Megamind</a><h1>Primeiros passos</h1>
-<p>Recebeu um convite? Abra o link, entre com o e-mail convidado e aceite. <a href="/baixar">Você também pode instalar antes de entrar.</a></p>
+<p>Recebeu um convite por e-mail? Entre em <a href="/app#convites">Meus convites</a> com o endereço convidado e aceite. Se o convite é apenas por link, abra o link recebido. <a href="/baixar">Você também pode instalar antes de entrar.</a></p>
+<h2 id="pessoal">Sem organização</h2><p>Instale e use com seus projetos pessoais neste computador. Para trabalhar em equipe, um administrador precisa convidar seu e-mail; os convites pendentes aparecem em <a href="/app#convites">Meu Megamind</a> depois de entrar.</p>
 <h2 id="agente">Já uso um agente</h2><p>Instale apenas o <a href="/baixar#mm">mm</a>. Execute <code>mm login --site {{.Issuer}}</code> e autorize o computador no navegador. Se já usa nosso Agent, reabra-o. Para outro cliente MCP, revise <code>mm setup --dry-run</code> antes de usar <code>mm setup</code>.</p>
-<h2 id="primeira">Primeira colaboração</h2><p>Confira <code>mm status</code> e <code>mm companies</code>. Se a organização não aparecer, confirme o e-mail e o aceite do convite em <a href="/app">Meu Megamind</a>. Abra o Agent, configure seu provedor de IA localmente e peça: “Liste as pessoas online na minha organização”. Envie um oi a alguém da equipe e confirme a resposta.</p>
-<h2 id="migrar">Trocar de computador</h2><p>Preserve o original. Faça backup dos projetos, branches e alterações locais, sem copiar credenciais. Instale no novo computador, entre e recupere os projetos. Confira o plano com <code>mm onboard --dry-run</code> antes de executar <code>mm onboard</code>. Desative o antigo apenas após conferir os arquivos e testar uma mensagem.</p>
+<h2 id="primeira">Primeira colaboração</h2><p>Entre no Megamind com a conta convidada. Abra a equipe e envie uma mensagem a um colega. Para usar um agente, escolha o projeto e configure seu provedor de IA no próprio computador.</p>
+<p>Sua equipe não aparece? Confira o endereço da conta, os <a href="/app#convites">convites</a> e o status da organização. Se houver um perfil anterior, aguarde a revisão do administrador. Não reinstale nem peça outro convite para resolver um vínculo.</p>
+<details><summary>Uso pelo terminal</summary><p>Para entrar, execute <code>mm login --site {{.Issuer}}</code> e autorize no navegador. Confira <code>mm status</code> e <code>mm companies</code>. Depois abra o Agent com <code>agent</code>, se desejar.</p></details>
+<h2 id="migrar">Trocar de computador</h2><p>Preserve o computador original e faça backup dos projetos e alterações locais. No novo, <a href="/baixar">instale o Megamind</a>, entre com o mesmo e-mail e escolha os projetos. Confira o que não foi enviado ao repositório antes de desativar a máquina antiga. Não copie credenciais.</p>
 <h2 id="hospedar">Hospedar um ambiente</h2><p><a href="https://github.com/GabrielMendonca1/megamind/tree/HEAD/deploy/selfhost">Guia de instalação com Docker</a> · <a href="https://github.com/GabrielMendonca1/megamind/tree/HEAD/control">Configurar domínio, e-mail e GitHub</a></p>
 <p>Em um servidor próprio, use o endereço dele no parâmetro <code>--site</code>. Nunca compartilhe códigos de acesso.</p></main></html>{{end}}

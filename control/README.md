@@ -20,7 +20,13 @@ Configure `CONTROL_DOMAIN`, `CONTROL_ISSUER` (the matching bare HTTPS origin),
 `SMTP_FROM`, `SMTP_USER` and `SMTP_PASSWORD` as applicable. SMTP uses implicit TLS
 on port 465 and STARTTLS otherwise. Set `MAIL_TRANSPORT=resend_api` with
 `RESEND_API_KEY_FILE` (0600) and `SMTP_FROM` to send through Resend's HTTPS API
-instead; `MAIL_TRANSPORT=smtp` (default) keeps SMTP and Mailpit for tests and dev. The frontend terminates HTTPS and passes the
+instead; `MAIL_TRANSPORT=smtp` (default) keeps SMTP and Mailpit for tests and dev.
+Capture services (Mailpit, MailHog and similar hostnames, loopback relays, port 1025,
+or a non-official `RESEND_API_URL`) only boot when `CONTROL_ISSUER` is local
+(`localhost`, `*.localhost`, `*.test`, `*.example`, `*.invalid`, loopback) or when
+`CONTROL_MAIL_CAPTURE=1` declares a development site. With
+`CONTROL_REQUIRE_PRODUCTION_SMTP=1` capture is always refused, and so is
+`CONTROL_MAIL_CAPTURE=1`. The frontend terminates HTTPS and passes the
 source IP over a private Unix socket. Keep that socket private; when listening on
 TCP, control ignores forwarding headers. Run only one `control serve` worker per
 SQLite database. Keep the DB and its backups private: pending registrations hold
@@ -90,6 +96,7 @@ hub over the signed directory outbox; the hub never calls the site for tokens.
 
 ## Web onboarding and installers
 
+- [Native setup delivery](native-downloads.md) is optional and pinned separately for macOS and Windows. The web page never treats the technical scripts as signed graphical installers.
 - `/` is public until sign-in; `/app` requires a session. `/docs` and `/baixar` require no account. Server-rendered forms do not require JavaScript. The account page reports an **authorized client** based on a live refresh family, not local installation or agent presence.
 - `/baixar/{completo,terminal,agente}/megamind.{ps1,sh}` serves Windows x64 / Apple Silicon setup assistants. `completo` adds desktop, `terminal` installs Agent and `mm`, `agente` skips `mm`. Desktop is offered only when the release files and installer are present. Standalone `/install.*` remains `mm` only. The installer must be run by the user; it does not bypass execution policies, sign in without consent or replace an existing account. First-time users still need an AI provider.
 - The assistant checks existing launchers, and checks SHA-256 of each downloaded bootstrap before running it. Trust for the assistant itself comes from HTTPS. Agent bootstraps are pinned to one release: update `agentRelease` and both `bootstrapHash` values together after reviewing the published scripts. Keep the desktop manifest and versioned script in sync. A stale installer should be downloaded again if a hash changes. Self-hosted sites use the configured HTTPS issuer for `mm login --site`. The stock `mm` installer still gets signed releases from the managed release channel. An external network connection is required. Never put invite links or login data into installer URLs.
@@ -98,7 +105,7 @@ hub over the signed directory outbox; the hub never calls the site for tokens.
 
 ### Optional delivery confirmation
 
-For Resend use `MAIL_TRANSPORT=resend_api`, `SMTP_FROM`, `RESEND_API_KEY_FILE` and a **separate** `RESEND_WEBHOOK_SECRET_FILE` containing the `whsec_…` signing secret. All secret files must be regular files mode 0600 readable in the container, e.g. under `/keys`. Configure the provider to POST `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.failed`, `email.suppressed` to `<CONTROL_ISSUER>/webhooks/resend`. Without a signing secret the endpoint is absent. Keep clocks synchronized (5-minute tolerance). A valid event may arrive before the send response. Message hashes, not raw payloads, correlate the two. A late delayed event never downgrades confirmed delivery. Delivery means the destination server accepted the message, not that someone read it. No changes to existing GitHub webhook configuration are required.
+For Resend use `MAIL_TRANSPORT=resend_api`, `SMTP_FROM`, `RESEND_API_KEY_FILE` and a **separate** `RESEND_WEBHOOK_SECRET_FILE` containing the `whsec_…` signing secret. All secret files must be regular files mode 0600 readable in the container, e.g. under `/keys`. Configure the provider to POST `email.delivered`, `email.delivery_delayed`, `email.bounced`, `email.failed`, `email.suppressed` to `<CONTROL_ISSUER>/webhooks/resend`. Without a signing secret the endpoint is absent. Keep clocks synchronized (5-minute tolerance). A valid event may arrive before the send response. Message hashes, not raw payloads, correlate the two. A late delayed event never downgrades confirmed delivery. Delivery means the destination server accepted the message, not that someone read it. Invitation email is sent by the worker with durable, bounded retries (`mail_outbox`: 8 attempts, 30 s doubling to 1 h, about 2 h in total) under one Idempotency-Key, so a restart resumes without a second message. Retries stop when the invitation is revoked, used or expired, or the inviter is no longer an owner. Refusals (400/422, SMTP 5xx to RCPT/DATA) are final; 429/5xx/network/401/403 are retried. Plain SMTP has no idempotency: after a lost final reply or a crash mid-send the receipt becomes `uncertain` and is never resent automatically. Login codes are never retried in the background. No changes to existing GitHub webhook configuration are required.
 
 ### Optional outbound onboarding webhook
 

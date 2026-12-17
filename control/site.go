@@ -40,6 +40,7 @@ type retiredKey struct {
 	retired time.Time
 }
 type site struct {
+	registrations                          *sync.Map // transient hub observations by slug
 	events                                 *eventSink
 	mailHookKey                            []byte
 	db, readDB                             *sql.DB
@@ -74,7 +75,12 @@ func openSite(path string, s site) (*site, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err = db.Exec(legacySchema); err != nil {
+		db.Close()
+		return nil, err
+	}
 	s.db = db
+	s.registrations = new(sync.Map)
 	s.readDB, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)")
 	if err != nil {
 		db.Close()
@@ -297,7 +303,7 @@ func (s *site) handler() http.Handler {
 	})
 	mmReleaseRoutes(mux)
 	appReleaseRoutes(mux)
-	mux.HandleFunc("GET /baixar", serveDownload)
+	s.downloadRoutes(mux)
 	s.setupRoutes(mux)
 	if len(s.mailHookKey) > 0 {
 		mux.HandleFunc("POST /webhooks/resend", s.receiveMailEvent)
@@ -305,6 +311,8 @@ func (s *site) handler() http.Handler {
 	s.identityRoutes(mux)
 	s.directoryRoutes(mux)
 	s.webRoutes(mux)
+	s.syncRoutes(mux)
+	s.legacyRoutes(mux)
 	if s.github != nil {
 		s.githubRoutes(mux)
 	}

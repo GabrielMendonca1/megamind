@@ -1,16 +1,16 @@
 package main
 
 import (
-	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 )
 
 type downloadView struct {
-	Version           string
-	Mac, Windows, DMG bool
-	Preferred         string
+	Version                  string
+	Mac, Windows, DMG        bool
+	MacScript, WindowsScript bool
+	Preferred                string
+	NativeMac, NativeWindows string
 }
 
 func releaseFileReady(name string) bool {
@@ -24,34 +24,36 @@ func releaseFileReady(name string) bool {
 
 func availableDownloads() downloadView {
 	var view downloadView
-	f, info, closeFile := openAppRelease("app/latest.json")
-	if f != nil {
-		defer closeFile()
-		var doc struct {
-			Version string
-			Targets map[string]json.RawMessage
-		}
-		raw, err := io.ReadAll(io.LimitReader(f, 65537))
-		if info.Size() <= 65536 && len(raw) <= 65536 && err == nil && json.Unmarshal(raw, &doc) == nil && mmVersion.MatchString(doc.Version) {
-			view.Version = doc.Version
-			prefix := "app/" + doc.Version + "/"
-			ready := func(platform string) bool {
-				return len(doc.Targets[platform]) > 0 && releaseFileReady(prefix+"herdr-app-"+platform+".tar.gz")
-			}
-			view.Windows = ready("windows-x86_64") && releaseFileReady(prefix+"install.ps1")
-			view.Mac = ready("macos-aarch64") && releaseFileReady(prefix+"install.sh")
-			view.DMG = ready("macos-aarch64") && releaseFileReady(prefix+"Megamind.dmg")
-		}
+	// A full setup embeds the verified Desktop package, not the older
+	// standalone bootstrap. Never advertise a link its own handler rejects.
+	win, wok := desktopRelease("", setupPlatform["ps1"])
+	mac, mok := desktopRelease("", setupPlatform["sh"])
+	if wok && mok && win.Version != mac.Version {
+		return view
+	} // feed switched during this request
+	view.Windows, view.Mac = wok, mok
+	if wok {
+		view.Version = win.Version
+	} else if mok {
+		view.Version = mac.Version
+	} else {
+		return view
 	}
+	prefix := "app/" + view.Version + "/"
+	view.WindowsScript = wok && releaseFileReady(prefix+"install.ps1")
+	view.MacScript = mok && releaseFileReady(prefix+"install.sh")
+	view.DMG = mok && releaseFileReady(prefix+"Megamind.dmg")
 	return view
 }
 
-func serveDownload(w http.ResponseWriter, r *http.Request) {
-	v := availableDownloads()
+func serveDownloadPage(w http.ResponseWriter, r *http.Request, v downloadView) {
+	ua := strings.ToLower(r.UserAgent())
 	switch {
-	case strings.Contains(r.UserAgent(), "Windows NT") && !strings.Contains(r.UserAgent(), "ARM"):
+	case strings.Contains(ua, "mobile"), strings.Contains(ua, "android"), strings.Contains(ua, "ipad"), strings.Contains(ua, "iphone"):
+		v.Preferred = "mobile"
+	case strings.Contains(ua, "windows nt") && !strings.Contains(ua, "arm") && !strings.Contains(ua, "win32; x86"):
 		v.Preferred = "windows"
-	case strings.Contains(r.UserAgent(), "Macintosh"):
+	case strings.Contains(ua, "macintosh"):
 		v.Preferred = "mac"
 	}
 	w.Header().Add("Vary", "User-Agent")

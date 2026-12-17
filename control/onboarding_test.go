@@ -78,8 +78,13 @@ func TestBrowserJourney(t *testing.T) {
 	path := "/invites/" + f.s.inviteCode(id, mail)
 	pageContains(t, w, path)
 	w = f.page(owner, path, nil)
-	pageContains(t, w, "outro e-mail")
+	pageContains(t, w, "Você já participa de arca", "continua válido")
 	if strings.Contains(w.Body.String(), mail) || strings.Contains(w.Body.String(), "<button>Aceitar") {
+		t.Fatal("member view leaked identity or offered acceptance")
+	}
+	w = f.page(f.signIn(t, "other@example.com"), path, nil)
+	pageContains(t, w, "outro e-mail", "Trocar de conta")
+	if strings.Contains(w.Body.String(), mail) || strings.Contains(w.Body.String(), "arca") || strings.Contains(w.Body.String(), "<button>Aceitar") {
 		t.Fatal("mismatch leaked identity or offered acceptance")
 	}
 	w = f.page(user, path, nil)
@@ -117,9 +122,14 @@ func TestBrowserJourney(t *testing.T) {
 	pageContains(t, w, "Convite para arca", "Aceitar convite")
 	w = f.page(user, path, url.Values{})
 	status(t, w, 303)
-	pageContains(t, f.page(user, w.Header().Get("Location"), nil), "Você entrou", "Conectar este computador")
-	status(t, f.page(user, path, nil), 410)
-	pageContains(t, f.page(owner, "/companies/arca", nil), "Últimos convites", "Aceito")
+	// No hub acknowledged the membership yet: accepted, not confirmed.
+	landing := f.page(user, w.Header().Get("Location"), nil)
+	pageContains(t, landing, "Convite aceito", "conectando você", "conectar este computador")
+	if strings.Contains(landing.Body.String(), "Você entrou") || strings.Contains(landing.Body.String(), "Acesso confirmado") {
+		t.Fatal("success shown before the hub confirmed the membership")
+	}
+	pageContains(t, f.page(user, path, nil), "Sua conta em arca", "aguardando a equipe", "/companies/arca")
+	pageContains(t, f.page(owner, "/companies/arca", nil), "Últimos convites", "Aceito · aguardando confirmação da equipe")
 	if strings.Contains(f.page(user, "/companies/arca", nil).Body.String(), "Últimos convites") {
 		t.Fatal("member saw owner history")
 	}
@@ -152,7 +162,8 @@ func TestDownloadBundles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "app", "1.2.3"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"latest.json": `{"version":"1.2.3","targets":{"windows-x86_64":{},"macos-aarch64":{}}}`, "1.2.3/herdr-app-windows-x86_64.tar.gz": "windows", "1.2.3/herdr-app-macos-aarch64.tar.gz": "mac", "1.2.3/install.sh": "script", "1.2.3/install.ps1": "script"} {
+	latest := `{"version":"1.2.3","targets":{"windows-x86_64":{"sha256":"` + hash("windows") + `"},"macos-aarch64":{"sha256":"` + hash("mac") + `"}}}`
+	for name, body := range map[string]string{"latest.json": latest, "1.2.3/herdr-app-windows-x86_64.tar.gz": "windows", "1.2.3/herdr-app-macos-aarch64.tar.gz": "mac", "1.2.3/install.sh": "script", "1.2.3/install.ps1": "script"} {
 		if err := os.WriteFile(filepath.Join(dir, "app", name), []byte(body), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -167,8 +178,9 @@ func TestDownloadBundles(t *testing.T) {
 			if !strings.Contains(w.Header().Get("Content-Disposition"), "attachment") || strings.Contains(w.Body.String(), "attacker") || strings.Contains(w.Body.String(), "@SITE@") {
 				t.Fatal("bad bootstrap")
 			}
-			if strings.Contains(w.Body.String(), hash("script")) != (mode == "completo") {
-				t.Fatal("wrong desktop mode")
+			pkg := map[string]string{"ps1": "windows", "sh": "mac"}[ext]
+			if strings.Contains(w.Body.String(), hash(pkg)) != (mode == "completo") || strings.Contains(w.Body.String(), "1.2.3/herdr-app-") != (mode == "completo") {
+				t.Fatal("wrong desktop mode", mode, ext)
 			}
 			if w := f.request(nil, "HEAD", path, "", "", ""); w.Code != 200 || w.Body.Len() != 0 {
 				t.Fatal("HEAD wrote script")
