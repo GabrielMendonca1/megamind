@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"megamind/node/internal/labels"
 	"megamind/node/internal/remote"
 )
 
@@ -157,6 +158,33 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 		}
 		if len(d.interrupted) != tc.want || d.interrupted[0] != "t1" {
 			t.Fatalf("%+v: interrupts=%v", tc, d.interrupted)
+		}
+	}
+}
+
+func TestPersonalDeliveryHeaders(t *testing.T) {
+	headers := []string{labels.Local("id", "pane", "pi", "sid", "", true), labels.Task("id", "pane", "pi", "sid", ""), labels.Task("id", "", "", "", "arca")}
+	for _, kind := range []string{"message", "ask", "reply", "decision", "task", "channel"} {
+		header, _, _ := labels.Hub(map[string]any{"kind": kind, "id": "id"}, "omni")
+		headers = append(headers, header)
+	}
+	for _, header := range headers {
+		turn := TranscriptTurn{Role: "user", Text: header + "\n\nOlá\n\nsegunda linha"}
+		turns := []TranscriptTurn{turn}
+		if got := lastTurnNote(turns); got != "última mensagem: Olá segunda linha" {
+			t.Errorf("note: %s", got)
+		}
+		if got := personalRead("sid", "pane", "live", LocalTranscriptResult{Turns: turns}, 100)["text"]; got != "user: Olá\n\nsegunda linha" {
+			t.Errorf("read: %s", got)
+		}
+		turn.Role = "assistant"
+		if personalTurnText(turn) != turn.Text {
+			t.Error("assistant quote rewritten")
+		}
+	}
+	for _, raw := range []string{"[megamind] meu texto\n\nmais", "[megamind] message from me\ncontinuação\n\nmais"} {
+		if personalTurnText(TranscriptTurn{Role: "user", Text: raw}) != raw {
+			t.Error("user text rewritten")
 		}
 	}
 }

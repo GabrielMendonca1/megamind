@@ -478,7 +478,7 @@ func TestOmniChatBrowserSurface(t *testing.T) {
 	require.Equal(t, dm["channel"], first["channel"])
 	require.Equal(t, "dm", first["kind"])
 	require.Equal(t, "enzo", first["handle"])
-	require.Equal(t, "enzo-raw", first["name"])
+	require.Equal(t, "enzo", first["name"]) // same short name as @mentions, not the email prefix
 	require.NotEmpty(t, first["last_message_at"])
 	quiet := channels[2].(map[string]any)
 	require.Equal(t, "daniel", quiet["handle"])

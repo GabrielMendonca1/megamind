@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"megamind/node/internal/labels"
 	"megamind/node/internal/remote"
 )
 
@@ -89,12 +90,11 @@ func personalLabel(label, what string, at time.Time) string {
 	return label + " · " + what + " " + at.Local().Format("15:04")
 }
 
-// Older clients may include the delivery label in a user turn. Never
-// rewrite an assistant quoting it or suppress another session's identity.
+// Strip delivery metadata only in personal views, never in the actual
+// delivery to the agent or in assistant quotes.
 func personalTurnText(t TranscriptTurn) string {
 	if t.Role == "user" {
-		if header, body, ok := strings.Cut(t.Text, "\n\n"); ok && !strings.Contains(header, "\n") &&
-			(strings.HasPrefix(header, "[megamind] message from you (the owner)") || strings.HasPrefix(header, "[megamind] task · id ")) {
+		if header, body, ok := strings.Cut(t.Text, "\n\n"); ok && labels.IsDeliveryHeader(header) {
 			return body
 		}
 	}

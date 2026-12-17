@@ -128,7 +128,7 @@ func v7TaskTool(ids []string) map[string]any {
 			"bound_repo": str("Repositório da Task (repo_key de read view=board), obrigatório para claim."),
 			"room":       str("Room (projeto) da Task, para open."), "title": str("Título, para open."), "body": str("Descrição, para open."),
 			"thread": str("Thread de origem, para open. " + v7Ref), "repo": str("Repositório (repo_key), para open."),
-			"to": str("Destinatário (@handle ou actor:pb:<id>), para open ou handoff."), "id": str("ID da Task (de read view=board)."),
+			"to": str("Para open ou handoff: @handle, actor:pb:<id>, device:<id> ou sessão (id, session:id, empresa:id, empresa:session:id ou session:empresa:id)."), "id": str("ID da Task (de read view=board)."),
 			"revision": map[string]any{"type": "integer", "minimum": 0, "description": "Revisão atual da Task (de read view=board)."},
 			"result":   str("Resultado, para done."), "refs": v7Refs, "empresa": choice,
 		}}}

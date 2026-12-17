@@ -154,6 +154,9 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 		return "", "", spaceFailure("space_forbidden", "guest")
 	}
 	if agent != nil {
+		if agent.GetBool("space_detached") {
+			return "", "", spaceFailure("space_forbidden", "detached")
+		}
 		if current := agent.GetString("space"); current != "" && current != id {
 			return "", "", spaceFailure("space_locked", "space_locked")
 		}

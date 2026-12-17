@@ -313,6 +313,7 @@ func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, 
 				if f != nil {
 					return f
 				}
+				agent.Set("space_detached", false)
 				if _, _, f := spaceLinkHello(s, agent, map[string]any{"space_id": id, "project_id": agent.GetString("project")}); f != nil {
 					return f
 				}
@@ -322,6 +323,20 @@ func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, 
 				agent.Set("space", id)
 				return tx.Save(agent)
 			case "leave":
+				if sessionID != "" {
+					s.app = tx
+					agent, f := spaceOperatorTarget(s, sessionID)
+					if f != nil {
+						return f
+					}
+					if agent.GetString("space") != id {
+						return nil
+					}
+					agent.Set("space", "")
+					agent.Set("space_detached", true)
+					agent.Set("work", nil)
+					return tx.Save(agent)
+				}
 				if r.GetString("owner") == s.user.Id {
 					return &omniFailure{Code: "conflict", Message: "The owner cannot leave this Space. Keep it or use space_delete to delete it and its conversation."}
 				}

@@ -61,7 +61,7 @@ func omniV8InboxProbe(s omniScope, agent *core.Record, after string) func() bool
 		}
 	}
 	if intake && person && omniCollab(s.app) {
-		add("mm_requests", "acked_at = '' AND created > {:after} AND to_kind = 'actor' AND to_value = {:owner} AND board_state = 'open' AND "+omniVisibleTaskRoomSQL("owner")+" AND "+omniIntakeMemberFilter("from_owner")+" AND "+omniPersonWinnerSQL("mm_requests", "mm_requests", "task", "mm_requests.id", "{:owner}")+" = {:s}")
+		add("mm_requests", "created > {:after} AND "+omniPendingTaskSQL())
 	}
 	add("mm_requests", "from_session = {:s} AND status != 'sent' AND notified_status != status AND board_state = '' AND updated_at > {:after}")
 	add("mm_approvals", "session = {:s} AND status != 'pending' AND notified_status != status AND COALESCE(NULLIF(decided_at,''),expires_at) > {:after}")

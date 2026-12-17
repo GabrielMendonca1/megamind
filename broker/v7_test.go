@@ -66,6 +66,7 @@ func (h *v7Hub) serve(w http.ResponseWriter, r *http.Request) {
 			obj("read", []string{"session_id"}, "session_id", "with", "cursor", "since"),
 			obj("who", []string{}, "project_id"),
 			obj("space_work", []string{"session_id"}, "session_id", "goal"),
+			obj("space_leave", []string{"space_id"}, "session_id", "space_id"),
 			obj("space_join", []string{"space_id"}, "session_id", "space_id"),
 			obj("send", []string{"session_id", "to", "body", "request_id"}, "session_id", "to", "body", "request_id", "reply_to"),
 			obj("hello", []string{"session_id"}, "session_id", "project_id", "harness", "label"),
@@ -239,6 +240,44 @@ func TestV7Relay(t *testing.T) {
 	}
 	if _, text, failed := call("hello", map[string]any{"session_id": "s1"}); !failed || !strings.Contains(text, "própria sessão") {
 		t.Fatalf("hello oculto: %s", text)
+	}
+	t.Run("leave without a session is a person action", func(t *testing.T) {
+		if _, text, failed := call("space_leave", map[string]any{"space_id": "omni:space1"}); failed || omni.last().Arguments["session_id"] != nil {
+			t.Errorf("implicit session: %s %+v", text, omni.last())
+		}
+		if _, text, failed := call("space_leave", map[string]any{"space_id": "omni:space1", "session_id": "omni:s1"}); failed || omni.last().Arguments["session_id"] != "s1" {
+			t.Errorf("selected session: %s %+v", text, omni.last())
+		}
+	})
+	for _, name := range []string{"request_create", "send", "task"} {
+		t.Run(name+" nested company", func(t *testing.T) {
+			const sid = "11111111-1111-4111-8111-111111111111"
+			args := map[string]any{"to": "session:omni:" + sid, "body": "review"}
+			if name != "send" {
+				args["title"] = "review"
+			}
+			if name == "task" {
+				args["op"] = "open"
+				args["room"] = "mainframe"
+			}
+			args["empresa"] = "arca"
+			if _, text, failed := call(name, args); !failed || !strings.Contains(text, "empresas diferentes") {
+				t.Errorf("conflict: %s", text)
+			}
+			delete(args, "empresa")
+			if _, text, failed := call(name, args); failed {
+				t.Fatalf("address: %s", text)
+			}
+			sent := omni.last().Arguments
+			want := sid
+			if name != "request_create" {
+				sent = sent["v7"].(map[string]any)
+				want = "session:" + sid
+			}
+			if sent["to"] != want {
+				t.Errorf("to=%v, want %s", sent["to"], want)
+			}
+		})
 	}
 	// request_create: from_session takes empresa:id, or defaults to the broker's session.
 	if _, text, failed := call("request_create", map[string]any{"from_session": "omni:c14039a7-0000-4000-8000-000000000000", "to": "@enzo", "title": "t", "body": "b"}); failed ||
