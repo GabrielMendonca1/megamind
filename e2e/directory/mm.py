@@ -46,6 +46,9 @@ exec cat >/dev/null
 
 
 class MM(base.Harness):
+    # Space sessions v1 is behind a hub flag; this harness turns it on.
+    hub_extra_env = {'MEGAMIND_SPACE_SESSIONS': '1'}
+
     def build_mm(self):
         self.run('go', 'build', '-tags', 'testing', '-o', self.work / 'mm', './cmd/mm', cwd=ROOT / 'node')
         self.agent_out = self.work / 'agent-out'
@@ -177,6 +180,121 @@ class MM(base.Harness):
         require(any(c['channel'] == channel and c['last_message']['id'] == message['id']
                     for c in call('GET', '/conversations')['items']), 'missing space preview')
         call('DELETE', '/spaces/' + space)
+
+    def space_sessions(self):
+        """Space sessions v1 end to end: real mm, real hub, two Spaces of one
+        project, launch hints, space_work replace/clear, lists, GET /spaces,
+        guest refusal and the stdio connection binding."""
+        slug = 'arca-test'
+        project = self.hub(self.client(), slug, 'POST', '/projects', token=self.bearers[slug],
+                           body={'repo_url': 'https://github.com/local-fixture/space-sessions'})[2]['id']
+        host, auth = self.local_api()
+
+        def local(method, path, body=None, expected=200, headers=None):
+            conn = http.client.HTTPConnection(host, timeout=15)
+            try:
+                conn.request(method, path, body=json.dumps(body) if body is not None else None,
+                             headers=auth | {'Megamind-Account': self.acc3, 'Content-Type': 'application/json'} | (headers or {}))
+                reply = conn.getresponse()
+                data = reply.read()
+                require(reply.status == expected, f'{method} {path}: HTTP {reply.status} {data[:200]!r}')
+                return json.loads(data) if data else None
+            finally:
+                conn.close()
+
+        def mcp(name, args):
+            reply = local('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                          'params': {'name': name, 'arguments': args}})
+            result = reply['result']
+            return result.get('isError', False), json.loads(result['content'][0]['text'])
+
+        status = local('GET', '/v1/status')
+        require('space_sessions_v1' in status['features'], f'mm features {status["features"]}')
+        until(lambda: 'space_sessions_v1' in self.companies()[slug].get('features', []), 'hub announced space_sessions_v1', 30)
+        folder = self.work / 'space-sessions-checkout'
+        folder.mkdir()
+        local('PUT', f'/v1/companies/{slug}/projects/{project}/folder', {'folder': str(folder)})
+        spaces = [local('POST', f'/v1/companies/{slug}/spaces', {'project': project, 'name': name, 'branch': 'main'})['id']
+                  for name in ('Space one', 'Space two')]
+        sessions = [str(uuid.uuid4()) for _ in spaces]
+        for sid, space in zip(sessions, spaces):
+            opened = local('POST', '/v1/sessions', {'session_id': sid, 'cwd': str(folder), 'pid': os.getpid(),
+                                                    'harness': 'pi', 'space': f'{slug}:{space}'})
+            require(opened['space'] == {'state': 'linked', 'company': slug, 'space_id': space}, f'open space {opened}')
+            require(local('GET', f'/v1/sessions/{sid}/space')['state'] == 'linked', 'GET space view')
+            require(local('GET', f'/v1/sessions/{sid}')['space']['state'] == 'linked', 'session_info space view')
+        plain = str(uuid.uuid4())
+        require('space' not in local('POST', '/v1/sessions', {'session_id': plain, 'cwd': str(folder), 'pid': os.getpid(), 'harness': 'pi'}),
+                'space without a hint')
+        bad = str(uuid.uuid4())
+        opened = local('POST', '/v1/sessions', {'session_id': bad, 'cwd': str(folder), 'pid': os.getpid(), 'harness': 'pi', 'space': 'not a space'})
+        require(opened['space'] == {'state': 'rejected', 'reason': 'invalid_space'} and opened['hub']['state'] == 'mirrored', f'invalid hint {opened}')
+
+        tasks = [{'title': 'write tests', 'state': 'working'}, {'title': 'docs', 'state': 'blocked'}]
+        err, out = mcp('space_work', {'session_id': sessions[0], 'goal': 'Ship space sessions', 'tasks': tasks})
+        require(not err and out['tasks'] == tasks, f'space_work {out}')
+        err, out = mcp('space_work', {'session_id': plain, 'goal': 'x'})
+        require(err and out['error']['code'] == 'space_required', f'unlinked space_work {out}')
+
+        def listed(sid, space=None):
+            args = {'session_id': sid} | ({'space_id': space} if space else {})
+            err, out = mcp('space_work_list', args)
+            require(not err, f'space_work_list {out}')
+            return {item['session_id']: item for item in out['sessions']}
+
+        one, two = listed(sessions[0]), listed(sessions[1])
+        require(set(one) == {sessions[0]} and one[sessions[0]]['goal'] == 'Ship space sessions', f'space one list {one}')
+        require(set(two) == {sessions[1]}, f'space two lists session one: {two}')
+        require(set(listed(sessions[1], spaces[0])) == {sessions[0]}, 'explicit space_id list')
+        for space, sid in zip(spaces, sessions):
+            detail = local('GET', f'/v1/companies/{slug}/spaces/{space}')
+            require({s['session_id'] for s in detail['sessions']} == {sid}, f'GET /spaces/{space} sessions {detail["sessions"]}')
+            agents = {a['session_id'] for m in detail['members'] for a in m['agents']}
+            require(agents == {sid}, f'GET /spaces/{space} members[].agents {agents}')
+
+        err, out = mcp('space_work', {'session_id': sessions[0], 'goal': 'Replaced', 'tasks': [{'title': 'only', 'state': 'done'}]})
+        require(not err, f'replace {out}')
+        require(listed(sessions[0])[sessions[0]]['tasks'] == [{'title': 'only', 'state': 'done'}], 'replace kept old tasks')
+        err, out = mcp('space_work', {'session_id': sessions[0], 'goal': '', 'tasks': []})
+        item = listed(sessions[0])[sessions[0]]
+        require(not err and item['goal'] == '' and item['tasks'] == [], f'clear {item}')
+
+        # A guest pass never sees sessions and cannot reach the MCP surface.
+        pass_ = local('POST', f'/v1/companies/{slug}/spaces/{spaces[0]}/passes', {'guest_name': 'Guest', 'ttl_hours': 1}, expected=201)
+        guest = self.hub(self.client(), slug, 'POST', '/person/passes/exchange', body={'invite_token': pass_['invite_token']})[2]['bearer']
+        seen = self.hub(self.client(), slug, 'GET', '/person/spaces/' + spaces[0], token=guest)[2]
+        require('sessions' not in seen, 'guest saw space sessions')
+        self.hub(self.client(), slug, 'POST', '/mcp', 401, token=guest, body={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                 'params': {'name': 'space_work_list', 'arguments': {'session_id': sessions[0]}}})
+
+        # mm mcp (stdio) acts only for its own session.
+        proc = subprocess.Popen([str(self.work / 'mm'), 'mcp', '--harness', 'codex'], cwd=folder, env=base.ENV | self.mm_env | {'MEGAMIND_SPACE': f'{slug}:{spaces[1]}'},
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                         'params': {'name': 'space_work', 'arguments': {'session_id': sessions[0], 'goal': 'hijack'}}}) + '\n')
+            proc.stdin.flush()
+            reply = json.loads(proc.stdout.readline())
+            require(reply['result'].get('isError') and 'not_your_session' in reply['result']['content'][0]['text'], f'stdio foreign session {reply}')
+            proc.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                                         'params': {'name': 'space_work', 'arguments': {'goal': 'from stdio'}}}) + '\n')
+            proc.stdin.flush()
+            reply = json.loads(proc.stdout.readline())
+            require(not reply['result'].get('isError'), f'stdio own space_work {reply}')
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=15)
+        require(listed(sessions[0])[sessions[0]]['goal'] == '', 'stdio wrote into another session')
+
+        if os.environ.get('MM_E2E_SPACE_HOLD') == '1':
+            print(json.dumps({'MEGAMIND_HOME': str(self.root), 'company': slug, 'project': project, 'cwd': str(folder),
+                              'spaces': spaces}), flush=True)
+            print('space sessions fixture held; press Enter to continue', flush=True)
+            sys.stdin.readline()
+        for sid in sessions + [plain, bad]:
+            local('DELETE', '/v1/sessions/' + sid, expected=204)
+        for space in spaces:
+            local('DELETE', f'/v1/companies/{slug}/spaces/{space}')
 
     def agent_reads(self):
         profile = AGENT_DIR / 'extensions/megamind/profile.ts'
@@ -466,6 +584,9 @@ def main():
             h.case('mm login: browser PKCE through the loopback', h.mm_login)
             h.case('mm exchanges and writes byte-exact Agent files; prefs carry no paths', h.companies_written)
             h.case('Shared space, human post, preview, cursor and local SSE', h.person_chat)
+            h.case('Space sessions: two Spaces of one project, launch hints, work, lists, guest, stdio binding', h.space_sessions)
+            if os.environ.get('MM_E2E_SPACE_ONLY') == '1':
+                return 0
             if os.environ.get('MM_E2E_CHAT_ONLY') == '1':
                 return 0
             print('  Agent reader:', h.case('Agent profile.ts loads the companies mm wrote', h.agent_reads), flush=True)

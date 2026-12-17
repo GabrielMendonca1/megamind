@@ -71,6 +71,14 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 		}
 		writeJSON(w, 200, out)
 	})
+	m.HandleFunc("GET /v1/sessions/{id}/space", func(w http.ResponseWriter, r *http.Request) {
+		out, err := e.SessionSpaceView(r.Context(), sessionID(r))
+		if err != nil {
+			sessionFailure(w, err)
+			return
+		}
+		writeJSON(w, 200, out)
+	})
 	m.HandleFunc("PUT /v1/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var in engine.SessionHeartbeat
 		if !sessionBody(w, r, &in) {
@@ -110,9 +118,45 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 		writeJSON(w, 200, out)
 	})
 	m.HandleFunc("GET /v1/local/sessions", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, struct {
-			Items []engine.LocalSession `json:"items"`
-		}{e.LocalSessions()})
+		writeJSON(w, 200, e.LocalSessionList())
+	})
+	// The person closes a session (Desktop close button, local_close): its
+	// Desk terminal, or the headless Agent mm started.
+	m.HandleFunc("POST /v1/local/sessions/{id}/close", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			From string `json:"from_session_id"`
+		}
+		if r.ContentLength != 0 && !sessionBody(w, r, &in) {
+			return
+		}
+		out, err := e.CloseLocalSession(r.Context(), sessionID(r), in.From)
+		if errors.Is(err, engine.ErrNotClosable) {
+			fail(w, 409, "not_closable", err)
+			return
+		}
+		if errors.Is(err, engine.ErrNotYourChild) {
+			fail(w, 403, "not_your_child", err)
+			return
+		}
+		if err != nil {
+			sessionFailure(w, err)
+			return
+		}
+		writeJSON(w, 200, out)
+	})
+	// Bring a background (headless) session to a tab: mm stops it and returns
+	// the command that resumes it.
+	m.HandleFunc("POST /v1/local/sessions/{id}/surface", func(w http.ResponseWriter, r *http.Request) {
+		out, err := e.SurfaceLocalSession(r.Context(), sessionID(r))
+		if errors.Is(err, engine.ErrNotClosable) {
+			fail(w, 409, "not_background", err)
+			return
+		}
+		if err != nil {
+			sessionFailure(w, err)
+			return
+		}
+		writeJSON(w, 200, out)
 	})
 	m.HandleFunc("POST /v1/sessions/attach", func(w http.ResponseWriter, r *http.Request) {
 		var in engine.SessionAttach

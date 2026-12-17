@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +37,12 @@ type SessionOpen struct {
 	Origin      string  `json:"origin_session_id,omitempty"`
 	Command     string  `json:"open_command_id,omitempty"`
 	HubPresence *string `json:"hub_presence,omitempty"`
+	// Space is the launch hint "<company>:<space_id>" (MEGAMIND_SPACE). It
+	// never fails the registration; see SessionOpened.Space.
+	Space string `json:"space,omitempty"`
+	// Terminal is the client's HC_TERMINAL_ID, a hint mm checks against the
+	// Desk before trusting it.
+	Terminal string `json:"terminal,omitempty"`
 }
 
 type ContextText struct {
@@ -57,6 +63,8 @@ type SessionOpened struct {
 	Context struct {
 		Static ContextText `json:"static"`
 	} `json:"context"`
+	// Space is present when the open carried a space hint.
+	Space *SessionSpace `json:"space,omitempty"`
 }
 
 type SessionHeartbeat struct {
@@ -76,6 +84,17 @@ type LocalSession struct {
 	State    string    `json:"state"`
 	Note     string    `json:"note,omitempty"`
 	LastSeen time.Time `json:"last_seen"`
+	// Lineage and life cycle (session_lineage.go).
+	Origin      string     `json:"origin_session_id,omitempty"`
+	Command     string     `json:"open_command_id,omitempty"`
+	OpenedBy    string     `json:"opened_by"`  // person, session or hub
+	Visibility  string     `json:"visibility"` // desktop, background or other
+	Terminal    string     `json:"terminal,omitempty"`
+	Activity    string     `json:"activity"` // working, idle or done
+	IdleSince   *time.Time `json:"idle_since,omitempty"`
+	AutoCloseAt *time.Time `json:"auto_close_at,omitempty"`
+	Kept        bool       `json:"kept,omitempty"`
+	Depth       int        `json:"depth"`
 }
 
 type sessionCredential struct {
@@ -100,12 +119,20 @@ type localSessionState struct {
 	git                       sessionGit
 	lastInput                 *time.Time
 	hubs                      map[string]sessionHubRegistration // guarded by op
+	personalHubs              map[string]bool                   // hubs a personal session called; guarded by op
+	space                     SessionSpace                      // guarded by op
 	changed                   chan struct{}
 	inbox                     []LocalInboxItem
 	cursorKey                 string
 	nextItem, issued, acked   uint64
 	waiting                   int
 	transcript                []TranscriptTurn
+	received                  []receivedTurn // what mm delivered to it (transcript_merge.go)
+	// Life cycle, guarded by the store lock (session_lineage.go).
+	terminal                  string
+	background, kept          bool
+	everBusy, orphan, closing bool
+	idleSince, deskChecked    time.Time
 }
 
 func (s *localSessionState) knownBirth() time.Time {
@@ -123,6 +150,10 @@ type sessionStore struct {
 	launches       map[string]sessionLaunch
 	onboardMissing map[string]map[string]map[string]bool
 	transcripts    map[string]*localTranscript
+	ended          map[string]endedLocalSession // see local_heir.go
+	tasks          map[string]pendingTask
+	deskLaunches   map[string]string // command id -> Desk terminal
+	closed         []ClosedSession
 }
 
 func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState, error) {
@@ -141,6 +172,10 @@ func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState
 }
 
 func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened, error) {
+	// Resolve the folder before taking e.op: a folder the OS holds (a macOS
+	// privacy prompt for ~/Documents after an upgrade, a stalled mount) must
+	// not stop every other session from opening.
+	canonical, canonicalErr := e.boundedCanonicalFolder(ctx, in.Cwd)
 	e.op.Lock()
 	defer e.op.Unlock()
 	if in.HubPresence != nil && *in.HubPresence != "mm" && *in.HubPresence != "self" {
@@ -152,9 +187,12 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		return SessionOpened{}, ErrSessionInput
 	}
 	switch in.Harness {
-	case "pi", "claude-code", "codex", "gemini", "antigravity":
+	case "pi", "claude-code", "codex", "gemini", "antigravity", "muse":
 	default:
 		return SessionOpened{}, ErrSessionInput
+	}
+	if !deskAddress.MatchString(in.Terminal) {
+		in.Terminal = "" // only a hint
 	}
 	e.sessions.mu.Lock()
 	existing := e.sessions.all[in.ID]
@@ -162,10 +200,10 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	if existing != nil {
 		return awaitOpen(ctx, existing)
 	}
-	cwd, err := CanonicalFolder(in.Cwd)
-	if err != nil {
+	if canonicalErr != nil {
 		return SessionOpened{}, ErrSessionInput
 	}
+	cwd := canonical
 	in.Cwd = cwd
 	in.Label = strings.TrimSpace(in.Label)
 	birthCtx, birthCancel := context.WithTimeout(ctx, time.Second)
@@ -186,6 +224,16 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		}
 	}
 	s := &localSessionState{credentials: credentials, birth: birth, opening: e.opt.Now(), account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{})}
+	s.space = e.sessionSpaceFor(in.Space, account, company)
+	s.idleSince = s.opening
+	if in.Command != "" && !birth.IsZero() {
+		if owner, ok := e.opt.Launcher.(launchOwner); ok {
+			s.background = e.ownsProcess(ctx, owner, in.PID, birth)
+		}
+	}
+	if s.space.State == spaceRejected {
+		e.logf("mm: session %s space hint refused: %s", in.ID, s.space.Reason)
+	}
 	s.op.Lock()
 	defer s.op.Unlock()
 	e.sessions.mu.Lock()
@@ -205,6 +253,9 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		return SessionOpened{}, err
 	}
 	e.sessions.all[in.ID] = s
+	if address := e.sessions.deskLaunches[in.Command]; address != "" && in.Command != "" {
+		s.terminal, s.background = address, false
+	}
 	e.sessions.mu.Unlock()
 
 	// Once accepted, finish the bounded initialization even if the caller retries.
@@ -215,6 +266,9 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	s.git = readSessionGit(ctx, cwd)
 	s.view = LocalSession{ID: in.ID, Harness: in.Harness, Label: in.Label, Cwd: cwd, Project: s.project, Branch: s.git.branch, State: "idle", LastSeen: e.opt.Now().UTC()}
 	s.opened = SessionOpened{ID: in.ID, Company: s.company, Project: s.project}
+	if in.Space != "" {
+		s.opened.Space = &SessionSpace{}
+	}
 	s.opened.Context.Static = e.buildStaticContext(ctx, s, snapshot)
 	s.handoff = e.takeSessionLaunch(s)
 	if s.handoff == "" && in.Command != "" {
@@ -223,8 +277,40 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 			s.handoff += " from session " + in.Origin
 		}
 	}
+	// The opener's title names the session before its first hello.
+	e.sessions.mu.Lock()
+	e.refreshLineageLocked(s)
+	e.takeTaskLocked(s)
+	e.sessions.mu.Unlock()
 	e.refreshSessionHubs(ctx, s, false)
+	s.syncOpenedSpace()
+	if s.terminal == "" && (e.opt.Desk != nil || s.in.Command != "") {
+		// Not tracked in e.bg: it only reads the Desk and host records, and
+		// must not hold up a daemon shutdown.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			<-s.ready
+			e.classifySessions(ctx, true)
+			if s.in.Command != "" {
+				select { // a headless host publishes its record just after start
+				case <-time.After(3 * time.Second):
+					e.classifySessions(ctx, true)
+				case <-ctx.Done():
+				}
+			}
+		}()
+	}
 	return s.opened, nil
+}
+
+// syncOpenedSpace mirrors the current Space state into the open response.
+// The caller holds s.op.
+func (s *localSessionState) syncOpenedSpace() {
+	if s.opened.Space != nil {
+		space := s.space
+		s.opened.Space = &space
+	}
 }
 
 func awaitOpen(ctx context.Context, s *localSessionState) (SessionOpened, error) {
@@ -251,6 +337,7 @@ type SessionIdentity struct {
 	ID      string                     `json:"session_id"`
 	Company string                     `json:"company,omitempty"`
 	Project string                     `json:"project_id,omitempty"`
+	Space   SessionSpace               `json:"space"`
 }
 
 func (e *Engine) SessionIdentity(ctx context.Context, id string) (SessionIdentity, error) {
@@ -264,7 +351,7 @@ func (e *Engine) SessionIdentity(ctx context.Context, id string) (SessionIdentit
 	for slug, registration := range s.hubs {
 		states[slug] = registration.state
 	}
-	return SessionIdentity{Hub: s.opened.Hub, Hubs: states, ID: s.in.ID, Company: s.company, Project: s.project}, nil
+	return SessionIdentity{Hub: s.opened.Hub, Hubs: states, ID: s.in.ID, Company: s.company, Project: s.project, Space: s.space}, nil
 }
 
 func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeartbeat) error {
@@ -289,17 +376,26 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	s.git = git
 	s.view.Branch = git.branch
 	s.view.LastSeen = e.opt.Now().UTC()
+	// A personal session that starts or ends a turn is reported now, not at
+	// the next periodic report: MCP Events wake subscribers on turn ends.
+	personalTurn := s.company == "" && s.view.Busy != *h.Busy
 	s.view.Busy = *h.Busy
 	s.view.State = "idle"
 	if s.view.Busy {
 		s.view.State = "busy"
 	}
 	s.view.Note = h.Note
+	e.noteBusyLocked(s, s.view.Busy)
+	e.refreshLineageLocked(s)
 	if h.LastInput != nil {
 		s.lastInput = h.LastInput
 	}
 	e.sessions.mu.Unlock()
+	if personalTurn {
+		e.personalChanged()
+	}
 	e.refreshSessionHubs(ctx, s, false)
+	s.syncOpenedSpace()
 	return nil
 }
 
@@ -327,11 +423,18 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 	// UUID must not be closed by an old bye.
 	e.sessions.mu.Unlock()
 	e.refreshSessionHubs(ctx, s, true)
+	e.personalBye(ctx, s)
 	e.sessions.mu.Lock()
 	if err := e.deleteLocalInbox(s.in.ID); err != nil {
 		e.logf("mm: local inbox cleanup: %v", err)
 	}
+	e.recordEndedLocked(s)
+	e.logf("mm: session %s ended (%s)", s.in.ID, s.view.Label)
+	if s.company == "" {
+		defer e.personalChanged()
+	}
 	delete(e.sessions.all, s.in.ID)
+	e.markOrphansLocked(s.in.ID)
 	close(s.changed)
 	for _, req := range e.sessions.transcripts {
 		if req.target == s || req.from == s {
@@ -369,12 +472,17 @@ func (e *Engine) closeBoundSessions(ctx context.Context, match func(*localSessio
 func (e *Engine) runSessionSweep(ctx context.Context) {
 	timer := time.NewTicker(2 * time.Second)
 	defer timer.Stop()
-	for {
+	for tick := 0; ; tick++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
 		}
+		if tick%15 == 0 {
+			e.classifySessions(ctx, false)
+			e.refreshKept(ctx)
+		}
+		e.sweepChildren(ctx)
 		type processCheck struct {
 			birth time.Time
 			err   error
@@ -417,12 +525,12 @@ func (e *Engine) LocalSessions() []LocalSession {
 	for _, s := range e.sessions.all {
 		select {
 		case <-s.ready:
+			e.refreshLineageLocked(s)
 			out = append(out, s.view)
 		default:
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
+	return sortChildrenAfterParents(out)
 }
 
 // byeCredential returns the credential a session was bound to for slug, for
@@ -500,7 +608,7 @@ func (s *localSessionState) selfPresence() bool {
 func (s *localSessionState) usesHub(slug string) bool {
 	s.op.Lock()
 	defer s.op.Unlock()
-	return s.company == slug || s.hubs[slug].needsBye()
+	return s.company == slug || s.hubs[slug].needsBye() || s.personalHubs[slug]
 }
 
 func (s *localSessionState) recordHello(slug string, err error) {
@@ -592,7 +700,13 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 		if slug == s.company && s.project != "" {
 			args["project_id"] = s.project
 		}
-		label := s.in.Label
+		// The view's label: a title the opener gave replaces the default one.
+		e.sessions.mu.Lock()
+		label := s.view.Label
+		e.sessions.mu.Unlock()
+		if label == "" {
+			label = s.in.Label
+		}
 		if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
 			label = fmt.Sprintf("%s session", s.in.Harness)
 		}
@@ -617,10 +731,76 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 			args["open_command_id"] = s.in.Command
 		}
 	}
-	_, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, tool, args)
-	if remote.Denied(err) {
-		e.hubDenied(s.account, slug, cred.bearer)
+	if bye {
+		_, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, tool, args)
+		if remote.Denied(err) {
+			e.hubDenied(s.account, slug, cred.bearer)
+		}
+		return err
 	}
+	return e.sendSessionHello(ctx, s, slug, cred, args)
+}
+
+// sendSessionHello sends hello and links the session's Space on its own
+// company: space_id goes only to a hub that announced space_sessions_v1, on
+// every hello until the hub refuses it. A refusal never costs the
+// registration: mm records the reason and repeats the hello without it.
+func (e *Engine) sendSessionHello(ctx context.Context, s *localSessionState, slug string, cred deviceCred, args map[string]any) error {
+	wantSpace := slug == s.company && s.space.Company == slug && (s.space.State == spacePending || s.space.State == spaceLinked)
+	call := func() (map[string]any, error) {
+		payload, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, "hello", args)
+		if remote.Denied(err) {
+			e.hubDenied(s.account, slug, cred.bearer)
+		}
+		if err == nil {
+			e.features.set(s.account, slug, payload)
+		}
+		return payload, err
+	}
+	supported := func() (bool, bool) {
+		features, seen := e.features.get(s.account, slug)
+		return slices.Contains(features, SpaceSessionsFeature), seen
+	}
+	if wantSpace {
+		if ok, _ := supported(); ok {
+			args["space_id"] = s.space.SpaceID
+		}
+	}
+	payload, err := call()
+	if !wantSpace {
+		return err
+	}
+	if _, sent := args["space_id"]; !sent && err == nil {
+		// First contact with this hub: learn its features, then link.
+		ok, seen := supported()
+		if !ok {
+			if seen {
+				s.space = SessionSpace{State: spaceRejected, Company: s.space.Company, SpaceID: s.space.SpaceID, Reason: "unsupported"}
+				e.logf("mm: session %s space: %s hub does not support Space sessions", s.in.ID, slug)
+			}
+			return nil
+		}
+		args["space_id"] = s.space.SpaceID
+		payload, err = call()
+	}
+	if _, sent := args["space_id"]; !sent {
+		return err
+	}
+	if err == nil {
+		session, _ := payload["session"].(map[string]any)
+		if linked, _ := session["space_id"].(string); linked == s.space.SpaceID {
+			s.space.State, s.space.Reason = spaceLinked, ""
+		}
+		return nil
+	}
+	reason, refused := spaceHubReason(err)
+	if !refused {
+		return err // the outcome is unknown; keep the state and retry on the next hello
+	}
+	s.space = SessionSpace{State: spaceRejected, Company: s.space.Company, SpaceID: s.space.SpaceID, Reason: reason}
+	e.logf("mm: session %s space refused by %s: %s", s.in.ID, slug, reason)
+	delete(args, "space_id")
+	_, err = call()
 	return err
 }
 
@@ -666,6 +846,7 @@ type SessionAttach struct {
 	Cwd     string `json:"cwd"`
 	PID     int    `json:"pid"`
 	Label   string `json:"label,omitempty"`
+	Space   string `json:"space,omitempty"`
 }
 
 func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOpened, error) {
@@ -691,5 +872,40 @@ func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOp
 	if in.ID == "" {
 		in.ID = uuid4()
 	}
-	return e.OpenSession(ctx, SessionOpen{ID: in.ID, Harness: in.Harness, Cwd: in.Cwd, PID: in.PID, Label: in.Label})
+	return e.OpenSession(ctx, SessionOpen{ID: in.ID, Harness: in.Harness, Cwd: in.Cwd, PID: in.PID, Label: in.Label, Space: in.Space})
+}
+
+// canonicalWait bounds how long opening a session waits for its folder.
+var canonicalWait = 3 * time.Second
+
+// resolveFolder is CanonicalFolder; tests replace it to hold a folder.
+var resolveFolder = CanonicalFolder
+
+// boundedCanonicalFolder is CanonicalFolder with a deadline. When the OS
+// does not answer in time, the cleaned absolute path stands in (only the
+// letter case may differ) and the lookup finishes in the background.
+func (e *Engine) boundedCanonicalFolder(ctx context.Context, cwd string) (string, error) {
+	type result struct {
+		path string
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		path, err := resolveFolder(cwd)
+		done <- result{path, err}
+	}()
+	timer := time.NewTimer(canonicalWait)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.path, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		if !filepath.IsAbs(cwd) {
+			return "", ErrSessionInput
+		}
+		e.logf("mm: folder %s did not answer in %s (macOS privacy prompt?); using it as given", filepath.Base(cwd), canonicalWait)
+		return filepath.Clean(cwd), nil
+	}
 }

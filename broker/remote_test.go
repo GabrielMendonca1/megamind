@@ -392,7 +392,7 @@ func TestAuthorizedRemoteTools(t *testing.T) {
 	if !fail || large.ExitCode == nil || *large.ExitCode != 7 || !large.Truncated || large.Warning == "" || len(large.Stdout) != 64<<10 || large.Bytes != 70<<10 {
 		t.Fatalf("limites da saída: tamanho=%d total=%d código=%v", len(large.Stdout), large.Bytes, large.ExitCode)
 	}
-	if cmd := <-commands; cmd != "'sudo' '-n' 'bash' '-lc' 'large fake; echo ghp_fixture_segredo senha=redactme; exit 7'" {
+	if cmd := <-commands; cmd != shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", "large fake; echo ghp_fixture_segredo senha=redactme; exit 7", "60") {
 		t.Fatalf("comando não delegado ao sudo: %s", cmd)
 	}
 	start := time.Now()

@@ -328,6 +328,7 @@ func passCompanyView(p *SpacePass) CompanyView {
 		Enrolled:  true,
 		User:      "guest:" + p.PassID,
 		DeviceID:  p.PassID,
+		Features:  []string{},
 		AutoOpen:  "off",
 		Projects:  map[string]string{},
 		ExpiresAt: &exp,

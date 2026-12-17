@@ -77,6 +77,7 @@ func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *o
 		}
 	}
 	var id string
+	alreadyClosed := false
 	requestID := omniArgString(args, "request_id")
 	previousID := omniArgString(args, "previous_request_id")
 	err := s.app.RunInTransaction(func(tx core.App) error {
@@ -131,8 +132,18 @@ func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *o
 			device = agent.GetString("device")
 			if name == "session_close" {
 				kind = "close"
-				if agent.GetBool("closed") {
-					return omniFail("conflict")
+				// A close in flight answers a repeated close: no race with the
+				// session's heartbeat, whatever status_since says.
+				if pending, err := omniPendingClose(tx, session, now); err != nil {
+					return err
+				} else if pending != nil {
+					id = pending.Id
+					return nil
+				}
+				if agent.GetBool("closed") && now.Sub(agent.GetDateTime("last_seen").Time()) > omniActiveWindow {
+					// Already closed and silent: nothing runs to close.
+					id, alreadyClosed = "", true
+					return nil
 				}
 				available = now.Add(20 * time.Second)
 				if pid, birth := agent.GetInt("pid"), agent.GetDateTime("pid_birth"); pid > 0 && !birth.IsZero() {
@@ -181,7 +192,25 @@ func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *o
 	if err != nil {
 		return nil, omniCommandError(err)
 	}
+	if alreadyClosed {
+		return map[string]any{"command_id": "", "closed": true, "already": true}, nil
+	}
 	return map[string]any{"command_id": id}, nil
+}
+
+// omniPendingClose is the close still in flight for session, if any.
+func omniPendingClose(tx core.App, session string, now time.Time) (*core.Record, error) {
+	r, err := tx.FindFirstRecordByFilter(omniCommands, "session_id = {:s} && kind = 'close' && (status = 'queued' || status = 'running') && expires_at > {:now}",
+		dbx.Params{"s": session, "now": omniDate(now)})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return r, err
+}
+
+// omniClosedResult is a close whose session ended, by this close or not.
+func omniClosedResult() map[string]any {
+	return map[string]any{"ok": true, "closed": true}
 }
 
 func omniCommandError(err error) *omniFailure {
@@ -207,11 +236,19 @@ func omniSessionClosedResult() map[string]any {
 // omniMarkSessionClosed runs in the caller's transaction. Persist cancellation
 // so a later hello cannot revive commands queued for the previous session run.
 func omniMarkSessionClosed(tx core.App, agent *core.Record, now time.Time) error {
-	if !agent.GetBool("closed") {
+	// A closed session no longer publishes its Space work.
+	hadWork := spaceHasWork(agent)
+	if !agent.GetBool("closed") || hadWork {
+		if !agent.GetBool("closed") {
+			agent.Set("status_since", now)
+		}
 		agent.Set("closed", true)
-		agent.Set("status_since", now)
+		agent.Set("work", nil)
 		if err := tx.Save(agent); err != nil {
 			return err
+		}
+		if space, f := spaceRecord(tx, agent.GetString("space")); hadWork && f == nil {
+			spaceWorkChanged(tx, space)
 		}
 	}
 	return omniFailSessionControls(tx, agent.GetString("session_id"), now)
@@ -226,8 +263,14 @@ func omniFailSessionControls(tx core.App, session string, now time.Time) error {
 		return err
 	}
 	for _, r := range rows {
-		r.Set("status", "failed")
-		r.Set("result", omniSessionClosedResult())
+		if r.GetString("kind") == "close" {
+			// The session ended: that is what the close asked for.
+			r.Set("status", "done")
+			r.Set("result", omniClosedResult())
+		} else {
+			r.Set("status", "failed")
+			r.Set("result", omniSessionClosedResult())
+		}
 		if err := tx.Save(r); err != nil {
 			return err
 		}
@@ -247,14 +290,20 @@ func omniCommandState(app core.App, r *core.Record) (string, map[string]any) {
 	if kind == "close" || kind == "transcript" {
 		agent, err := app.FindFirstRecordByData("mm_agents", "session_id", r.GetString("session_id"))
 		if errors.Is(err, sql.ErrNoRows) {
+			if kind == "close" {
+				return "done", omniClosedResult()
+			}
 			return "failed", omniSessionClosedResult()
 		}
 		if err == nil {
 			now := time.Now()
-			// A close sets closed/status_since when queued, with the same stamp
-			// as its creation. That flag alone must not cancel its own delivery.
-			ownClose := kind == "close" && agent.GetDateTime("status_since").Time().Equal(r.GetDateTime("created").Time())
-			if omniAgentStatus(agent, now) == "recent" || (agent.GetBool("closed") && !ownClose) {
+			// A close marks its session closed when queued; only a session that
+			// stopped reporting has ended. A heartbeat never cancels a close.
+			gone := omniAgentStatus(agent, now) == "recent"
+			if kind == "close" && gone {
+				return "done", omniClosedResult()
+			}
+			if kind == "transcript" && (gone || agent.GetBool("closed")) {
 				return "failed", omniSessionClosedResult()
 			}
 		}
@@ -522,6 +571,12 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 		if session == "" && status != "running" {
 			return omniFail("conflict")
 		}
+		if kind == "close" && session != "" && result["ok"] != true && result["error_code"] == "unsupported" {
+			// An older mm refuses closes it did not start: the close stays
+			// queued for the device, which ends the session itself.
+			r.Set("available_at", time.Now())
+			return tx.Save(r)
+		}
 		if (kind == "open" || kind == directoryInboxOpen) && r.GetString("session_id") != "" {
 			result["session_id"] = r.GetString("session_id")
 		}
@@ -545,6 +600,17 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 		}
 		if err := tx.Save(r); err != nil {
 			return err
+		}
+		if kind == "close" && result["ok"] != true {
+			// The session still runs: show it again.
+			agent, err := tx.FindFirstRecordByData("mm_agents", "session_id", r.GetString("session_id"))
+			if err == nil && agent.GetBool("closed") && omniAgentStatus(agent, time.Now()) != "recent" {
+				agent.Set("closed", false)
+				if err := tx.Save(agent); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 		if kind == "close" && result["ok"] == true {
 			// Complete this command first, then fail any remaining controls.

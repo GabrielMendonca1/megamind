@@ -203,6 +203,35 @@ jti (128-bit random), cnf { credential_hash }, iat, exp (iat + 120 s)
    - `done` after confirmation;
    - `deregister_unconfirmed` if the external hub does not answer. The site keeps refusing access, and the slot stays taken until a founder runs `--force`.
 
+### 3.3.1 Membership synchronization (additive)
+
+`GET /api/me/companies` returns the caller's active associations even while a
+hub is processing them. An additive `sync_state` field indicates the outcome
+of membership delivery, **not** registration of a device or live presence:
+
+| `sync_state` | Meaning | Recovery |
+|---|---|---|
+| `pending` | The current revision or a prior required removal is queued. | Let synchronization finish. |
+| `link_required` | The hub found a legacy identity; invitation acceptance is recorded. | Reviewed link (§4.3), never a match by email alone. |
+| `failed` | The hub has repeatedly failed to acknowledge delivery. | Bounded retry; no new invitation or sign-in needed. |
+| `ready` | No outstanding membership delivery through the current revision. | Check the intended device's enrollment and connection separately. |
+
+`state` retains its original meaning. When `sync_state` is absent, old servers
+remain supported; clients should use the normal enrollment result, not assume
+success. `GET /api/companies/{slug}/members` shows the additional field only
+for one's own membership and, for owners, for members of their organization.
+A hub may include `has_exchange_device: true` in its signed directory listing
+when the active member has a non-revoked, unexpired client exchange. No device
+identifier or device label is sent. On reconciliation (normally every 10 min)
+the control may show this last positive observation on the membership page to
+that member and to owners only, for the same hub generation and revision. It is
+transient, expires after 15 min, and never grants access or proves presence.
+Absence means unknown, including a hub that predates this signal.
+
+Neither an active browser session nor a successful invite acceptance proves
+membership delivery. An invite for the verified account can also be explicitly
+accepted in `/app`; a link without a recipient still requires the original URL.
+
 ### 3.4 Invites
 
 - The code has 128 bits. The site stores only its hash. An invite lives 7 days, is used once and can be revoked.
@@ -258,6 +287,71 @@ input = "megamind-directory-v1\n" + slug + "\n" + METHOD + "\n" + PATH + "\n" + 
 - With `member_gate` on, a user whose `mm_members` row is `removed` gets 403 at once.
 - To remove an unlinked legacy user before that date, run `beszel megamind remove-legacy <user>` on the hub. It runs §4.4 for that user.
 - An email change on the site never moves the link.
+
+#### 4.3.1 Reviewed link in the product (additive, off by default)
+
+A product path for the same reviewed link, without SSH. It never links by
+email: the email conflict only nominates the one candidate; a person must
+confirm the exact pair. Off unless **both** `CONTROL_LEGACY_LINK_REVIEW=1`
+(site) and `MEGAMIND_DIRECTORY_LINK_REVIEW=1` (hub, which also needs
+`account_login` or `enforced`). Keep both off until an independent security
+review. The CLI above and `control company linked` are unchanged.
+
+**Reviewer (site, browser session only, no bearer route).** Founder in
+`CONTROL_FOUNDERS` **and** active `owner` of the company, with no pending
+`member` delivery of their own (the hub holds their current `rev`). Never the
+target account. Site helper for the team page:
+`s.legacyReviewAvailable(slug, viewerAccount) bool`.
+
+| Site route (HTML forms, same-origin) | Effect |
+|---|---|
+| `GET /companies/<slug>/legacy-links` | Lists active memberships whose delivery at the current `rev` is `link_required`. |
+| `POST /companies/<slug>/legacy-links/<account>/review` | Signed call to `link-candidate`; stores a review (15 min) and redirects to it. |
+| `GET /companies/<slug>/legacy-links/reviews/<id>` | Shows the exact pair (account, email, central role ↔ hub user id, legacy role, created). Only the reviewer who created it. |
+| `POST /companies/<slug>/legacy-links/reviews/<id>/confirm` | Requires `confirm=yes` and `pair=<account>/<user>`; rechecks, then signed call to `link`. |
+
+With the site flag off these routes answer 404.
+
+**Hub routes (signed as §4.1, shared replay cache, hub error envelope).**
+
+```
+POST /api/<slug>/directory/members/<account>/link-candidate
+{ tenant, reviewer, reviewer_rev, member }   member = exact pending PUT body (string)
+→ 200 { candidate: {user, email, name, legacy_role, created}, fingerprint }
+
+POST /api/<slug>/directory/members/<account>/link
+{ tenant, review, reviewer, reviewer_rev, member, user, fingerprint }
+→ 200 { linked: true, review, account, user, rev }
+```
+
+The hub checks in its write transaction: feature flags; `tenant`; the
+reviewer is not the target and has an active `owner` row at exactly
+`reviewer_rev`; the target account has no `mm_members` row; `member` is a valid
+`active` body; the user with that email exists, is `verified`, has legacy role
+`admin` or `user`, is not in any `mm_members` row, is not in
+`mm_directory_removed_legacy`, and is not the reviewer's user. `link` also
+requires the same `user` and a fingerprint equal to the one recomputed from
+the reviewer, both revisions, the member body hash and the user's
+`id/email/role/verified/created/updated`. It then creates the row and applies
+the `member` body as a PUT would (role from the site, never the legacy role;
+`users.role=user`), and stores `mm_directory_link_reviews` (audit and
+idempotency). The same `review` returns the first result; the same `review`
+with another pair returns `409 review_conflict`.
+
+Errors: `501 feature_disabled`, `400 invalid_request`, `409 tenant_mismatch`,
+`403 self_review`, `403 reviewer_not_owner`, `409 already_linked`,
+`404 no_candidate`, `409 user_linked`, `409 legacy_removed`,
+`409 unsupported_role`, `409 unverified_user`, `409 stale_review`.
+
+**Site after the answer.** The site rechecks reviewer, company generation,
+membership `rev` and the pending body in a transaction before sending. On
+`linked` with matching fields it releases the member deliveries of that
+account at once, so the queued PUT becomes an idempotent 200 and the person
+gets access without signing in again. A transport error, 5xx or mismatched
+reply keeps the review `sending` and may be retried with the same `review`.
+Any other refusal, a 404 from an old hub or a disabled flag links nothing.
+`no_candidate` and `already_linked` only re-queue the ordinary sync. Each
+step is written to `legacy_link_audit` (ids and outcome, no email).
 
 ### 4.4 Removal transaction (hub, one DB transaction)
 

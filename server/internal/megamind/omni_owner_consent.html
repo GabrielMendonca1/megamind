@@ -3,28 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Autoridade de dono — Megamind</title>
-  <script src="/static/owner-consent.js" defer></script>
+  <title>Duet — Megamind</title>
 </head>
-<body data-api="{{.API}}">
+<body>
   <main>
-    <h1>Autoridade de dono — {{.Company}}</h1>
-    <p id="status" role="status"></p>
-    <p><a id="login" href="{{.Login}}" target="_blank" rel="noopener" hidden>Entrar no hub (nova aba)</a>
-       <button id="reload" type="button">Atualizar</button></p>
-    <section id="consent" hidden>
-      <p>Conta: <strong id="account"></strong></p>
-      <h2>Conectores autorizados na sua conta</h2>
-      <p>O nome e o endereço de retorno são informados pelo conector. Confira qual conexão você quer autorizar.</p>
-      <label for="clients">Conector</label>
-      <select id="clients"></select>
-      <p id="details"></p>
-      <p>A autoridade permite ao conector abrir sessões, ler e trabalhar no Megamind como você por 90 dias.
-         A confirmação substitui as permissões de operador anteriores deste conector e não muda seu papel na empresa.</p>
-      <button id="grant" type="button" disabled>Confirmar autoridade de dono por 90 dias</button>
-      <h2>Autorizações de operador nesta empresa</h2>
-      <ul id="grants"></ul>
-    </section>
+    <h1>Não é mais preciso renovar</h1>
+    <p>Conectar o Duet ao Megamind já autoriza o Duet a agir como você, sem prazo. Vale até você desconectar.</p>
+    <p>Para ver ou mudar: <code>mm integrations</code> no terminal, ou Integrações no app Megamind.
+       Para desconectar: <code>mm integrations disconnect duet</code>.</p>
   </main>
 </body>
 </html>

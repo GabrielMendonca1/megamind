@@ -75,7 +75,7 @@ var remoteTools = []remoteTool{
 	{"vms", "Liste as VMs que sua conta pode operar. Os IDs usam empresa:vm.", true, false, nil},
 	{"vm_status", "Consulte uptime, disco, memória e containers ativos da VM.", true, false, []string{"vm"}},
 	{"vm_logs", "Leia até 500 linhas de log de um container na VM.", true, false, []string{"vm", "container"}},
-	{"vm_exec", "Execute um comando de administração na VM com sudo. Confirme com o sócio antes de executar.", false, true, []string{"vm", "comando"}},
+	{"vm_exec", "Execute um comando de administração na VM com sudo. Confirme com o sócio antes de executar. No tempo limite (timeout_segundos) o destino encerra o processo e o resultado traz tempo_esgotado=true e exit_code 124.", false, true, []string{"vm", "comando"}},
 	{"mac_exec", "Execute um comando no Mac do dono, sem sudo. Confirme com o dono antes de executar.", false, true, []string{"comando"}},
 	{"mac_read_file", "Leia um arquivo no Mac do dono por caminho absoluto, até 256 KiB.", true, false, []string{"caminho"}},
 	{"mac_list_dir", "Liste um diretório no Mac do dono por caminho absoluto.", true, false, []string{"caminho"}},
@@ -318,8 +318,11 @@ func (b *broker) remoteCall(ctx context.Context, grant string, companies []compa
 		}
 		ctx, cancel := context.WithTimeout(ctx, hubReadTimeout)
 		defer cancel()
-		data := []map[string]string{}
+		data := []map[string]any{}
 		verified := map[string]bool{}
+		// One VM reachable through several companies is listed once; its other
+		// IDs stay valid in the vm_* tools.
+		machines := map[string]map[string]any{}
 		for _, v := range vms {
 			allowed, seen := verified[v.Company]
 			if !seen {
@@ -328,9 +331,18 @@ func (b *broker) remoteCall(ctx context.Context, grant string, companies []compa
 				allowed = err == nil
 				verified[v.Company] = allowed
 			}
-			if allowed {
-				data = append(data, map[string]string{"id": v.ref(), "empresa": v.Company})
+			if !allowed {
+				continue
 			}
+			machine := fmt.Sprintf("%s@%s:%d", v.User, v.Host, v.Port)
+			if seen := machines[machine]; seen != nil {
+				seen["empresas"] = append(seen["empresas"].([]string), v.Company)
+				seen["outros_ids"] = append(seen["outros_ids"].([]string), v.ref())
+				continue
+			}
+			entry := map[string]any{"id": v.ref(), "empresa": v.Company, "empresas": []string{v.Company}, "outros_ids": []string{}}
+			machines[machine] = entry
+			data = append(data, entry)
 		}
 		if len(data) == 0 {
 			return fail("Nenhuma VM autorizada: identidade não verificada no hub.")
@@ -377,11 +389,10 @@ func (b *broker) remoteCall(ctx context.Context, grant string, companies []compa
 	var actor remoteActor
 	var authErr error
 	runBase := ctx
-	enforced := false
 	if strings.HasPrefix(p.Name, "vm_") {
 		var done func()
 		actor = actors[0]
-		runBase, done, enforced, authErr = b.admitVM(ctx, grant, actor)
+		runBase, done, _, authErr = b.admitVM(ctx, grant, actor)
 		if done != nil {
 			defer done()
 		}
@@ -395,17 +406,40 @@ func (b *broker) remoteCall(ctx context.Context, grant string, companies []compa
 	if err != nil {
 		return fail("Não foi possível registrar a auditoria. Nenhum comando foi executado.")
 	}
-	runCtx, cancel := context.WithTimeout(runBase, cmd.timeout)
-	if enforced && p.Name == "vm_exec" {
-		cmd.shell = shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", cmd.audited)
+	// Every vm_exec is supervised: the target ends it at the time limit (and
+	// when the broker goes away), so a timeout never leaves it running.
+	supervised := p.Name == "vm_exec"
+	limit := cmd.timeout
+	if supervised {
+		cmd.shell = shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", cmd.audited, strconv.Itoa(int(cmd.timeout/time.Second)))
+		limit += vmTimeoutGrace
+	}
+	runCtx, cancel := context.WithTimeout(runBase, limit)
+	if supervised {
 		runCtx = context.WithValue(runCtx, supervisedSSHKey{}, true)
 	}
 	result := runSSH(runCtx, target, target.signer, cmd.shell, cmd.limit)
 	cancel()
+	if supervised {
+		vmTimeoutResult(&result, cmd.timeout)
+	}
 	if err := b.finishRemoteAudit(ctx, id, started, result); err != nil {
 		result.Problem = "A execução foi iniciada, mas não foi possível finalizar a auditoria. Não repita sem verificar o destino."
 	}
 	return remoteResult(result, result.Problem != "")
+}
+
+// vmTimeoutResult explains a supervised vm_exec that hit its time limit.
+func vmTimeoutResult(r *sshResult, limit time.Duration) {
+	seconds := strconv.Itoa(int(limit / time.Second))
+	switch {
+	case r.ExitCode != nil && *r.ExitCode == 124 && strings.Contains(r.Stderr, vmTimeoutMarker):
+		r.TimedOut = true
+		r.Problem = "Tempo limite de " + seconds + " s excedido: o processo foi encerrado no destino (TERM e, se preciso, KILL no grupo de processos)."
+	case r.ExitCode == nil && strings.HasPrefix(r.Problem, "Tempo limite"):
+		r.TimedOut = true
+		r.Problem = "Tempo limite de " + seconds + " s excedido e o destino não respondeu: a conexão foi encerrada e o destino encerra o processo em até 5 s quando percebe a queda."
+	}
 }
 
 func remoteResult(payload any, failed bool) any {

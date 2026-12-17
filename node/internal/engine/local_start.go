@@ -80,7 +80,7 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
 		return LocalStarted{}, ErrLocalStartFolder
 	}
-	if e.opt.Launcher == nil {
+	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return LocalStarted{}, ErrLocalStartLauncher
 	}
 	id := "local-" + randomHex(12)
@@ -100,9 +100,7 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 	}
 	e.rememberSessionLaunch(account, company, id, OpenArgs{Cwd: cwd, Prompt: in.Prompt, Title: in.Title, OriginSession: in.From}, e.opt.Now().Add(10*time.Minute))
 	started := e.opt.Now()
-	e.agentPaths.Lock()
-	handle, err := e.opt.Launcher.Start(Launch{CommandID: id, Cwd: cwd, ConfigPath: config, Company: company, Account: account, Operator: true, OriginSession: in.From, Input: in.Prompt})
-	e.agentPaths.Unlock()
+	handle, err := e.launchAgent(ctx, Launch{CommandID: id, Cwd: cwd, ConfigPath: config, Company: company, Account: account, Operator: true, OriginSession: in.From, Input: in.Prompt, Title: in.Title})
 	if err != nil {
 		e.logf("mm: local session_start: %v", err)
 		return LocalStarted{}, &LocalStartError{Code: "execution_failed"}

@@ -1,0 +1,23 @@
+{
+  auto_https disable_redirects
+  admin off
+}
+https://localhost:{$STAGE_HTTPS_PORT:18443} {
+  tls internal
+  header X-Megamind-Environment "local-staging; simulated-mail"
+  reverse_proxy control:8080
+}
+# Read-only preview for hosts that have not trusted the lab's ephemeral CA.
+http://localhost:{$STAGE_PREVIEW_PORT:18088} {
+  header X-Megamind-Environment "local-preview; simulated-mail"
+  @preview {
+    method GET HEAD
+    path / /baixar /docs /health
+  }
+  handle @preview {
+    reverse_proxy control:8080
+  }
+  handle {
+    respond "Prévia local somente leitura. Para testar o fluxo completo use o ambiente HTTPS de homologação." 403
+  }
+}

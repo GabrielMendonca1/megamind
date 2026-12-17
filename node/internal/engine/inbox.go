@@ -221,7 +221,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 	go func() { // presence
 		defer wg.Done()
 		for {
-			_, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
+			payload, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
 				"session_id": r.session, "project_id": "desktop", "harness": "desktop",
 				"label": deviceLabel(runtime.GOOS, e.opt.Hostname), "note": "Desktop inbox; no agent execution",
 				"features":        []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature},
@@ -232,6 +232,8 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			}
 			if err != nil {
 				e.logf("mm: %s hello: %v", r.slug, err)
+			} else {
+				e.features.set(r.account, r.slug, payload)
 			}
 			select {
 			case <-ctx.Done():
@@ -399,7 +401,7 @@ func (rs *runners) execute(ctx context.Context, r *runner, cmd remote.Command, d
 	if res, ok := rs.offer(ctx, cmd.ID, "inbox_open", "inbox_open", event, min(time.Until(deadline), appResultLimit)); ok {
 		return res
 	}
-	if e.opt.Launcher == nil {
+	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return fail("execution_failed")
 	}
 	return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account})
@@ -437,9 +439,7 @@ func (rs *runners) offer(ctx context.Context, id, event, kind string, data any, 
 
 func (rs *runners) launch(r *runner, l Launch) remote.Result {
 	e := rs.e
-	e.agentPaths.Lock()
-	handle, err := e.opt.Launcher.Start(l)
-	e.agentPaths.Unlock()
+	handle, err := e.launchAgent(context.Background(), l)
 	if err != nil {
 		e.logf("mm: %s headless Agent: %v", r.slug, err)
 		return fail("execution_failed")
@@ -581,7 +581,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 	if res, ok := rs.offer(ctx, cmd.ID, "device_command", cmd.Kind, event, time.Until(deadline)); ok {
 		return res
 	}
-	if e.opt.Launcher == nil {
+	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return fail("unsupported")
 	}
 	switch cmd.Kind {
@@ -601,10 +601,21 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 				input += " " + a.Prompt
 			}
 		}
-		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession})
+		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession, Title: a.Title})
 	case "close":
 		var a CloseArgs
 		if json.Unmarshal(cmd.Args, &a) != nil || a.SessionID == "" || a.PID < 2 || a.PIDBirth.IsZero() {
+			return fail("not_found")
+		}
+		// The owner's close: whatever opened the session and wherever it
+		// runs, when this daemon knows it by the same process.
+		if s, err := e.findSession(ctx, strings.ToLower(a.SessionID)); err == nil && s.in.PID == a.PID && s.account == r.account {
+			if _, err := e.ownerClose(ctx, s, "hub close", false); err == nil {
+				return remote.Result{OK: true}
+			}
+			return fail("not_closable")
+		}
+		if e.opt.Launcher == nil {
 			return fail("not_found")
 		}
 		if err := e.opt.Launcher.Stop(ctx, a.PID, a.PIDBirth); err != nil {

@@ -17,30 +17,73 @@ type toolPolicy struct {
 
 // Hub v6 catalogs do not emit readOnlyHint. Known tools are classified by
 // their actual contract; unknown tools only fan out with an explicit hint.
+// ownerVoiceInstructions tells the client how its messages arrive: with the
+// owner grant, the owner's sessions receive them as typed by the owner.
+const ownerVoiceInstructions = "Você opera o Megamind com a conta do dono. Nas sessões e spaces do próprio dono, o que você envia chega como se ele mesmo tivesse digitado. Escreva em primeira pessoa, como o dono, direto ao ponto, sem se apresentar como Claude, Duet ou assistente e sem dizer que fala a pedido dele. Para outras pessoas, as mensagens continuam identificadas como enviadas pelo agente do dono."
+
 var toolPolicies = map[string]toolPolicy{
-	"read":             {"Leia o inbox ou uma conversa. Reenviar o cursor do inbox confirma a entrega.", true},
-	"who":              {"Liste sócios e sessões de agente.", true},
-	"priorities_list":  {"Liste prioridades, bloqueios e atividade dos projetos.", true},
-	"projects_list":    {"Liste projetos.", true},
-	"chat_read":        {"Leia as mensagens de um canal ou conversa direta.", true},
-	"chat_members":     {"Liste membros do chat e suas sessões.", true},
-	"list_agents":      {"Liste sessões de agente recentes.", true},
-	"requests_list":    {"Liste pedidos recebidos ou enviados pela sessão.", true},
-	"inbox":            {"Liste itens pendentes de entrega no inbox.", true},
-	"can":              {"Consulte a compatibilidade de uma ação (legado).", true},
-	"time_report":      {"Grave os totais diários de tempo por projeto neste dispositivo.", false},
-	"hello":            {"Registre ou atualize a sessão e consulte sua identidade e as prioridades do projeto.", false},
-	"send":             {"Envie mensagem ou faça um pedido a um canal, sócio ou sessão.", false},
-	"reply":            {"Responda a um pedido recebido ou atualize seu andamento.", false},
-	"chat_post":        {"Publique uma mensagem no chat.", false},
-	"handoff":          {"Registre um resumo para que outro agente possa continuar.", false},
-	"bye":              {"Encerre a sessão com um resumo.", false},
-	"register_agent":   {"Registre ou atualize a sessão de agente (legado).", false},
-	"send_message":     {"Envie uma mensagem (legado).", false},
-	"request_create":   {"Crie um pedido e acompanhe sua execução (legado).", false},
-	"request_update":   {"Atualize um pedido recebido (legado).", false},
-	"approval_request": {"Registre uma decisão de compatibilidade (legado).", false},
-	"acknowledge":      {"Confirme a entrega de itens do inbox (legado).", false},
+	"read":           {"Leia o inbox (padrão, não consome), as rooms, uma room (das mensagens mais novas para trás), uma thread ou o board de Tasks.", true},
+	"who":            {"Liste sócios e sessões de agente, com atividade e estado.", true},
+	"projects_list":  {"Liste projetos. Os ocultos só aparecem com include_hidden=true.", true},
+	"chat_read":      {"Leia as mensagens de um canal ou conversa direta, das mais novas para as mais antigas. O cursor devolvido continua com as que chegarem depois.", true},
+	"requests_list":  {"Liste pedidos recebidos (box=inbox) ou enviados (box=outbox) pela sessão.", true},
+	"send":           {"Envie mensagem a um canal, sócio ou sessão, ou responda numa thread. Anexos (attachment_ids de attachment_upload) só para sessões do próprio dono. Nas sessões do próprio dono, a mensagem chega como se ele mesmo tivesse digitado: escreva em primeira pessoa, como o dono, sem se apresentar nem dizer que fala em nome dele.", false},
+	"reply":          {"Responda a um pedido recebido (accepted, declined, in_progress, done, failed) ou cancele um pedido que você enviou (cancelled).", false},
+	"request_create": {"Crie um pedido para outra sessão ou sócio e acompanhe sua execução. Quem enviou cancela com reply status=cancelled.", false},
+	"space_create":   {"Crie um space seu.", false},
+	"space_rename":   {"Renomeie um space seu.", false},
+	"space_delete":   {"Apague um space seu.", false},
+}
+
+// Hub tools the connector does not publish, with what to use instead. The
+// OAuth account keeps no presence of its own (hello, handoff, bye); time_report
+// writes per-device totals; priorities_list had nothing to decide on; the rest
+// duplicate who, read, send, reply or task. The hubs keep all of them for mm.
+var hiddenTools = map[string]string{
+	"hello":            "o conector usa a própria sessão em cada empresa; não há presença para registrar.",
+	"handoff":          "o conector usa a própria sessão em cada empresa; não há presença para registrar.",
+	"bye":              "o conector usa a própria sessão em cada empresa; para encerrar uma sessão sua, use session_close.",
+	"time_report":      "grava totais diários de um dispositivo e não está disponível pelo conector.",
+	"priorities_list":  "não está disponível pelo conector; use projects_list e read view=board.",
+	"chat_members":     "use who.",
+	"list_agents":      "use who.",
+	"register_agent":   "o conector usa a própria sessão em cada empresa.",
+	"send_message":     "use send.",
+	"chat_post":        "use send.",
+	"inbox":            "use read.",
+	"acknowledge":      "use read.",
+	"request_update":   "use reply.",
+	"can":              "não há aprovação a consultar.",
+	"approval_request": "não há aprovação a registrar.",
+}
+
+// sessionArgs names, per hub tool, the argument that carries the caller's
+// session. Omitted, the broker passes its own session in that company.
+var sessionArgs = map[string]string{
+	"read": "session_id", "who": "session_id", "send": "session_id", "reply": "session_id",
+	"request_create": "from_session", "requests_list": "session_id", "chat_read": "session_id",
+	"space_work": "session_id", "space_work_list": "session_id",
+}
+
+// sessionArg is the session argument of a tool: the known one, else a
+// session_id the hub schema declares.
+func sessionArg(name string, schema map[string]any) string {
+	if field, ok := sessionArgs[name]; ok {
+		return field
+	}
+	if schemaProperties(schema)["session_id"] != nil {
+		return "session_id"
+	}
+	return ""
+}
+
+const sessionDefaultHint = " Opcional: sem ele, usa a sessão do conector nesta empresa."
+
+// schemaEnums are the closed values the hub validates but its v6 schema does
+// not list.
+var schemaEnums = map[string]map[string][]string{
+	"requests_list": {"box": {"inbox", "outbox"}, "status": {"sent", "accepted", "declined", "in_progress", "done", "failed", "expired"}},
+	"reply":         {"status": {"accepted", "declined", "in_progress", "done", "failed", "cancelled"}},
 }
 
 func policyFor(name string, tool map[string]any) toolPolicy {
@@ -94,9 +137,6 @@ func withChatTools(tools []map[string]any) []map[string]any {
 			"since": map[string]string{"type": "string"}, "limit": map[string]string{"type": "integer"},
 		}, "required": []string{"session_id"}, "additionalProperties": false}})
 	}
-	if !names["chat_members"] {
-		tools = append(tools, map[string]any{"name": "chat_members", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}})
-	}
 	return tools
 }
 
@@ -139,19 +179,40 @@ func (b *broker) listTools(ctx context.Context, w http.ResponseWriter, id json.R
 		return
 	}
 	tools = append(tools, b.remoteSchemas(access)...)
+	if b.accountListed(ctx, grant) {
+		tools = append(tools, accountSchemas()...)
+	}
 	ids := companyIDs(companies)
 	flags := b.companyFeatures(ctx, grant, companies)
 	collab, eligible := anyFeature(flags, featureCollab), anyFeature(flags, featureEligible)
 	for _, tool := range withChatTools(b.hubTools(ctx, grant, companies)) {
 		name, _ := tool["name"].(string)
 		schema := toolSchema(tool)
-		if name == "" || name == "empresas" || (isRemoteTool(name) || isPersonalTool(name)) || schema["type"] != "object" {
+		if _, hidden := hiddenTools[name]; hidden || name == "" || name == "empresas" || (isRemoteTool(name) || isPersonalTool(name)) || schema["type"] != "object" {
 			continue
 		}
 		props := schemaProperties(schema)
 		if props == nil {
 			props = map[string]any{}
 			schema["properties"] = props
+		}
+		// The hub's v7 envelope is not model-facing: the broker publishes its own arguments.
+		delete(props, "v7")
+		if field := sessionArg(name, schema); field != "" && props[field] != nil {
+			schema["required"] = without(schema["required"], field)
+			props[field] = str("ID de uma sessão sua nesta empresa (aceita empresa:id)." + sessionDefaultHint)
+		}
+		for field, values := range schemaEnums[name] {
+			if prop, ok := props[field].(map[string]any); ok {
+				prop["enum"] = values
+			}
+		}
+		if name == "request_create" && props["request_id"] != nil {
+			schema["required"] = without(schema["required"], "request_id")
+			props["request_id"] = str("UUID de idempotência. Opcional: o broker gera um.")
+		}
+		if name == "projects_list" {
+			props["include_hidden"] = map[string]any{"type": "boolean", "description": "Inclua os projetos ocultos (padrão: false)."}
 		}
 		v7Description := withV7Arguments(name, schema, collab, eligible)
 		describeIDPatterns(schema, "")
@@ -195,6 +256,7 @@ func (b *broker) listTools(ctx context.Context, w http.ResponseWriter, id json.R
 	if collab {
 		tools = append(tools, v7TaskTool(ids), v7FollowTool(ids))
 	}
+	tools = append(tools, awaitToolSchema()) // MCP Events bridge for clients without events (events.go)
 	rpcResult(w, id, map[string]any{"tools": tools})
 }
 
@@ -202,6 +264,10 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 	var p callParams
 	if decodeValue(rpc.Params, &p) != nil || p.Name == "" {
 		rpcError(w, rpc.ID, -32602, "Invalid params")
+		return
+	}
+	if accountTools[p.Name] {
+		b.accountCall(ctx, w, rpc.ID, grant, p)
 		return
 	}
 	if p.Name == "empresas" {
@@ -212,7 +278,11 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 		b.companyTool(ctx, w, rpc.ID, grant, companies)
 		return
 	}
-	if v7Route(p.Name, p.Arguments) {
+	if instead, hidden := hiddenTools[p.Name]; hidden {
+		rpcResult(w, rpc.ID, textResult("A ferramenta "+p.Name+" não faz parte do conector Megamind: "+instead, true))
+		return
+	}
+	if v7Route(p.Name, p.Arguments) || b.v7Default(ctx, grant, companies, p.Name) {
 		b.v7Call(ctx, w, rpc.ID, grant, companies, p)
 		return
 	}
@@ -275,6 +345,21 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 		fail("Informe 'empresa' ou use um ID prefixado. Empresas vinculadas: " + strings.Join(companyIDs(companies), ", ") + ".")
 		return
 	}
+	field := sessionArg(p.Name, schema)
+	supplied := field != "" && args[field] != nil
+	if field != "" && !supplied {
+		session, err := b.brokerSessionIn(ctx, grant, *c)
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+		args[field] = session
+	}
+	if p.Name == "request_create" {
+		if _, ok := args["request_id"]; !ok {
+			args["request_id"] = newUUID()
+		}
+	}
 	reply, err := b.relay(ctx, grant, *c, "tools/call", callParams{p.Name, args})
 	if err != nil {
 		fail(err.Error())
@@ -284,7 +369,7 @@ func (b *broker) callTool(ctx context.Context, w http.ResponseWriter, rpc rpcReq
 		rpcFailure(w, rpc.ID, reply.Error)
 		return
 	}
-	rpcResult(w, rpc.ID, rewriteResult(reply.Result, c.ID))
+	rpcResult(w, rpc.ID, rewriteResult(reply.Result, c.ID, supplied))
 }
 
 func findCompany(companies []company, id string) *company {

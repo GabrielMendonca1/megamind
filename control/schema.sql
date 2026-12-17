@@ -67,8 +67,10 @@ CREATE TABLE IF NOT EXISTS logout_clock (
  company TEXT NOT NULL, account TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(company,account)
 );
 
--- Retire any credentials issued to relying parties by older versions.
-UPDATE families SET revoked=1 WHERE client<>'megamind-app' AND revoked=0;
+-- Retire any credentials issued to relying parties by older versions. This
+-- runs on every start: it must spare every client that renews today (the app
+-- and the broker, see renewableClient), or each deploy unlinks the Duet.
+UPDATE families SET revoked=1 WHERE client NOT IN ('megamind-app','megamind-broker') AND revoked=0;
 
 CREATE TABLE IF NOT EXISTS account_sessions (
  account TEXT PRIMARY KEY REFERENCES accounts, generation INTEGER NOT NULL
@@ -155,3 +157,33 @@ CREATE TABLE IF NOT EXISTS mail_outbox (
  reason TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mail_outbox_expiry ON mail_outbox(expires_at);
+CREATE TABLE IF NOT EXISTS personal_devices (
+ account TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE, device TEXT NOT NULL, label TEXT NOT NULL,
+ seen_at INTEGER NOT NULL, PRIMARY KEY(account,device)
+);
+CREATE TABLE IF NOT EXISTS personal_sessions (
+ account TEXT NOT NULL, device TEXT NOT NULL, session TEXT NOT NULL, harness TEXT NOT NULL,
+ label TEXT NOT NULL, cwd TEXT NOT NULL, branch TEXT NOT NULL, state TEXT NOT NULL,
+ busy INTEGER NOT NULL, note TEXT NOT NULL, origin TEXT NOT NULL DEFAULT '', last_seen INTEGER NOT NULL,
+ PRIMARY KEY(account,session),
+ FOREIGN KEY(account,device) REFERENCES personal_devices(account,device) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS personal_sessions_device ON personal_sessions(account,device);
+CREATE TABLE IF NOT EXISTS personal_commands (
+ id TEXT PRIMARY KEY, account TEXT NOT NULL, device TEXT NOT NULL, kind TEXT NOT NULL,
+ session TEXT NOT NULL, args TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('queued','taken','done','failed','expired')),
+ result TEXT NOT NULL DEFAULT '', error TEXT NOT NULL DEFAULT '',
+ created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, done_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS personal_commands_queue ON personal_commands(account,device,state,created_at);
+-- MCP Events of the personal area (personal_events.go): seq is the cursor.
+CREATE TABLE IF NOT EXISTS personal_events (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE,
+ at INTEGER NOT NULL, kind TEXT NOT NULL, session TEXT NOT NULL, data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS personal_events_account ON personal_events(account,seq);
+CREATE INDEX IF NOT EXISTS personal_events_session ON personal_events(account,session,kind,seq);
+CREATE INDEX IF NOT EXISTS personal_events_at ON personal_events(at);
+CREATE TABLE IF NOT EXISTS personal_events_meta (id INTEGER PRIMARY KEY CHECK(id=1), pruned_through INTEGER NOT NULL);
+INSERT OR IGNORE INTO personal_events_meta VALUES(1,0);

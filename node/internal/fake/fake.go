@@ -56,8 +56,10 @@ type Server struct {
 	// codes waiting for /token
 	codes map[string]codeGrant
 	// refresh token -> account; spent tokens are remembered for reuse detection
-	refresh  map[string]string
-	spent    map[string]bool
+	refresh map[string]string
+	spent   map[string]bool
+	// spentBy remembers whose spent token it was (RevokeFamilyOnReuse).
+	spentBy  map[string]string
 	access   map[string]accessGrant
 	Reused   int
 	Devices  map[string]*Device // by hash
@@ -68,6 +70,12 @@ type Server struct {
 	SelfRevokeMissing    bool
 	RejectV7Hello        bool
 	RequireStatusSession bool
+	// HelloFeatures is the features list hello answers (space_sessions_v1…).
+	HelloFeatures []string
+	// SpaceRefusal, when set, makes hello with space_id fail with this code
+	// and detail.reason SpaceRefusalReason.
+	SpaceRefusal       string
+	SpaceRefusalReason string
 	// ProxyHandler handles authenticated fixture traffic on the proxy surface.
 	ProxyHandler http.Handler
 	// PrefsDisabled lists slugs whose hub has device prefs turned off.
@@ -78,6 +86,18 @@ type Server struct {
 	// TokenStatus, when non-zero, makes the token endpoint answer that
 	// HTTP status (e.g. 502/503 from a proxy) without touching any grant.
 	TokenStatus int
+	// RevokeFamilyOnReuse makes a reused refresh token revoke every refresh
+	// and access token of that account, like the real site.
+	RevokeFamilyOnReuse bool
+	// PersonalReports are the personal area snapshots by "account/device";
+	// PersonalQueue is handed out (once) to the next command poll, and
+	// PersonalResults keeps the answers by command id.
+	PersonalReports map[string]map[string]any
+	PersonalQueue   []map[string]any
+	PersonalResults map[string]map[string]any
+	// PersonalDuet is the Duet link of each account; nil answers 404 (a
+	// site without the route).
+	PersonalDuet map[string]bool
 	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
 	CompaniesStatus int
 	Projects        map[string][]map[string]any
@@ -307,6 +327,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			rt := f.Get("refresh_token")
 			if s.spent[rt] {
 				s.Reused++
+				if who := s.spentBy[rt]; s.RevokeFamilyOnReuse && who != "" {
+					for k, a := range s.refresh {
+						if a == who {
+							delete(s.refresh, k)
+						}
+					}
+					for k, g := range s.access {
+						if g.account == who {
+							delete(s.access, k)
+						}
+					}
+				}
 				failw(w, 400, "invalid_grant")
 				return
 			}
@@ -317,6 +349,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			delete(s.refresh, rt)
 			s.spent[rt] = true
+			if s.spentBy == nil {
+				s.spentBy = map[string]string{}
+			}
+			s.spentBy[rt] = a
 			account = a
 		default:
 			failw(w, 400, "unsupported_grant_type")
@@ -331,6 +367,47 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			out["id_token"] = s.jwt(map[string]any{"iss": issuer, "sub": account, "aud": "megamind-app", "azp": "megamind-app", "iat": now, "exp": now + 900, "nonce": nonce})
 		}
 		reply(w, 200, out)
+	case strings.HasPrefix(p, "/api/me/personal/"):
+		a := s.bearerAccount(r)
+		if a == "" {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		rest := strings.TrimPrefix(p, "/api/me/personal/")
+		switch {
+		case rest == "duet" && s.PersonalDuet == nil:
+			failw(w, 404, "not_found")
+		case rest == "duet" && r.Method == http.MethodGet:
+			reply(w, 200, map[string]any{"connected": s.PersonalDuet[a]})
+		case rest == "duet" && r.Method == http.MethodDelete:
+			delete(s.PersonalDuet, a)
+			w.WriteHeader(204)
+		case r.Method == http.MethodPut && strings.HasPrefix(rest, "devices/"):
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if s.PersonalReports == nil {
+				s.PersonalReports = map[string]map[string]any{}
+			}
+			s.PersonalReports[a+"/"+strings.TrimPrefix(rest, "devices/")] = in
+			reply(w, 200, map[string]any{"ok": true})
+		case r.Method == http.MethodGet && strings.HasSuffix(rest, "/commands"):
+			cmds := s.PersonalQueue
+			s.PersonalQueue = nil
+			if cmds == nil {
+				cmds = []map[string]any{}
+			}
+			reply(w, 200, map[string]any{"commands": cmds})
+		case r.Method == http.MethodPost && strings.HasSuffix(rest, "/result"):
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if s.PersonalResults == nil {
+				s.PersonalResults = map[string]map[string]any{}
+			}
+			s.PersonalResults[strings.TrimSuffix(strings.TrimPrefix(rest, "commands/"), "/result")] = in
+			w.WriteHeader(204)
+		default:
+			failw(w, 404, "not_found")
+		}
 	case p == "/api/me":
 		a := s.bearerAccount(r)
 		if a == "" {
@@ -508,6 +585,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			Params struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
+				Meta      map[string]any `json:"_meta"`
 			} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&rpc)
@@ -515,6 +593,9 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		isError := false
 		if d.Calls == nil {
 			d.Calls = make(map[string][]map[string]any)
+		}
+		if rpc.Params.Meta != nil {
+			rpc.Params.Arguments["_meta"] = rpc.Params.Meta
 		}
 		d.Calls[rpc.Params.Name] = append(d.Calls[rpc.Params.Name], rpc.Params.Arguments)
 		switch rpc.Params.Name {
@@ -524,12 +605,25 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 				payload = map[string]any{"error": map[string]string{"code": "invalid_request", "message": "fixture hello rejected"}}
 				break
 			}
+			if _, ok := rpc.Params.Arguments["space_id"]; ok && s.SpaceRefusal != "" {
+				isError = true
+				payload = map[string]any{"error": map[string]any{"code": s.SpaceRefusal, "message": "fixture space refused", "detail": map[string]string{"reason": s.SpaceRefusalReason}}}
+				break
+			}
 			d.Hellos = append(d.Hellos, rpc.Params.Arguments)
-			payload = map[string]any{"session": map[string]any{"owner_id": "u", "device_id": d.ID}}
+			session := map[string]any{"owner_id": "u", "device_id": d.ID}
+			if space, ok := rpc.Params.Arguments["space_id"].(string); ok {
+				session["space_id"] = space
+			}
+			features := s.HelloFeatures
+			if features == nil {
+				features = []string{}
+			}
+			payload = map[string]any{"session": session, "features": features}
 		case "bye":
 			d.Byes = append(d.Byes, rpc.Params.Arguments)
 		case "status":
-			if s.RequireStatusSession && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
+			if s.RequireStatusSession && rpc.Params.Arguments["session_id"] != personalSessionID(d.ID) && rpc.Params.Meta["megamind/personal"] == nil && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": "not_found", "message": "No caller session with this id"}}
 				break
@@ -672,4 +766,12 @@ func (s *Server) ExpireAllAccess() {
 		g.expires = time.Now().Add(-time.Minute)
 		s.access[k] = g
 	}
+}
+
+// personalSessionID mirrors remote.PersonalSessionID (the hub derives the
+// same id); fake cannot import remote, whose tests import fake.
+func personalSessionID(device string) string {
+	sum := sha256.Sum256([]byte("megamind-mcp-personal:" + device))
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }

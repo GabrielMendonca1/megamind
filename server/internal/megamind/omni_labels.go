@@ -12,7 +12,11 @@ import (
 // agent or system; the person's name; the agent's label and session), the
 // company, project_id, kind, and for requests the title and reply_awaited.
 // The client prints only these; a field the hub cannot tell is omitted.
-func omniWithLabelFields(app core.App, item, entry map[string]any) map[string]any {
+//
+// reader is the person whose session reads the item. Their own words, typed in
+// the desktop app or sent through their granted OAuth client (Claude Duet),
+// reach their sessions as their own: author_kind person, no agent label.
+func omniWithLabelFields(app core.App, item, entry map[string]any, reader string) map[string]any {
 	if item == nil || item["kind"] == "control" {
 		return item
 	}
@@ -38,6 +42,19 @@ func omniWithLabelFields(app core.App, item, entry map[string]any) map[string]an
 			if omniChatIsDesktop(agent) {
 				// Typed by the person in the desktop app.
 				authorKind, label = "person", ""
+			}
+			if reader != "" && agent.GetString("owner") == reader && omniOwnerVoice(app, agent) {
+				authorKind, label = "person", ""
+				delete(item, "from_label")
+				if from != nil {
+					copied := make(map[string]any, len(from))
+					for k, v := range from {
+						copied[k] = v
+					}
+					delete(copied, "label")
+					copied["kind"] = "person"
+					item["from"] = copied
+				}
 			}
 			if name == "" {
 				if owner, err := app.FindRecordById("users", agent.GetString("owner")); err == nil {

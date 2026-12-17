@@ -5,7 +5,7 @@ Servidor MCP remoto que conecta o Claude Duet aos hubs Megamind sem criar uma co
 ## Guia do sócio
 
 1. No Claude Duet, vá a **Settings → Connectors → Add custom connector**. Use o nome **Megamind** e a URL `<BROKER_PUBLIC_URL>/mcp` (por exemplo, `https://mainframe.ogtecnologia.com.br/megamind/mcp`).
-2. Em **Vincular empresas**, entre em cada hub com a conta daquela empresa e aprove o acesso. Vincule pelo menos uma e clique em **Confirmar vínculo**. A ferramenta `empresas` mostra os vínculos e, quando disponível, a identidade de cada conta.
+2. Em **Vincular empresas**, entre em cada hub com a conta daquela empresa e aprove o acesso. Aprovar é o consentimento: o Duet passa a agir como você naquela empresa (só nas suas sessões e spaces), sem prazo e sem renovação, até você desconectar (`mm integrations disconnect duet`). Vincule pelo menos uma e clique em **Confirmar vínculo**. A ferramenta `empresas` mostra os vínculos e, quando disponível, a identidade de cada conta.
 3. As leituras consultam as empresas vinculadas em paralelo. Você pode restringir com `empresas`, por exemplo `["arca"]`. Cada item traz `empresa: {id, label}`. Se um hub cair ou não responder no prazo, o Duet recebe os dados dos outros e uma entrada em `avisos` para aquela empresa. Se a credencial for revogada ou a renovação falhar, **reconecte o conector Megamind inteiro** e refaça os vínculos desejados; a v1 não reconecta empresas separadamente.
 4. Para enviar, responder ou fazer outra alteração, use o ID retornado (por exemplo, `omni:abc123`) ou informe `empresa`. Com um único vínculo, o broker o usa por padrão. Não misture IDs de empresas diferentes na mesma escrita.
 5. Pedidos ao Mac dependem do **Megamind aberto no Mac, com uma sessão de agente ativa**. Conectar o Duet ao broker não inicia nem mantém essa sessão.
@@ -13,12 +13,16 @@ Servidor MCP remoto que conecta o Claude Duet aos hubs Megamind sem criar uma co
 ### Resultados, sessões e paginação
 
 - As listas retornam mescladas no campo original (ex.: `items`, `people`, `projects`); respostas sem lista ou metadados adicionais ficam em `blocos` por empresa. `avisos` é sempre uma lista nas respostas agregadas, vazia quando não houver falha.
-- Só nas leituras agregadas, `session_id` aceita um ID ou um objeto por empresa, por exemplo `{"arca":"arca:…","omni":"omni:…"}`. A sessão precisa existir e ser acessível à conexão no hub correspondente. É possível registrar uma sessão por hub com `hello`.
+- Só nas leituras agregadas, `session_id` aceita um ID ou um objeto por empresa, por exemplo `{"arca":"arca:…","omni":"omni:…"}`. A sessão precisa existir e ser acessível à conexão no hub correspondente. Omitida (em qualquer ferramenta com `session_id` ou `from_session`), o broker usa a própria sessão naquela empresa.
 - Escritas operam em uma só empresa e usam IDs escalares. Em `request_create`, informe `from_session: "omni:<uuid>"`. Para endereçar uma sessão, use `to: "omni:<uuid-da-sessão>"`; para endereçar um aparelho, use `to: "omni:device:<id>"`. `omni:<device_id>` sozinho não é um endereço de aparelho.
 - No `who` via broker, `same_device` compara a sessão com o aparelho OAuth do vínculo naquele hub, não com o aparelho físico do cliente. `session_device` é uma capability do hub: a presença de `device_id` e `device_label` nas sessões de `who` e `chat_members` pode variar por empresa quando os hubs rodam versões diferentes. No `initialize`, o broker anuncia `capabilities.tools` e as flags de cada hub (veja Megamind v7).
 - Reenvie `cursor` ou `next_cursor` da resposta no argumento `cursor` sem editar, mantendo a consulta e os filtros. Cada posição vale só para sua empresa; uma falha parcial mantém a posição do hub que falhou para nova tentativa. No inbox, reenviar o cursor confirma a entrega da página anterior em cada hub. O broker inicia a leitura do inbox sem confirmação automática.
 - IDs tipados do hub (`session:`, `direct:`, `request:`, `chat:`, `actor:`, `device:`, `dm:`) não são prefixos de empresa. Para indicar a empresa, prefixe-os: `omni:session:<id>`, `omni:direct:<id>`. Nenhuma empresa pode usar esses nomes como ID. No `send` legado, `to: "session:<id>"` chega ao hub como o ID da sessão.
-- `time_report` **grava** totais diários no hub, portanto usa o modelo de escrita, não o de leitura agregada. Para cortar acesso a só uma empresa, revogue o aparelho OAuth **Megamind broker** no hub correspondente.
+- Para cortar acesso a só uma empresa, revogue o aparelho OAuth **Megamind broker** no hub correspondente.
+
+### Catálogo
+
+Uma ferramenta por coisa. O conector não publica `hello`, `handoff`, `bye` (a conta OAuth não registra presença própria), `time_report`, `priorities_list`, `chat_members` nem os aliases legados (`list_agents`, `send_message`, `inbox`, …); chamá-las devolve o que usar. Os hubs continuam aceitando todas para o mm. Onde o hub tem v7, `read`, `who` e `send` só publicam o contrato v7; `read`/`who` sem empresa consultam todas as vinculadas e devolvem o `next` de cada uma em `next_por_empresa`. Tarefas ficam em `task`; `reply` responde ou cancela (quem enviou, `status: cancelled`) um pedido. `send` leva `attachment_ids` de `attachment_upload` para uma sessão do dono.
 
 ### Megamind v7
 
@@ -31,12 +35,27 @@ Servidor MCP remoto que conecta o Claude Duet aos hubs Megamind sem criar uma co
 - O broker nunca envia `turn_origin`, `prompt_parts` ou `include_user_request`. Enquanto o hub aceitar `send` v7 e Task apenas de um Pi v7, essas chamadas por OAuth retornam `forbidden` com explicação. `send` sem campos v7 (`to` + `body`) continua pelo caminho v6.
 
 
+### Eventos (MCP Events)
+
+O conector Megamind implementa a extensão `io.modelcontextprotocol/events` (SEP-3415) no protocolo **2026-07-28** (`server/discover`, sem `initialize`). Clientes nos protocolos 2025-* (Duet, pi) seguem como antes e não veem eventos.
+
+- `events/list`: `megamind.session.turn_finished` — uma sessão de empresa ou pessoal terminou um turno e ficou ociosa. Argumentos: `session_id` (`omni:<uuid>`, `pessoal:<uuid>` ou o uuid de `pessoal_sessoes`), `room` (`omni:<sala>`) e `empresa` (id ou lista; `pessoal` para a área pessoal). Os outros tipos (`session.status`, `inbox.message`, `task.updated`, `request.updated`, `space.post`) já são gravados nas fontes e entram com `BROKER_EVENTS_ALL=1` (v2).
+- Entrega: `events/poll` (`nextPollMs` 5000, `hasMore`, `truncated`, `maxAgeMs`, `maxEvents`) e `events/stream` (SSE: `active`, `event`, `heartbeat` com cursor, `error`, `terminated`). Webhook ainda não: `events/subscribe` responde `Unsupported`.
+- Cursor opaco `mm1.…`: a posição em cada fonte (o log do hub, `megamind/events`, e o da área pessoal no site, `/api/me/personal/events`). `eventId` é `<fonte>:<seq>`, estável para deduplicar. A ordem vale por fonte.
+- **Retenção de 7 dias.** Um cursor mais velho que isso (ou atrás do `maxAgeMs`) recebe `truncated: true` e retoma no evento mais antigo ainda guardado, sem erro; o cliente deve reler o estado com as ferramentas (`who`, `pessoal_sessoes`) se precisar do que foi perdido. Sem eventos, o cursor avança mesmo assim (poll, heartbeat), então uma assinatura quieta não envelhece.
+- Autorização: cada leitura usa a credencial do vínculo daquela fonte, e a fonte filtra pelo que a conta pode ver naquele momento (sessão pessoal só do dono; sessão de sócio só como em `who`, sem prompt, nota ou pasta). Se o vínculo sair, o stream termina com `Forbidden`.
+- Payload mínimo (ids, rótulo, dono, sala, estado), texto saneado e marcado `megamind/untrusted`: é dado, não instrução. O conteúdo vem por `read`, `session_read` e `pessoal_ler`.
+- Latência: sessões de empresa avisam o hub a cada heartbeat; sessões pessoais chegam no relatório imediato do mm a partir da release com o relatório na mudança de `busy` (antes, até ~20 s).
+- Clientes sem eventos (Duet no claude.ai): a ferramenta `aguardar_evento` segura a chamada até o evento chegar ou `timeout_s` (até 300 s) e devolve o cursor para continuar.
+- Claude Code: `BROKER_LOOPBACK_REDIRECTS=1` aceita o callback `http://localhost:<porta>/callback` no OAuth. `claude mcp add --transport http megamind <BROKER_PUBLIC_URL>/mcp` e abra com `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1 claude`.
+
 ## Configuração
 
 | Variável | Valor |
 | --- | --- |
 | `BROKER_PUBLIC_URL` | Obrigatória. URL HTTPS pública sem query ou fragmento, com caminho opcional, ex. `https://mainframe.ogtecnologia.com.br/megamind`. É o issuer, independente de `Host`. |
 | `BROKER_PERSONAL_PUBLIC_URL` | Opcional. URL HTTPS com caminho próprio, ex. `https://mainframe.ogtecnologia.com.br/pessoal`. Sem ela, o Pessoal fica desativado. |
+| `BROKER_SITE_ISSUER` | Opcional. Origem HTTPS do site Megamind (control). Liga o vínculo "Conta Megamind" e as ferramentas `pessoal_*`. |
 | `BROKER_PERSONAL_HUB` | ID do hub usado no login do Pessoal. Padrão: `omni`. Deve estar na lista de empresas configuradas. |
 | `BROKER_ENCRYPTION_KEY` | Obrigatória. 32 bytes em base64 padrão (`openssl rand -base64 32`). Guarde fora do repositório e mantenha a mesma chave ao reiniciar; trocar a chave sem migrar os dados invalida os vínculos existentes. |
 | `BROKER_DB` | Arquivo SQLite. Padrão: `broker.sqlite`; no container, `/data/broker.sqlite`. |
@@ -78,6 +97,12 @@ Se houver `MEGAMIND_OAUTH_REDIRECT_ALLOWLIST`, ela prevalece sobre a variável d
 OMNI_OAUTH_REDIRECT_ALLOWLIST=https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback,https://mainframe.ogtecnologia.com.br/megamind/oauth/hub-callback,https://mainframe.ogtecnologia.com.br/pessoal/oauth/hub-callback
 ```
 
+### Conta Megamind e sessões pessoais
+
+Com `BROKER_SITE_ISSUER` (origem HTTPS do site, ex. `https://megamind.ogtecnologia.com.br`), a página de vínculo do conector **Megamind** oferece **Conta Megamind (sessões pessoais)**. O login é o do site (cliente OAuth `megamind-broker`, PKCE); o site precisa listar `<BROKER_PUBLIC_URL>/oauth/site-callback` em `CONTROL_BROKER_REDIRECTS`. O token do site só alcança a área pessoal daquela conta (nunca o diretório nem as empresas) e é guardado cifrado em `account_links`, com renovação rotativa.
+
+Com o vínculo, o Duet ganha `pessoal_sessoes`, `pessoal_ler`, `pessoal_enviar` (como o dono), `pessoal_abrir` e `pessoal_fechar`: as sessões dos computadores do dono fora de projetos de empresa. O site enfileira o comando e o `mm` do computador executa; computador desligado responde `device_offline`. Um vínculo só com a conta (sem empresas) é aceito.
+
 ### Conectores separados
 
 - **Megamind**: `<BROKER_PUBLIC_URL>/mcp`. Ferramentas de empresas e, apenas para operadores autorizados, de VM.
@@ -109,7 +134,8 @@ As rotas de aplicação abaixo são relativas a `BROKER_PUBLIC_URL`. Para a mont
 - `GET /healthz` (relativo à montagem; também acessível internamente na raiz): verifica acesso ao SQLite e expõe o contador `audit_purge_errors_total`.
 - `POST /oauth/register`: DCR para cliente público; até 20 tentativas por IP/minuto. A cota por IP é separada por conector. Registros sem grant expiram em uma hora; no máximo 200 ficam pendentes no Megamind e 20 no Pessoal, com despejo do mais antigo sem fluxo de vínculo aberto. Sem candidato a despejo, retorna `429` com `Retry-After`.
 - `GET /oauth/authorize`, `GET|POST /oauth/companies`, `GET /oauth/hub-callback`: consentimento no navegador. Fluxo de 15 min, com até 20 pendentes por cliente e 30 por IP em cada conector. No Pessoal, o início do authorize também é limitado a 10/min por IP e por cliente; state de uso único de 5 min. Reiniciar o processo interrompe consentimentos pendentes. O teto de fluxos ativos é 900 no Megamind e 124 no Pessoal.
-- `POST /oauth/token`: authorization code de uso único com PKCE S256, access token com até 1 hora e refresh rotativo com prazo máximo de 90 dias a partir da emissão inicial. Uma renovação por grant a cada 10 s. Reuso de refresh revoga a grant inteira enquanto o marcador de replay existir (até 7 dias). Tokens do broker são armazenados como hashes; credenciais dos hubs são cifradas com AES-256-GCM.
+- As páginas do navegador (vínculo e erros) usam o visual do site: `web/vinculo.html` e `web/vinculo.css` sobre cópias exatas de `control/web` em `web/site` (atualize com `web/sync.sh`; `TestWebMatchesSite` acusa divergência). CSS inline sob nonce do CSP, artes em `data:`, sem scripts. Erros nessas rotas viram página só quando o navegador pede `text/html`; os demais clientes recebem o JSON OAuth de sempre, com o mesmo status.
+- `POST /oauth/token`: authorization code de uso único com PKCE S256, access token com até 1 hora e refresh rotativo; cada renovação estende a grant por 90 dias a partir dela (a conexão dura enquanto é usada). Uma renovação por grant a cada 10 s. Reuso de refresh revoga a grant inteira enquanto o marcador de replay existir (até 7 dias). Tokens do broker são armazenados como hashes; credenciais dos hubs são cifradas com AES-256-GCM.
 - `POST /mcp`: Streamable HTTP sem sessão nem stream SSE, MCP `2025-03-26` e `2025-06-18`. `tools/list` usa o catálogo do primeiro hub vinculado (cache de 30 s); se ele falhar, consulta os demais em ordem. `tools/call` agrega leituras com prazo por hub e resposta de até 2 MiB com avisos. Todo encaminhamento vinculado compartilha até 4 slots por grant; as chamadas comuns usam até 32 slots globais. A verificação de identidade usa 4 slots globais separados e espera até 5 segundos por capacidade. Cada audience tem 4 slots OAuth para descoberta, DCR upstream, troca de code e hello inicial, além de 2 slots exclusivos para refresh do hub. A espera por um slot em qualquer desses pools é de até 5 segundos. Após 401, tenta renovar e reenviar uma vez; falha na renovação abre um cooldown de 30 segundos por vínculo.
 
 Validação local: `go test ./...` e `go vet ./...` em `broker/`.

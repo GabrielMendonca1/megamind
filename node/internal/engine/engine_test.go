@@ -752,28 +752,6 @@ func TestRotateReplacesBearer(t *testing.T) {
 	}
 }
 
-func TestOwnerConsentURL(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
-	u, err := h.e.OwnerConsentURL("lumen", site.URL, "")
-	if err != nil || u != site.URL+"/static/owner-consent" {
-		t.Fatalf("%q %v", u, err)
-	}
-	if u, _ := h.e.OwnerConsentURL("lumen", site.URL, "client a&b"); u != site.URL+"/static/owner-consent?client=client+a%26b" {
-		t.Fatalf("client hint %q", u)
-	}
-	for _, origin := range []string{"https://evil.example", strings.Replace(site.URL, "https", "http", 1), site.URL + "/"} {
-		if _, err := h.e.OwnerConsentURL("lumen", origin, ""); err == nil {
-			t.Fatalf("origin %q accepted", origin)
-		}
-	}
-	if _, err := h.e.OwnerConsentURL("arca-test", site.URL, ""); err == nil {
-		t.Fatal("non-member company accepted")
-	}
-}
-
 // A failed company sync names the company, route, status, hub code and flag.
 func TestLoginSyncReportsCausePerCompany(t *testing.T) {
 	site := newSite(t)

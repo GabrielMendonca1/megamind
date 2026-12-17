@@ -17,16 +17,18 @@ import (
 
 // Session describes the client process that owns the stdio connection.
 type Session struct {
-	ID          string    `json:"session_id"`
-	Harness     string    `json:"harness"`
-	CWD         string    `json:"cwd"`
-	PID         int       `json:"pid"`
-	HubPresence string    `json:"hub_presence,omitempty"`
+	ID          string `json:"session_id"`
+	Harness     string `json:"harness"`
+	CWD         string `json:"cwd"`
+	PID         int    `json:"pid"`
+	HubPresence string `json:"hub_presence,omitempty"`
+	// Space is the launch hint MEGAMIND_SPACE ("<company>:<space_id>").
+	Space       string    `json:"space,omitempty"`
 	Diagnostics io.Writer `json:"-"`
 }
 
 func ValidHarness(h string) bool {
-	return slices.Contains([]string{"pi", "claude-code", "codex", "gemini", "antigravity"}, h)
+	return slices.Contains([]string{"pi", "claude-code", "codex", "gemini", "antigravity", "muse"}, h)
 }
 
 // RunStdio holds one mm session for a line-delimited MCP connection. The
@@ -42,9 +44,15 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 	// Attach: the client's hooks (mm deliver) may have opened this client
 	// process's session already; both then use the same session.
 	openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	b, err := ep.do(openCtx, http.MethodPost, "/v1/sessions/attach", raw(object{"session_id": session.ID, "harness": session.Harness, "cwd": session.CWD, "pid": session.PID}), "")
+	b, err := ep.do(openCtx, http.MethodPost, "/v1/sessions/attach", attachBody(session), "")
 	var older *localError
+	if errors.As(err, &older) && older.status == http.StatusBadRequest && session.Space != "" {
+		// An older daemon refuses the unknown field; the hint is optional.
+		session.Space = ""
+		b, err = ep.do(openCtx, http.MethodPost, "/v1/sessions/attach", attachBody(session), "")
+	}
 	if errors.As(err, &older) && (older.status == http.StatusNotFound || older.status == http.StatusMethodNotAllowed) && older.Code != "not_found" {
+		session.Space = ""
 		b, err = ep.do(openCtx, http.MethodPost, "/v1/sessions", raw(session), "")
 	}
 	cancel()
@@ -143,6 +151,14 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 	return scan.Err()
 }
 
+func attachBody(session Session) json.RawMessage {
+	body := object{"session_id": session.ID, "harness": session.Harness, "cwd": session.CWD, "pid": session.PID}
+	if session.Space != "" {
+		body["space"] = session.Space
+	}
+	return raw(body)
+}
+
 func bindStdioCall(req request, id string) ([]byte, Reply) {
 	var p CallParams
 	if json.Unmarshal(req.Params, &p) != nil || p.Name == "" {
@@ -154,6 +170,9 @@ func bindStdioCall(req request, id string) ([]byte, Reply) {
 			p.Arguments = map[string]json.RawMessage{}
 		}
 		if _, specified := p.Arguments[key]; specified && arg(p.Arguments, key) != id {
+			if slices.Contains(connectionBoundTools, p.Name) {
+				return nil, toolError("not_your_session", "This connection can only act for its own session.", nil)
+			}
 			return nil, unknownSession()
 		}
 		p.Arguments[key] = raw(id)

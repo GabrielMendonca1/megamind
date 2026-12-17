@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,7 +39,7 @@ type StatusView struct {
 // Status reports the engine state.
 func (e *Engine) Status() StatusView {
 	e.mu.Lock()
-	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "space_pass_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", AccountBoundCompanyWrites}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site,
+	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "space_pass_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", AccountBoundCompanyWrites, SpaceSessionsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site,
 		Login: e.login, PendingRevocations: len(e.st.Pending)}
 	if v.Site == "" {
 		e.imu.Lock()
@@ -104,6 +103,9 @@ type CompanyView struct {
 	// link_required or failed. Omitted when the site does not report it
 	// (older sites) and for Space Passes. Enrolled stays the device fact.
 	DirectoryState string `json:"directory_state,omitempty"`
+	// Features is what this company's hub announced in its last hello
+	// (for example space_sessions_v1). Empty until a hello succeeded.
+	Features []string `json:"features"`
 }
 
 // Companies lists the active account's companies with local prefs, plus active
@@ -117,7 +119,7 @@ func (e *Engine) Companies() []CompanyView {
 		for _, c := range a.Companies {
 			v := CompanyView{Slug: c.Slug, Name: c.DisplayName(), Role: c.Role, Origin: c.Origin(), APIPrefix: c.APIPrefix, MCPURL: c.MCPURL,
 				EventsURL: c.EventsURL, AutoOpen: "projects", Projects: map[string]string{}, Stream: streams[c.Slug], SyncError: e.syncErrors[e.st.Active][c.Slug],
-				DirectoryState: c.DirectoryState()}
+				DirectoryState: c.DirectoryState(), Features: e.hubFeatureList(e.st.Active, c.Slug)}
 			if d := a.Devices[c.Slug]; d != nil && !d.Retired {
 				v.Enrolled, v.User, v.DeviceID = true, d.User, d.DeviceID
 				v.ConfigPath = e.files.ConfigPath(e.st.Active, c.Slug)
@@ -476,30 +478,4 @@ func CanonicalFolder(path string) (string, error) {
 		return "", errors.New("not a folder")
 	}
 	return realFolderCase(real)
-}
-
-// OwnerConsentURL is the owner-consent entry (docs/owner-consent-entry.md):
-// only for a company of the active account, only on its HTTPS origin, and
-// only when origin is exactly that company origin.
-func (e *Engine) OwnerConsentURL(slug, origin, client string) (string, error) {
-	e.mu.Lock()
-	a := e.st.Accounts[e.st.Active]
-	var c remote.Company
-	ok := false
-	if a != nil {
-		c, ok = a.company(slug)
-	}
-	e.mu.Unlock()
-	if !ok {
-		return "", errors.New("the company is no longer available")
-	}
-	endpoint, err := remote.SafeHTTPS(c.MCPURL)
-	if err != nil || endpoint.Scheme+"://"+endpoint.Host != origin {
-		return "", errors.New("origin is not this company's HTTPS origin")
-	}
-	u := &url.URL{Scheme: "https", Host: endpoint.Host, Path: "/static/owner-consent"}
-	if client != "" {
-		u.RawQuery = url.Values{"client": {client}}.Encode()
-	}
-	return u.String(), nil
 }

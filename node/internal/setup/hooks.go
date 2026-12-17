@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,6 +21,9 @@ import (
 //	             Stop (Codex has no background wake; see the docs).
 //	Gemini CLI   ~/.gemini/settings.json   SessionStart, BeforeAgent, AfterAgent.
 //	Antigravity  none: it offers no hook that can inject; pull path only.
+//	Muse Code    $XDG_CONFIG_HOME/muse/settings.json (else ~/.config/muse):
+//	             SessionStart, UserPromptSubmit and Stop with Codex-style
+//	             JSON output; not on Windows (Muse runs hooks in PowerShell).
 //
 // Only hooks whose command runs `<mm> deliver` are ours; everything else in
 // the file is kept byte for byte.
@@ -44,6 +47,11 @@ func hookPlan(client string) (file string, specs []hookSpec) {
 		return "codex", []hookSpec{{"SessionStart", "start", 15, false}, {"UserPromptSubmit", "prompt", 15, false}, {"Stop", "stop", 15, false}}
 	case "gemini":
 		return "gemini", []hookSpec{{"SessionStart", "start", 15, false}, {"BeforeAgent", "prompt", 15, false}, {"AfterAgent", "stop", 15, false}}
+	case "muse":
+		if runtime.GOOS == "windows" {
+			return "", nil
+		}
+		return "muse", []hookSpec{{"SessionStart", "start", 15, false}, {"UserPromptSubmit", "prompt", 15, false}, {"Stop", "stop", 15, false}}
 	}
 	return "", nil
 }
@@ -54,18 +62,7 @@ func (o Options) configureHooks(client string, dry bool) (Result, bool, error) {
 		return Result{}, false, nil
 	}
 	r := Result{Client: client + " hooks", Action: "skipped"}
-	switch kind {
-	case "claude":
-		r.File = filepath.Join(o.Home, ".claude", "settings.json")
-	case "codex":
-		dir := o.CodexHome
-		if dir == "" {
-			dir = filepath.Join(o.Home, ".codex")
-		}
-		r.File = filepath.Join(dir, "hooks.json")
-	case "gemini":
-		r.File = filepath.Join(o.Home, ".gemini", "settings.json")
-	}
+	r.File = o.hooksFile(kind)
 	res, err := o.apply(r, client, func(before []byte) (change, error) { return editHooks(before, o.Command, client, specs) }, dry)
 	if res.Action == "created" || res.Action == "replaced" {
 		res.Reason = "installed megamind delivery hooks"
@@ -146,6 +143,9 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 		} else {
 			hooks[event] = kept
 		}
+	}
+	if specs == nil && !replaced { // removing, and none of ours
+		return change{data: before}, nil
 	}
 	for _, spec := range specs {
 		h := map[string]any{"type": "command", "command": shellQuote(mm) + " deliver --harness " + client + " --event " + spec.args, "timeout": spec.timeout}

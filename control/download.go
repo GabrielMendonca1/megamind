@@ -6,6 +6,7 @@ import (
 )
 
 type downloadView struct {
+	PublicPage
 	Version                  string
 	Mac, Windows, DMG        bool
 	MacScript, WindowsScript bool
@@ -58,7 +59,7 @@ func serveDownloadPage(w http.ResponseWriter, r *http.Request, v downloadView) {
 	}
 	w.Header().Add("Vary", "User-Agent")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	htmlHeaders(w)
 	if r.Method != "HEAD" {
 		render(w, "download", v)
 	}

@@ -201,6 +201,15 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 			return omniRPCResult(e, rpc.ID, finish(map[string]any{}))
 		}
 		return omniRPCResult(e, rpc.ID, json.RawMessage(`{}`))
+	case omniEventsMethod:
+		// MCP Events source for the broker. Not an MCP method: the broker serves
+		// io.modelcontextprotocol/events and reads the hub's log through it.
+		_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(omniEventWaitMax + 10*time.Second))
+		result, f := omniEventFeed(s, rpc.Params)
+		if f != nil {
+			return omniRPCErrorData(e, rpc.ID, -32603, "Event feed failed", map[string]any{"code": f.Code})
+		}
+		return omniRPCResult(e, rpc.ID, finish(result))
 	case "notifications/initialized":
 		return omniRPCError(e, rpc.ID, -32600, "Invalid Request") // a notification carries no id
 	case "tools/call":
@@ -292,7 +301,12 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		if omniTools[params.Name].write && omniWriteCarriesSecret(params.Name, params.Arguments) {
 			return answer(nil, omniFail("secret_detected"))
 		}
-		payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) { return omniDispatch(work, params.Name, params.Arguments) })
+		payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
+			if out, f := omniPersonalCaller(work, params.Name, params.Arguments, params.Meta); out != nil || f != nil {
+				return out, f
+			}
+			return omniDispatch(work, params.Name, params.Arguments)
+		})
 		if f != nil && (f.Code == "not_a_member" || f.Code == "unauthenticated") {
 			return omniWriteError(e, f)
 		}
@@ -314,7 +328,12 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	}
 	var after []func(core.App)
 	s.after = &after
-	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) { return tool.run(work, params.Arguments) })
+	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
+		if out, f := omniPersonalCaller(work, params.Name, params.Arguments, params.Meta); out != nil || f != nil {
+			return out, f
+		}
+		return tool.run(work, params.Arguments)
+	})
 	s.after = nil
 	for _, fn := range after {
 		fn(e.App)

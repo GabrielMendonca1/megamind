@@ -109,7 +109,7 @@ func (b *broker) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, uri := range in.Redirects {
-		if !b.redirects[uri] {
+		if !b.redirectAllowed(uri) {
 			oauthErrorReason(w, 400, "invalid_redirect_uri", "register:redirect_not_allowed")
 			return
 		}
@@ -236,7 +236,7 @@ func (b *broker) token(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *broker) redeem(ctx context.Context, client, code, redirectURI, verifier string) (tokens, error) {
-	if !secretPattern.MatchString(code) || !verifierPattern.MatchString(verifier) || !b.redirects[redirectURI] {
+	if !secretPattern.MatchString(code) || !verifierPattern.MatchString(verifier) || !b.redirectAllowed(redirectURI) {
 		return tokens{}, invalidGrant
 	}
 	tx, err := b.db.BeginTx(ctx, nil)
@@ -309,6 +309,12 @@ func (b *broker) rotate(ctx context.Context, client, secret string) (tokens, err
 		return tokens{}, refreshLimited
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE tokens SET used=1,expires=MIN(expires,?) WHERE hash=?`, now.Add(7*24*time.Hour).Unix(), digest(secret)); err != nil {
+		return tokens{}, err
+	}
+	// The connection lasts while it is used: each refresh extends the grant,
+	// so the Duet never has to connect again just because time passed.
+	expires = max(expires, now.Add(refreshTTL).Unix())
+	if _, err = tx.ExecContext(ctx, `UPDATE grants SET expires=? WHERE id=?`, expires, grant); err != nil {
 		return tokens{}, err
 	}
 	out, err := issue(ctx, tx, grant, true, now, expires)

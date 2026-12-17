@@ -12,4 +12,5 @@
 {{if eq .Retry "queued"}}<p>Nova tentativa iniciada.</p>{{else if eq .Retry "wait"}}<p>Uma tentativa foi feita há pouco. Aguarde alguns segundos antes de tentar de novo.</p>{{end}}
 </section>{{end}}{{end}}
 {{define "syncRetry"}}<form method="post" action="/companies/{{.Slug}}/members/{{.Actor}}/sync">{{if .Sync.Joined}}<input type="hidden" name="joined" value="1">{{end}}<button>Tentar agora</button></form>{{end}}
-{{define "memberSync"}}{{if eq .SyncState "ready"}} — acesso confirmado{{else if eq .SyncState "pending"}} — aceito, aguardando a equipe{{else if eq .SyncState "link_required"}} — aceito, precisa vincular perfil anterior{{else if eq .SyncState "failed"}} — aceito, a equipe ainda não confirmou (nova tentativa automática){{end}}{{end}}
+{{define "memberSync"}} — {{template "syncLabel" .}}{{end}}
+{{define "syncLabel"}}{{if eq .SyncState "ready"}}acesso confirmado{{else if eq .SyncState "pending"}}aceito, aguardando a equipe{{else if eq .SyncState "link_required"}}aceito, precisa vincular perfil anterior{{else if eq .SyncState "failed"}}aceito, a equipe ainda não confirmou (nova tentativa automática){{end}}{{end}}

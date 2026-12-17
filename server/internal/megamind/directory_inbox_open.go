@@ -77,14 +77,20 @@ func directoryLatestDesktop(app core.App, owner, device string, now time.Time) *
 // Return handled when the recipient has a v2 desktop, even if its prefs or
 // backoff prevent queueing. Never substitute a path-bearing command for it.
 func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id string, handled bool, err error) {
+	// Defense in depth: never auto-open an Agent for a guest-origin request.
+	if item.GetString("from_role") == "guest" {
+		return "", directoryInboxOpenEnabled(), nil
+	}
+	return directoryQueueInboxOpenFor(tx, item.GetString("to_value"), item.GetString("project"), omniSpawnTitle(item), item.Id, now)
+}
+
+// directoryQueueInboxOpenFor asks one of owner's desktops to open a session in
+// project (home when unscoped) for the item itemID. Only a desktop that maps
+// the project is asked: the session opens where the project is.
+func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID string, now time.Time) (id string, handled bool, err error) {
 	if !directoryInboxOpenEnabled() {
 		return "", false, nil
 	}
-	// Defense in depth: never auto-open an Agent for a guest-origin request.
-	if item.GetString("from_role") == "guest" {
-		return "", true, nil
-	}
-	owner, project := item.GetString("to_value"), item.GetString("project")
 	target := "home"
 	if !omniUnscopedProject(project) {
 		if !directoryProjectID.MatchString(project) {
@@ -92,7 +98,7 @@ func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id 
 		}
 		target = "project:" + project
 	}
-	p := dbx.Params{"actor": owner, "target": target, "now": omniDate(now), "settle": omniDate(now.Add(-omniSpawnSettle)), "retry": omniDate(now.Add(-omniSpawnRetry)), "item": item.Id}
+	p := dbx.Params{"actor": owner, "target": target, "now": omniDate(now), "settle": omniDate(now.Add(-omniSpawnSettle)), "retry": omniDate(now.Add(-omniSpawnRetry)), "item": itemID}
 	var busy int
 	if err := tx.DB().NewQuery(`SELECT count(*) FROM mm_device_commands WHERE actor={:actor} AND kind='inbox_open' AND json_extract(args,'$.target')={:target} AND session_id='' AND ((status IN ('queued','running') AND expires_at>{:now}) OR (status='done' AND acked_at>{:settle}))`).Bind(p).Row(&busy); err != nil {
 		return "", true, err
@@ -110,7 +116,7 @@ func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id 
 			continue
 		}
 		seen[deviceID] = true
-		if !directoryAdvertises(a) {
+		if !directoryAdvertises(a) || !omniDesktopMapsProject(a, target) {
 			continue
 		}
 		d, err := tx.FindRecordById("mm_devices", deviceID)
@@ -148,7 +154,7 @@ func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id 
 		cmd.Set("actor", owner)
 		cmd.Set("device", deviceID)
 		cmd.Set("kind", directoryInboxOpen)
-		cmd.Set("args", map[string]any{"v": 2, "harness": "pi", "target": target, "title": omniSpawnTitle(item), "inbox_item": item.Id})
+		cmd.Set("args", map[string]any{"v": 2, "harness": "pi", "target": target, "title": title, "inbox_item": itemID})
 		cmd.Set("status", "queued")
 		cmd.Set("created", now)
 		cmd.Set("available_at", now)

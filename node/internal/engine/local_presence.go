@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"megamind/node/internal/labels"
 	"net/url"
 	"os"
@@ -51,6 +52,12 @@ type LocalSend struct {
 type LocalSent struct {
 	ID    string `json:"id"`
 	State string `json:"state"`
+	// To is the session that got the message when the addressed one had
+	// ended (its heir in the same project); empty when it went where sent.
+	To      string `json:"to_session_id,omitempty"`
+	Project string `json:"project_id,omitempty"`
+	// Command is the launch that opens a session for it (state "opening").
+	Command string `json:"command_id,omitempty"`
 }
 type LocalControl struct {
 	Kind      string `json:"kind"`
@@ -70,7 +77,14 @@ type LocalInboxItem struct {
 	Control     *LocalControl `json:"control,omitempty"`
 	// Label is built by mm (see package labels); clients print it as is.
 	Label string `json:"label,omitempty"`
-	seq   uint64
+	// Task marks the launch prompt of a session mm started (session_lineage.go).
+	Task *LocalTask `json:"task,omitempty"`
+	seq  uint64
+}
+
+// LocalTask is the origin of a launch prompt.
+type LocalTask struct {
+	Company string `json:"company,omitempty"`
 }
 type LocalInboxPage struct {
 	Items  []LocalInboxItem `json:"items"`
@@ -134,12 +148,23 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 		return LocalSent{}, ErrLocalSecret
 	}
 	from, to, err := e.localPair(ctx, in.From, in.To)
+	heir := false
+	if errors.Is(err, ErrSessionNotFound) && from != nil {
+		// The addressed session ended: its heir in the same project, never
+		// a session of another project (local_heir.go).
+		to, err = e.localHeir(in.To, in.From)
+		heir = to != nil
+		if ended, known := e.endedLocal(in.To); errors.Is(err, ErrSessionNotFound) && known {
+			// No heir: open one in that project, visible (launchAgent).
+			return e.openForEnded(ctx, from, in, ended)
+		}
+	}
 	if err != nil {
 		return LocalSent{}, err
 	}
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if e.sessions.all[in.From] != from || e.sessions.all[in.To] != to {
+	if e.sessions.all[in.From] != from || e.sessions.all[to.in.ID] != to {
 		return LocalSent{}, ErrSessionNotFound
 	}
 	if len(to.inbox) >= maxLocalPending {
@@ -154,7 +179,11 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	if to.waiting > 0 {
 		state = "delivered"
 	}
-	return LocalSent{ID: id, State: state}, nil
+	sent := LocalSent{ID: id, State: state}
+	if heir {
+		sent.To, sent.Project = to.in.ID, to.project
+	}
+	return sent, nil
 }
 func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Duration) (LocalInboxPage, error) {
 	s, err := e.findSession(ctx, id)
@@ -197,7 +226,9 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 			items := make([]LocalInboxItem, min(len(s.inbox)-first, localPageSize))
 			copy(items, s.inbox[first:])
 			for i := range items {
-				if items[i].Control == nil {
+				if items[i].Task != nil {
+					items[i].Label = taskLabel(items[i])
+				} else if items[i].Control == nil && items[i].FromHarness != "owner" {
 					items[i].Label = labels.Local(items[i].ID, items[i].FromLabel, items[i].FromHarness, items[i].From, items[i].ReplyTo, items[i].Ask)
 				}
 			}
@@ -320,6 +351,7 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 		return ErrSessionNotFound
 	}
 	s.transcript = append(make([]TranscriptTurn, 0, len(turns)), turns...)
+	e.noteTranscriptLocked(s)
 	return nil
 }
 
@@ -333,11 +365,7 @@ func transcriptExcerpt(turns []TranscriptTurn, limit int) LocalTranscriptResult 
 	if limit < -1 {
 		excerpt[0].Text = clipChars(excerpt[0].Text, utf8.RuneCountInString(excerpt[0].Text)+limit+1)
 	}
-	lines := make([]string, len(excerpt))
-	for i, turn := range excerpt {
-		lines[i] = turn.Text
-	}
-	return LocalTranscriptResult{Turns: excerpt, Text: strings.Join(lines, "\n")}
+	return LocalTranscriptResult{Turns: excerpt, Text: transcriptLines(excerpt)}
 }
 
 type localTranscript struct {
@@ -361,12 +389,12 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 		return LocalTranscriptResult{}, err
 	}
 	e.sessions.mu.Lock()
-	if e.sessions.all[in.From] != from || e.sessions.all[in.To] != to {
+	if e.sessions.all[in.From] != from || e.sessions.all[to.in.ID] != to {
 		e.sessions.mu.Unlock()
 		return LocalTranscriptResult{}, ErrSessionNotFound
 	}
-	if to.transcript != nil {
-		out := transcriptExcerpt(to.transcript, in.MaxChars)
+	if to.transcript != nil || len(to.received) > 0 {
+		out := transcriptExcerpt(e.sessionTurnsLocked(to), in.MaxChars)
 		e.sessions.mu.Unlock()
 		return out, nil
 	}

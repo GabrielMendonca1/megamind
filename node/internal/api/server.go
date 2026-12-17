@@ -194,6 +194,21 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, e.Status())
 	})
+	m.HandleFunc("GET /v1/integrations/duet", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		writeJSON(w, 200, e.DuetStatus(ctx))
+	})
+	m.HandleFunc("DELETE /v1/integrations/duet", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		st, err := e.DuetDisconnect(ctx)
+		out := map[string]any{"status": st}
+		if err != nil {
+			out["error"] = err.Error()
+		}
+		writeJSON(w, 200, out)
+	})
 	m.Handle("/mcp", &mcp.Server{
 		Local: mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
 		Companies: func() []string {
@@ -325,15 +340,6 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	m.HandleFunc("GET /v1/companies/{slug}/owner-consent", func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		url, err := e.OwnerConsentURL(r.PathValue("slug"), q.Get("origin"), q.Get("client"))
-		if err != nil {
-			fail(w, 404, "unavailable", err)
-			return
-		}
-		writeJSON(w, 200, map[string]string{"url": url})
-	})
 	result := func(w http.ResponseWriter, r *http.Request) {
 		var in remote.Result
 		if err := decode(r, &in); err != nil {

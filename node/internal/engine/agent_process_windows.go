@@ -85,3 +85,7 @@ func stopAgentTree(ctx context.Context, proc *os.Process, _ int) error {
 	}
 	return result
 }
+
+// terminateProcess: Windows has no polite signal for a console Agent of
+// another terminal; mm does not end it.
+func terminateProcess(int) error { return errOwnerCloseUnsupported }

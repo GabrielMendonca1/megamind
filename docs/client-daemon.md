@@ -67,11 +67,11 @@ The secrets are site refresh tokens and device bearers. They are stored in the O
 - The token is restored only when the request certainly did not reach the site: a failed dial or DNS lookup, or a 429.
 - Any other failure signs the account out.
 
-**Sync.** The daemon syncs once a minute, 5 s after a failure, and at once after a hub refusal. Each sync:
+**Sync.** The daemon normally syncs once a minute. After failures the loop backs off from 5 s to 1 min. Each company has a separate retry timer for failed enrollment or setup (transient error: 5 s to 5 min; other refusals: 1 min to 1 h). A directory state change resets that timer; an explicit sync may retry after 10 s. Each sync:
 1. reads `/api/me/companies`, which must validate;
 2. drops every device whose company left the list or changed `mcp_url` or `api_prefix`;
 3. writes `active.json`;
-4. enrolls new companies;
+4. enrolls eligible companies. A missing `sync_state` (old site) or `ready` allows enrollment. `pending` and `link_required` wait for the directory; `failed` waits for an explicit sync. This does not revoke existing devices;
 5. rewrites the Agent files and pushes dirty prefs;
 6. retries pending revocations.
 
@@ -168,8 +168,8 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 | `GET /v1/accounts` | – | `[{id, email, name, active, signed_in, companies}]`, the active account first. `signed_in` is false when the account must sign in again. `companies` counts the last company list. |
 | `POST /v1/account/switch` | `{"account": "<id>"}` | `200 StatusView`. `404 unknown_account`, `409 sign_in_required` (nothing changed), `502 switch_failed`. If only the sync after the switch fails, the answer is still `200` and the daemon retries. |
 | `POST /v1/shutdown` | – | `202 {"stopping": true}` |
-| `POST /v1/sync` | – | `200 [CompanyView]`, or `502` with the failure |
-| `GET /v1/companies` | – | `[CompanyView]`: `slug, name, role, origin, api_prefix, mcp_url, events_url, enrolled, user?, device_id?, config_path?, auto_open, base_folder?, projects{project_id: folder}, stream?`. `origin` is the HTTPS origin of `mcp_url`. `api_prefix`, `mcp_url` and `events_url` are the registered `/me/companies` values. |
+| `POST /v1/sync` | – | `200 [CompanyView]`, or `502` with the failure. Requests an explicit sync; `pending` and `link_required` are not enrollment failures. |
+| `GET /v1/companies` | – | `[CompanyView]`: `slug, name, role, origin, api_prefix, mcp_url, events_url, enrolled, user?, device_id?, config_path?, auto_open, base_folder?, projects{project_id: folder}, stream?, sync_error?, directory_state?`. The last field is the known `sync_state` from the site (`ready`, `pending`, `link_required`, `failed`), omitted with older sites. This endpoint reads cached state. `origin` is the HTTPS origin of `mcp_url`. `api_prefix`, `mcp_url` and `events_url` are the registered `/me/companies` values. |
 | `PUT /v1/companies/{slug}/prefs` | `{"auto_open"?: "projects"|"all"|"off", "base_folder"?: "<abs path>"|"", "scan_roots"?: ["<abs path>"]}` | `200 [CompanyView]`. Pushes §7 prefs. `""` clears the base folder; `[]` clears the company’s extra scan roots. |
 | `GET /v1/companies/{slug}/projects` | – | `[{id, title, repos[], source?, repo_keys[]?, folder?}]`. The hub catalog (`projects_list`, hidden projects dropped) joined with the local map. |
 | `PUT /v1/companies/{slug}/projects/{project}/folder` | `{"folder": "<abs path>"}` | `200 {"folder": "<canonical>"}`. The folder must be an existing local directory and must not belong to another company. |
@@ -179,7 +179,6 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 | `GET /v1/companies/{slug}/spaces[?project=]`, `…/spaces/{id}` | – | Company-visible shared spaces with members and live project agents (`spaces_v1`). |
 | `POST …/spaces`, `POST …/spaces/{id}/join`, `POST …/spaces/{id}/leave`, `DELETE …/spaces/{id}` | Create: `{"project","name","branch"}`; otherwise none | `200 {id}`; requires `Megamind-Account`. See [JSON examples](../REPORT-mm-chat.md). |
 | `POST /v1/companies/{slug}/rotate` | – | `200 {"rotated": true}` |
-| `GET /v1/companies/{slug}/owner-consent?origin=<https origin>[&client=<id>]` | – | `200 {"url": "https://<origin>/static/owner-consent[?client=…]"}`. Only for a company of the active account, only when `origin` is exactly its HTTPS origin, otherwise `404`. The caller opens the URL. |
 | `POST /v1/device-commands/{id}/result` | `{"ok": bool, "terminal_handle"?: string, "error_code"?: string}` | `204`, or `404` when no command waits |
 | `POST /v1/inbox-open/{id}/result` | same | the same route under its first name |
 | `GET /v1/onboard/plan?company=<slug>` | – | `200 OnboardPlan`; `company` is optional. |
@@ -221,6 +220,8 @@ For `inbox_open` the App starts `pi` in `cwd` with `env`. For `device_command` i
 mm login [--site URL] [--no-browser]
 mm status [--json]
 mm companies [--json]
+mm doctor [--company SLUG] [--json]
+mm sync [--company SLUG] [--json]
 mm map [--company SLUG] PROJECT FOLDER | --remove PROJECT | --base FOLDER
 mm onboard [--company SLUG] [--json] [--yes] [--scan-root DIR ...] | --undo PLAN_ID
 mm onboard approve PLAN_ID
@@ -233,6 +234,7 @@ mm stop
 mm version
 ```
 
+- `mm doctor` reads the local state. `mm sync` requests a sync first and adds a `sync` result. `--company` filters the report, not the sync. Both return a state and next action (exit 0 for `personal` or `ready`, 2 for a valid not-ready report). A `ready` company needs a running daemon, an enrolled device and a live `sse` stream. An explicit `link_required` or `failed` directory state overrides a stale device. See [node/README.md](../node/README.md) for the JSON fields. The local connection is not proof of another person's presence or a message delivery.
 - When a daemon owns the root, the CLI uses its local API.
 - Otherwise the CLI runs the engine in-process under the root lock. In that mode `mm companies` also syncs.
 - `mm onboard` scans home to depth four and the configured `scan_roots` recursively, subject to the scan limits. On Windows, home is `%USERPROFILE%` and `AppData` and `OneDrive*` under it are skipped. Repeat `--scan-root DIR` to replace the device-wide list. Cross-volume pairs are displayed but cannot move; a locked Windows move fails without stopping the others. The command prints each proposed move before asking once: `y` applies matches and listed moves, `k` maps in place, and `n` declines. Append listed `company/project` IDs to `y` or `k` to opt into those clones. `--yes` accepts the displayed matches and moves without cloning; `--json` writes just the plan to stdout.

@@ -692,6 +692,12 @@ func TestOmniV8AwaitFailsControlsWhenSessionCloses(t *testing.T) {
 					require.Equal(t, "done", status["status"])
 					continue
 				}
+				if id == closeID {
+					// The session ended: that is what the close asked for.
+					require.Equal(t, "done", status["status"])
+					require.Equal(t, map[string]any{"ok": true, "closed": true}, status["result"])
+					continue
+				}
 				require.Equal(t, "failed", status["status"])
 				require.Equal(t, map[string]any{"ok": false, "error_code": "session_closed"}, status["result"])
 			}

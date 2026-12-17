@@ -405,7 +405,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			}
 		}
 	}
-	var direct *core.Record
+	var direct, ownerCopy *core.Record
 	if toSession != "" {
 		if !omniUUID.MatchString(toSession) || partner == nil {
 			return nil, omniFail("invalid_request")
@@ -510,6 +510,16 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, omniFail("not_found") // never reply across channels
 		}
 		message.Set("reply_to", replyTo)
+		// A reply in a thread a personal session opened returns to that
+		// session: from the partner it asked, or from its own owner.
+		if row := omniLivePersonalSession(app, parent.GetString("author_session"), time.Now()); row != nil && direct == nil {
+			switch {
+			case partner != nil && row.GetString("owner") == partner.Id:
+				direct = row
+			case row.GetString("owner") == author.user.Id && row.GetString("session_id") != author.session:
+				ownerCopy = row
+			}
+		}
 	}
 	omniStoreV7Metadata(message, author.v7)
 	if partner != nil && direct == nil {
@@ -533,6 +543,11 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		return omniChatResponse(app, message, []map[string]any{}), nil
 	}
 	woken, err := omniChatWake(app, message, author, partner, mentions, direct)
+	if err == nil && ownerCopy != nil {
+		// The owner's own answer in the thread also reaches the personal
+		// session that opened it.
+		_, err = omniChatWake(app, message, author, author.user, nil, ownerCopy)
+	}
 	if err != nil {
 		return nil, omniCommandError(err)
 	}
@@ -572,6 +587,8 @@ func omniChatResponse(app core.App, message *core.Record, woken []map[string]any
 			now := time.Now()
 			a, _ := omniFindPersonSession(app, message, wake.GetString("recipient"), "chat", wake.Id, now)
 			delivery = omniPersonDelivery(a, now)
+		} else if err == nil {
+			omniWithHeldReason(app, delivery, wake.GetString("recipient"), message.GetString("project"))
 		}
 	}
 	return map[string]any{"message_id": message.Id, "channel": message.GetString("channel"),
@@ -665,9 +682,21 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 		}
 		a := direct
 		if a == nil {
-			if partner != nil {
+			switch {
+			case !omniStrictAddressing():
+				if partner != nil {
+					a, err = omniFindPersonSession(app, message, target.Id, "chat", "", now)
+				} else {
+					a, err = omniFindInboxSession(app, target.Id, message.GetString("project"), now)
+				}
+			case partner == nil && !digest && message.GetString("channel") == omniChatChannel() && omniUnscopedProject(message.GetString("project")):
+				// A mention in the company channel without a project is a
+				// notice in the app: no session of any project takes it.
+			case partner != nil || !digest:
+				// A direct message or a mention: the person's session in the
+				// message's project, by the same rule as every person item.
 				a, err = omniFindPersonSession(app, message, target.Id, "chat", "", now)
-			} else {
+			default:
 				a, err = omniFindInboxSession(app, target.Id, message.GetString("project"), now)
 			}
 			if err != nil {
@@ -679,7 +708,9 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 			}
 			continue
 		}
-		if digest && a == nil {
+		if digest && (a == nil || omniStrictAddressing() && !omniCollab(app)) {
+			// Channel traffic never enters a session's conversation; only a
+			// session that follows the task gets a status line (below).
 			continue
 		}
 		if digest && omniCollab(app) {
@@ -972,7 +1003,12 @@ func omniChatInboxEntries(app core.App, agent *core.Record, elected func(string,
 		}
 		recipient := "recipient = {:o}"
 		if !desktop {
+			// A mention reaches the session it was bound to, or one of the
+			// project; one without a project stays a notice in the app.
 			recipient += " AND m.channel = {:channel}"
+			if omniStrictAddressing() {
+				recipient += " AND m.project NOT IN ('', 'unscoped') AND (session = '' OR session = {:s})"
+			}
 		}
 		branches = append(branches, recipient+election,
 			"recipient = '' AND explicit = false AND digest = false AND "+omniLegacyChatRecipient+election)
@@ -1020,6 +1056,11 @@ func omniChatInboxEntries(app core.App, agent *core.Record, elected func(string,
 			switch {
 			case wake.GetBool("digest"):
 				omniInboxDestination(item, "channel", "#"+message.GetString("channel"), message.GetString("project"), true)
+				if !omniChatIsDesktop(agent) && omniStrictAddressing() {
+					// A followed task's channel traffic is a short status
+					// line in the session, never the whole post.
+					omniStatusLine(item)
+				}
 			case wake.GetString("recipient") != "" || !wake.GetBool("explicit"):
 				omniInboxDestination(item, "actor", omniAddress("actor", owner), message.GetString("project"), true)
 			default:
@@ -1027,6 +1068,10 @@ func omniChatInboxEntries(app core.App, agent *core.Record, elected func(string,
 			}
 			if wake.GetBool("digest") || !wake.GetBool("explicit") && wake.GetString("recipient") != "" {
 				item["chat_kind"] = "channel"
+			}
+			if desktop && wake.GetString("recipient") != "" {
+				// The app shows a notice; the agent session has the text.
+				omniDesktopNotice(app, item, wake.GetString("session"))
 			}
 			if !omniChatIsDesktop(agent) && message.GetString("channel") != omniChatChannel() {
 				if err := omniPersonWakeProjection(app, item, message, owner, session); err != nil {
@@ -1423,4 +1468,33 @@ func omniChatExpire(app core.App) {
 	_, _ = app.DB().NewQuery(`DELETE FROM mm_chat_messages WHERE ` + omniChatExpirySQL + `
   AND (attachments IS NULL OR attachments = '' OR attachments = '[]')`).Bind(p).Execute()
 	_, _ = app.DB().NewQuery(`DELETE FROM mm_chat_wakes WHERE NOT EXISTS (SELECT 1 FROM mm_chat_messages m WHERE m.id = mm_chat_wakes.message)`).Execute()
+}
+
+// omniStatusLineRunes bounds the status line a following session gets for a
+// channel post.
+const omniStatusLineRunes = 160
+
+func omniStatusLine(item map[string]any) {
+	item["status_line"] = true
+	body, _ := item["body"].(string)
+	body = strings.Join(strings.Fields(body), " ")
+	if runes := []rune(body); len(runes) > omniStatusLineRunes {
+		body = string(runes[:omniStatusLineRunes]) + "…"
+	}
+	item["body"] = body
+	delete(item, "parts")
+	delete(item, "attachments")
+}
+
+// omniLivePersonalSession is the personal session identity session, while it
+// still receives replies (omniDeadAgentSession).
+func omniLivePersonalSession(app core.App, session string, now time.Time) *core.Record {
+	if session == "" {
+		return nil
+	}
+	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	if err != nil || !omniPersonalSessionRow(a) || omniDeadAgentSession(app, a, now) {
+		return nil
+	}
+	return a
 }

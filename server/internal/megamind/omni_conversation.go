@@ -141,6 +141,13 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 	if s.v7 != nil && s.v7.room != "" {
 		project = s.v7.room
 	}
+	if explicit := omniArgString(args, "project_id"); explicit != "" && s.v7 == nil {
+		// Set by v8 send for a person (omniPersonProjectArg); home is none.
+		project = explicit
+		if explicit == omniHomeProject {
+			project = ""
+		}
+	}
 	if agent.GetBool("hidden") {
 		project = ""
 	}
@@ -236,6 +243,10 @@ func omniSendWoke(app core.App, item any, target *omniTarget, project string, no
 	}
 	if target.kind == "device" {
 		return omniWoke(omniDeviceSession(app, target.deviceID, project, now, stamped, stamped), now)
+	}
+	if delivery, _ := payload["delivery"].(map[string]any); omniArgString(delivery, "session_id") != "" && omniArgString(delivery, "session_id") != target.agent.GetString("session_id") {
+		// An ended session's item went to its heir: report where it went.
+		return omniDeliveryWoke(payload)
 	}
 	return omniWoke(target.agent, now)
 }
@@ -453,13 +464,20 @@ func omniToolRead(s omniScope, args map[string]any) (any, *omniFailure) {
 					item[field] = v
 				}
 			}
-			omniWithLabelFields(s.app, item, entry)
+			omniWithLabelFields(s.app, item, entry, s.user.Id)
 			if omniArgReadKinds(args["kinds"]) && entry["chat_kind"] == "channel" {
 				item["kind"] = "channel"
 			}
 			items = append(items, item)
 			receipt = append(receipt, omniReceiptItem(entry))
 			ids = append(ids, entry["id"])
+		}
+	}
+	if confirmed && len(ids) > 0 && s.device.GetString("source") == "oauth" {
+		// The Duet reads through the broker, which only returns the cursor
+		// to the client: what it was given counts as read.
+		if _, f := omniToolAcknowledge(s, map[string]any{"session_id": session, "ids": ids}); f != nil {
+			s.app.Logger().Warn("omni oauth read ack failed", "session_id", session, "error", f.Code)
 		}
 	}
 	if !confirmed {
@@ -574,7 +592,19 @@ func omniReadSessionThread(s omniScope, self, other string, limit int, since str
 	if f != nil {
 		return nil, f
 	}
+	oauthReader := s.device.GetString("source") == "oauth"
 	for _, r := range messages {
+		if oauthReader && r.GetString("to_kind") == "session" && r.GetString("to_value") == self && r.GetDateTime("acked_at").IsZero() {
+			// What the Duet reads through the broker is read.
+			now := time.Now()
+			r.Set("acked_at", now)
+			if r.GetDateTime("delivered_at").IsZero() {
+				r.Set("delivered_at", now)
+			}
+			if err := s.app.Save(r); err != nil {
+				return nil, omniFail("upstream_unavailable")
+			}
+		}
 		at := r.GetDateTime("created").Time()
 		entries = append(entries, entry{at, delivery(omniWithSender(map[string]any{"id": r.Id, "kind": "message",
 			"from": omniFrom("agent", omniHandleOfSession(s.app, r.GetString("from_session")), r.GetString("from_label"), r.GetString("from_session"), r.GetString("project")),

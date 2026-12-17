@@ -51,7 +51,7 @@ func omniRouting(app core.App) (omniRoutingMode, error) {
 }
 
 func omniFeatures(app core.App) []string {
-	features := append(append([]string{}, omniCommsFeatures...), "inbox_cursor")
+	features := append(append([]string{}, omniCommsFeatures...), "inbox_cursor", omniEventsFeature)
 	if omniHumanComposerEnabled() {
 		features = append(features, "human_composer")
 	}
@@ -66,6 +66,9 @@ func omniFeatures(app core.App) []string {
 		if omniV7Env("hidden_sessions") {
 			features = append(features, "hidden_sessions")
 		}
+	}
+	if spaceSessionsEnabled() {
+		features = append(features, spaceSessionsFeature)
 	}
 	return append(features, directoryFeatures(app)...)
 }

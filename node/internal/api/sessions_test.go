@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -442,7 +441,7 @@ func TestPublishedTranscriptReplacesSnapshot(t *testing.T) {
 	if err := c.Do(ctx, "POST", "/v1/local/transcript", req, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Text != "ábcd" || len(out.Turns) != 1 || out.Turns[0].Role != "assistant" || out.Turns[0].At != at || out.Turns[0].Text != "ábcd" {
+	if out.Text != "assistant: ábcd" || len(out.Turns) != 1 || out.Turns[0].Role != "assistant" || out.Turns[0].At != at || out.Turns[0].Text != "ábcd" {
 		t.Fatalf("excerpt: %+v", out)
 	}
 	sessionCall(t, c, "PUT", path, map[string]any{"turns": []any{}}, nil)
@@ -667,8 +666,7 @@ func TestSessionInvalidatedBeforeLogoutOrCredentialReplacement(t *testing.T) {
 
 func TestAccountSwitchClosesMappedAndSoloSessions(t *testing.T) {
 	const other = "acc_bbbbbbbbbbbbbbbbbbbb"
-	var lost *lostHelloResponse
-	c, _, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) { lost = simulateLostHello(opt, sessionB, io.ErrUnexpectedEOF) })
+	c, _, hub, _ := start(t)
 	hub.Lock(func() { hub.Members[other] = []string{"lumen"} })
 	cwd := t.TempDir()
 	signInMappedSession(t, c, cwd)
@@ -698,8 +696,8 @@ func TestAccountSwitchClosesMappedAndSoloSessions(t *testing.T) {
 	mapSessionProject(t, c, other, "site", cwd)
 	openSession(t, c, sessionA, cwd, "pi", os.Getpid())
 	openSession(t, c, sessionB, t.TempDir(), "pi", os.Getpid())
-	lost.next.Store(true)
-	callLazyFixture(t, c, "status", map[string]any{"session_id": sessionB}, true)
+	// The solo session calls the hub as the device and leaves no presence.
+	callLazyFixture(t, c, "status", map[string]any{"session_id": sessionB}, false)
 	sessionCall(t, c, "POST", "/v1/account/switch", map[string]string{"account": acc}, nil)
 	for _, id := range []string{sessionA, sessionB} {
 		sessionError(t, c.Do(context.Background(), "GET", "/v1/sessions/"+id, nil, nil), 404, "not_found")
@@ -723,8 +721,8 @@ func TestAccountSwitchClosesMappedAndSoloSessions(t *testing.T) {
 				t.Error("forwarded stale session to hub")
 			}
 		}
-		if !byes[sessionA] || !byes[sessionB] {
-			t.Errorf("missing bye to the previous account: %v", byes)
+		if !byes[sessionA] || byes[sessionB] {
+			t.Errorf("byes to the previous account: %v (want the mapped session only)", byes)
 		}
 	})
 }

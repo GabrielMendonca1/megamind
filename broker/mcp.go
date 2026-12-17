@@ -58,7 +58,7 @@ func (b *broker) mcp(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if version := r.Header.Get("MCP-Protocol-Version"); version != "" && version != newProtocol && version != oldProtocol {
+	if version := r.Header.Get("MCP-Protocol-Version"); version != "" && version != newProtocol && version != oldProtocol && version != modernProtocol {
 		http.Error(w, "Unsupported MCP protocol version", 400)
 		return
 	}
@@ -88,6 +88,10 @@ func (b *broker) mcp(w http.ResponseWriter, r *http.Request) {
 		rpcError(w, nil, -32600, "Invalid Request")
 		return
 	}
+	if modernRequest(r, rpc) {
+		b.mcpModern(w, r, rpc, grant, conn)
+		return
+	}
 	switch rpc.Method {
 	case "initialize":
 		var p struct {
@@ -113,64 +117,78 @@ func (b *broker) mcp(w http.ResponseWriter, r *http.Request) {
 			}
 			cancel()
 		}
-		rpcResult(w, rpc.ID, map[string]any{"protocolVersion": p.Version, "capabilities": capabilities, "serverInfo": info})
+		result := map[string]any{"protocolVersion": p.Version, "capabilities": capabilities, "serverInfo": info}
+		if !conn.personal {
+			result["instructions"] = ownerVoiceInstructions
+		}
+		rpcResult(w, rpc.ID, result)
 	case "ping":
 		rpcResult(w, rpc.ID, map[string]any{})
 	case "tools/list", "tools/call":
-		if rpc.Method == "tools/call" {
-			var call callParams
-			if decodeValue(rpc.Params, &call) != nil || call.Name == "" {
-				rpcError(w, rpc.ID, -32602, "Invalid params")
-				return
-			}
-			personalTool := isPersonalTool(call.Name)
-			remoteTool := isRemoteTool(call.Name) || whatsappTools[call.Name] != ""
-			if personalTool != conn.personal || (conn.personal && !remoteTool) {
-				rpcResult(w, rpc.ID, textResult("Ferramenta desconhecida.", true))
-				return
-			}
-			if remoteTool {
-				// SSH calls outlive the normal short MCP request budget. Only this
-				// explicit dispatch receives the longer response deadline.
-				budget := maxExecTimeout + 30*time.Second
-				ctx, cancel := context.WithTimeout(r.Context(), budget)
-				defer cancel()
-				companies, err := b.linkedCompanies(ctx, grant)
-				if err != nil {
-					rpcError(w, rpc.ID, -32603, "Internal error")
-					return
-				}
-				_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget + 5*time.Second))
-				if whatsappTools[call.Name] != "" {
-					var raw struct {
-						Arguments json.RawMessage `json:"arguments"`
-					}
-					if json.Unmarshal(rpc.Params, &raw) != nil || string(raw.Arguments) == "null" {
-						rpcResult(w, rpc.ID, textResult(errWAArgs.Error(), true))
-						return
-					}
-					b.whatsappCall(ctx, w, rpc.ID, grant, companies, call)
-				} else {
-					rpcResult(w, rpc.ID, b.remoteCall(ctx, grant, companies, call))
-				}
-				return
-			}
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
-		defer cancel()
-		companies, err := b.linkedCompanies(ctx, grant)
-		if err != nil {
-			rpcError(w, rpc.ID, -32603, "Internal error")
-			return
-		}
-		if rpc.Method == "tools/list" {
-			b.listTools(ctx, w, rpc.ID, grant, companies)
-			return
-		}
-		b.callTool(ctx, w, rpc, grant, companies)
+		b.mcpTools(w, r, rpc, grant, conn)
 	default:
 		rpcError(w, rpc.ID, -32601, "Method not found")
 	}
+}
+
+// mcpTools answers tools/list and tools/call on either protocol era.
+func (b *broker) mcpTools(w http.ResponseWriter, r *http.Request, rpc rpcRequest, grant string, conn connector) {
+	if rpc.Method == "tools/call" {
+		var call callParams
+		if decodeValue(rpc.Params, &call) != nil || call.Name == "" {
+			rpcError(w, rpc.ID, -32602, "Invalid params")
+			return
+		}
+		personalTool := isPersonalTool(call.Name)
+		remoteTool := isRemoteTool(call.Name) || whatsappTools[call.Name] != ""
+		if personalTool != conn.personal || (conn.personal && !remoteTool) {
+			rpcResult(w, rpc.ID, textResult("Ferramenta desconhecida.", true))
+			return
+		}
+		if call.Name == awaitToolName {
+			// A held call: its own deadline, up to awaitMax (events.go).
+			b.awaitEvent(w, r, rpc.ID, grant, call.Arguments)
+			return
+		}
+		if remoteTool {
+			// SSH calls outlive the normal short MCP request budget. Only this
+			// explicit dispatch receives the longer response deadline.
+			budget := maxExecTimeout + 30*time.Second
+			ctx, cancel := context.WithTimeout(r.Context(), budget)
+			defer cancel()
+			companies, err := b.linkedCompanies(ctx, grant)
+			if err != nil {
+				rpcError(w, rpc.ID, -32603, "Internal error")
+				return
+			}
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(budget + 5*time.Second))
+			if whatsappTools[call.Name] != "" {
+				var raw struct {
+					Arguments json.RawMessage `json:"arguments"`
+				}
+				if json.Unmarshal(rpc.Params, &raw) != nil || string(raw.Arguments) == "null" {
+					rpcResult(w, rpc.ID, textResult(errWAArgs.Error(), true))
+					return
+				}
+				b.whatsappCall(ctx, w, rpc.ID, grant, companies, call)
+			} else {
+				rpcResult(w, rpc.ID, b.remoteCall(ctx, grant, companies, call))
+			}
+			return
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
+	defer cancel()
+	companies, err := b.linkedCompanies(ctx, grant)
+	if err != nil {
+		rpcError(w, rpc.ID, -32603, "Internal error")
+		return
+	}
+	if rpc.Method == "tools/list" {
+		b.listTools(ctx, w, rpc.ID, grant, companies)
+		return
+	}
+	b.callTool(ctx, w, rpc, grant, companies)
 }
 
 func rpcResult(w http.ResponseWriter, id json.RawMessage, result any) {
@@ -237,10 +255,18 @@ func readHubToolError(result map[string]any, prefix string) (hubToolError, bool)
 	}
 	first, _ := blocks[0].(map[string]any)
 	text, _ := first["text"].(string)
+	type fix struct {
+		Field    string   `json:"field"`
+		Expected string   `json:"expected"`
+		Hint     string   `json:"hint"`
+		Allowed  []string `json:"allowed"`
+	}
 	var envelope struct {
 		Error struct {
 			Code    string  `json:"code"`
 			Message *string `json:"message"`
+			fix
+			Detail json.RawMessage `json:"detail"`
 		} `json:"error"`
 	}
 	if first["type"] != "text" || json.Unmarshal([]byte(text), &envelope) != nil || envelope.Error.Message == nil {
@@ -254,6 +280,20 @@ func readHubToolError(result map[string]any, prefix string) (hubToolError, bool)
 	problem := hubToolError{Code: code, Message: sanitizeHubToolMessage(*envelope.Error.Message)}
 	if problem.Message == "" {
 		problem.Message = fallback
+	}
+	// Say what to pass: the field, what it accepts, the allowed next states.
+	var detail fix
+	_ = json.Unmarshal(envelope.Error.Detail, &detail) // a free-text detail is not shown
+	for _, f := range []fix{envelope.Error.fix, detail} {
+		if f.Field != "" && f.Expected != "" && !strings.Contains(problem.Message, f.Expected) {
+			problem.Message += " Campo " + sanitizeHubToolMessage(f.Field) + ": " + sanitizeHubToolMessage(f.Expected) + "."
+		}
+		if len(f.Allowed) > 0 && !strings.Contains(problem.Message, "Allowed") {
+			problem.Message += " Permitidos: " + sanitizeHubToolMessage(strings.Join(f.Allowed, ", ")) + "."
+		}
+		if f.Hint != "" && !strings.Contains(problem.Message, f.Hint) {
+			problem.Message += " " + sanitizeHubToolMessage(f.Hint)
+		}
 	}
 	// Bound the displayed error, including the optional company and code.
 	limit := 300 - len([]rune(prefix+problem.Code+" — "))

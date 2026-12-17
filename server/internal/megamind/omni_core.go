@@ -152,7 +152,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 		sessions := []map[string]any{}
 		appOnline := false
 		for _, agent := range sessionsByOwner[user.Id] {
-			if agent.GetBool("hidden") && user.Id != s.user.Id {
+			if agent.GetBool("hidden") && user.Id != s.user.Id || omniImplicit(agent) {
 				continue
 			}
 			if omniChatIsDesktop(agent) {

@@ -36,6 +36,10 @@ There are no dependencies outside the Go standard library. Every target builds w
 
 ## Use
 
+One account, the same as the site: `mm login` is the only sign-in, and `mm`
+alone prints the account, companies, integrations and the next step in one
+line ([docs/conta.md](../docs/conta.md)).
+
 ```sh
 export MEGAMIND_DIRECTORY_URL=https://<site>
 mm daemon &          # local API, sync loop, inbox_open runners
@@ -46,6 +50,8 @@ mm sync              # sync now, retrying companies that wait on a schedule
 mm onboard           # preview folder matches and any moves, then confirm once
 mm map --company lumen site ~/src/site
 mm status
+mm integrations      # Duet, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
+mm integrations connect codex     # or disconnect; --json for the Desktop (docs/integrations-cli.md)
 mm setup             # MCP entry and delivery hooks of Claude Code, Codex, Gemini, Antigravity
 mm deliver --harness claude-code --event prompt   # what the hooks run
 mm accounts
@@ -62,6 +68,8 @@ mm stop              # POST /v1/shutdown
 | `MEGAMIND_HOME` | Root instead of `~/.config/megamind`, one per persona. |
 | `MEGAMIND_VAULT=file` | 0600 file vault instead of the Keychain, Credential Manager or Secret Service. |
 | `MEGAMIND_AGENT_COMMAND`, `MEGAMIND_AGENT_ARGS` | The headless Agent command. The default is `pi --mode rpc`. |
+| `MEGAMIND_DESK` | `off` starts Agents headless even with herdr-core; an absolute path names the `herdr-core` executable. |
+| `MEGAMIND_CHILD_IDLE_CLOSE` | How long a session opened for a task stays idle after delivering before mm closes it: `30m` (default), `45` (minutes) or `off`. |
 | `MEGAMIND_TEST_CA` | PEM roots trusted for HTTPS. Only builds with `-tags testing` read it; release builds ignore it. |
 
 **Company sync.** The site may add `sync_state` to each `/api/me/companies` row. mm enrolls a device only when it is absent or `ready`: `pending` and `link_required` wait without asking the hub, and `failed` is retried only by an explicit sync (`mm sync`, `POST /v1/sync`, sign-in). An enrolled device is kept whatever the state. A company whose enrollment or setup fails is retried on its own schedule (5 s doubling to 5 min after network errors and 5xx/429, 1 min doubling to 1 h after other refusals), so one blocked company does not keep the loop busy or delay the others; a change of `sync_state` retries at once.
@@ -149,11 +157,14 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 | `GET /v1/outbox`, `PUT /v1/outbox/settings`, `POST /v1/outbox/{id}/send`, `POST /v1/outbox/{id}/hold`, `DELETE /v1/outbox/{id}` | Auto-reply hold (`outbox_v1`): final `reply`/`task` results (`done`/`failed` + `result`) to requests from another person are held locally and auto-sent after 30 s unless held, edited or discarded. Changes emit `event: outbox {"company"}` on `/v1/events`. Replies to your own requests are never held. Held drafts persist in `outbox.json` (0600) and survive restarts. A final reply to a request that was never accepted is sent as `accepted` then the final status; any hub refusal returns `409 hub_rejected` and the draft stays held. |
 | `GET/POST …/spaces`, `GET/DELETE …/spaces/{id}`, `POST …/spaces/{id}/join` or `leave` | Shared project spaces (`spaces_v1`), membership and live activity. Prefix: `/v1/companies/{slug}`. All mutations require `Megamind-Account`. |
 | `POST /v1/companies/{slug}/rotate` | Rotates the device bearer |
-| `GET /v1/companies/{slug}/owner-consent?origin=…[&client=…]` | Returns `{"url"}` for `https://<company origin>/static/owner-consent`. Only for the exact HTTPS company origin. |
 | `POST /v1/device-commands/{id}/result` `{"ok", "terminal_handle"?, "error_code"?}` | The App's outcome for a device command it handled. `POST /v1/inbox-open/{id}/result` is the same route. |
 | `GET /v1/onboard/plan` and `POST /v1/onboard/apply` | Preview and apply [project onboarding](../docs/project-onboarding.md#2-mm-onboard-mm--local-api) |
 | `POST /v1/sessions/attach`, `GET /v1/sessions/{id}/deliveries`, `POST /v1/sessions/{id}/deliveries/ack` | Delivery into live sessions, with mm's labels ([amendment 10](../docs/mm-context-mcp.md#amendment-10-delivery-into-live-sessions-labels-local-starts-mm-030)) |
+| `POST /v1/sessions` `{…, "space"?}`, `GET /v1/sessions/{id}/space` | Optional Space link hint `"<company>:<space_id>"` (`MEGAMIND_SPACE` for `mm mcp`/`mm deliver`); the response and `GET …/space` carry `space: {state: none\|pending\|linked\|rejected, company?, space_id?, reason?}`. Never fails the registration. See [Space sessions](../docs/space-sessions.md) (`space_sessions_v1`; per hub in `GET /v1/companies[].features`). |
 | `POST /v1/local/sessions/start` | `session_start` in any local folder, without the hub |
+| `GET /v1/local/sessions` | `{items, recently_closed}`: each session with `origin_session_id`, `opened_by` (`person`, `session`, `hub`), `visibility` (`desktop`: a herdr-core terminal; `background`: headless; `other`: another terminal app), `terminal`, `activity` (`working`, `idle`, `done`), `idle_since`, `auto_close_at`, `kept` and `depth` (children follow their origin). Closed children carry `resume` (`pi --session <id>`). |
+| `POST /v1/local/sessions/{id}/close` `[{"from_session_id"}]` | Ends a session's Desk terminal or the headless Agent mm started. With `from_session_id` (the `local_close` tool) only the session's origin may close it (`403 not_your_child`); `409 not_closable` for sessions in other apps. |
+| `POST /v1/local/sessions/{id}/surface` | Stops a background (headless) session and returns `{session_id, cwd, argv}` to resume it in a tab |
 | `GET /v1/events[?handle=inbox_open,operator]` | SSE: `status`, `account`, `companies`, `agent_launched`, `onboard`, `chat` (refresh this account/company), and `inbox_open` / `device_command` (handlers only) |
 
 The prefs PUT and project-folder PUT/DELETE require `Megamind-Account` with
@@ -164,7 +175,9 @@ daemon or through a pane whose `MEGAMIND_ACCOUNT` is no longer active.
 
 - An App that subscribes with `?handle=inbox_open` receives `inbox_open` frames: `{id, company, account, target, title, inbox_item, cwd, config_path, env, expires_at}`. It opens the Agent and posts the result.
 - With `?handle=operator` (or a kind name such as `open`) it receives `device_command` frames for every other kind: `{id, kind, company, account, args, config_path, env, expires_at}`.
-- If no handler takes a command, `mm` runs `inbox_open` and `open` (Pi only, `cwd` inside a folder of that company) headless and answers `close` only for Agents it started. Other kinds get `unsupported`.
+- If no handler takes a command, `mm` runs `inbox_open` and `open` (Pi only, `cwd` inside a folder of that company) itself and answers `close` only for Agents it started. Other kinds get `unsupported`.
+- **Visible sessions.** Every Agent mm starts (local `session_start`, `open`, the `inbox_open` fallback) runs as a herdr-core terminal when herdr-core is installed (Megamind Desktop, `hc`): under the terminal of its origin session; else, if an App subscribes with `?handle=session_open`, in the Desktop space it names (`session_open` frame `{id, company, account, cwd, project_id, title, origin_session_id}`, answered with `terminal_handle: "herdr-space:<id>"` or `error_code: "no_space"`); else as a parentless terminal labeled `megamind.background` (the Desktop's Background group). Headless only without herdr-core or for a persona root. The prompt is never in argv: mm hands it to the new session as its first local message (`[megamind] task from …`).
+- **Life cycle.** A session opened for a task closes when it delivered (worked, then stopped) and stayed idle for `MEGAMIND_CHILD_IDLE_CLOSE`. When its origin closes, it closes at once if idle, else when it stops. A terminal the person kept as a tab (another `herdr.space` than the one mm set, or `megamind.keep`) never closes on its own. History stays in the Agent (`pi --session <id>`).
 - An `open` with `project_id` is resolved through the local map first. If `session_start` requested a `worktree`, mm creates it inside the mapped Git repository; the App or headless launcher gets the resolved `cwd`. An origin UUID is passed in `MEGAMIND_ORIGIN_SESSION`. The presence hello reports mapped project ids, never the folders.
 
 ## Layout

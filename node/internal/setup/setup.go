@@ -14,7 +14,7 @@ import (
 
 var errConflict = errors.New("config changed")
 
-var clients = []string{"claude-code", "codex", "gemini", "antigravity", "pi"}
+var clients = []string{"claude-code", "codex", "gemini", "antigravity", "muse", "pi"}
 
 type FS interface {
 	Read(string) (Snapshot, error)
@@ -27,7 +27,10 @@ type FS interface {
 type Options struct {
 	FS                                FS
 	Home, CodexHome, Command, APIFile string
-	Now                               func() time.Time
+	// MuseConfig is Muse Code's config folder ($XDG_CONFIG_HOME/muse, else
+	// ~/.config/muse); empty uses the default under Home.
+	MuseConfig string
+	Now        func() time.Time
 	// Probe returns the feature list from the running daemon without starting it.
 	Probe func() ([]string, error)
 	// Hooks also installs the delivery hooks of each client (§10).
@@ -98,23 +101,13 @@ func (o Options) configure(client string, dry bool) (Result, error) {
 		}
 		return r, nil
 	}
-	switch client {
-	case "claude-code":
-		r.File = filepath.Join(o.Home, ".claude.json")
-	case "codex":
-		dir := o.CodexHome
-		if dir == "" {
-			dir = filepath.Join(o.Home, ".codex")
-		}
-		r.File = filepath.Join(dir, "config.toml")
-	case "gemini":
-		r.File = filepath.Join(o.Home, ".gemini", "settings.json")
-	case "antigravity":
-		r.File = filepath.Join(o.Home, ".gemini", "antigravity", "mcp_config.json")
-	}
+	r.File = o.configFile(client)
 	edit := func(before []byte) (change, error) {
 		if client == "codex" {
 			return editTOML(before, o.Command)
+		}
+		if client == "muse" {
+			return editMuse(before, o.Command)
 		}
 		return editJSON(before, o.Command, client)
 	}
@@ -227,4 +220,13 @@ func (o Options) apply(r Result, client string, edit func([]byte) (change, error
 		return fail("could not replace config: " + err.Error())
 	}
 	return r, nil
+}
+
+// museSettings is Muse Code's settings.json (MCP servers and hooks).
+func (o Options) museSettings() string {
+	dir := o.MuseConfig
+	if dir == "" {
+		dir = filepath.Join(o.Home, ".config", "muse")
+	}
+	return filepath.Join(dir, "settings.json")
 }

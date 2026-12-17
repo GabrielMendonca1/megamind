@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -31,10 +32,14 @@ type config struct {
 	personal                                        connector
 	personalHub                                     int
 	redirects                                       map[string]bool
+	loopbackRedirects                               bool
 	companies                                       []company
 	remote                                          remoteConfig
 	trustedProxy                                    *net.IPNet
 	serviceTokens, ownersSync                       map[string]string
+	// siteIssuer is the Megamind site (control) of the account link; empty
+	// turns the personal-area tools off.
+	siteIssuer string
 }
 
 var companyID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -89,6 +94,7 @@ func loadConfig() (config, error) {
 		}
 		c.redirects[raw] = true
 	}
+	c.loopbackRedirects = os.Getenv("BROKER_LOOPBACK_REDIRECTS") == "1"
 	if raw := os.Getenv("BROKER_TRUSTED_PROXY_CIDR"); raw != "" {
 		_, c.trustedProxy, err = net.ParseCIDR(raw)
 		if err != nil {
@@ -128,6 +134,12 @@ func loadConfig() (config, error) {
 			return c, fmt.Errorf("empresa inválida: %q", hub.ID)
 		}
 		seen[hub.ID] = true
+	}
+	if raw := strings.TrimRight(os.Getenv("BROKER_SITE_ISSUER"), "/"); raw != "" {
+		if !origin(raw, true) {
+			return c, errors.New("BROKER_SITE_ISSUER deve ser a origem HTTPS do site Megamind, sem caminho")
+		}
+		c.siteIssuer = raw
 	}
 	if raw := strings.TrimRight(os.Getenv("BROKER_PERSONAL_PUBLIC_URL"), "/"); raw != "" {
 		p, ok := webURL(raw, false)
@@ -179,4 +191,27 @@ func decodeJSONFromString(raw string, out any) error {
 		return errors.New("JSON extra")
 	}
 	return nil
+}
+
+// redirectAllowed accepts the configured redirects and, with
+// BROKER_LOOPBACK_REDIRECTS=1, a native client's loopback callback
+// (http://localhost:<port>/callback, RFC 8252 §7.3), the form Claude Code
+// uses. PKCE is mandatory for every client, so a code sent to a loopback
+// address is useless to anyone but the app that started the flow.
+func (c config) redirectAllowed(raw string) bool {
+	if c.redirects[raw] {
+		return true
+	}
+	if !c.loopbackRedirects {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "/callback" {
+		return false
+	}
+	if host := u.Hostname(); host != "localhost" && host != "127.0.0.1" {
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port >= 1024 && port <= 65535 && u.Host == u.Hostname()+":"+u.Port()
 }

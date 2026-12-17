@@ -16,6 +16,9 @@ services:
       - broker_data:/data
       - /opt/megamind-broker/ssh:/ssh:ro
     restart: unless-stopped
+    # Shutdown waits for in-flight requests (15 s) and then for a site token
+    # rotation (up to 17 s) before exiting; stop must not SIGKILL earlier.
+    stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8790/healthz"]
       interval: 30s

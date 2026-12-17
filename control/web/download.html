@@ -1,5 +1,5 @@
 {{define "windows"}}<section><h2>Windows x64</h2>
-{{if .NativeWindows}}<p><a href="{{.NativeWindows}}" download>Baixar instalador para Windows</a></p>
+{{if .NativeWindows}}<p><a class="button" href="{{.NativeWindows}}" download>Baixar instalador para Windows {{template "icon" "download"}}</a></p>
 <p>Abra o arquivo baixado e escolha o que instalar. Use sua conta normal do Windows.</p>
 {{else}}<p>O instalador com interface para Windows não está disponível agora. As opções técnicas ficam abaixo.</p>{{end}}
 <details{{if not .NativeWindows}} open{{end}}><summary>Opções para PowerShell</summary>
@@ -7,16 +7,22 @@
 {{else}}<p><a href="/baixar/terminal/megamind.ps1" download>Instalar Agent + mm</a> · Desktop indisponível no momento.</p>{{end}}
 <p>Confira o arquivo e execute com o PowerShell como usuário normal. Se faltar Git, o assistente oferece a instalação via WinGet. Se houver bloqueio, procure o administrador.</p></details></section>{{end}}
 {{define "mac"}}<section><h2>Mac com Apple Silicon</h2>
-{{if .NativeMac}}<p><a href="{{.NativeMac}}" download>Baixar instalador para Mac</a></p>
+{{if .NativeMac}}<p><a class="button" href="{{.NativeMac}}" download>Baixar instalador para Mac {{template "icon" "download"}}</a></p>
 <p>Abra o disco baixado e clique em “Instalar Megamind”. Requer macOS 13 ou superior e chip Apple, não Intel.</p>
 {{else}}<p>O instalador com interface para Mac não está disponível agora. As opções técnicas ficam abaixo.</p>{{end}}
 <details{{if not .NativeMac}} open{{end}}><summary>Opções para Terminal</summary>
 {{if .Mac}}<p><a href="/baixar/completo/megamind.sh" download>Instalar tudo no Mac</a> · <a href="/baixar/terminal/megamind.sh" download>Agent + mm, sem desktop</a></p>
 {{else}}<p><a href="/baixar/terminal/megamind.sh" download>Instalar Agent + mm</a> · Desktop indisponível no momento.</p>{{end}}
 <p>Confira o arquivo e, na pasta do download, execute <code>bash megamind.sh</code>.</p></details></section>{{end}}
-{{define "download"}}{{template "head" .}}<main><a href="/">Megamind</a><h1>Baixar o Megamind</h1>
+{{define "download"}}{{template "public" .PublicPage}}
+<main id="main" class="workspace downloads">
+<header class="mast">
+  <h1>Baixar o {{template "print" "ascent"}} <span class="step">Megamind</span></h1>
+  <p>Sem cadastro para baixar. A instalação completa inclui Desktop, Agent e mm.</p>
+</header>
+<div class="prose">
 {{if eq .Preferred "mobile"}}<p>Está no celular? Você pode <a href="/app">entrar e conferir seus convites</a> agora. No computador, acesse esta página e entre com o mesmo e-mail. Não precisa transferir arquivos do celular.</p>{{end}}
-<p>Sem cadastro para baixar. A instalação completa inclui Desktop, Agent e mm. Se já usa o Megamind, salve seu trabalho antes de atualizar. Não desinstale a versão anterior por conta própria.</p>
+<p>Se já usa o Megamind, salve seu trabalho antes de atualizar. Não desinstale a versão anterior por conta própria.</p>
 {{if eq .Preferred "mac"}}{{template "mac" .}}<details><summary>Outro sistema</summary>{{template "windows" .}}</details>
 {{else if eq .Preferred "windows"}}{{template "windows" .}}<details><summary>Outro sistema</summary>{{template "mac" .}}</details>
 {{else}}{{template "windows" .}}{{template "mac" .}}{{end}}
@@ -27,4 +33,5 @@
 <p>Agent sem organização · <a href="/baixar/agente/megamind.ps1" download>Windows x64</a> · <a href="/baixar/agente/megamind.sh" download>Mac Apple Silicon</a></p>
 {{if or .MacScript .DMG .WindowsScript}}<p>Somente Desktop {{.Version}}, sem instalar o mm ou o Agent. Não use estes arquivos para migrar o protótipo.</p><p>{{if .WindowsScript}}<a download="megamind-desktop.ps1" href="/app-releases/app/{{.Version}}/install.ps1">Windows x64</a> {{end}}
 {{if .DMG}}<a href="/app-releases/app/{{.Version}}/Megamind.dmg" download>Mac · DMG</a>{{else if .MacScript}}<a href="/app-releases/app/{{.Version}}/install.sh" download="megamind-desktop.sh">Mac · Bash</a>{{end}}</p>{{end}}
-</details><p><a href="/docs">Primeiros passos</a></p></main></html>{{end}}
+</details><p><a href="/docs">Primeiros passos</a></p>
+</div></main>{{template "footer"}}</body></html>{{end}}

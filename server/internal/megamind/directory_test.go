@@ -143,7 +143,21 @@ func TestDirectoryExchange(t *testing.T) {
 	require.Equal(t, "invalid_assertion", submit(assertion(directoryTestAccount, "hub:arca", "jti-1", hash, expires), hash, 401)["error"].(map[string]any)["code"])
 	require.Equal(t, "invalid_assertion", submit(assertion(directoryTestAccount, "hub:omni", "jti-1", hash, time.Now().Add(-time.Second)), hash, 401)["error"].(map[string]any)["code"])
 	require.Equal(t, "not_a_member", submit(assertion("acc_bcdefghijklmnopqrstu", "hub:omni", "jti-1", hash, expires), hash, 403)["error"])
+	checkRegistration := func(offset int64, want bool) {
+		t.Helper()
+		out := directorySigned(a, key, "GET", directoryTestPath, time.Now().Unix()+offset, "", "")
+		require.Equal(t, 200, out.Code)
+		var list []map[string]any
+		require.NoError(t, json.Unmarshal(out.Body.Bytes(), &list))
+		require.Len(t, list, 1)
+		require.Equal(t, directoryTestAccount, list[0]["account"])
+		_, seen := list[0]["has_exchange_device"]
+		require.Equal(t, want, seen)
+		require.NotContains(t, out.Body.String(), "workstation")
+	}
+	checkRegistration(0, false)
 	first := submit(valid, hash, 200)
+	checkRegistration(10, true)
 	require.NotEmpty(t, first["device_id"])
 	user, err := a.app.FindAuthRecordByEmail("users", email)
 	require.NoError(t, err)
@@ -167,6 +181,7 @@ func TestDirectoryExchange(t *testing.T) {
 	logoutBody := `{"generation":1}`
 	omniJSON(t, directorySigned(a, key, "POST", directoryTestPath+"/"+directoryTestAccount+"/sessions/revoke", time.Now().Unix(), logoutBody, logoutBody), 200)
 	require.Equal(t, "invalid_assertion", submit(beforeLogout, unusedHash, 401)["error"].(map[string]any)["code"])
+	checkRegistration(20, false)
 	generation, rev = 1, 2
 	beforeRejoin := assertion(directoryTestAccount, "hub:omni", "before-rejoin", unusedHash, expires)
 	directoryPut(t, a, key, 3, email, "owner", "removed")

@@ -78,6 +78,10 @@ CREATE TABLE IF NOT EXISTS whatsapp_audit (
  id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, hub_user TEXT NOT NULL, empresa TEXT NOT NULL,
  tool TEXT NOT NULL, recipient TEXT NOT NULL, text_hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account_links (
+ grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE, sealed BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account_refresh_lease (grant_id TEXT PRIMARY KEY, holder TEXT NOT NULL, until INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS codes_grant ON codes(grant_id);
 CREATE INDEX IF NOT EXISTS tokens_grant ON tokens(grant_id);
 CREATE INDEX IF NOT EXISTS grants_expiry ON grants(expires);
@@ -119,7 +123,7 @@ func newBroker(c config) (*broker, error) {
 	}
 	// One connection serializes short transactions. No HTTP calls inside a transaction.
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema); err != nil {
+	if _, err = db.Exec(schema + webhookSchema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -132,6 +136,9 @@ func newBroker(c config) (*broker, error) {
 		// Never forward tokens, authorization codes or verifiers across redirects.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
+	// Event reads are held by the source up to feedWait: their own client.
+	b.webhookHTTP = newWebhookClient()
+	b.eventsHTTP = &http.Client{Timeout: feedTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	if err := b.migrateSSHAudit(); err != nil {
 		db.Close()
 		return nil, err

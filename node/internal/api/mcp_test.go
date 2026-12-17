@@ -242,7 +242,10 @@ func TestStdioReportsHubMirrorState(t *testing.T) {
 	}
 }
 
-func TestMCPHubLazilyRegistersUnmappedSession(t *testing.T) {
+// A personal session (folder outside every company project) calls company
+// hubs as the device: it never registers there, not even hidden, so it never
+// shows up in a company's sessions.
+func TestMCPHubPersonalSessionCallsAsDevice(t *testing.T) {
 	birth := time.Unix(200, 0).UTC()
 	c, _, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) {
 		opt.SessionProcessBirth = func(context.Context, int) (time.Time, error) { return birth, nil }
@@ -266,27 +269,27 @@ func TestMCPHubLazilyRegistersUnmappedSession(t *testing.T) {
 		}
 	}
 	data := callLazyFixture(t, c, "session_info", map[string]any{"session_id": sessionA}, false)
-	states, ok := data["hubs"].(map[string]any)
-	if !ok || len(states) != 2 {
+	if states, _ := data["hubs"].(map[string]any); len(states) != 0 {
 		t.Fatalf("session_info: %v", data)
-	}
-	for _, company := range []string{"arca", "lumen"} {
-		state, ok := states[company].(map[string]any)
-		if !ok || state["state"] != "mirrored" {
-			t.Fatalf("session_info: %v", data)
-		}
 	}
 	sessionCall(t, c, "PUT", "/v1/sessions/"+sessionA, map[string]any{"busy": true, "note": "working"}, nil)
 	sessionCall(t, c, "DELETE", "/v1/sessions/"+sessionA, nil, nil)
 	hub.Lock(func() {
 		for _, d := range hub.Devices {
-			if len(d.Hellos) != 2 || len(d.Byes) != 1 || d.Byes[0]["session_id"] != sessionA {
-				t.Errorf("%s: hellos %v; byes %v", d.Slug, d.Hellos, d.Byes)
-				continue
+			for _, hello := range d.Hellos {
+				if hello["session_id"] == sessionA {
+					t.Errorf("%s: personal session registered: %v", d.Slug, hello)
+				}
 			}
-			first, ping := d.Hellos[0], d.Hellos[1]
-			if _, ok := first["project_id"]; ok || first["harness"] != "codex" || first["session_id"] != sessionA || first["pid_birth"] != birth.Format(time.RFC3339Nano) || first["pid"] != float64(os.Getpid()) || first["cwd"] == nil || first["label"] == nil || ping["note"] != "working" || ping["idle"] != false {
-				t.Errorf("%s presence: %v / %v", d.Slug, first, ping)
+			for _, bye := range d.Byes {
+				if bye["session_id"] == sessionA {
+					t.Errorf("%s: personal session bye: %v", d.Slug, bye)
+				}
+			}
+			for _, call := range d.Calls["status"] {
+				if call["session_id"] == sessionA {
+					t.Errorf("%s: status carried the personal session: %v", d.Slug, call)
+				}
 			}
 		}
 	})
@@ -294,23 +297,31 @@ func TestMCPHubLazilyRegistersUnmappedSession(t *testing.T) {
 
 func TestMCPHubLazyFailureAndSelfPresence(t *testing.T) {
 	c, _, hub, _ := start(t)
-	signInMappedSession(t, c, t.TempDir())
+	hub.Lock(func() {
+		hub.Names["arca"] = "ARCA"
+		hub.Members[acc] = []string{"lumen", "arca"}
+	})
 	cwd := t.TempDir()
+	signInMappedSession(t, c, cwd)
 	hub.Lock(func() { hub.RejectV7Hello = true; hub.RequireStatusSession = true })
+	// A lumen session calling arca registers there lazily; its hello error surfaces.
 	openSession(t, c, sessionA, cwd, "codex", os.Getpid())
 	sessionCall(t, c, "POST", "/v1/sessions", map[string]any{"session_id": sessionB, "cwd": cwd, "pid": os.Getpid(), "harness": "pi", "hub_presence": "self"}, nil)
-	failed := callLazyFixture(t, c, "status", map[string]any{"session_id": sessionA}, true)
+	failed := callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": sessionA}, true)
 	detail, _ := failed["error"].(map[string]any)
 	if detail["code"] != "invalid_request" || detail["message"] != "fixture hello rejected" {
 		t.Fatalf("hello error lost: %v", failed)
 	}
-	self := callLazyFixture(t, c, "status", map[string]any{"session_id": sessionB}, true)
+	self := callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": sessionB}, true)
 	detail, _ = self["error"].(map[string]any)
 	if detail["code"] != "not_found" {
 		t.Fatalf("self caller did not reach hub unchanged: %v", self)
 	}
 	hub.Lock(func() {
 		for _, d := range hub.Devices {
+			if d.Slug != "arca" {
+				continue
+			}
 			if len(d.Calls["hello"]) != 1 || d.Calls["hello"][0]["session_id"] != sessionA || len(d.Calls["status"]) != 1 || d.Calls["status"][0]["session_id"] != sessionB {
 				t.Errorf("hub calls: %v", d.Calls)
 			}
@@ -341,14 +352,19 @@ func callLazyFixture(t *testing.T, c *Client, name string, args map[string]any, 
 func TestMCPHubLostHelloResponseRetriesAndCloses(t *testing.T) {
 	var lost *lostHelloResponse
 	c, _, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) { lost = simulateLostHello(opt, "", context.DeadlineExceeded) })
-	signInMappedSession(t, c, t.TempDir())
+	hub.Lock(func() {
+		hub.Names["arca"] = "ARCA"
+		hub.Members[acc] = []string{"lumen", "arca"}
+	})
+	cwd := t.TempDir()
+	signInMappedSession(t, c, cwd)
 	hub.Lock(func() { hub.RequireStatusSession = true; hub.OwnStatus = map[string]any{"online": true} })
 	for _, id := range []string{sessionA, sessionB} {
-		openSession(t, c, id, t.TempDir(), "codex", os.Getpid())
+		openSession(t, c, id, cwd, "codex", os.Getpid())
 		lost.next.Store(true)
-		callLazyFixture(t, c, "status", map[string]any{"session_id": id}, true)
+		callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": id}, true)
 		if id == sessionB {
-			data := callLazyFixture(t, c, "status", map[string]any{"session_id": id}, false)
+			data := callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": id}, false)
 			if data["online"] != true {
 				t.Fatalf("retry returned: %v", data)
 			}
@@ -357,6 +373,9 @@ func TestMCPHubLostHelloResponseRetriesAndCloses(t *testing.T) {
 	}
 	hub.Lock(func() {
 		for _, d := range hub.Devices {
+			if d.Slug != "arca" {
+				continue
+			}
 			if len(d.Hellos) != 3 || len(d.Calls["status"]) != 1 || len(d.Byes) != 2 || d.Byes[0]["session_id"] != sessionA || d.Byes[1]["session_id"] != sessionB {
 				t.Errorf("lost hello cleanup/retry: hellos=%v calls=%v byes=%v", d.Hellos, d.Calls["status"], d.Byes)
 			}

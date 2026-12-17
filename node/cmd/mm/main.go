@@ -30,7 +30,11 @@ import (
 
 const usage = `mm — Megamind client
 
+One account: the Megamind account, the same as the site (docs/conta.md).
+mm alone shows it in one line with the next step.
+
 Usage:
+  mm                                     account, companies, integrations and the next step
   mm login [--site URL] [--no-browser]   sign in through the site in the browser
   mm join <PASS_URL> [--label NAME]      join a temporary external Space Pass
   mm leave <SLUG>                        leave and revoke a joined Space Pass
@@ -53,7 +57,9 @@ Usage:
   mm logout                              revoke devices and remove Agent files
   mm daemon                              run the daemon and the local API
   mm mcp [--harness CLIENT]               serve MCP over stdio
-  mm setup [--client CLIENT] [--dry-run]  configure client MCP entries
+  mm integrations [--json]               Duet, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
+  mm integrations connect|disconnect NAME connect or disconnect one of them
+  mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root
   mm version
 
@@ -74,28 +80,30 @@ func main() {
 }
 
 func run(args []string, out io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprint(out, usage)
-		return nil
-	}
-	// Local jobs share one OS-user slot, not a daemon or account root.
-	switch args[0] {
-	case "top":
-		return localrun.Top(args[1:], out)
-	case "run", "run-exec":
-		code, err := localrun.Command(args)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "mm:", err)
+	// These entry points need neither an account root nor the daemon lock.
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "--help", "help":
+			fmt.Fprint(out, usage)
+			return nil
+		case "agent-host":
+			return engine.RunAgentHost(os.Stdin)
+		case "top":
+			return localrun.Top(args[1:], out)
+		case "run", "run-exec":
+			code, err := localrun.Command(args)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "mm:", err)
+			}
+			os.Exit(code)
 		}
-		os.Exit(code)
-	}
-	// Internal child entry point: it must not open the daemon lock or vault.
-	if args[0] == "agent-host" {
-		return engine.RunAgentHost(os.Stdin)
 	}
 	layout, err := paths.Resolve()
 	if err != nil {
 		return err
+	}
+	if len(args) == 0 {
+		return overview(layout, out)
 	}
 	cmd, rest := args[0], args[1:]
 	switch cmd {
@@ -117,6 +125,8 @@ func run(args []string, out io.Writer) error {
 		return nil
 	case "setup":
 		return runSetup(layout, rest, out)
+	case "integrations":
+		return integrations(layout, rest, out)
 	case "login":
 		return login(layout, rest, out)
 	case "join":
@@ -174,6 +184,14 @@ func openEngine(layout paths.Layout, site string, launcher bool) (*engine.Engine
 	opt := engine.Options{Layout: layout, Vault: v, Site: site, Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
 	if launcher {
 		opt.Launcher = &engine.Headless{Layout: layout}
+		if desk := engine.FindHerdrCore(); desk != nil {
+			opt.Desk = desk
+		}
+		idle, ok := engine.ParseChildIdleClose(os.Getenv("MEGAMIND_CHILD_IDLE_CLOSE"))
+		if !ok {
+			fmt.Fprintln(os.Stderr, "mm: ignoring invalid MEGAMIND_CHILD_IDLE_CLOSE (use 30m, 45 or off)")
+		}
+		opt.ChildIdleClose = idle
 	}
 	return engine.New(opt)
 }
@@ -344,12 +362,17 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		return err
 	}
 	var st engine.StatusView
+	var sessions *engine.LocalSessionList
 	daemonUp := false
 	if c, err := api.Dial(layout); err == nil {
 		if err := c.Do(context.Background(), http.MethodGet, "/v1/status", nil, &st); err != nil {
 			return err
 		}
 		daemonUp = true
+		var list engine.LocalSessionList
+		if c.Do(context.Background(), http.MethodGet, "/v1/local/sessions", nil, &list) == nil {
+			sessions = &list
+		}
 	} else {
 		e, err := openEngine(layout, "", false)
 		if err != nil {
@@ -357,10 +380,73 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		st = e.Status()
 	}
+	account, accountErr := readAccount(layout)
 	if asJSON {
-		return writeJSON(out, map[string]any{"daemon": daemonUp, "status": st})
+		v := map[string]any{"daemon": daemonUp, "status": st}
+		if sessions != nil {
+			v["sessions"] = sessions
+		}
+		if accountErr == nil {
+			v["account"] = account
+		}
+		return writeJSON(out, v)
 	}
-	return printStatus(out, st, daemonUp)
+	if accountErr == nil {
+		items := listIntegrations(newIntegrationEnv(layout, &account), integrationTable())
+		fmt.Fprintln(out, accountLine(account, items))
+		fmt.Fprintln(out)
+	}
+	if err := printStatus(out, st, daemonUp); err != nil || sessions == nil {
+		return err
+	}
+	printSessions(out, *sessions)
+	return nil
+}
+
+// printSessions lists the local sessions as a tree: who opened each one,
+// whether the person sees it (Desktop terminal) or it runs in the background,
+// and when mm closes an idle child.
+func printSessions(out io.Writer, list engine.LocalSessionList) {
+	counts := map[string]int{}
+	for _, s := range list.Items {
+		counts[s.Visibility]++
+	}
+	if counts[""] > 0 { // a daemon older than this mm: no lineage yet
+		fmt.Fprintf(out, "Sessions:   %d (restart the daemon to see who opened them)\n", len(list.Items))
+		return
+	}
+	fmt.Fprintf(out, "Sessions:   %d (%d in Desktop terminals, %d in background, %d in other apps)\n",
+		len(list.Items), counts[engine.VisibilityDesk], counts[engine.VisibilityBackground], counts[engine.VisibilityOther])
+	byID := map[string]engine.LocalSession{}
+	for _, s := range list.Items {
+		byID[s.ID] = s
+	}
+	for _, s := range list.Items {
+		where := map[string]string{engine.VisibilityDesk: "desktop " + s.Terminal, engine.VisibilityBackground: "BACKGROUND", engine.VisibilityOther: "other app"}[s.Visibility]
+		by := "you"
+		switch s.OpenedBy {
+		case "session":
+			by = "session " + s.Origin
+			if o, ok := byID[s.Origin]; ok {
+				by = "session " + o.Label
+			} else {
+				by += " (closed)"
+			}
+		case "hub":
+			by = "hub command"
+		}
+		line := fmt.Sprintf("  %s%-36s %-8s %-18s opened by %s", strings.Repeat("  ", s.Depth), s.Label, s.Activity, where, by)
+		if s.AutoCloseAt != nil {
+			line += ", closes " + s.AutoCloseAt.Local().Format("15:04")
+		}
+		fmt.Fprintln(out, line)
+	}
+	for i, c := range list.Closed {
+		if i == 5 {
+			break
+		}
+		fmt.Fprintf(out, "  closed %s %s (%s): %s\n", c.ClosedAt.Local().Format("15:04"), c.Label, c.Reason, strings.Join(c.Resume, " "))
+	}
 }
 
 func printStatus(out io.Writer, st engine.StatusView, daemonUp bool) error {
@@ -694,6 +780,7 @@ func stopDaemon(layout paths.Layout, out io.Writer) error {
 func writeJSON(out io.Writer, v any) error {
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false) // read by people and programs, never embedded in HTML
 	return enc.Encode(v)
 }
 

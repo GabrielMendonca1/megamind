@@ -214,6 +214,13 @@ func (h *Headless) Stop(ctx context.Context, pid int, birth time.Time) error {
 	return ErrNotLaunched
 }
 
+// Owns reports whether a host of this root runs the Agent pid born at birth.
+// It reads the host records only; it never contacts or signals a process.
+func (h *Headless) Owns(ctx context.Context, pid int, birth time.Time) bool {
+	want := agentIdentity{PID: pid, Birth: birth}
+	return h.visitHosts(ctx, func(host hostRecord) bool { return host.Agent.matches(want) })
+}
+
 // Close explicitly stops this root's headless Agents. Daemon shutdown does
 // not call Close: stopping or restarting mm must not end a session.
 func (h *Headless) Close() {

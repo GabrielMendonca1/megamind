@@ -78,6 +78,22 @@ unversioned assertions; request a fresh assertion if one was held across the
 upgrade. The app/agent request shape and the hub exchange response are unchanged.
 
 
+## Personal area
+
+Each account has a personal area: the sessions of its computers that are not in
+a company project. It is isolated per account; company hubs never see it.
+
+- `mm` reports one snapshot per computer with `PUT /api/me/personal/devices/{device}`
+  and takes commands with `GET /api/me/personal/devices/{device}/commands?wait=25`,
+  answering each with `POST /api/me/personal/commands/{id}/result`.
+- The owner's clients list with `GET /api/me/personal` and queue `read`, `send`,
+  `start` or `stop` with `POST /api/me/personal/commands?wait=25` (result inline
+  when it arrives in time, else `GET /api/me/personal/commands/{id}?wait=25`).
+  Commands expire after 2 minutes in the queue; results are kept 10 minutes.
+- `CONTROL_BROKER_REDIRECTS` (exact HTTPS callbacks, comma-separated) enables the
+  `megamind-broker` OAuth client used by the Duet connector. Its tokens reach only
+  the owner routes above, never the directory API or the computer side.
+
 ## GitHub App
 
 To enable **Conectar GitHub** for company owners, set `GITHUB_APP_ID`,

@@ -336,6 +336,7 @@ com o hub parado e cópias fora da VM. Não faça `tar` do SQLite em uso.
 | `OMNI_PROJECTS_FILE` / `OMNI_PROJECTS_URL` (+ `OMNI_PROJECTS_TOKEN`) | catálogo `projects.json` |
 | `OMNI_GITHUB_TOKEN` | leitura de `STATUS.md`/contexto dos repos |
 | `OMNI_ALLOW_LOCAL_HTTP` | só para teste em loopback |
+| `MEGAMIND_SPACE_SESSIONS[_<TENANT>]` | `1` liga Space sessions v1 (`hello.space_id`, `space_work`, `space_work_list`, `GET /person/spaces/{id}.sessions`); contrato em `docs/space-sessions.md` |
 
 O modo estrito também aceita `<TENANT>_DOMAIN`, `<TENANT>_SSH_HOST` e
 `<TENANT>_GITHUB_ORG` (ex.: `OMNI_SSH_HOST`) se a respectiva variável

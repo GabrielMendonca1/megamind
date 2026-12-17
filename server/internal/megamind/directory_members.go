@@ -191,6 +191,7 @@ func directoryRegister(g *router.RouterGroup[*core.RequestEvent], events *omniEv
 	g.GET("/directory/members", sync)
 	g.PUT("/directory/members/{account}", sync)
 	g.POST("/directory/members/{account}/sessions/revoke", sync)
+	directoryRegisterLinkReview(g)
 	verifier := newDirectoryVerifier()
 	g.POST("/devices/exchange", verifier.exchange)
 	g.GET("/me/device-prefs", directoryPrefs)
@@ -312,9 +313,25 @@ func directorySync(e *core.RequestEvent, events *omniEvents, apply func(core.App
 			if err != nil {
 				return err
 			}
-			views := make([]directoryMemberView, 0, len(rows))
+			// Positive evidence only: no labels, timestamps, credentials or device IDs
+			// leave the hub. Older controllers ignore this optional field.
+			var owners []string
+			if err := tx.DB().NewQuery(`SELECT DISTINCT owner FROM mm_devices
+              WHERE source='exchange' AND revoked_at='' AND julianday(expires_at)>julianday('now')`).Column(&owners); err != nil {
+				return err
+			}
+			registered := make(map[string]bool, len(owners))
+			for _, id := range owners {
+				registered[id] = true
+			}
+			type summary struct {
+				directoryMemberView
+				Registered bool `json:"has_exchange_device,omitempty"`
+			}
+			views := make([]summary, 0, len(rows))
 			for _, r := range rows {
-				views = append(views, directoryView(r))
+				v := directoryView(r)
+				views = append(views, summary{v, v.State == "active" && registered[r.GetString("user")]})
 			}
 			result = directoryJSON(200, views)
 		case e.Request.Method == http.MethodPut:
@@ -366,8 +383,10 @@ func directorySync(e *core.RequestEvent, events *omniEvents, apply func(core.App
 	if err != nil {
 		if apply == nil {
 			e.App.Logger().Error("directory sync failed", "error", err)
-		} else {
+		} else if strings.Contains(e.Request.URL.Path, "/directory/github") {
 			e.App.Logger().Error("directory GitHub push failed")
+		} else {
+			e.App.Logger().Error("directory link review failed")
 		}
 		return failure(503, "upstream_unavailable", "Directory unavailable.").write(e)
 	}
@@ -528,7 +547,7 @@ func directoryRemove(tx core.App, user, account string, rev int64) error {
 		`UPDATE mm_device_commands SET status='cancelled',acked_at={:now} WHERE status IN ('queued','running') AND (actor={:user} OR device IN (SELECT id FROM mm_devices WHERE owner={:user}))`,
 		`UPDATE mm_operator_grants SET revoked_at={:now} WHERE actor={:user} AND revoked_at=''`,
 		`UPDATE mm_requests SET board_state='open',claim_session='',revision=revision+1,acked_at='',handled_at='',inbox_handled_by_session='',updated_at={:now} WHERE board_state='claimed' AND claim_session IN (SELECT session_id FROM mm_agents WHERE owner={:user})`,
-		`UPDATE mm_agents SET closed=1 WHERE owner={:user}`,
+		`UPDATE mm_agents SET closed=1,work=NULL WHERE owner={:user}`,
 		`INSERT INTO mm_directory_outbox(kind,slug,user,account,rev,created_at) VALUES ('member_removed',{:slug},{:user},{:account},{:rev},{:now})`,
 	} {
 		if _, err := tx.DB().NewQuery(q).Bind(p).Execute(); err != nil {

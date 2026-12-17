@@ -20,7 +20,11 @@ const personFeaturesHeader = "group_post,people_presence,space_branch_agents,per
 func personRoute(fn func(*core.RequestEvent, omniScope) error) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		e.Response.Header().Set("Megamind-Person-API", "1")
-		e.Response.Header().Set("Megamind-Person-Features", personFeaturesHeader)
+		features := personFeaturesHeader
+		if spaceSessionsEnabled() {
+			features += "," + spaceSessionsFeature
+		}
+		e.Response.Header().Set("Megamind-Person-Features", features)
 		if pass, handled, err := personSpacePassAuth(e); handled {
 			return err
 		} else if pass != nil {

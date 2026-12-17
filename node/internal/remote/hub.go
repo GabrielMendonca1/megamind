@@ -275,13 +275,15 @@ func (h *Hub) Commands(ctx context.Context, c Company, bearer string) ([]Command
 
 // Result is a command outcome.
 type Result struct {
-	OK       bool   `json:"ok"`
-	Terminal string `json:"terminal_handle,omitempty"`
-	Code     string `json:"error_code,omitempty"`
+	OK       bool            `json:"ok"`
+	Terminal string          `json:"terminal_handle,omitempty"`
+	Code     string          `json:"error_code,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"` // local App answers with a payload (personal_spaces); never sent to a hub
 }
 
 // CommandResult reports the outcome of a running command.
 func (h *Hub) CommandResult(ctx context.Context, c Company, bearer, id string, r Result) error {
+	r.Data = nil
 	return do(ctx, h.HTTP, request{method: http.MethodPost, url: c.API() + "/device/commands/" + id + "/result", bearer: bearer, json: r})
 }
 

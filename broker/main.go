@@ -52,6 +52,14 @@ type broker struct {
 	refresh          [2][128]chan struct{}
 	cacheMu          sync.Mutex
 	catalogs         map[catalogKey]catalogEntry
+	accountMu        sync.Mutex     // serializes account link refreshes in this process
+	rotations        sync.WaitGroup // site token rotations in flight (shutdown waits for them)
+	rotationMu       sync.Mutex
+	stopping         bool // set on shutdown: no new site token rotation starts
+	eventsHTTP       *http.Client
+	streams          streamCounter // open events/stream per grant
+	webhookHTTP      *http.Client
+	webhooks         webhookWorkers
 }
 
 func main() {
@@ -68,11 +76,13 @@ func main() {
 	defer stop()
 	b.clean(ctx)
 	b.startCompanyOps(ctx)
+	b.startWebhooks(ctx)
 	s := &http.Server{Addr: c.listen, Handler: b.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		<-ctx.Done()
+		b.stopRotations()
 		shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = s.Shutdown(shutdown)
@@ -82,6 +92,15 @@ func main() {
 		log.Fatal(err)
 	}
 	<-stopped
+	// A rotation in flight holds the only usable site refresh token until it
+	// is saved: let it finish (bounded by its own deadline) before exiting.
+	finished := make(chan struct{})
+	go func() { b.rotations.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(accountRotationTime + 2*time.Second):
+		log.Printf("shutdown: a site token rotation did not finish")
+	}
 }
 
 type connector struct {
@@ -165,6 +184,9 @@ func (b *broker) handler() http.Handler {
 	m.HandleFunc("GET /healthz", b.health)
 	m.HandleFunc("GET /service/{tenant}/vms", b.companyVMSnapshot)
 	route("GET "+companiesRoute, main, b.companiesPage)
+	if b.accountEnabled() {
+		route("GET "+accountCallback, main, b.accountCallback)
+	}
 	route("POST "+companiesRoute, main, b.companiesAction)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

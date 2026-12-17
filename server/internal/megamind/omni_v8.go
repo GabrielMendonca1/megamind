@@ -154,6 +154,7 @@ func init() {
 				{"body", true, v8str("Text"), omniArgBody, "text, 1 to 8192 bytes"},
 				{"reply_to", false, v8str("Message id"), omniArgRecordID, "15-character record id"},
 				{"ask", false, map[string]any{"type": "object", "description": "Question {title}", "properties": map[string]any{"title": map[string]any{"type": "string"}}, "required": []string{"title"}}, omniValidAsk, "{title}"},
+				{"project_id", false, v8str(`Project of a message to @person (default: your session's). "home" for work on their machine outside any project`), omniArgID, "project id, or home"},
 				v8SessionArg, {"request_id", false, v8str("Idempotency UUID"), omniArgUUID, "UUID"}},
 			output: v8out("id", "string", "to", "object", "status", "string"),
 			run:    omniV8Send, text: omniV8SentText},
@@ -382,7 +383,23 @@ func omniCallerSession(s omniScope, a map[string]any) (string, *omniFailure) {
 	if id := omniArgString(a, "session_id"); id != "" {
 		return id, nil
 	}
-	id := omniImplicitSessionID(s.device.Id)
+	return omniEnsureImplicit(s, omniImplicitSessionID(s.device.Id), "MCP client", "mcp/implicit", "")
+}
+
+// omniPersonalSessionID is the stable caller identity of the device's
+// personal sessions (folders outside company projects): mm sends it so that
+// a personal session reaches the hub as the owner's agent without a
+// presence of its own. Like the implicit session it is never listed,
+// addressed or routed to; it is never the desktop (the person typing).
+func omniPersonalSessionID(device string) string {
+	sum := sha256.Sum256([]byte("megamind-mcp-personal:" + device))
+	h := hex.EncodeToString(sum[:16])
+	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
+}
+
+// omniEnsureImplicit creates or refreshes an implicit caller row (harness
+// mcp) of this device.
+func omniEnsureImplicit(s omniScope, id, label, client, folder string) (string, *omniFailure) {
 	now := time.Now()
 	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
 	if err != nil {
@@ -405,10 +422,13 @@ func omniCallerSession(s omniScope, a map[string]any) (string, *omniFailure) {
 	agent.Set("device_label", s.device.GetString("label"))
 	agent.Set("project", omniImplicitProject)
 	agent.Set("harness", omniImplicitHarness)
-	agent.Set("label", "MCP client")
+	agent.Set("label", label)
 	agent.Set("idle", true)
 	agent.Set("closed", false)
-	agent.Set("client", "mcp/implicit")
+	agent.Set("client", client)
+	if folder != "" {
+		agent.Set("cwd", folder)
+	}
 	agent.Set("last_seen", now)
 	if err := s.app.Save(agent); err != nil {
 		return "", omniFail("upstream_unavailable")

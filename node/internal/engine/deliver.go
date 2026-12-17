@@ -151,6 +151,9 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 		if readHub {
 			nextHub = time.Now().Add(10 * time.Second)
 		}
+		if err == nil && len(out.Items) > 0 {
+			e.noteReceived(id, out.Items)
+		}
 		if err != nil || len(out.Items) > 0 || len(out.Notices) > 0 || !time.Now().Before(deadline) {
 			return out, err
 		}
@@ -354,6 +357,11 @@ func (e *Engine) sessionCompanies(ctx context.Context, id string) []string {
 	if ident.Company != "" && !slices.Contains(out, ident.Company) {
 		out = append(out, ident.Company)
 	}
+	for _, company := range e.personalHubsOf(ctx, id) {
+		if !slices.Contains(out, company) {
+			out = append(out, company)
+		}
+	}
 	slices.Sort(out)
 	return out
 }
@@ -439,9 +447,8 @@ func (e *Engine) Audit(event string, fields map[string]any) {
 
 // answerHubControl answers an operator control (§10 hub controls) for a
 // session mm delivers to: transcript with the snapshot the client published
-// (already redacted by it), close with unsupported (mm does not end a client
-// it did not start; the operator sees the refusal at once instead of a
-// timeout).
+// (already redacted by it) and the messages mm delivered to it, close by
+// ending the session for its owner (owner_close.go).
 func (e *Engine) answerHubControl(ctx context.Context, id, company string, item map[string]any) {
 	command := str(item["command_id"])
 	if command == "" {
@@ -452,10 +459,20 @@ func (e *Engine) answerHubControl(ctx context.Context, id, company string, item 
 	}
 	args := map[string]json.RawMessage{"session_id": jsonString(id), "command_id": jsonString(command)}
 	result := map[string]any{"ok": false, "error_code": "unsupported"}
+	if str(item["action"]) == "close" {
+		// The owner's close (owner_close.go) runs apart: ending the session
+		// ends this delivery too.
+		e.bg.Add(1)
+		go func() {
+			defer e.bg.Done()
+			e.answerHubClose(context.WithoutCancel(ctx), id, company, command)
+		}()
+		return
+	}
 	if str(item["action"]) == "transcript" {
 		if s, err := e.findSession(ctx, id); err == nil {
 			e.sessions.mu.Lock()
-			turns := append([]TranscriptTurn(nil), s.transcript...)
+			turns := e.sessionTurnsLocked(s)
 			e.sessions.mu.Unlock()
 			if len(turns) > 0 {
 				rows := make([]map[string]any, 0, len(turns))
@@ -471,5 +488,28 @@ func (e *Engine) answerHubControl(ctx context.Context, id, company string, item 
 	}
 	if _, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "command_result", Arguments: args}); err != nil {
 		e.logf("mm: %s control answer: %v", company, err)
+	}
+}
+
+// answerHubClose closes a session at its owner's request through a hub
+// control and reports the outcome to that hub.
+func (e *Engine) answerHubClose(ctx context.Context, id, company, command string) {
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
+	defer cancel()
+	result := map[string]any{"ok": true}
+	s, err := e.findSession(ctx, id)
+	if err == nil {
+		_, err = e.ownerClose(ctx, s, company+" close", true)
+	}
+	if err != nil && !errors.Is(err, ErrSessionNotFound) {
+		e.logf("mm: %s close %s: %v", company, id, err)
+		result = map[string]any{"ok": false, "error_code": "not_closable"}
+	}
+	args := map[string]json.RawMessage{"session_id": jsonString(id), "command_id": jsonString(command)}
+	for k, v := range result {
+		args[k], _ = json.Marshal(v)
+	}
+	if _, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "command_result", Arguments: args}); err != nil {
+		e.logf("mm: %s close answer: %v", company, err)
 	}
 }
