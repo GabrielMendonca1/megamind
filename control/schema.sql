@@ -67,8 +67,10 @@ CREATE TABLE IF NOT EXISTS logout_clock (
  company TEXT NOT NULL, account TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(company,account)
 );
 
--- Retire any credentials issued to relying parties by older versions.
-UPDATE families SET revoked=1 WHERE client<>'megamind-app' AND revoked=0;
+-- Retire any credentials issued to relying parties by older versions. This
+-- runs on every start: it must spare every client that renews today (the app
+-- and the broker, see renewableClient), or each deploy unlinks the Duet.
+UPDATE families SET revoked=1 WHERE client NOT IN ('megamind-app','megamind-broker') AND revoked=0;
 
 CREATE TABLE IF NOT EXISTS account_sessions (
  account TEXT PRIMARY KEY REFERENCES accounts, generation INTEGER NOT NULL
