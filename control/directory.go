@@ -219,23 +219,30 @@ func (s *site) makeInvite(slug, actor, email, r string) newInvite {
 	if !roleOK(r) {
 		fail(400, "invalid_role", "Use owner or creator")
 	}
+	var result newInvite
+	s.write(func(tx *sql.Tx) {
+		requireMember(tx, slug, actor, true)
+		result = s.insertInvite(tx, slug, actor, email, r)
+	})
+	s.kick()
+	return result
+}
+
+// insertInvite creates one invitation inside the caller's transaction. The
+// caller has already checked that actor is an active owner of slug.
+func (s *site) insertInvite(tx *sql.Tx, slug, actor, email, r string) newInvite {
 	id := secret(16)
 	code := s.inviteCode(id, email)
 	expires := s.unix() + 7*86400
-	s.write(func(tx *sql.Tx) {
-		requireMember(tx, slug, actor, true)
-		exec(tx, `INSERT INTO invites(id,code_hash,company,inviter,email,role,expires_at) VALUES(?,?,?,?,?,?,?)`, id, hash(code), slug, actor, email, r, expires)
-		s.queueEvent(tx, slug, id, "invite.created")
-		if email != "" {
-			exec(tx, `INSERT INTO mail_receipts VALUES(?, '', 'queued', ?)`, "invite:"+id, expires)
-		}
-	})
-	link := s.issuer + "/invites/" + code
-	result := newInvite{ID: id, Code: code, URL: link, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
+	exec(tx, `INSERT INTO invites(id,code_hash,company,inviter,email,role,expires_at) VALUES(?,?,?,?,?,?,?)`, id, hash(code), slug, actor, email, r, expires)
+	s.queueEvent(tx, slug, id, "invite.created")
+	if email != "" {
+		exec(tx, `INSERT INTO mail_receipts VALUES(?, '', 'queued', ?)`, "invite:"+id, expires)
+	}
+	result := newInvite{ID: id, Code: code, URL: s.issuer + "/invites/" + code, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
 	if email != "" {
 		result.Delivery = mailLabel("queued", 0)
 	}
-	s.kick()
 	return result
 }
 func (s *site) invites(slug, actor string) []invite {
@@ -258,11 +265,27 @@ func (s *site) invites(slug, actor string) []invite {
 	return out
 }
 func (s *site) acceptInvite(a account, code string) string {
+	return s.admitInvite(a, `code_hash=?`, hash(code))
+}
+
+// acceptInviteID accepts an invitation addressed to the verified email of the
+// signed-in account without the link. Link-only invitations (empty email) are
+// never selectable here: they still require their code.
+func (s *site) acceptInviteID(a account, id string) string {
+	if a.Email == "" {
+		fail(400, "invite_invalid", "Invite is invalid or expired")
+	}
+	return s.admitInvite(a, `id=? AND email<>'' AND email=?`, id, a.Email)
+}
+
+// admitInvite revalidates state, expiration, recipient, company and inviter in
+// the same write transaction that consumes the invitation.
+func (s *site) admitInvite(a account, where string, args ...any) string {
 	var slug string
 	s.write(func(tx *sql.Tx) {
 		var id, inviter, email, r string
 		now := s.unix()
-		if !scan(tx.QueryRow(`SELECT id,company,inviter,email,role FROM invites WHERE code_hash=? AND used_at IS NULL AND revoked=0 AND expires_at>?`, hash(code), now), &id, &slug, &inviter, &email, &r) {
+		if !scan(tx.QueryRow(`SELECT id,company,inviter,email,role FROM invites WHERE `+where+` AND used_at IS NULL AND revoked=0 AND expires_at>?`, append(args, now)...), &id, &slug, &inviter, &email, &r) {
 			fail(400, "invite_invalid", "Invite is invalid or expired")
 		}
 		if !active(tx, slug) {
