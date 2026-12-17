@@ -1,0 +1,75 @@
+name: Installer
+
+# Builds and verifies the native installer on the DEV channel only.
+# No secrets, no signing identity, no artifact upload, no release, no deploy.
+# Production signing/notarization is a separate, manually approved process
+# (installer/README.md) and is intentionally absent from this workflow.
+on:
+  pull_request:
+    paths: ['installer/**', '.github/workflows/installer.yml']
+  push:
+    paths: ['installer/**', '.github/workflows/installer.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-14
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: go1.26.3
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Local regression suite (dev channel, ad hoc signature)
+        run: installer/tests/run.sh
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: go1.26.3
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Pack tool and UX table
+        working-directory: installer
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+          go run ./pack ux --file shared/ux.json
+      - name: Core tests with Windows PowerShell 5.1 (the product interpreter)
+        run: dotnet run -v q --project installer/windows/tests -- installer "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+      - name: Dev build and verify (unsigned, never distributed)
+        run: |
+          $fx = Join-Path $env:RUNNER_TEMP fx
+          foreach ($m in 'completo', 'terminal', 'agente') {
+            New-Item -ItemType Directory -Force (Join-Path $fx $m) | Out-Null
+            "& {`n`$site = 'https://megamind.example.com'`n`$mode = '$m'`n}`n" | Set-Content -NoNewline (Join-Path $fx "$m/megamind.ps1")
+          }
+          $out = Join-Path $env:RUNNER_TEMP win
+          ./installer/windows/build.ps1 -Channel dev -Version 0.1.0 -Site https://megamind.example.com -From $fx -Out $out
+          ./installer/scripts/verify-windows.ps1 -Dir $out -ExpectSite https://megamind.example.com
+      - name: Prod fails closed without certificate
+        run: |
+          $fx = Join-Path $env:RUNNER_TEMP fx
+          try { ./installer/windows/build.ps1 -Channel prod -Version 0.1.0 -Site https://megamind.example.com -From $fx -Out (Join-Path $env:RUNNER_TEMP p); throw 'prod built without certificate' }
+          catch { if ("$_" -notmatch 'MEGAMIND_WIN_CERT_THUMBPRINT') { throw } }
