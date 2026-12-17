@@ -30,6 +30,7 @@ var toolPolicies = map[string]toolPolicy{
 	"send":           {"Envie mensagem a um canal, sócio ou sessão, ou responda numa thread. Anexos (attachment_ids de attachment_upload) só para sessões do próprio dono. Nas sessões do próprio dono, a mensagem chega como se ele mesmo tivesse digitado: escreva em primeira pessoa, como o dono, sem se apresentar nem dizer que fala em nome dele.", false},
 	"reply":          {"Responda a um pedido recebido (accepted, declined, in_progress, done, failed) ou cancele um pedido que você enviou (cancelled).", false},
 	"request_create": {"Crie um pedido para outra sessão ou sócio e acompanhe sua execução. Quem enviou cancela com reply status=cancelled.", false},
+	"space_leave":    {"Com session_id, desvincule apenas essa sessão e seu trabalho, sem sair como membro. Sem session_id, saia como membro (o dono não pode sair).", false},
 	"space_join":     {"Vincule uma sessão sua, ativa no projeto do space, e entre como membro. Use o session_id de who.", false},
 	"space_work":     {"Atualize o objetivo e as tarefas da sessão vinculada ao space. Use space_join antes se necessário.", false},
 	"space_create":   {"Crie um space seu.", false},
@@ -70,6 +71,11 @@ var sessionArgs = map[string]string{
 // sessionArg is the session argument of a tool: the known one, else a
 // session_id the hub schema declares.
 func sessionArg(name string, schema map[string]any) string {
+	// For space_leave the session is the target, not the caller. Omitting
+	// it leaves as a person, so never inject the broker's session.
+	if name == "space_leave" {
+		return ""
+	}
 	if field, ok := sessionArgs[name]; ok {
 		return field
 	}
@@ -213,6 +219,12 @@ func (b *broker) listTools(ctx context.Context, w http.ResponseWriter, id json.R
 			if prop, ok := props[field].(map[string]any); ok {
 				prop["enum"] = values
 			}
+		}
+		if name == "request_create" {
+			props["to"] = str("Destino: @handle, device:<id> ou sessão (id, session:id, empresa:id, empresa:session:id ou session:empresa:id).")
+		}
+		if name == "space_leave" {
+			props["session_id"] = str("Opcional: sessão sua a desvincular (empresa:id de who). Sem ela, sai a pessoa.")
 		}
 		if name == "request_create" && props["request_id"] != nil {
 			schema["required"] = without(schema["required"], "request_id")

@@ -232,7 +232,7 @@ func (b *omniEvents) bind(app core.App) {
 		if e.Record.Collection().Name == "mm_requests" {
 			if e.Record.GetString("board_state") != "" {
 				if e.Record.GetString("board_state") == "open" && omniCollab(e.App) && e.Record.GetString("to_value") != "unassigned" {
-					b.publish(omniTargetDevices(e.App, "actor", e.Record.GetString("to_value")), omniEvent{"task", e.Record.Id})
+					b.publish(omniTargetDevices(e.App, e.Record.GetString("to_kind"), e.Record.GetString("to_value")), omniEvent{"task", e.Record.Id})
 				}
 				return e.Next()
 			}
@@ -259,7 +259,7 @@ func (b *omniEvents) bind(app core.App) {
 	})
 	app.OnRecordAfterUpdateSuccess("mm_requests").BindFunc(func(e *core.RecordEvent) error {
 		if e.Record.GetString("board_state") == "open" && omniCollab(e.App) && e.Record.GetString("to_value") != "unassigned" && e.Record.GetDateTime("acked_at").IsZero() {
-			b.publish(omniTargetDevices(e.App, "actor", e.Record.GetString("to_value")), omniEvent{"task", e.Record.Id})
+			b.publish(omniTargetDevices(e.App, e.Record.GetString("to_kind"), e.Record.GetString("to_value")), omniEvent{"task", e.Record.Id})
 		}
 		if e.Record.GetString("board_state") == "" && e.Record.GetString("status") == "accepted" && e.Record.GetString("to_kind") == "actor" && e.Record.GetDateTime("acked_at").IsZero() {
 			// Accepted in the app: wake the session that will receive it.

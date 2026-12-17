@@ -81,7 +81,7 @@ func omniV7TaskEnvelope() map[string]any {
 		"body":     omniV7SchemaString("Task body (open)."),
 		"thread":   omniV7SchemaString("Existing thread root (open)."),
 		"repo":     omniV7SchemaString("Canonical repo key (open)."),
-		"to":       omniV7SchemaString("@handle to assign (open, handoff)."),
+		"to":       omniV7SchemaString("@handle, session:<id> or device:<id> to assign (open, handoff)."),
 		"result":   omniV7SchemaString("Outcome (done)."),
 		"refs":     omniV7SchemaRefs(),
 	})

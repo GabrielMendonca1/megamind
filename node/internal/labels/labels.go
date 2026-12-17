@@ -182,3 +182,21 @@ func Held(item object) string {
 	}
 	return line + "; open one there to receive it"
 }
+
+// IsDeliveryHeader recognizes the one-line envelopes from Hub, Local, Task
+// and the account connector, including older owner messages without an id.
+func IsDeliveryHeader(line string) bool {
+	text, ok := strings.CutPrefix(line, "[megamind] ")
+	if !ok || strings.ContainsAny(text, "\r\n") {
+		return false
+	}
+	if strings.HasPrefix(text, "message from you (the owner)") || strings.HasPrefix(text, "task · id ") {
+		return true
+	}
+	for _, kind := range []string{"local message", "message", "channel message", "request", "request update", "approval decision", "task"} {
+		if strings.HasPrefix(text, kind+" from ") {
+			return true
+		}
+	}
+	return false
+}

@@ -84,7 +84,7 @@ func omniChatExplicitHandle(user *core.Record) string {
 // non-reserved handle. It is still a candidate: it only becomes the handle of
 // the person when nobody else derives or owns it (omniChatHandleIndex).
 func omniChatDerivedHandle(user *core.Record) string {
-	candidate := strings.ToLower(strings.TrimSpace(omniOwnerName(user)))
+	candidate := strings.ToLower(strings.TrimSpace(omniOwnerFallback(user)))
 	if !omniChatHandlePattern.MatchString(candidate) || omniChatHandleReserved(candidate) {
 		return ""
 	}

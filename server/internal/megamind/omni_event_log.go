@@ -262,8 +262,8 @@ func (l *omniEventLog) requestUpdated(app core.App, r *core.Record) {
 
 func (l *omniEventLog) taskChanged(app core.App, r *core.Record) {
 	assignee := ""
-	if r.GetString("to_kind") == "actor" && r.GetString("to_value") != "unassigned" {
-		assignee = r.GetString("to_value")
+	if r.GetString("to_value") != "unassigned" {
+		assignee = omniOwnerOfAddress(app, r.GetString("to_kind"), r.GetString("to_value"))
 	}
 	previous := ""
 	if orig := r.Original(); orig != nil && !r.IsNew() {

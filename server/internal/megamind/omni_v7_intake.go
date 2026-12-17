@@ -97,6 +97,12 @@ func omniIntakeAllowed(s omniScope, agent, r *core.Record, now time.Time, device
 		if member, err := omniIntakeAuthorMember(s.app, r.GetString("from_owner")); err != nil || !member {
 			return false, err
 		}
+		// Recheck private rooms even on a receipt issued before a visibility change.
+		if r.GetString("board_state") != "" {
+			if hidden, err := omniTaskRoomHidden(s.app, r.Id, s.user.Id); err != nil || hidden {
+				return false, err
+			}
+		}
 		if r.GetString("to_kind") != "actor" {
 			if omniSessionStatus(agent, now) == "closed" || !omniItemAddressed(r, agent.GetString("session_id"), s.device.Id, s.user.Id, agent.GetString("project")) {
 				return false, nil
@@ -111,11 +117,6 @@ func omniIntakeAllowed(s omniScope, agent, r *core.Record, now time.Time, device
 		owner = r.GetString("to_value")
 		if owner != s.user.Id {
 			return false, nil
-		}
-		// A Task of another user's private room is never taken, even on a
-		// receipt issued before private rooms were owner-only.
-		if hidden, err := omniTaskRoomHidden(s.app, r.Id, owner); err != nil || hidden {
-			return false, err
 		}
 		winner, err := omniFindPersonSession(s.app, r, owner, omniPersonRecordKind(r), r.Id, now)
 		return winner != nil && winner.Id == agent.Id, err

@@ -37,6 +37,13 @@ func typedID(value string) bool {
 }
 
 func splitID(value string, address bool) (string, string) {
+	// who returns empresa:id. Accept it directly after the session: type
+	// as well as the original empresa:session:id spelling.
+	if rest, ok := strings.CutPrefix(value, "session:"); address && ok {
+		if company, id := splitID(rest, false); company != "" {
+			return company, "session:" + id
+		}
+	}
 	if (address && nativeAddress(value)) || typedID(value) {
 		return "", value
 	}

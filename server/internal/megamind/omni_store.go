@@ -77,6 +77,13 @@ func omniOwnerName(user *core.Record) string {
 	if user == nil {
 		return ""
 	}
+	if handle := omniChatExplicitHandle(user); handle != "" {
+		return handle
+	}
+	return omniOwnerFallback(user)
+}
+
+func omniOwnerFallback(user *core.Record) string {
 	email := user.GetString("email")
 	if i := strings.Index(email, "@"); i > 0 {
 		return email[:i]
@@ -1636,7 +1643,7 @@ func omniInboxPage(s omniScope, agent *core.Record, limit int, desktop, intake b
 		return nil, omniInboxKey{}, omniFail("upstream_unavailable")
 	}
 	if intake && person && omniCollab(s.app) {
-		filter := "to_kind = 'actor' && to_value = {:owner} && board_state = 'open' && acked_at = '' && " + omniVisibleTaskRoomSQL("owner") + " && " + omniIntakeMemberFilter("from_owner") + " && " + personBranch("mm_requests", "task")
+		filter := omniPendingTaskSQL()
 		filter += page.predicate("created", "id", "task", params)
 		var tasks []*core.Record
 		err := s.app.RecordQuery("mm_requests").Where(dbx.NewExp(omniInboxSQL(filter), params)).OrderBy("created", "id").Limit(int64(limit)).All(&tasks)
@@ -1649,7 +1656,8 @@ func omniInboxPage(s omniScope, agent *core.Record, limit int, desktop, intake b
 				"from":          omniFrom("agent", omniHandleOfSession(s.app, task.GetString("from_session")), "", omniVisibleRequestSession(s.app, task.GetString("from_session"), ownerID)),
 				"from_owner_id": task.GetString("from_owner"), "from_via": task.GetString("from_via")}
 			omniWithSelf(item, task.GetString("from_owner"), recipientOwner)
-			omniInboxDestination(item, "actor", omniAddress("actor", ownerID), task.GetString("project"), true)
+			kind := task.GetString("to_kind")
+			omniInboxDestination(item, kind, omniAddress(kind, task.GetString("to_value")), task.GetString("project"), kind == "actor")
 			entries = append(entries, entry{at: task.GetDateTime("created").Time(), item: item})
 		}
 	}

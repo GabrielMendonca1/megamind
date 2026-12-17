@@ -48,7 +48,11 @@ func omniTaskProjection(r *core.Record) map[string]any {
 	item := map[string]any{"id": r.Id, "room": r.GetString("room_id"), "repo": r.GetString("repo_key"), "thread": r.GetString("thread_id"),
 		"title": r.GetString("title"), "body": r.GetString("body"), "body_provenance": r.GetString("body_provenance"), "state": r.GetString("board_state"), "revision": r.GetInt("revision")}
 	if to := r.GetString("to_value"); to != "" && to != "unassigned" {
-		item["to"] = "actor:pb:" + to
+		if r.GetString("to_kind") == "session" {
+			item["to"] = "session:" + to
+		} else {
+			item["to"] = "actor:pb:" + to
+		}
 	}
 	for _, field := range []string{"claim_session", "result"} {
 		if v := r.GetString(field); v != "" {
@@ -134,7 +138,7 @@ func omniV7Task(s omniScope, agent *core.Record, a map[string]any) (any, *omniFa
 			if state != "open" {
 				return omniFail("conflict")
 			}
-			if (!oauth && !omniEligibleInboxSession(agent, now)) || a["bound_repo"] != r.GetString("repo_key") || r.GetString("to_value") != "unassigned" && r.GetString("to_value") != s.user.Id {
+			if (!oauth && !omniEligibleInboxSession(agent, now)) || a["bound_repo"] != r.GetString("repo_key") || r.GetString("to_value") != "unassigned" && !omniAddressed(r.GetString("to_kind"), r.GetString("to_value"), session, s.device.Id, s.user.Id) {
 				return omniFail("forbidden")
 			}
 			r.Set("board_state", "claimed")
@@ -164,19 +168,20 @@ func omniV7Task(s omniScope, agent *core.Record, a map[string]any) (any, *omniFa
 			if !claimant {
 				return omniFail("forbidden")
 			}
-			to, f := omniV7Assignee(s, a["to"])
+			to, f := omniV7Assignee(s, a["to"], r.GetString("room_id"), now)
 			if f != nil {
 				return f
 			}
-			if f := omniRoomAssignee(roomRec, to); f != nil {
+			if f := omniRoomAssignee(roomRec, to.owner); f != nil {
 				return f
 			}
-			if to != r.GetString("to_value") {
-				if f := omniAdmitPersonItem(tx, to, r); f != nil {
+			if to.kind == "actor" && to.value != r.GetString("to_value") {
+				if f := omniAdmitPersonItem(tx, to.owner, r); f != nil {
 					return f
 				}
 			}
-			r.Set("to_value", to)
+			r.Set("to_kind", to.kind)
+			r.Set("to_value", to.value)
 			r.Set("acked_at", "")
 			r.Set("handled_at", "")
 			r.Set("inbox_handled_by_session", "")
@@ -202,16 +207,36 @@ func omniV7Task(s omniScope, agent *core.Record, a map[string]any) (any, *omniFa
 	return map[string]any{"task": omniTaskProjection(task)}, nil
 }
 
-func omniV7Assignee(s omniScope, v any) (string, *omniFailure) {
-	address, ok := v.(string)
-	if !ok || !strings.HasPrefix(address, "@") {
-		return "", omniFail("invalid_request")
-	}
-	user, f := omniChatUserByHandle(s.app, address)
+// A directed task stays addressed to the chosen session, not the winner
+// of the owner's person inbox. Room access is always checked by owner.
+type taskAssignee struct{ kind, value, owner string }
+
+func omniV7Assignee(s omniScope, v any, room string, now time.Time) (taskAssignee, *omniFailure) {
+	address, _ := v.(string)
+	target, f := omniResolve(s, strings.TrimPrefix(address, "session:"))
 	if f != nil {
-		return "", omniFail(f.Code)
+		return taskAssignee{}, f
 	}
-	return user.Id, nil
+	if strings.HasPrefix(address, "session:") && target.kind != "session" {
+		return taskAssignee{}, omniFail("invalid_request")
+	}
+	switch target.kind {
+	case "person":
+		return taskAssignee{"actor", target.user.Id, target.user.Id}, nil
+	case "device":
+		agent, err := omniFindDeviceSession(s.app, target.deviceID, room, now, true, true)
+		if err != nil {
+			return taskAssignee{}, omniFail("upstream_unavailable")
+		}
+		target.agent = agent
+	case "session":
+	default:
+		return taskAssignee{}, omniFail("invalid_request")
+	}
+	if target.agent == nil || !omniEligibleInboxSession(target.agent, now) || omniChatIsDesktop(target.agent) {
+		return taskAssignee{}, omniFail("no_active_session")
+	}
+	return taskAssignee{"session", target.agent.GetString("session_id"), target.agent.GetString("owner")}, nil
 }
 
 func omniV7TaskOpen(s omniScope, agent *core.Record, a map[string]any, now time.Time) (*core.Record, *omniFailure) {
@@ -240,13 +265,13 @@ func omniV7TaskOpen(s omniScope, agent *core.Record, a map[string]any, now time.
 	if agent.GetString("agent_protocol") != "v7" && a["turn_origin"] != nil {
 		return nil, omniFail("forbidden")
 	}
-	to := ""
+	to := taskAssignee{kind: "actor", value: "unassigned"}
 	if a["to"] != nil {
-		to, f = omniV7Assignee(s, a["to"])
+		to, f = omniV7Assignee(s, a["to"], room, now)
 		if f != nil {
 			return nil, f
 		}
-		if f := omniRoomAssignee(roomRec, to); f != nil {
+		if f := omniRoomAssignee(roomRec, to.owner); f != nil {
 			return nil, f
 		}
 	}
@@ -274,24 +299,18 @@ func omniV7TaskOpen(s omniScope, agent *core.Record, a map[string]any, now time.
 	}
 	r := core.NewRecord(c)
 	fields := map[string]any{"from_session": agent.GetString("session_id"), "from_device": s.device.Id, "from_owner": s.user.Id, "from_owner_name": omniOwnerName(s.user), "from_via": omniSenderVia(s.device),
-		"to_kind": "actor", "to_value": to, "project": room, "room_id": room, "repo_key": repo, "thread_id": thread, "title": a["title"], "body": body, "parts": parts,
+		"to_kind": to.kind, "to_value": to.value, "project": room, "room_id": room, "repo_key": repo, "thread_id": thread, "title": a["title"], "body": body, "parts": parts,
 		"board_state": "open", "revision": 1, "status": "sent", "request_id": uuid.NewString(), "expires_at": now.Add(400 * 24 * time.Hour), "updated_at": now}
-	if to == "" {
-		fields["to_value"] = s.user.Id
-	}
 	for field, value := range fields {
 		r.Set(field, value)
-	}
-	if to == "" {
-		r.Set("to_value", "unassigned")
 	}
 	provenance := "data"
 	if len(parts) > 0 {
 		provenance = omniArgString(parts[0], "provenance")
 	}
 	r.Set("body_provenance", provenance)
-	if to != "" {
-		if f := omniAdmitPersonItem(s.app, to, r); f != nil {
+	if to.kind == "actor" && to.owner != "" {
+		if f := omniAdmitPersonItem(s.app, to.owner, r); f != nil {
 			return nil, f
 		}
 	}
@@ -633,7 +652,7 @@ func omniV7FollowsEvent(app core.App, agent, message, task *core.Record) (bool, 
 	if agent.GetString("project") == room {
 		return omniRoomFollowable(app, room, actor)
 	}
-	if task != nil && (task.GetString("from_owner") == actor || task.GetString("to_value") == actor || task.GetString("claim_session") == agent.GetString("session_id")) {
+	if task != nil && (task.GetString("from_owner") == actor || omniAddressed(task.GetString("to_kind"), task.GetString("to_value"), agent.GetString("session_id"), agent.GetString("device"), actor) || task.GetString("claim_session") == agent.GetString("session_id")) {
 		return true, nil
 	}
 	if message.GetString("thread_id") == "" {
@@ -663,4 +682,10 @@ func omniTaskBoardDigest(s omniScope, task *core.Record) error {
 	}
 	_, err = omniChatWake(s.app, root, omniChatAuthor{user: s.user, device: s.device, project: root.GetString("project"), v7: &omniV7Metadata{digestTask: task}}, nil, nil, nil)
 	return err
+}
+
+// Keep await and intake in agreement on which session should act.
+func omniPendingTaskSQL() string {
+	return "board_state = 'open' AND acked_at = '' AND " + omniVisibleTaskRoomSQL("owner") + " AND " + omniIntakeMemberFilter("from_owner") +
+		" AND ((to_kind = 'session' AND to_value = {:session}) OR (to_kind = 'actor' AND to_value = {:owner} AND " + omniPersonWinnerSQL("mm_requests", "mm_requests", "task", "mm_requests.id", "{:owner}") + " = {:session}))"
 }

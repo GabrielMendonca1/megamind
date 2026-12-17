@@ -27,7 +27,7 @@ var spaceTools = map[string]omniTool{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}, {"body", true, omniArgBody, "string"}, {"reply_to", false, omniArgRecordID, "string"}}},
 	"space_join": {write: true, desc: "Join a Space of " + companyName() + " with one of your live sessions in the same project (session_id).", args: []omniArg{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}}},
-	"space_leave": {write: true, desc: "Leave a Space you belong to (its owner cannot leave).", args: []omniArg{
+	"space_leave": {write: true, desc: "With session_id, unlink just that session and its work, keeping membership and ownership. Without it, leave as a member (the owner cannot leave).", args: []omniArg{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}}},
 	"space_create": {write: true, desc: "Create a Space of " + companyName() + " in a project, shared with the company; you are its owner and first member. Returns the new Space.", args: []omniArg{
 		{"session_id", false, omniArgUUID, "string"}, {"project_id", true, omniArgID, "string"}, {"name", true, omniArgSpaceName, "string"}, {"branch", false, omniStringIs(omniBranch), "string"}}},
@@ -82,7 +82,7 @@ func omniSpaceTool(s omniScope, name string, args map[string]any) (any, *omniFai
 		}
 		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/join", map[string]string{"id": id}, nil, nil, spaceMutationForSession("join", sid))
 	case "space_leave":
-		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/leave", map[string]string{"id": id}, nil, nil, spaceMutation("leave"))
+		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/leave", map[string]string{"id": id}, nil, nil, spaceMutationForSession("leave", omniArgString(args, "session_id")))
 	case "space_create":
 		branch := omniArgString(args, "branch")
 		if branch == "" {
