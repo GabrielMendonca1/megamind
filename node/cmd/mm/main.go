@@ -23,6 +23,7 @@ import (
 	"megamind/node/internal/api"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/fsx"
+	"megamind/node/internal/localrun"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/vault"
 )
@@ -38,6 +39,8 @@ Usage:
   mm join <PASS_URL> [--label NAME]      join a temporary external Space Pass
   mm leave <SLUG>                        leave and revoke a joined Space Pass
   mm status [--json]                     account, companies, daemon state
+  mm run (--heavy|--exclusive) [--timeout-ms N] [--wait-ms N] -- command [args...]
+  mm top [--json]                        local heavy jobs and memory pressure (macOS)
   mm companies [--json]                  companies of the active account
   mm doctor [--company SLUG] [--json]    is this computer ready? one state and the next step
   mm sync [--company SLUG] [--json]      sync now (retries waiting companies) and show readiness
@@ -77,13 +80,23 @@ func main() {
 }
 
 func run(args []string, out io.Writer) error {
-	if len(args) > 0 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help") {
-		fmt.Fprint(out, usage)
-		return nil
-	}
-	// Internal child entry point: it must not open the daemon lock or vault.
-	if len(args) > 0 && args[0] == "agent-host" {
-		return engine.RunAgentHost(os.Stdin)
+	// These entry points need neither an account root nor the daemon lock.
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "--help", "help":
+			fmt.Fprint(out, usage)
+			return nil
+		case "agent-host":
+			return engine.RunAgentHost(os.Stdin)
+		case "top":
+			return localrun.Top(args[1:], out)
+		case "run", "run-exec":
+			code, err := localrun.Command(args)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "mm:", err)
+			}
+			os.Exit(code)
+		}
 	}
 	layout, err := paths.Resolve()
 	if err != nil {

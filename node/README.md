@@ -90,6 +90,49 @@ apply to hosts started by the new build, not to existing sessions.
 
 To verify on macOS, start an Agent headless (no App handler), then run `launchctl kickstart -k gui/$(id -u)/br.com.ogtecnologia.megamind.mm` in the login session. Check that the Agent still has the same PID and session, then send an operator `close` and confirm it exits. Use an Agent started with the new build, not one inherited from an older release.
 
+## Local heavy jobs (macOS pilot)
+
+```sh
+mm run --heavy -- cargo build
+mm run --exclusive --timeout-ms 60000 --wait-ms 10000 -- ./check.sh
+mm top
+mm top --json
+```
+
+`--heavy` and `--exclusive` request the **same single slot** per OS user,
+across accounts, worktrees and `MEGAMIND_HOME` values. No login or daemon is
+needed. Use one flag and a literal `--` before the command. Other platforms
+report these commands as unsupported. The slot is opt-in: nothing else in
+`mm` (daemon, hosts, sync) takes it or reads memory pressure.
+
+- On contention, stderr shows `mm: queued`. The wait defaults to 300000 ms;
+  `--wait-ms 0` tries once. Expiry prints `mm: deferred` and returns 75
+  without running the command. `--timeout-ms` starts **after** admission
+  (default 0, unlimited); expiry prints `mm: timed out` and returns 124.
+- Commands inherit stdin, stdout and stderr and run without a shell. Child
+  exit codes pass through, including 75 and 124, without an extra diagnostic.
+  Signal exits use 128 + signal. INT, TERM, HUP and QUIT are forwarded to the
+  command's process group; timeout sends TERM. After 250 ms the wrapper
+  sends KILL to that group and reaps the leader. Use noninteractive commands
+  that stay in their group, not daemons or interactive terminal readers.
+- `MM_RUN_ACTIVE=1` makes nested runs exec in place under the **outer**
+  slot and deadline; inner wait and timeout options do not add limits.
+  `CARGO_BUILD_JOBS` defaults to 4, preserving a smaller positive value.
+  Direct `cargo` invocations with `-j`/`--jobs` outside 1–4 are refused,
+  not rewritten. Shell scripts and arguments after Cargo's `--` aren't parsed.
+- `mm top --json` emits `{"jobs":[],"pressure":"normal"}` when idle under
+  normal pressure. Each job includes `id`, executable basename `label`,
+  `state` (`queued` or `active`), `owner`, `queuedAt` and, once admitted,
+  `child` and `admittedAt`. Memory pressure (`normal`, `warning`, `critical`
+  or `unknown`) is advisory only. It never gates, suspends or kills work.
+
+The close-on-exec `flock` and private 0600 records live in a 0700 directory
+under `$(getconf DARWIN_USER_DIR)megamind-run-v1`. Records contain no argument
+list or environment. If the wrapper crashes, the next contender checks the
+recorded direct child's PID, UID and `ps` start time (second precision) before
+admitting work. It does not signal an orphan or track descendants that outlive
+that child. Stale records are hidden by `top` and pruned under the next lock.
+
 ## Local API
 
 - `mm daemon` listens on `127.0.0.1:<random>`. It writes `{"url","token","pid","version"}` to `<root>/mm/api.json`, with mode 0600.
@@ -143,6 +186,7 @@ daemon or through a pane whose `MEGAMIND_ACCOUNT` is no longer active.
 |---|---|
 | `cmd/mm` | CLI and daemon entry point |
 | `internal/engine` | Account session, sync and enrollment, prefs and folder map, inbox runners, headless launcher, event bus |
+| `internal/localrun` | Local macOS heavy-job slot and `top` snapshot |
 | `internal/remote` | Wire client: site OIDC and API, hub device routes, MCP `tools/call`, SSE |
 | `internal/agentfiles` | The Agent file layout and its `JSON.stringify`-exact encoder |
 | `internal/vault` | OS secret stores and the file vault |
