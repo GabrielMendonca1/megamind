@@ -1,0 +1,22 @@
+/* Broker pages: the connector link (vínculo). Everything else comes from
+   control/web/assets/site.css (copied verbatim to web/site/assets). */
+.ticket.vinculo { --measure: 560px }
+main .sheet form.vinculo { display: block; margin: 18px 0 0 }
+.vinculo .links { margin-block: 0 }
+.vinculo .links li { display: flex; align-items: center; gap: 16px }
+.vinculo .links .identity strong { font-size: 15px }
+.vinculo .links .status { display: block; max-width: none; margin-top: 2px }
+.vinculo .links li button { flex: none; width: auto; margin: 0 }
+.emblem.fila img { width: 24px; height: 24px }
+.vinculo .decision { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 22px }
+.vinculo .decision button[value=confirm] { min-height: 46px; padding-inline: 26px }
+.vinculo .decision .quiet { border-color: transparent; text-decoration: underline; text-underline-offset: .25em; padding-inline: 6px }
+main button:disabled { opacity: .45; cursor: not-allowed }
+@media (hover: hover) {
+  main button:disabled:hover { color: var(--ink); background: var(--bg); border-color: currentColor }
+  main .vinculo .decision .quiet:hover { color: var(--accent); background: transparent; border-color: transparent }
+}
+@media (max-width: 620px) {
+  .vinculo .links li { gap: 12px }
+  .vinculo .decision button { width: 100% }
+}

@@ -100,7 +100,7 @@ func (b *broker) startAccount(w http.ResponseWriter, r *http.Request, f *flow) {
 	}
 	b.flowMu.Unlock()
 	if active == nil {
-		oauthErrorReason(w, 400, "invalid_request", "start_account:"+reason)
+		b.browserError(w, r, 400, "invalid_request", "start_account:"+reason)
 		return
 	}
 	redirect(w, r, b.siteIssuer+"/authorize", url.Values{
@@ -113,7 +113,7 @@ func (b *broker) accountCallback(w http.ResponseWriter, r *http.Request) {
 	conn := b.connector(r.Context())
 	q, ok := query(r.URL.RawQuery)
 	if !ok || !secretPattern.MatchString(q.Get("state")) {
-		oauthErrorReason(w, 400, "invalid_request", "account_callback:bad_query_or_state")
+		b.browserError(w, r, 400, "invalid_request", "account_callback:bad_query_or_state")
 		return
 	}
 	b.flowMu.Lock()
@@ -132,7 +132,7 @@ func (b *broker) accountCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if f == nil {
 		b.flowMu.Unlock()
-		oauthErrorReason(w, 400, "invalid_request", "account_callback:"+reason)
+		b.browserError(w, r, 400, "invalid_request", "account_callback:"+reason)
 		return
 	}
 	delete(b.states, q.Get("state"))
@@ -147,6 +147,8 @@ func (b *broker) accountCallback(w http.ResponseWriter, r *http.Request) {
 	f.busy = false
 	if err == nil {
 		f.account = &link
+	} else {
+		f.failed = "Conta Megamind"
 	}
 	b.flowMu.Unlock()
 	b.backToCompanies(w, r, f.id, err != nil)
