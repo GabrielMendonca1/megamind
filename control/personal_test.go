@@ -153,3 +153,31 @@ func TestPersonalValidationAndBrokerOff(t *testing.T) {
 	v := url.Values{"grant_type": {"refresh_token"}, "client_id": {brokerClient}, "refresh_token": {strings.Repeat("A", 43)}}
 	errorCode(t, f.token(v), 400, "invalid_grant")
 }
+
+// A site restart (every deploy runs schema.sql) keeps the Duet's account
+// link: the broker's refresh token still renews afterwards.
+func TestBrokerLinkSurvivesSiteRestart(t *testing.T) {
+	withBroker(t)
+	f := newFixture(t, nil)
+	owner := f.signIn(t, "gabriel@example.com")
+	duet := f.authenticate(t, owner, brokerClient, brokerCallback)
+	var seq int
+	var name, path string
+	scan(f.s.db.QueryRow(`PRAGMA database_list`), &seq, &name, &path)
+	old := f.s
+	old.close()
+	s, err := openSite(path, site{issuer: old.issuer, key: old.key, syncKey: old.syncKey, mail: old.mail, founders: old.founders, hub: old.hub, now: old.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s, f.handler = s, s.handler()
+	var revoked int
+	scan(s.db.QueryRow(`SELECT count(*) FROM families WHERE client=? AND revoked=1`, brokerClient), &revoked)
+	if revoked != 0 {
+		t.Fatalf("the restart revoked %d broker families", revoked)
+	}
+	next := parse[map[string]any](t, f.token(url.Values{"grant_type": {"refresh_token"}, "client_id": {brokerClient}, "refresh_token": {duet["refresh_token"].(string)}}))
+	if next["refresh_token"] == nil {
+		t.Fatalf("broker refresh after restart: %+v", next)
+	}
+}
