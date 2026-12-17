@@ -40,6 +40,8 @@ type retiredKey struct {
 	retired time.Time
 }
 type site struct {
+	events                                 *eventSink
+	mailHookKey                            []byte
 	db, readDB                             *sql.DB
 	requestSlots, tokenSlots, webhookSlots chan struct{}
 	tokenRate                              *tokenRate
@@ -296,6 +298,10 @@ func (s *site) handler() http.Handler {
 	mmReleaseRoutes(mux)
 	appReleaseRoutes(mux)
 	mux.HandleFunc("GET /baixar", serveDownload)
+	s.setupRoutes(mux)
+	if len(s.mailHookKey) > 0 {
+		mux.HandleFunc("POST /webhooks/resend", s.receiveMailEvent)
+	}
 	s.identityRoutes(mux)
 	s.directoryRoutes(mux)
 	s.webRoutes(mux)
@@ -316,6 +322,9 @@ func (s *site) handler() http.Handler {
 		defer func() {
 			if p := recover(); p != nil {
 				if f, ok := p.(fault); ok {
+					if s.webError(w, r, f) {
+						return
+					}
 					if r.URL.Path == "/token" {
 						oauthFail(w, f.status, f.code, f.message)
 					} else {

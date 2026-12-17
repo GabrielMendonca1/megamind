@@ -1,0 +1,20 @@
+{{define "login"}}{{template "head"}}
+<main><h1>{{if .Invite}}Entre para aceitar o convite{{else}}Entrar no Megamind{{end}}</h1>
+{{if .Message}}<p role="alert">{{.Message}}</p>{{end}}
+{{if .Sent}}
+<p>Código para <strong>{{.Email}}</strong> · {{.Delivery}}</p>
+<form method="post" action="/login/verify">
+<input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="email" value="{{.Email}}">
+<label>Código de 6 dígitos <input name="code" required autofocus inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+<button>Entrar</button></form>
+<p>Use o último código neste navegador em até 10 minutos. Verifique também o spam.</p>
+<a href="/login?step=code&amp;next={{.Next}}">Atualizar status</a> · <a href="/login?next={{.Next}}">Trocar e-mail</a>
+<details><summary>Não chegou?</summary><p>Um novo envio substitui o código anterior.</p>
+<form method="post" action="/login/send"><input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="email" value="{{.Email}}"><button name="resend" value="1">Enviar novo código</button></form></details>
+{{else}}
+{{if .Invite}}<p>Use o e-mail que recebeu o convite. Você voltará para confirmar a entrada.</p>{{end}}
+<form method="post" action="/login/send"><input type="hidden" name="next" value="{{.Next}}">
+<label>E-mail <input name="email" type="email" required autofocus value="{{.Email}}" autocomplete="email"></label><button>Enviar código</button></form>
+<p><a href="/baixar">Baixar sem entrar</a> · <a href="/docs">Ajuda</a></p>
+<details><summary>Já tenho um agente</summary><p>Instale o mm para <a href="{{.Issuer}}/install.ps1" download="mm.ps1">Windows</a> ou <a href="{{.Issuer}}/install.sh" download="mm.sh">Mac</a> e conecte com <code>mm login --site {{.Issuer}}</code>.</p></details>
+{{end}}</main></html>{{end}}

@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"encoding/hex"
-	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -36,10 +35,12 @@ type invite struct {
 	Used    *string `json:"used_at"`
 }
 type newInvite struct {
-	ID      string `json:"id"`
-	Code    string `json:"code"`
-	URL     string `json:"url"`
-	Expires string `json:"expires_at"`
+	Slug     string `json:"-"`
+	Delivery string `json:"-"`
+	ID       string `json:"id"`
+	Code     string `json:"code"`
+	URL      string `json:"url"`
+	Expires  string `json:"expires_at"`
 }
 type job struct {
 	State string `json:"state"`
@@ -218,17 +219,24 @@ func (s *site) makeInvite(slug, actor, email, r string) newInvite {
 	if !roleOK(r) {
 		fail(400, "invalid_role", "Use owner or creator")
 	}
-	id, code := secret(16), secret(16)
+	id := secret(16)
+	code := s.inviteCode(id, email)
 	expires := s.unix() + 7*86400
 	s.write(func(tx *sql.Tx) {
 		requireMember(tx, slug, actor, true)
 		exec(tx, `INSERT INTO invites(id,code_hash,company,inviter,email,role,expires_at) VALUES(?,?,?,?,?,?,?)`, id, hash(code), slug, actor, email, r, expires)
+		s.queueEvent(tx, slug, id, "invite.created")
+		if email != "" {
+			exec(tx, `INSERT INTO mail_receipts VALUES(?, '', 'queued', ?)`, "invite:"+id, expires)
+		}
 	})
 	link := s.issuer + "/invites/" + code
-	if email != "" && s.mail.Send(email, "Megamind invitation", "Join a company on Megamind: "+link+"\r\nExpires in 7 days.\r\n") != nil {
-		log.Print("Invitation email delivery failed; the link can still be copied")
+	result := newInvite{ID: id, Code: code, URL: link, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
+	if email != "" {
+		result.Delivery = mailLabel("queued", 0)
 	}
-	return newInvite{id, code, link, date(expires)}
+	s.kick()
+	return result
 }
 func (s *site) invites(slug, actor string) []invite {
 	out := []invite{}
@@ -264,6 +272,7 @@ func (s *site) acceptInvite(a account, code string) string {
 			fail(403, "email_mismatch", "Sign in with the invited email address")
 		}
 		exec(tx, `UPDATE invites SET used_at=? WHERE id=?`, now, id)
+		s.queueEvent(tx, slug, id, "invite.accepted")
 		if role(tx, slug, inviter) != "owner" {
 			fail(400, "invite_invalid", "Invite is invalid or expired")
 		}
