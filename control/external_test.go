@@ -271,7 +271,8 @@ func TestExternalLifecycleInviteAssertionAndRemoval(t *testing.T) {
 		return m.member.Email == "bob@example.com" && m.member.Rev == 1 && m.member.Role == "creator"
 	})
 	errorCode(t, f.api("POST", "/companies/arca/invites", bob, `{"role":"owner"}`), 403, "forbidden")
-	upgrade := f.createInvite(t, owner, "arca", "", "owner")
+	errorCode(t, f.api("POST", "/companies/arca/invites", owner, `{"role":"owner"}`), 400, "owner_email_required")
+	upgrade := f.createInvite(t, owner, "arca", "bob@example.com", "owner")
 	status(t, f.api("POST", "/invites/"+upgrade.Code+"/accept", bob, ""), 204)
 	if list := f.activeCompanies(t, bob); len(list) != 1 || list[0].Role != "creator" {
 		t.Fatal("invite changed an existing role")

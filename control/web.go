@@ -110,6 +110,18 @@ func (s *site) webError(w http.ResponseWriter, r *http.Request, f fault) bool {
 		s.loginPage(w, d)
 		return true
 	}
+	if strings.HasPrefix(r.URL.Path, "/invites/") || strings.HasPrefix(r.URL.Path, "/app/invites/") || strings.HasPrefix(r.URL.Path, "/companies/") {
+		msg := map[string]string{
+			"owner_email_required": "Para convidar um administrador, informe o e-mail dele. Convites apenas por link são para membros.",
+			"invite_role_conflict": "Há convites com permissões diferentes para este endereço. Peça ao administrador para revisar e revogar os convites incorretos antes de continuar.",
+		}[f.code]
+		if msg != "" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(f.status)
+			render(w, "notice", msg)
+			return true
+		}
+	}
 	if strings.HasPrefix(r.URL.Path, "/invites/") && (f.code == "invite_invalid" || f.code == "email_mismatch" || f.code == "company_inactive") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(f.status)

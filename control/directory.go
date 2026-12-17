@@ -40,6 +40,7 @@ type invite struct {
 	Used    *string `json:"used_at"`
 }
 type newInvite struct {
+	Role     string `json:"-"`
 	Slug     string `json:"-"`
 	Delivery string `json:"-"`
 	ID       string `json:"id"`
@@ -236,6 +237,7 @@ func (s *site) makeInvite(slug, actor, email, r string) newInvite {
 	var result newInvite
 	s.write(func(tx *sql.Tx) {
 		requireMember(tx, slug, actor, true)
+		requireInviteRole(tx, slug, email, r, s.unix())
 		result = s.insertInvite(tx, slug, actor, email, r)
 	})
 	s.kick()
@@ -253,7 +255,7 @@ func (s *site) insertInvite(tx *sql.Tx, slug, actor, email, r string) newInvite 
 	if email != "" {
 		exec(tx, `INSERT INTO mail_receipts VALUES(?, '', 'queued', ?)`, "invite:"+id, expires)
 	}
-	result := newInvite{ID: id, Code: code, URL: s.issuer + "/invites/" + code, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
+	result := newInvite{Role: r, ID: id, Code: code, URL: s.issuer + "/invites/" + code, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
 	if email != "" {
 		result.Delivery = mailLabel("queued", 0)
 	}
@@ -308,7 +310,12 @@ func (s *site) admitInvite(a account, where string, args ...any) string {
 		if email != "" && email != a.Email {
 			fail(403, "email_mismatch", "Sign in with the invited email address")
 		}
+		requireInviteRole(tx, slug, email, r, now)
 		exec(tx, `UPDATE invites SET used_at=? WHERE id=?`, now, id)
+		// Sibling links must not allow re-entry after a subsequent removal.
+		if email != "" {
+			exec(tx, `UPDATE invites SET revoked=1 WHERE company=? AND email=? AND used_at IS NULL AND revoked=0`, slug, email)
+		}
 		s.queueEvent(tx, slug, id, "invite.accepted")
 		if role(tx, slug, inviter) != "owner" {
 			fail(400, "invite_invalid", "Invite is invalid or expired")

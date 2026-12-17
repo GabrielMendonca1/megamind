@@ -70,7 +70,7 @@ func TestPendingInvitesListAndAcceptWithoutLink(t *testing.T) {
 	seedGitHubCompany(f, "omni", owner, nil)
 	ownerID := f.accountOf(owner).ID
 
-	mine := f.s.makeInvite("arca", ownerID, guestMail, "creator")
+	mine := f.s.makeInvite("arca", ownerID, guestMail, "owner")
 	dup := f.s.makeInvite("arca", ownerID, guestMail, "owner") // duplicate for the same company
 	link := f.s.makeInvite("arca", ownerID, "", "creator")     // link-only: never listed
 	foreign := f.s.makeInvite("omni", ownerID, otherMail, "creator")
@@ -400,4 +400,53 @@ func (m *countingMail) Send(to, subject, body string) error {
 		return nil
 	}
 	return m.inner.Send(to, subject, body)
+}
+
+func TestInvitationRoleSafety(t *testing.T) {
+	for _, r := range []string{"creator", "owner"} {
+		t.Run(r, func(t *testing.T) {
+			f := newFixture(t, nil)
+			o := f.signInFrom(t, founderEmail)
+			seedGitHubCompany(f, "arca", o, nil)
+			id := f.accountOf(o).ID
+			other := "creator"
+			if r == other {
+				other = "owner"
+			}
+			guest := f.signInFrom(t, guestMail)
+			const path = "/companies/arca/invites"
+			status(t, f.page(o, path, url.Values{"role": {"owner"}}), 400)
+			inv := f.s.makeInvite("arca", id, guestMail, r)
+			status(t, f.page(o, path, url.Values{"email": {strings.ToUpper(guestMail)}, "role": {other}}), 409)
+			if f.activeInvites("arca", guestMail) != 1 {
+				t.Fatal("created a conflicting invitation")
+			}
+			// Simulate two invitations written by an older site and an anonymous admin link.
+			old, anonymous := secret(16), secret(16)
+			f.s.write(func(tx *sql.Tx) {
+				exec(tx, `INSERT INTO invites(id,code_hash,company,inviter,email,role,expires_at) VALUES('old',?,'arca',?,?,?,?),('anon',?,'arca',?,'','owner',?)`, hash(old), id, guestMail, other, f.s.unix()+600, hash(anonymous), id, f.s.unix()+600)
+			})
+			res := f.page(o, path+"/"+inv.ID+"/reissue", url.Values{})
+			status(t, res, 409)
+			notContains(t, res, inv.Code, old)
+			status(t, f.page(guest, "/invites/"+old, url.Values{}), 409)
+			status(t, f.page(guest, "/app/invites/"+inv.ID, url.Values{}), 409)
+			status(t, f.page(guest, "/invites/"+anonymous, nil), 410)
+			status(t, f.page(guest, "/invites/"+anonymous, url.Values{}), 400)
+			status(t, f.page(o, path+"/anon/reissue", url.Values{}), 400)
+			if f.activeInvites("arca", guestMail) != 2 || f.isMember("arca", guestMail) {
+				t.Fatal("changed invitations or membership on conflict")
+			}
+			f.s.revokeInvite("arca", id, "old")
+			sibling := f.s.makeInvite("arca", id, guestMail, r)
+			res = f.page(o, path+"/"+inv.ID+"/reissue", url.Values{})
+			status(t, res, 200)
+			pageContains(t, res, sibling.Code, "Permissão:")
+			last := f.s.makeInvite("arca", id, guestMail, r)
+			status(t, f.page(guest, "/app/invites/"+sibling.ID, url.Values{}), 303)
+			if _, revoked := f.inviteState(last.ID); !revoked || role(f.s.readDB, "arca", f.accountOf(guest).ID) != r {
+				t.Fatal("wrong permissions or sibling still active")
+			}
+		})
+	}
 }

@@ -145,7 +145,7 @@ limited() {
 
 # ver_ge A B: 0 se A >= B, 1 se menor, 2 se A não é uma versão.
 ver_ge() {
-  local re='^v?([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$' a1 a2 a3 ap b1 b2 b3 bp
+  local re='^v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(-[0-9A-Za-z.-]+)?$' a1 a2 a3 ap b1 b2 b3 bp
   [[ $1 =~ $re ]] || return 2
   a1=$((10#${BASH_REMATCH[1]})) a2=$((10#${BASH_REMATCH[2]})) a3=$((10#${BASH_REMATCH[3]})) ap=${BASH_REMATCH[4]}
   [[ $2 =~ $re ]] || return 2
@@ -155,7 +155,14 @@ ver_ge() {
   ((a3 != b3)) && { ((a3 > b3)) && return 0 || return 1; }
   [[ -z $ap ]] && return 0
   [[ -z $bp ]] && return 1
-  [[ $ap == "$bp" || $ap > $bp ]] && return 0 || return 1
+  [[ $ap != "$bp" ]] || return 0
+  # Números do canal Desktop não são lexicográficos (.10 > .2).
+  # Para canais diferentes ou desconhecidos não autorize a substituição.
+  local suffix='^-megamind\.([0-9]{1,9})$' n
+  [[ $ap =~ $suffix ]] || return 2
+  n=$((10#${BASH_REMATCH[1]}))
+  [[ $bp =~ $suffix ]] || return 2
+  ((n >= 10#${BASH_REMATCH[1]}))
 }
 
 ask() { # ask PERGUNTA: só com terminal interativo; padrão é não.
@@ -183,7 +190,9 @@ inspect_mm() {
   if [[ ! -f $mm || ! -x $mm ]]; then mm_state=foreign; return; fi
   arch=$(file -b "$mm" 2>/dev/null)
   out=$(limited 20 "$mm" version 2>/dev/null) || { mm_state=foreign; return; }
-  mm_version=$(clean "$(printf '%s\n' "$out" | head -n 1)")
+  out=${out%%$'\n'*}
+  mm_version=$(clean "$out")
+  [[ $mm_version == "$out" ]] || { mm_state=foreign; return; }
   ver_ge "$mm_version" "$mm_min"
   r=$?
   case $r in
@@ -209,14 +218,15 @@ inspect_agent() {
   # Outro programa chamado agent (outro fornecedor) não é executado nem trocado.
   is_agent_launcher "$agent" || { agent_state=foreign; return; }
   local out line tag repo
-  if ! out=$(limited 60 "$agent" overlay-status 2>/dev/null); then agent_state=outdated; return; fi
+  if ! out=$(limited 60 "$agent" overlay-status 2>/dev/null); then agent_state=foreign; return; fi
   line=$(grep -m 1 '^Release: ' <<<"$out" || true)
   if [[ $line =~ ^Release:\ ([^ ]+)\ \(assetId\ [^,]+,\ repo\ ([^\)]+)\) ]]; then
-    tag=$(clean "${BASH_REMATCH[1]}") repo=${BASH_REMATCH[2]}
-    agent_release=$tag
+    tag=${BASH_REMATCH[1]} repo=${BASH_REMATCH[2]}
+    agent_release=$(clean "$tag")
     if [[ $repo != "$agent_repo" ]]; then agent_state=foreign
-    elif [[ $tag == "$agent_tag" ]]; then agent_state=current
-    else agent_state=outdated; fi
+    elif ver_ge "$tag" "$agent_tag"; then agent_state=current
+    elif [[ $? == 1 ]]; then agent_state=outdated
+    else agent_state=foreign; fi
   else
     # Release: unknown = checkout ou instalação local; preservada.
     agent_state=foreign
@@ -229,7 +239,8 @@ bundle_info() {
   bi_id='' bi_ver='' bi_ok=0
   [[ -f $plist ]] || return 0
   bi_id=$(clean "$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null)")
-  bi_ver=$(clean "$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null)")
+  bi_ver=$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null)
+  [[ $bi_ver == "$(clean "$bi_ver")" ]] || bi_ver=''
   exe=$(plutil -extract CFBundleExecutable raw -o - "$plist" 2>/dev/null)
   if [[ -n $exe && $exe != */* && -f "$1/Contents/MacOS/$exe" && -x "$1/Contents/MacOS/$exe" ]]; then
     kind=$(file -b "$1/Contents/MacOS/$exe" 2>/dev/null)
@@ -269,7 +280,10 @@ inspect_desktop() {
     ours)
       if [[ $desktop_ver == "$desktop_version" && $target_ok == 1 ]]; then desktop_state=current
       elif [[ $desktop_ver == "$desktop_version" ]]; then desktop_state=damaged
-      else desktop_state=outdated; fi ;;
+      elif ver_ge "$desktop_ver" "$desktop_version"; then
+        if [[ $target_ok == 1 ]]; then desktop_state=current; else desktop_state=foreign; fi
+      elif [[ $? == 1 ]]; then desktop_state=outdated
+      else desktop_state=foreign; fi ;;
     foreign) desktop_state=foreign ;;
     *) desktop_state=missing ;;
   esac
@@ -308,8 +322,10 @@ install_desktop() {
       finish error install_failed retry true 'Não foi possível preparar o Megamind. Nada foi alterado.'
     fi
   fi
+  local before="$target|$desktop_state|$desktop_ver|$legacy_version"
   # Revalida e troca: o anterior vai para backup (nunca é apagado) e volta se algo falhar.
   inspect_desktop
+  [[ $before == "$target|$desktop_state|$desktop_ver|$legacy_version" ]] || finish error verify_failed retry true 'O aplicativo mudou durante a instalação. Verifique novamente.'
   [[ $desktop_running == false ]] || finish action_required app_running close_app false 'Feche o Megamind e execute novamente. Nada foi alterado.'
   mkdir -p "${target%/*}" 2>/dev/null
   swap_target=$target swap_new=''
@@ -456,8 +472,20 @@ fi
 if [[ -z $check ]]; then
   if [[ $mm_state == missing || $mm_state == outdated ]]; then
     step=mm was=$mm_state
+    # Resolva latest uma vez. O bootstrap exige manifesto assinado para
+    # a versão escolhida; nem rollback do feed nem MM_VERSION herdada
+    # podem rebaixar uma instalação (inclusive de outra arquitetura).
+    if ! curl -qfsS --proto '=https' --retry 2 --max-time 120 --max-filesize 128 "$site/mm/latest" -o "$work/latest.txt"; then
+      finish error download_failed retry true 'Não foi possível consultar a versão do mm.'
+    fi
+    candidate=$(<"$work/latest.txt")
+    ver_ge "$candidate" "$mm_min" || finish error mm_outdated retry true "A versão publicada do mm não atende ao mínimo $mm_min."
     fetch mm "$site/install.sh" "$mm_sha" sh
-    limited 600 /bin/sh "$work/mm.sh" >&2 || finish error install_failed retry true 'Falha ao instalar o mm. A versão anterior, se havia, foi mantida.'
+    inspect_mm
+    if [[ $mm_state != "$was" ]] || { [[ $was == outdated ]] && ! ver_ge "$candidate" "$mm_version"; }; then
+      finish error verify_failed retry true 'O mm mudou ou é mais recente que o pacote disponível. A instalação foi preservada.'
+    fi
+    MM_VERSION=$candidate limited 600 /bin/sh "$work/mm.sh" >&2 || finish error install_failed retry true 'Falha ao instalar o mm. A versão anterior, se havia, foi mantida.'
     inspect_mm
     [[ $mm_state == current ]] || { mm_state=failed; finish error mm_outdated retry true "O mm instalado não atende à versão mínima $mm_min."; }
     [[ $was == missing ]] && mm_state=installed || mm_state=updated
@@ -465,6 +493,8 @@ if [[ -z $check ]]; then
   if [[ $agent_state == missing || $agent_state == outdated ]]; then
     step=agent was=$agent_state
     fetch agent "https://github.com/$agent_repo/releases/download/$agent_tag/install.sh" "$agent_sha" sh
+    inspect_agent
+    [[ $agent_state == "$was" ]] || finish error verify_failed retry true 'O Agent mudou durante a instalação. Verifique novamente.'
     if [[ $interactive == 1 ]]; then AGENT_VERSION=$agent_tag /bin/bash "$work/agent.sh" >&2 </dev/tty
     else AGENT_VERSION=$agent_tag limited 1800 /bin/bash "$work/agent.sh" >&2; fi || finish error install_failed retry true 'Falha ao instalar o Agent. A instalação anterior, se havia, foi preservada.'
     inspect_agent

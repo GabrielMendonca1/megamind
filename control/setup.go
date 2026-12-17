@@ -26,9 +26,9 @@ var bootstrapHash = map[string]string{
 	"sh":  "b1726f793db33ddc7dddafe244aa98db545374d535dffe58e97aacb9302a51fd",
 }
 
-// Oldest mm whose status/companies JSON the assistant understands. The mm
+// First mm with directory_state and the new sync/doctor commands. The mm
 // bootstrap installs the site's current release; anything older is updated.
-const mmMinimum = "0.3.5"
+const mmMinimum = "0.3.7"
 
 // Desktop platform per assistant: only Apple Silicon and Windows x64.
 var setupPlatform = map[string]string{"sh": "macos-aarch64", "ps1": "windows-x86_64"}

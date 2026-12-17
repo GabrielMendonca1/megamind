@@ -15,6 +15,21 @@ import (
 //   - a company name is only shown for a link to its active members or to the
 //     invitation's own recipient while the invitation is valid.
 
+// Existing databases may contain invitations with conflicting permissions.
+// Reject the operation before mutating either invitation. Include temporarily
+// ineligible inviters: their old links could otherwise revive on reinstatement.
+func requireInviteRole(q queryer, slug, email, role string, now int64) {
+	if email == "" {
+		if role == "owner" {
+			fail(400, "owner_email_required", "Administrator invitations require an email address")
+		}
+		return
+	}
+	if count(q, `SELECT count(*) FROM invites WHERE company=? AND email=? AND role<>? AND revoked=0 AND used_at IS NULL AND expires_at>?`, slug, email, role, now) > 0 {
+		fail(409, "invite_role_conflict", "Resolve conflicting invitation roles first")
+	}
+}
+
 type pendingInvite struct {
 	ID, Slug, Name, Role, Expires string
 }
@@ -66,6 +81,9 @@ func (s *site) inviteByCode(a account, code string) (l inviteLink, found bool) {
  FROM invites i JOIN companies c ON c.slug=i.company WHERE i.code_hash=?`, s.unix(), a.ID, hash(code)), &l.Slug, &l.Name, &l.Email, &l.Role, &expires, &l.Valid, &l.Member)
 	if !found {
 		return inviteLink{}, false
+	}
+	if l.Email == "" && l.Role == "owner" {
+		l.Valid = false
 	}
 	if l.Slug == "lumen" {
 		l.Name = "Personal"
@@ -119,6 +137,9 @@ func (s *site) inviteHistory(slug, actor string) (out []inviteRow) {
 			case member:
 				item.State = "Destinatário já participa da organização"
 				item.CanRevoke = expires > now
+			case item.Email == "" && item.Role == "owner":
+				item.State = "Convite de administrador sem e-mail desativado. Revogue e convide pelo e-mail."
+				item.CanRevoke = true
 			case expires <= now:
 				item.State = "Expirado"
 				item.CanReissue = true
@@ -174,16 +195,17 @@ func (s *site) reissueInvite(slug, actor, id string) (result newInvite, reused b
 		if email != "" && count(tx, `SELECT count(*) FROM memberships m JOIN accounts a ON a.id=m.account WHERE m.company=? AND m.state='active' AND a.email=?`, slug, email) > 0 {
 			fail(409, "already_member", "Recipient is already a member")
 		}
+		requireInviteRole(tx, slug, email, r, now)
 		exec(tx, `UPDATE invites SET revoked=1 WHERE company=? AND id=? AND revoked=0`, slug, id)
 		if email != "" {
 			var other, digest string
 			var expires int64
 			if scan(tx.QueryRow(`SELECT i.id,i.code_hash,i.expires_at FROM invites i
  JOIN memberships o ON o.company=i.company AND o.account=i.inviter AND o.state='active' AND o.role='owner'
- WHERE i.company=? AND i.email=? AND i.used_at IS NULL AND i.revoked=0 AND i.expires_at>?
- ORDER BY i.expires_at DESC,i.id LIMIT 1`, slug, email, now), &other, &digest, &expires) {
+ WHERE i.company=? AND i.email=? AND i.role=? AND i.used_at IS NULL AND i.revoked=0 AND i.expires_at>?
+ ORDER BY i.expires_at DESC,i.id LIMIT 1`, slug, email, r, now), &other, &digest, &expires) {
 				reused = true
-				result = newInvite{ID: other, Expires: date(expires), Slug: slug, Delivery: "Já existe um convite ativo para este e-mail. Nenhum novo convite ou e-mail foi criado."}
+				result = newInvite{Role: r, ID: other, Expires: date(expires), Slug: slug, Delivery: "Já existe um convite ativo para este e-mail. Nenhum novo convite ou e-mail foi criado."}
 				// Only links derived from the ID can be shown again. Older
 				// invitations are stored as a hash and keep working by email.
 				if code := s.inviteCode(other, email); hash(code) == digest {
