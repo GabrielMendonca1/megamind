@@ -169,6 +169,7 @@ func (s *site) webRoutes(m *http.ServeMux) {
 			recent = s.recentInvites(slug, a.ID)
 			hooks = s.recentHooks(slug, a.ID)
 		}
+		sync := s.ownSyncView(slug, a.ID, r.URL.Query())
 		render(w, "people", struct {
 			Events                    []hookProgress
 			Recent                    []inviteProgress
@@ -177,7 +178,8 @@ func (s *site) webRoutes(m *http.ServeMux) {
 			People                    []member
 			Owner, GitHubEnabled      bool
 			GitHub                    *githubView
-		}{hooks, recent, r.URL.Query().Get("joined") == "1", slug, a.ID, name, last, p, owner, s.github != nil, viewGitHub(org, connected)})
+			Sync                      syncView
+		}{hooks, recent, sync.Joined, slug, a.ID, name, last, p, owner, s.github != nil, viewGitHub(org, connected), sync})
 	})
 	m.HandleFunc("POST /companies/{slug}/invites", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.signedIn(w, r)
