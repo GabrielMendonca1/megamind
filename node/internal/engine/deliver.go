@@ -153,6 +153,9 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 		}
 		if err == nil && len(out.Items) > 0 {
 			e.noteReceived(id, out.Items)
+			if waiter && slices.ContainsFunc(out.Items, func(item DeliveryItem) bool { return item.Steer == "interrupt" }) {
+				e.interruptClaude(ctx, id)
+			}
 		}
 		if err != nil || len(out.Items) > 0 || len(out.Notices) > 0 || !time.Now().Before(deadline) {
 			return out, err
@@ -511,5 +514,43 @@ func (e *Engine) answerHubClose(ctx context.Context, id, company, command string
 	}
 	if _, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "command_result", Arguments: args}); err != nil {
 		e.logf("mm: %s close answer: %v", company, err)
+	}
+}
+
+// Claude Code's asyncRewake hook can wake an idle session but cannot stop
+// its current turn. Interrupt only a verified, working foreground Claude
+// before handing the waiter its message. Else keep normal hook delivery.
+// Pi owns cancellation itself; prompt and stop hooks never interrupt.
+func (e *Engine) interruptClaude(ctx context.Context, id string) {
+	desk, ok := e.opt.Desk.(interface {
+		Interrupt(context.Context, string) error
+	})
+	if !ok {
+		return
+	}
+	e.sessions.mu.Lock()
+	s := e.sessions.all[id]
+	e.sessions.mu.Unlock()
+	if s == nil || s.in.Harness != "claude-code" || s.knownBirth().IsZero() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	terms, err := e.opt.Desk.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, term := range terms {
+		if term.State != "live" || term.Foreground == nil || term.Foreground.PID != s.in.PID || term.Status.App != "claude-code" || term.Status.State != "working" {
+			continue
+		}
+		birth, err := e.sessionProcessBirth(ctx, s.in.PID)
+		if err != nil || !birth.Equal(s.knownBirth()) {
+			return
+		}
+		if err := desk.Interrupt(ctx, term.Address); err != nil {
+			e.logf("mm: Claude interrupt: %v", err)
+		}
+		return
 	}
 }

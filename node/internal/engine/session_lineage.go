@@ -55,6 +55,7 @@ type ClosedSession struct {
 
 type pendingTask struct {
 	account, company, origin, text, title string
+	ownerInput                            bool
 	until                                 time.Time
 }
 
@@ -200,7 +201,10 @@ func (e *Engine) rememberTask(l Launch) {
 		}
 	}
 	if len(e.sessions.tasks) < maxLocalSessions {
-		e.sessions.tasks[l.CommandID] = pendingTask{l.Account, l.Company, l.OriginSession, text, oneLine(l.Title, 80), now.Add(30 * time.Minute)}
+		e.sessions.tasks[l.CommandID] = pendingTask{
+			account: l.Account, company: l.Company, origin: l.OriginSession,
+			text: text, title: oneLine(l.Title, 80), ownerInput: l.OwnerInput, until: now.Add(30 * time.Minute),
+		}
 	}
 }
 
@@ -223,6 +227,14 @@ func (e *Engine) takeTaskLocked(s *localSessionState) {
 		s.view.Label = t.title
 	}
 	if t.text == "" {
+		return
+	}
+	// Only personalStart creates these launches. Never promote a session's
+	// or a hub's task to owner input, even if it has no live origin.
+	if t.ownerInput && t.company == "" && t.origin == "" && s.company == "" {
+		if err := e.enqueueOwnerLocked(s, LocalInboxItem{ID: rand.Text(), Body: t.text}); err != nil {
+			e.logf("mm: session %s personal prompt: %v", s.in.ID, err)
+		}
 		return
 	}
 	item := LocalInboxItem{ID: rand.Text(), Body: t.text, Task: &LocalTask{Company: t.company}}

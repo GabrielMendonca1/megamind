@@ -33,7 +33,14 @@ func (e *Engine) noteReceived(id string, items []DeliveryItem) {
 		if item.Text == "" || slices.ContainsFunc(s.received, func(r receivedTurn) bool { return r.key == item.Key }) {
 			continue
 		}
-		s.received = append(s.received, receivedTurn{item.Key, TranscriptTurn{Role: "user", At: now, Text: lastRunes(item.Text, 400)}})
+		turn := TranscriptTurn{Role: "user", At: now, Text: item.Text}
+		if s.company == "" && item.Source == "local" {
+			// Strip before clipping: otherwise a long message can leave a
+			// fragment of the delivery label at the start of the snapshot.
+			turn.Text = personalTurnText(turn)
+		}
+		turn.Text = lastRunes(turn.Text, 400)
+		s.received = append(s.received, receivedTurn{item.Key, turn})
 	}
 	if extra := len(s.received) - maxReceivedTurns; extra > 0 {
 		s.received = slices.Delete(s.received, 0, extra)
