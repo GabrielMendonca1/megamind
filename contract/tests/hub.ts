@@ -58,7 +58,9 @@ export class Hub {
     }
     if (weakLogin) env[weakLogin] = weakLogin === "AUTO_LOGIN" ? "operator-mode@contract.test" : "X-Contract-Login";
     const superEmail = "root@contract.test";
-    const superPassword = randomBytes(18).toString("base64url");
+    // This password is a CLI argument. A leading '-' in base64url can be
+    // parsed as a flag, leaving the hub without its test superuser.
+    const superPassword = randomBytes(18).toString("hex");
     const upsert = spawnSync(bin, ["superuser", "upsert", superEmail, superPassword, "--dir", data], { env, encoding: "utf8" });
     if (upsert.status !== 0) throw new Error(`superuser upsert failed: ${upsert.stderr || upsert.stdout}`);
 
