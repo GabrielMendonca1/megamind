@@ -159,10 +159,10 @@ func init() {
 			output: v8out("id", "string", "to", "object", "status", "string"),
 			run:    omniV8Send, text: omniV8SentText},
 		"reply": {title: "Reply to an ask", write: true, idempotent: true,
-			desc: `Answer an ask or delegation you received.`,
+			desc: `Answer an ask or delegation you received, or cancel one you sent.`,
 			args: []omniV8Arg{
 				{"id", true, v8str("Ask id"), omniArgRecordID, "15-character record id"},
-				{"status", true, v8enum("State", "accepted", "declined", "in_progress", "done", "failed"), omniEnum("accepted", "declined", "in_progress", "done", "failed"), "accepted, declined, in_progress, done or failed"},
+				{"status", true, v8enum("State", "accepted", "declined", "in_progress", "done", "failed", "cancelled"), omniEnum("accepted", "declined", "in_progress", "done", "failed", "cancelled"), "accepted, declined, in_progress, done, failed or cancelled"},
 				{"result", false, v8str("Answer"), omniArgResult, "text up to 8192 bytes"}, v8SessionArg},
 			output: v8out("id", "string", "status", "string"),
 			run:    omniV8Reply, text: omniV8StateText},

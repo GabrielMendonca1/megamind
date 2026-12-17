@@ -171,7 +171,9 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 		return "", "", f
 	}
 	if key != omniArgString(args, "project_id") {
-		return "", "", spaceFailure("space_forbidden", "project_mismatch")
+		f := spaceFailure("space_forbidden", "project_mismatch")
+		f.Message = "The session and Space must belong to the same project."
+		return "", "", f
 	}
 	warning := ""
 	branch := strings.TrimSpace(omniArgString(args, "branch"))
@@ -232,6 +234,33 @@ func spaceRevalidate(s omniScope, agent *core.Record) bool {
 	return true
 }
 
+func spaceSessionNeeded() *omniFailure {
+	return &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from who (session_id), not the connector or a personal session."}
+}
+
+// An owner grant lets the connector select a real session on another device.
+// Never refresh the target's presence on the connector's behalf.
+func spaceOperatorTarget(s omniScope, sid string) (*core.Record, *omniFailure) {
+	if f := omniCan(s, omniOwnerScope, nil); f != nil {
+		return nil, f
+	}
+	a := omniOperatorSession(s, sid)
+	if a == nil {
+		return nil, omniFail("forbidden")
+	}
+	if a.GetBool("hidden") || omniImplicit(a) || omniChatIsDesktop(a) || omniSessionStatus(a, time.Now()) == "closed" {
+		return nil, spaceSessionNeeded()
+	}
+	return a, nil
+}
+
+func spaceWorkAgent(s omniScope, sid string) (*core.Record, *omniFailure) {
+	if s.device.GetString("source") == "oauth" {
+		return spaceOperatorTarget(s, sid)
+	}
+	return omniSession(s, sid)
+}
+
 // omniToolSpaceWork replaces the whole goal/task snapshot of the caller's
 // own session. {goal:"", tasks:[]} (or neither) clears it.
 func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
@@ -241,21 +270,36 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if f := omniV7Scan(args, nil); f != nil {
 		return nil, f
 	}
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
+	var out any
+	var space *core.Record
+	err := s.app.RunInTransaction(func(tx core.App) error {
+		s.app = tx
+		var f *omniFailure
+		out, space, f = spaceSaveWork(s, args)
+		if f != nil {
+			return f
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, omniCommandError(err)
+	}
+	spaceWorkChanged(s.app, space)
+	return out, nil
+}
+
+func spaceSaveWork(s omniScope, args map[string]any) (any, *core.Record, *omniFailure) {
+	agent, f := spaceWorkAgent(s, omniArgString(args, "session_id"))
 	if f != nil {
-		return nil, f
+		return nil, nil, f
 	}
 	id := agent.GetString("space")
 	if id == "" || agent.GetBool("closed") {
-		return nil, spaceFailure("space_required", "")
+		return nil, nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Use space_join with its session_id and the space_id first."}
 	}
 	space, f := spaceForSession(s, id)
 	if f != nil {
-		if spaceHasWork(agent) {
-			agent.Set("work", nil)
-			_ = s.app.Save(agent)
-		}
-		return nil, f
+		return nil, nil, f
 	}
 	work := spaceWork{Goal: strings.TrimSpace(omniArgString(args, "goal")), Tasks: []spaceTask{}}
 	if list, ok := args["tasks"].([]any); ok {
@@ -271,10 +315,10 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 		agent.Set("work", work)
 	}
 	if err := s.app.Save(agent); err != nil {
-		return nil, omniFail("upstream_unavailable")
+		return nil, nil, omniFail("upstream_unavailable")
 	}
-	spaceWorkChanged(s.app, space)
-	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, nil
+
+	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, space, nil
 }
 
 // omniToolSpaceWorkList lists the live sessions linked to a Space; owner and
@@ -283,12 +327,22 @@ func omniToolSpaceWorkList(s omniScope, args map[string]any) (any, *omniFailure)
 	if !spaceSessionsEnabled() {
 		return nil, omniFail("unknown_tool")
 	}
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
+	var id string
+	raw := omniArgString(args, "space_id")
+	if raw != "" && s.device.GetString("source") == "oauth" {
+		// A connector reading a named Space needs no agent presence.
+		if f := omniCan(s, omniOwnerScope, nil); f != nil {
+			return nil, f
+		}
+	} else {
+		agent, f := spaceWorkAgent(s, omniArgString(args, "session_id"))
+		if f != nil {
+			return nil, f
+		}
+		id = agent.GetString("space")
 	}
-	id := agent.GetString("space")
-	if raw := omniArgString(args, "space_id"); raw != "" {
+	if raw != "" {
+		var f *omniFailure
 		if id, f = spaceSessionTarget(raw); f != nil {
 			return nil, f
 		}

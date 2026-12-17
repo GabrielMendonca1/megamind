@@ -131,11 +131,11 @@
     },
     "replyStatus": {
       "type": "string",
-      "enum": ["accepted", "declined", "in_progress", "done", "failed"]
+      "enum": ["accepted", "declined", "in_progress", "done", "failed", "cancelled"]
     },
     "requestStatus": {
       "type": "string",
-      "enum": ["sent", "accepted", "declined", "in_progress", "done", "failed", "expired"]
+      "enum": ["sent", "accepted", "declined", "in_progress", "done", "failed", "cancelled", "expired"]
     },
     "approvalAction": {
       "type": "string",

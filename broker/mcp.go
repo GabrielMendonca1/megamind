@@ -209,6 +209,9 @@ const hubToolFailure = "A ferramenta falhou no hub. Confira os argumentos e a se
 // Keys mirror the enum in contract/schema/error.schema.json.
 var hubToolErrorDefaults = map[string]string{
 	"invalid_request":      "Solicitação inválida.",
+	"space_required":       "Vincule a sessão ao space com space_join.",
+	"space_forbidden":      "A sessão não pode participar deste space.",
+	"space_locked":         "A sessão já pertence a outro space.",
 	"no_active_session":    "O destino não tem sessão aberta; use request_create para deixar na inbox.",
 	"unauthenticated":      "Autenticação necessária.",
 	"forbidden":            "Acesso negado.",

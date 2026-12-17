@@ -25,7 +25,7 @@ var spaceTools = map[string]omniTool{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}, {"since", false, omniArgChatSince, "string"}}},
 	"space_post": {write: true, desc: "Post a message in a Space you belong to, as yourself (the person, not an agent).", args: []omniArg{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}, {"body", true, omniArgBody, "string"}, {"reply_to", false, omniArgRecordID, "string"}}},
-	"space_join": {write: true, desc: "Join a Space of " + companyName() + ".", args: []omniArg{
+	"space_join": {write: true, desc: "Join a Space of " + companyName() + " with one of your live sessions in the same project (session_id).", args: []omniArg{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}}},
 	"space_leave": {write: true, desc: "Leave a Space you belong to (its owner cannot leave).", args: []omniArg{
 		{"session_id", false, omniArgUUID, "string"}, {"space_id", true, omniArgSpaceID, "string"}}},
@@ -76,7 +76,11 @@ func omniSpaceTool(s omniScope, name string, args map[string]any) (any, *omniFai
 		}
 		return omniPersonCall(s, http.MethodPost, "/messages", nil, nil, body, personSend)
 	case "space_join":
-		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/join", map[string]string{"id": id}, nil, nil, spaceMutation("join"))
+		sid := omniArgString(args, "session_id")
+		if spaceSessionsEnabled() && sid == "" {
+			return nil, spaceSessionNeeded()
+		}
+		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/join", map[string]string{"id": id}, nil, nil, spaceMutationForSession("join", sid))
 	case "space_leave":
 		return omniPersonCall(s, http.MethodPost, "/spaces/"+id+"/leave", map[string]string{"id": id}, nil, nil, spaceMutation("leave"))
 	case "space_create":
@@ -146,6 +150,9 @@ func omniPersonCall(s omniScope, method, path string, values map[string]string, 
 		code := "upstream_failure"
 		if failure, ok := out["error"].(map[string]any); ok {
 			if c, ok := failure["code"].(string); ok && omniStatuses[c] != 0 {
+				if message, _ := failure["message"].(string); message != "" {
+					return nil, &omniFailure{Code: c, Message: message}
+				}
 				code = c
 			}
 		}

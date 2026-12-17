@@ -237,6 +237,12 @@ func spaceLastActive(app core.App, rows []*core.Record) (map[string]time.Time, e
 }
 
 func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
+	return spaceMutationForSession(action, "")
+}
+
+// MCP may also link a live session. Either both the membership and the
+// session link commit, or neither does. REST joins remain person-only.
+func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, omniScope) error {
 	return func(e *core.RequestEvent, s omniScope) error {
 		if s.guestPass != nil {
 			return omniError(e, "forbidden")
@@ -294,11 +300,33 @@ func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 				return tx.Save(r)
 			case "join":
 				if !slices.Contains(members, s.user.Id) {
-					members = append(members, s.user.Id)
+					r.Set("members", append(members, s.user.Id))
+					if err := tx.Save(r); err != nil {
+						return err
+					}
 				}
+				if sessionID == "" {
+					return nil
+				}
+				s.app = tx
+				agent, f := spaceOperatorTarget(s, sessionID)
+				if f != nil {
+					return f
+				}
+				if _, _, f := spaceLinkHello(s, agent, map[string]any{"space_id": id, "project_id": agent.GetString("project")}); f != nil {
+					return f
+				}
+				if agent.GetString("space") == id {
+					return nil
+				}
+				agent.Set("space", id)
+				return tx.Save(agent)
 			case "leave":
 				if r.GetString("owner") == s.user.Id {
-					return omniFail("conflict")
+					return &omniFailure{Code: "conflict", Message: "The owner cannot leave this Space. Keep it or use space_delete to delete it and its conversation."}
+				}
+				if !slices.Contains(members, s.user.Id) {
+					return nil
 				}
 				members = slices.DeleteFunc(members, func(m string) bool { return m == s.user.Id })
 				// A member who leaves no longer publishes work into this Space.

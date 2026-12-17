@@ -105,7 +105,7 @@ func omniV8RequestFrom(r *core.Record) string {
 	return name
 }
 
-var omniTerminalRequest = []string{"done", "failed", "declined", "expired"}
+var omniTerminalRequest = []string{"done", "failed", "cancelled", "declined", "expired"}
 
 // ---------------------------------------------------------------- status
 

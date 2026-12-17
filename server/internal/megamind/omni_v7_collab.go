@@ -188,6 +188,11 @@ func omniV7Task(s omniScope, agent *core.Record, a map[string]any) (any, *omniFa
 		if err := tx.Save(r); err != nil {
 			return err
 		}
+		if op == "handoff" {
+			if f := omniCheckSelfDestination(tx, r, now); f != nil {
+				return f
+			}
+		}
 		task = r
 		return omniTaskBoardDigest(s, r)
 	})
@@ -292,6 +297,9 @@ func omniV7TaskOpen(s omniScope, agent *core.Record, a map[string]any, now time.
 	}
 	if err := s.app.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
+	}
+	if f := omniCheckSelfDestination(s.app, r, now); f != nil {
+		return nil, f
 	}
 	return r, nil
 }

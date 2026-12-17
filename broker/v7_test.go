@@ -65,6 +65,8 @@ func (h *v7Hub) serve(w http.ResponseWriter, r *http.Request) {
 		tools := []any{
 			obj("read", []string{"session_id"}, "session_id", "with", "cursor", "since"),
 			obj("who", []string{}, "project_id"),
+			obj("space_work", []string{"session_id"}, "session_id", "goal"),
+			obj("space_join", []string{"space_id"}, "session_id", "space_id"),
 			obj("send", []string{"session_id", "to", "body", "request_id"}, "session_id", "to", "body", "request_id", "reply_to"),
 			obj("hello", []string{"session_id"}, "session_id", "project_id", "harness", "label"),
 			obj("bye", []string{"session_id"}, "session_id", "summary"),
@@ -88,6 +90,8 @@ func (h *v7Hub) serve(w http.ResponseWriter, r *http.Request) {
 				out["follow"] = args["follow"]
 			}
 			result = text(out)
+		case rpc.Params.Name == "space_work":
+			result = map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": `{"error":{"code":"space_required","message":"Use space_join first."}}`}}}
 		case rpc.Params.Name == "session_open":
 			result = text(map[string]any{"command_id": "command1"})
 		case rpc.Params.Name == "operator_command_status":
@@ -200,8 +204,19 @@ func TestV7Relay(t *testing.T) {
 		if tool.Name == "send" && strings.Contains(strings.Join(tool.InputSchema.Required, ","), "to") {
 			t.Fatalf("send v7 não exige to: %v", tool.InputSchema.Required)
 		}
+		if (tool.Name == "space_join" || tool.Name == "space_work") && !strings.Contains(strings.Join(tool.InputSchema.Required, ","), "session_id") {
+			t.Errorf("%s deve exigir uma sessão real", tool.Name)
+		}
 	}
-	for tool, keys := range map[string][]string{"read": {"view", "id", "next", "limit", "empresas"}, "who": {"session_id", "room", "next"}, "send": {"thread", "reply_to", "parts", "refs", "repo", "empresa"}, "task": {"op", "revision", "bound_repo"}, "session_open": {"cwd"}, "session_transcript": {"session_id"}, "operator_command_status": {"command_id"}, "follow": {"kind", "on"}} {
+	for _, name := range []string{"space_join", "space_work"} {
+		if _, text, failed := call(name, map[string]any{"empresa": "omni"}); !failed || !strings.Contains(text, "session_id") {
+			t.Errorf("%s sem sessão: %s", name, text)
+		}
+	}
+	if _, text, failed := call("space_work", map[string]any{"session_id": "omni:s1"}); !failed || !strings.Contains(text, "space_join") {
+		t.Errorf("erro do space: %s", text)
+	}
+	for tool, keys := range map[string][]string{"read": {"view", "id", "next", "limit", "empresas"}, "who": {"session_id", "room", "next", "empresa"}, "send": {"thread", "reply_to", "parts", "refs", "repo", "empresa"}, "task": {"op", "revision", "bound_repo"}, "session_open": {"cwd"}, "session_transcript": {"session_id"}, "operator_command_status": {"command_id"}, "follow": {"kind", "on"}} {
 		for _, key := range keys {
 			if props[tool][key] == nil {
 				t.Fatalf("%s sem %s no catálogo v7", tool, key)
@@ -239,6 +254,19 @@ func TestV7Relay(t *testing.T) {
 		t.Fatalf("who em todas as empresas: %s", text)
 	}
 
+	for _, args := range []map[string]any{{"empresa": "todas"}, {"empresa": []any{"arca", "omni"}}, {"empresas": []any{"omni", "arca"}}} {
+		if out, text, failed := call("who", args); failed || len(out["items"].([]any)) != 2 || out["next_por_empresa"].(map[string]any)["arca"] != "arca:page2.sig" {
+			t.Errorf("who %v: %s", args, text)
+		}
+	}
+	for _, args := range []map[string]any{{"empresa": []any{}}, {"empresa": []any{"omni", "unknown"}}, {"empresa": "todas", "next": "arca:page"}, {"empresa": "omni", "empresas": []any{"arca"}}} {
+		if _, _, failed := call("who", args); !failed {
+			t.Errorf("who aceitou filtro inválido: %v", args)
+		}
+	}
+	if _, text, failed := call("request_create", map[string]any{"to": "omni:session:11111111-1111-4111-8111-111111111111", "title": "t", "body": "b"}); failed || omni.last().Arguments["to"] != "11111111-1111-4111-8111-111111111111" {
+		t.Errorf("request_create session:<id>: %s", text)
+	}
 	// read view=board with a company-prefixed room, on the broker's session.
 	out, text, failed := call("read", map[string]any{"view": "board", "id": "omni:megamind"})
 	if failed || out["next"] != "omni:page2.sig" {

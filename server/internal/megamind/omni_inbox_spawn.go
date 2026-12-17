@@ -23,6 +23,29 @@ const (
 	omniSpawnRetry = time.Hour
 )
 
+// An OAuth request or assigned Task to the sender's own account is not
+// consent to open a new terminal. This also covers the periodic retry after
+// a previously eligible session disappears.
+func omniOAuthSelfItem(r *core.Record) bool {
+	return r.GetString("from_via") == "oauth" && r.GetString("to_kind") == "actor" && r.GetString("from_owner") == r.GetString("to_value")
+}
+
+// Check inside the creation transaction, using the same election as read.
+// A refusal rolls back the item, its thread and any pending events.
+func omniCheckSelfDestination(app core.App, r *core.Record, now time.Time) *omniFailure {
+	if !omniOAuthSelfItem(r) {
+		return nil
+	}
+	target, err := omniFindPersonSession(app, r, r.GetString("to_value"), omniPersonRecordKind(r), r.Id, now)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if target == nil {
+		return &omniFailure{Code: "no_active_session", Message: "No live session can take your own request. Choose session:<id> from who or explicitly open a session with session_open first."}
+	}
+	return nil
+}
+
 // omniSpawnWanted reports a person item that needs a session to do work:
 // pending requests (sent, or accepted in the app) and open assigned tasks.
 // Messages wait in the person's app inbox instead.
@@ -32,7 +55,7 @@ func omniSpawnWanted(r *core.Record) bool {
 	}
 	// Guest-origin requests are untrusted external data: inbox-only by default,
 	// never auto-spawn or auto-wake a local Agent.
-	if r.GetString("from_role") == "guest" {
+	if r.GetString("from_role") == "guest" || omniOAuthSelfItem(r) {
 		return false
 	}
 	switch r.GetString("board_state") {
