@@ -24,8 +24,9 @@ const flags = { MEGAMIND_INBOX_ELIGIBLE_ONLY: '1', MEGAMIND_DESKTOP_HUMAN_INGRES
 const full = { ...flags, MEGAMIND_COLLAB_V7: '1', MEGAMIND_HUMAN_COMPOSER: '1', MEGAMIND_HIDDEN_SESSIONS: '1' };
 const cleanup: (() => unknown)[] = [];
 function build(source: string, bin: string, tag = '') {
+  // Revisions before the Beszel removal embed a built React site (internal/site/dist).
   const dist = 'internal/site/dist';
-  if (!existsSync(join(source, dist, 'index.html'))) {
+  if (existsSync(join(source, 'internal/site/package.json')) && !existsSync(join(source, dist, 'index.html'))) {
     const copy = join(dir, `source-${bin.split('/').at(-1)}`);
     cpSync(source, copy, { recursive: true, filter: p => !['.git', 'node_modules'].includes(p.split('/').at(-1)!) });
     cpSync(join(process.env.MEGAMIND_E2E_SITE_DIST ?? '/private/tmp/megamind-owner-control/server/internal/site/dist'), join(copy, dist), { recursive: true });
