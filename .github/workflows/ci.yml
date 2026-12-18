@@ -60,7 +60,7 @@ jobs:
 
   modules:
     # Every other Go module, on every push and pull request (no path filters).
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
       GOTOOLCHAIN: go1.26.3
@@ -68,11 +68,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # node's engine tests take over 10 minutes under the race detector.
-          - {module: node, race: ''}
-          - {module: control, race: '-race'}
-          - {module: installer, race: '-race'}
-          - {module: broker, race: '-race'}
+          # mm ships for macOS and Windows only, and its engine tests assume a
+          # case-insensitive file system; they also take over 10 minutes under
+          # the race detector.
+          - {module: node, os: macos-latest, race: ''}
+          - {module: control, os: ubuntu-24.04, race: '-race'}
+          - {module: installer, os: ubuntu-24.04, race: '-race'}
+          - {module: broker, os: ubuntu-24.04, race: '-race'}
     name: go (${{ matrix.module }})
     steps:
       - uses: actions/checkout@v7
