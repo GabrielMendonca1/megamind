@@ -3,6 +3,7 @@
 package systemd_test
 
 import (
+	"runtime"
 	"testing"
 	"time"
 
@@ -65,6 +66,9 @@ func TestServiceUpdateCPUPercent(t *testing.T) {
 	})
 
 	t.Run("subsequent call calculates CPU percentage", func(t *testing.T) {
+		if runtime.NumCPU() < 8 {
+			t.Skip("8 s of CPU in 1 s exceeds 100% with fewer than 8 CPUs")
+		}
 		service := &systemd.Service{}
 		service.PrevCpuUsage = 1000
 		service.PrevReadTime = time.Now().Add(-time.Second)
