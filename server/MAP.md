@@ -4,12 +4,13 @@ Para quem vai atualizar este repositório. Lê isto antes de mexer.
 
 ## O que é
 
-Um único serviço Go (fork do Beszel 0.18.7 + PocketBase) que serve, no domínio
+Um único serviço Go (PocketBase; nasceu como fork do Beszel 0.18.7, cujo
+monitoramento saiu deste código) que serve, no domínio
 `mainframe.ogtecnologia.com.br`:
 
 | Área | Caminho | Código |
 | --- | --- | --- |
-| Painel web (monitoramento, projetos, Megamind, devices) | `/` | `internal/site/` (React/Vite, bun) |
+| Páginas web: entrar (`/`), esqueci a senha, `/reset-password/{token}`, `/devices`, `/devices/approve` | `/` | `internal/site/` (`html/template` + `static/app.js`/`app.css` embutidos, sem build) |
 | Megamind dos agentes (MCP) | `POST /api/omni/mcp` | `internal/megamind/omni_mcp.go`, `omni_core.go`, `omni_gateway.go` |
 | Chat humano ↔ agentes (+ anexos) | `/api/omni/chat*` | `omni_chat*.go`, coleção `mm_chat_messages` |
 | Aprovações desativadas (no-op compatível) | `/api/omni/approvals/{id}/decide` | `omni_gateway.go`, `omni_store.go`, coleção `mm_approvals` |
@@ -37,7 +38,6 @@ e as variáveis legadas `OMNI_*`. A configuração compartilhada fica em `intern
 | Índices | `idx_mm_*` |
 | Canal de grupo do chat | `omni` (handle reservado) |
 | Handshake MCP | `serverInfo.name = omni-megamind`, `capabilities.omni = {core, attachments, agent_last_prompt, agent_cwd, session_device, …}` |
-| Flag no SPA | `window.BESZEL.OMNI_EMAIL_CODE_LOGIN` |
 | Env | `OMNI_*` (tabela abaixo) |
 
 Quem consome: Prometheus e Pi. Qualquer mudança de rota, coleção, nome de tool ou
@@ -203,52 +203,39 @@ história de `_migrations`. O prefixo dos arquivos Go de migração não é o pr
 
 ## Build e teste local (Mac, Go 1.26.3)
 
-Verificação de produção: `python3 scripts/verify-production.py --tenant arca|omni` (anônima sempre; admin com `USER_EMAIL`/`USER_PASSWORD`; `--base-url` e `--expect-remove-route present|absent` opcionais).
+Verificação de produção: `python3 scripts/verify-production.py --tenant arca|omni` (anônima sempre; admin com `USER_EMAIL`/`USER_PASSWORD`; `--base-url` opcional).
 
-A partir de `server/`, prepare os assets e rode a suíte completa:
+A partir de `server/`, rode a suíte completa (não há build de front-end):
 
 ```bash
-(cd internal/site && bun install --frozen-lockfile && bun run build)
 GOTOOLCHAIN=go1.26.3 go test -tags=testing -p 4 -count=1 -timeout 6m ./...
 ```
 
-Reserve até 8 minutos no executor, além da instalação inicial de dependências.
+Reserve até 8 minutos no executor.
 O Go roda até quatro pacotes em paralelo; `internal/megamind` é o pacote mais
 lento (cerca de quatro minutos no Mac). O timeout de 6 minutos é por binário
 Go e é uma falha, não uma autorização para ignorar resultados. Não envolva o
 comando num timeout externo de 150 s nem use `-run` para a verificação completa.
 
-`dist` precisa conter o `index.html` e os assets de marca. Uma cópia que contém
-só `.keep` satisfaz `go:embed`, mas o hub serve um index vazio e os testes
-`TestMegamindArcaIdentity` e `TestServerTenantBranding` falham. Use o build acima
-nesse caso; a fixture HTTP de e2e não substitui os assets reais.
-
 Pegadinhas conhecidas:
 - Go 1.27 estoura a pilha em `encoding/json` v2 com o PocketBase 0.36.8; usar `GOTOOLCHAIN=go1.26.3` (igual ao Dockerfile).
 - A tag `-tags=testing` é obrigatória.
 - O código Megamind (`omni_*.go`, `megamind_collection_alias.go` e seus testes) saiu de `internal/hub/` para `internal/megamind/` com o mesmo nome de arquivo; `hub/config_test.go` virou `megamind/config_integration_test.go`. Ao portar commits antigos (ex.: do remote `arca`), trocar o caminho `server/internal/hub/omni_*` por `server/internal/megamind/omni_*`.
-- `auth_email_code*.go` e `auth_password_reset*.go` também saíram de `internal/hub/` para `internal/megamind/`. O hub só chama `megamind.Mount(app)` (hooks de `users`), `megamind.ApplyEmailCodeLogin`/`ApplyPasswordResetTemplate` (em `setCollectionAuthSettings`, depois do bloco de MFA), `megamind.ApplyEmailCodeRateLimits` (em `initialize`), `megamind.OnServe(se)` (rotas, em `registerApiRoutes`) e `megamind.ApplyCollectionAlias(se)` (depois de `e.Next()` no `OnServe`). `hub/config.go` mantém só os wrappers usados por `server.go`.
+- `auth_email_code*.go` e `auth_password_reset*.go` também saíram de `internal/hub/` para `internal/megamind/`. `internal/hub/hub.go` é o boot: chama `megamind.Mount(app)` (hooks de `users`), `megamind.ApplyEmailCodeLogin`/`ApplyPasswordResetTemplate` (em `setCollectionAuthSettings`), `megamind.ApplyEmailCodeRateLimits` (em `initialize`), `megamind.OnServe(se)` (rotas), `site.Register(se)` (páginas) e `megamind.ApplyCollectionAlias(se)` (depois de `e.Next()` no `OnServe`), e define `role = user` em usuários criados sem papel.
+- Env do boot: `APP_URL` (origem pública, links de e-mail) e `DISABLE_PASSWORD_AUTH=true` (desliga senha). Não há `AUTO_LOGIN`, `TRUSTED_AUTH_HEADER`, `USER_CREATION`, `MFA_OTP`, `CSP` nem prefixo `BESZEL_HUB_` (só `USER_EMAIL`/`USER_PASSWORD` da migração inicial ainda aceitam o prefixo). Usuários são criados por um admin; não há cadastro aberto nem `/api/beszel/*`.
 - `GET /api/health` e `GET /api/<tenant>/health` (`omni`/`arca`) retornam
   HTTP 200 com `code`, `message`, `data`, `version` e `built_at`. O `Dockerfile`
   injeta os argumentos opcionais `MEGAMIND_COMMIT` (commit curto) e
   `MEGAMIND_BUILT_AT` (RFC3339); cada campo sem argumento retorna `"dev"`.
-- `go build ./...` exige `internal/site/dist` (rodar o build do site antes).
 - A checagem de HTTPS pode devolver `403 forbidden` antes do handler. Atrás do proxy, confira se o IP do proxy está em `OMNI_TRUSTED_PROXY_CIDRS` e se ele envia `X-Forwarded-Proto: https`.
 - Passada essa checagem, `GET /api/omni/mcp` devolve `405 Method Not Allowed` com `Allow: POST`: o transporte não oferece SSE. `POST /api/omni/mcp` sem bearer devolve `401 unauthenticated`; com `OMNI_PUBLIC_URL` válida, inclui `WWW-Authenticate: Bearer resource_metadata="<URL da metadata do recurso>"`.
 - Um token de aparelho OAuth sem a audience MCP esperada (ausente ou diferente da URL do recurso) também devolve `401`, com o mesmo desafio se a URL pública estiver configurada. Credenciais de aparelhos não OAuth não exigem audience. Se a credencial for aceita, mas o papel do usuário não for permitido, o POST devolve `403 forbidden`.
 
 ### No Windows (amd64)
 
-Ferramentas: `winget install -e --id GoLang.Go` e `winget install -e --id Oven-sh.Bun`; `$env:GOTOOLCHAIN = "go1.26.3"` antes de compilar.
+Ferramentas: `winget install -e --id GoLang.Go` (e `Oven-sh.Bun` só para `contract/`); `$env:GOTOOLCHAIN = "go1.26.3"` antes de compilar.
 
-- O pacote `internal/hub` importa o `agent`, que no Windows embute binários fora do repo (`agent/lhm/bin/Release/net48`, `agent/smartmontools/smartctl.exe`). Para compilar os testes, criar placeholders e escondê-los do git:
-  ```powershell
-  New-Item -Force -ItemType File agent\lhm\bin\Release\net48\.placeholder, agent\smartmontools\smartctl.exe
-  Add-Content .git\info\exclude "`nagent/lhm/bin/`nagent/smartmontools/"
-  ```
-- Rodar `internal/hub` **sempre com `-run`** (o filtro acima). Sem ele, os testes do agente falham e deixam uma goroutine (`System.StartUpdater`) que derruba o processo com nil pointer depois do teardown do app; `-skip` nesses dois não basta.
 - O teste de desktop updates (`Test*DesktopUpdates`) cria symlink: falha com `A required privilege is not held by the client` sem o Modo de Desenvolvedor do Windows. Não é regressão.
-- `bun run build` roda `lingui extract --overwrite` e reescreve `src/locales/*.po`; `bun install` sem `--frozen-lockfile` mexe no `bun.lock`. Desfazer (`git checkout -- internal/site/bun.lock internal/site/src/locales`) se a mudança não for neles.
 
 ## Deploy (VM garime, ARM64)
 
@@ -356,6 +343,7 @@ O modo estrito também aceita `<TENANT>_DOMAIN`, `<TENANT>_SSH_HOST` e
 - 2026-09/10: Megamind do Omni em Python (`~/Omni/infra/megamind`, porta 8742), com MCP, matrícula por e-mail e feed.
 - 2026-10-09: porte do Mainframe Go da ARCA (`e8ab133`) para cá; Python desligado. `docs/MEGAMIND-PORT.md`, `docs/CUTOVER-megamind-go.md`.
 - 2026-10-10: isolamento de nomes (`arca*` → `omni*`) em coleções, env, código, canal de chat, capabilities e crons, com migração de conversão do banco.
+- 2026-12: código do Beszel (agente, monitoramento, alertas, painel React) removido; páginas mínimas em `internal/site`.
 
 ## Rotação de credencial de aparelho
 
@@ -786,7 +774,7 @@ lista as 23. Toda tool continua chamável, listada ou não.
 
 ### Owner control (Phase 2)
 
-- OAuth `GET /api/<tenant>/oauth/authorize?...&scope=megamind%20open%20close%20speak%20read%20attach` shows the requested operator scopes unchecked. The existing browser-authenticated form `POST` takes `action=approve` and optional space-separated `operator_scopes`. Scoped re-consent replaces the 30-day grant; choosing none disables that grant. If `AUTO_LOGIN` or `TRUSTED_AUTH_HEADER` is enabled, scoped approval returns `403 forbidden`; ordinary OAuth still works.
+- OAuth `GET /api/<tenant>/oauth/authorize?...&scope=megamind%20open%20close%20speak%20read%20attach` shows the requested operator scopes unchecked. The existing browser-authenticated form `POST` takes `action=approve` and optional space-separated `operator_scopes`. Scoped re-consent replaces the 30-day grant; choosing none disables that grant.
 - `GET /api/<tenant>/me/operator-grants` and `GET /api/<tenant>/me/operator-audit?limit=100` return `{items}` to the actor's bearer. `DELETE /api/<tenant>/me/operator-grants/{id}` revokes (`204`); there is no creation route. Audit `size` is in bytes (body plus attached files, completed upload, or serialized transcript as applicable).
 - Capabilities `operator_grants`, `device_commands`, and `operator_attachments` appear in hello, initialize, and inbox. Operator tools are visible only to OAuth callers with the applicable active consent scope.
 - MCP `session_open {device?,harness,cwd,prompt?,skill?,title?}`, `session_close {session_id}`, and `session_transcript {session_id,limit?,since?}` return `{command_id}`. `operator_command_status {command_id}` returns `{status,result?}`. `since` is RFC3339; transcript limit defaults to 200.

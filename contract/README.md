@@ -42,9 +42,8 @@ MEGAMIND_CONTRACT_BIN=/caminho/hub bash contract/run.sh   # reusa um binário
 CONTRACT_KEEP_DIR=1 bash contract/run.sh              # mantém dados e hub.log
 ```
 
-Requer Go (`GOTOOLCHAIN` padrão `go1.26.3`) e bun. O `go build` exige
-`server/internal/site/dist`; `run.sh` compila o site se ele não existir. Os
-testes não acessam a rede: o hub recebe um ambiente limpo (sem token GitHub,
+Requer Go (`GOTOOLCHAIN` padrão `go1.26.3`) e bun (só como executor dos
+testes). Os testes não acessam a rede: o hub recebe um ambiente limpo (sem token GitHub,
 catálogo `projects.json` local) e escuta só em `127.0.0.1`.
 
 O provisionamento segue `docs/INSTALAR.md`, sem passo humano: `superuser upsert`
