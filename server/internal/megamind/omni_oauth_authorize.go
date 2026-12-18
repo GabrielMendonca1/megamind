@@ -68,7 +68,7 @@ func (o *omniOAuth) authorizePage(e *core.RequestEvent) error {
 		}
 	}
 	err := omniOAuthConsent.Execute(&out, map[string]any{
-		"LoginURL": directoryLoginURL(), "Scopes": scopes, "OwnerRequested": a.requested[omniOwnerScope], "OperatorAvailable": omniOperatorAvailable(),
+		"LoginURL": directoryLoginURL(), "Scopes": scopes, "OwnerRequested": a.requested[omniOwnerScope],
 		"Nonce": nonce, "Client": a.client.GetString("client_name"), "Redirect": a.redirect, "RedirectHost": callback.Host,
 	})
 	if err != nil {
@@ -103,9 +103,6 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 		response.Set("error", "access_denied")
 	case "approve":
 		raw := form.Get("operator_scopes")
-		if raw != "" && !omniOperatorAvailable() {
-			return omniError(e, "forbidden")
-		}
 		selected := []string{}
 		for _, scope := range strings.Fields(raw) {
 			if !a.requested[scope] || slices.Contains(selected, scope) {
@@ -118,7 +115,7 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 			// Megamind broker of the Duet) gets it with this approval, until the
 			// person disconnects. A read-only member connects without it.
 			selected = []string{}
-			if omniOperatorAvailable() && user.GetString("role") != "readonly" {
+			if user.GetString("role") != "readonly" {
 				selected = []string{omniOwnerScope}
 			}
 		}
@@ -151,7 +148,7 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 				return err
 			}
 			// Unscoped legacy consent must not change existing grants.
-			if len(a.requested) == 0 || !omniOperatorAvailable() {
+			if len(a.requested) == 0 {
 				return nil
 			}
 			return omniOperatorReplace(tx, user.Id, a.client, selected, now)

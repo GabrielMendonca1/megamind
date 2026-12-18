@@ -42,8 +42,6 @@ func newOmniTestAPI(t *testing.T) *omniTestAPI {
 	// goroutine writes to the test app after it is torn down.
 	t.Cleanup(megamind.OmniSetContextPassSyncForTest(true))
 	t.Cleanup(megamind.OmniSetOrgSyncSyncForTest(true))
-	t.Setenv("AUTO_LOGIN", "")
-	t.Setenv("TRUSTED_AUTH_HEADER", "")
 	app, err := beszelTests.NewTestHub(t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(app.Cleanup)
