@@ -10,8 +10,11 @@ jobs:
     # Repository variable CI_RUNNER_SERVER holds a JSON runs-on value, e.g.
     # ["self-hosted","macOS","megamind"]. Empty falls back to the hosted runner.
     # See docs/ci-runners.md.
+    # A pull request from a fork never reaches a self-hosted runner: it would run
+    # as the person who installed that runner, with their files and credentials.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ fromJSON(vars.CI_RUNNER_SERVER || '"ubuntu-24.04"') }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       GOTOOLCHAIN: go1.26.3
     steps:
@@ -34,9 +37,8 @@ jobs:
         working-directory: server
         run: |
           go build ./...
-          go vet -tags=testing ./internal/hub/... ./internal/megamind/...
-          go test -tags=testing -p 2 ./internal/hub/... -run 'Omni|EmailCode|PasswordReset'
-          go test -tags=testing -p 2 -timeout 25m ./internal/megamind/...
+          go vet -tags=testing ./...
+          go test -tags=testing -p 2 -timeout 40m ./...
       - name: Contract tests (real hub binary)
         # Reuses the site built above; builds the hub and runs contract/tests offline.
         run: bash contract/run.sh
@@ -55,3 +57,31 @@ jobs:
       - name: Test owners sync script
         # Unprivileged stub harness; needs jq and ssh-keygen (preinstalled on ubuntu-24.04; a self-hosted runner also needs shellcheck).
         run: bash server/scripts/tests/owners-sync-test.sh
+
+  modules:
+    # Every other Go module, on every push and pull request (no path filters).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: go1.26.3
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # node's engine tests take over 10 minutes under the race detector.
+          - {module: node, race: ''}
+          - {module: control, race: '-race'}
+          - {module: installer, race: '-race'}
+          - {module: broker, race: '-race'}
+    name: go (${{ matrix.module }})
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Vet and test
+        working-directory: ${{ matrix.module }}
+        run: |
+          go vet ./...
+          go test ${{ matrix.race }} -timeout 20m ./...
