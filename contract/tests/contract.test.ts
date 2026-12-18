@@ -711,7 +711,7 @@ describe("inbox follow-up contract", () => {
   });
 
   test("v7 composer stamps quotes as data and the board uses exact revisions", async () => {
-    const v7 = await Hub.start(undefined, undefined, true, true);
+    const v7 = await Hub.start(undefined, true, true);
     try {
       const author = await v7.createUser("compose-author", "user");
       const target = await v7.createUser("compose-target", "user");
@@ -741,7 +741,7 @@ describe("inbox follow-up contract", () => {
   });
 
   test("cutover keeps legacy delivery, excludes old pinned Pi from stamped work, and fences a closed session", async () => {
-    const upgraded = await Hub.start(undefined, undefined, true);
+    const upgraded = await Hub.start(undefined, true);
     try {
       const { device: sender } = await upgraded.enroll(await upgraded.createUser("v7-sender", "user"), "Sender laptop");
       const { device: recipient } = await upgraded.enroll(await upgraded.createUser("v7-recipient", "user"), "Receiver laptop");

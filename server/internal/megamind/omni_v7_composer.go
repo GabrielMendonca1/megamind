@@ -14,7 +14,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-func omniHumanComposerEnabled() bool { return omniV7Env("human_composer") && omniOperatorAvailable() }
+func omniHumanComposerEnabled() bool { return omniV7Env("human_composer") }
 
 func omniV7ComposerRoute(e *core.RequestEvent) error {
 	if !omniHumanComposerEnabled() {
