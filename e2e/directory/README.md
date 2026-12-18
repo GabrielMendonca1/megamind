@@ -20,12 +20,8 @@ checks that it does not trigger a new auto-open.
 Production control rejects all loopback origins (§3.2). An isolated Go build
 overlay substitutes a **loopback-only** outbound address policy for that test
 binary, and both builds use a temporary TLS trust root. No source files, system
-trust settings, or production checks are changed by the overlay. The runner
-uses existing `server/internal/site/dist`, or overlays the reliability checkout's
-`dist` (`MM_E2E_SITE_DIST` can override the source). If no assets are available,
-it overlays a private `.keep` into the embed path: this HTTP test exercises the
-hub OIDC callback and resulting PocketBase token, not the SPA. No runner creates
-or deletes a shared `dist` directory.
+trust settings, or production checks are changed by the overlay. The hub
+embeds its pages without a front-end build, so no site assets are needed.
 
 To verify two concurrent runs without masking either exit status:
 

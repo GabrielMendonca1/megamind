@@ -25,7 +25,7 @@ export class Hub {
     private superToken: string,
   ) {}
 
-  static async start(tenant = TENANT, weakLogin?: "AUTO_LOGIN" | "BESZEL_HUB_TRUSTED_AUTH_HEADER", eligible = false, collaboration = false): Promise<Hub> {
+  static async start(tenant = TENANT, eligible = false, collaboration = false): Promise<Hub> {
     const bin = process.env.MEGAMIND_CONTRACT_BIN;
     if (!bin) throw new Error("MEGAMIND_CONTRACT_BIN is not set; run contract/run.sh");
     const dir = mkdtempSync(join(tmpdir(), "megamind-contract-"));
@@ -56,7 +56,6 @@ export class Hub {
       env.MEGAMIND_HUMAN_COMPOSER = "1";
       env.MEGAMIND_DESKTOP_HUMAN_INGRESS = "1";
     }
-    if (weakLogin) env[weakLogin] = weakLogin === "AUTO_LOGIN" ? "operator-mode@contract.test" : "X-Contract-Login";
     const superEmail = "root@contract.test";
     // This password is a CLI argument. A leading '-' in base64url can be
     // parsed as a flag, leaving the hub without its test superuser.

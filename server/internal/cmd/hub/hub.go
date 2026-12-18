@@ -7,7 +7,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/henrygd/beszel"
 	"github.com/henrygd/beszel/internal/hub"
 	"github.com/henrygd/beszel/internal/megamind"
 	_ "github.com/henrygd/beszel/internal/migrations"
@@ -29,8 +28,7 @@ func main() {
 	}
 
 	baseApp := getBaseApp()
-	hub := hub.NewHub(baseApp)
-	if err := hub.StartHub(); err != nil {
+	if err := hub.NewHub(baseApp).StartHub(); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -40,11 +38,12 @@ func getBaseApp() *pocketbase.PocketBase {
 	isDev := os.Getenv("ENV") == "dev"
 
 	baseApp := pocketbase.NewWithConfig(pocketbase.Config{
-		DefaultDataDir: beszel.AppName + "_data",
+		DefaultDataDir: hub.DataDir,
 		DefaultDev:     isDev,
 	})
-	baseApp.RootCmd.Version = beszel.Version
-	baseApp.RootCmd.Use = beszel.AppName
+	baseApp.RootCmd.Version = megamind.Version()
+	// The binary ships as /beszel; deployments call "beszel serve" and "beszel health".
+	baseApp.RootCmd.Use = "beszel"
 	baseApp.RootCmd.Short = ""
 	baseApp.RootCmd.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
 		if cmd.Name() == "serve" {
@@ -54,14 +53,6 @@ func getBaseApp() *pocketbase.PocketBase {
 			}
 		}
 	}
-	// add update command
-	updateCmd := &cobra.Command{
-		Use:   "update",
-		Short: "Update " + beszel.AppName + " to the latest version",
-		Run:   hub.Update,
-	}
-	updateCmd.Flags().Bool("china-mirrors", false, "Use mirror (gh.beszel.dev) instead of GitHub")
-	baseApp.RootCmd.AddCommand(updateCmd)
 	// add health command
 	baseApp.RootCmd.AddCommand(newHealthCmd())
 	baseApp.RootCmd.AddCommand(megamind.DirectoryCommand(baseApp))

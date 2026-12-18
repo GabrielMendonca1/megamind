@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/henrygd/beszel/internal/hub/utils"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -24,12 +23,6 @@ var omniOperatorScopes = []struct{ Name, Risk string }{
 	{"speak", "Enviar mensagens como operador às suas sessões."},
 	{"read", "Ler o histórico das suas sessões."},
 	{"attach", "Enviar arquivos às suas sessões."},
-}
-
-func omniOperatorAvailable() bool {
-	auto, _ := utils.GetEnv("AUTO_LOGIN")
-	header, _ := utils.GetEnv("TRUSTED_AUTH_HEADER")
-	return auto == "" && header == ""
 }
 
 func omniOperatorRequested(raw string, ownerConsent bool) map[string]bool {

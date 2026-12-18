@@ -28,11 +28,6 @@ jobs:
           # A self-hosted runner keeps its own module and build caches.
           cache: ${{ vars.CI_RUNNER_SERVER == '' }}
           cache-dependency-path: server/go.sum
-      - name: Build site
-        working-directory: server/internal/site
-        run: |
-          bun install --frozen-lockfile
-          bun run build
       - name: Build, vet and test server
         working-directory: server
         run: |
@@ -40,7 +35,7 @@ jobs:
           go vet -tags=testing ./...
           go test -tags=testing -p 2 -timeout 40m ./...
       - name: Contract tests (real hub binary)
-        # Reuses the site built above; builds the hub and runs contract/tests offline.
+        # Builds the hub and runs contract/tests (bun) offline.
         run: bash contract/run.sh
       - name: Check shell scripts
         shell: bash

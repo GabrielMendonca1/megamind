@@ -38,23 +38,6 @@ func operatorRedeem(t *testing.T, a *omniTestAPI, client string, r *httptest.Res
 	return token["access_token"].(string)
 }
 
-func TestOmniOperatorConsentFailsClosed(t *testing.T) {
-	for _, mode := range []string{"AUTO_LOGIN", "BESZEL_HUB_TRUSTED_AUTH_HEADER"} {
-		t.Run(mode, func(t *testing.T) {
-			a := newOmniTestAPI(t)
-			_, approve, path := operatorConsent(t, a)
-			t.Setenv(mode, "enabled")
-			page := a.request("GET", path, "", nil)
-			require.Equal(t, 200, page.Code)
-			require.Contains(t, page.Body.String(), "Permissões de operador indisponíveis neste servidor.")
-			require.NotContains(t, page.Body.String(), `type="checkbox"`)
-			omniJSON(t, approve(a.token, "open"), 403)
-			omniJSON(t, approve(a.token, ""), 200)
-			require.Empty(t, omniJSON(t, a.request("GET", operatorGrants, a.token, nil), 200)["items"])
-		})
-	}
-}
-
 func TestOmniOperatorGrants(t *testing.T) {
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)

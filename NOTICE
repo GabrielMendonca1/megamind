@@ -6,7 +6,9 @@ Creator and Lead Architect: Gabriel Mendonça (https://github.com/GabrielMendonc
 This product includes software developed by Gabriel Mendonça and the Megamind
 Contributors (https://github.com/GabrielMendonca1/megamind).
 
-The server/ module builds upon portions of Beszel (https://github.com/henrygd/beszel),
-originally licensed under the MIT License, with the Megamind hub protocol,
-Spaces, MCP/HTTP API, directory federation, and temporary multiplayer layers
-architected and authored by Gabriel Mendonça.
+The server/ module started as a fork of Beszel (https://github.com/henrygd/beszel),
+licensed under the MIT License (see server/LICENSE). The Beszel monitoring code
+(agent, systems, alerts, dashboard) has since been removed; portions derived
+from it remain in the hub's PocketBase setup, test helpers and Go module path.
+The Megamind hub protocol, Spaces, MCP/HTTP API, directory federation, and
+temporary multiplayer layers were architected and authored by Gabriel Mendonça.

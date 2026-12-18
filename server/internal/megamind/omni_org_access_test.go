@@ -265,12 +265,10 @@ func TestOmniOrgAccessRules(t *testing.T) {
 
 func TestOmniOrgAccessGitHubLoginProtection(t *testing.T) {
 	a := newOmniTestAPI(t)
-	t.Setenv("USER_CREATION", "true")
 	require.NoError(t, a.app.SetCollectionAuthSettings())
 	users, err := a.app.FindCollectionByNameOrId("users")
 	require.NoError(t, err)
-	require.Contains(t, *users.CreateRule, "@request.context = 'oauth2'")
-	require.Contains(t, *users.CreateRule, "@request.body.github_login:isset = false")
+	require.Nil(t, users.CreateRule, "no self sign-up: an admin creates users")
 
 	open := ""
 	users.CreateRule, users.UpdateRule = &open, &open
