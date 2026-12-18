@@ -35,3 +35,11 @@ func ApplyCollectionAlias(se *core.ServeEvent) {
 		se.Server.Handler = megamindCollectionAlias(se.Server.Handler)
 	}
 }
+
+// DirectoryLoginURL is the "Entrar com Megamind" path when the hub delegates
+// sign-in to its directory, or "" when it does not (same value as
+// /api/health directory.login_url).
+func DirectoryLoginURL() string { return directoryLoginURL() }
+
+// Version is the commit the binary was built from ("dev" without ldflags).
+func Version() string { return buildCommit }

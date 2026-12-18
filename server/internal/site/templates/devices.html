@@ -1,0 +1,73 @@
+{{define "devices"}}{{template "top" .}}
+<section class="head">
+  <div>
+    <h1>Dispositivos</h1>
+    <p class="muted">Computadores autorizados a acessar os Projetos do {{.Name}}.</p>
+  </div>
+  <button type="button" class="outline" id="refresh">Atualizar</button>
+</section>
+<details id="connect" class="card" hidden>
+  <summary>Conectar este computador</summary>
+  <p class="muted">Instale o Prometheus neste computador e, no menu {{.Name}}, escolha conectar. O app abre o código de matrícula para você conferir e aprovar em <a href="/devices/approve">Autorizar dispositivo</a>.</p>
+  <p class="muted">Você pode revogar o acesso deste computador aqui a qualquer momento.</p>
+</details>
+<p id="status" class="status" role="status"></p>
+<p id="agents-unavailable" class="muted small" hidden>Presença de agentes indisponível no momento.</p>
+<p id="loading" class="muted">Carregando dispositivos…</p>
+<section id="empty" class="card center" hidden>
+  <h2>Nenhum dispositivo autorizado</h2>
+  <p class="muted">Inicie o cadastro pelo Prometheus no computador que deseja autorizar.</p>
+</section>
+<section id="active" hidden>
+  <h2 id="active-title">Ativos</h2>
+  <p id="active-none" class="muted" hidden>Nenhum dispositivo ativo.</p>
+  <div class="grid" id="active-list"></div>
+</section>
+<details id="inactive" hidden>
+  <summary id="inactive-title">Revogados ou expirados</summary>
+  <div class="grid" id="inactive-list"></div>
+</details>
+{{template "bottom" .}}{{end}}
+
+{{define "approve"}}{{template "top" .}}
+<section class="narrow stack">
+  <div>
+    <h1>Autorizar dispositivo</h1>
+    <p class="muted">Digite somente o código exibido pelo instalador no computador.</p>
+  </div>
+  <ol class="steps" aria-label="Etapas da autorização">
+    <li id="step-0" aria-current="step">Código</li>
+    <li id="step-1">Conferir</li>
+    <li id="step-2">Resultado</li>
+  </ol>
+  <form id="code-form" class="card stack">
+    <h2>Código de autorização</h2>
+    <p class="muted small">Nunca cole uma credencial ou token nesta página.</p>
+    <label for="device-code">Código de 12 caracteres</label>
+    <input id="device-code" name="code" class="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="24" aria-describedby="device-code-hint" required>
+    <p id="device-code-hint" class="muted small">Números e letras, sem I, L, O, U.</p>
+    <button type="submit" id="inspect" disabled>Conferir solicitação</button>
+  </form>
+  <section id="check" class="card stack" hidden>
+    <h2>Conferir solicitação</h2>
+    <p class="muted small">Autorize apenas se reconhecer este computador.</p>
+    <dl class="facts">
+      <dt>Computador</dt><dd id="check-label" class="big"></dd>
+      <dt>Conta que autorizará</dt><dd id="check-account"></dd>
+      <dt>Solicitação expira em</dt><dd id="check-expires"></dd>
+    </dl>
+    <div id="check-pending" class="row split">
+      <button type="button" class="danger" id="deny">Negar</button>
+      <button type="button" id="approve">Autorizar</button>
+    </div>
+    <p id="check-closed" class="muted" hidden></p>
+    <button type="button" class="ghost" id="restart">Usar outro código</button>
+  </section>
+  <section id="result" class="card center stack" hidden>
+    <h2 id="result-title"></h2>
+    <p id="result-text" class="muted"></p>
+    <button type="button" class="outline" id="again">Autorizar outro computador</button>
+  </section>
+  <p id="status" class="status" role="status"></p>
+</section>
+{{template "bottom" .}}{{end}}
