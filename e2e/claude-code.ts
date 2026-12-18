@@ -28,7 +28,7 @@ mkdirSync(out, { recursive: true });
 const bin = process.env.MEGAMIND_E2E_HUB_BIN ?? join(dir, 'hub');
 if (!process.env.MEGAMIND_E2E_HUB_BIN) {
   const build = Bun.spawnSync(['go', 'build', '-o', bin, './internal/cmd/hub'], { cwd: join(root, 'server'), env: { ...process.env, GOTOOLCHAIN: 'go1.26.3' }, stdout: 'inherit', stderr: 'inherit' });
-  assert.equal(build.exitCode, 0, 'hub build failed (server/internal/site/dist must exist)');
+  assert.equal(build.exitCode, 0, 'hub build failed');
 }
 const hub = await new Hub(bin, join(dir, 'arca'), 'arca').start({ MEGAMIND_INBOX_ELIGIBLE_ONLY: '1', MEGAMIND_COLLAB_V7: '1', MEGAMIND_HIDDEN_SESSIONS: '1' });
 const gateways: Gateway[] = [];

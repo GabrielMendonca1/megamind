@@ -25,7 +25,6 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-DIST = Path('/Users/biel/orca/workspaces/megamind/megamind-v7-reliability/server/internal/site/dist')
 FOUNDER = 'founder@example.test'
 P2, P3, P4 = ('creator@example.test', 'partner@example.test', 'guest@example.test')
 SLUGS = ('arca-test', 'omni-test', 'lumen')
@@ -201,18 +200,6 @@ class Harness:
                               stdout=subprocess.PIPE, check=True).stdout
 
     def build(self, binaries=('control', 'hub', 'broker'), ssh_fixture=True):
-        dist = ROOT / 'server/internal/site/dist'
-        site_overlay = {}
-        if not dist.is_dir():
-            # Satisfy go:embed without creating or deleting shared checkout
-            # files while another runner is compiling the same package.
-            source = Path(os.environ.get('MM_E2E_SITE_DIST', DIST)).resolve()
-            site_overlay = {str(dist / f.relative_to(source)): str(f)
-                            for f in source.rglob('*') if f.is_file()}
-            if not site_overlay:
-                placeholder = self.work / 'empty-site'
-                placeholder.touch()
-                site_overlay[str(dist / '.keep')] = str(placeholder)
         self.cert, self.key = self.work / 'tls.pem', self.work / 'tls.key'
         self.run('openssl', 'req', '-x509', '-newkey', 'ed25519', '-nodes', '-days', '1',
                  '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
@@ -253,7 +240,6 @@ func init() {
             if name == 'control':
                 overlay[str(control)] = str(external)
             if name == 'hub':
-                overlay.update(site_overlay)
                 github = self.work / 'github_loopback.go'
                 github.write_text('''package megamind
 import ("net/url"; "os")
