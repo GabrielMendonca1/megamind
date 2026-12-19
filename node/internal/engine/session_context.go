@@ -444,14 +444,14 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 	defer cancel()
 	var wg sync.WaitGroup
 	call := func(name string, args map[string]any) map[string]any {
-		data, err := e.hub.CallTool(ctx, cred.company, cred.bearer, name, args)
+		data, err := e.hub.CallToolAs(ctx, cred.company, cred.bearer, s.in.ID, name, args)
 		if remote.Denied(err) {
 			e.hubDenied(s.account, s.company, cred.bearer)
 		}
 		return data
 	}
 	wg.Go(func() {
-		data := call("status", map[string]any{"scope": "me", "session_id": s.in.ID, "response_format": "detailed"})
+		data := call("get_status", map[string]any{"scope": "me"})
 		inbox, _ := data["inbox"].(map[string]any)
 		if n, ok := inbox["unread"].(float64); ok && n >= 0 && n < 1e9 {
 			out.unread = int(n)
@@ -466,7 +466,7 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		}
 	})
 	wg.Go(func() {
-		data := call("status", map[string]any{"scope": "project", "project_id": s.project, "response_format": "detailed"})
+		data := call("get_status", map[string]any{"scope": "project", "project": s.project})
 		seen := map[string]bool{}
 		for _, item := range objects(data["board"]) {
 			task := oneLine(stringField(item, "task"), 60)
@@ -486,7 +486,7 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		}
 	})
 	wg.Go(func() {
-		data := call("who", map[string]any{"project_id": s.project})
+		data := call("list_sessions", map[string]any{"project": s.project})
 		for _, person := range objects(data["people"]) {
 			for _, item := range objects(person["sessions"]) {
 				id, status := stringField(item, "session_id"), stringField(item, "status")

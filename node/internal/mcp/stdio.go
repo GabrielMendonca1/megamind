@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -23,7 +24,11 @@ type Session struct {
 	PID         int    `json:"pid"`
 	HubPresence string `json:"hub_presence,omitempty"`
 	// Space is the launch hint MEGAMIND_SPACE ("<company>:<space_id>").
-	Space       string    `json:"space,omitempty"`
+	Space string `json:"space,omitempty"`
+	// ReadOnly and Toolsets narrow the tool list (mm mcp --read-only,
+	// --toolsets; MEGAMIND_MCP_READ_ONLY, MEGAMIND_MCP_TOOLSETS).
+	ReadOnly    bool      `json:"-"`
+	Toolsets    string    `json:"-"`
 	Diagnostics io.Writer `json:"-"`
 }
 
@@ -32,7 +37,8 @@ func ValidHarness(h string) bool {
 }
 
 // RunStdio holds one mm session for a line-delimited MCP connection. The
-// generated session is implicitly supplied to every call that needs it.
+// connection is bound to that session: the daemon reads it from the /mcp
+// query, so no tool takes a session argument.
 func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, out io.Writer) (runErr error) {
 	if !uuidPattern.MatchString(session.ID) {
 		session.ID = newUUID()
@@ -104,6 +110,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		}
 	}()
 
+	mcpPath := "/mcp?" + stdioQuery(session)
 	scan := bufio.NewScanner(in)
 	scan.Buffer(make([]byte, 4096), maxRequest)
 	protocol := ""
@@ -113,31 +120,16 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		if reply.Error != nil {
 			wire = reply.wire(req.ID)
 		} else {
-			body := scan.Bytes()
-			if req.Method == "tools/call" && len(req.ID) != 0 {
-				if bound, errReply := bindStdioCall(req, session.ID); errReply.Result != nil || errReply.Error != nil {
-					wire = errReply.wire(req.ID)
-				} else {
-					body = bound
-				}
+			busy.Store(req.Method == "tools/call")
+			requestCtx, cancel := context.WithTimeout(ctx, 70*time.Second)
+			wire, err = ep.do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
+			cancel()
+			busy.Store(false)
+			if err != nil && len(req.ID) != 0 {
+				wire = rpcError(-32603, "MCP daemon request failed").wire(req.ID)
 			}
-			if wire == nil {
-				busy.Store(req.Method == "tools/call")
-				requestCtx, cancel := context.WithTimeout(ctx, 70*time.Second)
-				wire, err = ep.do(requestCtx, http.MethodPost, "/mcp", body, protocol)
-				cancel()
-				busy.Store(false)
-				if err != nil && len(req.ID) != 0 {
-					wire = rpcError(-32603, "MCP daemon request failed").wire(req.ID)
-				}
-				if len(wire) != 0 {
-					if req.Method == "initialize" {
-						protocol = negotiated(wire)
-					}
-					if req.Method == "tools/list" {
-						wire = stdioList(wire)
-					}
-				}
+			if len(wire) != 0 && req.Method == "initialize" {
+				protocol = negotiated(wire)
 			}
 		}
 		if len(wire) > 0 {
@@ -151,34 +143,23 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 	return scan.Err()
 }
 
+func stdioQuery(session Session) string {
+	q := url.Values{"session": {session.ID}}
+	if session.ReadOnly {
+		q.Set("read_only", "true")
+	}
+	if session.Toolsets != "" {
+		q.Set("toolsets", session.Toolsets)
+	}
+	return q.Encode()
+}
+
 func attachBody(session Session) json.RawMessage {
 	body := object{"session_id": session.ID, "harness": session.Harness, "cwd": session.CWD, "pid": session.PID}
 	if session.Space != "" {
 		body["space"] = session.Space
 	}
 	return raw(body)
-}
-
-func bindStdioCall(req request, id string) ([]byte, Reply) {
-	var p CallParams
-	if json.Unmarshal(req.Params, &p) != nil || p.Name == "" {
-		return nil, rpcError(-32602, "Invalid params")
-	}
-	key := sessionArgument(p.Name)
-	if key != "" {
-		if p.Arguments == nil {
-			p.Arguments = map[string]json.RawMessage{}
-		}
-		if _, specified := p.Arguments[key]; specified && arg(p.Arguments, key) != id {
-			if slices.Contains(connectionBoundTools, p.Name) {
-				return nil, toolError("not_your_session", "This connection can only act for its own session.", nil)
-			}
-			return nil, unknownSession()
-		}
-		p.Arguments[key] = raw(id)
-	}
-	req.Params = raw(p)
-	return raw(req), Reply{}
 }
 
 func negotiated(wire []byte) string {
@@ -191,35 +172,6 @@ func negotiated(wire []byte) string {
 		return r.Result.Protocol
 	}
 	return ""
-}
-
-func stdioList(wire []byte) []byte {
-	var r struct {
-		ID json.RawMessage
-		Reply
-	}
-	var catalog struct {
-		Tools []object `json:"tools"`
-	}
-	if json.Unmarshal(wire, &r) != nil || json.Unmarshal(r.Result, &catalog) != nil {
-		return wire
-	}
-	for _, t := range catalog.Tools {
-		name, _ := t["name"].(string)
-		key := sessionArgument(name)
-		if key == "" {
-			continue
-		}
-		if input, ok := t["inputSchema"].(map[string]any); ok {
-			if required, ok := input["required"].([]any); ok {
-				input["required"] = slices.DeleteFunc(required, func(v any) bool { return v == key })
-			}
-			if props, ok := input["properties"].(map[string]any); ok {
-				delete(props, key)
-			}
-		}
-	}
-	return success(catalog).wire(r.ID)
 }
 
 var uuidPattern = uuid

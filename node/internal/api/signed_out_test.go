@@ -69,12 +69,12 @@ func TestMCPToolsAfterSiteSignOutReachNoHub(t *testing.T) {
 			name string
 			args map[string]any
 		}{
-			{"context_delta", map[string]any{"session_id": sessionA}},
-			{"onboard_plan", map[string]any{}},
-			{"who", map[string]any{"session_id": sessionA}},
+			{"get_status", map[string]any{}},
+			{"list_sessions", map[string]any{}},
+			{"read_inbox", map[string]any{}},
 		} {
 			var res struct{}
-			sessionCall(t, c, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": call.name, "arguments": call.args}}, &res)
+			sessionCall(t, c, "POST", "/mcp?session="+sessionA, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": call.name, "arguments": call.args}}, &res)
 		}
 	}
 	log.arm()

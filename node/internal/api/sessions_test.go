@@ -697,13 +697,13 @@ func TestAccountSwitchClosesMappedAndSoloSessions(t *testing.T) {
 	openSession(t, c, sessionA, cwd, "pi", os.Getpid())
 	openSession(t, c, sessionB, t.TempDir(), "pi", os.Getpid())
 	// The solo session calls the hub as the device and leaves no presence.
-	callLazyFixture(t, c, "status", map[string]any{"session_id": sessionB}, false)
+	callAs(t, c, sessionB, "get_status", map[string]any{}, false)
 	sessionCall(t, c, "POST", "/v1/account/switch", map[string]string{"account": acc}, nil)
 	for _, id := range []string{sessionA, sessionB} {
 		sessionError(t, c.Do(context.Background(), "GET", "/v1/sessions/"+id, nil, nil), 404, "not_found")
 	}
 	var res json.RawMessage
-	sessionCall(t, c, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "who", "arguments": map[string]any{"session_id": sessionA}}}, &res)
+	sessionCall(t, c, "POST", "/mcp?session="+sessionA, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "list_sessions", "arguments": map[string]any{}}}, &res)
 	if !strings.Contains(string(res), "session_closed") {
 		t.Fatalf("stale MCP caller: %s", res)
 	}
@@ -717,7 +717,7 @@ func TestAccountSwitchClosesMappedAndSoloSessions(t *testing.T) {
 					}
 				}
 			}
-			if len(d.Calls["who"]) != 0 {
+			if len(d.Calls["list_sessions"]) != 0 {
 				t.Error("forwarded stale session to hub")
 			}
 		}

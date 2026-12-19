@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"megamind/node/internal/mcp"
 )
 
 var raw64 = base64.RawURLEncoding
@@ -70,6 +72,10 @@ type Server struct {
 	SelfRevokeMissing    bool
 	RejectV7Hello        bool
 	RequireStatusSession bool
+	// ReadOnlyRole lists only the read tools, as a hub does for a readonly
+	// member; Spaces lists the Space tools.
+	ReadOnlyRole bool
+	Spaces       bool
 	// HelloFeatures is the features list hello answers (space_sessions_v1…).
 	HelloFeatures []string
 	// SpaceRefusal, when set, makes hello with space_id fail with this code
@@ -582,6 +588,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		reply(w, 200, s.Ops)
 	case rest == "mcp":
 		var rpc struct {
+			Method string `json:"method"`
 			Params struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -589,6 +596,26 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			} `json:"params"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&rpc)
+		if rpc.Method == "tools/list" {
+			tools := []map[string]any{}
+			for _, t := range mcp.CompanyTools() {
+				read, _ := t["annotations"].(map[string]any)["readOnlyHint"].(bool)
+				space := slices.Contains([]string{"list_spaces", "read_space", "set_space_work"}, t["name"].(string))
+				if (s.ReadOnlyRole && !read) || (space && !s.Spaces) {
+					continue
+				}
+				tools = append(tools, t)
+			}
+			reply(w, 200, map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"tools": tools}})
+			return
+		}
+		if rpc.Params.Arguments == nil {
+			rpc.Params.Arguments = map[string]any{}
+		}
+		caller, _ := rpc.Params.Meta[mcp.SessionMeta].(string)
+		if caller == "" {
+			caller, _ = rpc.Params.Arguments["session_id"].(string)
+		}
 		var payload any = map[string]any{}
 		isError := false
 		if d.Calls == nil {
@@ -622,8 +649,8 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			payload = map[string]any{"session": session, "features": features}
 		case "bye":
 			d.Byes = append(d.Byes, rpc.Params.Arguments)
-		case "status":
-			if s.RequireStatusSession && rpc.Params.Arguments["session_id"] != personalSessionID(d.ID) && rpc.Params.Meta["megamind/personal"] == nil && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == rpc.Params.Arguments["session_id"] }) {
+		case "get_status":
+			if s.RequireStatusSession && caller != personalSessionID(d.ID) && rpc.Params.Meta["megamind/personal"] == nil && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == caller }) {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": "not_found", "message": "No caller session with this id"}}
 				break
@@ -633,13 +660,16 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			} else {
 				payload = s.OwnStatus
 			}
-		case "who":
+		case "list_sessions":
 			payload = s.Who
-		case "read":
-			payload = map[string]any{"items": []map[string]string{{"id": "fixture-item"}}, "cursor": "fixture-cursor"}
-		case "acknowledge":
-			payload = map[string]any{"acknowledged": []string{"fixture-item"}}
-		case "projects_list":
+		case "read_inbox":
+			// A cursor marks its page delivered; the fixture then has nothing new.
+			if c, _ := rpc.Params.Arguments["cursor"].(string); c != "" {
+				payload = map[string]any{"items": []map[string]string{}, "cursor": c}
+			} else {
+				payload = map[string]any{"items": []map[string]string{{"id": "fixture-item"}}, "cursor": "fixture-cursor"}
+			}
+		case "list_projects":
 			payload = map[string]any{"items": s.Projects[slug]}
 		}
 		text, _ := json.Marshal(payload)

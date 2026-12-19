@@ -234,10 +234,8 @@ func (s *Server) Handler() http.Handler {
 			}
 			return slugs
 		},
-		Hub:            e.MCPHub,
-		Audit:          e.Audit,
-		VerifyApproval: func(planID, token string) error { return mcp.ConsumeApproval(s.Layout.State, planID, token) },
-		RecordApproval: func(planID string) error { return mcp.RecordApproval(s.Layout.State, planID) },
+		Hub:   e.MCPHub,
+		Audit: e.Audit,
 	})
 	m.HandleFunc("POST /v1/passes/join", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

@@ -50,7 +50,6 @@ Usage:
   mm map [--company SLUG] --remove PROJECT
   mm map [--company SLUG] --base FOLDER  set the base folder ("home" target)
   mm onboard [--company SLUG] [--json] [--dry-run|--yes] [--scan-root DIR] | --undo PLAN_ID
-  mm onboard approve PLAN_ID             approve an agent's onboarding plan; prints a token
   mm rotate COMPANY                      rotate the device bearer
   mm accounts [--json]                   accounts known on this computer
   mm usage login PROVIDER NAME           sign in to a new, named Agent account
@@ -58,7 +57,7 @@ Usage:
   mm switch ACCOUNT                      make another signed-in account active
   mm logout                              revoke devices and remove Agent files
   mm daemon                              run the daemon and the local API
-  mm mcp [--harness CLIENT]               serve MCP over stdio
+  mm mcp [--harness CLIENT] [--read-only] [--toolsets LIST]  serve MCP over stdio
   mm integrations [--json]               Duet, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
   mm integrations connect|disconnect NAME connect or disconnect one of them
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)

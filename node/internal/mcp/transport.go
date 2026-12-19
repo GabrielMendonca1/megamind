@@ -112,8 +112,9 @@ type HubHTTPError int
 
 func (e HubHTTPError) Error() string { return fmt.Sprintf("hub: HTTP %d", e) }
 
-// CallHub sends a v8 RPC using the device bearer only on the registered hub
-// request. The client must use the daemon's no-redirect hub transport.
+// CallHub sends one RPC using the device bearer only on the registered hub
+// request, asking for whole payloads (mm formats answers for its model). The
+// client must use the daemon's no-redirect hub transport.
 func CallHub(ctx context.Context, client *http.Client, endpoint, bearer, method string, params any) (Reply, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel() // hub tools can wait up to 50 s
@@ -121,14 +122,8 @@ func CallHub(ctx context.Context, client *http.Client, endpoint, bearer, method 
 	if err != nil || req.URL.Scheme != "https" || req.URL.User != nil || bearer == "" {
 		return Reply{}, errors.New("invalid hub endpoint")
 	}
-	protocol := protocolCurrent
-	if method == "tools/list" && params == nil {
-		protocol = protocolLegacy
-	} // legacy compatibility discovery
-	setHeaders(req, bearer, protocol)
-	if protocol != protocolLegacy {
-		req.Header.Set("X-Megamind-Surface", "v8")
-	}
+	setHeaders(req, bearer, protocolCurrent)
+	req.Header.Set("X-Megamind-Format", "full")
 	// Do not follow redirects even when a caller supplies a test HTTP client.
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

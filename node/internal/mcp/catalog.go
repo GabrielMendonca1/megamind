@@ -1,0 +1,173 @@
+package mcp
+
+import (
+	_ "embed"
+	"encoding/json"
+	"slices"
+	"strings"
+)
+
+// catalog.json is a copy of contract/mcp-tools.json, the one Megamind MCP
+// tool catalog that mm and the hubs serve (TestCatalogMatchesContract keeps
+// the copy exact). mm serves every tool: the local ones on this computer and
+// the company ones through the hubs that list them for this device.
+//
+//go:embed catalog.json
+var catalogJSON []byte
+
+type toolDef struct {
+	Name         string   `json:"name"`
+	Group        string   `json:"group"`
+	Toolsets     []string `json:"toolsets"`
+	Serves       []string `json:"serves"`
+	CompanyProps []string `json:"company_props"`
+	MMProps      []string `json:"mm_props"`
+	Feature      string   `json:"feature"`
+	Description  string   `json:"description"`
+	InputSchema  object   `json:"inputSchema"`
+	Annotations  object   `json:"annotations"`
+}
+
+func (d *toolDef) local() bool   { return slices.Contains(d.Serves, "local") }
+func (d *toolDef) company() bool { return slices.Contains(d.Serves, "company") }
+
+var catalog = func() []*toolDef {
+	var c struct {
+		Tools []*toolDef `json:"tools"`
+	}
+	if err := json.Unmarshal(catalogJSON, &c); err != nil {
+		panic("catalog.json: " + err.Error())
+	}
+	return c.Tools
+}()
+
+func definition(name string) *toolDef {
+	for _, d := range catalog {
+		if d.Name == name {
+			return d
+		}
+	}
+	return nil
+}
+
+// Toolsets a client may ask for (?toolsets= or --toolsets).
+var toolsets = []string{"read", "write", "sessions", "board", "spaces"}
+
+// caller is one MCP connection: the session it acts for (stdio binds it,
+// HTTP passes ?session=) and the narrowing it asked for.
+type caller struct {
+	session  string
+	readOnly bool
+	toolsets map[string]bool // nil: every toolset
+}
+
+// view is what one caller sees: the listed tools, each with its schema.
+type view struct {
+	tools     []object
+	schemas   map[string]object
+	companies []string
+	// hub: the tool also runs on the companies (a hub listed it).
+	hub map[string]bool
+}
+
+func cloneObject(v object) object {
+	b, _ := json.Marshal(v)
+	var out object
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+// toolView builds the list for c: local tools always, company tools when a
+// connected hub lists them for this device (role and features decide there),
+// then the caller's own narrowing.
+func toolView(c caller, companies []string, hubListed map[string]bool) view {
+	v := view{schemas: map[string]object{}, companies: companies, hub: map[string]bool{}}
+	for _, d := range catalog {
+		company := d.company() && len(companies) > 0 && hubListed[d.Name]
+		if !d.local() && !company {
+			continue
+		}
+		if c.readOnly && d.Group != "read" {
+			continue
+		}
+		if c.toolsets != nil && !slices.ContainsFunc(d.Toolsets, func(t string) bool { return c.toolsets[t] }) {
+			continue
+		}
+		schema := cloneObject(d.InputSchema)
+		props, _ := schema["properties"].(map[string]any)
+		if !company {
+			for _, p := range d.CompanyProps {
+				delete(props, p)
+			}
+		}
+		if _, ok := props["company"].(map[string]any); ok {
+			if len(companies) < 2 || !company {
+				delete(props, "company")
+			} else {
+				props["company"].(map[string]any)["enum"] = companies
+			}
+		}
+		v.schemas[d.Name] = schema
+		v.hub[d.Name] = company
+		v.tools = append(v.tools, object{"name": d.Name, "description": d.Description, "inputSchema": schema, "annotations": d.Annotations})
+	}
+	return v
+}
+
+func (v view) listed(name string) bool { _, ok := v.schemas[name]; return ok }
+
+// instructions describe the listed tools only, under 600 characters.
+func (v view) instructions() string {
+	parts := []string{"Megamind connects agent sessions on this computer"}
+	if len(v.companies) > 0 {
+		parts[0] += " and in your companies (" + strings.Join(v.companies, ", ") + ")"
+	}
+	parts[0] += ". This connection is your session: never pass session ids."
+	if v.listed("get_status") {
+		parts = append(parts, "Start with get_status; list_sessions shows who you can address.")
+	}
+	if v.listed("send_message") {
+		parts = append(parts, "send_message takes a session id or label from list_sessions"+map[bool]string{true: ", @person or #channel", false: ""}[len(v.companies) > 0]+".")
+	}
+	if v.listed("read_inbox") {
+		parts = append(parts, "read_inbox returns what was sent to you; pass its cursor back to mark the page delivered.")
+	}
+	if v.listed("start_session") {
+		line := "start_session opens a helper"
+		if v.listed("wait_for") {
+			line += "; wait_for waits for it"
+		}
+		if v.listed("stop_session") {
+			line += "; stop_session closes it"
+		}
+		parts = append(parts, line+".")
+	}
+	if v.listed("claim_area") {
+		parts = append(parts, "Claim shared paths with claim_area before editing.")
+	}
+	if !v.listed("send_message") {
+		parts = append(parts, "This connection is read-only.")
+	}
+	return strings.Join(parts, " ")
+}
+
+// CompanyTools is the hub subset of the catalog, as a hub lists it (tests
+// and fixtures use it to stand in for a hub).
+func CompanyTools() []object {
+	out := []object{}
+	for _, d := range catalog {
+		if !d.company() {
+			continue
+		}
+		schema := cloneObject(d.InputSchema)
+		props, _ := schema["properties"].(map[string]any)
+		for _, p := range d.MMProps {
+			delete(props, p)
+		}
+		out = append(out, object{"name": d.Name, "description": d.Description, "inputSchema": schema, "annotations": d.Annotations})
+	}
+	return out
+}
+
+// Known reports whether name is a catalog tool.
+func Known(name string) bool { return definition(name) != nil }

@@ -16,6 +16,7 @@ import (
 
 	"megamind/node/internal/engine"
 	"megamind/node/internal/fake"
+	"megamind/node/internal/mcp"
 )
 
 func startOutboxFixture(t *testing.T, hold time.Duration) (*Client, *fake.Server, *engine.Engine, string) {
@@ -34,17 +35,15 @@ func callMCPReply(t *testing.T, c *Client, sid, reqID, status, result string) (i
 		"id":      1,
 		"method":  "tools/call",
 		"params": map[string]any{
-			"name": "reply",
+			"name": "reply_request",
 			"arguments": map[string]any{
-				"company":    "lumen",
-				"session_id": sid,
-				"id":         reqID,
-				"status":     status,
-				"result":     result,
+				"id":     reqID,
+				"status": status,
+				"result": result,
 			},
 		},
 	})
-	req, err := http.NewRequest(http.MethodPost, c.Endpoint.URL+"/mcp", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, c.Endpoint.URL+"/mcp?session="+sid, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +126,6 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 
 	var mu sync.Mutex
 	var hubReplies []map[string]any
-	sentAccepted := false
 	openRequests := []map[string]any{
 		{
 			"id":              "req_other_1",
@@ -194,7 +192,11 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 					} `json:"params"`
 				}
 				_ = json.NewDecoder(r.Body).Decode(&rpc)
-				if rpc.Method == "tools/call" && rpc.Params.Name == "reply" {
+				if rpc.Method == "tools/list" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{"tools": mcp.CompanyTools()}})
+					return
+				}
+				if rpc.Method == "tools/call" && rpc.Params.Name == "reply_request" {
 					id, _ := rpc.Params.Arguments["id"].(string)
 					st, _ := rpc.Params.Arguments["status"].(string)
 					conflict := func(allowed []string) {
@@ -209,25 +211,17 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 						conflict([]string{"done"})
 						return
 					}
-					if id == "req_sent" && (st == "done" || st == "failed") && !sentAccepted {
-						mu.Unlock()
-						conflict([]string{"accepted", "declined"})
-						return
-					}
-					if id == "req_sent" && st == "accepted" {
-						sentAccepted = true
-					}
 					hubReplies = append(hubReplies, rpc.Params.Arguments)
 					mu.Unlock()
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"jsonrpc": "2.0",
 						"id":      rpc.ID,
 						"result": map[string]any{
-							"structuredContent": map[string]any{
+							"content": []map[string]any{{"type": "text", "text": mustJSON(map[string]any{
 								"id":     rpc.Params.Arguments["id"],
 								"status": rpc.Params.Arguments["status"],
 								"result": rpc.Params.Arguments["result"],
-							},
+							})}},
 						},
 					})
 					return
@@ -385,7 +379,8 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 7. A final reply to a never-accepted request: mm accepts first, then sends.
+	// 7. A final reply to a never-accepted request takes one call: the hub
+	// accepts sent -> done.
 	callMCPReply(t, c, sid, "req_sent", "done", "feito sem aceitar antes")
 	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
 	_ = json.Unmarshal(raw, &ob)
@@ -394,12 +389,12 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 	}
 	code, raw = doAPIJSON(t, c, http.MethodPost, "/v1/outbox/"+ob.Items[0].ID+"/send", map[string]any{})
 	if code != 200 || !strings.Contains(string(raw), "feito sem aceitar antes") {
-		t.Fatalf("send after auto-accept %d: %s", code, raw)
+		t.Fatalf("send of a never-accepted request %d: %s", code, raw)
 	}
 	mu.Lock()
 	n := len(hubReplies)
-	if n != 6 || hubReplies[4]["status"] != "accepted" || hubReplies[5]["status"] != "done" {
-		t.Fatalf("expected accepted then done, got %+v", hubReplies)
+	if n != 5 || hubReplies[4]["status"] != "done" {
+		t.Fatalf("expected one done, got %+v", hubReplies)
 	}
 	mu.Unlock()
 

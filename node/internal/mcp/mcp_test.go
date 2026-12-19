@@ -2,186 +2,235 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 const mine = "15774caf-5917-46b3-b080-ded2f0ea15fc"
-const other = "e80c050a-9a7d-4f68-8138-10de344eaf33"
 
-func TestHTTPTools(t *testing.T) {
-	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer api" {
-			t.Error("local API bearer missing")
-			w.WriteHeader(401)
-			return
+// The embedded catalog is an exact copy of the contract's (run
+// contract/sync.sh after editing contract/mcp-tools.json).
+func TestCatalogMatchesContract(t *testing.T) {
+	contract, err := os.ReadFile(filepath.Join("..", "..", "..", "contract", "mcp-tools.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(contract, catalogJSON) {
+		t.Fatal("node/internal/mcp/catalog.json differs from contract/mcp-tools.json: run contract/sync.sh")
+	}
+}
+
+// The size budget of what a model reads: at most 25 tools and 6k tokens
+// (bytes/4) for the default list, every description under 250 characters,
+// every tool fully annotated, flat strict schemas.
+func TestCatalogBudget(t *testing.T) {
+	all := toolView(caller{}, []string{"a", "b"}, map[string]bool{"search_workspace": true, "list_projects": true, "read_board": true, "reply_request": true, "delegate_task": true, "claim_area": true, "release_area": true, "post_note": true, "get_status": true, "list_sessions": true, "read_session": true, "read_inbox": true, "wait_for": true, "send_message": true, "start_session": true, "steer_session": true, "stop_session": true, "list_spaces": true, "read_space": true, "set_space_work": true})
+	b, _ := json.Marshal(all.tools)
+	if len(all.tools) > 25 || len(b)/4 > 6000 {
+		t.Fatalf("tools/list: %d tools, %d tokens (bytes/4)", len(all.tools), len(b)/4)
+	}
+	t.Logf("full list: %d tools, %d bytes, %d tokens (bytes/4)", len(all.tools), len(b), len(b)/4)
+	destructive := 0
+	for _, d := range catalog {
+		if len(d.Description) >= 250 {
+			t.Errorf("%s: description has %d characters", d.Name, len(d.Description))
 		}
+		for _, k := range []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"} {
+			if _, ok := d.Annotations[k].(bool); !ok {
+				t.Errorf("%s: no %s", d.Name, k)
+			}
+		}
+		if (d.Group == "read") != (d.Annotations["readOnlyHint"] == true) {
+			t.Errorf("%s: group %s with readOnlyHint %v", d.Name, d.Group, d.Annotations["readOnlyHint"])
+		}
+		if d.Annotations["destructiveHint"] == true {
+			destructive++
+		}
+		if d.InputSchema["type"] != "object" || d.InputSchema["additionalProperties"] != false || d.InputSchema["anyOf"] != nil || d.InputSchema["oneOf"] != nil {
+			t.Errorf("%s: schema is not a flat strict object", d.Name)
+		}
+		for name, p := range d.InputSchema["properties"].(map[string]any) {
+			if p.(map[string]any)["type"] == nil {
+				t.Errorf("%s.%s has no type", d.Name, name)
+			}
+			if strings.Contains(name, "session_id") || strings.Contains(name, "token") || strings.Contains(name, "secret") {
+				t.Errorf("%s takes %s", d.Name, name)
+			}
+		}
+	}
+	if destructive != 1 || definition("stop_session").Annotations["destructiveHint"] != true {
+		t.Fatalf("destructiveHint must mark stop_session alone (%d tools)", destructive)
+	}
+}
+
+// fixture is a local API and hub pair that count their calls.
+type fixture struct {
+	local, hub atomic.Int64
+	srv        *httptest.Server
+	s          *Server
+	payload    any
+}
+
+func newFixture(t *testing.T, companies []string, hubTools []string) *fixture {
+	f := &fixture{}
+	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.local.Add(1)
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/sessions/" + mine:
-			fmt.Fprintf(w, `{"session_id":%q,"company":"blue"}`, mine)
-		case "GET /v1/sessions/" + other:
-			fmt.Fprintf(w, `{"session_id":%q}`, other)
-		case "GET /v1/sessions/" + mine + "/context/static":
-			io.WriteString(w, `{"hash":"one","text":"static context"}`)
-		case "POST /v1/onboard/apply":
-			var args map[string]any
-			if json.NewDecoder(r.Body).Decode(&args) != nil || args["plan_id"] != "plan" || args["approved_by_user"] != nil {
-				t.Errorf("apply forwarded %v", args)
-			}
-			io.WriteString(w, `{"applied":[]}`)
+			fmt.Fprintf(w, `{"session_id":%q,"company":"blue","hub":{"state":"mirrored"}}`, mine)
+		case "GET /v1/sessions/" + mine + "/inbox":
+			io.WriteString(w, `{"items":[],"cursor":""}`)
+		case "GET /v1/local/sessions":
+			io.WriteString(w, `{"items":[]}`)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer local.Close()
-	hubs := map[string]*httptest.Server{}
-	for _, company := range []string{"red", "blue"} {
-		hub := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/mcp" || r.Header.Get("Authorization") != "Bearer device-"+company || (r.Header.Get("MCP-Protocol-Version") == "2025-06-18" && r.Header.Get("X-Megamind-Surface") != "v8") {
-				t.Error("wrong hub path, bearer or surface")
-			}
-			var req struct {
-				Method string
-				Params struct {
-					Name      string
-					Arguments map[string]any
+	t.Cleanup(f.srv.Close)
+	f.s = &Server{Local: Endpoint{URL: f.srv.URL, Token: "api"}, Companies: func() []string { return companies },
+		Hub: func(ctx context.Context, slug, method string, params any) (Reply, error) {
+			if method == "tools/list" {
+				tools := []object{}
+				for _, name := range hubTools {
+					tools = append(tools, object{"name": name})
 				}
+				return success(object{"tools": tools}), nil
 			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Error(err)
+			f.hub.Add(1)
+			p := params.(CallParams)
+			var meta map[string]any
+			_ = json.Unmarshal(p.Meta, &meta)
+			if meta[SessionMeta] != mine || p.Arguments["session_id"] != nil || p.Arguments["company"] != nil {
+				t.Errorf("hub call %s: meta %v args %v", p.Name, meta, p.Arguments)
 			}
-			if req.Method == "tools/list" {
-				names := []string{"delegate", "fetch"}
-				if company == "blue" {
-					names = []string{"status", "task"}
-				}
-				var tools []object
-				for _, name := range names {
-					tools = append(tools, tool(name, name, object{}))
-				}
-				io.WriteString(w, string(success(object{"tools": tools}).wire(raw(1))))
-				return
-			}
-			if req.Method != "tools/call" || req.Params.Arguments["session_id"] != mine || req.Params.Arguments["company"] != nil {
-				t.Errorf("unexpected hub RPC: %+v", req)
-			}
-			text := "from " + company
-			switch req.Params.Name {
-			case "board":
-				io.WriteString(w, `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"data":{"code":"unknown_tool"}}}`)
-				return
-			case "task":
-				if req.Params.Arguments["op"] != "board" {
-					t.Errorf("unexpected task: %+v", req.Params)
-				}
-				text = "board from " + company
-			case "fetch":
-				text = "fetch from " + company
-			case "status":
-			case "delegate":
-				if req.Params.Arguments["cross_company"] != nil {
-					t.Error("cross_company reached the hub")
-				}
-			default:
-				t.Errorf("unexpected hub tool: %q", req.Params.Name)
-			}
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":%q}]}}`, text)
-		}))
-		defer hub.Close()
-		hubs[company] = hub
-	}
-	stateDir := t.TempDir()
-	s := &Server{Local: Endpoint{URL: local.URL, Token: "api"}, Companies: func() []string { return []string{"red", "blue"} }, Hub: func(ctx context.Context, company, method string, params any) (Reply, error) {
-		h := hubs[company]
-		return CallHub(ctx, h.Client(), h.URL+"/mcp", "device-"+company, method, params)
-	}, VerifyApproval: func(id, tok string) error {
-		return ConsumeApproval(stateDir, id, tok)
-	}, RecordApproval: func(id string) error {
-		if id != "plan" {
-			t.Errorf("approval for %q", id)
-		}
-		return nil
-	}}
-	rpc := func(method, params string) string {
-		t.Helper()
-		w := httptest.NewRecorder()
-		s.ServeHTTP(w, httptest.NewRequest("POST", "/mcp", strings.NewReader(fmt.Sprintf(`{"jsonrpc":"2.0","id":"a","method":%q,"params":%s}`, method, params))))
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"a"`) || strings.Contains(w.Body.String(), "device-") {
-			t.Fatalf("%d %s", w.Code, w.Body.String())
-		}
-		return w.Body.String()
-	}
-	for _, v := range []string{"2025-06-18", "2025-03-26"} {
-		if got := rpc("initialize", fmt.Sprintf(`{"protocolVersion":%q}`, v)); !strings.Contains(got, v) {
-			t.Fatal(got)
-		}
-	}
-	listed := rpc("tools/list", `{}`)
-	for _, tool := range []string{"status", "delegate", "board", "fetch", "onboard_plan", "onboard_apply", "onboard_undo", "context_static", "context_delta", "local_list", "local_send", "local_read", "local_transcript"} {
-		if !strings.Contains(listed, `"name":"`+tool+`"`) {
-			t.Fatalf("missing %s in %s", tool, listed)
-		}
-	}
-	if !strings.Contains(listed, `"company":{"description":`) {
-		t.Fatal("no company property in tool list")
-	}
-	for _, tc := range []struct{ args, want string }{
-		{`{"session_id":"` + mine + `"}`, "from blue"},
-		{`{"session_id":"` + mine + `","company":"red"}`, "from red"},
-		{`{"session_id":"` + other + `"}`, "ambiguous_company"},
-		{`{"session_id":"a50ffaca-67a1-4896-80da-80cb1ef46d82","company":"red"}`, "session_closed"},
-	} {
-		got := rpc("tools/call", `{"name":"status","arguments":`+tc.args+`}`)
-		if !strings.Contains(got, tc.want) {
-			t.Fatalf("want %q: %s", tc.want, got)
-		}
-		if tc.want == "ambiguous_company" && (!strings.Contains(got, "blue") || !strings.Contains(got, "red")) {
-			t.Fatal(got)
-		}
-	}
-	audited := 0
-	s.Audit = func(event string, f map[string]any) { audited++ }
-	if got := rpc("tools/call", `{"name":"delegate","arguments":{"session_id":"`+mine+`","company":"red"}}`); !strings.Contains(got, "cross_company_unconfirmed") {
-		t.Fatalf("crossing companies without confirmation: %s", got)
-	}
-	if got := rpc("tools/call", `{"name":"delegate","arguments":{"session_id":"`+mine+`","company":"red","cross_company":"red"}}`); !strings.Contains(got, "from red") || audited != 1 {
-		t.Fatalf("confirmed crossing: %s (audited %d)", got, audited)
-	}
+			return success(object{"content": []object{{"type": "text", "text": string(raw(f.payload))}}}), nil
+		}}
+	return f
+}
 
-	for name, want := range map[string]string{"board": "board from blue", "fetch": "fetch from red"} {
-		args := object{"session_id": mine}
-		if name == "fetch" {
-			args["company"] = "red"
-		}
-		if got := rpc("tools/call", string(raw(object{"name": name, "arguments": args}))); !strings.Contains(got, want) {
-			t.Fatal(got)
-		}
+func (f *fixture) call(t *testing.T, c caller, name string, args map[string]any) (string, bool) {
+	t.Helper()
+	params := CallParams{Name: name, Arguments: map[string]json.RawMessage{}}
+	for k, v := range args {
+		params.Arguments[k] = raw(v)
 	}
-	if got := rpc("tools/call", `{"name":"context_static","arguments":{"session_id":"`+mine+`"}}`); !strings.Contains(got, "static context") {
-		t.Fatal(got)
+	reply := f.s.dispatch(context.Background(), c, request{JSONRPC: "2.0", ID: raw(1), Method: "tools/call", Params: raw(params)})
+	var r struct {
+		IsError bool
+		Content []struct{ Text string }
 	}
-	tok, err := IssueApproval(stateDir, "plan")
-	if err != nil {
-		t.Fatal(err)
+	if json.Unmarshal(reply.Result, &r) != nil || len(r.Content) != 1 {
+		t.Fatalf("%s: %s %s", name, reply.Result, reply.Error)
 	}
-	for _, tc := range []struct{ fields, want string }{
-		{"", "approval_required"},
-		{`,"approved_by_user":false`, "approval_required"},
-		{`,"approved_by_user":true`, "approval_required"},
-		{`,"approval_token":"forged-token-0000000000"`, "approval_required"},
-		{`,"approval_token":"` + tok + `"`, "applied"},
-		{`,"approval_token":"` + tok + `"`, "approval_required"}, // single-use
+	return r.Content[0].Text, r.IsError
+}
+
+// Unknown keys and wrong types fail naming the key before the local API or a
+// hub sees anything.
+func TestValidationBeforeAnyBackend(t *testing.T) {
+	f := newFixture(t, []string{"blue"}, []string{"get_status", "search_workspace", "send_message"})
+	c := caller{session: mine}
+	f.s.view(context.Background(), c) // the list itself asks the hubs once
+	f.local.Store(0)
+	for _, tc := range []struct {
+		name  string
+		args  map[string]any
+		field string
+	}{
+		{"search_workspace", map[string]any{"query": "x", "bogus": true}, "bogus"},
+		{"search_workspace", map[string]any{}, "query"},
+		{"send_message", map[string]any{"to": "@a", "body": 5}, "body"},
+		{"send_message", map[string]any{"to": "@a", "body": "x", "session_id": mine}, "session_id"},
+		{"get_status", map[string]any{"scope": "everything"}, "scope"},
+		{"read_inbox", map[string]any{"wait_s": 51}, "wait_s"},
 	} {
-		if got := rpc("tools/call", `{"name":"onboard_apply","arguments":{"plan_id":"plan"`+tc.fields+`}}`); !strings.Contains(got, tc.want) {
-			t.Fatalf("fields=%s want %q got %s", tc.fields, tc.want, got)
+		text, isError := f.call(t, c, tc.name, tc.args)
+		if !isError || !strings.Contains(text, `"field":"`+tc.field+`"`) {
+			t.Errorf("%s %v: %s", tc.name, tc.args, text)
 		}
+	}
+	if f.local.Load() != 0 || f.hub.Load() != 0 {
+		t.Fatalf("invalid calls reached the local API %d times and hubs %d times", f.local.Load(), f.hub.Load())
+	}
+	// The same call, valid, reaches both.
+	if text, isError := f.call(t, c, "search_workspace", map[string]any{"query": "login"}); isError || f.hub.Load() != 1 || f.local.Load() == 0 {
+		t.Fatalf("valid call: %s (hub %d, local %d)", text, f.hub.Load(), f.local.Load())
+	}
+}
+
+func TestUnboundConnection(t *testing.T) {
+	f := newFixture(t, nil, nil)
+	text, isError := f.call(t, caller{}, "list_sessions", nil)
+	if !isError || !strings.Contains(text, "session_unbound") || !strings.Contains(text, "?session=") {
+		t.Fatalf("unbound: %s", text)
+	}
+}
+
+// Answers are stripped of empties and internal fields and capped with a note.
+func TestAnswersAreStrippedAndCapped(t *testing.T) {
+	f := newFixture(t, []string{"blue"}, []string{"search_workspace", "read_board"})
+	items := []any{}
+	for i := range 200 {
+		items = append(items, object{"id": fmt.Sprint(i), "text": strings.Repeat("x", 300), "none": nil, "empty": "", "list": []any{}, "collectionId": "pb"})
+	}
+	f.payload = object{"hits": items, "cursor": "next"}
+	text, isError := f.call(t, caller{session: mine}, "search_workspace", map[string]any{"query": "x"})
+	if isError || len(text) > outputCap || !strings.Contains(text, `"truncated":"showing `) || strings.Contains(text, "null") || strings.Contains(text, `""`) || strings.Contains(text, "collectionId") {
+		t.Fatalf("answer (%d chars): %.300s", len(text), text)
+	}
+	f.payload = object{"body": strings.Repeat("y", 40000)}
+	text, _ = f.call(t, caller{session: mine}, "read_board", map[string]any{})
+	if len(text) > outputCap || !strings.Contains(text, "…[+") {
+		t.Fatalf("long text not cut: %d", len(text))
+	}
+}
+
+// Filters: no company lists the local tools only; read_only and toolsets
+// narrow; company tools need a hub that lists them; the company argument
+// appears with two companies and names them.
+func TestToolViews(t *testing.T) {
+	local := toolView(caller{}, nil, nil)
+	if len(local.tools) != 9 {
+		t.Fatalf("no company: %d tools", len(local.tools))
+	}
+	for _, tool := range local.tools {
+		props := tool["inputSchema"].(object)["properties"].(map[string]any)
+		for _, p := range []string{"company", "project", "scope", "with", "where"} {
+			if props[p] != nil && tool["name"] != "list_sessions" {
+				t.Errorf("%s lists %s without a company", tool["name"], p)
+			}
+		}
+	}
+	hub := map[string]bool{"send_message": true, "delegate_task": true, "read_board": true}
+	two := toolView(caller{}, []string{"blue", "red"}, hub)
+	if !two.listed("delegate_task") || two.listed("claim_area") || two.schemas["send_message"]["properties"].(map[string]any)["company"] == nil {
+		t.Fatalf("two companies: %v", two.schemas)
+	}
+	one := toolView(caller{}, []string{"blue"}, hub)
+	if one.schemas["send_message"]["properties"].(map[string]any)["company"] != nil {
+		t.Fatal("one company lists the company argument")
+	}
+	ro := toolView(caller{readOnly: true}, []string{"blue"}, hub)
+	if ro.listed("send_message") || !ro.listed("read_board") {
+		t.Fatal("read_only")
+	}
+	sets := toolView(caller{toolsets: map[string]bool{"board": true}}, []string{"blue"}, hub)
+	if len(sets.tools) != 1 || !sets.listed("read_board") {
+		t.Fatalf("toolsets=board: %d", len(sets.tools))
+	}
+	if strings.Contains(ro.instructions(), "send_message") || len(two.instructions()) >= 600 {
+		t.Fatalf("instructions: %q", ro.instructions())
 	}
 }
 
@@ -214,11 +263,14 @@ func TestStdioSessionLifecycle(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Error(err)
 			}
+			if q := r.URL.Query(); q.Get("session") != id || q.Get("read_only") != "true" || q.Get("toolsets") != "read,board" {
+				t.Errorf("binding = %v", q)
+			}
 			if req.Method == "initialize" {
 				io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}`)
 				return
 			}
-			if req.Method != "tools/call" || req.Params.Arguments["session_id"] != id {
+			if req.Method != "tools/call" || req.Params.Arguments["session_id"] != nil {
 				t.Errorf("forwarded RPC = %+v", req)
 			}
 			io.WriteString(w, `{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"hello"}]}}`)
@@ -239,11 +291,11 @@ func TestStdioSessionLifecycle(t *testing.T) {
 	defer cancel()
 	go func() {
 		defer out.Close()
-		done <- RunStdio(ctx, Endpoint{URL: daemon.URL, Token: "api-secret"}, Session{Harness: "codex", CWD: "/my/cwd", PID: 123}, in, out)
+		done <- RunStdio(ctx, Endpoint{URL: daemon.URL, Token: "api-secret"}, Session{Harness: "codex", CWD: "/my/cwd", PID: 123, ReadOnly: true, Toolsets: "read,board"}, in, out)
 	}()
 	defer in.Close()
 	reader := bufio.NewReader(clientOut)
-	for _, wire := range []string{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"context_static"}}`} {
+	for _, wire := range []string{`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_status"}}`} {
 		if _, err := fmt.Fprintln(clientIn, wire); err != nil {
 			t.Fatal(err)
 		}

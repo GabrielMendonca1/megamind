@@ -90,7 +90,7 @@ func TestMCPStdioAndHTTPExchangeLocalMessages(t *testing.T) {
 				t.Fatalf("stdio reply: %v", stdioOut.Err())
 			}
 			envelope = stdioOut.Bytes()
-		} else if err := c.Do(ctx, "POST", "/mcp", request, &envelope); err != nil {
+		} else if err := c.Do(ctx, "POST", "/mcp?session="+sessionA, request, &envelope); err != nil {
 			t.Fatal(err)
 		}
 		var response struct {
@@ -109,16 +109,16 @@ func TestMCPStdioAndHTTPExchangeLocalMessages(t *testing.T) {
 	var stdioID string
 	for _, stdio := range []bool{true, false} {
 		var list struct {
-			Items []struct {
+			Local []struct {
 				ID      string `json:"session_id"`
 				Harness string
 			}
 		}
-		call(stdio, "local_list", nil, &list)
-		if len(list.Items) != 2 {
-			t.Fatalf("local_list: %+v", list)
+		call(stdio, "list_sessions", nil, &list)
+		if len(list.Local) != 2 {
+			t.Fatalf("list_sessions: %+v", list)
 		}
-		for _, s := range list.Items {
+		for _, s := range list.Local {
 			if s.Harness == "codex" {
 				stdioID = s.ID
 			}
@@ -136,17 +136,17 @@ func TestMCPStdioAndHTTPExchangeLocalMessages(t *testing.T) {
 		Items  []item
 		Cursor string
 	}
-	call(false, "local_send", map[string]any{"from_session_id": sessionA, "to_session_id": stdioID, "body": "ping"}, &sent)
-	call(true, "local_read", nil, &page)
+	call(false, "send_message", map[string]any{"to": stdioID, "body": "ping"}, &sent)
+	call(true, "read_inbox", nil, &page)
 	if len(page.Items) != 1 || page.Items[0] != (item{sent.ID, "ping", sessionA}) {
 		t.Fatalf("stdio inbox: %+v", page)
 	}
-	call(true, "local_read", map[string]any{"cursor": page.Cursor}, &page)
+	call(true, "read_inbox", map[string]any{"cursor": page.Cursor}, &page)
 	if len(page.Items) != 0 {
 		t.Fatalf("stdio ack: %+v", page)
 	}
-	call(true, "local_send", map[string]any{"to_session_id": sessionA, "body": "pong"}, &sent)
-	call(false, "local_read", map[string]any{"session_id": sessionA}, &page)
+	call(true, "send_message", map[string]any{"to": sessionA, "body": "pong"}, &sent)
+	call(false, "read_inbox", nil, &page)
 	if len(page.Items) != 1 || page.Items[0] != (item{sent.ID, "pong", stdioID}) {
 		t.Fatalf("HTTP inbox: %+v", page)
 	}
@@ -166,45 +166,31 @@ func TestMCPHubSessionIdentityAndInboxAck(t *testing.T) {
 	cwd := t.TempDir()
 	signInMappedSession(t, c, cwd)
 	openSession(t, c, sessionA, cwd, "pi", os.Getpid())
-	call := func(name string, args map[string]any, out any) {
-		t.Helper()
-		args["session_id"] = sessionA
-		var res struct {
-			Result struct {
-				IsError bool
-				Content []struct{ Text string }
-			}
-			Error json.RawMessage
-		}
-		sessionCall(t, c, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &res)
-		if res.Result.IsError || len(res.Error) > 0 || len(res.Result.Content) != 1 {
-			t.Fatalf("%s: %+v", name, res)
-		}
-		if err := json.Unmarshal([]byte(res.Result.Content[0].Text), out); err != nil {
-			t.Fatal(err)
-		}
+	var page struct {
+		Items  []map[string]any
+		Cursor string
 	}
-	var page struct{ Cursor string }
-	call("read", map[string]any{"cursor": ""}, &page)
-	if page.Cursor != "fixture-cursor" {
-		t.Fatalf("read cursor: %q", page.Cursor)
+	decodeJSON(t, callAs(t, c, sessionA, "read_inbox", map[string]any{}, false), &page)
+	if len(page.Items) != 1 || page.Items[0]["id"] != "fixture-item" || page.Items[0]["label"] == nil || page.Cursor == "" {
+		t.Fatalf("read_inbox: %+v", page)
 	}
-	var ack struct{ Acknowledged []string }
-	call("acknowledge", map[string]any{"cursor": page.Cursor}, &ack)
-	if !slices.Equal(ack.Acknowledged, []string{"fixture-item"}) {
-		t.Fatalf("ack: %+v", ack)
+	decodeJSON(t, callAs(t, c, sessionA, "read_inbox", map[string]any{"cursor": page.Cursor}, false), &page)
+	if len(page.Items) != 0 {
+		t.Fatalf("after the receipt: %+v", page)
 	}
-	call("who", map[string]any{}, new(any))
+	callAs(t, c, sessionA, "list_sessions", map[string]any{"where": "company"}, false)
 	hub.Lock(func() {
 		for _, d := range hub.Devices {
-			for _, name := range []string{"read", "acknowledge", "who"} {
-				calls := d.Calls[name]
-				if len(calls) != 1 || calls[0]["session_id"] != sessionA {
-					t.Errorf("%s lost caller: %+v", name, calls)
-				}
+			reads := d.Calls["read_inbox"]
+			if len(reads) != 2 || reads[0]["cursor"] != "" || reads[1]["cursor"] != "fixture-cursor" {
+				t.Errorf("read_inbox calls: %+v", reads)
 			}
-			if calls := d.Calls["acknowledge"]; len(calls) == 1 && calls[0]["cursor"] != page.Cursor {
-				t.Errorf("ack lost cursor: %+v", calls)
+			for _, name := range []string{"read_inbox", "list_sessions"} {
+				for _, call := range d.Calls[name] {
+					if call["session_id"] != nil || call["_meta"].(map[string]any)[mcp.SessionMeta] != sessionA {
+						t.Errorf("%s lost its caller or took a session argument: %+v", name, call)
+					}
+				}
 			}
 		}
 	})
@@ -220,7 +206,7 @@ func TestStdioReportsHubMirrorState(t *testing.T) {
 				hub.Lock(func() { hub.RejectV7Hello = true })
 			}
 			var output, diagnostics bytes.Buffer
-			input := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"session_info"}}` + "\n")
+			input := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status"}}` + "\n")
 			err := mcp.RunStdio(context.Background(), mcp.Endpoint{URL: c.Endpoint.URL, Token: c.Endpoint.Token}, mcp.Session{CWD: cwd, Harness: "codex", PID: os.Getpid(), Diagnostics: &diagnostics}, input, &output)
 			if err != nil {
 				t.Fatal(err)
@@ -232,10 +218,12 @@ func TestStdioReportsHubMirrorState(t *testing.T) {
 				Result struct{ Content []struct{ Text string } }
 			}
 			if err := json.Unmarshal(output.Bytes(), &reply); err != nil || len(reply.Result.Content) != 1 {
-				t.Fatalf("session_info: %s (%v)", output.String(), err)
+				t.Fatalf("get_status: %s (%v)", output.String(), err)
 			}
-			var info struct{ Hub struct{ State, Error string } }
-			if err := json.Unmarshal([]byte(reply.Result.Content[0].Text), &info); err != nil || info.Hub.State != state || (state == "failed" && info.Hub.Error != "invalid_request") {
+			var info struct {
+				Session struct{ Hub struct{ State, Error string } }
+			}
+			if err := json.Unmarshal([]byte(reply.Result.Content[0].Text), &info); err != nil || info.Session.Hub.State != state || (state == "failed" && info.Session.Hub.Error != "invalid_request") {
 				t.Fatalf("mirror status: %+v (%v)", info, err)
 			}
 		})
@@ -262,15 +250,17 @@ func TestMCPHubPersonalSessionCallsAsDevice(t *testing.T) {
 	if opened.Company != "" {
 		t.Fatalf("expected unmapped session: %+v", opened)
 	}
-	for _, company := range []string{"arca", "lumen", "arca"} {
-		data := callLazyFixture(t, c, "status", map[string]any{"company": company, "session_id": sessionA}, false)
-		if data["inbox"] == nil {
-			t.Fatalf("status %s: %v", company, data)
+	for range 2 {
+		data := callAs(t, c, sessionA, "get_status", map[string]any{}, false)
+		companies, _ := data["companies"].(map[string]any)
+		for _, company := range []string{"arca", "lumen"} {
+			if status, _ := companies[company].(map[string]any); status["inbox"] == nil {
+				t.Fatalf("get_status %s: %v", company, data)
+			}
 		}
-	}
-	data := callLazyFixture(t, c, "session_info", map[string]any{"session_id": sessionA}, false)
-	if states, _ := data["hubs"].(map[string]any); len(states) != 0 {
-		t.Fatalf("session_info: %v", data)
+		if states, _ := data["session"].(map[string]any)["hubs"].(map[string]any); len(states) != 0 {
+			t.Fatalf("personal session mirrored: %v", data)
+		}
 	}
 	sessionCall(t, c, "PUT", "/v1/sessions/"+sessionA, map[string]any{"busy": true, "note": "working"}, nil)
 	sessionCall(t, c, "DELETE", "/v1/sessions/"+sessionA, nil, nil)
@@ -286,9 +276,9 @@ func TestMCPHubPersonalSessionCallsAsDevice(t *testing.T) {
 					t.Errorf("%s: personal session bye: %v", d.Slug, bye)
 				}
 			}
-			for _, call := range d.Calls["status"] {
-				if call["session_id"] == sessionA {
-					t.Errorf("%s: status carried the personal session: %v", d.Slug, call)
+			for _, call := range d.Calls["get_status"] {
+				if call["_meta"].(map[string]any)[mcp.SessionMeta] == sessionA {
+					t.Errorf("%s: get_status carried the personal session: %v", d.Slug, call)
 				}
 			}
 		}
@@ -307,29 +297,28 @@ func TestMCPHubLazyFailureAndSelfPresence(t *testing.T) {
 	// A lumen session calling arca registers there lazily; its hello error surfaces.
 	openSession(t, c, sessionA, cwd, "codex", os.Getpid())
 	sessionCall(t, c, "POST", "/v1/sessions", map[string]any{"session_id": sessionB, "cwd": cwd, "pid": os.Getpid(), "harness": "pi", "hub_presence": "self"}, nil)
-	failed := callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": sessionA}, true)
+	send := map[string]any{"to": "@someone", "body": "hi", "company": "arca"}
+	failed := callAs(t, c, sessionA, "send_message", send, true)
 	detail, _ := failed["error"].(map[string]any)
 	if detail["code"] != "invalid_request" || detail["message"] != "fixture hello rejected" {
 		t.Fatalf("hello error lost: %v", failed)
 	}
-	self := callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": sessionB}, true)
-	detail, _ = self["error"].(map[string]any)
-	if detail["code"] != "not_found" {
-		t.Fatalf("self caller did not reach hub unchanged: %v", self)
-	}
+	callAs(t, c, sessionB, "send_message", send, false)
 	hub.Lock(func() {
 		for _, d := range hub.Devices {
 			if d.Slug != "arca" {
 				continue
 			}
-			if len(d.Calls["hello"]) != 1 || d.Calls["hello"][0]["session_id"] != sessionA || len(d.Calls["status"]) != 1 || d.Calls["status"][0]["session_id"] != sessionB {
+			sends := d.Calls["send_message"]
+			if len(d.Calls["hello"]) != 1 || d.Calls["hello"][0]["session_id"] != sessionA || len(sends) != 1 || sends[0]["_meta"].(map[string]any)[mcp.SessionMeta] != sessionB {
 				t.Errorf("hub calls: %v", d.Calls)
 			}
 		}
 	})
 }
 
-func callLazyFixture(t *testing.T, c *Client, name string, args map[string]any, fail bool) map[string]any {
+// callAs calls one tool over HTTP bound to session and returns its JSON.
+func callAs(t *testing.T, c *Client, session, name string, args map[string]any, fail bool) map[string]any {
 	t.Helper()
 	var res struct {
 		Result struct {
@@ -338,7 +327,7 @@ func callLazyFixture(t *testing.T, c *Client, name string, args map[string]any, 
 		}
 		Error json.RawMessage
 	}
-	sessionCall(t, c, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &res)
+	sessionCall(t, c, "POST", "/mcp?session="+session, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &res)
 	if res.Result.IsError != fail || len(res.Error) > 0 || len(res.Result.Content) != 1 {
 		t.Fatalf("%s: %+v", name, res)
 	}
@@ -347,6 +336,14 @@ func callLazyFixture(t *testing.T, c *Client, name string, args map[string]any, 
 		t.Fatal(err)
 	}
 	return out
+}
+
+func decodeJSON(t *testing.T, in map[string]any, out any) {
+	t.Helper()
+	b, _ := json.Marshal(in)
+	if err := json.Unmarshal(b, out); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestMCPHubLostHelloResponseRetriesAndCloses(t *testing.T) {
@@ -362,12 +359,10 @@ func TestMCPHubLostHelloResponseRetriesAndCloses(t *testing.T) {
 	for _, id := range []string{sessionA, sessionB} {
 		openSession(t, c, id, cwd, "codex", os.Getpid())
 		lost.next.Store(true)
-		callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": id}, true)
+		send := map[string]any{"to": "@someone", "body": "hi", "company": "arca"}
+		callAs(t, c, id, "send_message", send, true)
 		if id == sessionB {
-			data := callLazyFixture(t, c, "status", map[string]any{"company": "arca", "session_id": id}, false)
-			if data["online"] != true {
-				t.Fatalf("retry returned: %v", data)
-			}
+			callAs(t, c, id, "send_message", send, false)
 		}
 		sessionCall(t, c, "DELETE", "/v1/sessions/"+id, nil, nil)
 	}
@@ -376,8 +371,8 @@ func TestMCPHubLostHelloResponseRetriesAndCloses(t *testing.T) {
 			if d.Slug != "arca" {
 				continue
 			}
-			if len(d.Hellos) != 3 || len(d.Calls["status"]) != 1 || len(d.Byes) != 2 || d.Byes[0]["session_id"] != sessionA || d.Byes[1]["session_id"] != sessionB {
-				t.Errorf("lost hello cleanup/retry: hellos=%v calls=%v byes=%v", d.Hellos, d.Calls["status"], d.Byes)
+			if len(d.Hellos) != 3 || len(d.Calls["send_message"]) != 1 || len(d.Byes) != 2 || d.Byes[0]["session_id"] != sessionA || d.Byes[1]["session_id"] != sessionB {
+				t.Errorf("lost hello cleanup/retry: hellos=%v calls=%v byes=%v", d.Hellos, d.Calls["send_message"], d.Byes)
 			}
 		}
 	})

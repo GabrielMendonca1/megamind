@@ -15,14 +15,10 @@ import (
 
 	"megamind/node/internal/api"
 	"megamind/node/internal/engine"
-	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 )
 
 func onboard(layout paths.Layout, args []string, in io.Reader, out, diagnostics io.Writer) error {
-	if len(args) > 0 && args[0] == "approve" {
-		return onboardApprove(layout, args[1:], in, out)
-	}
 	flags := flag.NewFlagSet("onboard", flag.ContinueOnError)
 	company := flags.String("company", "", "only plan for this company")
 	jsonPlan := flags.Bool("json", false, "print the plan as JSON")
@@ -247,46 +243,4 @@ var inputIsTerminal = func(in io.Reader) bool {
 	}
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
-}
-
-// onboardApprove is mm onboard approve <plan_id>: the user confirms in a
-// terminal and the daemon issues a single-use token, bound to that plan and
-// valid for mcp.ApprovalTTL, which an agent passes to the onboard_apply MCP
-// tool.
-func onboardApprove(layout paths.Layout, args []string, in io.Reader, out io.Writer) error {
-	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
-		return errors.New("use " + mcp.ApproveCommand)
-	}
-	planID := args[0]
-	if !inputIsTerminal(in) {
-		return errors.New("mm onboard approve asks for your confirmation: run it yourself in a terminal")
-	}
-	c, err := api.Dial(layout)
-	if err != nil {
-		return errors.New("mm onboard approve requires a running daemon; start mm daemon first")
-	}
-	minutes := int(mcp.ApprovalTTL.Minutes())
-	fmt.Fprintf(out, "An agent asks to apply onboarding plan %s.\n", planID)
-	fmt.Fprintf(out, "Approving lets it apply that plan once within %d minutes: map its matched folders and make the moves and clones it selects from the plan.\n", minutes)
-	fmt.Fprint(out, "Approve? [y/N] ")
-	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
-		fmt.Fprintln(out)
-		return errors.New("not approved")
-	}
-	if answer := strings.ToLower(strings.TrimSpace(line)); answer != "y" && answer != "yes" {
-		return errors.New("not approved")
-	}
-	var issued struct {
-		PlanID string `json:"plan_id"`
-		Token  string `json:"approval_token"`
-	}
-	if err := c.Do(context.Background(), http.MethodPost, "/v1/onboard/approve", map[string]string{"plan_id": planID}, &issued); err != nil {
-		return err
-	}
-	if issued.PlanID != planID || issued.Token == "" {
-		return errors.New("the daemon did not issue an approval token")
-	}
-	fmt.Fprintf(out, "Approval token for plan %s (single use, valid %d minutes):\n%s\n", planID, minutes, issued.Token)
-	return nil
 }

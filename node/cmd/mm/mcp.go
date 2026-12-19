@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,8 @@ import (
 func runMCP(layout paths.Layout, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	harness := fs.String("harness", "gemini", "client harness: pi, claude-code, codex, gemini, antigravity")
+	readOnly := fs.Bool("read-only", envBool("MEGAMIND_MCP_READ_ONLY"), "list only the read tools (env MEGAMIND_MCP_READ_ONLY)")
+	toolsets := fs.String("toolsets", os.Getenv("MEGAMIND_MCP_TOOLSETS"), "list only these toolsets: read,write,sessions,board,spaces (env MEGAMIND_MCP_TOOLSETS)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -28,7 +31,7 @@ func runMCP(layout paths.Layout, args []string, out io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 0 || !mcp.ValidHarness(*harness) {
-		return errors.New("usage: mm mcp [--harness pi|claude-code|codex|gemini|antigravity]")
+		return errors.New("usage: mm mcp [--harness pi|claude-code|codex|gemini|antigravity] [--read-only] [--toolsets read,write,sessions,board,spaces]")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -43,7 +46,7 @@ func runMCP(layout paths.Layout, args []string, out io.Writer) error {
 	// Unblock a read of stdin on termination so RunStdio can close the session.
 	stopRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
 	defer stopRead()
-	session := mcp.Session{Harness: *harness, CWD: cwd, PID: os.Getppid(), Space: os.Getenv("MEGAMIND_SPACE"), Diagnostics: os.Stderr}
+	session := mcp.Session{Harness: *harness, CWD: cwd, PID: os.Getppid(), Space: os.Getenv("MEGAMIND_SPACE"), ReadOnly: *readOnly, Toolsets: *toolsets, Diagnostics: os.Stderr}
 	if *harness == "claude-code" {
 		// Claude Code gives its MCP servers and hooks the same session id.
 		session.ID = strings.ToLower(os.Getenv("CLAUDE_CODE_SESSION_ID"))
@@ -89,4 +92,9 @@ func ensureDaemon(ctx context.Context, layout paths.Layout) (*api.Client, error)
 		case <-tick.C:
 		}
 	}
+}
+
+func envBool(key string) bool {
+	v, _ := strconv.ParseBool(os.Getenv(key))
+	return v
 }

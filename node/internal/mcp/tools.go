@@ -2,12 +2,14 @@ package mcp
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +20,8 @@ var ErrSessionClosed = errors.New("session closed")
 
 type object = map[string]any
 
-func toolResult(v any) Reply {
-	return success(object{"content": []object{{"type": "text", "text": string(raw(v))}}})
+func toolResult(text string) Reply {
+	return success(object{"content": []object{{"type": "text", "text": text}}})
 }
 func toolError(code, message string, extra object) Reply {
 	if extra == nil {
@@ -40,150 +42,15 @@ func HubHTTPFailure(status int, code string) Reply {
 
 var hubErrorCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-func str(desc string) object { return object{"type": "string", "description": desc} }
-func integer(max int) object { return object{"type": "integer", "minimum": 0, "maximum": max} }
-func stringList() object     { return object{"type": "array", "items": object{"type": "string"}} }
-func schema(props object, required []string) object {
-	return object{"type": "object", "properties": props, "required": required, "additionalProperties": false}
-}
-func tool(name, desc string, props object, required ...string) object {
-	if required == nil {
-		required = []string{}
-	}
-	return object{"name": name, "description": desc, "inputSchema": schema(props, required)}
-}
-func localTools() []object {
-	id := str("UUID of your session opened with mm")
-	target := str("UUID of the receiving local session")
-	return []object{
-		tool("onboard_plan", "Preview project onboarding", object{"company": str("Company slug")}),
-		tool("onboard_apply", "Apply an onboarding plan after the user approves it in a terminal with "+ApproveCommand, object{"plan_id": str("Plan ID"), "accept": stringList(), "layout": object{"type": "object", "additionalProperties": object{"enum": []string{"keep", "organize"}}}, "clone": stringList(), "approval_token": str("Single-use approval token for this plan_id, printed by " + ApproveCommand + " when the user runs it")}, "plan_id", "approval_token"),
-		tool("onboard_undo", "Undo an onboarding plan's moves", object{"plan_id": str("Plan ID")}, "plan_id"),
-		tool("session_info", "Read your local session identity and hub mirroring state", object{"session_id": id}, "session_id"),
-		tool("context_static", "Read the fixed context for your session", object{"session_id": id}, "session_id"),
-		tool("context_delta", "Read changes to your session context since a hash", object{"session_id": id, "since": str("Previous delta hash")}, "session_id"),
-		tool("local_list", "List all local agent sessions running on this computer (including projects outside company hubs): who opened each one (origin_session_id, opened_by), whether the person sees it (visibility desktop) or it runs in the background, its activity (working, idle, done) and when mm closes an idle child (auto_close_at)", object{}),
-		tool("local_close", "Close a session you opened (session_start) once you have its result. Its history stays resumable with pi --session <id>.", object{"session_id": id, "target_session_id": target}, "session_id", "target_session_id"),
-		tool("local_send", "Send a message to a local session", object{"from_session_id": id, "to_session_id": target, "body": object{"type": "string", "maxLength": 8192}, "reply_to": str("Message ID"), "ask": object{"type": "boolean"}, "steer": schema(object{"mode": object{"type": "string", "enum": []string{"queue", "interrupt"}}}, []string{"mode"})}, "from_session_id", "to_session_id", "body"),
-		tool("local_read", "Read your local inbox. Pass the preceding cursor to acknowledge those items before reading.", object{"session_id": id, "cursor": str("Cursor returned by the preceding read"), "wait_s": integer(25)}, "session_id"),
-		tool("local_transcript", "Request an excerpt from a local session", object{"from_session_id": id, "to_session_id": target, "max_chars": integer(24000)}, "from_session_id", "to_session_id"),
-		tool("spaces_list", "List Spaces on a company hub or joined guest Space Pass", object{"company": str("Company or guest pass slug (see status/companies)"), "project": str("Optional project key filter")}, "company"),
-		tool("space_read", "Read messages in a Space on a company hub or joined guest Space Pass", object{"company": str("Company or guest pass slug"), "space_id": str("Space ID"), "since": str("Optional message ID or RFC3339 timestamp cursor")}, "company", "space_id"),
-	}
-}
-
-var hubTools = []string{"status", "delegate", "await", "search", "session_start", "session_read", "session_steer", "session_stop", "board", "send", "read", "who", "task", "fetch", "projects", "inbox", "reply", "handoff", "acknowledge", "space_work", "space_work_list"}
-
-// connectionBoundTools act only for the session of the MCP connection itself.
-var connectionBoundTools = []string{"space_work", "space_work_list"}
-
-const toolsListCacheTTL = 60 * time.Second
-
-func (s *Server) list(ctx context.Context) Reply {
-	type catalog []object
-	companies := s.companies()
-	cacheKey := strings.Join(companies, ",")
-	if len(companies) > 0 {
-		s.listMu.Lock()
-		if s.listKey == cacheKey && !s.listAt.IsZero() && time.Since(s.listAt) < toolsListCacheTTL && len(s.listReply.Result) > 0 {
-			cached := s.listReply
-			s.listMu.Unlock()
-			return cached
-		}
-		s.listMu.Unlock()
-	}
-	lists := make([]chan catalog, len(companies))
-	for i, slug := range companies {
-		ch := make(chan catalog, 1)
-		lists[i] = ch
-		go func() {
-			var v8, legacy struct{ Tools catalog }
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				if reply, err := s.Hub(ctx, slug, "tools/list", object{}); err == nil {
-					_ = json.Unmarshal(reply.Result, &v8)
-				}
-			}()
-			go func() {
-				defer wg.Done()
-				if reply, err := s.Hub(ctx, slug, "tools/list", nil); err == nil {
-					_ = json.Unmarshal(reply.Result, &legacy)
-				}
-			}()
-			wg.Wait()
-			out := v8.Tools
-			if len(out) > 0 {
-				for _, t := range legacy.Tools {
-					if name, _ := t["name"].(string); slices.Contains([]string{"read", "who", "board", "fetch", "acknowledge", "space_work", "space_work_list"}, name) {
-						out = append(out, t)
-					}
-				}
-			}
-			ch <- out
-		}()
-	}
-	tools := localTools()
-	if len(companies) == 0 {
-		tools = withLocalSessionStart(tools, false)
-	}
-	if len(companies) > 0 {
-		tools = append(tools, tool("acknowledge", "Commit delivery of a hub inbox page", object{"session_id": str("UUID of your opened session"), "company": str("Company slug"), "cursor": str("Cursor returned by read or inbox")}, "session_id", "cursor"))
-	}
-	seen := map[string]bool{"acknowledge": true}
-	for _, ch := range lists {
-		select {
-		case catalog := <-ch:
-			for _, t := range catalog {
-				name, _ := t["name"].(string)
-				input, _ := t["inputSchema"].(map[string]any)
-				if !slices.Contains(hubTools, name) || seen[name] || input == nil {
-					continue
-				}
-				props, _ := input["properties"].(map[string]any)
-				if props == nil {
-					props = object{}
-					input["properties"] = props
-				}
-				props["company"] = str("Company slug; defaults to your session's company")
-				if crossCompanyWrite(name) {
-					props["cross_company"] = str("Only after the user confirmed sending to another company than your session's: that company's slug")
-				}
-				props["session_id"] = str("UUID of your session opened with mm")
-				required, _ := input["required"].([]any)
-				if !slices.Contains(required, any("session_id")) {
-					input["required"] = append(required, "session_id")
-				}
-				tools = append(tools, t)
-				seen[name] = true
-			}
-		case <-ctx.Done():
-			return success(object{"tools": tools})
-		}
-	}
-	tools = withLocalSessionStart(tools, seen["session_start"])
-	if seen["task"] && !seen["board"] {
-		board := tool("board", "Read the project board and active claims", object{
-			"company":    str("Company slug; defaults to your session's company"),
-			"session_id": str("UUID of your session opened with mm"),
-			"project_id": str("Project ID; defaults to your session's project"),
-			"limit":      object{"type": "integer", "minimum": 1, "maximum": 100},
-		}, "session_id")
-		tools = append(tools, board)
-	}
-	reply := success(object{"tools": tools})
-	if len(companies) > 0 && len(seen) > 1 {
-		s.listMu.Lock()
-		s.listKey = cacheKey
-		s.listAt = time.Now()
-		s.listReply = reply
-		s.listMu.Unlock()
-	}
-	return reply
-}
+// SessionMeta is the _meta key that carries the caller's session to a hub:
+// a session is never a tool argument.
+const SessionMeta = "megamind/session_id"
 
 var uuid = regexp.MustCompile(`(?i)^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+// Local message ids (mm) and hub record ids look different, so wait_for
+// and reply_to know where an id lives.
+var localMessageID = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
 func arg(args map[string]json.RawMessage, key string) string {
 	var value string
@@ -191,216 +58,730 @@ func arg(args map[string]json.RawMessage, key string) string {
 	return value
 }
 func sessionPath(id string) string { return "/v1/sessions/" + id } // validated UUID
-func (s *Server) session(ctx context.Context, id string) (company string, ok bool) {
+
+func unbound() Reply {
+	return toolError("session_unbound", "This MCP connection is not bound to a session. Connect with mm mcp (stdio), or add ?session=<your session UUID> to mm's /mcp URL.", nil)
+}
+
+// identity is the bound session as mm knows it.
+type identity struct {
+	ID      string `json:"session_id"`
+	Company string `json:"company"`
+}
+
+func (s *Server) identity(ctx context.Context, id string) (identity, Reply) {
 	if !uuid.MatchString(id) {
-		return "", false
+		return identity{}, unbound()
 	}
-	b, err := s.Local.do(ctx, http.MethodGet, sessionPath(id), nil, "")
-	var v struct {
-		ID      string `json:"session_id"`
-		Company string `json:"company"`
-	}
+	b, err := s.Local.do(ctx, http.MethodGet, sessionPath(strings.ToLower(id)), nil, "")
+	var v identity
 	if err != nil || json.Unmarshal(b, &v) != nil || v.ID != strings.ToLower(id) {
-		return "", false
+		return identity{}, toolError("session_closed", "mm has no open session "+id+". Reconnect: mm mcp opens one, or open it in mm and bind it with ?session=.", nil)
 	}
-	return v.Company, true
-}
-func unknownSession() Reply {
-	return toolError("session_closed", "Open your session through this mm and pass its UUID.", nil)
+	return v, Reply{}
 }
 
-func (s *Server) callHub(ctx context.Context, p CallParams) Reply {
-	if !slices.Contains(hubTools, p.Name) {
-		return rpcError(-32602, "Tool not allowed; call tools/list")
-	}
-	company, ok := s.session(ctx, arg(p.Arguments, "session_id"))
-	if !ok {
-		return unknownSession()
-	}
-	own := company
-	if value, exists := p.Arguments["company"]; exists {
-		if v := arg(p.Arguments, "company"); v != "" {
-			company = v
-		} else if string(value) != `""` {
-			return toolError("invalid_request", "company must be a slug.", nil)
-		}
-	}
-	candidates := s.companies()
-	if company == "" {
-		switch len(candidates) {
-		case 0:
-			return toolError("no_company", "Connect a company before calling a hub tool.", nil)
-		case 1:
-			company = candidates[0]
-		default:
-			return toolError("ambiguous_company", "Pass the company argument with one of: "+strings.Join(candidates, ", ")+".", object{"candidates": candidates})
-		}
-	}
-	if !slices.Contains(candidates, company) {
-		return toolError("unknown_company", "The selected company is not connected.", nil)
-	}
-	// Crossing companies (§10 protections): a write from a session of one
-	// company into another company's hub needs the user's say-so, echoed as
-	// cross_company:"<slug>". mm enforces it for every client.
-	confirmed := arg(p.Arguments, "cross_company")
-	delete(p.Arguments, "cross_company")
-	if own != "" && company != own && crossCompanyWrite(p.Name) {
-		if confirmed != company {
-			return toolError("cross_company_unconfirmed", "This session works for "+own+"; writing to "+company+" crosses companies. Ask the user to confirm that this goes to "+company+", then call again with cross_company:\""+company+"\".", object{"session_company": own, "target_company": company})
-		}
-		if s.Audit != nil {
-			s.Audit("cross_company", object{"tool": p.Name, "from_company": own, "to_company": company, "session_id": arg(p.Arguments, "session_id")})
-		}
-	}
-	delete(p.Arguments, "company")
-	p.Arguments["session_id"] = raw(strings.ToLower(arg(p.Arguments, "session_id")))
-	if p.Name == "acknowledge" && arg(p.Arguments, "cursor") == "" {
-		return toolError("invalid_request", "Pass the cursor returned by hub inbox delivery.", nil)
-	}
-	if p.Name == "read" && p.Arguments["cursor"] == nil && p.Arguments["with"] == nil && p.Arguments["v7"] == nil {
-		p.Arguments["cursor"] = raw("")
-	}
+// localSession is one entry of mm's local session list.
+type localSession struct {
+	ID       string `json:"session_id"`
+	Label    string `json:"label"`
+	Project  string `json:"project_id"`
+	Activity string `json:"activity"`
+}
 
-	// _meta from clients is not forwarded: mm chooses the hub wire protocol.
-	p.Meta = nil
-	reply, err := s.Hub(ctx, company, "tools/call", p)
-	if errors.Is(err, ErrSessionClosed) {
-		return unknownSession()
-	}
+func (s *Server) localSessions(ctx context.Context) ([]object, error) {
+	b, err := s.Local.do(ctx, http.MethodGet, "/v1/local/sessions", nil, "")
 	if err != nil {
-		return toolError("hub_unavailable", "The selected company's hub did not answer successfully.", nil)
+		return nil, err
 	}
-	if p.Name == "read" || p.Name == "inbox" {
-		reply = withLabels(reply, company)
+	var list struct{ Items []object }
+	if json.Unmarshal(b, &list) != nil {
+		return nil, errors.New("invalid local session list")
 	}
-	// Older v8 hubs implement board as task(op=board), not as a tool.
-	if p.Name == "board" && unknownHubTool(reply.Error) {
-		p.Name = "task"
-		p.Arguments["op"] = raw("board")
-		reply, err = s.Hub(ctx, company, "tools/call", p)
+	return list.Items, nil
+}
+
+// findLocal resolves a session reference among the sessions on this computer:
+// a UUID, a unique 6+ hex prefix or a unique label.
+func (s *Server) findLocal(ctx context.Context, ref string) (object, bool) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "@") || strings.HasPrefix(ref, "#") || strings.Contains(ref, ":") {
+		return nil, false
+	}
+	list, err := s.localSessions(ctx)
+	if err != nil {
+		return nil, false
+	}
+	lower := strings.ToLower(ref)
+	var match []object
+	for _, it := range list {
+		id, _ := it["session_id"].(string)
+		label, _ := it["label"].(string)
+		switch {
+		case id == lower:
+			return it, true
+		case len(lower) >= 6 && strings.HasPrefix(id, lower), label != "" && strings.EqualFold(label, ref):
+			match = append(match, it)
+		}
+	}
+	if len(match) == 1 {
+		return match[0], true
+	}
+	return nil, false
+}
+
+// call runs one tools/call for c after validation and binding.
+func (s *Server) call(ctx context.Context, c caller, v view, p CallParams) Reply {
+	d := definition(p.Name)
+	if d == nil || !v.listed(p.Name) {
+		if d != nil {
+			return toolError("not_available", p.Name+" is not available on this connection.", object{"hint": "Call tools/list."})
+		}
+		return rpcError(-32602, "Unknown tool; call tools/list")
+	}
+	if p.Arguments == nil {
+		p.Arguments = map[string]json.RawMessage{}
+	}
+	// Arguments are checked before mm or a hub does anything.
+	if r := validate(v.schemas[p.Name], p.Arguments); r.Result != nil {
+		return r
+	}
+	if c.session == "" {
+		return unbound()
+	}
+	me, r := s.identity(ctx, c.session)
+	if r.Result != nil {
+		return r
+	}
+	t := &turn{s: s, me: me, v: v, args: p.Arguments, name: p.Name, limit: outputCap}
+	if n, err := strconv.Atoi(string(p.Arguments["max_chars"])); err == nil {
+		t.limit = n
+	}
+	return t.run(ctx)
+}
+
+// turn is one call: the bound session, the caller's view and the arguments.
+type turn struct {
+	s     *Server
+	me    identity
+	v     view
+	args  map[string]json.RawMessage
+	name  string
+	limit int
+}
+
+func (t *turn) arg(k string) string { return arg(t.args, k) }
+
+func (t *turn) answer(payload any) Reply { return toolResult(fit(payload, t.limit)) }
+
+func (t *turn) local(ctx context.Context, method, path string, body any) Reply {
+	var in json.RawMessage
+	if body != nil {
+		in = raw(body)
+	}
+	b, err := t.s.Local.do(ctx, method, path, in, "")
+	if err != nil {
+		return localFailure(err)
+	}
+	var out any
+	if len(b) > 0 {
+		_ = json.Unmarshal(b, &out)
+	}
+	return t.answer(out)
+}
+
+func (t *turn) run(ctx context.Context) Reply {
+	switch t.name {
+	case "get_status":
+		return t.status(ctx)
+	case "list_sessions":
+		return t.listSessions(ctx)
+	case "read_session":
+		if target, ok := t.s.findLocal(ctx, t.arg("session")); ok {
+			id := target["session_id"].(string)
+			if view := t.arg("view"); view == "" || view == "summary" {
+				return t.answer(object{"session": target})
+			}
+			return t.local(ctx, http.MethodPost, "/v1/local/transcript", object{"from_session_id": t.me.ID, "to_session_id": id, "max_chars": min(t.limit, 24000)})
+		}
+		return t.company(ctx, firstMatch)
+	case "read_inbox":
+		if t.arg("with") != "" {
+			return t.company(ctx, firstMatch)
+		}
+		return t.inbox(ctx)
+	case "wait_for":
+		return t.waitFor(ctx)
+	case "send_message":
+		if t.arg("company") == "" {
+			if target, ok := t.s.findLocal(ctx, t.arg("to")); ok {
+				var ask bool
+				_ = json.Unmarshal(t.args["ask"], &ask)
+				return t.local(ctx, http.MethodPost, "/v1/local/messages", object{"from_session_id": t.me.ID, "to_session_id": target["session_id"], "body": t.arg("body"), "reply_to": t.arg("reply_to"), "ask": ask})
+			}
+		}
+		return t.company(ctx, addressed)
+	case "start_session":
+		if t.arg("project") != "" {
+			return t.company(ctx, firstMatch)
+		}
+		if t.arg("cwd") == "" {
+			return invalid("cwd", "Pass cwd (a folder on this computer) or project.", "absolute path", "Add cwd.")
+		}
+		body := object{"from_session_id": t.me.ID, "cwd": t.arg("cwd")}
+		for _, k := range []string{"harness", "prompt"} {
+			if v := t.arg(k); v != "" {
+				body[k] = v
+			}
+		}
+		if string(t.args["worktree"]) == "true" {
+			body["worktree"] = true
+			if b := t.arg("branch"); b != "" {
+				body["worktree"] = object{"branch": b}
+			}
+		}
+		return t.local(ctx, http.MethodPost, "/v1/local/sessions/start", body)
+	case "steer_session":
+		if target, ok := t.s.findLocal(ctx, t.arg("session")); ok {
+			mode := t.arg("mode")
+			if mode == "" {
+				mode = "queue"
+			}
+			return t.local(ctx, http.MethodPost, "/v1/local/messages", object{"from_session_id": t.me.ID, "to_session_id": target["session_id"], "body": t.arg("input"), "steer": object{"mode": mode}})
+		}
+		return t.company(ctx, firstMatch)
+	case "stop_session":
+		if target, ok := t.s.findLocal(ctx, t.arg("session")); ok {
+			return t.local(ctx, http.MethodPost, "/v1/local/sessions/"+target["session_id"].(string)+"/close", object{"from_session_id": t.me.ID})
+		}
+		return t.company(ctx, firstMatch)
+	case "search_workspace", "list_projects", "list_spaces":
+		return t.company(ctx, fanOut)
+	case "delegate_task":
+		return t.company(ctx, addressed)
+	}
+	return t.company(ctx, firstMatch)
+}
+
+// status: the bound session on this computer and, per company, the hub's
+// overview. project and company scopes are the hub's alone.
+func (t *turn) status(ctx context.Context) Reply {
+	if scope := t.arg("scope"); scope == "project" || scope == "company" {
+		return t.company(ctx, firstMatch)
+	}
+	b, err := t.s.Local.do(ctx, http.MethodGet, sessionPath(t.me.ID), nil, "")
+	if err != nil {
+		return localFailure(err)
+	}
+	var me any
+	_ = json.Unmarshal(b, &me)
+	out := object{"session": me}
+	if page, err := t.s.Local.do(ctx, http.MethodGet, sessionPath(t.me.ID)+"/inbox", nil, ""); err == nil {
+		var p struct{ Items []object }
+		_ = json.Unmarshal(page, &p)
+		out["local_unread"] = len(withoutControls(p.Items))
+	}
+	if t.v.hub["get_status"] {
+		for slug, result := range t.fan(ctx, t.candidates()) {
+			out = merge(out, slug, result, len(t.v.companies))
+		}
+	}
+	return t.answer(out)
+}
+
+func (t *turn) listSessions(ctx context.Context) Reply {
+	where := t.arg("where")
+	out := object{}
+	if where != "company" {
+		list, err := t.s.localSessions(ctx)
 		if err != nil {
-			return toolError("hub_unavailable", "The selected company's hub did not answer successfully.", nil)
+			return localFailure(err)
+		}
+		if project := t.arg("project"); project != "" {
+			list = slices.DeleteFunc(list, func(it object) bool { return it["project_id"] != project })
+		}
+		out["local"] = list
+	}
+	if where != "local" && t.v.hub["list_sessions"] {
+		args := object{}
+		if p := t.arg("project"); p != "" {
+			args["project"] = p
+		}
+		for slug, result := range t.fanArgs(ctx, t.v.companies, args) {
+			out = merge(out, slug, result, len(t.v.companies))
 		}
 	}
-	return reply
+	return t.answer(out)
 }
 
-func unknownHubTool(b json.RawMessage) bool {
-	var e struct {
-		Code int
-		Data struct{ Code string }
+// merge adds one company's answer: under "company" with one company, under
+// "companies" by slug with several.
+func merge(out object, slug string, result any, companies int) object {
+	if companies == 1 {
+		out["company"] = result
+		return out
 	}
-	return json.Unmarshal(b, &e) == nil && e.Code == -32602 && e.Data.Code == "unknown_tool"
+	all, _ := out["companies"].(object)
+	if all == nil {
+		all = object{}
+		out["companies"] = all
+	}
+	all[slug] = result
+	return out
 }
 
-func (s *Server) callLocal(ctx context.Context, p CallParams) (Reply, bool) {
-	a := p.Arguments
-	if p.Name == "session_start" {
-		// A folder on this computer starts here, without the hub; a project or
-		// another device goes through the company hub.
-		if arg(a, "cwd") == "" || arg(a, "device") != "" || arg(a, "project_id") != "" {
-			return Reply{}, false
-		}
-		return s.startLocal(ctx, a), true
+func withoutControls(items []object) []object {
+	return slices.DeleteFunc(items, func(it object) bool { return it["control"] != nil })
+}
+
+// --- inbox: local and every company, one cursor ---
+
+type inboxCursor struct {
+	Local string            `json:"l,omitempty"`
+	Hubs  map[string]string `json:"h,omitempty"`
+}
+
+func encodeCursor(c inboxCursor) string {
+	if c.Local == "" && len(c.Hubs) == 0 {
+		return ""
 	}
-	var path string
-	if isLocalSessionTool(p.Name) {
-		id := arg(a, sessionArgument(p.Name))
-		if _, ok := s.session(ctx, id); !ok {
-			return unknownSession(), true
-		}
-		path = sessionPath(id)
+	return base64.RawURLEncoding.EncodeToString(raw(c))
+}
+
+func decodeCursor(s string) (inboxCursor, bool) {
+	var c inboxCursor
+	if s == "" {
+		return c, true
 	}
-	method := http.MethodGet
-	var body json.RawMessage
-	switch p.Name {
-	case "onboard_plan":
-		path = "/v1/onboard/plan?company=" + url.QueryEscape(arg(a, "company"))
-	case "onboard_apply":
-		planID := arg(a, "plan_id")
-		token := arg(a, "approval_token")
-		var verified error = ErrApprovalRejected
-		if s.VerifyApproval != nil && token != "" {
-			verified = s.VerifyApproval(planID, token)
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	return c, err == nil && json.Unmarshal(b, &c) == nil
+}
+
+func (t *turn) inbox(ctx context.Context) Reply {
+	cursor, ok := decodeCursor(t.arg("cursor"))
+	if !ok {
+		return invalid("cursor", "Invalid cursor.", "the cursor from the previous read_inbox", "Pass it unchanged, or omit it.")
+	}
+	wait := 0
+	_ = json.Unmarshal(t.args["wait_s"], &wait)
+	if cursor.Local != "" {
+		if _, err := t.s.Local.do(ctx, http.MethodPost, sessionPath(t.me.ID)+"/inbox/ack", raw(object{"cursor": cursor.Local}), ""); err != nil {
+			return localFailure(err)
 		}
-		if errors.Is(verified, ErrApprovalRejected) {
-			return toolError("approval_required", "Applying an onboarding plan requires a single-use approval_token for this plan_id. Ask the user to run "+ApproveCommand+" in a terminal and pass the token it prints.", nil), true
-		}
-		if verified != nil {
-			return toolError("approval_record_failed", "mm could not record the approval; no apply was attempted.", nil), true
-		}
-		if s.RecordApproval == nil || s.RecordApproval(planID) != nil {
-			return toolError("approval_record_failed", "mm could not record the approval; no apply was attempted.", nil), true
-		}
-		delete(a, "approved_by_user")
-		delete(a, "approval_token")
-		method, path, body = http.MethodPost, "/v1/onboard/apply", raw(a)
-	case "onboard_undo":
-		method, path, body = http.MethodPost, "/v1/onboard/undo", raw(a)
-	case "session_info":
-		// The session lookup above set the request path.
-	case "context_static":
-		path += "/context/static"
-	case "context_delta":
-		path += "/context/delta?since=" + url.QueryEscape(arg(a, "since"))
-	case "local_list":
-		path = "/v1/local/sessions"
-	case "local_close":
-		target := strings.ToLower(arg(a, "target_session_id"))
-		if !uuidPattern.MatchString(target) {
-			return toolError("invalid_request", "target_session_id must be a session UUID.", nil), true
-		}
-		method, path, body = http.MethodPost, "/v1/local/sessions/"+target+"/close", raw(object{"from_session_id": arg(a, "session_id")})
-	case "spaces_list":
-		company := arg(a, "company")
-		if company == "" || strings.ContainsAny(company, "/\\") {
-			return toolError("invalid_request", "company slug is required.", nil), true
-		}
-		path = "/v1/companies/" + url.PathEscape(company) + "/spaces"
-		if project := arg(a, "project"); project != "" {
-			path += "?project=" + url.QueryEscape(project)
-		}
-	case "space_read":
-		company, spaceID := arg(a, "company"), arg(a, "space_id")
-		if company == "" || spaceID == "" || strings.ContainsAny(company+spaceID, "/\\") {
-			return toolError("invalid_request", "company and space_id are required.", nil), true
-		}
-		path = "/v1/companies/" + url.PathEscape(company) + "/conversations/" + url.PathEscape("space:"+spaceID) + "/messages"
-		if since := arg(a, "since"); since != "" {
-			path += "?since=" + url.QueryEscape(since)
-		}
-	case "local_send":
-		method, path, body = http.MethodPost, "/v1/local/messages", raw(a)
-	case "local_transcript":
-		if _, ok := a["max_chars"]; !ok {
-			a["max_chars"] = raw(24000)
-		}
-		method, path, body = http.MethodPost, "/v1/local/transcript", raw(a)
-	case "local_read":
-		path += "/inbox"
-		if wait, exists := a["wait_s"]; exists {
-			var seconds int
-			if json.Unmarshal(wait, &seconds) != nil || string(wait) == "null" || seconds < 0 || seconds > 25 {
-				return toolError("invalid_request", "wait_s must be an integer from 0 to 25.", nil), true
-			}
-			path += "?wait_s=" + string(raw(seconds))
-		}
-		if cursor := arg(a, "cursor"); cursor != "" {
-			if _, err := s.Local.do(ctx, http.MethodPost, sessionPath(arg(a, "session_id"))+"/inbox/ack", raw(object{"cursor": cursor}), ""); err != nil {
-				return localFailure(err), true
+	}
+	companies := []string{}
+	if t.v.hub["read_inbox"] {
+		companies = t.candidates()
+	}
+	type page struct {
+		items  []any
+		cursor string
+		err    Reply
+	}
+	read := func(ctx context.Context, wait int) (page, map[string]page) {
+		var mu sync.Mutex
+		hubs := map[string]page{}
+		var local page
+		var wg sync.WaitGroup
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		found := func(p page) {
+			if len(p.items) > 0 {
+				cancel()
 			}
 		}
-	default:
-		return Reply{}, false
+		wg.Go(func() {
+			path := sessionPath(t.me.ID) + "/inbox"
+			if wait > 0 {
+				path += "?wait_s=" + strconv.Itoa(min(wait, 25))
+			}
+			b, err := t.s.Local.do(ctx, http.MethodGet, path, nil, "")
+			var p struct {
+				Items  []object
+				Cursor string
+			}
+			if err == nil && json.Unmarshal(b, &p) == nil {
+				for _, it := range withoutControls(p.Items) {
+					local.items = append(local.items, it)
+				}
+				local.cursor = p.Cursor
+			}
+			found(local)
+		})
+		for _, slug := range companies {
+			wg.Go(func() {
+				args := object{}
+				if c := cursor.Hubs[slug]; c != "" {
+					args["cursor"] = c
+				} else {
+					args["cursor"] = ""
+				}
+				if wait > 0 {
+					args["wait_s"] = wait
+				}
+				result, r := t.hub(ctx, slug, "read_inbox", args)
+				var p page
+				if r.Result != nil {
+					p.err = r
+				} else if m, ok := result.(map[string]any); ok {
+					p.items, _ = m["items"].([]any)
+					p.cursor, _ = m["cursor"].(string)
+					for _, it := range p.items {
+						labelItem(it, slug)
+					}
+				}
+				mu.Lock()
+				hubs[slug] = p
+				mu.Unlock()
+				found(p)
+			})
+		}
+		wg.Wait()
+		return local, hubs
 	}
-	result, err := s.Local.do(ctx, method, path, body, "")
+	local, hubs := read(ctx, 0)
+	total := len(local.items)
+	for _, p := range hubs {
+		total += len(p.items)
+	}
+	if total == 0 && wait > 0 {
+		// Hub pages already acknowledged by this call keep their new cursor.
+		for slug, p := range hubs {
+			if p.cursor != "" {
+				cursor.Hubs = setCursor(cursor.Hubs, slug, p.cursor)
+			}
+		}
+		local, hubs = read(ctx, wait)
+	}
+	next := inboxCursor{Local: local.cursor}
+	items := local.items
+	errs := object{}
+	for _, slug := range companies {
+		p := hubs[slug]
+		if p.err.Result != nil {
+			errs[slug] = hubErrorObject(p.err)
+		}
+		if p.cursor != "" {
+			next.Hubs = setCursor(next.Hubs, slug, p.cursor)
+		} else if c := cursor.Hubs[slug]; c != "" && len(p.items) == 0 {
+			next.Hubs = setCursor(next.Hubs, slug, c)
+		}
+		items = append(items, p.items...)
+	}
+	out := object{"items": items, "cursor": encodeCursor(next)}
+	if len(errs) > 0 {
+		out["errors"] = errs
+	}
+	return t.answer(out)
+}
+
+func setCursor(m map[string]string, k, v string) map[string]string {
+	if m == nil {
+		m = map[string]string{}
+	}
+	m[k] = v
+	return m
+}
+
+func labelItem(it any, company string) {
+	if m, ok := it.(map[string]any); ok {
+		if l, _, ok := hubLabel(m, company); ok {
+			m["label"] = l
+		}
+	}
+}
+
+// --- wait_for ---
+
+func (t *turn) waitFor(ctx context.Context) Reply {
+	var ids []string
+	_ = json.Unmarshal(t.args["ids"], &ids)
+	timeout := 25
+	_ = json.Unmarshal(t.args["timeout_s"], &timeout)
+	var localIDs, hubIDs []string
+	for _, id := range ids {
+		if localMessageID.MatchString(id) || uuid.MatchString(id) {
+			localIDs = append(localIDs, id)
+		} else {
+			hubIDs = append(hubIDs, id)
+		}
+	}
+	out := object{}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ready, pending := []any{}, []any{}
+	if len(hubIDs) > 0 {
+		wg.Go(func() {
+			result, r := t.firstHub(ctx, "wait_for", object{"ids": hubIDs, "timeout_s": timeout})
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Result != nil {
+				out["error"] = hubErrorObject(r)
+				pending = append(pending, stringsToAny(hubIDs)...)
+				return
+			}
+			if m, ok := result.(map[string]any); ok {
+				for k, v := range m {
+					if k == "ready" || k == "pending" {
+						if list, ok := v.([]any); ok {
+							if k == "ready" {
+								ready = append(ready, list...)
+							} else {
+								pending = append(pending, list...)
+							}
+						}
+						continue
+					}
+					out[k] = v
+				}
+			}
+		})
+	}
+	if len(localIDs) > 0 {
+		wg.Go(func() {
+			done, left := t.waitLocal(ctx, localIDs, time.Duration(timeout)*time.Second)
+			mu.Lock()
+			defer mu.Unlock()
+			ready = append(ready, done...)
+			pending = append(pending, stringsToAny(left)...)
+		})
+	}
+	wg.Wait()
+	out["ready"], out["pending"] = ready, pending
+	return t.answer(out)
+}
+
+func stringsToAny(list []string) []any {
+	out := make([]any, len(list))
+	for i, s := range list {
+		out[i] = s
+	}
+	return out
+}
+
+// waitLocal waits for answers to local messages (an inbox item replying to
+// the id) and for local sessions to finish their turn (idle or done).
+func (t *turn) waitLocal(ctx context.Context, ids []string, timeout time.Duration) ([]any, []string) {
+	deadline := time.Now().Add(timeout)
+	var ready []any
+	left := slices.Clone(ids)
+	for {
+		if b, err := t.s.Local.do(ctx, http.MethodGet, sessionPath(t.me.ID)+"/inbox", nil, ""); err == nil {
+			var p struct{ Items []object }
+			_ = json.Unmarshal(b, &p)
+			for _, it := range p.Items {
+				if r, _ := it["reply_to"].(string); slices.Contains(left, r) {
+					ready = append(ready, object{"id": r, "state": "answered", "reply": it})
+					left = slices.DeleteFunc(left, func(id string) bool { return id == r })
+				}
+			}
+		}
+		if list, err := t.s.localSessions(ctx); err == nil {
+			for _, it := range list {
+				id, _ := it["session_id"].(string)
+				activity, _ := it["activity"].(string)
+				if slices.Contains(left, id) && (activity == "idle" || activity == "done") {
+					ready = append(ready, object{"id": id, "state": activity, "session": it})
+					left = slices.DeleteFunc(left, func(v string) bool { return v == id })
+				}
+			}
+		}
+		if len(left) == 0 || !time.Now().Before(deadline) {
+			return ready, left
+		}
+		select {
+		case <-ctx.Done():
+			return ready, left
+		case <-time.After(min(time.Second, time.Until(deadline))):
+		}
+	}
+}
+
+// --- company routing ---
+
+type strategy int
+
+const (
+	firstMatch strategy = iota // try the candidate companies until one knows the target
+	fanOut                     // ask every candidate, answer by company
+	addressed                  // @person and #channel need one company
+)
+
+// candidates: the explicit company, else the session's company, else every
+// connected company.
+func (t *turn) candidates() []string {
+	if c := t.arg("company"); c != "" {
+		return []string{c}
+	}
+	if t.me.Company != "" && slices.Contains(t.v.companies, t.me.Company) {
+		return []string{t.me.Company}
+	}
+	return t.v.companies
+}
+
+// publicArgs are the arguments a hub takes for this tool: mm's routing
+// arguments (company, where) stay here.
+func (t *turn) publicArgs() object {
+	out := object{}
+	for k, v := range t.args {
+		if k == "company" || k == "where" {
+			continue
+		}
+		var value any
+		_ = json.Unmarshal(v, &value)
+		out[k] = value
+	}
+	return out
+}
+
+func (t *turn) company(ctx context.Context, how strategy) Reply {
+	candidates := t.candidates()
+	if len(candidates) == 0 {
+		return toolError("no_company", "No company is connected; this works only on this computer's sessions.", object{"hint": "Use a session from list_sessions."})
+	}
+	if c := t.arg("company"); c != "" && !slices.Contains(t.v.companies, c) {
+		return toolError("unknown_company", "The company "+c+" is not connected.", object{"candidates": t.v.companies})
+	}
+	args := t.publicArgs()
+	switch how {
+	case fanOut:
+		if len(candidates) == 1 {
+			result, r := t.hub(ctx, candidates[0], t.name, args)
+			if r.Result != nil {
+				return r
+			}
+			return t.answer(result)
+		}
+		out := object{}
+		for slug, result := range t.fanArgs(ctx, candidates, args) {
+			out = merge(out, slug, result, len(candidates))
+		}
+		return t.answer(out)
+	case addressed:
+		to := t.arg("to")
+		if len(candidates) > 1 && (strings.HasPrefix(to, "@") || strings.HasPrefix(to, "#") || strings.HasPrefix(to, "project:")) {
+			return toolError("ambiguous_company", "This session belongs to no company; pass company with one of: "+strings.Join(candidates, ", ")+".", object{"field": "company", "candidates": candidates})
+		}
+	}
+	var last Reply
+	for _, slug := range candidates {
+		result, r := t.hub(ctx, slug, t.name, args)
+		if r.Result == nil {
+			if m, ok := result.(map[string]any); ok && t.name == "read_inbox" {
+				items, _ := m["items"].([]any)
+				for _, it := range items {
+					labelItem(it, slug)
+				}
+			}
+			if t.me.Company != "" && slug != t.me.Company && definition(t.name).Group == "write" && t.s.Audit != nil {
+				t.s.Audit("cross_company", object{"tool": t.name, "from_company": t.me.Company, "to_company": slug, "session_id": t.me.ID})
+			}
+			return t.answer(result)
+		}
+		last = r
+		if code := errorCode(r); code != "not_found" && code != "unknown_session" {
+			return r
+		}
+	}
+	return last
+}
+
+func (t *turn) fan(ctx context.Context, companies []string) map[string]any {
+	return t.fanArgs(ctx, companies, t.publicArgs())
+}
+
+func (t *turn) fanArgs(ctx context.Context, companies []string, args object) map[string]any {
+	out := map[string]any{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, slug := range companies {
+		wg.Go(func() {
+			result, r := t.hub(ctx, slug, t.name, args)
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Result != nil {
+				out[slug] = object{"error": hubErrorObject(r)}
+				return
+			}
+			out[slug] = result
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+func (t *turn) firstHub(ctx context.Context, name string, args object) (any, Reply) {
+	var last Reply
+	for _, slug := range t.candidates() {
+		result, r := t.hub(ctx, slug, name, args)
+		if r.Result == nil {
+			return result, Reply{}
+		}
+		last = r
+		if code := errorCode(r); code != "not_found" && code != "unknown_session" {
+			break
+		}
+	}
+	if last.Result == nil {
+		last = toolError("no_company", "No company is connected.", nil)
+	}
+	return nil, last
+}
+
+// hub calls one tool on a company hub as the bound session. A failure is
+// returned as the Reply to give the model.
+func (t *turn) hub(ctx context.Context, slug, name string, args object) (any, Reply) {
+	p := CallParams{Name: name, Arguments: map[string]json.RawMessage{}, Meta: raw(object{SessionMeta: t.me.ID})}
+	for k, v := range args {
+		p.Arguments[k] = raw(v)
+	}
+	reply, err := t.s.Hub(ctx, slug, "tools/call", p)
+	if errors.Is(err, ErrSessionClosed) {
+		return nil, toolError("session_closed", "mm could not act for this session on "+slug+"; reconnect it.", nil)
+	}
 	if err != nil {
-		return localFailure(err), true
+		return nil, toolError("hub_unavailable", "The "+slug+" hub did not answer.", nil)
 	}
-	if len(result) == 0 {
-		return toolResult(nil), true
+	if len(reply.Error) > 0 {
+		return nil, toolError("hub_unavailable", "The "+slug+" hub refused the call; it may be older than this mm.", nil)
 	}
-	return toolResult(result), true
+	var result struct {
+		IsError bool
+		Content []struct{ Text string }
+	}
+	if json.Unmarshal(reply.Result, &result) != nil || len(result.Content) == 0 {
+		return nil, toolError("hub_unavailable", "The "+slug+" hub answered nothing usable.", nil)
+	}
+	if result.IsError {
+		return nil, reply
+	}
+	var payload any
+	if json.Unmarshal([]byte(result.Content[0].Text), &payload) != nil {
+		payload = result.Content[0].Text
+	}
+	return payload, Reply{}
+}
+
+func errorCode(r Reply) string {
+	var e struct{ Error struct{ Code string } }
+	_ = json.Unmarshal([]byte(replyText(r)), &e)
+	return e.Error.Code
+}
+
+func hubErrorObject(r Reply) any {
+	var e struct{ Error any }
+	if json.Unmarshal([]byte(replyText(r)), &e) == nil && e.Error != nil {
+		return e.Error
+	}
+	return replyText(r)
+}
+
+func replyText(r Reply) string {
+	var result struct{ Content []struct{ Text string } }
+	if json.Unmarshal(r.Result, &result) != nil || len(result.Content) == 0 {
+		return ""
+	}
+	return result.Content[0].Text
 }
 
 func localFailure(err error) Reply {
@@ -410,19 +791,9 @@ func localFailure(err error) Reply {
 	}
 	return toolError("local_api_error", "The local API did not answer successfully.", nil)
 }
-func isLocalSessionTool(name string) bool {
-	return slices.Contains([]string{"session_info", "context_static", "context_delta", "local_read", "local_send", "local_transcript", "local_close"}, name)
-}
-func sessionArgument(name string) string {
-	if name == "local_send" || name == "local_transcript" {
-		return "from_session_id"
-	}
-	if isLocalSessionTool(name) || slices.Contains(hubTools, name) {
-		return "session_id"
-	}
-	return ""
-}
 
-func crossCompanyWrite(name string) bool {
-	return slices.Contains([]string{"send", "delegate", "reply", "task", "session_start", "session_steer", "handoff"}, name)
+// queryBool reads a ?read_only=true style flag.
+func queryBool(q url.Values, key string) bool {
+	v, _ := strconv.ParseBool(q.Get(key))
+	return v
 }

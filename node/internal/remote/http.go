@@ -149,6 +149,7 @@ func readMinVersion(resp *http.Response) {
 
 type request struct {
 	guarded bool
+	full    bool
 	method  string
 	url     string
 	bearer  string
@@ -192,6 +193,10 @@ func do(ctx context.Context, client *http.Client, r request) error {
 	req.Header.Set("Accept", "application/json")
 	if r.guarded {
 		req.Header.Set("Megamind-Runtime-Guard", "v7")
+	}
+	if r.full {
+		// mm reads whole payloads; the hub caps and strips only for models.
+		req.Header.Set("X-Megamind-Format", "full")
 	}
 	if r.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+r.bearer)

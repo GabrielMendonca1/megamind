@@ -125,15 +125,23 @@ func (e *ToolError) Error() string { return "Megamind tool failed: " + e.Code }
 
 // CallTool runs one MCP tools/call on the company endpoint.
 func (h *Hub) CallTool(ctx context.Context, c Company, bearer, name string, args map[string]any) (map[string]any, error) {
-	return h.callTool(ctx, c, bearer, name, args, false)
+	return h.callTool(ctx, c, bearer, "", name, args, false)
+}
+
+// CallToolAs runs one tools/call as the session (in _meta, never an argument).
+func (h *Hub) CallToolAs(ctx context.Context, c Company, bearer, session, name string, args map[string]any) (map[string]any, error) {
+	return h.callTool(ctx, c, bearer, session, name, args, false)
 }
 
 // CallGuardedTool attests a v7 runtime registered through mm's local guard.
 func (h *Hub) CallGuardedTool(ctx context.Context, c Company, bearer, name string, args map[string]any) (map[string]any, error) {
-	return h.callTool(ctx, c, bearer, name, args, true)
+	return h.callTool(ctx, c, bearer, "", name, args, true)
 }
 
-func (h *Hub) callTool(ctx context.Context, c Company, bearer, name string, args map[string]any, guarded bool) (map[string]any, error) {
+// SessionMeta is the _meta key of the caller's session on a hub tools/call.
+const SessionMeta = "megamind/session_id"
+
+func (h *Hub) callTool(ctx context.Context, c Company, bearer, session, name string, args map[string]any, guarded bool) (map[string]any, error) {
 	var rpc struct {
 		Result json.RawMessage `json:"result"`
 		Error  json.RawMessage `json:"error"`
@@ -143,8 +151,12 @@ func (h *Hub) callTool(ctx context.Context, c Company, bearer, name string, args
 		StructuredContent map[string]any    `json:"structuredContent"`
 		Content           []json.RawMessage `json:"content"`
 	}
-	err := do(ctx, h.HTTP, request{method: http.MethodPost, url: c.MCPURL, bearer: bearer, out: &rpc, guarded: guarded,
-		json: map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}})
+	params := map[string]any{"name": name, "arguments": args}
+	if session != "" {
+		params["_meta"] = map[string]any{SessionMeta: session}
+	}
+	err := do(ctx, h.HTTP, request{method: http.MethodPost, url: c.MCPURL, bearer: bearer, out: &rpc, guarded: guarded, full: true,
+		json: map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}})
 	if err != nil {
 		return nil, err
 	}
@@ -196,63 +208,45 @@ type Project struct {
 	RepoKeys []string `json:"repo_keys,omitempty"`
 }
 
-// Projects reads every page of projects_list and drops hidden projects.
+// Projects reads list_projects (one page with every visible project) and
+// drops hidden projects.
 func (h *Hub) Projects(ctx context.Context, c Company, bearer string) ([]Project, error) {
-	projects := []Project{}
-	seen := map[string]bool{}
-	cursor := ""
-	for range 100 {
-		args := map[string]any{"limit": 100}
-		if cursor != "" {
-			args["cursor"] = cursor
-		}
-		page, err := h.CallTool(ctx, c, bearer, "projects_list", args)
-		if err != nil {
-			return nil, err
-		}
-		items, _ := page["items"].([]any)
-		if items == nil {
-			items, _ = page["projects"].([]any)
-		}
-		for _, raw := range items {
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			id, _ := m["id"].(string)
-			if !ProjectID.MatchString(id) || m["hidden"] == true {
-				continue
-			}
-			p := Project{ID: id, Repos: []string{}}
-			p.Title, _ = m["title"].(string)
-			p.Source, _ = m["source"].(string)
-			if keys, ok := m["repo_keys"].([]any); ok {
-				p.RepoKeys = []string{}
-				for _, key := range keys {
-					if s, ok := key.(string); ok {
-						p.RepoKeys = append(p.RepoKeys, s)
-					}
-				}
-			}
-			if repos, ok := m["repos"].([]any); ok {
-				for _, r := range repos {
-					if s, ok := r.(string); ok && s != "" {
-						p.Repos = append(p.Repos, s)
-					}
-				}
-			}
-			projects = append(projects, p)
-		}
-		next, _ := page["next_cursor"].(string)
-		if next == "" {
-			return projects, nil
-		}
-		if seen[next] {
-			return nil, errors.New("repeated catalog cursor")
-		}
-		seen[next], cursor = true, next
+	page, err := h.CallTool(ctx, c, bearer, "list_projects", map[string]any{})
+	if err != nil {
+		return nil, err
 	}
-	return nil, errors.New("catalog has too many pages")
+	projects := []Project{}
+	items, _ := page["items"].([]any)
+	for _, raw := range items {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := m["id"].(string)
+		if !ProjectID.MatchString(id) || m["hidden"] == true {
+			continue
+		}
+		p := Project{ID: id, Repos: []string{}}
+		p.Title, _ = m["title"].(string)
+		p.Source, _ = m["source"].(string)
+		if keys, ok := m["repo_keys"].([]any); ok {
+			p.RepoKeys = []string{}
+			for _, key := range keys {
+				if s, ok := key.(string); ok {
+					p.RepoKeys = append(p.RepoKeys, s)
+				}
+			}
+		}
+		if repos, ok := m["repos"].([]any); ok {
+			for _, r := range repos {
+				if s, ok := r.(string); ok && s != "" {
+					p.Repos = append(p.Repos, s)
+				}
+			}
+		}
+		projects = append(projects, p)
+	}
+	return projects, nil
 }
 
 // Command is one GET /device/commands item.
