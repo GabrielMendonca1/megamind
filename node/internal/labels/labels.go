@@ -38,6 +38,11 @@ func Hub(item object, company string) (label, text string, ok bool) {
 	if id == "" {
 		return "", "", false
 	}
+	// A message is answered by its message id (send_message reply_to); the
+	// item id of a chat message is its delivery record.
+	if k := kind; k != "ask" && k != "request" && k != "reply" && k != "request_update" && k != "decision" && k != "approval_decision" && k != "task" {
+		id = first(str(item["message_id"]), id)
+	}
 	from, _ := item["from"].(map[string]any)
 	ask, _ := item["ask"].(map[string]any)
 	company = first(str(item["company"]), company)
@@ -103,7 +108,7 @@ func Hub(item object, company string) (label, text string, ok bool) {
 		if title != "" {
 			line += ": " + title
 		}
-		parts = append(parts, line+" (reply with id "+id+")")
+		parts = append(parts, line+" (answer with reply_request id "+id+")")
 	case what == "request" || what == "task":
 		if title != "" {
 			parts = append(parts, what+": "+title)
@@ -132,7 +137,7 @@ func Hub(item object, company string) (label, text string, ok bool) {
 		body = append(body, "Result: "+r)
 	}
 	if files := attachmentNames(item["attachments"]); len(files) > 0 {
-		body = append(body, "Attachments (download with the fetch tool): "+strings.Join(files, ", "))
+		body = append(body, "Attachments: "+strings.Join(files, ", "))
 	}
 	if len(body) == 0 {
 		body = []string{"(no text)"}
@@ -157,7 +162,7 @@ func attachmentNames(v any) []string {
 func Local(id, fromLabel, fromHarness, fromSession, replyTo string, ask bool) string {
 	parts := []string{fmt.Sprintf("[megamind] local message from session %s (%s, %s) [agent, this computer]", first(fromLabel, "?"), first(fromHarness, "agent"), first(fromSession, "?"))}
 	if ask {
-		parts = append(parts, "reply awaited (local_send with reply_to "+id+")")
+		parts = append(parts, "reply awaited (send_message with reply_to "+id+")")
 	} else if replyTo != "" {
 		parts = append(parts, "in reply to "+replyTo)
 	}

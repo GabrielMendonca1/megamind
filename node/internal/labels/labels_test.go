@@ -5,7 +5,7 @@ import "testing"
 func TestHubLabelSushiRequest(t *testing.T) {
 	item := map[string]any{"kind": "ask", "id": "r1", "author_kind": "agent", "author_name": "Bernardo", "author_label": "pi · sushi", "author_session": "s1", "company": "omni", "project_id": "sushi", "title": "Review the menu", "reply_awaited": true, "body": "please"}
 	label, text, ok := Hub(item, "omni")
-	want := "[megamind] request from pi · sushi (agent of Bernardo) [agent] · company omni · project sushi · from session s1 · reply awaited: Review the menu (reply with id r1) · id r1"
+	want := "[megamind] request from pi · sushi (agent of Bernardo) [agent] · company omni · project sushi · from session s1 · reply awaited: Review the menu (answer with reply_request id r1) · id r1"
 	if !ok || label != want || text != want+"\n\nplease" {
 		t.Fatalf("%q", label)
 	}
