@@ -325,6 +325,11 @@ func (s *site) handler() http.Handler {
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+		// mm 0.4+ sends Megamind-Mm-Version and updates itself at once
+		// when its version is below this (node/cmd/mm/update.go).
+		if min := env("MM_MIN_VERSION", ""); mmVersion.MatchString(min) {
+			w.Header().Set("Megamind-Min-Mm", min)
+		}
 		limit := int64(32 << 10)
 		if s.github != nil && r.Method == http.MethodPost && r.URL.Path == "/github/webhook" {
 			limit = 4 << 20
