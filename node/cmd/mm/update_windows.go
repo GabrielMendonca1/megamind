@@ -21,6 +21,9 @@ const (
 func spawn(exe string) (*exec.Cmd, error) {
 	for _, flags := range []uint32{detachedProcess | createNewProcessGroup | createBreakawayFromJob, detachedProcess | createNewProcessGroup} {
 		cmd := exec.Command(exe, os.Args[1:]...)
+		if os.Stderr != nil { // the same log, if this daemon has one (not under wscript)
+			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags, HideWindow: true}
 		if err := cmd.Start(); err == nil {
 			return cmd, nil

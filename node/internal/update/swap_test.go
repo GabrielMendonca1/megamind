@@ -2,6 +2,7 @@ package update
 
 import (
 	"os"
+	"runtime"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -46,7 +47,7 @@ func TestSwapAndRestore(t *testing.T) {
 		if _, err := os.Stat(staged); !os.IsNotExist(err) {
 			t.Fatal("staged file still there")
 		}
-		if info, _ := os.Stat(exe); info.Mode().Perm()&0o100 == 0 && !windows {
+		if info, _ := os.Stat(exe); runtime.GOOS != "windows" && info.Mode().Perm()&0o100 == 0 {
 			t.Fatal("new binary is not executable")
 		}
 		// A second update keeps only the latest previous.
