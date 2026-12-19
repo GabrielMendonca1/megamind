@@ -180,7 +180,7 @@ func resolveWA(m *stdioMCP, tools []json.RawMessage, name string, args map[strin
 		if err := validateWAArgs(tools, tool, a); err != nil {
 			return nil, err
 		}
-		reply, err := m.request("tools/call", callParams{tool, a})
+		reply, err := m.request("tools/call", callParams{Name: tool, Arguments: a})
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +236,7 @@ func waAccountExists(m *stdioMCP, tools []json.RawMessage, id string) bool {
 	if validateWAArgs(tools, "whatsapp_accounts", nil) != nil {
 		return false
 	}
-	reply, err := m.request("tools/call", callParams{"whatsapp_accounts", nil})
+	reply, err := m.request("tools/call", callParams{Name: "whatsapp_accounts", Arguments: nil})
 	if err != nil || reply.Error != nil {
 		return false
 	}
@@ -371,7 +371,7 @@ func (b *broker) whatsappCall(ctx context.Context, w http.ResponseWriter, id jso
 		}
 
 	}
-	reply, err := m.request("tools/call", callParams{name, p.Arguments})
+	reply, err := m.request("tools/call", callParams{Name: name, Arguments: p.Arguments})
 	outcome, remote := "failed", ""
 	if write {
 		if err != nil {

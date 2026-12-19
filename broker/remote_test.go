@@ -256,7 +256,7 @@ func TestAuthorizedRemoteTools(t *testing.T) {
 	notOwner := seedRemoteGrant(t, b, omni.company, "")
 	rpc := func(token, method, name string, args map[string]any) json.RawMessage {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": callParams{name, args}})
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": callParams{Name: name, Arguments: args}})
 		path := "/mcp"
 		if token == personalOperator || token == personalNonOwner {
 			path = "/pessoal/mcp"
@@ -318,7 +318,7 @@ func TestAuthorizedRemoteTools(t *testing.T) {
 	if cmd := <-commands; cmd != vmStatusCommand {
 		t.Fatalf("vm_status: %s", cmd)
 	}
-	assertHints(t, rpc(operator, "tools/list", "", nil), map[string][2]bool{"vms": {true, false}, "vm_status": {true, false}, "vm_logs": {true, false}, "vm_exec": {false, true}, "empresas": {true, false}, "read": {true, false}, "reply": {false, false}})
+	assertHints(t, rpc(operator, "tools/list", "", nil), map[string][2]bool{"vms": {true, false}, "vm_status": {true, false}, "vm_logs": {true, false}, "vm_exec": {false, true}, "empresas": {true, false}, "read_inbox": {true, false}, "reply_request": {false, false}})
 	assertHints(t, rpc(personalOperator, "tools/list", "", nil), map[string][2]bool{"mac_list_dir": {true, false}, "mac_read_file": {true, false}, "mac_exec": {false, true}, "mac_open": {false, true}})
 	if names := list(operator); !slices.Contains(names, "vm_exec") || slices.ContainsFunc(names, isPersonalTool) {
 		t.Fatalf("Megamind tools: %v", names)

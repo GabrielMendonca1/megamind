@@ -163,7 +163,7 @@ func (b *broker) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 		}
 		result := map[string]any{"supportedVersions": modernVersions, "capabilities": capabilities, "ttlMs": 300000, "cacheScope": "private"}
 		if !conn.personal {
-			result["instructions"] = ownerVoiceInstructions
+			result["instructions"] = b.instructionsFor(r.Context(), grant, nil)
 		}
 		rpcResult(w, rpc.ID, complete(result))
 	case "ping":

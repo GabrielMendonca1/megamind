@@ -266,6 +266,7 @@ func (b *broker) hubRPC(ctx context.Context, c company, access, method string, p
 type callParams struct {
 	Name      string         `json:"name"`
 	Arguments map[string]any `json:"arguments,omitempty"`
+	Meta      map[string]any `json:"_meta,omitempty"`
 }
 
 func (b *broker) identify(ctx context.Context, c company, access string) identity {
@@ -292,7 +293,7 @@ func brokerSession(sessionKey string) string {
 }
 
 func helloParams(sessionKey string) callParams {
-	return callParams{"hello", map[string]any{
+	return callParams{Name: "hello", Arguments: map[string]any{
 		"session_id": brokerSession(sessionKey), "project_id": "megamind-broker", "harness": "desktop", "label": "Megamind broker", "idle": true,
 	}}
 }

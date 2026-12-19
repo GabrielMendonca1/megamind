@@ -215,3 +215,7 @@ func (c config) redirectAllowed(raw string) bool {
 	port, err := strconv.Atoi(u.Port())
 	return err == nil && port >= 1024 && port <= 65535 && u.Host == u.Hostname()+":"+u.Port()
 }
+
+// typedKinds are address kinds a company id may not take, so that
+// "session:<id>" and the like never read as a company.
+var typedKinds = map[string]bool{"session": true, "direct": true, "request": true, "chat": true, "actor": true, "device": true, "dm": true}
