@@ -310,11 +310,13 @@ func (h *Hub) Events(ctx context.Context, c Company, bearer string, connected fu
 	req.Header.Set("Megamind-Person-API", "1")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+bearer)
+	sendVersion(req)
 	resp, err := h.HTTP.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	readMinVersion(resp)
 	if resp.StatusCode != http.StatusOK {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		return statusError(req, resp.StatusCode, raw)

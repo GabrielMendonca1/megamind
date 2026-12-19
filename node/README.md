@@ -60,6 +60,7 @@ mm usage login anthropic work    # browser sign-in; does not replace the active 
 mm switch acc_…
 mm logout
 mm stop              # POST /v1/shutdown
+mm update [--check]  # POST /v1/update; the daemon also updates itself
 ```
 
 | Variable | Meaning |
@@ -71,6 +72,9 @@ mm stop              # POST /v1/shutdown
 | `MEGAMIND_DESK` | `off` starts Agents headless even with herdr-core; an absolute path names the `herdr-core` executable. |
 | `MEGAMIND_CHILD_IDLE_CLOSE` | How long a session opened for a task stays idle after delivering before mm closes it: `30m` (default), `45` (minutes) or `off`. |
 | `MEGAMIND_TEST_CA` | PEM roots trusted for HTTPS. Only builds with `-tags testing` read it; release builds ignore it. |
+| `MEGAMIND_AUTO_UPDATE=0` | No automatic update checks. `mm update` and `mm update --check` still work. |
+
+**Self-update.** A release build installed where `install.sh`/`install.ps1` put it updates itself from the site's signed release files (docs/mm-releases.md, "Self-update"). It sends `Megamind-Mm-Version` to the site and hubs; a `Megamind-Min-Mm` answer above its version makes it update at once.
 
 **Company sync.** The site may add `sync_state` to each `/api/me/companies` row. mm enrolls a device only when it is absent or `ready`: `pending` and `link_required` wait without asking the hub, and `failed` is retried only by an explicit sync (`mm sync`, `POST /v1/sync`, sign-in). An enrolled device is kept whatever the state. A company whose enrollment or setup fails is retried on its own schedule (5 s doubling to 5 min after network errors and 5xx/429, 1 min doubling to 1 h after other refusals), so one blocked company does not keep the loop busy or delay the others; a change of `sync_state` retries at once.
 
@@ -147,6 +151,7 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 | `GET /v1/accounts` | Accounts known on this computer: `id, email, name, active, signed_in, companies` |
 | `POST /v1/account/switch` `{"account"}` | Makes another signed-in account active. The old account keeps its session, companies, prefs and folder map; its devices are self-revoked (§6). |
 | `POST /v1/shutdown` | Deletes `api.json`, answers `202` and stops the daemon (the clean stop on Windows) |
+| `POST /v1/update` | Checks the site now and installs a newer signed mm: `{"state": "up_to_date"\|"installed"\|"skipped"\|"disabled", "current", "latest"?, "waiting"?, "message"?}`. After `installed` the daemon restarts into it once nothing is in flight. |
 | `POST /v1/sync` | Syncs now. Companies waiting on a retry schedule are retried (at most every 10 s); a company the site reports as `pending` or `link_required` is not enrolled and is not a failure. |
 | `GET /v1/companies` | Companies with `origin`, `api_prefix`, `mcp_url`, `events_url`, enrollment, `auto_open`, the base folder and the project map. `sync_error` is mm's last failure; `directory_state` (`ready`, `pending`, `link_required`, `failed`) is the site's `sync_state`, omitted when the site does not send it. |
 | `PUT /v1/companies/{slug}/prefs` `{"auto_open"?, "base_folder"?}` | Changes the local prefs and pushes §7 prefs (no paths) |

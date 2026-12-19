@@ -332,6 +332,8 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 }
 
 func (rs *runners) handle(ctx context.Context, r *runner, cmd remote.Command, deadline time.Time, denied func(error) bool) {
+	rs.e.commands.Add(1)
+	defer rs.e.commands.Add(-1)
 	result := rs.execute(ctx, r, cmd, deadline)
 	if !rs.e.opt.Now().Before(deadline) || ctx.Err() != nil {
 		return
