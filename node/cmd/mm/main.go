@@ -25,6 +25,7 @@ import (
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/localrun"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/remote"
 	"megamind/node/internal/update"
 	"megamind/node/internal/vault"
 )
@@ -74,6 +75,7 @@ Environment:
 `
 
 func main() {
+	remote.ClientVersion = engine.Version // Megamind-Mm-Version on site and hub calls
 	if err := run(os.Args[1:], os.Stdout); errors.Is(err, errNotReady) {
 		os.Exit(2) // the report was printed; not ready yet
 	} else if err != nil {
@@ -265,10 +267,10 @@ func daemon(layout paths.Layout, out io.Writer) error {
 	}
 	fmt.Fprintf(os.Stderr, "mm daemon %s: root %s, local API %s (token in %s)\n", engine.Version, layout.Root, ep.URL, layout.APIFile())
 	served := make(chan error, 1)
+	up.run(ctx) // before the engine runs: it sets remote's version hooks
 	go func() { served <- srv.Serve() }()
 	ran := make(chan struct{})
 	go func() { e.Run(ctx); close(ran) }()
-	up.run(ctx)
 	select {
 	case <-ctx.Done():
 	case err = <-served:

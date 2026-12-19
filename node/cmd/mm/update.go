@@ -174,7 +174,6 @@ func (u *updater) run(ctx context.Context) {
 	if u.probation.Pending() {
 		go u.probe(ctx)
 	}
-	remote.ClientVersion = engine.Version
 	if !u.auto || u.exe == "" {
 		if u.ok && u.exe == "" {
 			u.logf("mm: update: %s", u.why)
