@@ -22,6 +22,7 @@ func OnServe(se *core.ServeEvent) error {
 	if err := RepairPrivateRoomChannels(se.App); err != nil {
 		return fmt.Errorf("megamind private room channel repair: %w", err)
 	}
+	bindMMMinVersion(se)
 	omniBindHealth(se)
 	RegisterRoutes(se)
 	directoryBackfillHandles(se.App)
