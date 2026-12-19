@@ -51,7 +51,7 @@ organization policies that require a signed executable need separate review.
 To roll back a release, atomically repoint `latest` to an existing signed
 version. The installers also leave a previous binary beside the current one.
 
-## Self-update (mm 0.4.0 and later)
+## Self-update (mm 0.5.0 and later)
 
 The installed mm keeps itself current; nobody runs the installer again.
 
@@ -71,7 +71,7 @@ The installed mm keeps itself current; nobody runs the installer again.
   answer carries `Megamind-Min-Mm`; an mm below it checks at once (at most every
   10 minutes) instead of waiting for the hour. Publish the release first, then
   raise the minimum. Requests without `Megamind-Mm-Version` come from an mm
-  older than 0.4.0.
+  older than 0.5.0.
 - **Install.** The release is downloaded next to the binary as
   `.mm-update-*`, verified, run once as `<file> version`, then swapped in: on
   macOS one rename (the old binary stays as `mm.previous`); on Windows the
@@ -97,16 +97,16 @@ The installed mm keeps itself current; nobody runs the installer again.
 ### First self-updating release (owner)
 
 1. Merge the self-update branch; deploy nothing yet.
-2. In a clean standalone clone of `main`: `node/release.sh 0.4.0` (the local
+2. In a clean standalone clone of `main`: `node/release.sh 0.5.0` (the local
    key, as today) — or run the `mm desktop smoke` workflow by hand with
-   `version = 0.4.0` after adding the repository secret
+   `version = 0.5.0` after adding the repository secret
    `MM_RELEASE_SIGNING_KEY` (the PEM of the same key) and download the
-   `mm-0.4.0` artifact. Either way: four binaries, `SHA256SUMS`,
+   `mm-0.5.0` artifact. Either way: four binaries, `SHA256SUMS`,
    `SHA256SUMS.sig`.
 3. Publish it exactly as in "Publish a release" above (staging directory,
    rename, then repoint `latest`).
-4. Machines with mm 0.4.0+ need nothing from then on. Older mm has no updater:
-   it gets 0.4.0 once through the Desktop (the old Electron app updates the
+4. Machines with mm 0.5.0+ need nothing from then on. Older mm has no updater:
+   it gets 0.5.0 once through the Desktop (the old Electron app updates the
    installed mm from `/mm/latest` by itself; the new Desktop does it with the
    patch in the self-update PR), or by running the installer once.
 5. Once most machines report `Megamind-Mm-Version`, set `MM_MIN_VERSION` on
