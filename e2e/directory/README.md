@@ -70,3 +70,29 @@ It covers the following:
 - logout.
 
 Logout revokes the device through `devices/self/revoke` (contract §6): the bearer is refused afterwards, no revocation stays pending, and a repeated self-revoke still answers `200 {"revoked": true}`.
+
+## Owner guarantees (G1–G6)
+
+`e2e/directory/guarantees.sh` reuses this harness to pin what the owner needs
+from Megamind, black box, offline: the real site, two hubs (`arca-test`,
+`lumen`), the real broker (Duet) and three real `mm` daemons, one per person
+(Alice, Bob, Carol; separate `HOME` and `MEGAMIND_HOME`), driven only through
+`mm`'s local API and MCP, the broker's MCP and the hub's HTTP. The hubs run
+with the production routing flags (`PRODUCTION_HUB_FLAGS`;
+`MM_G_FLAGS=default` turns them off). `MM_G_ONLY=G1,G3` selects guarantees.
+
+| Id | Guarantee |
+|---|---|
+| G1 | Local: session A → B on one machine arrives in B only, once; A gets the reply. |
+| G2 | Cross-person: `@bob` with a project reaches one live Bob session of that project, once; the reply reaches the asking session. |
+| G3 | Dead target: where items for an ended session go (thread reply, ask answer, session UUID with and without heir). |
+| G4 | Isolation: Alice's personal sessions, another company's member, a readonly member. |
+| G5 | Acting as me: Alice's Duet sees her company and personal sessions, speaks as her, cannot touch Bob's. |
+| G6 | Answering a question with a result takes one call. |
+
+A product gap is reported as `XFAIL` with its file:line and does not fail
+the run; any other broken check is `FAIL` (exit 1). Fixture-only operator
+actions: a hub superuser made with the hub CLI sets one member's role to
+`readonly` (the site only has owner and creator) and moves an ended
+session's `last_seen` back 2 h to stand for the 1 h resume window. Takes about
+4 minutes.
