@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"megamind/node/internal/agentfiles"
@@ -126,6 +127,8 @@ type Engine struct {
 	deskAnyRoot bool
 	// bg tracks goroutines that touch state, so Run returns only after them.
 	bg sync.WaitGroup
+	// commands counts hub device commands executing (InFlight).
+	commands atomic.Int32
 }
 
 // New loads state and prepares the engine. It performs no network I/O.

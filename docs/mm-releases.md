@@ -51,6 +51,68 @@ organization policies that require a signed executable need separate review.
 To roll back a release, atomically repoint `latest` to an existing signed
 version. The installers also leave a previous binary beside the current one.
 
+## Self-update (mm 0.5.0 and later)
+
+The installed mm keeps itself current; nobody runs the installer again.
+
+- **What it reads.** The same files as the installers: `/mm/latest`, then
+  `/mm/<v>/SHA256SUMS` and `SHA256SUMS.sig`. mm verifies the signature with the
+  release public key compiled into it (`node/internal/update/mm-release.pub.pem`,
+  kept identical to `node/install/mm-release.pub.pem` by `embed-key.sh` and a
+  test), requires `channel production`, the signed `version` equal to
+  `latest`, a strictly newer version (never a downgrade) and an entry for its
+  platform. The binary must match the signed SHA-256. Production builds only
+  talk to `https://megamind.ogtecnologia.com.br`; redirects are refused.
+- **When.** The daemon checks 2 minutes after it starts, then every hour
+  (±10 minutes). `MEGAMIND_AUTO_UPDATE=0` turns that off; `mm update` installs
+  now and `mm update --check` only reports.
+- **Minimum version.** mm sends `Megamind-Mm-Version` to the site and the hubs.
+  When control has `MM_MIN_VERSION` (hubs: `MEGAMIND_MM_MIN_VERSION`) set, every
+  answer carries `Megamind-Min-Mm`; an mm below it checks at once (at most every
+  10 minutes) instead of waiting for the hour. Publish the release first, then
+  raise the minimum. Requests without `Megamind-Mm-Version` come from an mm
+  older than 0.5.0.
+- **Install.** The release is downloaded next to the binary as
+  `.mm-update-*`, verified, run once as `<file> version`, then swapped in: on
+  macOS one rename (the old binary stays as `mm.previous`); on Windows the
+  running `mm.exe` is renamed to `mm.previous.exe` and the new file takes its
+  name (an older previous still in use becomes `.mm-old-*`, removed on a later
+  start). Only the binary at the installers' path updates itself
+  (`~/.local/bin/mm`, `%LOCALAPPDATA%\Programs\Megamind\mm.exe`); a copy
+  inside an app bundle or a build tree is left alone.
+- **Restart.** The daemon restarts into the new version only when no delivery
+  is handed out and unacknowledged, no outbox item is being sent, no hub
+  command is running, no local write request is running and no sign-in is
+  waiting. Held outbox items and local inboxes are on disk; headless Agents
+  run in their own `mm agent-host` processes and keep running. On macOS the
+  daemon `exec`s the new binary (same PID, so launchd sees no exit); on Windows
+  it starts the new one detached and watches it until it commits.
+- **Probation and rollback.** `state/update.json` records the update. The new
+  version commits after one minute when its local API answers with its own
+  version and PID. If the health check fails, or the new version starts three
+  times without committing (launchd restarts a crashing daemon), the previous
+  binary comes back and that version is never installed again on this machine
+  (a newer one is).
+
+### First self-updating release (owner)
+
+1. Merge the self-update branch; deploy nothing yet.
+2. In a clean standalone clone of `main`: `node/release.sh 0.5.0` (the local
+   key, as today) — or run the `mm desktop smoke` workflow by hand with
+   `version = 0.5.0` after adding the repository secret
+   `MM_RELEASE_SIGNING_KEY` (the PEM of the same key) and download the
+   `mm-0.5.0` artifact. Either way: four binaries, `SHA256SUMS`,
+   `SHA256SUMS.sig`.
+3. Publish it exactly as in "Publish a release" above (staging directory,
+   rename, then repoint `latest`).
+4. Machines with mm 0.5.0+ need nothing from then on. Older mm has no updater:
+   it gets 0.5.0 once through the Desktop (the old Electron app updates the
+   installed mm from `/mm/latest` by itself; the new Desktop does it with the
+   patch in the self-update PR), or by running the installer once.
+5. Once most machines report `Megamind-Mm-Version`, set `MM_MIN_VERSION` on
+   control and `MEGAMIND_MM_MIN_VERSION` on the hubs to the oldest version you
+   still accept.
+
 ## Install and smoke
 
 ```sh

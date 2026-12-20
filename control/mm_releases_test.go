@@ -57,3 +57,16 @@ func TestMMReleaseRoutesDoNotRedirect(t *testing.T) {
 		}
 	}
 }
+
+// MM_MIN_VERSION reaches every mm through any answer of the site.
+func TestMinMMHeader(t *testing.T) {
+	h := (&site{requestSlots: make(chan struct{}, 4)}).handler()
+	for env, want := range map[string]string{"": "", "0.4.0": "0.4.0", "not a version": ""} {
+		t.Setenv("MM_MIN_VERSION", env)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/install.sh", nil))
+		if got := w.Header().Get("Megamind-Min-Mm"); got != want {
+			t.Errorf("MM_MIN_VERSION=%q: header %q, want %q", env, got, want)
+		}
+	}
+}

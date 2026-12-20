@@ -17,6 +17,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"megamind/node/internal/engine"
@@ -46,7 +47,16 @@ type Server struct {
 	Context context.Context
 	// Stop asks the daemon to exit (POST /v1/shutdown); nil refuses it.
 	Stop func()
+	// Update checks for a newer mm and installs it (POST /v1/update, from
+	// mm update); nil refuses it.
+	Update func(ctx context.Context) (any, error)
+	// writes counts local calls that change something, still running.
+	writes atomic.Int64
 }
+
+// Requests is the number of running local API calls other than GET: a
+// restart would cut them (update.SafeToRestart).
+func (s *Server) Requests() int { return int(s.writes.Load()) }
 
 // Listen binds 127.0.0.1:0, writes api.json and returns the endpoint.
 func (s *Server) Listen() (Endpoint, error) {
@@ -145,6 +155,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.endpoint.Token)) != 1 {
 			reject(http.StatusUnauthorized, "unauthenticated")
 			return
+		}
+		if r.Method != http.MethodGet && r.URL.Path != "/v1/update" && r.URL.Path != "/v1/shutdown" {
+			s.writes.Add(1)
+			defer s.writes.Add(-1)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -390,6 +404,18 @@ func (s *Server) Handler() http.Handler {
 			f.Flush()
 		}
 		s.Stop()
+	})
+	m.HandleFunc("POST /v1/update", func(w http.ResponseWriter, r *http.Request) {
+		if s.Update == nil {
+			fail(w, 409, "not_a_daemon", nil)
+			return
+		}
+		out, err := s.Update(r.Context())
+		if err != nil {
+			fail(w, 502, "update_failed", err)
+			return
+		}
+		writeJSON(w, 200, out)
 	})
 	s.onboardRoutes(m)
 	m.HandleFunc("GET /v1/events", s.events)

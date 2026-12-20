@@ -25,6 +25,8 @@ import (
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/localrun"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/remote"
+	"megamind/node/internal/update"
 	"megamind/node/internal/vault"
 )
 
@@ -61,6 +63,7 @@ Usage:
   mm integrations connect|disconnect NAME connect or disconnect one of them
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root
+  mm update [--check]                    install a newer mm now (the daemon also does it by itself)
   mm version
 
 Environment:
@@ -68,9 +71,11 @@ Environment:
   MEGAMIND_HOME           state root instead of ~/.config/megamind
   MEGAMIND_VAULT=file     use the 0600 file vault instead of the OS store
   MEGAMIND_AGENT_COMMAND  Agent executable for headless launches (default: pi --mode rpc)
+  MEGAMIND_AUTO_UPDATE=0  do not check for and install new mm releases automatically
 `
 
 func main() {
+	remote.ClientVersion = engine.Version // Megamind-Mm-Version on site and hub calls
 	if err := run(os.Args[1:], os.Stdout); errors.Is(err, errNotReady) {
 		os.Exit(2) // the report was printed; not ready yet
 	} else if err != nil {
@@ -155,6 +160,8 @@ func run(args []string, out io.Writer) error {
 		return switchAccount(layout, rest, out)
 	case "stop":
 		return stopDaemon(layout, out)
+	case "update":
+		return runUpdate(layout, rest, out)
 	}
 	return fmt.Errorf("unknown command %q (mm help)", cmd)
 }
@@ -232,6 +239,12 @@ func daemon(layout paths.Layout, out io.Writer) error {
 		return err
 	}
 	defer lock.Unlock()
+	logf := func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }
+	up := newUpdater(layout, logf)
+	if back := up.atStart(); back != "" {
+		_ = lock.Unlock()
+		return relaunch(up, back)
+	}
 	e, err := openEngine(layout, "", true)
 	if err != nil {
 		return err
@@ -242,13 +255,19 @@ func daemon(layout paths.Layout, out io.Writer) error {
 	// App cannot send SIGTERM.
 	ctx, stop := context.WithCancel(sig)
 	defer stop()
-	srv := &api.Server{E: e, Layout: layout, Context: ctx, Stop: stop}
+	srv := &api.Server{E: e, Layout: layout, Context: ctx, Stop: stop, Update: func(ctx context.Context) (any, error) { return up.now(ctx) }}
+	up.stop = stop
+	up.activity = func() update.Activity {
+		f := e.InFlight()
+		return update.Activity{Deliveries: f.Deliveries, OutboxSending: f.OutboxSending, Commands: f.Commands, Login: f.Login, Requests: srv.Requests()}
+	}
 	ep, err := srv.Listen()
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "mm daemon %s: root %s, local API %s (token in %s)\n", engine.Version, layout.Root, ep.URL, layout.APIFile())
 	served := make(chan error, 1)
+	up.run(ctx) // before the engine runs: it sets remote's version hooks
 	go func() { served <- srv.Serve() }()
 	ran := make(chan struct{})
 	go func() { e.Run(ctx); close(ran) }()
@@ -261,6 +280,11 @@ func daemon(layout paths.Layout, out io.Writer) error {
 	defer cancel()
 	srv.Shutdown(shutdown)
 	<-ran
+	if next := up.relaunchTarget(); next != "" && err == nil {
+		_ = lock.Unlock()
+		logf("mm daemon %s: restarting into %s", engine.Version, next)
+		return relaunch(up, next)
+	}
 	return err
 }
 

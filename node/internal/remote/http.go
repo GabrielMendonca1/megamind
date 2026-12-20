@@ -127,6 +127,26 @@ func SafeHTTPS(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// ClientVersion is sent to the site and the hubs as Megamind-Mm-Version, so
+// they can tell which mm calls them (the daemon sets it to its build version).
+var ClientVersion string
+
+// MinVersion is called with a Megamind-Min-Mm answer: the site or a hub
+// needs at least that mm. The daemon then updates at once (cmd/mm/update.go).
+var MinVersion func(min string)
+
+func sendVersion(req *http.Request) {
+	if ClientVersion != "" {
+		req.Header.Set("Megamind-Mm-Version", ClientVersion)
+	}
+}
+
+func readMinVersion(resp *http.Response) {
+	if min := resp.Header.Get("Megamind-Min-Mm"); min != "" && MinVersion != nil {
+		MinVersion(min)
+	}
+}
+
 type request struct {
 	guarded bool
 	method  string
@@ -176,11 +196,13 @@ func do(ctx context.Context, client *http.Client, r request) error {
 	if r.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+r.bearer)
 	}
+	sendVersion(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	readMinVersion(resp)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return err
