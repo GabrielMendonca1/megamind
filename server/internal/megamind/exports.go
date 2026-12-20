@@ -1,8 +1,6 @@
 package megamind
 
 import (
-	"fmt"
-
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/hook"
 )
@@ -19,9 +17,6 @@ func Mount(app core.App) {
 // the start: the hub does not serve while private rows sit on the group
 // channel.
 func OnServe(se *core.ServeEvent) error {
-	if err := RepairPrivateRoomChannels(se.App); err != nil {
-		return fmt.Errorf("megamind private room channel repair: %w", err)
-	}
 	bindMMMinVersion(se)
 	omniBindHealth(se)
 	RegisterRoutes(se)

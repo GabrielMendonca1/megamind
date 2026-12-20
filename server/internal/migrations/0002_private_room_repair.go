@@ -1,6 +1,7 @@
-package megamind
+package migrations
 
 import (
+	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -79,18 +80,16 @@ const omniPrivateRoomMoves = `WITH RECURSIVE hidden(id, author, created, top) AS
   FROM moved m JOIN best b ON b.id = m.id AND b.rank = m.rank GROUP BY m.id
 ) `
 
-// RepairPrivateRoomChannels moves the group-channel messages of private
+// repairPrivateRoomChannels moves the group-channel messages of private
 // rooms (omniPrivateRoomMoves) to the room's channel private:<owner>:<room>,
 // readable by the owner alone (member_a = member_b = owner), and deletes
 // their wake-ups for anyone but the owner. A message with no single owner
 // goes to omniPrivateRoomQuarantineChannel with no member, and loses every
 // wake-up. Ids, attachments and thread references stay as they are. It runs
-// in the upgrade migration and at every start, so rows an older hub wrote
-// after the upgrade (a rollback) move too; moved rows are off the group
-// channel, so a later run leaves them alone.
-func RepairPrivateRoomChannels(app core.App) error {
+// once, on the old tables, before the items conversion (0002_items.go).
+func repairPrivateRoomChannels(app core.App) error {
 	return app.RunInTransaction(func(tx core.App) error {
-		params := dbx.Params{"group": omniChatChannel(), "quarantine": omniPrivateRoomQuarantineChannel}
+		params := dbx.Params{"group": megamind.Tenant(), "quarantine": omniPrivateRoomQuarantineChannel}
 		// A wake belongs to its recipient person, or (without one) to the
 		// owner of the session it wakes.
 		if _, err := tx.DB().NewQuery(omniPrivateRoomMoves + `DELETE FROM mm_chat_wakes AS w WHERE EXISTS (

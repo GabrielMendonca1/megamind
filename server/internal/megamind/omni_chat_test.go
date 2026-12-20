@@ -236,18 +236,6 @@ func TestOmniChatReservedHandles(t *testing.T) {
 	require.NoError(t, a.app.Save(fresh))
 }
 
-// omniRunMigration re-applies one registered migration against the test app.
-func omniRunMigration(t *testing.T, a *omniTestAPI, file string) {
-	t.Helper()
-	for _, migration := range core.AppMigrations.Items() {
-		if migration.File == file {
-			require.NoError(t, migration.Up(a.app), file)
-			return
-		}
-	}
-	t.Fatalf("migration %s is not registered", file)
-}
-
 func TestOmniChatChannelsDeviceOwnerScope(t *testing.T) {
 	a := newOmniTestAPI(t)
 	device, _ := a.enroll(t)

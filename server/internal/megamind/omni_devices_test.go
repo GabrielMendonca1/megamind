@@ -302,7 +302,6 @@ func TestOmniDeviceHashReservedAfterOwnerDeletion(t *testing.T) {
 	}{
 		{"revoked", true, false},
 		{"active", false, false},
-		{"upgrade-revoked", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newOmniTestAPI(t)
@@ -311,24 +310,6 @@ func TestOmniDeviceHashReservedAfterOwnerDeletion(t *testing.T) {
 			id := approved["device_id"].(string)
 			if tc.revoked {
 				omniJSON(t, a.request("POST", "/api/omni/devices/"+id+"/revoke", a.token, nil), 200)
-			}
-			if tc.upgrade {
-				// Reproduce the old schema with an existing credential, then run
-				// the registered upgrade rather than relying on the fresh schema.
-				col, err := a.app.FindCollectionByNameOrId("mm_devices")
-				require.NoError(t, err)
-				owner := col.Fields.GetByName("owner").(*core.RelationField)
-				owner.Required = true
-				owner.CascadeDelete = true
-				require.NoError(t, a.app.Save(col))
-				var upgrade *core.Migration
-				for _, migration := range core.AppMigrations.Items() {
-					if migration.File == "omni_devices_owner_retention.go" {
-						upgrade = migration
-					}
-				}
-				require.NotNil(t, upgrade)
-				require.NoError(t, a.app.RunInTransaction(upgrade.Up))
 			}
 			require.NoError(t, a.app.Delete(a.user))
 			device, err := a.app.FindRecordById("mm_devices", id)
