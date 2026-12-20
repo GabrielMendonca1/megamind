@@ -609,6 +609,13 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 	if f != nil {
 		return nil, f
 	}
+	if requestID := omniArgString(a, "request_id"); requestID != "" {
+		// A retry is the same request even when its address no longer
+		// resolves (a handle renamed, a session gone): replay before lookup.
+		if r, err := s.app.FindFirstRecordByFilter("mm_requests", "from_session = {:s} && request_id = {:r}", dbx.Params{"s": session, "r": requestID}); err == nil {
+			return omniV8RequestState(s.app, r, s.user.Id), nil
+		}
+	}
 	to, project, f := omniV8Recipient(s, "to", omniArgString(a, "to"))
 	if f != nil {
 		return nil, f
