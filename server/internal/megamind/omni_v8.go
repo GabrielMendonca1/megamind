@@ -187,13 +187,9 @@ var omniDefaultHints = map[string]string{
 func omniWakeChan() <-chan struct{} { return eventsChanged() }
 
 func omniWakeBind(app core.App) {
-	// Commands, the board and claims still live in their own collections;
-	// their writes wake the waiters like an events row would.
+	// Commands still live in their own collection; their writes wake the
+	// waiters like an events row would.
 	wake := func(e *core.RecordEvent) error { eventsWake(); return e.Next() }
-	for _, c := range []string{"mm_board", "mm_claims"} {
-		app.OnRecordAfterCreateSuccess(c).BindFunc(wake)
-		app.OnRecordAfterUpdateSuccess(c).BindFunc(wake)
-	}
 	app.OnRecordAfterUpdateSuccess(omniCommands).BindFunc(wake)
 	app.OnRecordAfterCreateSuccess(omniCommands).BindFunc(func(e *core.RecordEvent) error {
 		// The desktop app polls its commands on any event; a session control is a "control".

@@ -227,7 +227,7 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 		"inbox":       map[string]any{"unread": unread, "asks_for_me": asks},
 		"delegations": delegations,
 	}
-	if claims := omniClaimsOf(s.app, "owner = {:v}", s.user.Id, now, s.user.Id); len(claims) > 0 {
+	if claims := omniClaimsOf(s.app, "from_person = {:v}", s.user.Id, now, s.user.Id); len(claims) > 0 {
 		out["claims"] = claims
 	}
 	return out, nil
@@ -1308,10 +1308,10 @@ func omniV8Search(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	if in == "all" || in == "board" {
 		params := dbx.Params{"u": me}
-		list := ids("mm_board", []string{"text"}, "(project = '' OR project NOT IN ("+hidePrivateRooms+"))", params)
+		list := ids("items", []string{"body"}, "kind = 'note' AND (project = '' OR project NOT IN ("+hidePrivateRooms+"))", params)
 		p2 := dbx.Params{}
-		if f := run("mm_board", idFilter(list, p2), "at", p2, func(r *core.Record) {
-			add("board:"+r.GetString("kind"), r.Id, r.GetDateTime("at").Time(), r.GetString("text"), r.GetString("project"), r.GetString("author_name"))
+		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
+			add("board:"+itemDataString(r, "note"), r.Id, r.GetDateTime("created").Time(), r.GetString("body"), r.GetString("project"), itemDataString(r, "from_name"))
 		}); f != nil {
 			return nil, f
 		}
