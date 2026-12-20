@@ -102,7 +102,7 @@ func TestOmniUserRequestsList(t *testing.T) {
 	omniJSON(t, a.request("GET", "/api/omni/me/requests?cursor=2027-01-01T00:00:00Z", source, nil), 200)
 	omniJSON(t, a.request("GET", "/api/omni/me/requests", "", nil), 401)
 	wrongTenant := a.request("GET", "/api/arca/me/requests", source, nil)
-	require.Contains(t, wrongTenant.Header().Get("Content-Type"), "text/html")
+	require.Equal(t, 404, wrongTenant.Code)
 	require.NotContains(t, wrongTenant.Body.String(), ids[0])
 	omniJSON(t, a.request("POST", "/api/omni/devices/"+device+"/revoke", a.token, nil), 200)
 	omniJSON(t, a.request("GET", "/api/omni/me/requests", target, nil), 401)

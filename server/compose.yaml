@@ -42,7 +42,6 @@ services:
       - edge
     volumes:
       - hub_data:/beszel_data
-      - agent_socket:/beszel_socket
       # Instaladores do Prometheus servidos em /api/omni/desktop/updates/<canal>/<arquivo>
       # (exige OMNI_DESKTOP_UPDATES_DIR=/desktop-updates no .env).
       - desktop_updates:/desktop-updates
@@ -54,31 +53,8 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-  agent:
-    build:
-      context: .
-      target: agent
-    image: omni-mainframe-agent:local
-    profiles: [monitoring]
-    restart: unless-stopped
-    network_mode: host
-    env_file:
-      - agent.env
-    environment:
-      LISTEN: /beszel_socket/beszel.sock
-      HUB_URL: http://127.0.0.1:8090
-    volumes:
-      - agent_data:/var/lib/beszel-agent
-      - agent_socket:/beszel_socket
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    cpus: 0.5
-    mem_limit: 256m
-    security_opt:
-      - no-new-privileges:true
 volumes:
   hub_data:
-  agent_data:
-  agent_socket:
   # Instaladores do Prometheus publicados pelo CI (PUT com OMNI_DESKTOP_PUBLISH_TOKEN).
   desktop_updates:
 networks:

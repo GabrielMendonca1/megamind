@@ -142,21 +142,3 @@ test("sends to self carry operator provenance; inline and chunked files are prot
   const items = (await ok(pi,"inbox",{session_id:target})).items;
   expect(items).toContainEqual(expect.objectContaining({id:sent.id,from_via:"oauth",from_owner_id:owner.id}));
 });
-
-for (const mode of ["AUTO_LOGIN", "BESZEL_HUB_TRUSTED_AUTH_HEADER"] as const) {
-  test(`${mode} blocks operator consent but allows ordinary OAuth`, async () => {
-    const isolated = await Hub.start("omni",mode);
-    try {
-      const user = await isolated.createUser("operator-mode","user");
-      const reg = await isolated.api("POST","/oauth/register",{body:{client_name:"Duet",redirect_uris:[callback]}});
-      expect(reg.status).toBe(201);
-      const path = "/oauth/authorize?" + new URLSearchParams({ client_id:reg.json.client_id, redirect_uri:callback,
-        response_type:"code",state:"mode-contract",code_challenge_method:"S256",code_challenge:createHash("sha256").update(verifier).digest("base64url"),scope:"open" });
-      expect((await isolated.api("GET",path)).text).toContain("Permissões de operador indisponíveis neste servidor.");
-      const consent = (operator_scopes: string) => isolated.api("POST",path,{bearer:user.token,body:form({action:"approve",operator_scopes})});
-      expect((await consent("open")).status).toBe(403);
-      expect((await consent("")).status).toBe(200);
-      expect((await isolated.api("GET",grantPath,{bearer:user.token})).json.items).toEqual([]);
-    } finally { await isolated.stop(); }
-  },30_000);
-}

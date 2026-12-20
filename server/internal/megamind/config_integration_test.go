@@ -80,7 +80,8 @@ func TestMegamindArcaIdentity(t *testing.T) {
 	require.Error(t, a.app.Save(a.user))
 	require.Equal(t, 404, a.request("POST", "/api/omni/mcp", credential, omniRPCBody("initialize", nil)).Code)
 	page := a.request("GET", "/", "", nil).Body.String()
-	require.Contains(t, page, `"MEGAMIND":{"tenant":"arca","name":"ARCA","apiPrefix":"/api/arca"}`)
+	require.Contains(t, page, "<title>ARCA</title>")
+	require.Contains(t, page, `data-api="/api/arca"`)
 }
 
 func TestMegamindPresenceCapability(t *testing.T) {

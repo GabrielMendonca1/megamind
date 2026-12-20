@@ -2,7 +2,6 @@
 import argparse
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.request
@@ -17,14 +16,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tenant", choices=("arca", "omni"), required=True)
     parser.add_argument("--base-url")
-    parser.add_argument("--expect-remove-route", choices=("present", "absent"))
     args = parser.parse_args()
     name, default_url = {
         "arca": ("ARCA", "https://mainframe.arcatech.com.br"),
         "omni": ("Omni", "https://mainframe.ogtecnologia.com.br"),
     }[args.tenant]
     base = (args.base_url or default_url).rstrip("/")
-    expectation = args.expect_remove_route or ("present" if args.tenant == "arca" else "absent")
     prefix = "/api/" + args.tenant
     result = {"tenant": args.tenant, "base_url": base, "checks": {}}
     checks = result["checks"]
@@ -68,31 +65,16 @@ def main():
                 "password fallback or MFA contract changed")
         checks["auth_methods"] = "ok"
         html = request("/").decode()
-        match = re.search(r"(?:window|globalThis)\.BESZEL\s*=\s*", html)
-        require(match is not None, "missing window.BESZEL")
-        config, _ = json.JSONDecoder().raw_decode(html[match.end():])
-        require(config.get("EMAIL_CODE_LOGIN") is True, "EMAIL_CODE_LOGIN must be true")
-        megamind = config.get("MEGAMIND", {})
-        require(all(megamind.get(key) == value for key, value in
-                    {"tenant": args.tenant, "name": name, "apiPrefix": prefix}.items()),
-                "MEGAMIND tenant contract mismatch")
+        require(f"<title>{name}</title>" in html, "page title mismatch")
+        require(f'data-api="{prefix}"' in html, "page API prefix mismatch")
+        require('id="code-request"' in html, "e-mail code sign-in missing")
         require(document("/static/manifest.json")["name"] == name, "manifest name mismatch")
         checks["branding"] = "ok"
-        entries = sorted(set(re.findall(r'(?:src|href)="\.?(/assets/[^"?#]+)"', html)))
-        require(entries, "no frontend assets")
-        entry_js = ""
-        for asset in entries:
-            content = request(asset)
-            if asset.endswith(".js"):
-                entry_js += content.decode("utf-8", "replace")
-        devices = sorted(set(re.findall(r"[\w-]+\.js", entry_js)))
-        devices = [chunk for chunk in devices if chunk.startswith("devices-")]
-        require(devices, "entry does not reference devices chunk")
-        for chunk in devices:
-            request("/assets/" + chunk)
-        for path in ("/devices", "/devices/approve"):
-            require(b"<html" in request(path).lower(), f"{path}: not HTML")
-        checks["assets_devices"] = "ok"
+        for asset in ("/static/app.js", "/static/app.css", "/static/icon.svg"):
+            request(asset)
+        for path, page in (("/devices", "devices"), ("/devices/approve", "approve")):
+            require(f'data-page="{page}"' in request(path).decode(), f"{path}: not the {page} page")
+        checks["pages"] = "ok"
         request(prefix + "/devices", expected=401)
         request(prefix + "/mcp", body={"jsonrpc": "2.0", "id": 1, "method": "ping"}, expected=401)
         checks["anonymous_apis"] = "ok"
@@ -101,25 +83,7 @@ def main():
             login = document("/api/collections/users/auth-with-password",
                              body={"identity": email, "password": password})
             require(login["record"]["role"] == "admin", "login is not admin")
-            token = login["token"]
             checks["admin_login"] = "ok"
-            require(document("/api/beszel/first-run")["firstRun"] is False, "first-run is open")
-            checks["first_run"] = "closed"
-            systems = document("/api/collections/systems/records?perPage=100", token=token)["items"]
-            local = next((s for s in systems if s["host"] == "/beszel_socket/beszel.sock"), None)
-            require(local is not None and local["status"] == "up", "local system is not up")
-            checks["systems"] = "ok"
-            containers = document("/api/collections/containers/records?perPage=1", token=token)
-            require(containers["totalItems"] > 0, "no containers")
-            checks["containers"] = containers["totalItems"]
-            board = document("/api/collections/board_items/records?perPage=1", token=token)
-            require(document("/api/collections/board_items/records?perPage=1")["totalItems"] == 0,
-                    "board exposed anonymously")
-            checks["board_items"] = board["totalItems"]
-            for path in ("/api/beszel/containers/remove", "/api/containers/remove"):
-                request(path + "?container=invalid", method="DELETE", token=token,
-                        expected=400 if expectation == "present" else 404)
-            checks["remove_route"] = expectation
         else:
             checks["authenticated"] = "skipped"
         result["ok"] = True
