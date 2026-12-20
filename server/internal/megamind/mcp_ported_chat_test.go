@@ -445,3 +445,133 @@ func TestPortedChatChannelLastMessage(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "note\"")
 }
+
+// read_inbox: every item says where it was addressed and how it was routed;
+// a page is read again until handed back; an answer reaches the asker;
+// with: a channel (oldest first), a person (the DM) or a session (what the
+// two exchanged). (TestOmniCoreRead; its approval decision went with approvals)
+func TestPortedCoreRead(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	a := newOmniTestAPI(t)
+	token, _ := a.enroll(t)
+	_, _, enzo := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
+	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Gateway rewrite work", "inbox_pin": false, "agent_protocol": "v7"})
+	omniHello(t, a, enzo, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session", "inbox_pin": false, "agent_protocol": "v7"})
+	a.send(t, enzo, chatSessionEnzoNew, map[string]any{"to": sessionOne, "body": "mensagem direta", "request_id": omniUUIDn(1)})
+	a.send(t, enzo, chatSessionEnzoNew, map[string]any{"to": "@omni-user", "body": "mensagem de chat", "request_id": omniUUIDn(2)})
+	asked := a.send(t, enzo, chatSessionEnzoNew, map[string]any{"to": sessionOne, "body": "roda o smoke", "request_id": omniUUIDn(3), "ask": true})
+	page := a.inbox(t, token, sessionOne)
+	kinds := map[string]int{}
+	for _, item := range pageItems(page) {
+		kinds[item["kind"].(string)]++
+		require.Contains(t, item["from"], "kind")
+		require.Contains(t, item, "created_at")
+		for _, field := range []string{"to_kind", "to", "project", "routed"} {
+			require.Contains(t, item, field)
+		}
+	}
+	require.Equal(t, 2, kinds["message"])
+	require.Equal(t, 1, kinds["ask"])
+	require.Len(t, pageItems(a.inbox(t, token, sessionOne)), 3, "read again until handed back")
+	a.receipt(t, token, sessionOne, page)
+	require.Empty(t, pageItems(a.inbox(t, token, sessionOne)))
+	a.tool(t, token, "reply_request", map[string]any{"session_id": sessionOne, "id": asked["id"], "status": "accepted"})
+	enzoBox := pageItems(a.inbox(t, enzo, chatSessionEnzoNew))
+	require.Len(t, enzoBox, 1)
+	require.Equal(t, "reply", enzoBox[0]["kind"])
+	require.Equal(t, "direct", enzoBox[0]["routed"])
+	require.Equal(t, chatSessionEnzoNew, enzoBox[0]["to"])
+	require.Equal(t, "accepted", enzoBox[0]["ask"].(map[string]any)["status"])
+	a.send(t, token, sessionOne, map[string]any{"to": "#omni", "body": "primeira", "request_id": omniUUIDn(5)})
+	a.send(t, token, sessionOne, map[string]any{"to": "#omni", "body": "segunda", "request_id": omniUUIDn(6)})
+	channel := pageItems(a.tool(t, token, "read_inbox", map[string]any{"session_id": sessionOne, "with": "#omni"}))
+	require.Equal(t, []string{"primeira", "segunda"}, itemBodies(channel))
+	require.Equal(t, "#omni", channel[0]["to"])
+	require.Equal(t, []string{"mensagem de chat"}, itemBodies(pageItems(a.tool(t, token, "read_inbox", map[string]any{"session_id": sessionOne, "with": "@enzo"}))))
+	thread := pageItems(a.tool(t, token, "read_inbox", map[string]any{"session_id": sessionOne, "with": chatSessionEnzoNew}))
+	require.Len(t, thread, 2)
+	require.Equal(t, "message", thread[0]["kind"])
+	require.Equal(t, "ask", thread[1]["kind"])
+	require.Equal(t, chatSessionEnzoNew, thread[0]["from"].(map[string]any)["session_id"])
+}
+
+// send_message: a person wakes their working session of the project, or is
+// held when none; a channel wakes nobody; a session is woken directly; an
+// ask to a session or a person is a tracked request titled by its first
+// line; a channel takes no ask. (TestOmniCoreSend; the approval shape of an
+// ask to a person is gone)
+func TestPortedCoreSend(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	a := newOmniTestAPI(t)
+	token, _ := a.enroll(t)
+	enzoUser, _, enzo := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
+	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Gateway rewrite work", "agent_protocol": "v7"})
+	omniHello(t, a, enzo, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session", "inbox_pin": false, "agent_protocol": "v7"})
+	send := func(args map[string]any) map[string]any { return a.send(t, token, sessionOne, args) }
+	dm := send(map[string]any{"to": "@enzo", "body": "olha o deploy", "request_id": omniUUIDn(1)})
+	require.Equal(t, false, dm["held"])
+	require.Equal(t, []string{chatSessionEnzoNew}, woke(dm))
+	require.Equal(t, "Newer Enzo session", dm["woke"].([]any)[0].(map[string]any)["label"])
+	omniChatAge(t, a, chatSessionEnzoNew, 2*time.Hour)
+	held := send(map[string]any{"to": "@enzo", "body": "tem alguem ai", "request_id": omniUUIDn(2)})
+	require.Equal(t, true, held["held"])
+	require.Empty(t, woke(held))
+	channel := send(map[string]any{"to": "#omni", "body": "bom dia", "request_id": omniUUIDn(3)})
+	require.Equal(t, true, channel["held"])
+	require.NotEmpty(t, channel["id"])
+	omniHello(t, a, enzo, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session", "inbox_pin": false, "agent_protocol": "v7"})
+	direct := send(map[string]any{"to": chatSessionEnzoNew, "body": "mensagem direta", "request_id": omniUUIDn(4)})
+	require.Equal(t, false, direct["held"])
+	require.Equal(t, []string{chatSessionEnzoNew}, woke(direct))
+	ask := send(map[string]any{"to": chatSessionEnzoNew, "body": "Smoke de produção\nroda o smoke", "request_id": omniUUIDn(5), "ask": true})
+	request, err := a.app.FindRecordById("mm_requests", ask["id"].(string))
+	require.NoError(t, err)
+	require.Equal(t, "Smoke de produção", request.GetString("title"))
+	require.Equal(t, "sent", request.GetString("status"))
+	toPerson := send(map[string]any{"to": "@enzo", "body": "Push do v6\nbranch feat/v6", "request_id": omniUUIDn(6), "ask": true})
+	personal, err := a.app.FindRecordById("mm_requests", toPerson["id"].(string))
+	require.NoError(t, err)
+	require.Equal(t, "Push do v6", personal.GetString("title"))
+	require.Equal(t, enzoUser.Id, personal.GetString("to_owner"))
+	require.Equal(t, "invalid_request", a.sendError(t, token, sessionOne, map[string]any{"to": "#omni", "body": "oi", "request_id": omniUUIDn(8), "ask": true}))
+}
+
+// Handles: the unambiguous, valid e-mail local part is a person's fallback
+// handle (lowercased); a shared local part or a reserved name addresses no
+// one; an explicit handle wins. (TestOmniChatHandleFallback)
+func TestPortedChatHandleFallback(t *testing.T) {
+	a := newOmniTestAPI(t)
+	token, _ := a.enroll(t)
+	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
+	solo := omniChatUser(t, a, "carlos@example.com", "")
+	samOne := omniChatUser(t, a, "sam@example.com", "")
+	omniChatUser(t, a, "sam@outra.com", "")
+	omniChatUser(t, a, "ana.paula@example.com", "")
+	omniChatUser(t, a, "omni@example.com", "")
+	upper := omniChatUser(t, a, "Bruno@example.com", "")
+	dmChannel := func(other string) string { return "dm:" + min(a.user.Id, other) + ":" + max(a.user.Id, other) }
+	channelOf := func(sent map[string]any) string {
+		r, err := a.app.FindRecordById("mm_chat_messages", sent["id"].(string))
+		require.NoError(t, err)
+		return r.GetString("channel")
+	}
+	post := func(to string, n int) map[string]any {
+		return a.send(t, token, sessionOne, map[string]any{"to": to, "body": "oi", "project": "home", "request_id": omniUUIDn(n)})
+	}
+	require.Equal(t, dmChannel(solo.Id), channelOf(post("@carlos", 31)))
+	require.Equal(t, dmChannel(upper.Id), channelOf(post("@bruno", 32)))
+	require.Contains(t, []string{"conflict", "not_found"}, a.sendError(t, token, sessionOne, map[string]any{"to": "@sam", "body": "oi", "project": "home", "request_id": omniUUIDn(33)}))
+	require.Equal(t, "omni", channelOf(a.send(t, token, sessionOne, map[string]any{"to": "#omni", "body": "oi", "request_id": omniUUIDn(34)})))
+	samOne.Set("handle", "sam")
+	require.NoError(t, a.app.Save(samOne))
+	jorge := omniChatUser(t, a, "jorge@example.com", "carlos")
+	require.Equal(t, dmChannel(samOne.Id), channelOf(post("@sam", 35)))
+	require.Equal(t, dmChannel(jorge.Id), channelOf(post("@carlos", 36)))
+	empty := 0
+	for _, item := range omniJSON(t, a.request("GET", "/api/omni/chat/channels", a.token, nil), 200)["items"].([]any) {
+		if entry := item.(map[string]any); entry["kind"] == "dm" && entry["handle"] == "" {
+			empty++
+		}
+	}
+	require.Equal(t, 4, empty)
+}
