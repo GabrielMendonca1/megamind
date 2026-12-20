@@ -319,3 +319,71 @@ func TestStdioSessionLifecycle(t *testing.T) {
 		t.Fatal("session not closed")
 	}
 }
+
+// A self-update restarts the daemon on a new port with a new token: the
+// stdio connection finds it again, attaches its session under the same id,
+// and the call that failed is answered.
+func TestStdioFollowsRestartedDaemon(t *testing.T) {
+	type daemon struct {
+		srv      *httptest.Server
+		attaches atomic.Int32
+		token    string
+	}
+	start := func(token, answer string) *daemon {
+		d := &daemon{token: token}
+		d.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				w.WriteHeader(401)
+				return
+			}
+			switch {
+			case r.URL.Path == "/v1/sessions/attach":
+				d.attaches.Add(1)
+				_, _ = w.Write([]byte(`{"session_id":"01000000-0000-4000-8000-0000000000aa","hub":{"state":"mirrored"}}`))
+			case r.URL.Path == "/mcp":
+				if r.URL.Query().Get("session") != "01000000-0000-4000-8000-0000000000aa" {
+					t.Errorf("unbound call after restart: %s", r.URL)
+				}
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"daemon":"` + answer + `"}}`))
+			default:
+				w.WriteHeader(204)
+			}
+		}))
+		return d
+	}
+	first, second := start("token-a", "first"), start("token-b", "second")
+	defer second.srv.Close()
+	stdin, writeStdin := io.Pipe()
+	stdout, writeStdout := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		defer writeStdout.Close()
+		done <- RunStdio(ctx, Endpoint{URL: first.srv.URL, Token: "token-a"}, Session{Harness: "codex", CWD: "/tmp", PID: 1,
+			Redial: func(context.Context) (Endpoint, bool) { return Endpoint{URL: second.srv.URL, Token: "token-b"}, true }}, stdin, writeStdout)
+	}()
+	out := bufio.NewScanner(stdout)
+	ask := func() string {
+		t.Helper()
+		if _, err := writeStdin.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")); err != nil {
+			t.Fatal(err)
+		}
+		if !out.Scan() {
+			t.Fatalf("stdio: %v", out.Err())
+		}
+		return out.Text()
+	}
+	if got := ask(); !strings.Contains(got, `"first"`) {
+		t.Fatalf("before the restart: %s", got)
+	}
+	first.srv.Close() // the daemon restarts elsewhere
+	if got := ask(); !strings.Contains(got, `"second"`) {
+		t.Fatalf("after the restart: %s", got)
+	}
+	if second.attaches.Load() != 1 {
+		t.Fatalf("the session was attached %d times to the new daemon", second.attaches.Load())
+	}
+	writeStdin.Close()
+	<-done
+}

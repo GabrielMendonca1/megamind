@@ -46,7 +46,25 @@ func runMCP(layout paths.Layout, args []string, out io.Writer) error {
 	// Unblock a read of stdin on termination so RunStdio can close the session.
 	stopRead := context.AfterFunc(ctx, func() { _ = os.Stdin.Close() })
 	defer stopRead()
-	session := mcp.Session{Harness: *harness, CWD: cwd, PID: os.Getppid(), Space: os.Getenv("MEGAMIND_SPACE"), ReadOnly: *readOnly, Toolsets: *toolsets, Diagnostics: os.Stderr}
+	session := mcp.Session{Harness: *harness, CWD: cwd, PID: os.Getppid(), Space: os.Getenv("MEGAMIND_SPACE"), ReadOnly: *readOnly, Toolsets: *toolsets, Diagnostics: os.Stderr,
+		// After a self-update the daemon listens on a new port with a new
+		// token: find it again (it may take a few seconds to come back).
+		Redial: func(ctx context.Context) (mcp.Endpoint, bool) {
+			deadline := time.Now().Add(15 * time.Second)
+			for {
+				if c, err := api.Dial(layout); err == nil {
+					return mcp.Endpoint{URL: c.Endpoint.URL, Token: c.Endpoint.Token}, true
+				}
+				if time.Now().After(deadline) || ctx.Err() != nil {
+					return mcp.Endpoint{}, false
+				}
+				select {
+				case <-ctx.Done():
+					return mcp.Endpoint{}, false
+				case <-time.After(250 * time.Millisecond):
+				}
+			}
+		}}
 	if *harness == "claude-code" {
 		// Claude Code gives its MCP servers and hooks the same session id.
 		session.ID = strings.ToLower(os.Getenv("CLAUDE_CODE_SESSION_ID"))

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,6 +31,10 @@ type Session struct {
 	ReadOnly    bool      `json:"-"`
 	Toolsets    string    `json:"-"`
 	Diagnostics io.Writer `json:"-"`
+	// Redial finds the daemon again after it restarted (a self-update
+	// moves it to a new port and token): the connection then re-attaches its
+	// session and retries the call once. Nil keeps the first endpoint.
+	Redial func(context.Context) (Endpoint, bool) `json:"-"`
 }
 
 func ValidHarness(h string) bool {
@@ -81,6 +86,28 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		}
 	}
 	path := sessionPath(session.ID)
+	var epMu sync.Mutex
+	current := func() Endpoint { epMu.Lock(); defer epMu.Unlock(); return ep }
+	// reconnect follows a restarted daemon: the new endpoint, this session
+	// attached again under the same id.
+	reconnect := func(ctx context.Context) bool {
+		if session.Redial == nil {
+			return false
+		}
+		next, ok := session.Redial(ctx)
+		if !ok || next == current() {
+			return false
+		}
+		attachCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if _, err := next.do(attachCtx, http.MethodPost, "/v1/sessions/attach", attachBody(session), ""); err != nil {
+			return false
+		}
+		epMu.Lock()
+		ep = next
+		epMu.Unlock()
+		return true
+	}
 	heartCtx, stopHeart := context.WithCancel(ctx)
 	heartDone := make(chan struct{})
 	var busy atomic.Bool
@@ -94,7 +121,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 				return
 			case <-ticks.C:
 				tickCtx, cancel := context.WithTimeout(heartCtx, 5*time.Second)
-				_, _ = ep.do(tickCtx, http.MethodPut, path, raw(object{"busy": busy.Load()}), "")
+				_, _ = current().do(tickCtx, http.MethodPut, path, raw(object{"busy": busy.Load()}), "")
 				cancel()
 			}
 		}
@@ -105,7 +132,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		// EOF and signal cancellation both need a final close request.
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := ep.do(closeCtx, http.MethodDelete, path, nil, ""); runErr == nil {
+		if _, err := current().do(closeCtx, http.MethodDelete, path, nil, ""); runErr == nil {
 			runErr = err
 		}
 	}()
@@ -122,7 +149,10 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		} else {
 			busy.Store(req.Method == "tools/call")
 			requestCtx, cancel := context.WithTimeout(ctx, 70*time.Second)
-			wire, err = ep.do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
+			wire, err = current().do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
+			if daemonGone(err) && reconnect(requestCtx) {
+				wire, err = current().do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
+			}
 			cancel()
 			busy.Store(false)
 			if err != nil && len(req.ID) != 0 {
@@ -141,6 +171,19 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		}
 	}
 	return scan.Err()
+}
+
+// daemonGone reports a daemon that is not there any more (restarted on a
+// new port, or with a new token), as opposed to an answer it gave.
+func daemonGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	var failure *localError
+	if errors.As(err, &failure) {
+		return failure.status == http.StatusUnauthorized
+	}
+	return true
 }
 
 func stdioQuery(session Session) string {
