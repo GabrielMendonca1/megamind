@@ -63,6 +63,7 @@ A árvore aprovada (leitura com `readOnlyHint: true`, escrita com `false`;
 | --- | --- |
 | Leitura | `get_status`, `list_sessions`, `read_session`, `read_inbox`, `wait_for`, `search_workspace`, `list_projects`, `read_board` |
 | Escrita | `send_message`, `reply_request`, `delegate_task`, `start_session`, `steer_session`, `stop_session`, `claim_area`, `release_area`, `post_note` |
+| Só para o Duet com `attach` | `attachment_upload` (e `attachment_ids` em `send_message`) |
 | Com Spaces ligado | `list_spaces`, `read_space`, `set_space_work` |
 | Runtime (nunca listadas) | `hello`, `bye`, `time_report`, `command_result`, `attachment_upload` |
 
