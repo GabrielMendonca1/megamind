@@ -16,8 +16,9 @@ that guarantee still runs and must pass. When the product is fixed the gap
 disappears and the guarantee reports PASS by itself. FAIL (exit 1) means a
 hard check broke: a regression or a harness problem.
 
-MM_G_FLAGS=default runs the hubs without the production routing flags
-(PRODUCTION_HUB_FLAGS below) to show what the code does by default.
+MM_G_FLAGS=default runs the hubs without the production flags
+(PRODUCTION_HUB_FLAGS below): routing must be the same, as strict
+addressing is the only routing.
 
 Owner (Gabriel), verbatim:
   "o endereçamento tem que ser excepcional ... 100% de previsao"
@@ -194,11 +195,12 @@ def mentions(items, marker):
 
 
 # The hub flags production runs with (megamind-ops deploy/hubs/{arca,omni}.env.example
-# and docs/infra/hub-*.md: the last four live in the VM's .env). run.py already
-# sets MEGAMIND_INBOX_OPEN_V2, MEGAMIND_PROJECTS_V1 and MEGAMIND_INBOX_ELIGIBLE_ONLY.
+# and docs/infra/hub-*.md: they live in the VM's .env). run.py already sets
+# MEGAMIND_INBOX_OPEN_V2, MEGAMIND_PROJECTS_V1 and MEGAMIND_INBOX_ELIGIBLE_ONLY.
+# Strict addressing is no longer a flag: it is the only routing
+# (MEGAMIND_STRICT_ADDRESSING and MEGAMIND_PERSON_INBOX_FIRST are gone).
 PRODUCTION_HUB_FLAGS = {
-    'MEGAMIND_STRICT_ADDRESSING': '1', 'MEGAMIND_PERSON_INBOX_FIRST': '1', 'MEGAMIND_SPACE_SESSIONS': '1',
-    'MEGAMIND_COLLAB_V7': '1', 'MEGAMIND_HIDDEN_SESSIONS': '1',
+    'MEGAMIND_SPACE_SESSIONS': '1', 'MEGAMIND_COLLAB_V7': '1', 'MEGAMIND_HIDDEN_SESSIONS': '1',
 }
 
 
