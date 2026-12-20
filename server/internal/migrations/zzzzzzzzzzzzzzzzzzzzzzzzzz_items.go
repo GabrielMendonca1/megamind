@@ -46,15 +46,15 @@ func CreateItems(app core.App) error {
 			&core.AutodateField{Name: "created", OnCreate: true},
 		)
 		items.AddIndex("idx_items_client", true, "from_person, client_id", "client_id != ''")
-		items.AddIndex("idx_items_to_session", false, "to_session, created", "to_session != ''")
-		items.AddIndex("idx_items_to_person", false, "to_person, created", "to_person != ''")
-		items.AddIndex("idx_items_to_device", false, "to_device, created", "to_device != ''")
-		items.AddIndex("idx_items_place", false, "place, created", "place != ''")
+		items.AddIndex("idx_items_to_session", false, "to_session, created", "")
+		items.AddIndex("idx_items_to_person", false, "to_person, created", "")
+		items.AddIndex("idx_items_to_device", false, "to_device, created", "")
+		items.AddIndex("idx_items_place", false, "place, created", "")
 		items.AddIndex("idx_items_from_session", false, "from_session, created", "")
 		items.AddIndex("idx_items_from_person", false, "from_person, created", "")
-		items.AddIndex("idx_items_reply", false, "reply_to", "reply_to != ''")
+		items.AddIndex("idx_items_reply", false, "reply_to", "")
 		items.AddIndex("idx_items_kind_project", false, "kind, project, created", "")
-		items.AddIndex("idx_items_state", false, "state, expires_at", "state != ''")
+		items.AddIndex("idx_items_state", false, "kind, state, expires_at", "")
 		if err := app.Save(items); err != nil {
 			return err
 		}

@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -93,7 +92,7 @@ func omniDirectAttachmentItems(item map[string]any, r *core.Record) map[string]a
 	return item
 }
 
-func omniDirectAttachmentRoute(collection string) func(*core.RequestEvent) error {
+func omniDirectAttachmentRoute(kind string) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		user, f := omniChatReader(e)
 		if f != nil {
@@ -103,57 +102,16 @@ func omniDirectAttachmentRoute(collection string) func(*core.RequestEvent) error
 		if !omniRecordID.MatchString(id) {
 			return omniError(e, "invalid_request")
 		}
-		r, err := e.App.FindRecordById(collection, id)
-		if err != nil {
+		r, err := itemFindKind(e.App, id, kind)
+		if err != nil || r.GetString("place") != "" {
 			return omniError(e, "not_found")
 		}
-		if user.Id != r.GetString("from_owner") && user.Id != r.GetString("to_owner") {
+		if user.Id != r.GetString("from_person") && user.Id != r.GetString("to_person") {
 			return omniError(e, "forbidden")
 		}
 		if !r.GetDateTime("expires_at").Time().After(time.Now()) {
 			return omniError(e, "not_found")
 		}
 		return omniServeAttachment(e, r)
-	}
-}
-
-func omniExpireDirectAttachments(app core.App, now time.Time) {
-	for _, table := range []string{"mm_messages", "mm_requests"} {
-		for {
-			pending := "to_kind = 'actor' AND acked_at = ''"
-			if table == "mm_requests" {
-				pending = omniPersonPendingRequestSQL + " OR (to_kind = 'actor' AND acked_at = '' AND board_state = 'open')"
-			}
-			expired, err := app.FindRecordsByFilter(table, omniChatWithFilesFilter+" && ((expires_at <= {:now} && !("+pending+")) || (created <= {:cutoff} && ("+pending+")))", "expires_at,id", omniChatExpireBatch, 0, dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))})
-			if err != nil || len(expired) == 0 {
-				break
-			}
-			moved := 0
-			for _, r := range expired {
-				if table == "mm_messages" {
-					err = app.Delete(r)
-				} else {
-					// Keep request history and its transition state, and let PocketBase
-					// remove the blobs when the file field is cleared.
-					err = app.RunInTransaction(func(tx core.App) error {
-						latest, err := tx.FindRecordById(table, r.Id)
-						if err != nil {
-							return err
-						}
-						latest.Set("attachments", nil)
-						latest.Set("attachments_meta", nil)
-						return tx.Save(latest)
-					})
-				}
-				if err != nil {
-					app.Logger().Warn("omni attachment expiry failed", "id", r.Id, "error", err)
-					continue
-				}
-				moved++
-			}
-			if moved == 0 || len(expired) < omniChatExpireBatch {
-				break
-			}
-		}
 	}
 }

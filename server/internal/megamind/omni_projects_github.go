@@ -98,7 +98,7 @@ func projectColdSeed(app core.App) error {
 func projectCancelAutoOpen(app core.App, cmd *core.Record, item string) error {
 	var hidden int
 	// Use the original project, even when the command's routing key is home.
-	err := app.DB().NewQuery(`SELECT p.hidden FROM mm_requests r JOIN mm_projects p ON p.key=r.project WHERE r.id={:item}`).Bind(dbx.Params{"item": item}).Row(&hidden)
+	err := app.DB().NewQuery(`SELECT p.hidden FROM items r JOIN mm_projects p ON p.key=r.project WHERE r.id={:item}`).Bind(dbx.Params{"item": item}).Row(&hidden)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -422,7 +422,7 @@ func projectRefreshProjection(tx core.App, id string) error {
 
 func projectCancelQueuedOpens(tx core.App, id string) error {
 	return projectExec(tx, `UPDATE mm_device_commands SET status='cancelled'
-  WHERE kind IN ('open','inbox_open') AND status='queued' AND json_extract(args,'$.inbox_item') IN (SELECT id FROM mm_requests WHERE project={:project})`, dbx.Params{"project": id})
+  WHERE kind IN ('open','inbox_open') AND status='queued' AND json_extract(args,'$.inbox_item') IN (SELECT id FROM items WHERE project={:project})`, dbx.Params{"project": id})
 }
 
 func (p *companyProjects) sync(ctx context.Context, app core.App, source func(core.App) (projectsApp, error)) error {

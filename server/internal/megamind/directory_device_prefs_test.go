@@ -1,8 +1,9 @@
 package megamind_test
 
 import (
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestDirectoryDevicePrefs(t *testing.T) {

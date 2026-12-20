@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -113,43 +112,6 @@ func personGroupTarget(raw string) bool {
 	return lower == ch || lower == "#"+ch || lower == "#geral" || lower == "#general"
 }
 
-func personDMSinceFilter(tx core.App, since, chatFilter string, chatParams dbx.Params, reqFilter string, reqParams dbx.Params) (dbx.Expression, dbx.Expression, *omniFailure) {
-	if since == "" {
-		return nil, nil, nil
-	}
-	if omniRecordID.MatchString(since) {
-		chatLookup := dbx.Params{"since_id": since}
-		for k, v := range chatParams {
-			chatLookup[k] = v
-		}
-		if rec, err := tx.FindFirstRecordByFilter("mm_chat_messages", "("+chatFilter+") && id = {:since_id}", chatLookup); err == nil {
-			at := rec.GetDateTime("created").String()
-			c := dbx.Params{"since": at, "since_id": since}
-			chatPage := dbx.NewExp("([[mm_chat_messages.created]] > {:since} OR ([[mm_chat_messages.created]] = {:since} AND mm_chat_messages.rowid > (SELECT rowid FROM {{mm_chat_messages}} WHERE id = {:since_id})))", c)
-			reqPage := dbx.NewExp("[[mm_requests.created]] >= {:since}", c)
-			return chatPage, reqPage, nil
-		}
-		reqLookup := dbx.Params{"since_id": since}
-		for k, v := range reqParams {
-			reqLookup[k] = v
-		}
-		if rec, err := tx.FindFirstRecordByFilter("mm_requests", "("+reqFilter+") && id = {:since_id}", reqLookup); err == nil {
-			at := rec.GetDateTime("created").String()
-			c := dbx.Params{"since": at, "since_id": since}
-			chatPage := dbx.NewExp("[[mm_chat_messages.created]] > {:since}", c)
-			reqPage := dbx.NewExp("([[mm_requests.created]] > {:since} OR ([[mm_requests.created]] = {:since} AND mm_requests.rowid > (SELECT rowid FROM {{mm_requests}} WHERE id = {:since_id})))", c)
-			return chatPage, reqPage, nil
-		}
-		return nil, nil, omniFail("not_found")
-	}
-	at, err := time.Parse(time.RFC3339, since)
-	if err != nil {
-		return nil, nil, omniFail("invalid_request")
-	}
-	c := dbx.Params{"since": omniDate(at)}
-	return dbx.NewExp("[[mm_chat_messages.created]] > {:since}", c), dbx.NewExp("[[mm_requests.created]] > {:since}", c), nil
-}
-
 func personMessages(e *core.RequestEvent, s omniScope) error {
 	with := e.Request.PathValue("with")
 	channel := with
@@ -205,12 +167,12 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 					"id":          r.Id,
 					"created_at":  omniStamp(r.GetDateTime("created").Time()),
 					"body":        r.GetString("body"),
-					"author_id":   r.GetString("author"),
-					"author_name": r.GetString("author_name"),
-					"author_kind": r.GetString("author_kind"),
+					"author_id":   r.GetString("from_person"),
+					"author_name": itemDataString(r, "author_name"),
+					"author_kind": itemDataString(r, "author_kind"),
 					"reply_to":    r.GetString("reply_to"),
 				}
-				if gp := r.GetString("guest_pass"); gp != "" {
+				if gp := itemDataString(r, "guest_pass"); gp != "" {
 					msg["author_id"] = "guest:" + gp
 					msg["author_role"] = "guest"
 				}
@@ -218,91 +180,47 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 			}
 			return nil
 		}
-		// DM: merge chat messages and tracked requests between the pair on read.
+		// DM: the pair's posts and the asks between them, one page of items.
 		pair := strings.Split(channel, ":")
-		u1, u2 := pair[1], pair[2]
-		chatFilter, chatParams := "channel = {:c}", dbx.Params{"c": channel}
-		chatFilter += omniHiddenRoomsFilter(tx, s.user.Id, chatParams)
-		reqFilter := "board_state = '' && ((from_owner = {:u1} && to_owner = {:u2}) || (from_owner = {:u2} && to_owner = {:u1}))"
-		reqParams := dbx.Params{"u1": u1, "u2": u2}
-		chatPage, reqPage, f := personDMSinceFilter(tx, since, chatFilter, chatParams, reqFilter, reqParams)
-		if f != nil {
-			return f
+		filter := "(place = {:c} || (kind = 'ask' && place = '' && ((from_person = {:u1} && to_person = {:u2}) || (from_person = {:u2} && to_person = {:u1}))))"
+		params := dbx.Params{"c": channel, "u1": pair[1], "u2": pair[2]}
+		filter += omniHiddenRoomsFilter(tx, s.user.Id, params)
+		var page dbx.Expression = dbx.NewExp("(items.kind != 'ask' OR items.project = '' OR items.project NOT IN (SELECT key FROM mm_projects WHERE hidden = true OR (private_owner != '' AND private_owner != {:viewer})))", dbx.Params{"viewer": s.user.Id})
+		if since != "" {
+			bound, f := omniSinceFilter(tx, since, filter, params)
+			if f != nil {
+				return f
+			}
+			page = dbx.And(page, bound)
 		}
-		hideHiddenProjects := dbx.NewExp("(project = '' OR project NOT IN (SELECT key FROM mm_projects WHERE hidden = true OR (private_owner != '' AND private_owner != {:viewer})))", dbx.Params{"viewer": s.user.Id})
-		if reqPage != nil {
-			reqPage = dbx.And(reqPage, hideHiddenProjects)
-		} else {
-			reqPage = hideHiddenProjects
-		}
-		chatRows, err := omniFindPage(tx, "mm_chat_messages", chatFilter, chatPage, since == "", omniChatReadDefault, chatParams)
-		if err != nil {
-			return omniFail("upstream_unavailable")
-		}
-		reqRows, err := omniFindPage(tx, "mm_requests", reqFilter, reqPage, since == "", omniChatReadDefault, reqParams)
+		rows, err := omniFindPage(tx, filter, page, since == "", omniChatReadDefault, params)
 		if err != nil {
 			return omniFail("upstream_unavailable")
 		}
 		if since == "" {
-			slices.Reverse(chatRows)
-			slices.Reverse(reqRows)
+			slices.Reverse(rows)
 		}
-		type dmEntry struct {
-			at   time.Time
-			item map[string]any
-		}
-		entries := make([]dmEntry, 0, len(chatRows)+len(reqRows))
-		for _, r := range chatRows {
-			at := r.GetDateTime("created").Time()
-			entries = append(entries, dmEntry{at: at, item: map[string]any{
-				"id":          r.Id,
-				"created_at":  omniStamp(at),
-				"body":        r.GetString("body"),
-				"author_id":   r.GetString("author"),
-				"author_name": r.GetString("author_name"),
-				"author_kind": r.GetString("author_kind"),
-				"reply_to":    r.GetString("reply_to"),
-			}})
-		}
-		for _, r := range reqRows {
-			at := r.GetDateTime("created").Time()
+		items = make([]map[string]any, 0, len(rows))
+		for _, r := range rows {
+			at := omniStamp(r.GetDateTime("created").Time())
+			if r.GetString("kind") != itemAsk {
+				items = append(items, map[string]any{"id": r.Id, "created_at": at, "body": r.GetString("body"),
+					"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "author_name"),
+					"author_kind": itemDataString(r, "author_kind"), "reply_to": r.GetString("reply_to")})
+				continue
+			}
 			kind := "agent"
-			if r.GetBool("browser_origin") {
+			if itemDataBool(r, "browser_origin") {
 				kind = "human"
 			}
-			ask := map[string]any{
-				"id":         r.Id,
-				"title":      r.GetString("title"),
-				"status":     r.GetString("status"),
-				"project_id": r.GetString("project"),
-				"result":     r.GetString("result"),
-			}
-			if spaceID := r.GetString("space_id"); spaceID != "" {
+			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": itemWireState(itemAsk, r.GetString("state")),
+				"project_id": r.GetString("project"), "result": r.GetString("result")}
+			if spaceID := itemDataString(r, "space_id"); spaceID != "" {
 				ask["space_id"] = spaceID
 			}
-			entries = append(entries, dmEntry{at: at, item: map[string]any{
-				"id":          r.Id,
-				"created_at":  omniStamp(at),
-				"body":        r.GetString("body"),
-				"author_id":   r.GetString("from_owner"),
-				"author_name": r.GetString("from_owner_name"),
-				"author_kind": kind,
-				"reply_to":    "",
-				"kind":        "ask",
-				"ask":         ask,
-			}})
-		}
-		sort.SliceStable(entries, func(i, j int) bool { return entries[i].at.Before(entries[j].at) })
-		if len(entries) > omniChatReadDefault {
-			if since == "" {
-				entries = entries[len(entries)-omniChatReadDefault:]
-			} else {
-				entries = entries[:omniChatReadDefault]
-			}
-		}
-		items = make([]map[string]any, 0, len(entries))
-		for _, entry := range entries {
-			items = append(items, entry.item)
+			items = append(items, map[string]any{"id": r.Id, "created_at": at, "body": r.GetString("body"),
+				"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "from_name"),
+				"author_kind": kind, "reply_to": "", "kind": "ask", "ask": ask})
 		}
 		return nil
 	})
@@ -407,7 +325,7 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		}
 		txScope := omniScope{app: tx, user: s.user, device: s.device}
 		if in.RequestID != "" {
-			if replay, ok := omniReplay(txScope, "mm_requests", "from_session", originSession, requestID, func(r *core.Record) map[string]any {
+			if replay, ok := omniReplay(txScope, originSession, requestID, []string{itemAsk}, func(r *core.Record) map[string]any {
 				return omniUserRequestItem(tx, r, s.user.Id)
 			}); ok {
 				item = replay
@@ -448,48 +366,43 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 			}
 		}
 		now := time.Now()
-		recent, err := tx.CountRecords("mm_requests", dbx.HashExp{"from_owner": s.user.Id}, dbx.NewExp("created > {:from}", dbx.Params{"from": omniDate(now.Add(-time.Minute))}))
-		if err != nil {
+		var recent, open int
+		if err := tx.DB().NewQuery("SELECT count(*) FROM items WHERE kind = 'ask' AND from_person = {:u} AND created > {:from}").
+			Bind(dbx.Params{"u": s.user.Id, "from": omniDate(now.Add(-time.Minute))}).Row(&recent); err != nil {
 			return err
 		}
 		if recent >= omniChatPostsPerMin {
 			return omniFail("rate_limited")
 		}
-		open, err := tx.CountRecords("mm_requests", dbx.HashExp{"to_kind": "actor", "to_value": target.user.Id},
-			dbx.In("status", "sent", "accepted", "in_progress"))
-		if err == nil && open >= omniOpenRequestLimit {
+		_ = tx.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", "actor", "v") + " AND m.state IN ('open','accepted','in_progress')").
+			Bind(dbx.Params{"v": target.user.Id}).Row(&open)
+		if open >= omniOpenRequestLimit {
 			return omniFail("rate_limited")
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_requests")
+		r, err := itemNew(tx, itemAsk)
 		if err != nil {
 			return omniFail("upstream_unavailable")
 		}
-		r := core.NewRecord(col)
 		r.Set("from_session", originSession)
 		r.Set("from_device", s.device.Id)
-		r.Set("from_owner", s.user.Id)
-		r.Set("from_via", omniSenderVia(s.device))
-		r.Set("from_owner_name", omniOwnerName(s.user))
-		r.Set("from_label", "")
-		r.Set("browser_origin", true)
-		r.Set("to_kind", "actor")
-		r.Set("to_value", target.user.Id)
-		r.Set("to_owner", target.user.Id)
+		r.Set("from_person", s.user.Id)
+		r.Set("via", omniSenderVia(s.device))
+		itemSetAddress(r, "actor", target.user.Id, target.user.Id)
 		r.Set("project", project)
-		r.Set("space_id", in.SpaceID)
 		r.Set("title", in.Title)
 		r.Set("body", in.Body)
-		r.Set("status", "sent")
-		r.Set("request_id", requestID)
+		r.Set("state", stateOpen)
+		r.Set("client_id", itemClient(originSession, requestID))
 		r.Set("expires_at", now.Add(ttl))
-		r.Set("updated_at", now)
+		r.Set("updated", now)
+		itemSetData(r, "from_name", omniOwnerName(s.user), "browser_origin", true, "space_id", in.SpaceID, "ttl", int64(ttl.Seconds()))
 		if f := omniAdmitPersonItem(tx, target.user.Id, r); f != nil {
 			return f
 		}
 		if err := tx.Save(r); err != nil {
 			return err
 		}
-		if _, err := tx.DB().NewQuery(`INSERT INTO mm_person_ttl (kind,item,seconds) VALUES ('request',{:id},{:seconds})`).Bind(dbx.Params{"id": r.Id, "seconds": int64(ttl.Seconds())}).Execute(); err != nil {
+		if err := itemCreated(tx, r, now); err != nil {
 			return err
 		}
 		item = omniUserRequestItem(tx, r, s.user.Id)

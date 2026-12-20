@@ -3,8 +3,9 @@
 package megamind_test
 
 import (
-	"github.com/pocketbase/dbx"
 	"testing"
+
+	"github.com/pocketbase/dbx"
 
 	"github.com/stretchr/testify/require"
 )
@@ -39,22 +40,15 @@ func TestOmniReadConversationKeyset(t *testing.T) {
 			ids := []string{}
 			for i := 0; i < 4; i++ {
 				args := map[string]any{"session_id": sessionOne, "to": thread, "body": "Page item", "request_id": omniUUIDn(601 + i)}
-				table := "mm_messages"
-				if thread == "#omni" {
-					table = "mm_chat_messages"
-				} else if i%2 == 0 {
-					table = "mm_requests"
+				if thread != "#omni" && i%2 == 0 {
 					args["ask"] = true
 				}
 				id := a.tool(t, one, "send_message", args)["id"].(string)
-				_, err := a.app.DB().Update(table, map[string]any{"created": "2026-01-01 00:00:00.000Z"}, dbx.HashExp{"id": id}).Execute()
+				_, err := a.app.DB().Update("items", map[string]any{"created": "2026-01-01 00:00:00.000Z"}, dbx.HashExp{"id": id}).Execute()
 				require.NoError(t, err)
 				ids = append(ids, id)
 			}
-			if thread != "#omni" {
-				// Same created: messages before asks, each in insertion order.
-				ids = []string{ids[1], ids[3], ids[0], ids[2]}
-			}
+			// Same created: messages and asks in insertion order (one table).
 			// The conversation reads in that order (read_inbox with has no
 			// since/limit window: the keyset order is the whole order).
 			got := []string{}
@@ -75,7 +69,7 @@ func TestOmniReadSameCreatedKeyset(t *testing.T) {
 	ids := []string{}
 	for i := 0; i < 7; i++ {
 		id := a.tool(t, one, "send_message", map[string]any{"session_id": sessionOne, "to": "#omni", "body": "Same instant", "request_id": omniUUIDn(701 + i)})["id"].(string)
-		_, err := a.app.DB().Update("mm_chat_messages", map[string]any{"created": "2026-01-01 00:00:00.000Z"}, dbx.HashExp{"id": id}).Execute()
+		_, err := a.app.DB().Update("items", map[string]any{"created": "2026-01-01 00:00:00.000Z"}, dbx.HashExp{"id": id}).Execute()
 		require.NoError(t, err)
 		ids = append(ids, id)
 	}

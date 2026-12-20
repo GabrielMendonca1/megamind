@@ -54,7 +54,7 @@ func TestOmniV7AckWaitingForWriterCannotCommitExpiredLease(t *testing.T) {
 	require.NoError(t, a.app.RunInTransaction(func(tx core.App) error {
 		// Keep this transaction's writer open beyond the shortened lease.
 		deadline := time.Now().Add(200 * time.Millisecond)
-		if _, err := tx.DB().NewQuery("UPDATE mm_inbox_intake SET expires_at={:at}").Bind(dbx.Params{"at": deadline.UTC().Format("2006-01-02 15:04:05.000Z")}).Execute(); err != nil {
+		if _, err := tx.DB().NewQuery("UPDATE receipts SET lease_until={:at}").Bind(dbx.Params{"at": deadline.UTC().Format("2006-01-02 15:04:05.000Z")}).Execute(); err != nil {
 			return err
 		}
 		go func() {

@@ -38,8 +38,8 @@ func TestPortedPersonInboxHeldPastExpiry(t *testing.T) {
 	require.Equal(t, "held", dm["delivery"].(map[string]any)["state"])
 	actor := a.send(t, sender, sessionOne, map[string]any{"to": "actor:pb:" + owner.Id, "body": "Actor DM", "request_id": requestIDTwo})
 	request := omniUserRequestCreate(t, a, sender, sessionOne, "@offline", 140)
-	for table, id := range map[string]any{"mm_chat_messages": dm["id"], "mm_requests": request["id"]} {
-		_, err := a.app.DB().NewQuery("UPDATE " + table + " SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": id}).Execute()
+	for _, id := range []any{dm["id"], request["id"]} {
+		_, err := a.app.DB().NewQuery("UPDATE items SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": id}).Execute()
 		require.NoError(t, err)
 	}
 	megamind.OmniExpireForTest(a.app)
@@ -143,10 +143,8 @@ func TestPortedPersonInboxHoldAgeReleasesSlots(t *testing.T) {
 	full := omniToolPayload(t, send(senders[0], 2100))["error"].(map[string]any)
 	require.Equal(t, "rate_limited", full["code"])
 	require.Contains(t, full["message"], "inbox is full")
-	for _, table := range []string{"mm_messages", "mm_chat_messages"} {
-		_, err := a.app.DB().NewQuery("UPDATE " + table + " SET created = '2000-01-01 00:00:00.000Z'").Execute()
-		require.NoError(t, err)
-	}
+	_, err := a.app.DB().NewQuery("UPDATE items SET created = '2000-01-01 00:00:00.000Z'").Execute()
+	require.NoError(t, err)
 	megamind.OmniExpireForTest(a.app)
 	res := omniToolPayload(t, send(senders[0], 2101))
 	require.NotContains(t, res, "error", "%v", res)

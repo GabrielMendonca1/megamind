@@ -14,10 +14,6 @@ import (
 
 var omniBoardKinds = []string{"claim", "decision", "blocker", "done", "note"}
 
-// omniEventsBus is the device event stream of this process (set by
-// RegisterRoutes), used for overlap and board events.
-var omniEventsBus *omniEvents
-
 func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
 	if f := omniV7Scan(map[string]any{"text": text, "task": task}, nil); f != nil {
 		return nil, f
@@ -169,16 +165,13 @@ func omniBoardVia(s omniScope) string {
 // omniBoardPublish wakes the project's people on a board change; clients
 // that do not know the event ignore it.
 func omniBoardPublish(s omniScope, project string) {
-	if omniEventsBus == nil {
-		return
-	}
 	devices := []string{}
 	rs, err := s.app.FindRecordsByFilter("mm_agents", "project = {:p} && closed = false && last_seen >= {:since}", "", 100, 0,
 		dbx.Params{"p": project, "since": omniDate(time.Now().Add(-omniActiveWindow))})
 	if err == nil {
 		for _, r := range rs {
-			devices = append(devices, r.GetString("device"))
+			devices = append(devices, "d:"+r.GetString("device"))
 		}
 	}
-	omniEventsBus.publish(devices, omniEvent{"board", project})
+	omniHint(s.app, "board", project, devices...)
 }

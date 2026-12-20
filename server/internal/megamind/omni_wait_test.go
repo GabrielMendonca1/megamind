@@ -33,7 +33,7 @@ func TestOmniWaitCoalescesWrites(t *testing.T) {
 	}()
 	<-first
 	for range 20 {
-		omniWakeAll()
+		eventsWake()
 		time.Sleep(10 * time.Millisecond)
 	}
 	<-done
@@ -56,7 +56,7 @@ func TestOmniWaitKeepsWakeDuringProbe(t *testing.T) {
 		if probes == 1 {
 			// The write commits after this probe looked.
 			ready.Store(true)
-			omniWakeAll()
+			eventsWake()
 		}
 		return was
 	})

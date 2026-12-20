@@ -135,14 +135,15 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 		var owner string
 		switch kind {
 		case "report", "steer":
-			owner = r.GetString("from_owner")
+			owner = r.GetString("from_person")
 			session := r.GetString("from_session")
-			item.From = omniFrom("agent", omniHandleOfSession(app, session), r.GetString("from_label"), session)
+			item.From = omniFrom("agent", omniHandleOfSession(app, session), itemDataString(r, "from_label"), session)
 			item.Ref = r.Id
-			if r.GetString("to_kind") == "session" {
-				item.ToSessionID = r.GetString("to_value")
+			toKind, toValue := itemAddress(r)
+			if toKind == "session" {
+				item.ToSessionID = toValue
 			}
-			if r.GetString("to_kind") == "actor" {
+			if toKind == "actor" {
 				// The destination is the address type, the person; a pane that
 				// handled it later is extra metadata (to_session_id), never a
 				// replacement. History only includes actor-addressed reports to
@@ -150,31 +151,33 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 				item.To = map[string]string{"kind": "person", "handle": omniChatHandleOf(app, user)}
 			}
 			if item.ToSessionID == "" {
-				item.ToSessionID = omniVisibleSession(app, r.GetString("handled_by_session"))
+				if rc, ok := receiptOf(app, r.Id, r.GetString("to_person")); ok && rc.Read != "" {
+					item.ToSessionID = omniVisibleSession(app, rc.Session)
+				}
 			}
-			item.ReplyRef = r.GetString("thread_id")
-			if via := r.GetString("from_via"); omniKnownSender(owner, via) {
+			item.ReplyRef = r.GetString("thread")
+			if via := r.GetString("via"); omniKnownSender(owner, via) {
 				item.FromOwnerID, item.FromVia = owner, via
 			}
 			if kind == "steer" {
-				item.Steer = map[string]any{"mode": r.GetString("steer_mode")}
+				item.Steer = map[string]any{"mode": itemDataString(r, "steer_mode")}
 			}
 		case "handoff":
-			owner = r.GetString("owner")
-			if via := r.GetString("from_via"); omniKnownSender(owner, via) {
+			owner = r.GetString("from_person")
+			if via := r.GetString("via"); omniKnownSender(owner, via) {
 				item.FromOwnerID, item.FromVia = owner, via
 			}
 		case "ask", "asked":
-			owner = r.GetString("from_owner")
+			owner = r.GetString("from_person")
 			if attestOwner && owner == user.Id && sessionOwner == user.Id {
-				item.From = omniFrom("agent", "", r.GetString("from_label"), r.GetString("from_session"))
+				item.From = omniFrom("agent", "", itemDataString(r, "from_label"), r.GetString("from_session"))
 			}
 		case "reply":
-			authorSession := r.GetString("handled_by_session")
+			authorSession := r.GetString("assignee")
 			if body != "" {
-				owner = r.GetString("result_owner_id")
+				owner = itemDataString(r, "result_owner_id")
 				// Older results have no author session; don't infer it from the latest handler.
-				authorSession = r.GetString("result_session_id")
+				authorSession = itemDataString(r, "result_session_id")
 			} else {
 				owner = omniRequestUpdateOwner(r)
 			}
@@ -182,7 +185,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 				item.From = omniOwnedSessionFrom(app, authorSession, owner)
 			}
 		case "chat":
-			owner = r.GetString("author")
+			owner = r.GetString("from_person")
 		}
 		item.FromSelf = omniSameOwner(owner, sessionOwner)
 		items = append(items, item)
@@ -207,29 +210,29 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 		return nil, omniFail("upstream_unavailable")
 	}
 
-	type historySource struct{ collection, filter, field, kind string }
+	type historySource struct{ filter, field, kind string }
 	sources := []historySource{
-		{"mm_handoffs", "session = {:s}", "created_at", "handoff"},
-		{"mm_requests", "from_session = {:s} && board_state = ''", "created", "ask"},
-		{"mm_requests", "to_kind = 'session' && to_value = {:s} && board_state = ''", "created", "asked"},
-		{"mm_requests", "handled_by_session = {:s} && board_state = ''", "updated_at", "reply"},
-		{"mm_chat_messages", "author_session = {:s} && (channel = {:group} || member_a = {:u} || member_b = {:u})", "created", "chat"},
+		{"kind = 'handoff' AND from_session = {:s}", "created", "handoff"},
+		{"kind = 'ask' AND from_session = {:s}", "created", "ask"},
+		{"kind = 'ask' AND to_session = {:s}", "created", "asked"},
+		{"kind = 'ask' AND assignee = {:s}", "updated", "reply"},
+		{"kind = 'message' AND place != '' AND from_session = {:s} AND (place = {:group} OR instr(place, {:dm}) > 0)", "created", "chat"},
 	}
 	// Direct traffic is not part of a colleague's presence projection. Keep
 	// private pane origins out even when the viewer owns the receiving session.
 	if attestOwner && err == nil && agent.GetString("owner") == user.Id {
-		const ownDirect = "from_owner = {:u} && private_session = ''"
-		const ownSession = "(to_kind = 'session' && (to_value = {:s} || from_session = {:s}) && to_value IN (SELECT session_id FROM mm_agents WHERE owner = {:u}))"
-		const ownPerson = "(to_kind = 'actor' && to_value = {:u} && from_session = {:s})"
+		const ownDirect = "kind = 'message' AND place = '' AND json_extract(data, '$.update') IS NULL AND from_person = {:u} AND COALESCE(json_extract(data, '$.private_session'), '') = ''"
+		const ownSession = "(to_session != '' AND (to_session = {:s} OR from_session = {:s}) AND to_session IN (SELECT session_id FROM mm_agents WHERE owner = {:u}))"
+		const ownPerson = "(to_session = '' AND to_device = '' AND to_person = {:u} AND from_session = {:s})"
 		sources = append(sources,
-			historySource{"mm_messages", ownDirect + " && (" + ownSession + " || " + ownPerson + ") && steer_mode = ''", "created", "report"},
-			historySource{"mm_messages", ownDirect + " && " + ownSession + " && steer_mode != ''", "created", "steer"})
+			historySource{ownDirect + " AND (" + ownSession + " OR " + ownPerson + ") AND json_extract(data, '$.steer_mode') IS NULL", "created", "report"},
+			historySource{ownDirect + " AND " + ownSession + " AND json_extract(data, '$.steer_mode') IS NOT NULL", "created", "steer"})
 	}
 	for _, source := range sources {
 		filter := source.filter
-		params := dbx.Params{"s": sessionID, "u": user.Id, "group": omniChatChannel()}
+		params := dbx.Params{"s": sessionID, "u": user.Id, "group": omniChatChannel(), "dm": ":" + user.Id}
 		if !before.IsZero() {
-			filter += " && " + source.field + " < {:before}"
+			filter += " AND " + source.field + " < {:before}"
 			// PB stores milliseconds. Round the exclusive bound up so a
 			// fractional RFC3339 cursor never drops a matching stored row.
 			bound := before.Truncate(time.Millisecond)
@@ -249,24 +252,16 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			tie := ""
 			if cursorAt.Equal(bound) {
 				if source.kind > cursorKind {
-					tie = " || " + source.field + " = {:cursor_at}"
+					tie = " OR " + source.field + " = {:cursor_at}"
 				} else if source.kind == cursorKind {
-					tie = " || (" + source.field + " = {:cursor_at} && id < {:cursor_id})"
+					tie = " OR (" + source.field + " = {:cursor_at} AND id < {:cursor_id})"
 					params["cursor_id"] = cursorID
 				}
 			}
-			filter += " && (" + source.field + " < {:cursor_at}" + tie + ")"
+			filter += " AND (" + source.field + " < {:cursor_at}" + tie + ")"
 		}
-
 		var records []*core.Record
-		var err error
-		if source.collection == "mm_messages" {
-			// Unlike the public sources this also verifies the other endpoint's owner.
-			expr := dbx.NewExp(omniInboxSQL(filter), params)
-			err = app.RecordQuery(source.collection).Where(expr).OrderBy(source.field+" DESC", "id DESC").Limit(int64(limit + 1)).All(&records)
-		} else {
-			records, err = app.FindRecordsByFilter(source.collection, filter, "-"+source.field+",-id", limit+1, 0, params)
-		}
+		err := app.RecordQuery(omniItems).Where(dbx.NewExp(filter, params)).OrderBy(source.field+" DESC", "id DESC").Limit(int64(limit + 1)).All(&records)
 		if err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
@@ -276,14 +271,14 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			case "report", "steer":
 				body = r.GetString("body")
 			case "handoff":
-				body = r.GetString("summary")
+				body = r.GetString("body")
 			case "ask", "asked", "reply":
-				title, body, status = r.GetString("title"), r.GetString("body"), r.GetString("status")
+				title, body, status = r.GetString("title"), r.GetString("body"), itemWireState(itemAsk, r.GetString("state"))
 				if source.kind == "reply" {
 					body = r.GetString("result")
 				}
 			case "chat":
-				body, channel = r.GetString("body"), r.GetString("channel")
+				body, channel = r.GetString("body"), r.GetString("place")
 			}
 			add(source.kind, r, r.GetDateTime(source.field).Time(), title, body, status, channel)
 		}

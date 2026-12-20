@@ -32,8 +32,6 @@ type itemEvent struct {
 	Data     map[string]any
 }
 
-// The retention and feed limits are in omni_event_log.go until the feed moves here.
-
 // eventsNotify is closed and replaced on every append. A waiter that missed
 // a wake (the row was not committed yet) re-checks on its own short tick.
 var eventsNotify = struct {
@@ -156,7 +154,7 @@ func eventHints(app core.App, after int64, device, person string, limit int) ([]
 	var rows []eventHint
 	filter := `instr(audience, {:d}) > 0 OR instr(audience, ' * ') > 0`
 	if person != "" {
-		filter += ` OR instr(audience, {:c}) > 0`
+		filter += ` OR instr(audience, {:c}) > 0 OR instr(audience, ' c:* ') > 0`
 	}
 	err := app.DB().NewQuery(`SELECT seq, item, COALESCE(json_extract(data,'$.hint'),'') AS hint FROM events
  WHERE seq > {:after} AND (` + filter + `) ORDER BY seq LIMIT {:limit}`).

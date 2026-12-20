@@ -26,7 +26,7 @@ func TestOmniCronsLogStorageErrors(t *testing.T) {
 	var output bytes.Buffer
 	logging := omniCronLogApp{app, slog.New(slog.NewTextHandler(&output, nil))}
 	// Simulate missing storage in this disposable database.
-	for _, table := range []string{"mm_device_enrollments", "mm_requests", "mm_messages"} {
+	for _, table := range []string{"mm_device_enrollments", "items"} {
 		_, err := app.DB().NewQuery("ALTER TABLE " + table + " RENAME TO unavailable_" + table).Execute()
 		require.NoError(t, err)
 	}
@@ -34,7 +34,6 @@ func TestOmniCronsLogStorageErrors(t *testing.T) {
 	omniExpire(logging)
 	require.Contains(t, output.String(), "omni enrollment cleanup failed")
 	require.Contains(t, output.String(), "omni expiry lookup failed")
-	require.Contains(t, output.String(), "collection=mm_requests")
+	require.Contains(t, output.String(), "collection=items")
 	require.Contains(t, output.String(), "omni expiry delete failed")
-	require.Contains(t, output.String(), "collection=mm_messages")
 }

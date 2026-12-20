@@ -7,10 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/golang-jwt/jwt/v5"
-	"github.com/henrygd/beszel/internal/megamind"
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +15,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
 
 	"github.com/stretchr/testify/require"
 )
@@ -91,10 +92,10 @@ func TestDirectorySyncAndGate(t *testing.T) {
 	for _, route := range []struct {
 		method, path string
 		body         any
-	}{{"POST", "/api/omni/mcp", omniRPCBody("initialize", nil)}, {"GET", "/api/omni/inbox", nil}, {"GET", "/api/omni/events", nil}} {
+	}{{"POST", "/api/omni/mcp", omniRPCBody("initialize", nil)}, {"GET", "/api/omni/events", nil}} {
 		require.Equal(t, "not_a_member", omniJSON(t, a.request(route.method, route.path, credential, route.body), 403)["error"].(map[string]any)["code"])
 	}
-	require.Equal(t, "not_a_member", omniJSON(t, a.request("GET", "/api/collections/mm_chat_messages/records", a.token, nil), 403)["error"])
+	require.Equal(t, "not_a_member", omniJSON(t, a.request("GET", "/api/collections/mm_agents/records", a.token, nil), 403)["error"])
 	omniJSON(t, signed(now, body(4, "active"), body(4, "active")), 200)
 	require.Equal(t, 200, a.request("GET", "/api/omni/devices", token, nil).Code)
 }
@@ -236,7 +237,6 @@ func TestDirectoryRemovalRevokesSessionsAndWork(t *testing.T) {
 	queued, running, done := command("queued"), command("running"), command("done")
 	operator := insert("mm_operator_grants", map[string]any{"actor": a.user.Id, "oauth_client_id": client})
 	enrollment := insert("mm_device_enrollments", map[string]any{"approving_user": a.user.Id, "status": "approved", "label": "unclaimed desktop", "credential_hash": omniHashTest("unclaimed desktop"), "code_hash": omniHashTest("unclaimed approval code"), "expires_at": now.Add(time.Hour), "retain_until": now.Add(time.Hour)})
-	task := insert("mm_requests", map[string]any{"from_session": sessionOne, "to_kind": "actor", "to_value": a.user.Id, "title": "Claimed task", "body": "Test the claim release", "status": "sent", "request_id": requestIDOne, "updated_at": now, "expires_at": now.Add(time.Hour), "board_state": "claimed", "claim_session": sessionOne, "revision": 2})
 	stream := omniOpenEventStream(t, a, credential, 5*time.Second)
 	directoryPut(t, a, key, 2, a.user.Email(), "creator", "removed")
 	_, err := stream.ReadByte()
@@ -265,11 +265,6 @@ func TestDirectoryRemovalRevokesSessionsAndWork(t *testing.T) {
 	agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id={:id}", dbx.Params{"id": sessionOne})
 	require.NoError(t, err)
 	require.True(t, agent.GetBool("closed"))
-	task, err = a.app.FindRecordById("mm_requests", task.Id)
-	require.NoError(t, err)
-	require.Equal(t, "open", task.GetString("board_state"))
-	require.Empty(t, task.GetString("claim_session"))
-	require.Equal(t, 3, task.GetInt("revision"))
 	var outbox int
 	require.NoError(t, a.app.DB().NewQuery(`SELECT count(*) FROM mm_directory_outbox WHERE kind='member_removed' AND slug='omni' AND user={:user} AND account={:account} AND rev=2`).Bind(dbx.Params{"user": a.user.Id, "account": directoryTestAccount}).Row(&outbox))
 	require.Equal(t, 1, outbox)

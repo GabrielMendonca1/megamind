@@ -4,6 +4,7 @@ package megamind_test
 
 import (
 	"fmt"
+	"strings"
 
 	"testing"
 	"time"
@@ -133,8 +134,7 @@ func TestOmniPersonInboxReassignsUncommittedOffer(t *testing.T) {
 			hello(sessionTwo, false)
 			hello(chatSessionEnzoNew, true)
 			if scenario == "pre-migration" {
-				_, err := a.app.DB().NewQuery("DELETE FROM mm_person_inbox").Execute()
-				require.NoError(t, err)
+				// (The old offer row this scenario deleted does not exist: the lease alone holds the item.)
 				require.Empty(t, read(chatSessionEnzoNew)["items"])
 				require.Equal(t, "committed", ack(sessionTwo, first))
 				return
@@ -142,7 +142,7 @@ func TestOmniPersonInboxReassignsUncommittedOffer(t *testing.T) {
 			if scenario == "closed" {
 				a.tool(t, receiver, "bye", map[string]any{"session_id": sessionTwo, "summary": "Closed pane"})
 			} else {
-				_, err := a.app.DB().NewQuery("UPDATE mm_inbox_intake SET expires_at = '2000-01-01 00:00:00.000Z'").Execute()
+				_, err := a.app.DB().NewQuery("UPDATE receipts SET lease_until = '2000-01-01 00:00:00.000Z'").Execute()
 				require.NoError(t, err)
 			}
 			second := read(chatSessionEnzoNew)
@@ -169,7 +169,6 @@ func TestOmniPersonInboxHiddenRequestReplyStaysPrivate(t *testing.T) {
 		a.tool(t, sender, "get_status", map[string]any{"session_id": sessionOne}),
 		a.tool(t, sender, "read_inbox", map[string]any{"session_id": sessionOne}),
 		omniJSON(t, a.request("GET", "/api/omni/me/requests?box=outbox", a.token, nil), 200),
-		omniJSON(t, a.request("GET", "/api/collections/mm_requests/records/"+req["id"].(string), a.token, nil), 200),
 	} {
 		require.NotContains(t, fmt.Sprint(view), sessionTwo)
 		require.Contains(t, fmt.Sprint(view), "Working on it")
@@ -185,7 +184,7 @@ func TestOmniPersonInboxRenewedRequestDeadlineIsFixedAndProjected(t *testing.T) 
 	req := a.tool(t, sender, "delegate_task", map[string]any{"session_id": sessionOne, "to": "@ttl", "title": "Review fixture", "body": "Check deadline", "request_id": requestIDOne})
 	omniHello(t, a, receiver, map[string]any{"session_id": sessionTwo, "label": "Recipient pane", "agent_protocol": "v7"})
 	for i := 0; i < 2; i++ {
-		_, err := a.app.DB().NewQuery("UPDATE mm_requests SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": req["id"]}).Execute()
+		_, err := a.app.DB().NewQuery("UPDATE items SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": req["id"]}).Execute()
 		require.NoError(t, err)
 		batch := a.tool(t, receiver, "read_inbox", map[string]any{"session_id": sessionTwo})
 		require.Len(t, batch["items"], 1)
@@ -204,9 +203,24 @@ func TestOmniPersonInboxOfflineCountCap(t *testing.T) {
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
 	posted := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@capacity", "body": "Pending item", "request_id": requestIDTwo})
 	// Fill the persisted wake backlog without tripping the independent sender rate limit.
+	var columns []string
+	require.NoError(t, a.app.DB().NewQuery("SELECT name FROM pragma_table_info('items')").Column(&columns))
+	copied := []string{}
+	for _, c := range columns {
+		switch c {
+		case "id":
+			copied = append(copied, "printf('wake%011d',x)")
+		case "client_id":
+			copied = append(copied, "printf('wake-%d',x)")
+		default:
+			copied = append(copied, c)
+		}
+	}
 	_, err := a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 99)
- INSERT INTO mm_chat_wakes(id,message,session,device,recipient,explicit,created)
- SELECT printf('wake%011d',x),w.message,w.session,w.device,w.recipient,w.explicit,w.created FROM n,mm_chat_wakes w WHERE w.message={:id}`).Bind(dbx.Params{"id": posted["id"]}).Execute()
+ INSERT INTO items(` + strings.Join(columns, ",") + `) SELECT ` + strings.Join(copied, ",") + ` FROM n,items WHERE id={:id}`).Bind(dbx.Params{"id": posted["id"]}).Execute()
+	require.NoError(t, err)
+	_, err = a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 99)
+ INSERT INTO receipts(item,person,session) SELECT printf('wake%011d',x),person,session FROM n,receipts WHERE item={:id}`).Bind(dbx.Params{"id": posted["id"]}).Execute()
 	require.NoError(t, err)
 
 	args := map[string]any{"from_session": sessionOne, "to": "actor:pb:" + owner.Id, "body": "One too many", "request_id": requestIDOne}
@@ -219,7 +233,7 @@ func TestOmniPersonInboxOfflineByteCapCountsAttachmentMetadata(t *testing.T) {
 	owner, _, _ := omniChatPartner(t, a, "bytes@example.com", "byte-cap", "Recipient laptop")
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
 	posted := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@byte-cap", "body": "Pending file", "request_id": requestIDTwo})
-	_, err := a.app.DB().NewQuery(`UPDATE mm_chat_messages SET attachments_meta = '[{"size":67108864}]' WHERE id = {:id}`).Bind(dbx.Params{"id": posted["id"]}).Execute()
+	_, err := a.app.DB().NewQuery(`UPDATE items SET attachments_meta = '[{"size":67108864}]' WHERE id = {:id}`).Bind(dbx.Params{"id": posted["id"]}).Execute()
 	require.NoError(t, err)
 	args := map[string]any{"from_session": sessionOne, "to": "actor:pb:" + owner.Id, "body": "Over byte quota", "request_id": requestIDOne}
 	require.Equal(t, "rate_limited", a.toolError(t, sender, "send_message", args))

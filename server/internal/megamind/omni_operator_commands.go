@@ -456,22 +456,6 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 		}
 		for _, r := range rs {
 			args := omniCommandJSON(r, "args")
-			// A queued auto-open for a Task of another user's private room
-			// (assigned before private rooms were owner-only) is cancelled.
-			if item := omniArgString(args, "inbox_item"); item != "" {
-				hidden, err := omniTaskRoomHidden(tx, item, user.Id)
-				if err != nil {
-					return err
-				}
-				if hidden {
-					r.Set("status", "cancelled")
-					r.Set("acked_at", at)
-					if err := tx.Save(r); err != nil {
-						return err
-					}
-					continue
-				}
-			}
 			if r.GetString("kind") == "open" {
 				// Keep even already queued commands safe if the desktop downgraded.
 				if args["worktree"] != nil && !slices.Contains(features, omniOpenWorktreeFeature) {
@@ -711,9 +695,9 @@ func omniOpenOrigin(app core.App, owner, session string) string {
 	return origin
 }
 
-func omniControlCommands(s omniScope, session string, now time.Time, limit int, page *omniInboxKey) ([]*core.Record, error) {
+func omniControlCommands(s omniScope, session string, now time.Time, limit int) ([]*core.Record, error) {
 	p := dbx.Params{"a": s.user.Id, "d": s.device.Id, "s": session, "now": omniDate(now)}
-	filter := "actor = {:a} AND device = {:d} AND session_id = {:s} AND kind IN ('close','transcript') AND status IN ('queued','running') AND expires_at > {:now} AND acked_at = ''" + page.predicate("created", "id", "control", p)
+	filter := "actor = {:a} AND device = {:d} AND session_id = {:s} AND kind IN ('close','transcript') AND status IN ('queued','running') AND expires_at > {:now} AND acked_at = ''"
 	var rows []*core.Record
 	err := s.app.RecordQuery(omniCommands).Where(dbx.NewExp(filter, p)).OrderBy("created", "id").Limit(int64(limit)).All(&rows)
 	return rows, err

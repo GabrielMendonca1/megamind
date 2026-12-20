@@ -115,7 +115,7 @@ func TestOmniPrivateRoomLookupFailsClosed(t *testing.T) {
 	_, restore := a.app.DB().NewQuery("ALTER TABLE mm_projects_unavailable RENAME TO mm_projects").Execute()
 	require.NoError(t, restore)
 	require.Equal(t, "upstream_unavailable", code, "posted on %q", channel)
-	count, err := a.app.CountRecords("mm_chat_messages", dbx.HashExp{"body": "unrouted post"})
+	count, err := a.app.CountRecords("items", dbx.HashExp{"body": "unrouted post"})
 	require.NoError(t, err)
 	require.Zero(t, count)
 }
@@ -311,11 +311,11 @@ func TestOmniPrivateRoomRepairKeepsThreadOwner(t *testing.T) {
 	bTop := legacyChatRow(t, a, b, "", "b-hidden-top", map[string]any{"private_session": omniUUIDn(9802)})
 	require.NoError(t, megamind.RepairPrivateRoomChannels(a.app))
 	for _, id := range []string{root.Id, hiddenReply.Id, followUp.Id} {
-		r, err := a.app.FindRecordById("mm_chat_messages", id)
+		r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 		require.NoError(t, err)
 		require.Equal(t, "private:"+a.user.Id+":"+megamind.SmokeRoom, r.GetString("channel"), id)
 	}
-	r, err := a.app.FindRecordById("mm_chat_messages", bTop.Id)
+	r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", bTop.Id)
 	require.NoError(t, err)
 	require.Equal(t, "private:"+b.Id+":b-private", r.GetString("channel"))
 }
@@ -370,20 +370,20 @@ func TestOmniPrivateRoomRepairHiddenReplyOfExpiredParent(t *testing.T) {
 
 	channel := "private:" + a.user.Id + ":" + megamind.SmokeRoom
 	for _, id := range []string{hiddenReply.Id, threadOnly.Id, followUp.Id, chained.Id} {
-		r, err := a.app.FindRecordById("mm_chat_messages", id)
+		r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 		require.NoError(t, err)
 		require.Equal(t, channel, r.GetString("channel"), id)
 		require.Equal(t, a.user.Id, r.GetString("member_a"))
 		require.Equal(t, a.user.Id, r.GetString("member_b"))
 	}
-	r, err := a.app.FindRecordById("mm_chat_messages", memberHidden.Id)
+	r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", memberHidden.Id)
 	require.NoError(t, err)
 	require.Equal(t, "quarantine:private-room", r.GetString("channel"))
 	require.Empty(t, r.GetString("member_a"))
 	require.Empty(t, r.GetString("member_b"))
 	// A browser reply carries no sign of the room it answered.
 	for _, id := range []string{browser.Id, team.Id, teamHidden.Id, teamBrowser.Id, teamChained.Id, teamMemberHidden.Id} {
-		r, err := a.app.FindRecordById("mm_chat_messages", id)
+		r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 		require.NoError(t, err)
 		require.Equal(t, megamind.Tenant(), r.GetString("channel"), id)
 	}
@@ -448,12 +448,12 @@ func TestOmniPrivateRoomRepairConflictingOwners(t *testing.T) {
 				bRoot.Id: "private:" + b.Id + ":b-private",
 				aRoot.Id: "private:" + a.user.Id + ":" + megamind.SmokeRoom,
 			} {
-				r, err := a.app.FindRecordById("mm_chat_messages", id)
+				r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 				require.NoError(t, err)
 				require.Equal(t, channel, r.GetString("channel"))
 			}
 			for _, id := range []string{crossed.Id, crossedFollowUp.Id} {
-				r, err := a.app.FindRecordById("mm_chat_messages", id)
+				r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 				require.NoError(t, err)
 				require.Equal(t, "quarantine:private-room", r.GetString("channel"), id)
 				require.NotEqual(t, megamind.Tenant(), r.GetString("channel"))

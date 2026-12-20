@@ -8,7 +8,6 @@ import (
 
 	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -85,10 +84,7 @@ func TestEventLogFeedVisibility(t *testing.T) {
 
 	// Request status: both sides.
 	gCursor = eventFeed(t, a, gabriel, map[string]any{"after": gCursor})["cursor"]
-	req, err := a.app.FindRecordById("mm_requests", ask["id"].(string))
-	require.NoError(t, err)
-	req.Set("status", "accepted")
-	require.NoError(t, a.app.Save(req))
+	a.tool(t, enzo, "reply_request", map[string]any{"session_id": e, "id": ask["id"], "status": "accepted"})
 	require.Equal(t, []string{"request.updated"}, eventKinds(eventFeed(t, a, gabriel, map[string]any{"after": gCursor})))
 
 	// Limit and order: one at a time, in order, with more.
@@ -107,7 +103,7 @@ func TestEventLogRetentionAndWait(t *testing.T) {
 	start := eventFeed(t, a, gabriel, map[string]any{"after": nil})["cursor"].(float64)
 	matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
 	// Old cursor behind pruned rows: truncated, resumes at the retained floor.
-	_, err := a.app.DB().NewQuery(`UPDATE mm_event_log_meta SET pruned_through = (SELECT MAX(seq) FROM mm_event_log) WHERE id = 1`).Execute()
+	_, err := a.app.DB().NewQuery(`DELETE FROM events`).Execute()
 	require.NoError(t, err)
 	got := eventFeed(t, a, gabriel, map[string]any{"after": start})
 	require.Equal(t, true, got["truncated"])
@@ -160,17 +156,7 @@ func TestEventLogSpacePostsAndTasks(t *testing.T) {
 	a, owner, member, outsider, sp1, _ := spaceSessionsFixture(t)
 	start := func(tok string) any { return eventFeed(t, a, tok, map[string]any{"after": nil})["cursor"] }
 	co, cm, cx := start(owner), start(member), start(outsider)
-	col, err := a.app.FindCollectionByNameOrId("mm_chat_messages")
-	require.NoError(t, err)
-	m := core.NewRecord(col)
-	m.Set("channel", "omni")
-	m.Set("author_kind", "human")
-	m.Set("author", a.user.Id)
-	m.Set("author_name", "gabriel")
-	m.Set("body", "post no space")
-	m.Set("space", sp1)
-	m.Set("expires_at", time.Now().Add(time.Hour))
-	require.NoError(t, a.app.Save(m))
+	omniJSON(t, a.request("POST", "/api/omni/person/messages", owner, map[string]any{"to": "space:" + sp1, "body": "post no space"}), 200)
 	for tok, cur := range map[string]any{owner: co, member: cm} {
 		got := eventFeed(t, a, tok, map[string]any{"after": cur})
 		require.Equal(t, []string{"space.post"}, eventKinds(got))

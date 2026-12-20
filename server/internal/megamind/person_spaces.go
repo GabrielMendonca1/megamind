@@ -214,8 +214,8 @@ func spaceLastActive(app core.App, rows []*core.Record) (map[string]time.Time, e
 		At  string `db:"at"`
 	}
 	var messages, sessions []stamp
-	if err := app.DB().Select("channel AS k", "MAX(created) AS at").From("mm_chat_messages").
-		Where(dbx.In("channel", channels...)).GroupBy("channel").All(&messages); err != nil {
+	if err := app.DB().Select("place AS k", "MAX(created) AS at").From(omniItems).
+		Where(dbx.In("place", channels...)).GroupBy("place").All(&messages); err != nil {
 		return nil, err
 	}
 	if err := app.DB().Select("space AS k", "MAX(last_seen) AS at").From("mm_agents").
@@ -290,6 +290,10 @@ func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, 
 			case "delete":
 				if r.GetString("owner") != s.user.Id {
 					return omniFail("forbidden")
+				}
+				// The Space's posts go with it.
+				if err := itemsDeletePlace(tx, "space:"+r.Id); err != nil {
+					return err
 				}
 				return tx.Delete(r)
 			case "rename":

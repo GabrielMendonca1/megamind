@@ -87,7 +87,7 @@ func TestOmniHTTPErrorEnvelope(t *testing.T) {
 			// The signed control plane still expects a string at error.
 			require.Equal(t, "bad_signature", omniJSON(t, a.request("POST", "/api/"+tenant+"/directory/deregister", "", nil), 401)["error"])
 			// PocketBase rejects a declared body larger than its limit before the handler runs.
-			req := httptest.NewRequest("POST", "https://mainframe.example/api/"+tenant+"/compose", strings.NewReader("{}"))
+			req := httptest.NewRequest("POST", "https://mainframe.example/api/"+tenant+"/me/requests/abcdefghijklmno/reply", strings.NewReader("{}"))
 			req.ContentLength = apis.DefaultMaxBodySize + 1
 			rec := httptest.NewRecorder()
 			a.mux.ServeHTTP(rec, req)

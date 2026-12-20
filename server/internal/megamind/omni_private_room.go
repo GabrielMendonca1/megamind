@@ -52,64 +52,10 @@ func omniPrivateRoomChannelParts(channel string) (owner, room string, ok bool) {
 	return owner, room, true
 }
 
-// omniPrivateRoomOfChannel returns the private room whose channel holds a
-// chat message (false for any other record or channel).
-func omniPrivateRoomOfChannel(r *core.Record) (string, bool) {
-	if r.Collection().Name != "mm_chat_messages" {
-		return "", false
-	}
-	_, room, ok := omniPrivateRoomChannelParts(r.GetString("channel"))
-	return room, ok
-}
-
-// omniChatMessageVisible enforces both channel membership and private-room
-// ownership (including legacy private-room rows stored on the group channel).
-func omniChatMessageVisible(app core.App, message *core.Record, userID string) bool {
-	if message == nil || !omniChatChannelMember(message, userID) {
-		return false
-	}
-	if room := message.GetString("room_id"); room != "" {
-		ok, err := omniRoomFollowable(app, room, userID)
-		if err != nil || !ok {
-			return false
-		}
-	}
-	return true
-}
-
 // omniHiddenPrivateRoomsSQL returns a SQL subquery matching keys of private
 // rooms not owned by the caller bound at userParam.
 func omniHiddenPrivateRoomsSQL(userParam string) string {
 	return "SELECT key FROM mm_projects WHERE private_owner != '' AND private_owner != {:" + userParam + "}"
-}
-
-// omniVisibleTaskRoomSQL matches tasks whose room the user bound at userParam
-// may see (no room, a catalog room or the user's own private room).
-func omniVisibleTaskRoomSQL(userParam string) string {
-	return "(room_id = '' OR room_id NOT IN (" + omniHiddenPrivateRoomsSQL(userParam) + "))"
-}
-
-// omniTaskRoomHidden reports whether item is a Task in a private room that
-// user does not own; such a Task never opens a session for that user.
-func omniTaskRoomHidden(app core.App, item, user string) (bool, error) {
-	var hidden bool
-	err := app.DB().NewQuery(`SELECT EXISTS (SELECT 1 FROM mm_requests r JOIN mm_projects p ON p.key = r.room_id
-  WHERE r.id = {:item} AND r.board_state != '' AND r.room_id != '' AND p.private_owner != '' AND p.private_owner != {:user})`).
-		Bind(dbx.Params{"item": item, "user": user}).Row(&hidden)
-	return hidden, err
-}
-
-// omniV7RoomFor is omniV7Room for a caller: another user's private room does
-// not exist for them.
-func omniV7RoomFor(s omniScope, id string) (*core.Record, *omniFailure) {
-	r, f := omniV7Room(s.app, id)
-	if f != nil {
-		return nil, f
-	}
-	if s.user == nil || !omniRoomVisible(r, s.user.Id) {
-		return nil, omniFail("not_found")
-	}
-	return r, nil
 }
 
 // omniRoomListFilter hides other users' private rooms from room listings.
@@ -179,7 +125,7 @@ func omniHiddenRoomsFilter(app core.App, user string, params dbx.Params) string 
 	for i, r := range rows {
 		name := "hiddenRoom" + strconv.Itoa(i)
 		params[name] = r.GetString("key")
-		out += " && room_id != {:" + name + "}"
+		out += " && data.room_id != {:" + name + "}"
 	}
 	return out
 }

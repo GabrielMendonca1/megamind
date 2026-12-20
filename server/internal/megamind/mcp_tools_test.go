@@ -53,7 +53,7 @@ func hubText(t *testing.T, res map[string]any) (string, bool) {
 func (a *omniTestAPI) rows(t *testing.T) int {
 	t.Helper()
 	n := 0
-	for _, c := range []string{"mm_messages", "mm_requests", "mm_board", "mm_claims", "mm_device_commands", "mm_operator_audit", "mm_agents"} {
+	for _, c := range []string{"items", "mm_board", "mm_claims", "mm_device_commands", "mm_operator_audit", "mm_agents"} {
 		var count int
 		require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM "+c).Row(&count))
 		n += count

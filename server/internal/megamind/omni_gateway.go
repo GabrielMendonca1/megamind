@@ -2,7 +2,6 @@ package megamind
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -564,22 +562,7 @@ type omniRPC struct {
 }
 
 func RegisterRoutes(se *core.ServeEvent) {
-	se.App.OnRecordEnrich("mm_requests", "mm_handoffs", "mm_messages").BindFunc(func(e *core.RecordEnrichEvent) error {
-		viewer := ""
-		if e.RequestInfo != nil && e.RequestInfo.Auth != nil {
-			viewer = e.RequestInfo.Auth.Id
-		}
-		for _, field := range []string{"handled_by_session", "inbox_handled_by_session", "from_session", "claim_session", "session"} {
-			if id := e.Record.GetString(field); id != "" && omniVisibleRequestSession(e.App, id, viewer) == "" {
-				e.Record.Hide(field)
-			}
-		}
-		if e.Record.Collection().Name == "mm_messages" && e.Record.GetString("to_kind") == "session" &&
-			omniVisibleRequestSession(e.App, e.Record.GetString("to_value"), viewer) == "" {
-			e.Record.Hide("to_value")
-		}
-		return e.Next()
-	})
+
 	se.Router.BindFunc(directoryDisabledMiddleware)
 	g := se.Router.Group(companyAPIPrefix())
 	bindOmniHTTPErrorEnvelope(g)
@@ -628,8 +611,7 @@ func RegisterRoutes(se *core.ServeEvent) {
 	devices := newOmniDevices()
 	events := newOmniEvents()
 	events.bind(se.App)
-	omniEventsBus = events
-	eventLog.bind(se.App)
+	omniEventsBind(se.App)
 	omniWakeBind(se.App)
 	directoryRegister(g, events)
 	registerCompanyProjects(se.App, g)
@@ -651,13 +633,13 @@ func RegisterRoutes(se *core.ServeEvent) {
 	g.POST("/telemetry", newOmniTelemetry().ingest)
 	registerOmniDesktopRoutes(se)
 	g.GET("/events", events.stream)
-	g.GET("/inbox", devices.inbox)
+
 	g.GET("/me/requests", omniUserRequestsList)
 	g.POST("/me/requests/{id}/reply", omniUserRequestReply)
 	g.POST("/projects/sync", omniProjectsSyncRoute)
 	// Unbound from the default body limit: the multipart branch streams files
 	// and enforces omniChatUploadLimit itself (the group middleware above).
-	g.POST("/compose", omniV7ComposerRoute)
+
 	g.POST("/chat", omniChatPostRoute).Unbind(apis.DefaultBodyLimitMiddlewareId)
 	registerPersonRoutes(g.Group("/person"))
 	g.GET("/chat/channels", omniChatChannelsRoute)
@@ -665,9 +647,9 @@ func RegisterRoutes(se *core.ServeEvent) {
 	g.GET("/sessions/{session_id}/history", omniSessionHistoryRoute)
 	g.GET("/chat/{message_id}/attachments/{name}", omniChatAttachmentRoute)
 	g.POST("/send", omniAttachmentSendRoute).Unbind(apis.DefaultBodyLimitMiddlewareId)
-	g.GET("/messages/{id}/attachments/{name}", omniDirectAttachmentRoute("mm_messages"))
-	g.GET("/requests/{id}/attachments/{name}", omniDirectAttachmentRoute("mm_requests"))
-	g.POST("/approvals/{id}/decide", omniApprovalDecide)
+	g.GET("/messages/{id}/attachments/{name}", omniDirectAttachmentRoute(itemMessage))
+	g.GET("/requests/{id}/attachments/{name}", omniDirectAttachmentRoute(itemAsk))
+
 	g.POST("/devices/enrollments", devices.start)
 	g.POST("/devices/enrollments/{id}/poll", devices.poll)
 	for _, action := range []string{"inspect", "approve", "deny"} {
@@ -689,128 +671,8 @@ func RegisterRoutes(se *core.ServeEvent) {
 	g.POST("/devices/rotate", devices.rotate)
 }
 
-// POST /api/omni/approvals/{id}/decide remains for compatibility. Approvals
-// are disabled: a valid human decision always conflicts, even for legacy rows.
-func omniApprovalDecide(e *core.RequestEvent) error {
-	user, f := omniBrowserUser(e)
-	if f != nil {
-		return omniWriteError(e, f)
-	}
-	var input struct {
-		Decision string `json:"decision"`
-		Note     string `json:"note,omitempty"`
-		Confirm  bool   `json:"confirm"`
-	}
-	if omniDecode(e, &input) != nil || !input.Confirm || utf8.RuneCountInString(input.Note) > 500 ||
-		(input.Decision != "approved" && input.Decision != "denied") {
-		return omniError(e, "invalid_request")
-	}
-	if role := user.GetString("role"); role != "admin" && role != "user" {
-		return omniError(e, "forbidden")
-	}
-	if _, err := e.App.FindRecordById("mm_approvals", e.Request.PathValue("id")); err != nil {
-		return omniError(e, "not_found")
-	}
-	return omniError(e, "conflict")
-}
-
 func omniEnrollmentCleanup(app core.App) {
 	if err := omniCleanup(app); err != nil {
 		app.Logger().Warn("omni enrollment cleanup failed", "error", err)
 	}
-}
-
-func omniExpireRequests(app core.App, now time.Time) {
-	var ids []string
-	err := app.DB().Select("id").From("mm_requests").
-		Where(dbx.In("status", "sent", "accepted", "in_progress")).
-		AndWhere(dbx.NewExp(`(board_state = '' AND expires_at <= {:now} AND NOT (`+omniPersonPendingRequestSQL+`)) OR (created <= {:cutoff} AND to_kind = 'actor' AND to_value != 'unassigned' AND acked_at = '' AND (board_state = 'open' OR (board_state = '' AND `+omniPersonPendingRequestSQL+`)))`, dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))})).
-		OrderBy("expires_at").Limit(200).Column(&ids)
-	if err != nil {
-		app.Logger().Warn("omni expiry lookup failed", "collection", "mm_requests", "error", err)
-		return
-	}
-	for _, id := range ids {
-		// Recheck under the same write transaction boundary as reply, without
-		// keeping the writer locked across the whole sweep.
-		if err := app.RunInTransaction(func(tx core.App) error {
-			r, err := tx.FindRecordById("mm_requests", id)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			aged := omniPersonHoldElapsed(r, now) && (omniPendingPersonRequest(r) && r.GetString("board_state") == "" || r.GetString("board_state") == "open" && r.GetString("to_value") != "unassigned")
-			if !aged && (r.GetString("board_state") != "" || omniPendingPersonRequest(r) || len(omniRequestTransitions[r.GetString("status")]) == 0 || r.GetDateTime("expires_at").Time().After(now)) {
-				return nil
-			}
-			r.Set("status", "expired")
-			if aged {
-				r.Set("expires_at", now)
-				if r.GetString("board_state") == "open" {
-					r.Set("board_state", "expired")
-				}
-			}
-			r.Set("updated_at", now)
-			return tx.Save(r)
-		}); err != nil {
-			app.Logger().Warn("omni request expiry failed", "id", id, "error", err)
-		}
-	}
-}
-
-// omniExpire closes the deadlines of approvals and requests. Both writes go
-// through the record hooks, so the waiting agents get an SSE event.
-func omniExpire(app core.App) {
-	now := time.Now()
-	approvals, err := app.FindRecordsByFilter("mm_approvals", "status = 'pending' && expires_at <= {:now}", "expires_at", 200, 0, dbx.Params{"now": omniDate(now)})
-	if err != nil {
-		app.Logger().Warn("omni expiry lookup failed", "collection", "mm_approvals", "error", err)
-	}
-	for _, r := range approvals {
-		r.Set("status", "expired")
-		if err := app.Save(r); err != nil {
-			app.Logger().Warn("omni expiry save failed", "collection", "mm_approvals", "id", r.Id, "error", err)
-		}
-	}
-	omniExpireRequests(app, now)
-	// Close stale presence without deleting session identities or history. The
-	// cutoff is part of the update so a concurrent heartbeat is not closed.
-	const sessionTTL = 24 * time.Hour
-	if err := app.RunInTransaction(func(tx core.App) error {
-		p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-sessionTTL))}
-		var sessions []string
-		if err := tx.DB().NewQuery(`SELECT DISTINCT claim_session FROM mm_requests WHERE board_state = 'claimed'
-    AND claim_session IN (SELECT session_id FROM mm_agents WHERE closed = true OR last_seen <= {:cutoff})`).Bind(p).Column(&sessions); err != nil {
-			return err
-		}
-		if _, err := tx.DB().NewQuery("UPDATE mm_agents SET closed = TRUE, status_since = {:now}, work = NULL WHERE closed = FALSE AND last_seen <= {:cutoff}").Bind(p).Execute(); err != nil {
-			return err
-		}
-		for _, session := range sessions {
-			if err := omniReleaseTaskClaims(tx, session, now); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		app.Logger().Warn("omni session expiry failed", "error", err)
-	}
-
-	// Delivered conversations and old handoffs retain their existing TTLs.
-	prune := func(table, field string, cutoff time.Time) {
-		if _, err := app.DB().NewQuery("DELETE FROM " + table + " WHERE " + field + " <= {:cutoff}").Bind(dbx.Params{"cutoff": omniDate(cutoff)}).Execute(); err != nil {
-			app.Logger().Warn("omni expiry delete failed", "collection", table, "error", err)
-		}
-	}
-	omniExpireDirectAttachments(app, now)
-	if _, err := app.DB().NewQuery(`DELETE FROM mm_messages WHERE ((expires_at <= {:now} AND NOT (to_kind = 'actor' AND acked_at = '')) OR (created <= {:cutoff} AND to_kind = 'actor' AND acked_at = '')) AND (attachments IS NULL OR attachments = '' OR attachments = '[]')`).Bind(dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))}).Execute(); err != nil {
-		app.Logger().Warn("omni expiry delete failed", "collection", "mm_messages", "error", err)
-	}
-	omniChatExpire(app)
-	omniPrunePersonOffers(app)
-	omniPruneDesktopNotifications(app, now)
-	stale := now.Add(-30 * 24 * time.Hour)
-	prune("mm_handoffs", "created_at", stale)
 }

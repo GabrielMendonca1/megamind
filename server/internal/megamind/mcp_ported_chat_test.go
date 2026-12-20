@@ -15,7 +15,6 @@ import (
 
 	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,14 +57,14 @@ func TestPortedChatChannelsAndWakes(t *testing.T) {
 	// not the newer one in pi.
 	dm := a.send(t, tokenOne, sessionOne, map[string]any{"to": "@enzo", "body": "preciso do teu review no dispatcher", "request_id": requestIDTwo})
 	require.Equal(t, []string{chatSessionEnzoOld}, woke(dm))
-	dmRecord, err := a.app.FindRecordById("mm_chat_messages", dm["id"].(string))
+	dmRecord, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", dm["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, "dm:"+min(a.user.Id, enzo.Id)+":"+max(a.user.Id, enzo.Id), dmRecord.GetString("channel"))
 
 	// A mention in the channel wakes the mentioned person's session there.
 	mention := a.send(t, tokenOne, sessionOne, map[string]any{"to": "#omni", "body": "@enzo-pi olha o deploy, cc @omni-user", "request_id": omniUUIDn(11)})
 	require.Equal(t, []string{chatSessionEnzoOld}, woke(mention))
-	message, err := a.app.FindRecordById("mm_chat_messages", mention["id"].(string))
+	message, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", mention["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, `["enzo","omni-user"]`, message.GetString("mentions"))
 	person := a.send(t, tokenOne, sessionOne, map[string]any{"to": "#omni", "body": "@enzo quando puder", "request_id": omniUUIDn(12)})
@@ -105,22 +104,11 @@ func TestPortedChatChannelsAndWakes(t *testing.T) {
 	require.Len(t, people["enzo"]["sessions"], 2)
 	require.Contains(t, people, "omni-user")
 
-	// Collection rules: the group is readable by every partner, a DM only by
-	// the two sides of it.
-	listed := omniJSON(t, a.request("GET", "/api/collections/mm_chat_messages/records", enzoToken, nil), 200)
-	require.EqualValues(t, 6, listed["totalItems"])
-	outsider, _, _ := omniChatPartner(t, a, "daniel@example.com", "daniel", "Daniel laptop")
-	outsiderToken, err := outsider.NewAuthToken()
-	require.NoError(t, err)
-	outside := omniJSON(t, a.request("GET", "/api/collections/mm_chat_messages/records", outsiderToken, nil), 200)
-	require.EqualValues(t, 4, outside["totalItems"]) // only the omni channel
-	for _, item := range outside["items"].([]any) {
-		require.Equal(t, "omni", item.(map[string]any)["channel"])
-	}
-	require.Equal(t, 404, a.request("GET", "/api/collections/mm_chat_messages/records/"+dm["id"].(string), outsiderToken, nil).Code)
-	require.Equal(t, 200, a.request("GET", "/api/collections/mm_chat_messages/records/"+dm["id"].(string), enzoToken, nil).Code)
-	// Wakes are never exposed by the PB API.
-	require.Equal(t, 403, a.request("GET", "/api/collections/mm_chat_wakes/records", a.token, nil).Code)
+	// Items are never served by the raw collection API: posts are read
+	// through the conversation tools and the person routes, which check
+	// membership.
+	require.Equal(t, 403, a.request("GET", "/api/collections/items/records", enzoToken, nil).Code)
+	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+dm["id"].(string), enzoToken, nil).Code)
 }
 
 // The desktop app is the person, never an agent: only its presence, no
@@ -241,47 +229,20 @@ func TestPortedChatDMMembersAndRerun(t *testing.T) {
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
-	enzo, enzoToken, _ := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
-	outsider, _, _ := omniChatPartner(t, a, "daniel@example.com", "daniel", "Daniel laptop")
-	outsiderToken, err := outsider.NewAuthToken()
-	require.NoError(t, err)
+	enzo, _, _ := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
 	memberA, memberB := min(a.user.Id, enzo.Id), max(a.user.Id, enzo.Id)
 
 	dm := a.send(t, token, sessionOne, map[string]any{"to": "@enzo", "body": "no privado", "request_id": requestIDOne})
 	group := a.send(t, token, sessionOne, map[string]any{"to": "#omni", "body": "no grupo", "request_id": requestIDTwo})
-	record, err := a.app.FindRecordById("mm_chat_messages", dm["id"].(string))
+	record, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", dm["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, memberA, record.GetString("member_a"))
 	require.Equal(t, memberB, record.GetString("member_b"))
-	groupRecord, err := a.app.FindRecordById("mm_chat_messages", group["id"].(string))
+	groupRecord, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", group["id"].(string))
 	require.NoError(t, err)
 	require.Empty(t, groupRecord.GetString("member_a"))
 	require.Empty(t, groupRecord.GetString("member_b"))
 
-	messages, err := a.app.FindCollectionByNameOrId("mm_chat_messages")
-	require.NoError(t, err)
-	legacy := core.NewRecord(messages)
-	legacy.Set("channel", "dm:"+memberA+":"+memberB)
-	legacy.Set("author_kind", "human")
-	legacy.Set("author", a.user.Id)
-	legacy.Set("body", "linha antiga")
-	legacy.Set("expires_at", time.Now().Add(time.Hour))
-	require.NoError(t, a.app.Save(legacy))
-	require.Equal(t, 404, a.request("GET", "/api/collections/mm_chat_messages/records/"+legacy.Id, enzoToken, nil).Code)
-
-	omniRunMigration(t, a, "omni_megamind_chat.go")
-	omniRunMigration(t, a, "omni_megamind_chat_dm_members.go")
-	backfilled, err := a.app.FindRecordById("mm_chat_messages", legacy.Id)
-	require.NoError(t, err)
-	require.Equal(t, memberA, backfilled.GetString("member_a"))
-	require.Equal(t, memberB, backfilled.GetString("member_b"))
-	require.Equal(t, 200, a.request("GET", "/api/collections/mm_chat_messages/records/"+legacy.Id, enzoToken, nil).Code)
-	require.Equal(t, 404, a.request("GET", "/api/collections/mm_chat_messages/records/"+legacy.Id, outsiderToken, nil).Code)
-	total, err := a.app.CountRecords("mm_chat_messages")
-	require.NoError(t, err)
-	require.EqualValues(t, 3, total)
-	listed := omniJSON(t, a.request("GET", "/api/collections/mm_chat_messages/records", outsiderToken, nil), 200)
-	require.EqualValues(t, 1, listed["totalItems"]) // only the group channel
 }
 
 // A handled DM expires on its date with its wakes; an unread one outlives
@@ -296,31 +257,31 @@ func TestPortedChatExpiry(t *testing.T) {
 	posted := a.send(t, token, sessionOne, map[string]any{"to": "@enzo", "body": "mensagem antiga", "request_id": requestIDOne})
 	require.Len(t, a.take(t, enzoCredential, chatSessionEnzoNew), 1)
 
-	message, err := a.app.FindRecordById("mm_chat_messages", posted["id"].(string))
+	message, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", posted["id"].(string))
 	require.NoError(t, err)
 	require.WithinDuration(t, time.Now().Add(90*24*time.Hour), message.GetDateTime("expires_at").Time(), time.Minute)
-	message.Set("expires_at", time.Now().Add(-time.Minute))
-	require.NoError(t, a.app.Save(message))
-	megamind.OmniExpireForTest(a.app)
-	_, err = a.app.FindRecordById("mm_chat_messages", message.Id)
-	require.Error(t, err)
-	wakes, err := a.app.CountRecords("mm_chat_wakes")
+	_, err = a.app.DB().NewQuery("UPDATE items SET expires_at = {:at} WHERE id = {:id}").Bind(dbx.Params{"at": time.Now().Add(-time.Minute).UTC().Format("2006-01-02 15:04:05.000Z"), "id": message.Id}).Execute()
 	require.NoError(t, err)
-	require.EqualValues(t, 0, wakes)
+	megamind.OmniExpireForTest(a.app)
+	_, err = megamind.LegacyRecordForTest(a.app, "mm_chat_messages", message.Id)
+	require.Error(t, err)
+	var wakes int
+	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM receipts WHERE item = {:id}").Bind(dbx.Params{"id": message.Id}).Row(&wakes))
+	require.Zero(t, wakes)
 
 	// Unread and old: the wake goes, the DM stays.
 	a.tool(t, enzoCredential, "bye", map[string]any{"session_id": chatSessionEnzoNew, "summary": "done"})
 	unread := a.send(t, token, sessionOne, map[string]any{"to": "@enzo", "body": "nunca lida", "request_id": requestIDTwo})
 	id := unread["id"].(string)
-	_, err = a.app.DB().NewQuery("UPDATE mm_chat_messages SET created = {:old} WHERE id = {:id}").Bind(dbx.Params{
+	_, err = a.app.DB().NewQuery("UPDATE items SET created = {:old} WHERE id = {:id}").Bind(dbx.Params{
 		"old": time.Now().Add(-15 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05.000Z"), "id": id}).Execute()
 	require.NoError(t, err)
 	megamind.OmniExpireForTest(a.app)
-	kept, err := a.app.FindRecordById("mm_chat_messages", id)
+	kept, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 	require.NoError(t, err, "the DM must outlive its unread wake")
 	require.True(t, kept.GetDateTime("expires_at").Time().After(time.Now()))
 	var pending int
-	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM mm_chat_wakes WHERE message = {:id} AND acked_at = ''").Bind(dbx.Params{"id": id}).Row(&pending))
+	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM receipts WHERE item = {:id} AND read_at = ''").Bind(dbx.Params{"id": id}).Row(&pending))
 	require.Zero(t, pending)
 }
 
@@ -430,7 +391,7 @@ func TestPortedChatChannelLastMessage(t *testing.T) {
 
 	second := omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{"channel": "last-author", "body": "same millisecond"}), 200)
 	firstID, secondID := human["message_id"].(string), second["message_id"].(string)
-	_, err := a.app.DB().NewQuery("UPDATE mm_chat_messages SET created = '2026-01-01 00:00:00.000Z' WHERE id IN ({:first}, {:second})").
+	_, err := a.app.DB().NewQuery("UPDATE items SET created = '2026-01-01 00:00:00.000Z' WHERE id IN ({:first}, {:second})").
 		Bind(dbx.Params{"first": firstID, "second": secondID}).Execute()
 	require.NoError(t, err)
 	require.NotEqual(t, firstID, secondID)
@@ -438,7 +399,7 @@ func TestPortedChatChannelLastMessage(t *testing.T) {
 
 	upload := omniJSON(t, a.multipart(t, "/api/omni/chat", a.token, map[string]string{"channel": "omni"},
 		[]omniUploadFile{{field: "attachments", name: "note.txt", mime: "text/plain", data: []byte("note")}}), 200)
-	_, err = a.app.DB().NewQuery("UPDATE mm_chat_messages SET created = {:at} WHERE id = {:id}").
+	_, err = a.app.DB().NewQuery("UPDATE items SET created = {:at} WHERE id = {:id}").
 		Bind(dbx.Params{"at": time.Now().UTC().Add(time.Second).Format("2006-01-02 15:04:05.000Z"), "id": upload["message_id"]}).Execute()
 	require.NoError(t, err)
 	preview := channels()["omni"]["last_message"].(map[string]any)
@@ -528,12 +489,12 @@ func TestPortedCoreSend(t *testing.T) {
 	require.Equal(t, false, direct["held"])
 	require.Equal(t, []string{chatSessionEnzoNew}, woke(direct))
 	ask := send(map[string]any{"to": chatSessionEnzoNew, "body": "Smoke de produção\nroda o smoke", "request_id": omniUUIDn(5), "ask": true})
-	request, err := a.app.FindRecordById("mm_requests", ask["id"].(string))
+	request, err := megamind.LegacyRecordForTest(a.app, "mm_requests", ask["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, "Smoke de produção", request.GetString("title"))
 	require.Equal(t, "sent", request.GetString("status"))
 	toPerson := send(map[string]any{"to": "@enzo", "body": "Push do v6\nbranch feat/v6", "request_id": omniUUIDn(6), "ask": true})
-	personal, err := a.app.FindRecordById("mm_requests", toPerson["id"].(string))
+	personal, err := megamind.LegacyRecordForTest(a.app, "mm_requests", toPerson["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, "Push do v6", personal.GetString("title"))
 	require.Equal(t, enzoUser.Id, personal.GetString("to_owner"))
@@ -555,7 +516,7 @@ func TestPortedChatHandleFallback(t *testing.T) {
 	upper := omniChatUser(t, a, "Bruno@example.com", "")
 	dmChannel := func(other string) string { return "dm:" + min(a.user.Id, other) + ":" + max(a.user.Id, other) }
 	channelOf := func(sent map[string]any) string {
-		r, err := a.app.FindRecordById("mm_chat_messages", sent["id"].(string))
+		r, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", sent["id"].(string))
 		require.NoError(t, err)
 		return r.GetString("channel")
 	}
@@ -652,11 +613,11 @@ func TestPortedSessionHistory(t *testing.T) {
 		id           any
 		at           int
 	}{
-		{"mm_requests", "created", outgoing["id"], 1},
-		{"mm_requests", "created", incoming["id"], 2},
-		{"mm_requests", "updated_at", incoming["id"], 3},
-		{"mm_chat_messages", "created", chat["id"], 4},
-		{"mm_handoffs", "created_at", handoff["id"], 5},
+		{"items", "created", outgoing["id"], 1},
+		{"items", "created", incoming["id"], 2},
+		{"items", "updated", incoming["id"], 3},
+		{"items", "created", chat["id"], 4},
+		{"items", "created", handoff["id"], 5},
 	} {
 		_, err := a.app.DB().NewQuery("UPDATE " + change.table + " SET " + change.field + "={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(change.at), "id": change.id}).Execute()
 		require.NoError(t, err)
@@ -698,14 +659,9 @@ func TestPortedSessionHistory(t *testing.T) {
 	bound := base.Add(4*time.Second + 123*time.Millisecond + time.Nanosecond).Format(time.RFC3339Nano)
 	require.Equal(t, "chat", read(token, "?before="+url.QueryEscape(bound))["items"].([]any)[0].(map[string]any)["kind"])
 	// Ties span kinds and records of one kind: limit=1 still returns each once.
-	col, err := a.app.FindCollectionByNameOrId("mm_handoffs")
+	extra, err := megamind.SeedLegacyForTest(a.app, "mm_handoffs", map[string]any{"session": sessionOne, "summary": "Another handoff", "created_at": stamp(6)})
 	require.NoError(t, err)
-	extra := core.NewRecord(col)
-	extra.Set("session", sessionOne)
-	extra.Set("summary", "Another handoff")
-	extra.Set("created_at", base.Add(6*time.Second+123*time.Millisecond))
-	require.NoError(t, a.app.Save(extra))
-	_, err = a.app.DB().NewQuery("UPDATE mm_handoffs SET created_at={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(6), "id": handoff["id"]}).Execute()
+	_, err = a.app.DB().NewQuery("UPDATE items SET created={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(6), "id": handoff["id"]}).Execute()
 	require.NoError(t, err)
 	tied := read(token, "?limit=1")
 	require.Equal(t, "closed", tied["items"].([]any)[0].(map[string]any)["kind"])
@@ -725,7 +681,7 @@ func TestPortedSessionHistory(t *testing.T) {
 	require.Len(t, tiedPages, 8)
 	require.Len(t, read(token, "?before="+url.QueryEscape(tied["next_before"].(string)))["items"], 5)
 	require.NoError(t, a.app.Delete(extra))
-	_, err = a.app.DB().NewQuery("UPDATE mm_handoffs SET created_at={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(5), "id": handoff["id"]}).Execute()
+	_, err = a.app.DB().NewQuery("UPDATE items SET created={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(5), "id": handoff["id"]}).Execute()
 	require.NoError(t, err)
 	agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionOne})
 	require.NoError(t, err)

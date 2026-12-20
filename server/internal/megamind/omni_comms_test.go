@@ -124,9 +124,27 @@ func TestOmniCommsFullWakeQueueRollsBackActionablePost(t *testing.T) {
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender agent"})
 	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent"})
 	seed := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "Existing wake", "request_id": requestIDOne})
+	var columns []string
+	require.NoError(t, a.app.DB().NewQuery("SELECT name FROM pragma_table_info('items')").Column(&columns))
+	copied := []string{}
+	for _, c := range columns {
+		switch c {
+		case "id":
+			copied = append(copied, "printf('wake%011d',x)")
+		case "client_id":
+			copied = append(copied, "printf('wake-%d',x)")
+		case "created":
+			// Older posts: they fill the recipient's inbox, not the sender's post rate.
+			copied = append(copied, "strftime('%Y-%m-%d %H:%M:%fZ','now','-1 hour')")
+		default:
+			copied = append(copied, c)
+		}
+	}
 	_, err := a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 99)
- INSERT INTO mm_chat_wakes(id,message,session,device,recipient,explicit,created)
- SELECT printf('wake%011d',x),w.message,w.session,w.device,w.recipient,w.explicit,w.created FROM n,mm_chat_wakes w WHERE w.message={:message}`).Bind(dbx.Params{"message": seed["id"]}).Execute()
+ INSERT INTO items(` + strings.Join(columns, ",") + `) SELECT ` + strings.Join(copied, ",") + ` FROM n,items WHERE id={:message}`).Bind(dbx.Params{"message": seed["id"]}).Execute()
+	require.NoError(t, err)
+	_, err = a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 99)
+ INSERT INTO receipts(item,person,session) SELECT printf('wake%011d',x),person,session FROM n,receipts WHERE item={:message}`).Bind(dbx.Params{"message": seed["id"]}).Execute()
 	require.NoError(t, err)
 	// The aggregate person inbox cap rejects new DMs in legacy mode too.
 	require.Equal(t, "rate_limited", a.toolError(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "Legacy cap", "request_id": omniUUIDn(549)}))
@@ -136,11 +154,11 @@ func TestOmniCommsFullWakeQueueRollsBackActionablePost(t *testing.T) {
 	for i, to := range []string{"@queue-receiver", "#omni"} {
 		args := map[string]any{"session_id": sessionOne, "to": to, "body": "@queue-receiver actionable", "request_id": omniUUIDn(550 + i)}
 		require.Equal(t, "rate_limited", a.toolError(t, sender, "send_message", args))
-		rows, err := a.app.CountRecords("mm_chat_messages", dbx.HashExp{"request_id": args["request_id"]})
+		rows, err := a.app.CountRecords("items", dbx.HashExp{"client_id": args["request_id"]})
 		require.NoError(t, err)
 		require.Zero(t, rows)
 	}
-	_, err = a.app.DB().NewQuery("DELETE FROM mm_chat_wakes WHERE id = 'wake00000000001'").Execute()
+	_, err = a.app.DB().NewQuery("DELETE FROM items WHERE id = 'wake00000000001'").Execute()
 	require.NoError(t, err)
 	sent := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "@queue-receiver actionable", "request_id": omniUUIDn(550)})
 	require.NotEqual(t, "held", sent["delivery"].(map[string]any)["state"])

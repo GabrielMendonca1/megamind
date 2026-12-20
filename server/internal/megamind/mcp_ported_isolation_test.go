@@ -40,22 +40,10 @@ func TestPortedSecurityS0PrivateRoomIsolation(t *testing.T) {
 	// A message in the owner's private room. Only the deleted v7 envelope
 	// posted there; the rows it left must stay private on every read path.
 	const secret = "ultra-secret-private-room-token-xyz987"
-	chats, err := a.app.FindCollectionByNameOrId("mm_chat_messages")
+	posted, err := megamind.SeedLegacyForTest(a.app, "mm_chat_messages", map[string]any{"channel": "private:" + a.user.Id + ":" + megamind.SmokeRoom,
+		"author": a.user.Id, "author_session": sessionOne, "author_kind": "agent", "author_name": "omni-user", "project": megamind.SmokeRoom,
+		"body": secret, "expires_at": time.Now().Add(24 * time.Hour)})
 	require.NoError(t, err)
-	posted := core.NewRecord(chats)
-	posted.Set("channel", "private:"+a.user.Id+":"+megamind.SmokeRoom)
-	posted.Set("member_a", a.user.Id)
-	posted.Set("member_b", a.user.Id)
-	posted.Set("author", a.user.Id)
-	posted.Set("author_session", sessionOne)
-	posted.Set("author_kind", "agent")
-	posted.Set("author_name", "omni-user")
-	posted.Set("project", megamind.SmokeRoom)
-	posted.Set("body", secret)
-	posted.Set("expires_at", time.Now().Add(24*time.Hour))
-	if err := a.app.Save(posted); err != nil {
-		t.Fatalf("save: %v", err)
-	}
 	id := posted.Id
 
 	// 1. The company channel never shows it, nor the other's inbox.
@@ -71,16 +59,11 @@ func TestPortedSecurityS0PrivateRoomIsolation(t *testing.T) {
 	require.Equal(t, "not_found", a.sendError(t, other, sessionTwo, map[string]any{"to": "@omni-user", "reply_to": id, "body": "hijack", "request_id": omniUUIDn(9002)}))
 	// 3. ... nor read the room.
 	require.Equal(t, "not_found", a.toolError(t, other, "read_inbox", map[string]any{"session_id": sessionTwo, "with": "#" + megamind.SmokeRoom}))
-	// 4. The owner still reads it (the collection rules), the other never.
-	ownerRows, err := json.Marshal(omniJSON(t, a.request("GET", "/api/collections/mm_chat_messages/records", a.token, nil), 200))
-	require.NoError(t, err)
-	require.Contains(t, string(ownerRows), secret)
+	// 4. The raw collection API serves items to nobody.
 	otherUser, err := member.NewAuthToken()
 	require.NoError(t, err)
-	otherRows, err := json.Marshal(omniJSON(t, a.request("GET", "/api/collections/mm_chat_messages/records", otherUser, nil), 200))
-	require.NoError(t, err)
-	require.NotContains(t, string(otherRows), secret)
-	require.Equal(t, 404, a.request("GET", "/api/collections/mm_chat_messages/records/"+id, otherUser, nil).Code)
+	require.Equal(t, 403, a.request("GET", "/api/collections/items/records", otherUser, nil).Code)
+	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+id, otherUser, nil).Code)
 	// 5. list_projects never shows the room to the other member.
 	require.Equal(t, "not_found", a.toolError(t, other, "list_projects", map[string]any{"session_id": sessionTwo, "project": megamind.SmokeRoom}))
 	listed, err := json.Marshal(a.tool(t, other, "list_projects", map[string]any{"session_id": sessionTwo}))
@@ -123,29 +106,19 @@ func TestPortedChatDMRejectsOutsiderWakes(t *testing.T) {
 	posted := a.send(t, token, sessionOne, map[string]any{"to": "@leo", "body": "private @outsider-pi", "request_id": omniUUIDn(950)})
 	require.Equal(t, []string{chatSessionEnzoOld}, woke(posted))
 	require.Empty(t, pageItems(a.inbox(t, outsider, chatSessionEnzoNew)))
-	count, err := a.app.CountRecords("mm_chat_wakes", dbx.HashExp{"session": chatSessionEnzoNew})
-	require.NoError(t, err)
+	var count int
+	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM receipts WHERE session = {:s}").Bind(dbx.Params{"s": chatSessionEnzoNew}).Row(&count))
 	require.Zero(t, count)
-	col, err := a.app.FindCollectionByNameOrId("mm_chat_wakes")
-	require.NoError(t, err)
 	agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": chatSessionEnzoNew})
 	require.NoError(t, err)
-	for _, explicit := range []bool{false, true} {
-		wake := core.NewRecord(col)
-		wake.Set("message", posted["id"])
-		wake.Set("session", chatSessionEnzoNew)
-		wake.Set("explicit", explicit)
-		wake.Set("device", agent.GetString("device"))
-		require.NoError(t, a.app.Save(wake))
-		page := a.inbox(t, outsider, chatSessionEnzoNew)
-		require.Empty(t, pageItems(page))
-		if cursor, _ := page["cursor"].(string); cursor != "" {
-			a.receipt(t, outsider, chatSessionEnzoNew, page)
-		}
-		wake, err = a.app.FindRecordById("mm_chat_wakes", wake.Id)
-		require.NoError(t, err)
-		require.True(t, wake.GetDateTime("acked_at").IsZero(), "reading cannot acknowledge an unauthorized wake")
+	// A receipt forged for the outsider on the DM is never read nor acknowledged by them.
+	require.NoError(t, megamind.ReceiptSeedForTest(a.app, posted["id"].(string), agent.GetString("owner"), chatSessionEnzoNew))
+	page := a.inbox(t, outsider, chatSessionEnzoNew)
+	require.Empty(t, pageItems(page))
+	if cursor, _ := page["cursor"].(string); cursor != "" {
+		a.receipt(t, outsider, chatSessionEnzoNew, page)
 	}
+	require.Empty(t, megamind.ReceiptReadForTest(a.app, posted["id"].(string), agent.GetString("owner")), "reading cannot acknowledge an unauthorized wake")
 	require.Len(t, pageItems(a.inbox(t, leo, chatSessionEnzoOld)), 1)
 	group := a.send(t, token, sessionOne, map[string]any{"to": "#omni", "body": "team @outsider-pi", "request_id": omniUUIDn(951)})
 	require.Equal(t, []string{chatSessionEnzoNew}, woke(group))
@@ -187,35 +160,22 @@ func TestPortedChatInboxWakeAcrossProjects(t *testing.T) {
 			}
 			register(leo, chatSessionEnzoOld, project)
 			posted := a.send(t, token, sessionOne, map[string]any{"to": "@leo", "body": "private project x", "request_id": omniUUIDn(960)})
-			col, err := a.app.FindCollectionByNameOrId("mm_chat_wakes")
+			leoAgent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": chatSessionEnzoOld})
 			require.NoError(t, err)
-			var wake *core.Record
+			leoID := leoAgent.GetString("owner")
 			if scenario.legacy {
 				require.Empty(t, woke(posted), "no session of x: the DM waits")
-				// Remove the actor wake and seed a pre-upgrade, session-only wake.
-				current, err := a.app.FindFirstRecordByFilter("mm_chat_wakes", "message = {:m}", dbx.Params{"m": posted["id"]})
-				require.NoError(t, err)
-				require.NoError(t, a.app.Delete(current))
-				agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": chatSessionEnzoOld})
-				require.NoError(t, err)
-				wake = core.NewRecord(col)
-				wake.Set("message", posted["id"])
-				wake.Set("session", chatSessionEnzoOld)
-				wake.Set("device", agent.GetString("device"))
-				require.NoError(t, a.app.Save(wake))
+				// A pre-upgrade wake bound to the session of another project.
+				require.NoError(t, megamind.ReceiptSeedForTest(a.app, posted["id"].(string), leoID, chatSessionEnzoOld))
 			} else {
 				require.Equal(t, []string{chatSessionEnzoOld}, woke(posted))
-				wake, err = a.app.FindFirstRecordByFilter("mm_chat_wakes", "message = {:m}", dbx.Params{"m": posted["id"]})
-				require.NoError(t, err)
 			}
 			if scenario.move {
 				register(leo, chatSessionEnzoOld, "xyz")
 			}
 			if scenario.projectless {
-				message, err := a.app.FindRecordById("mm_chat_messages", posted["id"].(string))
+				_, err := a.app.DB().NewQuery("UPDATE items SET project = '' WHERE id = {:id}").Bind(dbx.Params{"id": posted["id"]}).Execute()
 				require.NoError(t, err)
-				message.Set("project", "")
-				require.NoError(t, a.app.Save(message))
 			}
 			page := a.inbox(t, leo, chatSessionEnzoOld)
 			items := pageItems(page)
@@ -229,9 +189,9 @@ func TestPortedChatInboxWakeAcrossProjects(t *testing.T) {
 					a.receipt(t, leo, chatSessionEnzoOld, page)
 				}
 			}
-			wake, err = a.app.FindRecordById("mm_chat_wakes", wake.Id)
-			require.NoError(t, err)
-			require.True(t, wake.GetDateTime("acked_at").IsZero())
+			if !scenario.delivered {
+				require.Empty(t, megamind.ReceiptReadForTest(a.app, posted["id"].(string), leoID))
+			}
 		})
 	}
 }
@@ -281,19 +241,14 @@ func TestPortedAddressProjectIsolation(t *testing.T) {
 				}
 				untouched := func(id string) {
 					t.Helper()
-					if table == "mm_chat_messages" {
-						wakes, err := a.app.FindAllRecords("mm_chat_wakes", dbx.HashExp{"message": id})
-						require.NoError(t, err)
-						require.NotEmpty(t, wakes)
-						for _, w := range wakes {
-							require.True(t, w.GetDateTime("acked_at").IsZero())
+					receipts := megamind.ReceiptsForTest(a.app, id)
+					require.NotEmpty(t, receipts)
+					for _, rc := range receipts {
+						if table != "mm_chat_messages" {
+							require.Empty(t, rc[0], "delivered")
 						}
-						return
+						require.Empty(t, rc[1], "read")
 					}
-					row, err := a.app.FindRecordById(table, id)
-					require.NoError(t, err)
-					require.True(t, row.GetDateTime("delivered_at").IsZero())
-					require.True(t, row.GetDateTime("acked_at").IsZero())
 				}
 				id := send(800)
 				// The newer session in xyz neither sees nor can consume it.

@@ -306,7 +306,7 @@ func receiptOf(app core.App, item, person string) (itemReceipt, bool) {
 // receiptsOf lists every receipt of an item.
 func receiptsOf(app core.App, item string) []itemReceipt {
 	var rows []itemReceipt
-	_ = app.DB().NewQuery(`SELECT item, person, session, delivered_at, read_at, lease_until, generation FROM receipts WHERE item = {:item} ORDER BY rowid`).
+	_ = app.DB().NewQuery(`SELECT item, person, session, delivered_at, read_at, lease_until, generation FROM receipts WHERE item = {:item} ORDER BY person`).
 		Bind(dbx.Params{"item": item}).All(&rows)
 	return rows
 }
@@ -352,3 +352,20 @@ func itemRead(app core.App, r *core.Record) bool {
 }
 
 var errItemNotFound = errors.New("item not found")
+
+// itemsDeletePlace deletes every item of a place (its files and receipts too).
+func itemsDeletePlace(app core.App, place string) error {
+	rows, err := app.FindRecordsByFilter(omniItems, "place = {:p}", "", 0, 0, dbx.Params{"p": place})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if err := app.Delete(r); err != nil {
+			return err
+		}
+		if _, err := app.DB().NewQuery("DELETE FROM receipts WHERE item = {:id}").Bind(dbx.Params{"id": r.Id}).Execute(); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -2,7 +2,6 @@ package megamind
 
 import (
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -75,9 +74,6 @@ func omniToolSend(s omniScope, args map[string]any) (any, *omniFailure) {
 }
 
 func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChatAttachment) (any, *omniFailure) {
-	if v, ok := args["v7"].(map[string]any); ok {
-		return omniToolV7Send(s, v, attachments)
-	}
 	agent, f := omniSession(s, omniArgString(args, "session_id"))
 	if f != nil {
 		return nil, f
@@ -103,9 +99,7 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 	// Request/direct refs use the direct-message store even when a legacy
 	// caller supplied a person address. Chat refs keep their chat wire.
 	var parent *core.Record
-	if s.v7 != nil {
-		parent = s.v7.replyParent
-	} else if reply := omniArgString(args, "reply_to"); reply != "" {
+	if reply := omniArgString(args, "reply_to"); reply != "" {
 		parent = omniLegacyReplyParent(s.app, reply)
 	}
 	if parent != nil {
@@ -162,27 +156,6 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 		switch target.kind {
 		case "channel":
 			return nil, omniFail("invalid_request") // a channel has nobody to answer
-		case "person":
-			if hold || s.v7 != nil {
-				break
-			}
-			if len(attachments) != 0 {
-				return nil, omniFail("invalid_request")
-			}
-			// Keep the v5 approval shape for old clients; it is already approved.
-			action := omniArgString(ask, "action")
-			if action == "" {
-				action = "other"
-			}
-			approval, f := omniToolApprovalRequest(s, map[string]any{"session_id": session, "action": action,
-				"summary": title, "detail": body, "request_id": requestID, "approver": target.user.Id})
-			if f != nil {
-				return nil, f
-			}
-			result := omniSent(approval, descriptor, []map[string]any{})
-			result["authority"], result["approvers"] = "self", []string{}
-			result["notice"] = "approvals disabled"
-			return result, nil
 		}
 		create := map[string]any{"from_session": session, "to": to,
 			"title": title, "body": body, "request_id": requestID}
@@ -356,149 +329,6 @@ func omniChatItem(item map[string]any, recipient string) map[string]any {
 	return omniCopySender(out, item)
 }
 
-// omniInboxItem converts one v5 inbox entry to a v6 item. kinds: message
-// (message/chat), ask (request), reply (request update), decision (approval).
-func omniInboxItem(app core.App, entry map[string]any, self string) map[string]any {
-	kind, _ := entry["kind"].(string)
-	switch kind {
-	case "control", "task":
-		return entry
-	case "chat":
-		return omniCopyInboxMetadata(omniChatItem(entry, self), entry)
-	case "message":
-		return omniCopyInboxMetadata(omniCopySender(map[string]any{"id": entry["id"], "kind": "message",
-			"from": omniFrom("agent", omniHandleOfSession(app, omniArgString(entry, "from_session")),
-				omniArgString(entry, "from_label"), omniArgString(entry, "from_session"), omniArgString(entry, "project_id")),
-			"to": self, "body": entry["body"], "created_at": entry["created_at"]}, entry), entry)
-	case "request":
-		return omniCopyInboxMetadata(omniCopySender(map[string]any{"id": entry["id"], "kind": "ask",
-			"from": omniFrom("agent", omniHandleOfSession(app, omniArgString(entry, "from_session")),
-				omniArgString(entry, "from_label"), omniArgString(entry, "from_session")),
-			"to": self, "body": entry["body"], "created_at": entry["created_at"],
-			"ask": map[string]any{"title": entry["title"], "status": entry["status"]}}, entry), entry)
-	case "request_update":
-		from := omniFrom("agent", omniHandleOfSession(app, omniArgString(entry, "handled_by_session")), "", omniArgString(entry, "handled_by_session"))
-		if attested, ok := entry["from"].(map[string]any); ok {
-			from = attested
-		} else if omniArgString(entry, "handled_by_session") == "" && omniArgString(entry, "handled_by_name") != "" {
-			handle := ""
-			if user, err := app.FindRecordById("users", omniArgString(entry, "handled_by")); err == nil {
-				handle = omniChatHandleOf(app, user)
-			}
-			// The legacy inbox item does not carry reply_via. Match its status
-			// and handler so a concurrent transition cannot relabel this reply.
-			// Only a confirmed device reply is an agent; anything else keeps the
-			// human attribution that predates reply_via.
-			kind := "human"
-			if reply, err := app.FindFirstRecordByFilter("mm_requests", "id = {:id} && status = {:status} && handled_by = {:handler}",
-				dbx.Params{"id": entry["id"], "status": entry["status"], "handler": entry["handled_by"]}); err == nil && reply.GetString("reply_via") == "device" {
-				kind = "agent"
-			}
-			from = omniFrom(kind, handle, omniArgString(entry, "handled_by_name"), "")
-		}
-		return omniCopyInboxMetadata(omniCopySender(map[string]any{"id": entry["id"], "kind": "reply",
-			"from": from,
-			"to":   self, "body": entry["result"], "created_at": entry["created_at"],
-			"ask": map[string]any{"title": entry["title"], "status": entry["status"]}}, entry), entry)
-	case "approval_decision":
-		item := map[string]any{"id": entry["id"], "kind": "decision",
-			"from": omniFrom("human", omniArgString(entry, "decided_by_name"), "", ""),
-			"to":   self, "body": entry["note"], "created_at": entry["created_at"],
-			"ask": map[string]any{"title": entry["summary"], "status": entry["status"]}}
-		if entry["status"] == "approved" && entry["decision_kind"] == "self" {
-			item["from"] = omniFrom("system", omniArgString(entry, "decided_by_name"), "", "")
-			item["auto_approved"] = true
-		}
-		return item
-	}
-	return nil
-}
-
-func omniToolRead(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
-	}
-	session := agent.GetString("session_id")
-	cursor, confirmed := args["cursor"].(string)
-	if with := omniArgString(args, "with"); with != "" {
-		if confirmed {
-			return nil, omniFail("invalid_request")
-		}
-		return omniReadConversation(s, agent, with, args)
-	}
-	if !omniChatIsDesktop(agent) {
-		mode, err := omniRouting(s.app)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		if mode == omniRoutingV7 && agent.GetString("agent_protocol") == "v7" {
-			if !confirmed || cursor != "" {
-				return nil, omniFail("invalid_request")
-			}
-			return omniToolIntake(s, agent, args)
-		}
-	}
-
-	if cursor != "" {
-		receipt, f := omniDecodeReceipt(s, session, cursor)
-		if f != nil {
-			return nil, f
-		}
-		if _, f := omniAckReceipt(s, agent, receipt); f != nil {
-			return nil, f
-		}
-	}
-	limit := min(omniArgInt(args, "limit", omniInboxPageSize), omniAckBatch)
-	entries, f := omniInboxEntries(s, agent, limit, false)
-	if f != nil {
-		return nil, f
-	}
-	items := make([]map[string]any, 0, len(entries))
-	receipt := make([]omniReceiptEntry, 0, len(entries))
-	ids := make([]any, 0, len(entries))
-	for _, entry := range entries {
-		if item := omniInboxItem(s.app, entry, session); item != nil {
-			for _, field := range []string{"to_kind", "project", "routed"} {
-				if v, ok := entry[field]; ok {
-					item[field] = v
-				}
-			}
-			omniWithLabelFields(s.app, item, entry, s.user.Id)
-			if omniArgReadKinds(args["kinds"]) && entry["chat_kind"] == "channel" {
-				item["kind"] = "channel"
-			}
-			items = append(items, item)
-			receipt = append(receipt, omniReceiptItem(entry))
-			ids = append(ids, entry["id"])
-		}
-	}
-	if confirmed && len(ids) > 0 && s.device.GetString("source") == "oauth" {
-		// The Duet reads through the broker, which only returns the cursor
-		// to the client: what it was given counts as read.
-		if _, f := omniToolAcknowledge(s, map[string]any{"session_id": session, "ids": ids}); f != nil {
-			s.app.Logger().Warn("omni oauth read ack failed", "session_id", session, "error", f.Code)
-		}
-	}
-	if !confirmed {
-		// Without cursor the v6 contract of old clients holds: reading is the
-		// delivery receipt, acknowledged by ID, and the answer is only items.
-		if len(ids) > 0 {
-			if _, f := omniToolAcknowledge(s, map[string]any{"session_id": session, "ids": ids}); f != nil {
-				s.app.Logger().Warn("omni inbox auto-ack failed", "session_id", session, "error", f.Code)
-			}
-		}
-		return map[string]any{"items": items}, nil
-	}
-	out := map[string]any{"items": items, "cursor": omniEncodeReceipt(s, session, receipt)}
-	if !omniChatIsDesktop(agent) {
-		if held := omniHeldForProjects(s.app, agent.GetString("owner"), time.Now()); len(held) > 0 {
-			out["waiting_for_project"] = held
-		}
-	}
-	return out, nil
-}
-
 // omniReadConversation reads one conversation: a channel, a person (DM) or the
 // messages exchanged with one session.
 func omniReadConversation(s omniScope, agent *core.Record, with string, args map[string]any) (any, *omniFailure) {
@@ -533,7 +363,7 @@ func omniReadConversation(s omniScope, agent *core.Record, with string, args map
 		items := make([]map[string]any, 0, len(records))
 		for i, record := range records {
 			recipient := self
-			if record.GetString("author") == s.user.Id {
+			if record.GetString("from_person") == s.user.Id {
 				recipient = other
 			}
 			items = append(items, omniChatItem(chatItems[i], recipient))
@@ -550,144 +380,77 @@ func omniReadConversation(s omniScope, agent *core.Record, with string, args map
 // and asks, in both directions, oldest first.
 func omniReadSessionThread(s omniScope, self, other string, limit int, since string) (any, *omniFailure) {
 	params := dbx.Params{"me": self, "them": other}
-	filter := "((from_session = {:me} && to_kind = 'session' && to_value = {:them}) || (from_session = {:them} && to_kind = 'session' && to_value = {:me}))"
-	tables := []string{"mm_messages", "mm_requests"}
-	page := func(string) dbx.Expression { return nil }
+	filter := "place = '' && (kind = 'message' || kind = 'ask') && ((from_session = {:me} && to_session = {:them}) || (from_session = {:them} && to_session = {:me}))"
+	var page dbx.Expression = dbx.NewExp("json_extract(items.data, '$.update') IS NULL")
 	if since != "" {
-		var f *omniFailure
-		page, f = omniSinceFilter(s.app, since, filter, params, tables...)
+		bound, f := omniSinceFilter(s.app, since, filter, params)
 		if f != nil {
 			return nil, f
 		}
+		page = dbx.And(page, bound)
 	}
-	type entry struct {
-		at   time.Time
-		item map[string]any
+	records, err := omniFindPage(s.app, filter, page, since == "", limit, params)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
 	}
-	entries := []entry{}
-	label := func(sessionID, fallback string) map[string]any {
-		return omniFrom("agent", omniHandleOfSession(s.app, sessionID), fallback, sessionID)
-	}
-	read := func(table string) ([]*core.Record, *omniFailure) {
-		predicate := filter
-		if table == "mm_requests" {
-			predicate = "(" + filter + ") && board_state = ''"
-		}
-		records, err := omniFindPage(s.app, table, predicate, page(table), since == "", limit, params)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		if since == "" {
-			slices.Reverse(records)
-		}
-		return records, nil
-	}
-	delivery := func(item map[string]any, r *core.Record) map[string]any {
-		if r.GetString("to_value") == self {
-			omniWithSelf(item, r.GetString("from_owner"), s.user.Id)
-		}
-		return omniDirectAttachmentItems(item, r)
-	}
-	messages, f := read(tables[0])
-	if f != nil {
-		return nil, f
+	if since == "" {
+		slices.Reverse(records)
 	}
 	oauthReader := s.device.GetString("source") == "oauth"
-	for _, r := range messages {
-		if oauthReader && r.GetString("to_kind") == "session" && r.GetString("to_value") == self && r.GetDateTime("acked_at").IsZero() {
+	items := make([]map[string]any, 0, len(records))
+	for _, r := range records {
+		at := r.GetDateTime("created").Time()
+		kind, value := itemAddress(r)
+		if oauthReader && r.GetString("kind") == itemMessage && value == self {
 			// What the Duet reads through the broker is read.
-			now := time.Now()
-			r.Set("acked_at", now)
-			if r.GetDateTime("delivered_at").IsZero() {
-				r.Set("delivered_at", now)
-			}
-			if err := s.app.Save(r); err != nil {
+			if err := receiptRead(s.app, r.Id, s.user.Id, self, time.Now()); err != nil {
 				return nil, omniFail("upstream_unavailable")
 			}
 		}
-		at := r.GetDateTime("created").Time()
-		entries = append(entries, entry{at, delivery(omniWithSender(map[string]any{"id": r.Id, "kind": "message",
-			"from": omniFrom("agent", omniHandleOfSession(s.app, r.GetString("from_session")), r.GetString("from_label"), r.GetString("from_session"), r.GetString("project")),
-			"to":   omniAddress(r.GetString("to_kind"), r.GetString("to_value")),
-			"body": r.GetString("body"), "created_at": omniStamp(at)}, r.GetString("from_owner"), r.GetString("from_via")), r)})
-	}
-	requests, f := read(tables[1])
-	if f != nil {
-		return nil, f
-	}
-	for _, r := range requests {
-		at := r.GetDateTime("created").Time()
-		entries = append(entries, entry{at, delivery(omniWithSender(map[string]any{"id": r.Id, "kind": "ask",
-			"from": label(r.GetString("from_session"), r.GetString("from_label")),
-			"to":   omniAddress(r.GetString("to_kind"), r.GetString("to_value")),
-			"body": r.GetString("body"), "created_at": omniStamp(at),
-			"ask": map[string]any{"title": r.GetString("title"), "status": r.GetString("status")}}, r.GetString("from_owner"), r.GetString("from_via")), r)})
-	}
-	// Each table arrives oldest first in insertion order, messages before
-	// asks: a stable sort on the timestamp keeps the (created, table, rowid)
-	// order the cursor in omniSinceFilter pages by.
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].at.Before(entries[j].at) })
-	if len(entries) > limit {
-		if since == "" {
-			entries = entries[len(entries)-limit:]
-		} else {
-			entries = entries[:limit]
+		item := map[string]any{"id": r.Id, "kind": "message",
+			"from": omniFrom("agent", omniHandleOfSession(s.app, r.GetString("from_session")), itemDataString(r, "from_label"), r.GetString("from_session"), r.GetString("project")),
+			"to":   omniAddress(kind, value), "body": r.GetString("body"), "created_at": omniStamp(at)}
+		if r.GetString("kind") == itemAsk {
+			item["kind"] = "ask"
+			item["from"] = omniFrom("agent", omniHandleOfSession(s.app, r.GetString("from_session")), itemDataString(r, "from_label"), r.GetString("from_session"))
+			item["ask"] = map[string]any{"title": r.GetString("title"), "status": itemWireState(itemAsk, r.GetString("state"))}
 		}
-	}
-	items := make([]map[string]any, 0, len(entries))
-	for _, e := range entries {
-		items = append(items, e.item)
+		omniWithSender(item, r.GetString("from_person"), r.GetString("via"))
+		if value == self {
+			omniWithSelf(item, r.GetString("from_person"), s.user.Id)
+		}
+		items = append(items, omniDirectAttachmentItems(item, r))
 	}
 	return map[string]any{"items": items}, nil
 }
 
-// An ID cursor must belong to this conversation. RFC3339 cursors remain
-// exclusive timestamps; continue with the last returned ID to break ties.
-//
-// Pages follow (created, table, rowid): PocketBase ids are random, so rows
-// written in the same millisecond keep their SQLite insertion order instead.
-// The rowid of the cursor is resolved when the page is read, never exposed.
-// The returned function gives the condition for each of the tables.
-func omniSinceFilter(app core.App, since, filter string, params dbx.Params, tables ...string) (func(table string) dbx.Expression, *omniFailure) {
+// omniSinceFilter bounds a conversation page after `since`: an item id of
+// this conversation, or an RFC3339 instant. Pages follow (created, rowid):
+// ids are random, so rows of the same millisecond keep their insertion order.
+func omniSinceFilter(app core.App, since, filter string, params dbx.Params) (dbx.Expression, *omniFailure) {
 	if omniRecordID.MatchString(since) {
 		lookup := dbx.Params{"since_id": since}
 		for key, value := range params {
 			lookup[key] = value
 		}
-		for owner, table := range tables {
-			record, err := app.FindFirstRecordByFilter(table, "("+filter+") && id = {:since_id}", lookup)
-			if err != nil {
-				continue
-			}
-			at := record.GetDateTime("created").String()
-			return func(table string) dbx.Expression {
-				cursor := dbx.Params{"since": at, "since_id": since}
-				switch index := slices.Index(tables, table); {
-				case index < owner:
-					return dbx.NewExp("[["+table+".created]] > {:since}", cursor)
-				case index > owner:
-					return dbx.NewExp("[["+table+".created]] >= {:since}", cursor)
-				}
-				return dbx.NewExp("([["+table+".created]] > {:since} OR ([["+table+".created]] = {:since} AND "+
-					table+".rowid > (SELECT rowid FROM {{"+table+"}} WHERE id = {:since_id})))", cursor)
-			}, nil
+		record, err := app.FindFirstRecordByFilter(omniItems, "("+filter+") && id = {:since_id}", lookup)
+		if err != nil {
+			return nil, omniFail("not_found")
 		}
-		return nil, omniFail("not_found")
+		cursor := dbx.Params{"since": record.GetDateTime("created").String(), "since_id": since}
+		return dbx.NewExp("([[items.created]] > {:since} OR ([[items.created]] = {:since} AND items.rowid > (SELECT rowid FROM {{items}} WHERE id = {:since_id})))", cursor), nil
 	}
 	at, err := time.Parse(time.RFC3339, since)
 	if err != nil {
 		return nil, omniFail("invalid_request")
 	}
-	cursor := dbx.Params{"since": omniDate(at)}
-	return func(table string) dbx.Expression {
-		return dbx.NewExp("[["+table+".created]] > {:since}", cursor)
-	}, nil
+	return dbx.NewExp("[[items.created]] > {:since}", dbx.Params{"since": omniDate(at)}), nil
 }
 
-// omniFindPage is FindRecordsByFilter ordered by (created, rowid): the
-// PocketBase filter selects the conversation, page is the raw keyset bound.
-func omniFindPage(app core.App, table, filter string, page dbx.Expression, newestFirst bool, limit int, params dbx.Params) ([]*core.Record, error) {
-	collection, err := app.FindCachedCollectionByNameOrId(table)
+// omniFindPage is FindRecordsByFilter on items ordered by (created, rowid):
+// the PocketBase filter selects the conversation, page is the keyset bound.
+func omniFindPage(app core.App, filter string, page dbx.Expression, newestFirst bool, limit int, params dbx.Params) ([]*core.Record, error) {
+	collection, err := app.FindCachedCollectionByNameOrId(omniItems)
 	if err != nil {
 		return nil, err
 	}
@@ -700,8 +463,7 @@ func omniFindPage(app core.App, table, filter string, page dbx.Expression, newes
 	if newestFirst {
 		direction = " DESC"
 	}
-	q := app.RecordQuery(collection).AndWhere(expr).
-		OrderBy("[["+table+".created]]"+direction, table+".rowid"+direction)
+	q := app.RecordQuery(collection).AndWhere(expr).OrderBy("[[items.created]]"+direction, "items.rowid"+direction)
 	if page != nil {
 		q.AndWhere(page)
 	}

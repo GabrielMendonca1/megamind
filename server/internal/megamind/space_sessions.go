@@ -361,12 +361,13 @@ func spaceLinkedAgents(app core.App, space string, now time.Time) ([]*core.Recor
 // spaceWorkChanged hints the members' person streams (Desktop) to re-read
 // the Space; the event carries only the Space id.
 func spaceWorkChanged(app core.App, space *core.Record) {
-	if omniEventsBus == nil {
-		return
-	}
 	members := space.GetStringSlice("members")
 	if owner := space.GetString("owner"); owner != "" && !slices.Contains(members, owner) {
 		members = append(members, owner)
 	}
-	omniEventsBus.publishPerson(members, omniEvent{"space_work_updated", space.Id})
+	audience := []string{}
+	for _, m := range members {
+		audience = append(audience, "c:"+m)
+	}
+	omniHint(app, "space_work_updated", space.Id, audience...)
 }

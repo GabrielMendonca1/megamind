@@ -180,41 +180,28 @@ var omniDefaultHints = map[string]string{
 	"secret_detected":      "Remove the credential from the text.",
 }
 
-// --- wake bus for await and wait_s ---
+// --- waiting (await and wait_s) ---
 
-// omniWake is closed and replaced on every write a waiter may care about.
-// Waiters also re-check on a short tick, so a missed wake only costs latency.
-var omniWake = struct {
-	sync.Mutex
-	ch chan struct{}
-}{ch: make(chan struct{})}
-
-func omniWakeAll() {
-	omniWake.Lock()
-	close(omniWake.ch)
-	omniWake.ch = make(chan struct{})
-	omniWake.Unlock()
-}
-
-func omniWakeChan() <-chan struct{} {
-	omniWake.Lock()
-	defer omniWake.Unlock()
-	return omniWake.ch
-}
+// Waiters wait for any new row of the events table (events.go) and re-check
+// on a short tick, so a missed wake only costs latency.
+func omniWakeChan() <-chan struct{} { return eventsChanged() }
 
 func omniWakeBind(app core.App) {
-	wake := func(e *core.RecordEvent) error { omniWakeAll(); return e.Next() }
-	for _, c := range []string{"mm_messages", "mm_requests", omniCommands, "mm_chat_messages", "mm_board", "mm_claims"} {
+	// Commands, the board and claims still live in their own collections;
+	// their writes wake the waiters like an events row would.
+	wake := func(e *core.RecordEvent) error { eventsWake(); return e.Next() }
+	for _, c := range []string{"mm_board", "mm_claims"} {
 		app.OnRecordAfterCreateSuccess(c).BindFunc(wake)
 		app.OnRecordAfterUpdateSuccess(c).BindFunc(wake)
 	}
-	// Session creation (e.g. open completing) and closing wake awaiters, but
-	// routine last_seen heartbeats on mm_agents must not storm all waiters.
-	app.OnRecordAfterCreateSuccess("mm_agents").BindFunc(wake)
-	app.OnRecordAfterUpdateSuccess("mm_agents").BindFunc(func(e *core.RecordEvent) error {
-		if e.Record != nil && e.Record.GetBool("closed") != e.Record.Original().GetBool("closed") {
-			omniWakeAll()
+	app.OnRecordAfterUpdateSuccess(omniCommands).BindFunc(wake)
+	app.OnRecordAfterCreateSuccess(omniCommands).BindFunc(func(e *core.RecordEvent) error {
+		// The desktop app polls its commands on any event; a session control is a "control".
+		hint := "control"
+		if e.Record.GetString("kind") == "open" {
+			hint = "command"
 		}
+		omniHint(e.App, hint, e.Record.Id, "d:"+e.Record.GetString("device"))
 		return e.Next()
 	})
 }

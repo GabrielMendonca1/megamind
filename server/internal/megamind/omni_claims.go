@@ -433,35 +433,29 @@ func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode stri
 			s.app.Logger().Warn("overlap notice failed", "error", err)
 		}
 		if row.agent != nil {
-			devices = append(devices, row.agent.GetString("device"))
+			devices = append(devices, "d:"+row.agent.GetString("device"))
 		}
 	}
-	if bus := omniEventsBus; bus != nil {
-		bus.publish(devices, omniEvent{"overlap", project})
-	}
+	omniHint(s.app, "overlap", project, devices...)
 }
 
 // omniNotice writes a hub notice into one session's inbox as a message from
 // the acting session.
 func omniNotice(s omniScope, from *core.Record, toSession, project, body string, now time.Time) error {
-	col, err := s.app.FindCollectionByNameOrId("mm_messages")
+	m, err := itemNew(s.app, itemMessage)
 	if err != nil {
 		return err
 	}
-	m := core.NewRecord(col)
-	m.Set("from_session", from.GetString("session_id"))
-	m.Set("from_device", s.device.Id)
-	m.Set("from_owner", s.user.Id)
-	m.Set("from_via", omniSenderVia(s.device))
-	m.Set("from_owner_name", omniOwnerName(s.user))
-	m.Set("from_label", from.GetString("label"))
-	m.Set("to_kind", "session")
-	m.Set("to_value", toSession)
+	itemFromSession(m, s, from)
+	itemSetAddress(m, "session", toSession, omniOwnerOfAddress(s.app, "session", toSession))
 	m.Set("project", project)
 	m.Set("body", omniV8Trunc(body, omniMessageBodyLimit/2))
-	m.Set("request_id", omniDerivedRequestID(s.device.Id, "notice:"+toSession, map[string]any{"body": body}, now))
+	m.Set("client_id", itemClient(from.GetString("session_id"), omniDerivedRequestID(s.device.Id, "notice:"+toSession, map[string]any{"body": body}, now)))
 	m.Set("expires_at", now.Add(omniMessageTTL))
-	return s.app.Save(m)
+	if err := s.app.Save(m); err != nil {
+		return err
+	}
+	return itemCreated(s.app, m, now)
 }
 
 // omniReleaseClaims releases the session's live claims (one task, or all).

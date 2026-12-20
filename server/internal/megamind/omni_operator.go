@@ -293,7 +293,11 @@ func omniOperatorSend(s omniScope, args map[string]any, self, attach bool) (any,
 			if args["ask"] != nil || args["to_session"] != nil {
 				return omniFail("invalid_request")
 			}
-			selected := omniInboxSession(tx, s.user.Id, "", time.Now())
+			project := omniArgString(args, "project_id")
+			if project == omniHomeProject {
+				project = ""
+			}
+			selected := itemPersonPick(tx, s.user.Id, project, time.Now())
 			if selected == nil {
 				return omniFail("no_active_session")
 			}
@@ -399,18 +403,13 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 		r.Set("size", len(omniArgString(args, "body")))
 		session = omniArgString(args, "to")
 		if f == nil {
-			for _, table := range []string{"mm_messages", "mm_requests"} {
-				item, err := s.app.FindRecordById(table, omniArgString(out, "id"))
-				if err != nil {
-					continue
-				}
-				session = item.GetString("to_value")
+			if item, err := itemFind(s.app, omniArgString(out, "id")); err == nil && item.GetString("place") == "" {
+				_, session = itemAddress(item)
 				size := len(omniArgString(args, "body"))
 				for _, file := range omniChatStoredAttachments(item) {
 					size += int(file.Size)
 				}
 				r.Set("size", size)
-				break
 			}
 		}
 	case "attachment_upload":

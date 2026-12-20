@@ -3,6 +3,7 @@ package megamind
 import (
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -50,6 +51,8 @@ func itemWinnerSQL(row, owner string) string {
 	scope := itemScopeSQL(row, "a", owner)
 	others := itemScopeSQL(row, "b", owner)
 	eligible := row + ".created > {:person_hold_cutoff}"
+	// A mention in the company channel without a project is a notice in the App.
+	eligible += " AND NOT (" + row + ".place = {:person_channel} AND " + row + ".project IN ('', 'unscoped') AND " + row + ".to_person = '')"
 	// A reply in a direct thread is not elected: it goes to its origin.
 	eligible += " AND NOT (" + row + ".kind = 'message' AND " + row + ".place = '' AND (" + row + ".reply_to != '' OR " + row + ".thread != ''))"
 	return "CASE WHEN " + eligible + " THEN COALESCE((" + receipt +
@@ -138,4 +141,66 @@ func itemDelivery(app core.App, item *core.Record, now time.Time) map[string]any
 		delete(delivery, "session_label")
 	}
 	return delivery
+}
+
+// field comes from a fixed server-side column name, never from the wire.
+func omniIntakeMemberFilter(field string) string {
+	return "(" + field + " = '' OR " + field + " IN (SELECT id FROM users WHERE role IN ('user','admin','readonly')))"
+}
+
+// Device rows in a session's feed can specify only its project or no project.
+// Compute the four possible winners from one snapshot before bounding the feed.
+func omniDeviceIntakeBranch(s omniScope, agent *core.Record, now time.Time, intake bool) (string, error) {
+	if intake && !omniEligibleInboxSession(agent, now) {
+		return "1 = 0", nil
+	}
+	candidates, err := omniDeviceCandidates(s.app, s.device.Id, now)
+	if err != nil {
+		return "", err
+	}
+	var branches []string
+	for _, stamped := range []bool{false, true} {
+		if stamped && !intake {
+			continue
+		}
+		predicate := omniStampedPartsSQL("parts")
+		if !stamped {
+			predicate = "NOT (" + predicate + ")"
+		}
+		for _, scope := range []struct{ project, filter string }{{"", "project = ''"}, {agent.GetString("project"), "project = {:project}"}} {
+			winner := omniPickDeviceSession(candidates, scope.project, now, stamped, stamped)
+			if winner != nil && winner.Id == agent.Id {
+				branches = append(branches, "("+predicate+" AND "+scope.filter+")")
+			}
+		}
+	}
+	if len(branches) == 0 {
+		return "1 = 0", nil
+	}
+	return "(" + strings.Join(branches, " OR ") + ")", nil
+}
+
+// itemPersonPick is the session of owner that would take an item of project
+// sent by the owner themself (an operator's "to myself"); without a project,
+// any of their sessions.
+func itemPersonPick(app core.App, owner, project string, now time.Time) *core.Record {
+	p := dbx.Params{"person_owner": owner, "project": project}
+	omniPersonPresenceParams(p, now)
+	scope := "1 = 1"
+	if project != "" {
+		scope = omniSameProjectSQL("a", "project")
+	}
+	var session string
+	err := app.DB().NewQuery(`SELECT a.session_id FROM mm_agents a WHERE a.owner = {:person_owner} AND ` + omniPersonLive + ` AND a.hidden = 0
+  AND ` + scope + ` AND ` + omniPersonMayTake("{:person_owner}", strings.NewReplacer("a.", "b.").Replace(scope)) + `
+ ORDER BY a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pinned_at ELSE '' END DESC,
+  CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id ASC LIMIT 1`).Bind(p).Row(&session)
+	if err != nil {
+		return nil
+	}
+	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	if err != nil {
+		return nil
+	}
+	return a
 }

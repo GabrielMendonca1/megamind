@@ -53,26 +53,17 @@ func omniStoreV7Metadata(r *core.Record, m *omniV7Metadata) {
 	if len(m.refs) > 0 {
 		r.Set("refs", m.refs)
 	}
-	r.Set("repo_key", m.repo)
-	r.Set("room_id", m.room)
-	r.Set("thread_id", m.thread)
-	r.Set("operator_origin", m.operator)
-}
-
-func omniTypedMessageID(r *core.Record) string {
-	switch r.Collection().Name {
-	case "mm_chat_messages":
-		return "chat:" + r.Id
-	case "mm_messages":
-		return "direct:" + r.Id
-	default:
-		return "request:" + r.Id
+	if m.thread != "" {
+		r.Set("thread", m.thread)
 	}
+	itemSetData(r, "repo_key", m.repo, "room_id", m.room, "operator_origin", m.operator)
 }
 
+// omniV7Message is the typed projection of an item (parts, author, thread)
+// read by a v7 runtime.
 func omniV7Message(r *core.Record) map[string]any {
-	id := omniTypedMessageID(r)
-	thread := r.GetString("thread_id")
+	id := r.Id
+	thread := r.GetString("thread")
 	if thread == "" {
 		thread = id
 	}
@@ -84,33 +75,25 @@ func omniV7Message(r *core.Record) map[string]any {
 			parts = append(parts, omniTextPart(body, "data"))
 		}
 	}
-	actor, session := r.GetString("from_owner"), r.GetString("from_session")
-	attachments := omniDirectAttachmentItems(map[string]any{}, r)["attachments"]
-	if r.Collection().Name == "mm_chat_messages" {
-		actor, session = r.GetString("author"), r.GetString("author_session")
-		attachments = omniChatAttachmentItems(r)
-	}
-	if files, ok := attachments.([]map[string]any); ok {
-		for _, f := range files {
-			part := map[string]any{"type": "file", "name": f["name"], "size": f["size"], "mime": f["mime"]}
-			if expiry := omniStamp(r.GetDateTime("expires_at").Time()); expiry != "" {
-				part["expires_at"] = expiry
-			}
-			parts = append(parts, part)
+	for _, f := range omniChatAttachmentItems(r) {
+		part := map[string]any{"type": "file", "name": f["name"], "size": f["size"], "mime": f["mime"]}
+		if expiry := omniStamp(r.GetDateTime("expires_at").Time()); expiry != "" {
+			part["expires_at"] = expiry
 		}
+		parts = append(parts, part)
 	}
-	author := map[string]any{"actor": actor}
-	if session != "" && !r.GetBool("browser_origin") && r.GetString("private_session") == "" {
+	author := map[string]any{"actor": r.GetString("from_person")}
+	if session := r.GetString("from_session"); session != "" && !itemDataBool(r, "browser_origin") && itemDataString(r, "private_session") == "" {
 		author["session"] = session
 	}
-	if r.GetBool("operator_origin") {
+	if itemDataBool(r, "operator_origin") {
 		author["operator"] = true
 	}
 	out := map[string]any{"id": id, "thread": thread, "parts": parts, "at": omniStamp(r.GetDateTime("created").Time()), "author": author}
-	if repo := r.GetString("repo_key"); repo != "" {
+	if repo := itemDataString(r, "repo_key"); repo != "" {
 		out["repo"] = repo
 	}
-	if room := r.GetString("room_id"); room != "" {
+	if room := itemDataString(r, "room_id"); room != "" {
 		out["room"] = room
 	}
 	var refs []map[string]any
@@ -229,69 +212,8 @@ func omniStampedPartsSQL(field string) string {
 	return "COALESCE(" + field + ", '') NOT IN ('', 'null')"
 }
 
-func omniV7DeliveryProjection(item map[string]any, r *core.Record) {
-	if !omniStampedParts(r) && !r.GetBool("operator_origin") && !omniV7Env("inbox_eligible_only") {
-		return
-	}
-	message := omniV7Message(r)
-	item["message"], item["parts"] = message, message["parts"]
-	if repo := message["repo"]; repo != nil {
-		item["repo"] = repo
-	}
-}
-
-func omniV7Refs(s omniScope, value any) ([]map[string]any, *omniFailure) {
-	if value == nil {
-		return nil, nil
-	}
-	values, ok := value.([]any)
-	if !ok || len(values) > 25 {
-		return nil, omniFail("invalid_request")
-	}
-	out := make([]map[string]any, 0, len(values))
-	for _, v := range values {
-		ref, ok := v.(map[string]any)
-		if !ok || !omniV7KnownKeys(ref, "type", "value") {
-			return nil, omniFail("invalid_request")
-		}
-		switch ref["type"] {
-		case "pr", "commit", "branch", "url":
-			if !omniText(1, 1024)(ref["value"]) {
-				return nil, omniFail("invalid_request")
-			}
-		case "file":
-			file, ok := ref["value"].(map[string]any)
-			if !ok || !omniV7KnownKeys(file, "message", "name") || !omniV7ReplyRef(file["message"]) || !omniText(1, 800)(file["name"]) {
-				return nil, omniFail("invalid_request")
-			}
-			record, f := omniV7RefRecord(s.app, omniArgString(file, "message"))
-			if f != nil {
-				return nil, f
-			}
-			if !omniReplyParticipant(s, record) {
-				return nil, omniFail("not_found")
-			}
-			m := omniV7Message(record)
-			found := false
-			for _, p := range m["parts"].([]map[string]any) {
-				if p["type"] == "file" && p["name"] == file["name"] {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return nil, omniFail("not_found")
-			}
-		default:
-			return nil, omniFail("invalid_request")
-		}
-		out = append(out, ref)
-	}
-	return out, nil
-}
-
 // omniRepoNotInProjects refuses an explicit repo that no project of this
-// company lists, saying so (Agent e2e 2026-12-06 needed a hub-side diagnosis).
+// company lists, saying so.
 func omniRepoNotInProjects() *omniFailure {
 	f := omniFailHint("invalid_request", "Omit repo, or use a repo listed by list_projects.")
 	f.Detail = map[string]any{"field": "repo", "reason": "not_in_company_projects"}

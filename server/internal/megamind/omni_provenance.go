@@ -39,21 +39,3 @@ func omniWithSelf(item map[string]any, sender, recipient string) map[string]any 
 func omniCopySender(item, source map[string]any) map[string]any {
 	return omniWithSender(item, omniArgString(source, "from_owner_id"), omniArgString(source, "from_via"))
 }
-
-// The last authenticated handler authored the update, but not necessarily its
-// retained result. A blank via deliberately withholds that text's attestation.
-func omniRequestUpdateOwner(r *core.Record) string {
-	if r.GetString("status") == "expired" {
-		return "" // Expiration is a system update.
-	}
-	if owner := r.GetString("reply_from_owner_id"); owner != "" {
-		return owner
-	}
-	return r.GetString("handled_by") // Older replies from the personal inbox.
-}
-
-func omniWithRequestUpdateSender(item map[string]any, r *core.Record, recipient string) {
-	owner := omniRequestUpdateOwner(r)
-	omniWithSelf(item, owner, recipient)
-	omniWithSender(item, owner, r.GetString("reply_from_via"))
-}

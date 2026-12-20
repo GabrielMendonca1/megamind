@@ -26,8 +26,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/pocketbase/pocketbase/core"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	"testing"
+
+	"github.com/henrygd/beszel/internal/megamind"
 
 	"github.com/stretchr/testify/require"
 )
