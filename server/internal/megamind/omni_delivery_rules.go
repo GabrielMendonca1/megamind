@@ -25,6 +25,14 @@ import (
 //     address: the client awaits its answers there.
 //   - Items for a person stay in one project (omniPersonProjectScope).
 
+// omniRehomeUpdates marks the answers to asks in omniRehome's rows.
+const omniRehomeUpdates = "mm_requests_from"
+
+// omniUpdateRehomeWindow bounds which unread answers of an ended asking
+// session move to its heir: older ones stay in get_status (no flood of old
+// answers when a session opens).
+const omniUpdateRehomeWindow = 7 * 24 * time.Hour
+
 // omniEndedRerouteAfter is how long an ended session keeps its items held for
 // a resume before they go to its heir.
 const omniEndedRerouteAfter = time.Hour
@@ -119,8 +127,14 @@ func omniSessionDestination(app core.App, session string, now time.Time) (string
 // omniRehome moves the pending items of dead sessions to their heirs, and
 // asks the person's desktop to open a session in the project when there is
 // no heir. owner limits it to one person ("" = everyone, for the sweep).
+//
+// Items are what was addressed to the session, and the unread answers to the
+// asks it sent (updated within omniUpdateRehomeWindow): an answer whose
+// asking session ended reaches a live session of the asker in the same
+// project, never only get_status. An asker that pulls (the session-less
+// "mcp" presence, an OAuth client) keeps its answers.
 func omniRehome(app core.App, owner string, now time.Time) {
-	p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniEndedRerouteAfter)), "owner": owner}
+	p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniEndedRerouteAfter)), "owner": owner, "recent": omniDate(now.Add(-omniUpdateRehomeWindow))}
 	ownerFilter := ""
 	if owner != "" {
 		ownerFilter = " AND d.owner = {:owner}"
@@ -139,6 +153,10 @@ func omniRehome(app core.App, owner string, now time.Time) {
  SELECT 'mm_requests', r.id, r.to_value, r.title FROM mm_requests r JOIN mm_agents d ON d.session_id = r.to_value
   WHERE r.to_kind = 'session' AND r.acked_at = '' AND r.expires_at > {:now} AND r.board_state = '' AND r.status IN ('sent','accepted')
   AND (d.last_seen < {:cutoff} OR d.harness = 'mcp') AND d.harness != 'desktop'` + ownerFilter + `
+ UNION ALL
+ SELECT '` + omniRehomeUpdates + `', r.id, r.from_session, r.title FROM mm_requests r JOIN mm_agents d ON d.session_id = r.from_session
+  WHERE r.status != 'sent' AND r.notified_status != r.status AND r.board_state = '' AND r.updated_at > {:recent}
+  AND d.last_seen < {:cutoff} AND d.harness NOT IN ('desktop', 'mcp')` + ownerFilter + `
  LIMIT 500`).Bind(p).All(&rows)
 	if err != nil {
 		app.Logger().Warn("megamind rehome failed", "error", err)
@@ -163,7 +181,12 @@ func omniRehome(app core.App, owner string, now time.Time) {
 			continue // not dead (resumed, or a client presence)
 		}
 		if heir != "" {
-			if _, err := app.DB().NewQuery("UPDATE " + r.Table + " SET to_value = {:heir} WHERE id = {:id} AND to_kind = 'session' AND to_value = {:dead} AND acked_at = ''").
+			move := "UPDATE " + r.Table + " SET to_value = {:heir} WHERE id = {:id} AND to_kind = 'session' AND to_value = {:dead} AND acked_at = ''"
+			if r.Table == omniRehomeUpdates {
+				// The answer to an ask: the heir becomes the asking session.
+				move = "UPDATE mm_requests SET from_session = {:heir} WHERE id = {:id} AND from_session = {:dead} AND notified_status != status"
+			}
+			if _, err := app.DB().NewQuery(move).
 				Bind(dbx.Params{"heir": heir, "id": r.ID, "dead": r.Session}).Execute(); err != nil {
 				app.Logger().Warn("megamind rehome failed", "item", r.ID, "error", err)
 			}
