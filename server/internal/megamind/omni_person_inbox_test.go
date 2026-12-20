@@ -166,7 +166,7 @@ func TestOmniPersonInboxHiddenRequestReplyStaysPrivate(t *testing.T) {
 	response := a.tool(t, receiver, "reply_request", map[string]any{"session_id": sessionTwo, "id": req["id"], "status": "accepted", "result": "Working on it"})
 	require.Equal(t, sessionTwo, response["handled_by_session"])
 	for _, view := range []map[string]any{
-		a.tool(t, sender, "requests_list", map[string]any{"session_id": sessionOne, "box": "outbox"}),
+		a.tool(t, sender, "get_status", map[string]any{"session_id": sessionOne}),
 		a.tool(t, sender, "read_inbox", map[string]any{"session_id": sessionOne}),
 		omniJSON(t, a.request("GET", "/api/omni/me/requests?box=outbox", a.token, nil), 200),
 		omniJSON(t, a.request("GET", "/api/collections/mm_requests/records/"+req["id"].(string), a.token, nil), 200),

@@ -249,7 +249,11 @@ func TestOmniUserRequestsArca(t *testing.T) {
 		return omniToolPayload(t, response)
 	}
 	call("hello", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "ARCA request session"})
-	created := call("request_create", map[string]any{"from_session": sessionOne, "to": "actor:pb:" + a.user.Id, "title": "ARCA request", "body": "Please review", "request_id": requestIDOne})
+	response := omniJSON(t, a.request("POST", "/api/arca/mcp", credential, omniRPCBody("tools/call", map[string]any{"name": "delegate_task",
+		"arguments": map[string]any{"to": "actor:pb:" + a.user.Id, "title": "ARCA request", "body": "Please review"},
+		"_meta":     map[string]any{"megamind/session_id": sessionOne, "megamind/request_id": requestIDOne}})), 200)
+	require.NotContains(t, response["result"], "isError")
+	created := omniToolPayload(t, response)
 	require.Len(t, omniJSON(t, a.request("GET", "/api/arca/me/requests", credential, nil), 200)["items"], 1)
 	omniJSON(t, a.request("POST", "/api/arca/me/requests/"+created["id"].(string)+"/reply", a.token, map[string]any{"status": "declined"}), 200)
 	require.Equal(t, 404, a.request("POST", "/api/omni/me/requests/"+created["id"].(string)+"/reply", a.token, map[string]any{"status": "declined"}).Code)

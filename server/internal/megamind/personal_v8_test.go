@@ -23,10 +23,10 @@ func TestPersonalIdentityV8Tools(t *testing.T) {
 	// First call of all: status, with no row for the identity yet.
 	require.NotNil(t, a.tool(t, owner, "get_status", map[string]any{"session_id": personal}))
 	require.NotNil(t, a.tool(t, owner, "get_status", map[string]any{"session_id": personal, "scope": "project", "project": "mainframe"}))
-	a.tool(t, owner, "task", map[string]any{"session_id": personal, "op": "board", "project_id": "mainframe"})
-	claimed := a.tool(t, owner, "task", map[string]any{"session_id": personal, "op": "claim", "project_id": "mainframe", "task": "deploy-producao", "areas": []any{"deploy-producao"}})
+	a.tool(t, owner, "read_board", map[string]any{"session_id": personal, "project": "mainframe"})
+	claimed := a.tool(t, owner, "claim_area", map[string]any{"session_id": personal, "project": "mainframe", "task": "deploy-producao", "areas": []any{"deploy-producao"}})
 	require.NotEmpty(t, claimed)
-	a.tool(t, owner, "task", map[string]any{"session_id": personal, "op": "release", "project_id": "mainframe", "task": "deploy-producao"})
+	a.tool(t, owner, "release_area", map[string]any{"session_id": personal, "project": "mainframe", "task": "deploy-producao"})
 	sent := a.tool(t, owner, "send_message", map[string]any{"session_id": personal, "to": "@enzo", "body": "da sessão pessoal", "request_id": omniUUIDn(51)})
 	require.NotEmpty(t, sent)
 
