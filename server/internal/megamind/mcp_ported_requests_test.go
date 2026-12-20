@@ -3,9 +3,14 @@
 package megamind_test
 
 import (
+	"bufio"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
@@ -479,4 +484,145 @@ func TestPortedUserRequestsList(t *testing.T) {
 	require.NotContains(t, wrongTenant.Body.String(), ids[0])
 	omniJSON(t, a.request("POST", "/api/omni/devices/"+device+"/revoke", a.token, nil), 200)
 	omniJSON(t, a.request("GET", "/api/omni/me/requests", target, nil), 401)
+}
+
+// Handing back the same page twice rewrites nothing. (TestOmniAcknowledgeOnlyWritesOnChange;
+// its approval half went with approvals)
+func TestPortedReceiptOnlyWritesOnChange(t *testing.T) {
+	a := newOmniTestAPI(t)
+	tokenOne, _ := a.enroll(t)
+	tokenTwo, _ := a.enrollLabeled(t, "Second workstation")
+	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
+	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
+	id := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Ack twice", "body": "please accept", "request_id": requestIDOne})["id"].(string)
+	a.tool(t, tokenTwo, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"})
+	page := a.inbox(t, tokenOne, sessionOne)
+	require.Len(t, pageItems(page), 1)
+	a.receipt(t, tokenOne, sessionOne, page)
+	stamp := requestRecord(t, a, id).GetDateTime("updated").String()
+	time.Sleep(1100 * time.Millisecond) // PB stores updated with second precision
+	a.receipt(t, tokenOne, sessionOne, page)
+	require.Equal(t, stamp, requestRecord(t, a, id).GetDateTime("updated").String(), "a repeated receipt rewrote the request")
+}
+
+// The event stream outlives the server's write timeout: a message sent
+// later still arrives. (TestOmniEventStreamClearsWriteDeadline)
+func TestPortedEventStreamClearsWriteDeadline(t *testing.T) {
+	a := newOmniTestAPI(t)
+	tokenOne, _ := a.enroll(t)
+	tokenTwo, _ := a.enrollLabeled(t, "Second workstation")
+	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
+	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
+	server := httptest.NewUnstartedServer(a.mux)
+	server.Config.WriteTimeout = 300 * time.Millisecond
+	server.StartTLS()
+	defer server.Close()
+	req, err := http.NewRequest("GET", server.URL+"/api/omni/events", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+tokenTwo)
+	res, err := server.Client().Do(req)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	reader := bufio.NewReader(res.Body)
+	preamble, err := reader.ReadString('\n')
+	require.NoError(t, err)
+	require.Contains(t, preamble, ": connected")
+	time.Sleep(600 * time.Millisecond)
+	sent := a.send(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": "late hint", "request_id": requestIDOne})
+	lines := make(chan string, 4)
+	go func() {
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				close(lines)
+				return
+			}
+			lines <- line
+		}
+	}()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case line, ok := <-lines:
+			require.True(t, ok, "stream closed after the server WriteTimeout")
+			if strings.HasPrefix(line, "data: ") {
+				require.Contains(t, line, sent["id"].(string))
+				return
+			}
+		case <-deadline:
+			t.Fatal("no event delivered after the server WriteTimeout")
+		}
+	}
+}
+
+// Sixty already-notified answers never hide a fresh one.
+// (TestOmniInboxNoStarvationFromNotifiedRecords; its approval half went with approvals)
+func TestPortedInboxNoStarvationFromNotifiedRecords(t *testing.T) {
+	a := newOmniTestAPI(t)
+	tokenOne, _ := a.enroll(t)
+	tokenTwo, _ := a.enrollLabeled(t, "Second workstation")
+	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
+	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
+	for i := range 60 {
+		a.seedRequest(t, map[string]any{"request_id": omniUUIDn(500 + i), "status": "done", "notified_status": "done", "updated_at": time.Now().Add(-time.Duration(60-i) * time.Minute)})
+	}
+	id := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Fresh request", "body": "answer me", "request_id": requestIDOne})["id"]
+	a.tool(t, tokenTwo, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"})
+	found := false
+	for _, item := range pageItems(a.inbox(t, tokenOne, sessionOne)) {
+		found = found || item["id"] == id && item["kind"] == "reply"
+	}
+	require.True(t, found, "new request update starved by notified records")
+}
+
+// Quantity limits: 100 open requests to one destination close it until one
+// is done; 200 handoffs per session per rolling day.
+// (TestOmniQuantityLimits; its approval half went with approvals)
+func TestPortedQuantityLimits(t *testing.T) {
+	a := newOmniTestAPI(t)
+	tokenOne, _ := a.enroll(t)
+	tokenTwo, _ := a.enrollLabeled(t, "Second workstation")
+	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
+	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
+	for i := range 100 {
+		a.seedRequest(t, map[string]any{"request_id": omniUUIDn(1000 + i), "status": "sent", "from_session": sessionTwo, "to_value": sessionTwo})
+	}
+	require.Equal(t, "rate_limited", a.toolError(t, tokenOne, "delegate_task", map[string]any{"session_id": sessionOne, "to": sessionTwo, "title": "One too many", "body": "no room", "request_id": requestIDOne}))
+	closed, err := a.app.FindFirstRecordByFilter("mm_requests", "request_id = {:r}", map[string]any{"r": omniUUIDn(1000)})
+	require.NoError(t, err)
+	closed.Set("status", "done")
+	require.NoError(t, a.app.Save(closed))
+	a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Now it fits", "body": "room again", "request_id": requestIDOne})
+	handoffCol, err := a.app.FindCollectionByNameOrId("mm_handoffs")
+	require.NoError(t, err)
+	for range 200 {
+		handoff := core.NewRecord(handoffCol)
+		handoff.Set("session", sessionOne)
+		handoff.Set("summary", "seeded")
+		handoff.Set("created_at", time.Now().Add(-time.Hour))
+		require.NoError(t, a.app.Save(handoff))
+	}
+	require.Equal(t, "rate_limited", a.toolError(t, tokenOne, "bye", map[string]any{"session_id": sessionOne, "summary": "one handoff too many"}))
+	old, err := a.app.FindFirstRecordByFilter("mm_handoffs", "session = {:s}", map[string]any{"s": sessionOne})
+	require.NoError(t, err)
+	old.Set("created_at", time.Now().Add(-48*time.Hour))
+	require.NoError(t, a.app.Save(old))
+	require.NotEmpty(t, a.tool(t, tokenOne, "bye", map[string]any{"session_id": sessionOne, "summary": "fits again"})["id"])
+}
+
+// Only the request's asker and addressee may thread on it.
+// (TestOmniRelatedRequestBelongsToCaller; its approval half went with approvals)
+func TestPortedRelatedRequestBelongsToCaller(t *testing.T) {
+	a := newOmniTestAPI(t)
+	tokenOne, _ := a.enroll(t)
+	tokenTwo, _ := a.enrollLabeled(t, "Second workstation")
+	_, _, tokenThree := omniChatPartner(t, a, "bystander@example.com", "bystander", "Third workstation")
+	sessionThree := omniUUIDn(33)
+	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
+	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
+	omniHello(t, a, tokenThree, map[string]any{"session_id": sessionThree, "project_id": "mainframe", "harness": "pi", "label": "Bystander session here"})
+	id := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Private thread", "body": "between one and two", "request_id": requestIDOne})["id"].(string)
+	require.Equal(t, "not_found", a.sendError(t, tokenThree, sessionThree, map[string]any{"to": sessionOne, "body": "butting in", "request_id": omniUUIDn(41), "reply_to": id}))
+	a.send(t, tokenTwo, sessionTwo, map[string]any{"to": sessionOne, "body": "on it", "request_id": omniUUIDn(43), "reply_to": id})
 }
