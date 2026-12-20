@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -117,6 +118,12 @@ func convertToItems(app core.App) error {
 		args = append(args, k, c.report[k])
 	}
 	app.Logger().Info("megamind items conversion", args...)
+	// The hub's logs persist warnings only; the report also goes to stderr.
+	parts := []string{}
+	for i := 0; i+1 < len(args); i += 2 {
+		parts = append(parts, fmt.Sprintf("%v=%v", args[i], args[i+1]))
+	}
+	log.Printf("megamind items conversion: %s", strings.Join(parts, " "))
 	return nil
 }
 
