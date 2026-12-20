@@ -16,7 +16,7 @@ var omniBoardKinds = []string{"claim", "decision", "blocker", "done", "note"}
 
 // omniBoardWrite posts one entry (a note item) to a project's board.
 func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
-	if f := omniV7Scan(map[string]any{"text": text, "task": task}, nil); f != nil {
+	if f := omniSecretScan(map[string]any{"text": text, "task": task}, nil); f != nil {
 		return nil, f
 	}
 	r, err := itemNew(app, itemNote)

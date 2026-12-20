@@ -332,8 +332,8 @@ func omniOperatorSend(s omniScope, args map[string]any, self, attach bool) (any,
 			}
 		}
 		if destination.GetString("agent_protocol") == "v7" && omniOperatorGranted(scoped, "speak") {
-			scoped.v7 = &omniV7Metadata{operator: true, repo: destination.GetString("repo_key")}
-			if f := omniV7Scan(forwarded, files); f != nil {
+			scoped.stamp = &itemStamp{operator: true, repo: destination.GetString("repo_key")}
+			if f := omniStrictScan(forwarded, files); f != nil {
 				return f
 			}
 		}

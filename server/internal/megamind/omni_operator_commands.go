@@ -570,8 +570,8 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 			r.Set("status", "failed")
 		}
 		if transcript, ok := result["transcript"]; ok {
-			result["transcript"] = omniV7RedactTranscript(transcript)
-			if omniV7SecretValue(result["transcript"]) {
+			result["transcript"] = omniRedactTranscript(transcript)
+			if omniSecretValue(result["transcript"]) {
 				return omniFail("secret_detected")
 			}
 		}

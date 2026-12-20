@@ -47,11 +47,11 @@ type omniScope struct {
 	user      *core.Record
 	device    *core.Record
 	guestPass *core.Record
-	v7        *omniV7Metadata
+	stamp     *itemStamp
 	// Set only by steer_session, never by legacy send arguments.
 	steerMode string
 	// guard is set when a non-Pi runtime (the ARCA MCP proxy for Claude Code
-	// or Codex) sent omniV7GuardHeader: it attests the local intake, turn
+	// or Codex) sent omniGuardHeader: it attests the local intake, turn
 	// origin and tool gate that a v7 declaration requires. A model talking to
 	// this endpoint directly cannot set transport headers.
 	guard bool
@@ -167,19 +167,6 @@ func omniCleanPaths(paths []string) []string {
 		out = append(out, p)
 	}
 	sort.Strings(out)
-	return out
-}
-func omniIntersect(a, b []string) []string {
-	set := make(map[string]struct{}, len(a))
-	for _, s := range a {
-		set[s] = struct{}{}
-	}
-	out := []string{}
-	for _, s := range b {
-		if _, ok := set[s]; ok {
-			out = append(out, s)
-		}
-	}
 	return out
 }
 
@@ -441,7 +428,7 @@ func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 }
 
 func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure) {
-	if f := omniV7Scan(args, nil); f != nil {
+	if f := omniSecretScan(args, nil); f != nil {
 		return nil, f
 	}
 	sessionID := omniArgString(args, "session_id")
@@ -466,7 +453,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	}
 	if args["hidden"] == true {
 		// A personal pane of a v7 runtime; an existing session cannot become one.
-		if args["agent_protocol"] != "v7" || !omniV7Runtime(s, omniArgString(args, "harness")) || !isNew && !agent.GetBool("hidden") {
+		if args["agent_protocol"] != "v7" || !omniGuardedRuntime(s, omniArgString(args, "harness")) || !isNew && !agent.GetBool("hidden") {
 			return nil, omniFail("invalid_request")
 		}
 	}
@@ -529,7 +516,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 		}
 	}
 	if omniArgString(args, "agent_protocol") != "" || omniArgString(args, "repo_key") != "" {
-		if !omniV7Runtime(s, agent.GetString("harness")) || args["agent_protocol"] != "v7" {
+		if !omniGuardedRuntime(s, agent.GetString("harness")) || args["agent_protocol"] != "v7" {
 			return nil, omniFail("invalid_request")
 		}
 	}
@@ -661,9 +648,6 @@ func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omni
 		return nil, nil
 	}
 	id := omniArgString(args, "session_id")
-	if v7, ok := args["v7"].(map[string]any); ok && id == "" {
-		id = omniArgString(v7, "session_id")
-	}
 	personal, _ := meta[omniPersonalMeta].(map[string]any)
 	device := id != "" && id == omniPersonalSessionID(s.device.Id)
 	if id == "" || !device && personal == nil {

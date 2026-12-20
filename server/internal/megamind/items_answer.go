@@ -83,7 +83,7 @@ func omniRequestCancel(tx core.App, r *core.Record, result string, by omniReques
 	if ok, _ := itemMayTransition(itemAsk, current, stateCancelled, roleSender, result); !ok {
 		return omniRequestConflict(r, by, "closed", "Request is already "+itemWireState(itemAsk, current)+".")
 	}
-	if f := omniV7Scan(result, nil); f != nil {
+	if f := omniSecretScan(result, nil); f != nil {
 		return f
 	}
 	text := omniRequestCancelledResult
@@ -230,7 +230,7 @@ func omniRequestTransition(tx core.App, r *core.Record, status, result string, b
 	if !ok || next == stateCancelled || next == stateExpired {
 		return omniRequestConflict(r, by, "transition", "Cannot change request status from "+itemWireState(itemAsk, current)+" to "+status+".")
 	}
-	if f := omniV7Scan(result, nil); f != nil {
+	if f := omniSecretScan(result, nil); f != nil {
 		return f
 	}
 	r.Set("state", next)

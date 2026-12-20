@@ -17,7 +17,7 @@ import (
 // supplied as newline-separated literals in MEGAMIND_SECRET_VALUES.
 var omniCredential = regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{12,})\b|\b(?:https?|ssh)://[^/\s]+:[^/\s]+@|[?&](?:access_token|auth|client_secret|credential|key|password|secret|signature|token|x-amz-signature)=[^&#\s]+`)
 
-func omniV7SecretText(text string) bool {
+func omniSecretText(text string) bool {
 	for range 2 {
 		if omniCredential.MatchString(text) {
 			return true
@@ -36,25 +36,25 @@ func omniV7SecretText(text string) bool {
 	return false
 }
 
-func omniV7SecretValue(v any) bool {
+func omniSecretValue(v any) bool {
 	switch x := v.(type) {
 	case string:
-		return omniV7SecretText(x)
+		return omniSecretText(x)
 	case map[string]any:
 		for k, v := range x {
-			if omniV7SecretText(k) || omniV7SecretValue(v) {
+			if omniSecretText(k) || omniSecretValue(v) {
 				return true
 			}
 		}
 	case []any:
 		for _, v := range x {
-			if omniV7SecretValue(v) {
+			if omniSecretValue(v) {
 				return true
 			}
 		}
 	case []map[string]any:
 		for _, v := range x {
-			if omniV7SecretValue(v) {
+			if omniSecretValue(v) {
 				return true
 			}
 		}
@@ -62,20 +62,23 @@ func omniV7SecretValue(v any) bool {
 	return false
 }
 
-func omniV7Scan(a any, files []*omniChatAttachment) *omniFailure {
+// omniSecretScan refuses credentials in arguments and files.
+func omniSecretScan(a any, files []*omniChatAttachment) *omniFailure {
+	return omniScanPayload(a, files, false)
+}
+
+// omniStrictScan also refuses files it cannot inspect (an operator send
+// stamped as the owner's own words).
+func omniStrictScan(a any, files []*omniChatAttachment) *omniFailure {
 	return omniScanPayload(a, files, true)
 }
 
-func omniLegacyScan(a any, files []*omniChatAttachment) *omniFailure {
-	return omniScanPayload(a, files, omniV7Env("inbox_eligible_only"))
-}
-
 func omniScanPayload(a any, files []*omniChatAttachment, inspectableOnly bool) *omniFailure {
-	if omniV7SecretValue(a) {
+	if omniSecretValue(a) {
 		return omniFail("secret_detected")
 	}
 	for _, f := range files {
-		if omniV7SecretText(f.name) || omniV7SecretText(f.mime) {
+		if omniSecretText(f.name) || omniSecretText(f.mime) {
 			return omniFail("secret_detected")
 		}
 		r, err := f.file.Reader.Open()
@@ -90,7 +93,7 @@ func omniScanPayload(a any, files []*omniChatAttachment, inspectableOnly bool) *
 		if len(data) > omniChatAttachmentSize {
 			return omniFail("invalid_request")
 		}
-		if omniV7SecretText(string(data)) {
+		if omniSecretText(string(data)) {
 			return omniFail("secret_detected")
 		}
 		if inspectableOnly && !(utf8.Valid(data) && !bytes.ContainsRune(data, 0)) && !omniInspectablePNG(data) {
@@ -135,24 +138,24 @@ func omniInspectablePNG(data []byte) bool {
 
 // Transcript output stays readable, but unsafe strings and keys are removed
 // before any command result is persisted or returned to its OAuth caller.
-func omniV7RedactTranscript(v any) any {
+func omniRedactTranscript(v any) any {
 	switch x := v.(type) {
 	case string:
-		if omniV7SecretText(x) {
+		if omniSecretText(x) {
 			return "[REDACTED]"
 		}
 		return x
 	case []any:
 		out := make([]any, len(x))
 		for i, v := range x {
-			out[i] = omniV7RedactTranscript(v)
+			out[i] = omniRedactTranscript(v)
 		}
 		return out
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for key, v := range x {
-			if !omniV7SecretText(key) {
-				out[key] = omniV7RedactTranscript(v)
+			if !omniSecretText(key) {
+				out[key] = omniRedactTranscript(v)
 			}
 		}
 		return out

@@ -262,14 +262,14 @@ func TestMCPAliasesAreCounted(t *testing.T) {
 	created := a.tool(t, owner, "request_create", map[string]any{"from_session": other, "to": me, "title": "Old ask", "body": "Please", "request_id": uuid.NewString()})
 	answered := a.tool(t, owner, "reply", map[string]any{"session_id": me, "id": created["id"], "status": "done", "result": "ok"})
 	require.Equal(t, "done", answered["status"])
-	// The old desktop ingress (human:true) checks the harness and the whole draft.
-	t.Setenv("MEGAMIND_DESKTOP_HUMAN_INGRESS_OMNI", "1")
+	// The old desktop ingress (human:true) is gone (its flag was off on every
+	// hub); a draft is still scanned whole.
 	t.Setenv("MEGAMIND_SECRET_VALUES", "synthetic-draft-secret")
 	desktop := uuid.NewString()
 	omniHello(t, a, owner, map[string]any{"session_id": desktop, "label": "Actual desktop", "harness": "desktop"})
 	omniChatPartner(t, a, "draft-review@example.com", "draft-review", "Recipient laptop")
 	human := map[string]any{"session_id": me, "to": "@draft-review", "project_id": "mainframe", "body": "Review fixture", "request_id": uuid.NewString(), "human": true, "hold_when_offline": true}
-	require.Equal(t, "forbidden", a.toolError(t, owner, "send", human))
+	require.Equal(t, "invalid_request", a.toolError(t, owner, "send", human))
 	human["session_id"], human["ask"] = desktop, map[string]any{"title": "synthetic-draft-secret"}
 	require.Equal(t, "secret_detected", a.toolError(t, owner, "send", human))
 	unknown := a.hubCall(t, owner, "", "tools/call", map[string]any{"name": "local_send", "arguments": map[string]any{}})

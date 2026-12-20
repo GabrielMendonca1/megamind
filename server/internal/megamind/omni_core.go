@@ -189,7 +189,7 @@ func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
 // bye: the handoff of v5, and the session leaves `who` immediately instead of
 // lingering for the rest of the presence window.
 func omniToolBye(s omniScope, args map[string]any) (any, *omniFailure) {
-	if f := omniV7Scan(args, nil); f != nil {
+	if f := omniSecretScan(args, nil); f != nil {
 		return nil, f
 	}
 	if a, f := omniSession(s, omniArgString(args, "session_id")); f == nil && a.GetBool("hidden") {

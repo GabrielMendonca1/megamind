@@ -270,7 +270,7 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if !spaceSessionsEnabled() {
 		return nil, omniFail("unknown_tool")
 	}
-	if f := omniV7Scan(args, nil); f != nil {
+	if f := omniSecretScan(args, nil); f != nil {
 		return nil, f
 	}
 	var out any

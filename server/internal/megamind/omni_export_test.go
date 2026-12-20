@@ -111,7 +111,7 @@ func EnsurePrivateRoomForTest(app core.App, key, email string) error {
 // OmniChatPostToRoomForTest posts body by user on the group channel with room
 // as its room and returns the stored channel, or the failure code.
 func OmniChatPostToRoomForTest(app core.App, user *core.Record, room, body string) (string, string) {
-	author := omniChatAuthor{user: user, kind: "human", v7: &omniV7Metadata{room: room, suppressWake: true}}
+	author := omniChatAuthor{user: user, kind: "human", stamp: &itemStamp{room: room, suppressWake: true}}
 	out, f := omniChatPostTx(app, author, omniChatChannel(), omniChatChannel(), body, "", "", "", nil)
 	if f != nil {
 		return "", f.Code

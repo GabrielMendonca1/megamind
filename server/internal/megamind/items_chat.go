@@ -118,8 +118,8 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, f
 		}
 	}
-	if author.v7 == nil {
-		if f := omniLegacyScan(body, attachments); f != nil {
+	if author.stamp == nil {
+		if f := omniSecretScan(body, attachments); f != nil {
 			return nil, f
 		}
 	}
@@ -137,7 +137,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, f
 		}
 	}
-	if room := author.v7.chatRoom(); channel == omniChatChannel() && room != "" {
+	if room := author.stamp.chatRoom(); channel == omniChatChannel() && room != "" {
 		roomRec, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": room})
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -194,7 +194,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	if f := omniChatCheckRate(app, author.user.Id); f != nil {
 		return nil, f
 	}
-	mentions := omniChatParseMentions(omniPartsMentionText(author.v7, body))
+	mentions := omniChatParseMentions(omniPartsMentionText(author.stamp, body))
 	names := make([]string, 0, len(attachments))
 	for _, attachment := range attachments {
 		names = append(names, attachment.name)
@@ -222,8 +222,8 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	} else if owner, ok := omniPrivateRoomOwner(channel); ok {
 		message.Set("to_person", owner)
 	}
-	if author.v7 != nil && author.v7.privateOrigin != "" {
-		itemSetData(message, "private_session", author.v7.privateOrigin, "author_label", nil)
+	if author.stamp != nil && author.stamp.privateOrigin != "" {
+		itemSetData(message, "private_session", author.stamp.privateOrigin, "author_label", nil)
 		message.Set("from_session", "")
 	}
 	message.Set("body", body)
@@ -252,7 +252,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	if direct != nil {
 		message.Set("to_session", direct.GetString("session_id"))
 	}
-	omniStoreV7Metadata(message, author.v7)
+	omniStoreStamp(message, author.stamp)
 	if partner != nil && direct == nil {
 		if f := omniAdmitPersonItem(app, partner.Id, message); f != nil {
 			return nil, f
@@ -269,7 +269,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		}
 		return nil, omniFail("upstream_unavailable")
 	}
-	if author.space != "" {
+	if author.space != "" || author.stamp != nil && author.stamp.suppressWake {
 		omniChatEvents(app, message, nil)
 		return omniChatResponse(app, message, []map[string]any{}), nil
 	}
@@ -617,7 +617,7 @@ func omniLivePersonalSession(app core.App, session string, now time.Time) *core.
 	return a
 }
 
-func omniV7ChatReplyTarget(s omniScope, r *core.Record) (string, *omniFailure) {
+func omniChatReplyTarget(s omniScope, r *core.Record) (string, *omniFailure) {
 	if !omniChatMessageVisible(s.app, r, s.user.Id) {
 		return "", omniFail("not_found")
 	}

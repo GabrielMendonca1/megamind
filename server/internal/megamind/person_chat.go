@@ -244,7 +244,7 @@ func personSend(e *core.RequestEvent, s omniScope) error {
 		(in.Reply != "" && !omniRecordID.MatchString(in.Reply)) || (in.RequestID != "" && !omniArgUUID(in.RequestID)) {
 		return omniError(e, "invalid_request")
 	}
-	if f := omniV7Scan(in.Body, nil); f != nil {
+	if f := omniSecretScan(in.Body, nil); f != nil {
 		return omniWriteError(e, f)
 	}
 	if s.guestPass != nil {
@@ -301,7 +301,7 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 	if !omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(handle) {
 		return omniError(e, "invalid_request")
 	}
-	if f := omniV7Scan([]any{in.Title, in.Body}, nil); f != nil {
+	if f := omniSecretScan([]any{in.Title, in.Body}, nil); f != nil {
 		return omniWriteError(e, f)
 	}
 	requestID := in.RequestID

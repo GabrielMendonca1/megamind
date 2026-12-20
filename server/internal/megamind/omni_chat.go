@@ -265,7 +265,7 @@ type omniChatAuthor struct {
 	session       string
 	label         string
 	project       string
-	v7            *omniV7Metadata
+	stamp         *itemStamp
 	requireOpenDM bool // Legacy v6 send requires an open session for implicit DMs
 }
 

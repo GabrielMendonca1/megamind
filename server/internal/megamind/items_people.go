@@ -131,32 +131,27 @@ func inputAtOrNow(at, now time.Time) time.Time {
 	return at
 }
 
-func omniLiveInboxCandidates(app core.App, owner string, now time.Time) ([]*core.Record, error) {
-	return app.FindRecordsByFilter("mm_agents", `owner = {:o} && closed = false && last_seen >= {:since} && harness != 'mcp'`, "-last_seen,id", 0, 0,
-		dbx.Params{"o": owner, "since": omniDate(now.Add(-omniIdleWindow))})
-}
+// omniGuardHeader marks a request from a non-Pi v7 runtime; see omniScope.guard.
+const omniGuardHeader = "Megamind-Runtime-Guard"
 
-// omniV7GuardHeader marks a request from a non-Pi v7 runtime; see omniScope.guard.
-const omniV7GuardHeader = "Megamind-Runtime-Guard"
-
-// omniV7Harness reports the harnesses that can hold a v7 declaration. Only
-// omniV7Runtime decides whether a hello may make that declaration.
-func omniV7Harness(harness string) bool {
+// omniAgentHarness reports the harnesses that can hold a v7 declaration. Only
+// omniGuardedRuntime decides whether a hello may make that declaration.
+func omniAgentHarness(harness string) bool {
 	return harness == "pi" || harness == "claude-code" || harness == "codex" || harness == "gemini" || harness == "antigravity"
 }
 
 // A Pi declares v7 itself (Agent runtime). Other v7 harnesses reach the hub
-// through a proxy that must attest the local guard with omniV7GuardHeader; an
+// through a proxy that must attest the local guard with omniGuardHeader; an
 // OAuth client never qualifies.
-func omniV7Runtime(s omniScope, harness string) bool {
+func omniGuardedRuntime(s omniScope, harness string) bool {
 	if harness == "pi" {
 		return true
 	}
-	return omniV7Harness(harness) && s.guard && (s.device == nil || s.device.GetString("source") != "oauth")
+	return omniAgentHarness(harness) && s.guard && (s.device == nil || s.device.GetString("source") != "oauth")
 }
 
 func omniEligibleInboxSession(a *core.Record, now time.Time) bool {
-	return a.GetString("agent_protocol") == "v7" && !a.GetBool("hidden") && omniV7Harness(a.GetString("harness")) && omniSessionStatus(a, now) != "closed"
+	return a.GetString("agent_protocol") == "v7" && !a.GetBool("hidden") && omniAgentHarness(a.GetString("harness")) && omniSessionStatus(a, now) != "closed"
 }
 
 // omniUnscopedProject reports an item project that means "no project".

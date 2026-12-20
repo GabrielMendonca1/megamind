@@ -101,7 +101,7 @@ func inboxFilter(s omniScope, agent *core.Record, now time.Time, p dbx.Params) (
  AND ` + omniIntakeMemberFilter("m.from_person") + `
  AND (m.place = '' OR m.place = {:channel} OR m.to_person = {:owner} OR m.from_person = {:owner})
  AND (` + strings.Join(routes, " OR ") + ")"
-	if !(agent.GetString("agent_protocol") == "v7" && omniV7Harness(agent.GetString("harness"))) {
+	if !(agent.GetString("agent_protocol") == "v7" && omniAgentHarness(agent.GetString("harness"))) {
 		// A stamped instruction is only runnable on the v7 wire.
 		filter += " AND NOT (" + omniStampedPartsSQL("m.parts") + ")"
 	}
@@ -267,7 +267,7 @@ func inboxRender(app core.App, r *core.Record, agent *core.Record, person string
 		if receiptKind == "request_update" {
 			projected = itemAskOf(app, r)
 		}
-		message := omniV7Message(projected)
+		message := itemProjection(projected)
 		item["message"], item["parts"] = message, message["parts"]
 		if repo := message["repo"]; repo != nil {
 			item["repo"] = repo

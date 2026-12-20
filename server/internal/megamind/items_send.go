@@ -120,7 +120,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	if f != nil {
 		return nil, f
 	}
-	if agent.GetBool("hidden") && (s.v7 == nil || s.v7.privateOrigin != agent.GetString("session_id")) {
+	if agent.GetBool("hidden") && (s.stamp == nil || s.stamp.privateOrigin != agent.GetString("session_id")) {
 		return nil, omniFail("forbidden")
 	}
 	session := agent.GetString("session_id")
@@ -209,10 +209,10 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	}
 	itemFromSession(message, s, agent)
 	itemSetAddress(message, kind, value, omniOwnerOfAddress(s.app, kind, value))
-	if s.v7 != nil {
-		project = s.v7.room
-		if s.v7.privateOrigin != "" {
-			itemSetData(message, "private_session", s.v7.privateOrigin, "from_label", nil)
+	if s.stamp != nil {
+		project = s.stamp.room
+		if s.stamp.privateOrigin != "" {
+			itemSetData(message, "private_session", s.stamp.privateOrigin, "from_label", nil)
 			message.Set("from_device", "")
 		}
 	}
@@ -233,7 +233,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	if s.steerMode != "" {
 		itemSetData(message, "steer_mode", s.steerMode, "steer_sender_device", s.device.Id)
 	}
-	omniStoreV7Metadata(message, s.v7)
+	omniStoreStamp(message, s.stamp)
 	omniStoreDirectAttachments(message, attachments)
 	if kind == "actor" {
 		if f := omniAdmitPersonItem(s.app, value, message); f != nil {
@@ -287,7 +287,7 @@ func omniReplyThread(parent *core.Record) string {
 
 func omniReplyParticipant(s omniScope, parent *core.Record) bool {
 	if parent.GetString("place") != "" {
-		_, f := omniV7ChatReplyTarget(s, parent)
+		_, f := omniChatReplyTarget(s, parent)
 		return f == nil
 	}
 	from, recipient := parent.GetString("from_person"), parent.GetString("to_person")
@@ -447,7 +447,7 @@ func omniRequestCreateFilesTx(s omniScope, args map[string]any, to string, attac
 		// The deadline a read renews (the person's item waits up to omniPersonMaxHold).
 		itemSetData(request, "ttl", int64(ttl.Seconds()))
 	}
-	omniStoreV7Metadata(request, s.v7)
+	omniStoreStamp(request, s.stamp)
 	omniStoreDirectAttachments(request, attachments)
 	if kind == "actor" {
 		if f := omniAdmitPersonItem(s.app, value, request); f != nil {

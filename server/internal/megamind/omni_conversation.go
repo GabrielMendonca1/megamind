@@ -78,21 +78,15 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 	if f != nil {
 		return nil, f
 	}
-	if agent.GetBool("hidden") && (s.v7 == nil || s.v7.privateOrigin != agent.GetString("session_id")) {
+	if agent.GetBool("hidden") && (s.stamp == nil || s.stamp.privateOrigin != agent.GetString("session_id")) {
 		return nil, omniFail("forbidden")
 	}
 	if args["human"] != nil {
-		if args["human"] != true || len(attachments) > 0 {
-			return nil, omniFail("invalid_request")
-		}
-		var f *omniFailure
-		s.v7, f = omniDesktopHuman(s, agent, args)
-		if f != nil {
-			return nil, f
-		}
+		// The old desktop's typed ingress (off on every hub): refused.
+		return nil, omniFail("invalid_request")
 	}
-	if s.v7 == nil {
-		if f := omniLegacyScan(args, attachments); f != nil {
+	if s.stamp == nil {
+		if f := omniSecretScan(args, attachments); f != nil {
 			return nil, f
 		}
 	}
@@ -132,10 +126,10 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 	now := time.Now()
 	session := agent.GetString("session_id")
 	project := agent.GetString("project")
-	if s.v7 != nil && s.v7.room != "" {
-		project = s.v7.room
+	if s.stamp != nil && s.stamp.room != "" {
+		project = s.stamp.room
 	}
-	if explicit := omniArgString(args, "project_id"); explicit != "" && s.v7 == nil {
+	if explicit := omniArgString(args, "project_id"); explicit != "" && s.stamp == nil {
 		// Set by v8 send for a person (omniPersonProjectArg); home is none.
 		project = explicit
 		if explicit == omniHomeProject {
@@ -167,13 +161,13 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 		if f != nil {
 			return nil, f
 		}
-		return omniSent(request, descriptor, omniSendWoke(s.app, request, target, project, now, s.v7 != nil && s.v7.parts != nil)), nil
+		return omniSent(request, descriptor, omniSendWoke(s.app, request, target, project, now, s.stamp != nil && s.stamp.parts != nil)), nil
 	}
 
 	switch target.kind {
 	case "channel", "person":
 		author := omniChatAuthor{user: s.user, device: s.device, kind: "agent", session: session,
-			label: agent.GetString("label"), project: project, v7: s.v7, requireOpenDM: !hold && s.v7 == nil}
+			label: agent.GetString("label"), project: project, stamp: s.stamp, requireOpenDM: !hold && s.stamp == nil}
 		posted, f := omniChatPostFiles(s.app, author, omniChatAddress(target), to, body, requestID, omniArgString(args, "reply_to"), omniArgString(args, "to_session"), attachments)
 		if f != nil {
 			return nil, f
@@ -194,7 +188,7 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 	if f != nil {
 		return nil, f
 	}
-	return omniSent(sent, descriptor, omniSendWoke(s.app, sent, target, project, now, s.v7 != nil && s.v7.parts != nil)), nil
+	return omniSent(sent, descriptor, omniSendWoke(s.app, sent, target, project, now, s.stamp != nil && s.stamp.parts != nil)), nil
 }
 
 // omniTargetAddress is the v5 address of a session/device target.

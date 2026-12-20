@@ -468,7 +468,7 @@ func omniV8Send(s omniScope, a map[string]any) (any, *omniFailure) {
 		if ttl, ok := ask["ttl_hours"]; ok {
 			create["ttl_hours"] = ttl
 		}
-		if f := omniV7Scan(create, nil); f != nil {
+		if f := omniSecretScan(create, nil); f != nil {
 			return nil, f
 		}
 		out, f := omniRequestCreate(s, create, "actor:pb:"+target.user.Id)
@@ -648,7 +648,7 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 	if ttl, ok := a["ttl_hours"]; ok {
 		args["ttl_hours"] = ttl
 	}
-	if f := omniV7Scan(args, nil); f != nil {
+	if f := omniSecretScan(args, nil); f != nil {
 		return nil, f
 	}
 	out, f := omniRequestCreate(s, args, to)
@@ -1106,10 +1106,10 @@ func omniV8SessionSteer(s omniScope, a map[string]any) (any, *omniFailure) {
 		if source.GetBool("hidden") {
 			// Keep the legacy send checks and use the existing v7 projection
 			// to keep the Personal pane's session and device off the wire.
-			if f := omniLegacyScan(send, nil); f != nil {
+			if f := omniSecretScan(send, nil); f != nil {
 				return nil, f
 			}
-			s.v7 = &omniV7Metadata{privateOrigin: caller}
+			s.stamp = &itemStamp{privateOrigin: caller}
 		}
 	}
 	s.steerMode = omniArgString(a, "mode")
