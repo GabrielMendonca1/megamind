@@ -3,8 +3,12 @@
 package megamind_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -574,4 +578,157 @@ func TestPortedChatHandleFallback(t *testing.T) {
 		}
 	}
 	require.Equal(t, 4, empty)
+}
+
+// A device posts a file to the channel for its session (REST): its author is
+// the agent session; a retry with the request id is the same post; it needs
+// a live session of its own and the multipart form.
+// (TestOmniChatAgentAttachmentPost)
+func TestPortedChatAgentAttachmentPost(t *testing.T) {
+	a := newOmniTestAPI(t)
+	credential, _ := a.enroll(t)
+	omniHello(t, a, credential, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
+	file := []omniUploadFile{{field: "attachments", name: "relatorio.pdf", mime: "application/pdf", data: []byte("%PDF-fake")}}
+	posted := omniJSON(t, a.multipart(t, "/api/omni/chat", credential, map[string]string{"session_id": sessionOne, "channel": "omni", "body": "o relatório", "request_id": "8f14e45f-ceea-467a-9a3c-1e9b1c2d3e4f"}, file), 200)
+	require.NotEmpty(t, posted["message_id"])
+	item := omniLastChatItem(t, a, credential, sessionOne, "omni")
+	require.Equal(t, posted["message_id"], item["id"])
+	require.Equal(t, "agent", item["from"].(map[string]any)["kind"])
+	require.Equal(t, sessionOne, item["from"].(map[string]any)["session_id"])
+	require.Len(t, item["attachments"].([]any), 1)
+	again := omniJSON(t, a.multipart(t, "/api/omni/chat", credential, map[string]string{"session_id": sessionOne, "channel": "omni", "body": "o relatório", "request_id": "8f14e45f-ceea-467a-9a3c-1e9b1c2d3e4f"}, file), 200)
+	require.Equal(t, posted["message_id"], again["message_id"])
+	omniJSON(t, a.multipart(t, "/api/omni/chat", credential, map[string]string{"channel": "omni", "body": "x"}, file), 404)
+	omniJSON(t, a.multipart(t, "/api/omni/chat", credential, map[string]string{"session_id": "00000000-0000-4000-8000-000000000099", "channel": "omni"}, file), 404)
+	omniJSON(t, a.request("POST", "/api/omni/chat", credential, map[string]any{"channel": "omni", "body": "x"}), 401)
+}
+
+// Binary files keep their bytes: a PNG through the web chat, and any file
+// through the device send route. (TestOmniChatBinaryAttachmentCompatibilityAndInspection;
+// the v7 part inspection went with the envelope)
+func TestPortedChatBinaryAttachments(t *testing.T) {
+	a := newOmniTestAPI(t)
+	sender, _ := a.enroll(t)
+	_, _, bob := omniChatPartner(t, a, "binary-receiver@example.com", "binary-receiver", "Receiver laptop")
+	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender agent"})
+	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent"})
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 1, 1))))
+	img := encoded.Bytes()
+	opaque := append(bytes.Clone(img), 0, 1, 2)
+	omniJSON(t, a.multipart(t, "/api/omni/chat", a.token, map[string]string{"channel": "omni", "body": "Fixture image"}, []omniUploadFile{{"attachments", "fixture.png", "image/png", img}}), 200)
+	raw, err := json.Marshal(map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDOne, "body": "Fixture"})
+	require.NoError(t, err)
+	sent := omniJSON(t, a.multipart(t, "/api/omni/send", sender, map[string]string{"args": string(raw)}, []omniUploadFile{{"attachments", "fixture.png", "image/png", opaque}}), 200)
+	got := a.request("GET", "/api/omni/messages/"+sent["id"].(string)+"/attachments/fixture.png", bob, nil)
+	require.Equal(t, 200, got.Code)
+	require.Equal(t, opaque, got.Body.Bytes())
+}
+
+// A session's history (REST): every kind it took part in, newest first, a
+// private message never; paged by cursor without loss even on ties; a
+// fractional before; readable by the owner's other device; it outlives the
+// session's presence. (TestOmniSessionHistoryUnionAndPagination)
+func TestPortedSessionHistory(t *testing.T) {
+	a := newOmniTestAPI(t)
+	token, _ := a.enroll(t)
+	otherDevice, _ := a.enrollLabeled(t, "Other history workstation")
+	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "History test session"})
+	omniHello(t, a, otherDevice, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "History test session"})
+	outgoing := a.delegate(t, token, sessionOne, map[string]any{"to": sessionTwo, "title": "Outgoing ask", "body": "Outgoing body", "request_id": requestIDOne})
+	incoming := a.delegate(t, otherDevice, sessionTwo, map[string]any{"to": sessionOne, "title": "Incoming ask", "body": "Incoming body", "request_id": requestIDOne})
+	a.tool(t, token, "reply_request", map[string]any{"session_id": sessionOne, "id": incoming["id"], "status": "accepted", "result": "Latest reply"})
+	chat := a.send(t, token, sessionOne, map[string]any{"to": "#omni", "body": "Group history chat", "request_id": requestIDTwo})
+	a.send(t, token, sessionOne, map[string]any{"to": sessionTwo, "body": "PRIVATE NEVER EXPOSE", "request_id": omniUUIDn(9)})
+	handoff := a.tool(t, token, "bye", map[string]any{"session_id": sessionOne, "summary": "History handoff"})
+	base := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
+	stamp := func(n int) string {
+		return base.Add(time.Duration(n)*time.Second + 123*time.Millisecond).Format("2006-01-02 15:04:05.000Z")
+	}
+	_, err := a.app.DB().NewQuery("UPDATE mm_agents SET registered_at={:at}, updated={:closed} WHERE session_id={:s}").Bind(dbx.Params{"at": stamp(0), "closed": stamp(6), "s": sessionOne}).Execute()
+	require.NoError(t, err)
+	for _, change := range []struct {
+		table, field string
+		id           any
+		at           int
+	}{
+		{"mm_requests", "created", outgoing["id"], 1},
+		{"mm_requests", "created", incoming["id"], 2},
+		{"mm_requests", "updated_at", incoming["id"], 3},
+		{"mm_chat_messages", "created", chat["id"], 4},
+		{"mm_handoffs", "created_at", handoff["id"], 5},
+	} {
+		_, err := a.app.DB().NewQuery("UPDATE " + change.table + " SET " + change.field + "={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(change.at), "id": change.id}).Execute()
+		require.NoError(t, err)
+	}
+	path := "/api/omni/sessions/" + sessionOne + "/history"
+	read := func(auth, suffix string) map[string]any { return omniJSON(t, a.request("GET", path+suffix, auth, nil), 200) }
+	full := read(a.token, "")
+	require.Equal(t, sessionOne, full["session"].(map[string]any)["session_id"])
+	require.Nil(t, full["next_before"])
+	require.Nil(t, full["next_cursor"])
+	items := full["items"].([]any)
+	kinds := []string{}
+	for _, item := range items {
+		kinds = append(kinds, item.(map[string]any)["kind"].(string))
+		require.NotEqual(t, "PRIVATE NEVER EXPOSE", item.(map[string]any)["body"])
+	}
+	require.Equal(t, []string{"closed", "handoff", "chat", "reply", "asked", "ask", "registered"}, kinds)
+	require.Equal(t, "History handoff", items[1].(map[string]any)["body"])
+	require.Equal(t, "omni", items[2].(map[string]any)["channel"])
+	require.Equal(t, "Latest reply", items[3].(map[string]any)["body"])
+	require.Equal(t, "accepted", items[3].(map[string]any)["status"])
+	require.Equal(t, "Incoming ask", items[4].(map[string]any)["title"])
+	require.Equal(t, "Outgoing body", items[5].(map[string]any)["body"])
+	require.Equal(t, full, read(otherDevice, ""))
+	var paged []any
+	suffix := "?limit=2"
+	for n := 0; ; n++ {
+		require.Less(t, n, 5)
+		page := read(token, suffix)
+		paged = append(paged, page["items"].([]any)...)
+		if page["next_cursor"] == nil {
+			break
+		}
+		suffix = "?limit=2&cursor=" + url.QueryEscape(page["next_cursor"].(string))
+	}
+	require.Equal(t, items, paged)
+	bound := base.Add(4*time.Second + 123*time.Millisecond + time.Nanosecond).Format(time.RFC3339Nano)
+	require.Equal(t, "chat", read(token, "?before="+url.QueryEscape(bound))["items"].([]any)[0].(map[string]any)["kind"])
+	// Ties span kinds and records of one kind: limit=1 still returns each once.
+	col, err := a.app.FindCollectionByNameOrId("mm_handoffs")
+	require.NoError(t, err)
+	extra := core.NewRecord(col)
+	extra.Set("session", sessionOne)
+	extra.Set("summary", "Another handoff")
+	extra.Set("created_at", base.Add(6*time.Second+123*time.Millisecond))
+	require.NoError(t, a.app.Save(extra))
+	_, err = a.app.DB().NewQuery("UPDATE mm_handoffs SET created_at={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(6), "id": handoff["id"]}).Execute()
+	require.NoError(t, err)
+	tied := read(token, "?limit=1")
+	require.Equal(t, "closed", tied["items"].([]any)[0].(map[string]any)["kind"])
+	require.Equal(t, tied, read(token, "?limit=1"))
+	var tiedPages []any
+	suffix = "?limit=1"
+	for n := 0; ; n++ {
+		require.Less(t, n, 10)
+		page := read(token, suffix)
+		tiedPages = append(tiedPages, page["items"].([]any)...)
+		if page["next_cursor"] == nil {
+			break
+		}
+		suffix = "?limit=1&cursor=" + url.QueryEscape(page["next_cursor"].(string))
+	}
+	require.Equal(t, read(token, "")["items"], tiedPages)
+	require.Len(t, tiedPages, 8)
+	require.Len(t, read(token, "?before="+url.QueryEscape(tied["next_before"].(string)))["items"], 5)
+	require.NoError(t, a.app.Delete(extra))
+	_, err = a.app.DB().NewQuery("UPDATE mm_handoffs SET created_at={:at} WHERE id={:id}").Bind(dbx.Params{"at": stamp(5), "id": handoff["id"]}).Execute()
+	require.NoError(t, err)
+	agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionOne})
+	require.NoError(t, err)
+	require.NoError(t, a.app.Delete(agent))
+	purged := read(token, "")
+	require.Nil(t, purged["session"])
+	require.Equal(t, items[1:6], purged["items"])
 }

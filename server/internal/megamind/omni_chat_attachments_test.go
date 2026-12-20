@@ -62,7 +62,11 @@ func (a *omniTestAPI) multipart(t *testing.T, path, token string, fields map[str
 // tool, which is the shape clients see.
 func omniLastChatItem(t *testing.T, a *omniTestAPI, credential, session, channel string) map[string]any {
 	t.Helper()
-	payload := a.tool(t, credential, "chat_read", map[string]any{"session_id": session, "channel": channel})
+	with := "#" + channel
+	if channel != "omni" {
+		with = "@" + channel
+	}
+	payload := a.tool(t, credential, "read_inbox", map[string]any{"session_id": session, "with": with})
 	items := payload["items"].([]any)
 	require.NotEmpty(t, items)
 	return items[len(items)-1].(map[string]any)
