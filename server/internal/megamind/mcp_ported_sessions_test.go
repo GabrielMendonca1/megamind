@@ -205,3 +205,172 @@ func TestPortedStatusNamesCompany(t *testing.T) {
 		require.Equal(t, "ARCA", out["company"])
 	}
 }
+
+// A person who is offline still gets the message, held for their next
+// session; the sender's conversation shows which are held and why, the
+// recipient's never says held; a replay keeps its id.
+// (TestOmniDuetHeldConversationAndChatReadCursor, TestOmniDuetSendWithoutOpenSession;
+// send_message holds where send refused with no_active_session)
+func TestPortedHeldConversation(t *testing.T) {
+	a := newOmniTestAPI(t)
+	token, _ := a.enroll(t)
+	_, _, other := omniChatPartner(t, a, "reader@example.com", "reader", "Other device")
+	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Sender session"})
+	omniHello(t, a, other, map[string]any{"session_id": sessionTwo, "label": "Reader session", "inbox_pin": false})
+	first := a.send(t, token, sessionOne, map[string]any{"to": "@reader", "body": "first", "request_id": omniUUIDn(1)})
+	require.Equal(t, false, first["held"])
+	a.tool(t, other, "bye", map[string]any{"session_id": sessionTwo, "summary": "Closed"})
+	require.Equal(t, first["id"], a.send(t, token, sessionOne, map[string]any{"to": "@reader", "body": "first", "request_id": omniUUIDn(1)})["id"], "a replay keeps its id")
+	ids := []any{first["id"]}
+	for i := 2; i <= 4; i++ {
+		sent := a.send(t, token, sessionOne, map[string]any{"to": "@reader", "body": "held", "request_id": omniUUIDn(i)})
+		require.Equal(t, true, sent["held"])
+		ids = append(ids, sent["id"])
+	}
+	mine := pageItems(a.tool(t, token, "read_inbox", map[string]any{"session_id": sessionOne, "with": "@reader"}))
+	require.Len(t, mine, 4)
+	for i, item := range mine {
+		require.Equal(t, ids[i], item["id"])
+		if i > 0 {
+			require.Equal(t, true, item["held"])
+			require.Contains(t, item["held_reason"], "Nenhuma sessão")
+		}
+	}
+	omniHello(t, a, other, map[string]any{"session_id": coreSessionTwin, "label": "Reader again", "inbox_pin": false})
+	recipient := pageItems(a.tool(t, other, "read_inbox", map[string]any{"session_id": coreSessionTwin, "with": "@omni-user"}))
+	require.Len(t, recipient, 4)
+	require.NotContains(t, recipient[3], "held")
+}
+
+// A device credential acting as its owner opens, steers, reads and stops its
+// own sessions; its controls say via device; another person cannot; the
+// owner's browser can turn session control off for the device; an OAuth
+// client without a grant is narrowed; all of it is audited.
+// (TestOmniV8DeviceTokenControl)
+func TestPortedDeviceTokenControl(t *testing.T) {
+	omniProjectsFile(t, omniProjectsSample)
+	a := newOmniTestAPI(t)
+	pi, device := a.enroll(t)
+	desktop := "e3333333-3333-4333-8333-333333333333"
+	omniHello(t, a, pi, map[string]any{"session_id": desktop, "harness": "desktop", "label": "Owner desktop", "features": []any{"operator_open_project"}, "mapped_projects": []any{"mainframe"}})
+	mine := uuid.NewString()
+	omniHello(t, a, pi, map[string]any{"session_id": mine, "label": "Owner pi session"})
+	caller := uuid.NewString()
+	omniHello(t, a, pi, map[string]any{"session_id": caller, "label": "Owner caller session"})
+	started := a.tool(t, pi, "start_session", map[string]any{"session_id": caller, "project": "mainframe", "prompt": "run tests"})
+	pending, _ := started["pending"].(map[string]any)
+	commandID, _ := started["command_id"].(string)
+	if commandID == "" {
+		commandID, _ = pending["await_id"].(string)
+	}
+	command, err := a.app.FindRecordById("mm_device_commands", commandID)
+	require.NoError(t, err, "%v", started)
+	require.Equal(t, device, command.GetString("device"))
+	require.Empty(t, command.GetString("oauth_client_id"))
+	steer := a.tool(t, pi, "steer_session", map[string]any{"session_id": caller, "session": "Owner pi session", "input": "also lint"})
+	require.Equal(t, true, steer["delivered"])
+	items := pageItems(a.inbox(t, pi, mine))
+	require.NotEmpty(t, items)
+	last := items[len(items)-1]
+	require.Equal(t, "also lint", last["body"])
+	require.Equal(t, a.user.Id, last["from_owner_id"])
+	stop := a.tool(t, pi, "stop_session", map[string]any{"session_id": caller, "session": mine[:8]})
+	require.Equal(t, true, stop["closed"])
+	require.Equal(t, true, a.tool(t, pi, "stop_session", map[string]any{"session_id": caller, "session": mine})["already"])
+
+	alive := uuid.NewString()
+	omniHello(t, a, pi, map[string]any{"session_id": alive, "label": "Transcript pi"})
+	_, held := a.heldCall(t, pi, caller, "read_session", map[string]any{"session": alive, "view": "transcript"})
+	transcript := pendingCommand(t, a, alive, "session_transcript")
+	control, err := a.app.FindRecordById("mm_device_commands", transcript)
+	require.NoError(t, err)
+	require.Empty(t, control.GetString("oauth_client_id"), "a control queued by a device credential")
+	_, _, other := omniChatPartner(t, a, "v8-other@example.com", "other", "Other laptop")
+	otherSession := uuid.NewString()
+	omniHello(t, a, other, map[string]any{"session_id": otherSession, "label": "Other person session"})
+	f := a.toolFailure(t, other, "stop_session", map[string]any{"session_id": otherSession, "session": alive})
+	require.Equal(t, "not_your_session", f["code"])
+	// The opt-out is set from a browser login only, by the device's owner.
+	require.Equal(t, 401, a.request("PUT", "/api/omni/devices/"+device+"/operator", pi, map[string]any{"enabled": false}).Code)
+	otherUser, err := a.app.FindFirstRecordByFilter("users", "email = 'v8-other@example.com'")
+	require.NoError(t, err)
+	otherBrowser, err := otherUser.NewAuthToken()
+	require.NoError(t, err)
+	require.Equal(t, 404, a.request("PUT", "/api/omni/devices/"+device+"/operator", otherBrowser, map[string]any{"enabled": false}).Code)
+	require.Equal(t, map[string]any{"id": device, "operator": false}, omniJSON(t, a.request("PUT", "/api/omni/devices/"+device+"/operator", a.token, map[string]any{"enabled": false}), 200))
+	f = a.toolFailure(t, pi, "stop_session", map[string]any{"session_id": caller, "session": alive})
+	require.Equal(t, "forbidden", f["code"])
+	require.Contains(t, f["hint"], "turned off")
+	client, approve, _ := operatorConsent(t, a)
+	duet := operatorRedeem(t, a, client, approve(a.token, ""))
+	omniHello(t, a, duet, map[string]any{"session_id": sessionTwo, "harness": "desktop", "idle": true, "label": "Megamind broker"})
+	f = a.toolFailure(t, duet, "stop_session", map[string]any{"session_id": sessionTwo, "session": alive})
+	require.Equal(t, "scope_missing", f["code"])
+	audits, err := a.app.FindRecordsByFilter("mm_operator_audit", "actor = {:a} && action = 'start_session'", "", 10, 0, dbx.Params{"a": a.user.Id})
+	require.NoError(t, err)
+	require.NotEmpty(t, audits)
+	a.tool(t, pi, "bye", map[string]any{"session_id": alive, "summary": "done"})
+	held()
+}
+
+// A busy session is steered from the owner's own pane (visible or hidden):
+// another device of the owner cannot speak as that pane; the steer is
+// pending until the receiver hands back the page it read, then read; only
+// the sender can wait for it. (TestOmniV8SteerBusySessionFromOwnedPane)
+func TestPortedSteerBusySessionFromOwnedPane(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hidden bool
+	}{{"visible", false}, {"hidden", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+			t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
+			a := newOmniTestAPI(t)
+			sender, _ := a.enrollLabeled(t, "Gabriel device A")
+			receiver, _ := a.enrollLabeled(t, "Gabriel device B")
+			source := map[string]any{"session_id": sessionOne, "label": "Gabriel pane A", "agent_protocol": "v7"}
+			if tc.hidden {
+				source["hidden"] = true
+			}
+			omniHello(t, a, sender, source)
+			omniHello(t, a, receiver, map[string]any{"session_id": sessionTwo, "label": "Gabriel busy B", "agent_protocol": "v7", "idle": false})
+			mode := "queue"
+			if tc.hidden {
+				mode = "interrupt"
+			}
+			args := map[string]any{"session_id": sessionOne, "session": sessionTwo, "input": "also lint", "mode": mode}
+			require.Equal(t, "forbidden", a.toolError(t, receiver, "steer_session", args))
+			steer := a.tool(t, sender, "steer_session", args)
+			require.Equal(t, true, steer["delivered"])
+			require.Equal(t, "working", steer["state"])
+			id := steer["id"].(string)
+			wait := map[string]any{"session_id": sessionOne, "ids": []any{id}, "timeout_s": 0}
+			pending := a.tool(t, sender, "wait_for", wait)
+			require.Equal(t, []any{id}, pending["pending"])
+			require.Equal(t, []any{map[string]any{"id": id, "kind": "steer", "state": "delivered"}}, pending["pending_steers"])
+			require.Equal(t, "not_found", a.toolError(t, receiver, "wait_for", map[string]any{"session_id": sessionTwo, "ids": []any{id}, "timeout_s": 0}))
+			page := a.inbox(t, receiver, sessionTwo)
+			items := pageItems(page)
+			require.Len(t, items, 1)
+			item := items[0]
+			require.Equal(t, steer["id"], item["id"])
+			require.Equal(t, "also lint", item["body"])
+			require.Equal(t, map[string]any{"mode": mode}, item["steer"])
+			require.Equal(t, []any{id}, a.tool(t, sender, "wait_for", wait)["pending"], "reading a receipt page is not an ack")
+			a.receipt(t, receiver, sessionTwo, page)
+			ready := a.tool(t, sender, "wait_for", wait)
+			require.Empty(t, ready["pending"])
+			require.Equal(t, []any{map[string]any{"id": id, "kind": "steer", "state": "read"}}, ready["ready"])
+			require.Equal(t, a.user.Id, item["from_owner_id"])
+			require.Equal(t, "device", item["from_via"])
+			require.Equal(t, true, item["from_self"])
+			if tc.hidden {
+				raw, err := json.Marshal(item)
+				require.NoError(t, err)
+				require.NotContains(t, string(raw), sessionOne)
+			} else {
+				require.Equal(t, sessionOne, item["from"].(map[string]any)["session_id"])
+			}
+		})
+	}
+}
