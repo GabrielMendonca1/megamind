@@ -386,7 +386,9 @@ func (t *turn) inbox(ctx context.Context) Reply {
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		found := func(p page) {
-			if len(p.items) > 0 {
+			// A held read ends when any source has items; a plain read
+			// waits for every source, so no page is cut short.
+			if wait > 0 && len(p.items) > 0 {
 				cancel()
 			}
 		}
