@@ -120,9 +120,13 @@ func omniRequestTransition(tx core.App, r *core.Record, status, result string, b
 		}
 		return omniRequestConflict(r, by, "expired", "Request expired at "+omniStamp(r.GetDateTime("expires_at").Time())+".")
 	}
-	// A message on the request thread can answer it without a prior acceptance.
-	if !slices.Contains(allowed, status) && !(by.threadedAnswer && current == "sent" && status == "done") {
+	if !slices.Contains(allowed, status) {
 		return omniRequestConflict(r, by, "transition", "Cannot change request status from "+current+" to "+status+".")
+	}
+	// Answering in one call carries the answer: sent -> done or failed needs
+	// a result.
+	if current == "sent" && (status == "done" || status == "failed") && strings.TrimSpace(result) == "" {
+		return omniRequestConflict(r, by, "transition", "Add result: answering a request in one call ("+status+") carries the answer.")
 	}
 	if f := omniV7Scan(result, nil); f != nil {
 		return f

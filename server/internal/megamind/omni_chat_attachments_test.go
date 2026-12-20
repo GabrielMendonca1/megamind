@@ -4,10 +4,7 @@ package megamind_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
-	"image"
-	"image/png"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -77,7 +74,7 @@ func omniLastChatItem(t *testing.T, a *omniTestAPI, credential, session, channel
 func TestOmniChatAttachmentsPost(t *testing.T) {
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
-	a.tool(t, credential, "register_agent", map[string]any{
+	a.tool(t, credential, "hello", map[string]any{
 		"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
 
 	// Body plus attachment.
@@ -134,7 +131,7 @@ func TestOmniChatAttachmentsPost(t *testing.T) {
 func TestOmniChatAttachmentDownload(t *testing.T) {
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
-	a.tool(t, credential, "register_agent", map[string]any{
+	a.tool(t, credential, "hello", map[string]any{
 		"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
 	_, enzoToken, enzoDevice := omniChatPartner(t, a, "enzo-files@example.com", "enzo", "Enzo laptop")
 	outsider, err := beszelTests.CreateUserWithRole(a.app, "fora@example.com", "password123", "user")
@@ -225,7 +222,7 @@ func TestOmniChatAttachmentGroupReadable(t *testing.T) {
 func TestOmniChatAttachmentNameAndMime(t *testing.T) {
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
-	a.tool(t, credential, "register_agent", map[string]any{
+	a.tool(t, credential, "hello", map[string]any{
 		"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
 	omniJSON(t, a.multipart(t, "/api/omni/chat", a.token, map[string]string{"channel": "omni", "body": "path"},
 		[]omniUploadFile{{field: "attachments", name: "..", data: []byte("x")}}), 400)
@@ -421,36 +418,11 @@ func TestOmniChatAttachmentPostUnauthenticated(t *testing.T) {
 	require.True(t, strings.Contains(res.Body.String(), "unauthenticated"), res.Body.String())
 }
 
-func TestOmniChatAgentAttachmentPost(t *testing.T) {
-	a := newOmniTestAPI(t)
-	credential, _ := a.enroll(t)
-	a.tool(t, credential, "register_agent", map[string]any{
-		"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
-	file := []omniUploadFile{{field: "attachments", name: "relatorio.pdf", mime: "application/pdf", data: []byte("%PDF-fake")}}
-
-	posted := omniJSON(t, a.multipart(t, "/api/omni/chat", credential,
-		map[string]string{"session_id": sessionOne, "channel": "omni", "body": "o relatório", "request_id": "8f14e45f-ceea-467a-9a3c-1e9b1c2d3e4f"}, file), 200)
-	require.NotEmpty(t, posted["message_id"])
-	item := omniLastChatItem(t, a, credential, sessionOne, "omni")
-	require.Equal(t, "agent", item["author_kind"])
-	require.Equal(t, sessionOne, item["author_session"])
-	require.Len(t, item["attachments"].([]any), 1)
-
-	again := omniJSON(t, a.multipart(t, "/api/omni/chat", credential,
-		map[string]string{"session_id": sessionOne, "channel": "omni", "body": "o relatório", "request_id": "8f14e45f-ceea-467a-9a3c-1e9b1c2d3e4f"}, file), 200)
-	require.Equal(t, posted["message_id"], again["message_id"])
-
-	omniJSON(t, a.multipart(t, "/api/omni/chat", credential, map[string]string{"channel": "omni", "body": "x"}, file), 404)
-	omniJSON(t, a.multipart(t, "/api/omni/chat", credential,
-		map[string]string{"session_id": "00000000-0000-4000-8000-000000000099", "channel": "omni"}, file), 404)
-	omniJSON(t, a.request("POST", "/api/omni/chat", credential, map[string]any{"channel": "omni", "body": "x"}), 401)
-}
-
 func TestOmniChatAgentAttachmentForeignSession(t *testing.T) {
 	a := newOmniTestAPI(t)
 	owner, _ := a.enroll(t)
 	other, _ := a.enroll(t)
-	a.tool(t, owner, "register_agent", map[string]any{
+	a.tool(t, owner, "hello", map[string]any{
 		"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
 	res := a.multipart(t, "/api/omni/chat", other, map[string]string{"session_id": sessionOne, "channel": "omni", "body": "x"},
 		[]omniUploadFile{{field: "attachments", name: "a.txt", mime: "text/plain", data: []byte("x")}})
@@ -510,36 +482,4 @@ func TestOmniChatUploadAttemptsCountBeforeParsing(t *testing.T) {
 		omniJSON(t, rec, http.StatusBadRequest)
 	}
 	assertOmniUploadRejectedBeforeRead(t, a, credential, http.StatusTooManyRequests)
-}
-
-func TestOmniChatBinaryAttachmentCompatibilityAndInspection(t *testing.T) {
-	a := newOmniTestAPI(t)
-	sender, _ := a.enroll(t)
-	_, _, bob := omniChatPartner(t, a, "binary-receiver@example.com", "binary-receiver", "Receiver laptop")
-	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender agent"})
-	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent"})
-	var encoded bytes.Buffer
-	require.NoError(t, png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 1, 1))))
-	img := encoded.Bytes()
-	opaque := append(bytes.Clone(img), 0, 1, 2)
-	upload := func(path string, args map[string]any, data []byte, status int) {
-		raw, err := json.Marshal(args)
-		require.NoError(t, err)
-		fields := map[string]string{"args": string(raw)}
-		token := sender
-		if path == "/api/omni/chat" {
-			token = a.token
-			fields = map[string]string{"channel": "omni", "body": "Fixture image"}
-		}
-		resp := a.multipart(t, path, token, fields, []omniUploadFile{{"attachments", "fixture.png", "image/png", data}})
-		omniJSON(t, resp, status)
-	}
-	upload("/api/omni/chat", nil, img, 200)
-	upload("/api/omni/send", map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDOne, "body": "Fixture"}, opaque, 200)
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender agent", "agent_protocol": "v7"})
-	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent", "agent_protocol": "v7"})
-	args := map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDTwo, "body": "Fixture"}
-	upload("/api/omni/send", map[string]any{"v7": args}, opaque, 400)
-	upload("/api/omni/send", map[string]any{"v7": args}, img, 200)
 }

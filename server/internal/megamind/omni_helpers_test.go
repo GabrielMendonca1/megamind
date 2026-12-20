@@ -124,13 +124,33 @@ func (a *omniTestAPI) enrollLabeled(t *testing.T, label string) (string, string)
 }
 
 // tool calls one MCP tool and returns its decoded payload, failing the test if
-// the call answered an error envelope.
+// the call answered an error envelope. A catalog tool is called the way mm
+// calls it: the caller session (session_id or from_session in args) and the
+// idempotency key (request_id) travel in _meta, and the answer is the whole
+// payload (X-Megamind-Format: full).
 func (a *omniTestAPI) tool(t *testing.T, token, name string, args map[string]any) map[string]any {
 	t.Helper()
-	response := omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniCall(name, args)), 200)
+	response := omniJSON(t, a.mcpCall(token, name, args), 200)
 	result := response["result"].(map[string]any)
 	require.NotContains(t, result, "isError", result)
 	return omniToolPayload(t, response)
+}
+
+// omniFlatSessions lists every session of a list_sessions payload.
+func omniFlatSessions(payload map[string]any) []any {
+	out := []any{}
+	people, _ := payload["people"].([]any)
+	for _, raw := range people {
+		sessions, _ := raw.(map[string]any)["sessions"].([]any)
+		out = append(out, sessions...)
+	}
+	return out
+}
+
+// register says hello for a session and returns its presence record.
+func (a *omniTestAPI) register(t *testing.T, token string, args map[string]any) map[string]any {
+	t.Helper()
+	return a.tool(t, token, "hello", args)["session"].(map[string]any)
 }
 
 // toolError calls one MCP tool and returns the contract error code.
@@ -141,10 +161,38 @@ func (a *omniTestAPI) toolError(t *testing.T, token, name string, args map[strin
 
 func (a *omniTestAPI) toolFailure(t *testing.T, token, name string, args map[string]any) map[string]any {
 	t.Helper()
-	response := omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniCall(name, args)), 200)
+	response := omniJSON(t, a.mcpCall(token, name, args), 200)
 	require.Equal(t, true, response["result"].(map[string]any)["isError"], response)
 	return omniToolPayload(t, response)["error"].(map[string]any)
 }
+
+// mcpCall posts one tools/call; see tool.
+func (a *omniTestAPI) mcpCall(token, name string, args map[string]any) *httptest.ResponseRecorder {
+	if !megamind.OmniCatalogTool(name) {
+		return a.request("POST", "/api/omni/mcp", token, omniCall(name, args))
+	}
+	public, meta := map[string]any{}, map[string]any{}
+	for k, v := range args {
+		switch k {
+		case "session_id", "from_session":
+			meta["megamind/session_id"] = v
+		case "request_id":
+			meta["megamind/request_id"] = v
+		default:
+			public[k] = v
+		}
+	}
+	b, _ := json.Marshal(omniRPCBody("tools/call", map[string]any{"name": name, "arguments": public, "_meta": meta}))
+	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(b))
+	req.RemoteAddr = "192.0.2.10:1234"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Megamind-Format", "full")
+	rec := httptest.NewRecorder()
+	a.mux.ServeHTTP(rec, req)
+	return rec
+}
+
 func omniRPCBody(method string, params any) map[string]any {
 	return map[string]any{"jsonrpc": "2.0", "id": 7, "method": method, "params": params}
 }
@@ -158,4 +206,57 @@ func omniToolPayload(t *testing.T, response map[string]any) map[string]any {
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal([]byte(text), &payload))
 	return payload
+}
+
+// omniSessionOf finds the session of a person in a chat_members payload.
+func omniMemberSession(t *testing.T, payload map[string]any, handle, sessionID string) map[string]any {
+	t.Helper()
+	for _, raw := range payload["people"].([]any) {
+		member := raw.(map[string]any)
+		if member["handle"] != handle {
+			continue
+		}
+		for _, rawSession := range member["sessions"].([]any) {
+			session := rawSession.(map[string]any)
+			if session["session_id"] == sessionID {
+				return session
+			}
+		}
+	}
+	require.FailNowf(t, "session not listed", "handle %q session %q in %v", handle, sessionID, payload)
+	return nil
+}
+
+// guardedTool calls one tool as the ARCA MCP proxy does for Claude Code and
+// Codex: same device bearer plus the v7 runtime guard header.
+func (a *omniTestAPI) guardedTool(t *testing.T, token, name string, args map[string]any) map[string]any {
+	t.Helper()
+	b, _ := json.Marshal(omniCall(name, args))
+	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(b))
+	req.RemoteAddr = "192.0.2.10:1234"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Megamind-Runtime-Guard", "v7")
+	rec := httptest.NewRecorder()
+	a.mux.ServeHTTP(rec, req)
+	return omniJSON(t, rec, 200)
+}
+
+func omniHistoryTestFind(t *testing.T, payload map[string]any, id, kind string) map[string]any {
+	t.Helper()
+	for _, raw := range payload["items"].([]any) {
+		item := raw.(map[string]any)
+		if item["id"] == id && item["kind"] == kind {
+			return item
+		}
+	}
+	t.Fatalf("%s %s missing: %v", kind, id, payload)
+	return nil
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	require.NoError(t, err)
+	return string(raw)
 }

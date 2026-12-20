@@ -15,6 +15,13 @@ func TestMegamindHealthBuildMetadata(t *testing.T) {
 			a := newOmniTestAPI(t)
 			for _, path := range []string{"/api/health", "/api/" + tenant + "/health"} {
 				got := omniJSON(t, a.request("GET", path, "", nil), 200)
+				// Calls by old MCP tool names, counted per name (alias=zero7).
+				aliases := got["mcp_aliases"].(map[string]any)
+				delete(got, "mcp_aliases")
+				require.NotEmpty(t, aliases["since"])
+				names := aliases["names"].(map[string]any)
+				require.Equal(t, map[string]any{"hits": float64(0)}, names["acknowledge"])
+				require.Equal(t, map[string]any{"hits": float64(0)}, names["who"])
 				require.Equal(t, map[string]any{
 					"code": float64(200), "message": "API is healthy.", "data": map[string]any{},
 					"version": "dev", "built_at": "dev",

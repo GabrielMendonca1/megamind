@@ -127,7 +127,7 @@ func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *o
 				if other, err := tx.FindFirstRecordByFilter("mm_agents", "session_id = {:id}", dbx.Params{"id": session}); err == nil && !other.GetBool("hidden") {
 					return omniCan(scoped, omniOperatorTools[name], other)
 				}
-				return omniFailHint("unknown_session", "No session of yours has this id. Call status to list your sessions.")
+				return omniFailHint("unknown_session", "No session of yours has this id. Call list_sessions to see your sessions.")
 			}
 			device = agent.GetString("device")
 			if name == "session_close" {
@@ -157,7 +157,7 @@ func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *o
 			} else {
 				kind = "transcript"
 				if agent.GetString("harness") != "pi" {
-					return omniFailHint("harness_unsupported", "Transcripts exist for pi sessions only. Use session_read with view: history.")
+					return omniFailHint("harness_unsupported", "Transcripts exist for pi sessions only. Use read_session with view history.")
 				}
 				commandArgs["limit"] = omniArgInt(args, "limit", 200)
 			}

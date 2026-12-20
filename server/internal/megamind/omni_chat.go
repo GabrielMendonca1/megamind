@@ -442,7 +442,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		}
 		if !online {
 			label := (&omniTarget{kind: "person", user: partner}).descriptor(app)["label"].(string)
-			return nil, &omniFailure{Code: "no_active_session", Message: label + " has no open session; use request_create (or delegate) to leave it in their inbox."}
+			return nil, &omniFailure{Code: "no_active_session", Message: label + " has no open session; use delegate_task to leave it in their inbox."}
 		}
 	}
 	if f := omniChatCheckRate(app, author.user.Id); f != nil {
@@ -798,41 +798,6 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 
 // --- MCP tools ---------------------------------------------------------
 
-func omniToolChatPost(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
-	}
-	if agent.GetBool("hidden") {
-		return nil, omniFail("forbidden")
-	}
-	author := omniChatAuthor{user: s.user, device: s.device, kind: "agent", session: agent.GetString("session_id"),
-		label: agent.GetString("label"), project: agent.GetString("project")}
-	to := omniArgString(args, "to")
-	return omniChatPost(s.app, author, to, to, omniArgString(args, "body"),
-		omniArgString(args, "request_id"), omniArgString(args, "reply_to"), omniArgString(args, "to_session"))
-}
-
-func omniToolChatRead(s omniScope, args map[string]any) (any, *omniFailure) {
-	if _, f := omniSession(s, omniArgString(args, "session_id")); f != nil {
-		return nil, f
-	}
-	input := omniArgString(args, "channel")
-	channel, _, f := omniChatTarget(s.app, s.user, input, input, true)
-	if f != nil {
-		return nil, f
-	}
-	records, f := omniReadChatRecords(s.app, channel, omniArgString(args, "since"), omniArgInt(args, "limit", omniChatReadDefault))
-	if f != nil {
-		return nil, f
-	}
-	items, f := omniChatConversationItems(s.app, s.user.Id, records)
-	if f != nil {
-		return nil, f
-	}
-	return map[string]any{"channel": channel, "items": items}, nil
-}
-
 // A chat post is stored even if it wakes nobody. Wakes survive ack until the
 // message expires, so their absence also identifies older held posts.
 func omniChatConversationItems(app core.App, sender string, records []*core.Record) ([]map[string]any, *omniFailure) {
@@ -895,57 +860,6 @@ func omniReadChatRecords(app core.App, channel, since string, limit int, viewer 
 	return records, nil
 }
 
-func omniToolChatMembers(s omniScope, args map[string]any) (any, *omniFailure) {
-	now := time.Now()
-	items := []map[string]any{}
-	directory := omniChatDirectoryUsers(s.app)
-	handles := omniChatHandleIndex(directory)
-	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
-	deviceLabels := omniPreloadDeviceLabels(s.app, sessionsByOwner)
-	for _, user := range directory {
-		// users has no display name column: the readable identity is the same
-		// one the other collections denormalise.
-		name := omniOwnerName(user)
-		if name == "" {
-			name = handles[user.Id]
-		}
-		sessions := []map[string]any{}
-		online, appOnline := false, false
-		for _, agent := range sessionsByOwner[user.Id] {
-			if agent.GetBool("hidden") && user.Id != s.user.Id {
-				continue
-			}
-			last := agent.GetDateTime("last_seen").Time()
-			status := omniAgentStatus(agent, now)
-			// online is about agents that can be woken: an idle Pi still can
-			// be. The desktop app only ever sets app_online, on the plain
-			// active window.
-			if omniChatIsDesktop(agent) {
-				appOnline = appOnline || now.Sub(last) <= omniActiveWindow
-			} else {
-				online = online || status != "recent"
-			}
-			deviceID := agent.GetString("device")
-			sessions = append(sessions, map[string]any{
-				"device_id": deviceID, "device_label": omniSessionDeviceLabel(s.app, deviceLabels, deviceID),
-				"session_id": agent.GetString("session_id"), "label": agent.GetString("label"),
-				"project": agent.GetString("project"), "harness": agent.GetString("harness"),
-				"note": agent.GetString("note"), "last_seen": omniStamp(last),
-				"idle": agent.GetBool("idle"), "status": status,
-				"branch": agent.GetString("branch"), "last_prompt": agent.GetString("last_prompt"),
-				"last_prompt_at": omniLastPromptAt(agent),
-				"cwd":            agent.GetString("cwd"), "status_since": omniStatusSince(agent),
-			})
-		}
-		// A person without an addressable handle is still a member of the team:
-		// it is listed with handle "" and simply cannot be addressed.
-		items = append(items, map[string]any{"handle": handles[user.Id], "name": name,
-			"online": online, "app_online": appOnline, "sessions": sessions})
-	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i]["handle"].(string) < items[j]["handle"].(string) })
-	return map[string]any{"items": items}, nil
-}
-
 // --- agent inbox -------------------------------------------------------
 
 // omniChatEntry is one inbox item with the instant it is sorted by.
@@ -953,13 +867,6 @@ type omniChatEntry struct {
 	handled bool
 	at      time.Time
 	item    map[string]any
-}
-
-func omniChatMember(app core.App, message *core.Record, owner string) bool {
-	if _, f := omniCurrentUser(app, owner); f != nil {
-		return false
-	}
-	return omniChatChannelMember(message, owner)
 }
 
 func omniChatChannelMember(message *core.Record, owner string) bool {

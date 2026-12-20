@@ -348,22 +348,20 @@ func omniOperatorSend(s omniScope, args map[string]any, self, attach bool) (any,
 
 func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f *omniFailure) error {
 	_, operator := omniOperatorTools[name]
-	if name == "send" {
+	if name == "send_message" {
 		self, attach := omniOperatorSendKind(s, args)
 		operator = self || attach
 	}
 	if name == "command_result" {
 		operator = true
 	}
-	// v8: every state-changing control or coordination call is audited, for
+	// Every state-changing control or coordination call is audited, for
 	// device credentials as for OAuth clients.
 	switch name {
-	case "session_start", "session_steer", "session_stop", "delegate", "task":
-		operator = !(name == "task" && omniArgString(args, "op") == "board")
-	case "session_read":
+	case "start_session", "steer_session", "stop_session", "delegate_task", "claim_area", "release_area", "post_note":
+		operator = true
+	case "read_session":
 		operator = omniArgString(args, "view") == "transcript"
-	case "handoff":
-		operator = args["to"] != nil || args["close_me"] != nil
 	}
 	if !operator {
 		return nil

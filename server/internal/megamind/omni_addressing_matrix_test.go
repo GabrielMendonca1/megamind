@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -178,110 +177,6 @@ func TestAddressingOpensSessionInProject(t *testing.T) {
 	omniHello(t, a, enzo, map[string]any{"session_id": opened, "label": "Opened in x", "harness": "pi", "project_id": "x", "agent_protocol": "v7", "spawn_command": commands[0]["id"], "last_input_at": nil})
 	require.ElementsMatch(t, []string{held["id"].(string), raw["id"].(string), next["id"].(string)}, matrixInbox(t, a, enzo, opened))
 	require.Empty(t, matrixInbox(t, a, enzo, ey))
-}
-
-// T11–T14 and the MCP identities: a reply goes to the thread's origin
-// session; once it ended, to the live session of the same person in the same
-// project and of the same kind; else the desktop opens one in that project.
-func TestAddressingReplyToEndedOrigin(t *testing.T) {
-	strictAddressing(t)
-	a := newOmniTestAPI(t)
-	gabriel, _ := a.enroll(t)
-	_, _, enzo := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
-	origin, heir, other, e := omniUUIDn(530), omniUUIDn(531), omniUUIDn(532), omniUUIDn(533)
-	desk, opened := omniUUIDn(534), omniUUIDn(535)
-	matrixSession(t, a, gabriel, origin, "x", nil)
-	matrixSession(t, a, gabriel, other, "y", map[string]any{"last_input_at": matrixInput(0)})
-	matrixSession(t, a, enzo, e, "x", nil)
-	ask := func(n int) string {
-		root := a.tool(t, gabriel, "send", map[string]any{"session_id": origin, "to": e, "body": "Check it", "request_id": omniUUIDn(600 + n)})
-		return root["id"].(string)
-	}
-	reply := func(root string, n int) string {
-		r := a.tool(t, enzo, "send", map[string]any{"session_id": e, "to": origin, "reply_to": root, "body": "Checked", "request_id": omniUUIDn(700 + n)})
-		return r["id"].(string)
-	}
-	r1, r2, r3 := ask(1), ask(2), ask(3)
-	a.tool(t, gabriel, "bye", map[string]any{"session_id": origin, "summary": "Done"})
-
-	// T13: ended under an hour ago: held for a resume, at its address.
-	omniChatAge(t, a, origin, 30*time.Minute)
-	early := reply(r1, 1)
-	_, to := matrixStored(t, a, "mm_messages", early)
-	require.Equal(t, origin, to)
-
-	// T12: ended for 2h and only a session in y is live: never y. The
-	// desktop (mapping x) is asked to open one in x; on hello it gets both.
-	omniChatAge(t, a, origin, 2*time.Hour)
-	omniHello(t, a, gabriel, map[string]any{"session_id": desk, "label": "Gabriel desktop", "harness": "desktop", "features": []string{"inbox_open_v2"}, "mapped_projects": []string{"x", "y"}})
-	late := reply(r2, 2)
-	kind, to := matrixStored(t, a, "mm_messages", late)
-	require.Equal(t, "session", kind)
-	require.Equal(t, origin, to)
-	require.Empty(t, matrixInbox(t, a, gabriel, other))
-	commands := matrixCommands(t, a, gabriel)
-	require.Len(t, commands, 1)
-	require.Equal(t, "project:x", commands[0]["args"].(map[string]any)["target"])
-	omniHello(t, a, gabriel, map[string]any{"session_id": opened, "label": "Opened in x", "harness": "pi", "project_id": "x", "agent_protocol": "v7", "spawn_command": commands[0]["id"], "last_input_at": nil})
-	require.ElementsMatch(t, []string{early, late}, matrixInbox(t, a, gabriel, opened))
-	require.Empty(t, matrixInbox(t, a, gabriel, other))
-
-	// T11: an heir in x is live: the reply is stored for it directly.
-	matrixSession(t, a, gabriel, heir, "x", map[string]any{"last_input_at": matrixInput(0)})
-	direct := reply(r3, 3)
-	_, to = matrixStored(t, a, "mm_messages", direct)
-	require.Contains(t, []string{heir, opened}, to)
-	require.NotEqual(t, other, to)
-	// The sender's receipt says where it went.
-	explicit := a.tool(t, enzo, "send", map[string]any{"session_id": e, "to": origin, "body": "to the ended id", "request_id": omniUUIDn(802)})
-	woke := explicit["woke"].([]any)
-	require.Len(t, woke, 1)
-	require.Equal(t, false, explicit["held"])
-	require.Contains(t, []string{heir, opened}, woke[0].(map[string]any)["session_id"])
-
-	// MCP identities never receive: an address to one goes to the heir.
-	mcp := omniUUIDn(536)
-	base, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": heir})
-	require.NoError(t, err)
-	identity := core.NewRecord(base.Collection())
-	for _, field := range []string{"owner", "device", "owner_name", "registered_at"} {
-		identity.Set(field, base.Get(field))
-	}
-	identity.Set("session_id", mcp)
-	identity.Set("harness", "mcp")
-	identity.Set("label", "Personal agent")
-	identity.Set("project", "x")
-	identity.Set("last_seen", time.Now())
-	require.NoError(t, a.app.Save(identity))
-	// A thread started by an MCP identity: the reply goes to the owner's
-	// session in the project, as if that session did not exist.
-	root := a.tool(t, gabriel, "send", map[string]any{"session_id": heir, "to": e, "body": "from the MCP identity", "request_id": omniUUIDn(801)})
-	_, err = a.app.DB().NewQuery("UPDATE mm_messages SET from_session = {:m} WHERE id = {:id}").Bind(dbx.Params{"m": mcp, "id": root["id"]}).Execute()
-	require.NoError(t, err)
-	m := a.tool(t, enzo, "send", map[string]any{"session_id": e, "to": mcp, "reply_to": root["id"], "body": "to the MCP identity", "request_id": omniUUIDn(800)})
-	_, to = matrixStored(t, a, "mm_messages", m["id"].(string))
-	require.Contains(t, []string{heir, opened}, to)
-}
-
-// T14: a personal session's replies stay personal.
-func TestAddressingPersonalOriginStaysPersonal(t *testing.T) {
-	strictAddressing(t)
-	a := newOmniTestAPI(t)
-	gabriel, _ := a.enroll(t)
-	_, _, enzo := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
-	origin, public, personal, e := omniUUIDn(540), omniUUIDn(541), omniUUIDn(542), omniUUIDn(543)
-	matrixSession(t, a, gabriel, origin, "x", nil)
-	matrixSession(t, a, enzo, e, "x", nil)
-	root := a.tool(t, gabriel, "send", map[string]any{"session_id": origin, "to": e, "body": "Personal question", "request_id": requestIDOne})
-	_, err := a.app.DB().NewQuery("UPDATE mm_agents SET hidden = true WHERE session_id = {:s}").Bind(dbx.Params{"s": origin}).Execute()
-	require.NoError(t, err)
-	a.tool(t, gabriel, "bye", map[string]any{"session_id": origin, "summary": "Done"})
-	omniChatAge(t, a, origin, 2*time.Hour)
-	matrixSession(t, a, gabriel, public, "x", map[string]any{"last_input_at": matrixInput(0)})
-	matrixSession(t, a, gabriel, personal, "x", map[string]any{"last_input_at": matrixInput(5), "hidden": true})
-	reply := a.tool(t, enzo, "send", map[string]any{"session_id": e, "to": origin, "reply_to": root["id"], "body": "Answer", "request_id": requestIDTwo})
-	_, to := matrixStored(t, a, "mm_messages", reply["id"].(string))
-	require.Equal(t, personal, to)
 }
 
 // T15/T16: ambiguous or project-less addresses fail with candidates; never a

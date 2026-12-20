@@ -27,7 +27,7 @@ func TestOmniDeviceRevocationAndCurrentRoleAfterInitialization(t *testing.T) {
 	a.user.Set("role", "readonly")
 	require.NoError(t, a.app.Save(a.user))
 	presence := map[string]any{"session_id": "af2b15d0-7cf2-4dd2-933f-a28413f2df31", "project_id": "project-one", "harness": "pi", "label": "Real task checkpoint"}
-	require.Equal(t, "forbidden", a.toolError(t, token, "register_agent", presence))
+	require.Equal(t, "forbidden", a.toolError(t, token, "hello", presence))
 	omniJSON(t, a.request("POST", "/api/omni/approvals/abc/decide", a.token, map[string]any{"decision": "approved", "confirm": true}), 403)
 	// readonly still reads.
 	a.tool(t, token, "projects_list", map[string]any{})

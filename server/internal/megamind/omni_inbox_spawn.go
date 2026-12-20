@@ -41,7 +41,7 @@ func omniCheckSelfDestination(app core.App, r *core.Record, now time.Time) *omni
 		return omniFail("upstream_unavailable")
 	}
 	if target == nil {
-		return &omniFailure{Code: "no_active_session", Message: "No live session can take your own request. Choose session:<id> from who or explicitly open a session with session_open first."}
+		return &omniFailure{Code: "no_active_session", Message: "No live session can take your own request. Choose a session from list_sessions or start one with start_session first."}
 	}
 	return nil
 }

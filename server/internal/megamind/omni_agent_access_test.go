@@ -14,7 +14,7 @@ func TestOmniAgentRawAccessIsOwnerOnly(t *testing.T) {
 	mine, _ := a.enroll(t)
 	_, peer, peerDevice := omniChatPartner(t, a, "peer@example.com", "peer", "Peer laptop")
 	register := func(token, session string) {
-		a.tool(t, token, "register_agent", map[string]any{"session_id": session, "project_id": "mainframe", "harness": "pi", "label": "Agent access test"})
+		a.tool(t, token, "hello", map[string]any{"session_id": session, "project_id": "mainframe", "harness": "pi", "label": "Agent access test"})
 	}
 	register(mine, sessionOne)
 	register(peerDevice, sessionTwo)
@@ -59,7 +59,7 @@ func TestOmniAgentRawAccessIsOwnerOnly(t *testing.T) {
 		}
 	})
 	t.Run("presence projection", func(t *testing.T) {
-		items := a.tool(t, mine, "list_agents", nil)["items"].([]any)
+		items := omniFlatSessions(a.tool(t, mine, "list_sessions", map[string]any{}))
 		require.Len(t, items, 2)
 		for _, item := range items {
 			require.NotEqual(t, chatSessionEnzoOld, item.(map[string]any)["session_id"])

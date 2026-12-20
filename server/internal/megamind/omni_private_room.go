@@ -83,15 +83,6 @@ func omniHiddenPrivateRoomsSQL(userParam string) string {
 	return "SELECT key FROM mm_projects WHERE private_owner != '' AND private_owner != {:" + userParam + "}"
 }
 
-// omniRoomAssignee refuses a Task assignee who may not see the room: a
-// private room's Tasks go to its owner only.
-func omniRoomAssignee(room *core.Record, assignee string) *omniFailure {
-	if room != nil && !omniRoomVisible(room, assignee) {
-		return omniFailHint("forbidden", "This room is private to its owner; only the owner can be assigned its Tasks.")
-	}
-	return nil
-}
-
 // omniVisibleTaskRoomSQL matches tasks whose room the user bound at userParam
 // may see (no room, a catalog room or the user's own private room).
 func omniVisibleTaskRoomSQL(userParam string) string {

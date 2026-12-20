@@ -319,7 +319,7 @@ func omniV8StatusCompany(s omniScope, detailed bool) (map[string]any, *omniFailu
 }
 
 func omniV8ProjectMiss(s omniScope, project string) *omniFailure {
-	f := omniFailHint("not_found", "Call projects for the ids.")
+	f := omniFailHint("not_found", "Call list_projects for the ids.")
 	f.Message = "No project " + project + "."
 	f.Field, f.Expected = "project_id", "project id (see projects)"
 	keys := []string{}
@@ -442,7 +442,7 @@ func omniV8Send(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, f
 	}
 	send := map[string]any{"session_id": session}
-	for _, k := range []string{"to", "body", "reply_to", "ask", "request_id"} {
+	for _, k := range []string{"to", "body", "reply_to", "ask", "request_id", "human", "hold_when_offline", "attachments", "attachment_ids"} {
 		if v, ok := a[k]; ok {
 			send[k] = v
 		}
@@ -535,7 +535,7 @@ func omniV8AddressMiss(s omniScope, field, value string, f *omniFailure) *omniFa
 	}
 	near := omniNearest(value, options, 5)
 	if len(near) == 0 {
-		out.Hint = "Call status with scope company to see people and sessions."
+		out.Hint = "Call list_sessions to see people and sessions."
 	} else {
 		out.Hint = "Use one of candidates."
 		out.Candidates = near
@@ -629,8 +629,11 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 		project = resolved
 	}
-	args := map[string]any{"from_session": session, "to": to, "title": a["title"], "body": a["body"],
-		"request_id": omniDerivedRequestID(s.device.Id, "delegate", a, time.Now())}
+	requestID := omniArgString(a, "request_id")
+	if requestID == "" {
+		requestID = omniDerivedRequestID(s.device.Id, "delegate", a, time.Now())
+	}
+	args := map[string]any{"from_session": session, "to": to, "title": a["title"], "body": a["body"], "request_id": requestID}
 	if project != "" {
 		args["project_id"] = project
 	}
@@ -662,28 +665,6 @@ func omniV8RequestState(app core.App, r *core.Record, viewer string) map[string]
 		out["session"] = omniRef(by)
 	}
 	return out
-}
-
-func omniV8DelegateFollow(s omniScope, a map[string]any, payload any) any {
-	wait := omniArgInt(a, "wait_s", 0)
-	out, _ := payload.(map[string]any)
-	id, _ := out["id"].(string)
-	if wait <= 0 || id == "" || slices.Contains(omniTerminalRequest, fmt.Sprint(out["state"])) {
-		return payload
-	}
-	var last *core.Record
-	s.waitUntil(wait, func() bool {
-		r, err := s.app.FindRecordById("mm_requests", id)
-		if err != nil {
-			return false
-		}
-		last = r
-		return slices.Contains(omniTerminalRequest, r.GetString("status"))
-	})
-	if last == nil {
-		return payload
-	}
-	return omniV8RequestState(s.app, last, s.user.Id)
 }
 
 // ------------------------------------------------------------------ await
@@ -718,7 +699,7 @@ func omniV8Await(s omniScope, a map[string]any) (any, *omniFailure) {
 			targets = append(targets, omniAwaitTarget{id, "steer"})
 			continue
 		}
-		f := omniFailHint("not_found", "Use an id returned by delegate, send (ask), session_start, session_read or session_steer.")
+		f := omniFailHint("not_found", "Use an id returned by delegate_task, send_message (ask), start_session, read_session or steer_session.")
 		f.Message = "No delegation, command or steer " + id + " of yours."
 		f.Field, f.Expected = "ids", "ids of your delegations, asks, commands or steers"
 		return nil, f
@@ -870,7 +851,7 @@ func omniV8Target(s omniScope, value string, own bool, scope string) (*core.Reco
 		if f != nil {
 			miss := omniV8AddressMiss(s, "session", value, f)
 			if miss.Code == "not_found" {
-				miss.Hint = "Call status to list sessions (refs are the first 8 hex of the id)."
+				miss.Hint = "Call list_sessions (refs are the first 8 hex of the id)."
 				refs := []string{}
 				for _, r := range omniRecentSessions(s.app, s.user.Id, time.Now()) {
 					if omniV8Listable(r) {
@@ -890,7 +871,7 @@ func omniV8Target(s omniScope, value string, own bool, scope string) (*core.Reco
 		}
 	}
 	if agent == nil || omniImplicit(agent) {
-		f := omniFailHint("unknown_session", "Call status to list sessions.")
+		f := omniFailHint("unknown_session", "Call list_sessions.")
 		f.Field, f.Expected = "session", "session id, 6+ hex ref or label"
 		return nil, f
 	}
@@ -1097,7 +1078,7 @@ func omniV8SessionSteer(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	now := time.Now()
 	if omniSessionStatus(agent, now) == "closed" {
-		f := omniFailHint("conflict", "That session is closed. Start one with session_start.")
+		f := omniFailHint("conflict", "That session is closed. Start one with start_session.")
 		f.Field = "session"
 		return nil, f
 	}
@@ -1154,76 +1135,6 @@ func omniV8SessionStop(s omniScope, a map[string]any) (any, *omniFailure) {
 }
 
 // ---------------------------------------------------------------- handoff
-
-func omniV8Handoff(s omniScope, a map[string]any) (any, *omniFailure) {
-	session, f := omniCallerSession(s, a)
-	if f != nil {
-		return nil, f
-	}
-	args := map[string]any{"session_id": session, "summary": a["summary"]}
-	for _, k := range []string{"branch", "paths"} {
-		if v, ok := a[k]; ok {
-			args[k] = v
-		}
-	}
-	if f := omniV7Scan(a, nil); f != nil {
-		return nil, f
-	}
-	out, f := omniToolHandoff(s, args)
-	if f != nil {
-		return nil, f
-	}
-	item := out.(map[string]any)
-	result := map[string]any{"id": item["id"], "branch": item["branch"], "paths": item["paths"]}
-	if to := omniArgString(a, "to"); to != "" {
-		address, project, f := omniV8Recipient(s, "to", to)
-		if f != nil {
-			return nil, f
-		}
-		if project == "" {
-			project, _ = item["project_id"].(string)
-		}
-		summary := omniArgString(a, "summary")
-		title := "Handoff: " + omniV8Trunc(strings.SplitN(summary, "\n", 2)[0], 120)
-		body := summary
-		if b, _ := item["branch"].(string); b != "" {
-			body += "\n\nbranch: " + b
-		}
-		if paths, _ := item["paths"].([]string); len(paths) > 0 {
-			body += "\npaths: " + strings.Join(paths, ", ")
-		}
-		if task := omniArgString(a, "task"); task != "" {
-			body += "\ntask: " + task
-		}
-		body += "\nhandoff: " + fmt.Sprint(item["id"])
-		req := map[string]any{"from_session": session, "to": address, "title": title, "body": omniV8Trunc(body, omniMessageBodyLimit/4),
-			"request_id": omniDerivedRequestID(s.device.Id, "handoff", a, time.Now())}
-		if project != "" && project != omniImplicitProject {
-			req["project_id"] = project
-		}
-		created, f := omniRequestCreate(s, req, address)
-		if f != nil {
-			return nil, f
-		}
-		result["ask_id"] = created.(map[string]any)["id"]
-		result["to"] = to
-	}
-	if a["close_me"] == true {
-		if agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session}); err == nil && !omniImplicit(agent) {
-			if err := s.app.RunInTransaction(func(tx core.App) error {
-				return omniMarkSessionClosed(tx, agent, time.Now())
-			}); err != nil {
-				return nil, omniFail("upstream_unavailable")
-			}
-			if err := omniReleaseTaskClaims(s.app, session, time.Now()); err != nil {
-				return nil, omniFail("upstream_unavailable")
-			}
-			omniReleaseClaims(s, session, "", time.Now())
-			result["closed"] = true
-		}
-	}
-	return result, nil
-}
 
 // ----------------------------------------------------------------- search
 

@@ -152,16 +152,3 @@ func omniHeldForProjects(app core.App, owner string, now time.Time) []map[string
 	}
 	return out
 }
-
-// omniWriteCarriesSecret is the server-side secret check every client gets
-// (Pi, Claude Code, Codex, Gemini, a connector): any write tool whose
-// arguments carry a credential is refused before it runs, whatever the
-// client scanned or not. Delivery receipts (read cursors, acknowledge) carry
-// only hub-issued values and are not scanned.
-func omniWriteCarriesSecret(name string, args map[string]any) bool {
-	switch name {
-	case "read", "acknowledge", "attachment_upload":
-		return false
-	}
-	return omniV7SecretValue(args)
-}

@@ -49,7 +49,7 @@ func omniCanForClient(s omniScope, scope string, target *core.Record, clientID f
 		return omniFailHint("forbidden", "Your role is read-only; ask an admin to change it."), nil
 	}
 	if target != nil && target.GetString("owner") != s.user.Id {
-		return omniFailHint("not_your_session", "You can control only your own sessions. Use send to message this session instead."), nil
+		return omniFailHint("not_your_session", "You can control only your own sessions. Use send_message to message this session instead."), nil
 	}
 	if s.device.GetString("source") == "oauth" {
 		client, err := clientID(s)
@@ -73,38 +73,6 @@ func omniCanForClient(s omniScope, scope string, target *core.Record, clientID f
 
 // omniCanControl is omniCan as a boolean, for listing decisions.
 func omniCanControl(s omniScope, scope string) bool { return omniCan(s, scope, nil) == nil }
-
-// omniLegacyCode keeps the closed error vocabulary of the legacy tool names
-// (contract/schema/error.schema.json): a v8 code becomes the legacy code with
-// the specific one in detail.reason.
-func omniLegacyCode(f *omniFailure) *omniFailure {
-	if f == nil {
-		return nil
-	}
-	if legacy, ok := omniV8LegacyCodes[f.Code]; ok {
-		return omniFail(legacy)
-	}
-	if f.Hint != "" || f.Field != "" || f.Expected != "" || f.Candidates != nil {
-		// Legacy names keep {code, message, detail}; the extra guidance moves
-		// into the free-form detail.
-		detail := map[string]any{}
-		if d, ok := f.Detail.(map[string]any); ok {
-			for k, v := range d {
-				detail[k] = v
-			}
-		}
-		for k, v := range map[string]any{"field": f.Field, "expected": f.Expected, "hint": f.Hint} {
-			if v != "" {
-				detail[k] = v
-			}
-		}
-		if f.Candidates != nil {
-			detail["candidates"] = f.Candidates
-		}
-		return &omniFailure{Code: f.Code, Message: f.Message, Detail: detail}
-	}
-	return f
-}
 
 var omniV8LegacyCodes = map[string]string{
 	"not_your_session":    "forbidden",

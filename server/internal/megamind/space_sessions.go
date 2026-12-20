@@ -238,7 +238,7 @@ func spaceRevalidate(s omniScope, agent *core.Record) bool {
 }
 
 func spaceSessionNeeded() *omniFailure {
-	return &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from who (session_id), not the connector or a personal session."}
+	return &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from list_sessions, not the connector or a personal session."}
 }
 
 // An owner grant lets the connector select a real session on another device.
@@ -322,46 +322,6 @@ func spaceSaveWork(s omniScope, args map[string]any) (any, *core.Record, *omniFa
 	}
 
 	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, space, nil
-}
-
-// omniToolSpaceWorkList lists the live sessions linked to a Space; owner and
-// members only. Without space_id it reads the caller session's own Space.
-func omniToolSpaceWorkList(s omniScope, args map[string]any) (any, *omniFailure) {
-	if !spaceSessionsEnabled() {
-		return nil, omniFail("unknown_tool")
-	}
-	var id string
-	raw := omniArgString(args, "space_id")
-	if raw != "" && s.device.GetString("source") == "oauth" {
-		// A connector reading a named Space needs no agent presence.
-		if f := omniCan(s, omniOwnerScope, nil); f != nil {
-			return nil, f
-		}
-	} else {
-		agent, f := spaceWorkAgent(s, omniArgString(args, "session_id"))
-		if f != nil {
-			return nil, f
-		}
-		id = agent.GetString("space")
-	}
-	if raw != "" {
-		var f *omniFailure
-		if id, f = spaceSessionTarget(raw); f != nil {
-			return nil, f
-		}
-	}
-	if id == "" {
-		return nil, spaceFailure("space_required", "")
-	}
-	space, f := spaceForSession(s, id)
-	if f != nil {
-		return nil, f
-	}
-	sessions, err := spaceSessionItems(s.app, space, time.Now())
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
-	return map[string]any{"space_id": space.Id, "sessions": sessions}, nil
 }
 
 // spaceSessionItems are the live, visible agent sessions linked to space

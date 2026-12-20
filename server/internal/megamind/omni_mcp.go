@@ -54,15 +54,6 @@ func (m omniMCPMeta) protocol() string {
 	v, _ := m["io.modelcontextprotocol/protocolVersion"].(string)
 	return v
 }
-func (m omniMCPMeta) flag(key string) bool {
-	switch v := m[key].(type) {
-	case bool:
-		return v
-	case string:
-		return v == "1" || v == "true" || v == "v8"
-	}
-	return false
-}
 
 func omniServerInfo() map[string]any {
 	return map[string]any{"name": companyMCPServerName(), "version": "6"}
@@ -70,9 +61,9 @@ func omniServerInfo() map[string]any {
 
 func omniMCPCapabilities(s omniScope) map[string]any {
 	// core tells a client which call set is served; an older client ignores
-	// the rest. surface_v8 advertises the v8 tools (callable on every protocol).
+	// the rest.
 	return map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "extensions": map[string]any{skillExtension: map[string]any{}}, omniChatChannel(): map[string]any{
-		"core": 6, "surface_v8": true, "inbox_cursor": true, "attachments": true, "agent_last_prompt": true, "user_requests": true, "agent_cwd": true, "chat_last_message": true, "user_mentions": true, "session_history": true, "telemetry": true, "direct_delivery": true, "session_device": true, "features": omniFeatures(s.app)}}
+		"core": 6, "inbox_cursor": true, "attachments": true, "agent_last_prompt": true, "user_requests": true, "agent_cwd": true, "chat_last_message": true, "user_mentions": true, "session_history": true, "telemetry": true, "direct_delivery": true, "session_device": true, "features": omniFeatures(s.app)}}
 }
 
 func (d *omniDevices) mcp(e *core.RequestEvent) error {
@@ -142,11 +133,17 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	if protocol == "" {
 		protocol = omniProtocolLegacy
 	}
-	optIn := strings.EqualFold(e.Request.Header.Get("X-Megamind-Surface"), "v8") || common.Meta.flag("megamind/surface")
-	runtime := e.Request.Header.Get("X-Megamind-Runtime") == "1" || common.Meta.flag("megamind/runtime")
-	v8wire := omniV8Surface(protocol, optIn)
 	guard := e.Request.Header.Get(omniV7GuardHeader) == "v7" && device.GetString("source") != "oauth" && user.GetString("role") != "readonly"
-	s := omniScope{app: e.App, user: user, device: device, guard: guard, done: e.Request.Context().Done()}
+	// mm (and other runtimes) ask for the full payload: they format answers
+	// for their own model and read fields a model never needs.
+	full := e.Request.Header.Get("X-Megamind-Format") == "full"
+	s := omniScope{app: e.App, user: user, device: device, guard: guard, done: e.Request.Context().Done(), full: full}
+	// Opt-in narrowing of the list: ?read_only=true, ?toolsets=read,board,...
+	q := e.Request.URL.Query()
+	s.readOnly = q.Get("read_only") == "true" || q.Get("read_only") == "1"
+	if raw := q.Get("toolsets"); raw != "" {
+		s.toolsets = strings.Split(raw, ",")
+	}
 	// Results of the stateless revision carry resultType and the server identity.
 	finish := func(result map[string]any) map[string]any {
 		if protocol == omniProtocolStateless {
@@ -167,6 +164,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 			"protocolVersion": version,
 			"serverInfo":      omniServerInfo(),
 			"capabilities":    omniMCPCapabilities(s),
+			"instructions":    omniMCPInstructions(s),
 		})
 	case "server/discover":
 		return omniRPCResult(e, rpc.ID, map[string]any{
@@ -184,14 +182,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		}
 		return omniRPCResult(e, rpc.ID, finish(result))
 	case "tools/list":
-		legacy := os.Getenv("MEGAMIND_MCP_LEGACY_TOOLS") == "1"
-		var tools []map[string]any
-		if v8wire {
-			tools = omniV8ToolSchemas(s, runtime, legacy)
-		} else {
-			tools = omniToolSchemas(legacy, s)
-		}
-		result := map[string]any{"tools": tools}
+		result := map[string]any{"tools": omniMCPList(s)}
 		if protocol == omniProtocolStateless {
 			result["ttlMs"], result["cacheScope"] = 300000, "private"
 		}
@@ -227,15 +218,45 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	if paramsDecoder.Decode(&params) != nil {
 		return omniRPCError(e, rpc.ID, -32602, "Invalid params")
 	}
-	_, legacyName := omniTools[params.Name]
-	_, v8Name := omniV8Tools[params.Name]
-	if !legacyName && !v8Name {
+	if params.Arguments == nil {
+		params.Arguments = map[string]any{} // MCP permits omitted arguments for no-argument tools.
+	}
+	name, args := params.Name, params.Arguments
+	caller, _ := params.Meta[omniMCPSessionMeta].(string)
+	requestID, _ := params.Meta[omniMCPRequestMeta].(string)
+	var extras map[string]any
+	if alias, ok := omniMCPAliases[name]; ok {
+		omniMCPAliasHit(e.App, name)
+		if caller == "" {
+			caller = omniMCPAliasCaller(name, args)
+		}
+		if requestID == "" {
+			requestID = omniArgString(args, "request_id")
+		}
+		var f *omniFailure
+		if extras, f = omniMCPExtras(name, args); f != nil {
+			return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
+		}
+		name, args = alias(args)
+		// An old client parses the whole payload, as it always did.
+		s.full = true
+	}
+	if caller != "" && !omniUUID.MatchString(caller) {
+		return omniMCPFailure(e, rpc, omniMCPInvalid("_meta."+omniMCPSessionMeta, "Invalid caller session.", "session UUID", "Fix the session binding."))
+	}
+	if requestID != "" && !omniUUID.MatchString(requestID) {
+		requestID = ""
+	}
+	s.tool = name
+	if slices.Contains(omniRuntimeTools, name) {
+		return omniRuntimeCall(e, rpc, s, name, args, caller, params.Meta, finish)
+	}
+	def := omniMCPDefByName(name)
+	if def == nil {
 		// The contract keeps this a JSON-RPC error; data names the nearest tools.
-		names := append([]string{}, omniV8Order...)
-		for name := range omniTools {
-			if !slices.Contains(names, name) {
-				names = append(names, name)
-			}
+		names := []string{}
+		for _, d := range omniMCPDefs {
+			names = append(names, d.Name)
 		}
 		near := omniNearest(params.Name, names, 3)
 		data := map[string]any{"code": "unknown_tool", "hint": "Call tools/list for the tool names.", "candidates": near}
@@ -244,95 +265,79 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		}
 		return omniRPCErrorData(e, rpc.ID, -32602, "Tool not allowed", data)
 	}
-	if params.Arguments == nil {
-		params.Arguments = map[string]any{} // MCP permits omitted arguments for no-argument tools.
+	tool := omniMCPTools[name]
+	limit := omniMCPOutputCap
+	if n, ok := args["max_chars"].(float64); ok && n >= 500 && n <= 48000 {
+		limit = int(n)
 	}
-	s.tool = params.Name
-	useLegacy, tool := omniV8Route(params.Name, params.Arguments)
-	pureV8 := !legacyName
-	// The v8 wire formats the v8 tools. A call that took the legacy path keeps
-	// the legacy JSON text and codes on every revision, so a client that
-	// negotiates a newer revision without knowing v8 parses what it always did.
-	formatV8 := v8wire && v8Name && !useLegacy
 	answer := func(payload any, f *omniFailure) error {
 		// The audit records the code the caller receives.
-		if f != nil {
-			if formatV8 || pureV8 {
-				f = omniV8WireFailure(f, formatV8, pureV8)
-			} else {
-				f = omniLegacyCode(f)
-			}
+		if f != nil && f.Hint == "" {
+			f.Hint = omniDefaultHints[f.Code]
 		}
-		if err := omniAuditCall(s, params.Name, params.Arguments, payload, f); err != nil {
-			e.App.Logger().Error("operator audit write failed", "action", params.Name, "error", err)
+		if err := omniAuditCall(s, name, args, payload, f); err != nil {
+			e.App.Logger().Error("operator audit write failed", "action", name, "error", err)
 			return omniMCPFailure(e, rpc, omniFail("upstream_unavailable"))
 		}
 		if f != nil {
 			return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
 		}
-		if formatV8 {
-			var v8tool = omniV8Tools[params.Name]
-			structured := payload
-			if _, ok := payload.(map[string]any); !ok {
-				structured = map[string]any{"result": payload}
+		var text string
+		if s.full {
+			b, err := json.Marshal(payload)
+			if err != nil {
+				return omniMCPFailure(e, rpc, omniFail("upstream_failure"))
 			}
-			text := omniV8Text(v8tool, payload, omniArgString(params.Arguments, "response_format"))
-			return omniRPCResult(e, rpc.ID, finish(map[string]any{
-				"content":           []map[string]string{{"type": "text", "text": text}},
-				"structuredContent": structured,
-			}))
+			text = string(b)
+		} else {
+			text = omniMCPFit(payload, limit)
 		}
-		text, err := json.Marshal(payload)
-		if err != nil {
-			return omniMCPFailure(e, rpc, omniFail("upstream_failure"))
-		}
-		return omniRPCResult(e, rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}}))
+		return omniRPCResult(e, rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}}))
 	}
-	if useLegacy {
-		if f := omniCheckArgs(params.Name, params.Arguments); f != nil {
-			if (params.Name == "hello" || params.Name == "register_agent") && !omniEnum(omniHarnesses...)(params.Arguments["harness"]) {
-				f.Message = "Field harness is required; accepted values: " + strings.Join(omniHarnesses, ", ") + "."
+	// Validation comes before any read or write of company data (the audit
+	// included: nothing was attempted).
+	if f := omniMCPValidate(def, args); f != nil {
+		return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
+	}
+	if !omniMCPCallable(s, def) {
+		if def.Group != "read" && user.GetString("role") == "readonly" {
+			return answer(nil, omniFailHint("forbidden", "Your role is read-only."))
+		}
+		if scope := tool.scope; scope != "" {
+			if f := omniCan(s, scope, nil); f != nil {
+				return answer(nil, f)
 			}
-			return answer(nil, f)
 		}
-		if omniTools[params.Name].write && user.GetString("role") == "readonly" {
-			return answer(nil, omniFail("forbidden"))
+		if s.readOnly || s.toolsets != nil {
+			return answer(nil, omniFailHint("unsupported_feature", "This connection does not list "+name+"."))
 		}
-		if omniTools[params.Name].write && omniWriteCarriesSecret(params.Name, params.Arguments) {
-			return answer(nil, omniFail("secret_detected"))
-		}
-		payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
-			if out, f := omniPersonalCaller(work, params.Name, params.Arguments, params.Meta); out != nil || f != nil {
-				return out, f
-			}
-			return omniDispatch(work, params.Name, params.Arguments)
-		})
-		if f != nil && (f.Code == "not_a_member" || f.Code == "unauthenticated") {
-			return omniWriteError(e, f)
-		}
-		return answer(payload, f)
+		return answer(nil, omniFailHint("unsupported_feature", "This tool is off for this company."))
 	}
-	if f := omniV8Check(params.Name, params.Arguments); f != nil {
-		return answer(nil, f)
-	}
-	if tool.write && user.GetString("role") == "readonly" {
-		return answer(nil, omniFailHint("forbidden", "Your role is read-only."))
-	}
-	if tool.write && omniWriteCarriesSecret(params.Name, params.Arguments) {
+	if def.Group != "read" && omniV7SecretValue(args) {
 		return answer(nil, omniFailHint("secret_detected", "Remove the credential from the text."))
+	}
+	internal := tool.in(args)
+	for k, v := range extras {
+		internal[k] = v
+	}
+	if caller != "" {
+		internal["session_id"] = caller
+	}
+	if requestID != "" && (name == "send_message" || name == "start_session" || name == "delegate_task") {
+		internal["request_id"] = requestID
 	}
 	if tool.waits != "" {
 		// A held call replaces the server's fixed write deadline for its wait.
-		wait := time.Duration(omniArgInt(params.Arguments, tool.waits, 25)+15) * time.Second
+		wait := time.Duration(omniArgInt(internal, tool.waits, 25)+15) * time.Second
 		_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(wait))
 	}
 	var after []func(core.App)
 	s.after = &after
 	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
-		if out, f := omniPersonalCaller(work, params.Name, params.Arguments, params.Meta); out != nil || f != nil {
+		if out, f := omniPersonalCaller(work, name, internal, params.Meta); out != nil || f != nil {
 			return out, f
 		}
-		return tool.run(work, params.Arguments)
+		return tool.run(work, internal)
 	})
 	s.after = nil
 	for _, fn := range after {
@@ -344,10 +349,61 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	if f == nil && tool.follow != nil {
 		limited := false
 		s.waitLimited = &limited
-		payload = tool.follow(s, params.Arguments, payload)
-		if limited {
-			payload.(map[string]any)["hint"] = "Too many held calls. Retry await, or poll with timeout_s: 0."
+		payload = tool.follow(s, internal, payload)
+		if out, ok := payload.(map[string]any); ok && limited {
+			out["hint"] = "Too many held calls. Retry, or poll with a wait of 0."
 		}
+	}
+	return answer(payload, f)
+}
+
+// The caller session and the idempotency key travel in _meta (set by mm),
+// never as tool arguments.
+const (
+	omniMCPSessionMeta = "megamind/session_id"
+	omniMCPRequestMeta = "megamind/request_id"
+)
+
+// omniRuntimeCall runs one runtime tool (hello, bye, time_report,
+// command_result, attachment_upload) with its own argument table.
+func omniRuntimeCall(e *core.RequestEvent, rpc omniRPC, s omniScope, name string, args map[string]any, caller string, meta omniMCPMeta, finish func(map[string]any) map[string]any) error {
+	if caller != "" && args["session_id"] == nil && name != "time_report" && name != "attachment_upload" {
+		args["session_id"] = caller
+	}
+	answer := func(payload any, f *omniFailure) error {
+		if err := omniAuditCall(s, name, args, payload, f); err != nil {
+			e.App.Logger().Error("operator audit write failed", "action", name, "error", err)
+			return omniMCPFailure(e, rpc, omniFail("upstream_unavailable"))
+		}
+		if f != nil {
+			return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
+		}
+		text, err := json.Marshal(payload)
+		if err != nil {
+			return omniMCPFailure(e, rpc, omniFail("upstream_failure"))
+		}
+		return omniRPCResult(e, rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}}))
+	}
+	if f := omniCheckArgs(name, args); f != nil {
+		if name == "hello" && !omniEnum(omniHarnesses...)(args["harness"]) {
+			f.Message = "Field harness is required; accepted values: " + strings.Join(omniHarnesses, ", ") + "."
+		}
+		return answer(nil, f)
+	}
+	if s.user.GetString("role") == "readonly" {
+		return answer(nil, omniFailHint("forbidden", "Your role is read-only."))
+	}
+	if name != "attachment_upload" && omniV7SecretValue(args) {
+		return answer(nil, omniFailHint("secret_detected", "Remove the credential from the text."))
+	}
+	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
+		if out, f := omniPersonalCaller(work, name, args, meta); out != nil || f != nil {
+			return out, f
+		}
+		return omniDispatch(work, name, args)
+	})
+	if f != nil && (f.Code == "not_a_member" || f.Code == "unauthenticated") {
+		return omniWriteError(e, f)
 	}
 	return answer(payload, f)
 }

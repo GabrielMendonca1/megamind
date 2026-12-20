@@ -64,6 +64,12 @@ type omniScope struct {
 	waitLimited *bool
 	// tool is the MCP tool name of the call (audit and derived keys).
 	tool string
+	// full: the caller (mm, a runtime, an old client) gets whole payloads,
+	// not the stripped and capped answer for a model.
+	full bool
+	// readOnly and toolsets narrow the tool list of an MCP connection.
+	readOnly bool
+	toolsets []string
 	// after collects writes that must survive the call's own failure (the
 	// overlap notice of a refused claim); the gateway runs them after the
 	// call's transaction, with the base app.
@@ -388,84 +394,21 @@ func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any
 	return omniDirectAttachmentItems(item, r)
 }
 
-// omniDispatch executes one allowlisted tool. Arguments were already validated
-// by omniValidateArgs, so only cross-record rules are checked here.
+// omniDispatch executes one runtime tool (omniRuntimeTools). Arguments were
+// already validated by omniCheckArgs, so only cross-record rules are checked
+// here.
 func omniDispatch(s omniScope, name string, args map[string]any) (any, *omniFailure) {
-	if v := args["v7"]; v != nil && (name == "read" || name == "who" || name == "reply") {
-		return omniV7CollabTool(s, name, v)
-	}
-	if isSpaceTool(name) {
-		return omniSpaceTool(s, name, args)
-	}
 	switch name {
-	case "session_open", "session_close", "session_transcript", "operator_command_status":
-		return omniOperatorCommand(s, name, args)
 	case "attachment_upload":
 		return omniOperatorUpload(s, args)
 	case "command_result":
 		return omniToolCommandResult(s, args)
-	case "can":
-		return omniToolCan(s, args)
-	case "priorities_list":
-		return omniPrioritiesList(s.app)
 	case "time_report":
 		return omniToolTimeReport(s, args)
-	case "projects_list":
-		return omniToolProjectsList(s, args)
-	case "register_agent":
-		return omniToolRegisterAgent(s, args)
-	case "list_agents":
-		return omniToolListAgents(s, args)
-	case "send_message":
-		if f := omniV7Scan(args, nil); f != nil {
-			return nil, f
-		}
-		return omniSendMessage(s, args, omniArgString(args, "to"))
-	case "request_create":
-		if f := omniV7Scan(args, nil); f != nil {
-			return nil, f
-		}
-		return omniRequestCreate(s, args, omniArgString(args, "to"))
-	case "request_update":
-		return omniToolRequestUpdate(s, args)
-	case "requests_list":
-		return omniToolRequestsList(s, args)
-	case "approval_request":
-		if f := omniV7Scan(args, nil); f != nil {
-			return nil, f
-		}
-		return omniToolApprovalRequest(s, args)
-	case "inbox":
-		return omniToolInbox(s, args)
-	case "acknowledge":
-		return omniToolAcknowledge(s, args)
-	case "handoff":
-		if f := omniV7Scan(args, nil); f != nil {
-			return nil, f
-		}
-		return omniToolHandoff(s, args)
-	case "chat_post":
-		return omniToolChatPost(s, args)
-	case "chat_read":
-		return omniToolChatRead(s, args)
-	case "chat_members":
-		return omniToolChatMembers(s, args)
 	case "hello":
 		return omniToolHello(s, args)
-	case "who":
-		return omniToolWho(s, args)
-	case "send":
-		return omniToolSend(s, args)
-	case "read":
-		return omniToolRead(s, args)
-	case "reply":
-		return omniToolReply(s, args)
 	case "bye":
 		return omniToolBye(s, args)
-	case "space_work":
-		return omniToolSpaceWork(s, args)
-	case "space_work_list":
-		return omniToolSpaceWorkList(s, args)
 	}
 	return nil, omniFail("not_found")
 }
@@ -750,28 +693,6 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	return item, nil
 }
 
-func omniToolListAgents(s omniScope, args map[string]any) (any, *omniFailure) {
-	now := time.Now()
-	filter, params := "last_seen >= {:since} && harness != 'mcp' && (hidden = false || owner = {:owner})", dbx.Params{"owner": s.user.Id, "since": omniDate(now.Add(-omniRecentWindow))}
-	if project := omniArgString(args, "project_id"); project != "" {
-		filter += " && project = {:p}"
-		params["p"] = project
-	}
-	records, err := s.app.FindRecordsByFilter("mm_agents", filter, "-last_seen", omniListLimit, 0, params)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
-	items := make([]map[string]any, 0, len(records))
-	for _, r := range records {
-		items = append(items, omniAgentItem(r, now))
-	}
-	return map[string]any{"items": items, "next_cursor": nil}, nil
-}
-
-func omniSendMessage(s omniScope, args map[string]any, to string) (any, *omniFailure) {
-	return omniSendMessageFiles(s, args, to, nil)
-}
-
 func omniSendMessageFiles(s omniScope, args map[string]any, to string, attachments []*omniChatAttachment) (any, *omniFailure) {
 	var out any
 	err := s.app.RunInTransaction(func(tx core.App) error {
@@ -863,7 +784,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 			if owner, f := omniClosedSessionOwner(s, value); f != nil {
 				return nil, f
 			} else if owner != "" && s.steerMode != "" {
-				return nil, omniFailHint("conflict", "That session is closed. Start one with session_start.")
+				return nil, omniFailHint("conflict", "That session is closed. Start one with start_session.")
 			} else if owner != "" && !omniStrictAddressing() {
 				kind, value = "actor", owner
 			}
@@ -1200,8 +1121,9 @@ func omniRequestCreateFilesTx(s omniScope, args map[string]any, to string, attac
 }
 
 // Allowed transitions for both recipient sessions and their human owners.
+// An answer takes one call: a sent request may go straight to done.
 var omniRequestTransitions = map[string][]string{
-	"sent":        {"accepted", "declined"},
+	"sent":        {"accepted", "declined", "in_progress", "done", "failed"},
 	"accepted":    {"in_progress", "done", "failed"},
 	"in_progress": {"done", "failed"},
 }
@@ -1280,34 +1202,6 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 		}
 	}
 	return item, nil
-}
-
-func omniToolRequestsList(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
-	}
-	var filter string
-	var params dbx.Params
-	if omniArgString(args, "box") == "outbox" {
-		filter, params = "from_session = {:s}", dbx.Params{"s": agent.GetString("session_id")}
-	} else {
-		inbox, inboxParams := omniInboxFilter(agent.GetString("session_id"), s.device.Id, s.user.Id, agent.GetString("project"))
-		filter, params = "("+inbox+")", inboxParams
-	}
-	if status := omniArgString(args, "status"); status != "" {
-		filter += " && status = {:status}"
-		params["status"] = status
-	}
-	records, err := s.app.FindRecordsByFilter("mm_requests", filter+" && board_state = ''", "-created", omniInboxPageSize, 0, params)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
-	items := make([]map[string]any, 0, len(records))
-	for _, r := range records {
-		items = append(items, omniRequestItem(s.app, r, s.user.Id))
-	}
-	return map[string]any{"items": items, "next_cursor": nil}, nil
 }
 
 func omniToolApprovalRequest(s omniScope, args map[string]any) (any, *omniFailure) {
@@ -2235,7 +2129,7 @@ func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omni
 		}
 	}
 	switch name {
-	case "hello", "register_agent", "handoff", "space_work":
+	case "hello", "set_space_work":
 		return nil, omniFail("invalid_request") // a personal identity has no presence
 	case "bye":
 		if device {
@@ -2269,16 +2163,6 @@ const omniPersonalSessionClient = "mm/personal-session"
 // receives the replies to what it sent, unlike the other mcp rows.
 func omniPersonalSessionRow(a *core.Record) bool {
 	return a != nil && a.GetString("harness") == omniImplicitHarness && a.GetString("client") == omniPersonalSessionClient
-}
-
-// omniPersonalLabel is a session's label as viewer sees it: the owner also
-// sees the folder of a personal session identity.
-func omniPersonalLabel(a *core.Record, viewer string) string {
-	label := a.GetString("label")
-	if omniPersonalSessionRow(a) && viewer != "" && viewer == a.GetString("owner") && a.GetString("cwd") != "" {
-		label += " · " + a.GetString("cwd")
-	}
-	return label
 }
 
 // omniOwnPersonalThread: the owner answers, from another session or the
