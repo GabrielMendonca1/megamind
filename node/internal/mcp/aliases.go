@@ -132,14 +132,14 @@ var aliases = map[string]alias{
 	"status": renamed("get_status", "scope", "scope", "project_id", "project"),
 	"who":    renamed("list_sessions", "project_id", "project"),
 	"send": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		out := pick(a, "to", "to", "body", "body", "reply_to", "reply_to", "to_session", "to")
+		out := pick(a, "to", "to", "body", "body", "reply_to", "reply_to", "to_session", "to", "project_id", "project")
 		if v := a["ask"]; len(v) > 0 && (v[0] == '{' || string(v) == "true") {
 			out["ask"] = raw(true)
 		}
 		return legacyCall{name: "send_message", args: out, company: arg(a, "company")}, Reply{}
 	}},
 	"reply":    renamed("reply_request", "id", "id", "status", "status", "result", "result"),
-	"delegate": renamed("delegate_task", "to", "to", "title", "title", "body", "body"),
+	"delegate": renamed("delegate_task", "to", "to", "title", "title", "body", "body", "project_id", "project"),
 	"await": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
 		if a["ids"] == nil {
 			return legacyCall{name: "read_inbox", args: pick(a, "timeout_s", "wait_s"), company: arg(a, "company")}, Reply{}
