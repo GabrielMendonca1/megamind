@@ -15,7 +15,6 @@ import (
 // item reaches, and that no other session gets it.
 
 func strictAddressing(t *testing.T) {
-	t.Setenv("MEGAMIND_STRICT_ADDRESSING", "1")
 	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	t.Setenv("MEGAMIND_INBOX_OPEN_V2", "1")

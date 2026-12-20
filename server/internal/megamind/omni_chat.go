@@ -683,12 +683,6 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 		a := direct
 		if a == nil {
 			switch {
-			case !omniStrictAddressing():
-				if partner != nil {
-					a, err = omniFindPersonSession(app, message, target.Id, "chat", "", now)
-				} else {
-					a, err = omniFindInboxSession(app, target.Id, message.GetString("project"), now)
-				}
 			case partner == nil && !digest && message.GetString("channel") == omniChatChannel() && omniUnscopedProject(message.GetString("project")):
 				// A mention in the company channel without a project is a
 				// notice in the app: no session of any project takes it.
@@ -708,7 +702,7 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 			}
 			continue
 		}
-		if digest && (a == nil || omniStrictAddressing() && !omniCollab(app)) {
+		if digest && (a == nil || !omniCollab(app)) {
 			// Channel traffic never enters a session's conversation; only a
 			// session that follows the task gets a status line (below).
 			continue
@@ -913,9 +907,7 @@ func omniChatInboxEntries(app core.App, agent *core.Record, elected func(string,
 			// A mention reaches the session it was bound to, or one of the
 			// project; one without a project stays a notice in the app.
 			recipient += " AND m.channel = {:channel}"
-			if omniStrictAddressing() {
-				recipient += " AND m.project NOT IN ('', 'unscoped') AND (session = '' OR session = {:s})"
-			}
+			recipient += " AND m.project NOT IN ('', 'unscoped') AND (session = '' OR session = {:s})"
 		}
 		branches = append(branches, recipient+election,
 			"recipient = '' AND explicit = false AND digest = false AND "+omniLegacyChatRecipient+election)
@@ -963,7 +955,7 @@ func omniChatInboxEntries(app core.App, agent *core.Record, elected func(string,
 			switch {
 			case wake.GetBool("digest"):
 				omniInboxDestination(item, "channel", "#"+message.GetString("channel"), message.GetString("project"), true)
-				if !omniChatIsDesktop(agent) && omniStrictAddressing() {
+				if !omniChatIsDesktop(agent) {
 					// A followed task's channel traffic is a short status
 					// line in the session, never the whole post.
 					omniStatusLine(item)

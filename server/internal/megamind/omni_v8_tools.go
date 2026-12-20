@@ -616,7 +616,7 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 	if p := omniArgString(a, "project_id"); p != "" {
 		project = p
 	}
-	if strings.HasPrefix(to, "actor:pb:") && omniStrictAddressing() {
+	if strings.HasPrefix(to, "actor:pb:") {
 		// A task for a person names its project (or the person's home).
 		caller, _ := omniSession(s, session)
 		sender := ""

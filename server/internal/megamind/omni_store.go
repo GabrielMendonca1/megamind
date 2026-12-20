@@ -641,7 +641,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	if err := omniSavePersonPresence(s.app, agent, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	if !omniChatIsDesktop(agent) && omniStrictAddressing() {
+	if !omniChatIsDesktop(agent) {
 		// Items waiting for an heir in this session's project move to it now.
 		omniRehome(s.app, agent.GetString("owner"), now)
 	}
@@ -755,18 +755,11 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 		if kind == "session" && s.steerMode == "" {
 			// A reply to a session that has ended goes to its heir: the
 			// owner's live session in the same project (omniSessionDestination).
-			if !omniStrictAddressing() {
-				// Without strict addressing: to the ended session's owner.
-				if owner := omniEndedSessionOwner(s.app, value, now); owner != "" {
-					kind, value = "actor", owner
-				}
-			} else {
-				heir, dead, err := omniSessionDestination(s.app, value, now)
-				if err != nil {
-					return nil, omniFail("upstream_unavailable")
-				}
-				value, waitsForHeir = heir, dead
+			heir, dead, err := omniSessionDestination(s.app, value, now)
+			if err != nil {
+				return nil, omniFail("upstream_unavailable")
 			}
+			value, waitsForHeir = heir, dead
 		}
 		if _, f := omniCurrentUser(s.app, parent.GetString("from_owner")); f != nil {
 			return nil, omniFail("not_found")
@@ -785,8 +778,6 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 				return nil, f
 			} else if owner != "" && s.steerMode != "" {
 				return nil, omniFailHint("conflict", "That session is closed. Start one with start_session.")
-			} else if owner != "" && !omniStrictAddressing() {
-				kind, value = "actor", owner
 			}
 			if s.steerMode == "" && kind == "session" {
 				// Exactly that session; once it has ended, its heir in the
