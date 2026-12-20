@@ -24,6 +24,7 @@ import (
 	"megamind/node/internal/engine"
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/localrun"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/remote"
 	"megamind/node/internal/update"
@@ -386,6 +387,7 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	var st engine.StatusView
 	var sessions *engine.LocalSessionList
+	var aliases map[string]any
 	daemonUp := false
 	if c, err := api.Dial(layout); err == nil {
 		if err := c.Do(context.Background(), http.MethodGet, "/v1/status", nil, &st); err != nil {
@@ -396,6 +398,7 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		if c.Do(context.Background(), http.MethodGet, "/v1/local/sessions", nil, &list) == nil {
 			sessions = &list
 		}
+		_ = c.Do(context.Background(), http.MethodGet, "/v1/mcp/aliases", nil, &aliases)
 	} else {
 		e, err := openEngine(layout, "", false)
 		if err != nil {
@@ -405,7 +408,12 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	account, accountErr := readAccount(layout)
 	if asJSON {
-		v := map[string]any{"daemon": daemonUp, "status": st}
+		if aliases == nil {
+			aliases = mcp.ReadAliasReport(api.AliasFile(layout))
+		}
+		// Hits per old MCP tool name: an entry with zero hits for 7 days
+		// is deleted from mm's alias table (node/internal/mcp/aliases.go).
+		v := map[string]any{"daemon": daemonUp, "status": st, "mcp_aliases": aliases}
 		if sessions != nil {
 			v["sessions"] = sessions
 		}

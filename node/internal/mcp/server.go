@@ -22,6 +22,9 @@ type Server struct {
 	Hub       func(context.Context, string, string, any) (Reply, error)
 	// Audit records security-relevant calls (no message content).
 	Audit func(event string, fields map[string]any)
+	// AliasFile keeps the hits per old tool name (aliases.go).
+	AliasFile string
+	hits      aliasHits
 
 	listMu  sync.Mutex
 	listKey string
@@ -136,6 +139,9 @@ func (s *Server) dispatch(ctx context.Context, c caller, req request) Reply {
 		if json.Unmarshal(req.Params, &p) != nil || p.Name == "" {
 			return rpcError(-32602, "Invalid params")
 		}
+		if a, ok := aliases[p.Name]; ok {
+			return s.callAlias(ctx, c, s.view(ctx, caller{session: c.session, readOnly: c.readOnly, toolsets: c.toolsets, bound: true}), p.Name, a, p.Arguments)
+		}
 		return s.call(ctx, c, s.view(ctx, c), p)
 	case "notifications/initialized":
 		return rpcError(-32600, "Invalid Request")
@@ -154,9 +160,14 @@ const toolsListCacheTTL = 60 * time.Second
 
 // view is the caller's tool list. The company tools are those the connected
 // hubs list for this device (role, features, grants), cached for a minute.
+// An unbound connection (the old Agent extension) also passes session_id.
 func (s *Server) view(ctx context.Context, c caller) view {
 	companies := s.companies()
-	return toolView(c, companies, s.hubListed(ctx, companies))
+	v := toolView(c, companies, s.hubListed(ctx, companies))
+	if c.session == "" && !c.bound {
+		v = withSessionArg(v)
+	}
+	return v
 }
 
 func (s *Server) hubListed(ctx context.Context, companies []string) map[string]bool {

@@ -59,6 +59,9 @@ type caller struct {
 	session  string
 	readOnly bool
 	toolsets map[string]bool // nil: every toolset
+	// bound: list as for a bound connection even without session (an
+	// aliased call names its session in its own arguments).
+	bound bool
 }
 
 // view is what one caller sees: the listed tools, each with its schema.
@@ -68,6 +71,8 @@ type view struct {
 	companies []string
 	// hub: the tool also runs on the companies (a hub listed it).
 	hub map[string]bool
+	// unbound: every tool takes session_id (withSessionArg).
+	unbound bool
 }
 
 func cloneObject(v object) object {
@@ -122,7 +127,11 @@ func (v view) instructions() string {
 	if len(v.companies) > 0 {
 		parts[0] += " and in your companies (" + strings.Join(v.companies, ", ") + ")"
 	}
-	parts[0] += ". This connection is your session: never pass session ids."
+	if v.unbound {
+		parts[0] += ". This connection is not bound to a session: pass session_id (your session UUID) on every call."
+	} else {
+		parts[0] += ". This connection is your session: never pass session ids."
+	}
 	if v.listed("get_status") {
 		parts = append(parts, "Start with get_status; list_sessions shows who you can address.")
 	}

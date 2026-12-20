@@ -60,7 +60,7 @@ func arg(args map[string]json.RawMessage, key string) string {
 func sessionPath(id string) string { return "/v1/sessions/" + id } // validated UUID
 
 func unbound() Reply {
-	return toolError("session_unbound", "This MCP connection is not bound to a session. Connect with mm mcp (stdio), or add ?session=<your session UUID> to mm's /mcp URL.", nil)
+	return toolError("session_unbound", "This MCP connection is not bound to a session. Connect with mm mcp (stdio), add ?session=<your session UUID> to mm's /mcp URL, or pass session_id.", nil)
 }
 
 // identity is the bound session as mm knows it.
@@ -142,9 +142,18 @@ func (s *Server) call(ctx context.Context, c caller, v view, p CallParams) Reply
 	if p.Arguments == nil {
 		p.Arguments = map[string]json.RawMessage{}
 	}
+	if v.unbound && arg(p.Arguments, "session_id") == "" {
+		return unbound()
+	}
 	// Arguments are checked before mm or a hub does anything.
 	if r := validate(v.schemas[p.Name], p.Arguments); r.Result != nil {
 		return r
+	}
+	if v.unbound {
+		// The old Agent extension: its session comes with each call.
+		s.aliasHit(unboundSessionHit)
+		c.session = strings.ToLower(arg(p.Arguments, "session_id"))
+		delete(p.Arguments, "session_id")
 	}
 	if c.session == "" {
 		return unbound()

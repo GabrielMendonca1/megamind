@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -57,6 +58,9 @@ type Server struct {
 // Requests is the number of running local API calls other than GET: a
 // restart would cut them (update.SafeToRestart).
 func (s *Server) Requests() int { return int(s.writes.Load()) }
+
+// AliasFile keeps the hits per old MCP tool name (mcp.AliasReport).
+func AliasFile(l paths.Layout) string { return filepath.Join(l.State, "mcp_alias_hits.json") }
 
 // Listen binds 127.0.0.1:0, writes api.json and returns the endpoint.
 func (s *Server) Listen() (Endpoint, error) {
@@ -223,7 +227,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		writeJSON(w, 200, out)
 	})
-	m.Handle("/mcp", &mcp.Server{
+	mcpServer := &mcp.Server{
 		Local: mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
 		Companies: func() []string {
 			var slugs []string
@@ -234,8 +238,13 @@ func (s *Server) Handler() http.Handler {
 			}
 			return slugs
 		},
-		Hub:   e.MCPHub,
-		Audit: e.Audit,
+		Hub:       e.MCPHub,
+		Audit:     e.Audit,
+		AliasFile: AliasFile(s.Layout),
+	}
+	m.Handle("/mcp", mcpServer)
+	m.HandleFunc("GET /v1/mcp/aliases", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, mcpServer.AliasReport())
 	})
 	m.HandleFunc("POST /v1/passes/join", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

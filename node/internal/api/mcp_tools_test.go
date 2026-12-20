@@ -199,6 +199,9 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 	names := []string{}
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
+		if slices.Contains(mcp.AliasNames(), tool.Name) || !mcp.Known(tool.Name) {
+			t.Errorf("a new client sees the old name %s", tool.Name)
+		}
 		if len(tool.Description) >= 250 || tool.Annotations["readOnlyHint"] == nil || tool.Annotations["destructiveHint"] == nil || tool.Annotations["idempotentHint"] == nil || tool.Annotations["openWorldHint"] == nil {
 			t.Errorf("%s: description %d chars, annotations %v", tool.Name, len(tool.Description), tool.Annotations)
 		}
