@@ -336,6 +336,9 @@
       "company_props": [
         "project"
       ],
+      "attach_props": [
+        "attachment_ids"
+      ],
       "mm_props": [
         "company"
       ],
@@ -363,6 +366,16 @@
             "type": "string",
             "description": "For @person: the project it is about, or home; default your session's project"
           },
+          "attachment_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 10,
+            "description": "Ids from attachment_upload, only to your owner's own session"
+          },
           "company": {
             "type": "string",
             "description": "Company slug, only to act outside your session's company"
@@ -378,6 +391,73 @@
         "readOnlyHint": false,
         "destructiveHint": false,
         "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "attachment_upload",
+      "group": "write",
+      "toolsets": [
+        "write"
+      ],
+      "serves": [
+        "company"
+      ],
+      "feature": "attach",
+      "description": "Upload a file in chunks of up to 256 KiB; send the returned attachment_id with send_message to your owner's own session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "upload_id": {
+            "type": "string",
+            "description": "From the previous chunk's answer; omit for the first"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "mime": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 26214400,
+            "description": "Total bytes"
+          },
+          "sha256": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "description": "Hex SHA-256 of the whole file"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 26214400
+          },
+          "chunk_base64": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name",
+          "mime",
+          "size",
+          "sha256",
+          "offset",
+          "chunk_base64"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
         "openWorldHint": false
       }
     },

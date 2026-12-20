@@ -3,6 +3,8 @@
 package megamind_test
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -576,4 +578,57 @@ func TestPortedOperatorCommands(t *testing.T) {
 	audit := a.request("GET", "/api/omni/me/operator-audit", pi, nil)
 	require.Equal(t, 200, audit.Code)
 	require.NotContains(t, audit.Body.String(), "not in audit")
+}
+
+// The Duet sends files to its owner's own sessions: a client granted attach
+// lists attachment_upload and send_message's attachment_ids (nobody else
+// does), uploads in chunks and sends; the owner's device downloads the file,
+// another person cannot; a client without attach is refused.
+// (TestOmniOperatorCommandsAndAttachments, the attachment half)
+func TestPortedDuetAttachments(t *testing.T) {
+	a := newOmniTestAPI(t)
+	pi, _ := a.enroll(t)
+	_, _, other := omniChatPartner(t, a, "other@example.com", "other", "Other laptop")
+	client, approve, _ := operatorConsent(t, a)
+	duet := operatorRedeem(t, a, client, approve(a.token, "open close read speak attach"))
+	plainClient, plainApprove, _ := operatorConsent(t, a)
+	plain := operatorRedeem(t, a, plainClient, plainApprove(a.token, "read speak"))
+	omniHello(t, a, duet, map[string]any{"session_id": sessionTwo, "label": "Duet session"})
+	omniHello(t, a, plain, map[string]any{"session_id": coreSessionMate, "label": "Plain connector"})
+	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "Pi session", "inbox_pin": true})
+	listed := func(token string) (bool, bool) {
+		upload, ids := false, false
+		for _, raw := range a.hubCall(t, token, "", "tools/list", map[string]any{})["result"].(map[string]any)["tools"].([]any) {
+			tool := raw.(map[string]any)
+			switch tool["name"] {
+			case "attachment_upload":
+				upload = true
+			case "send_message":
+				_, ids = tool["inputSchema"].(map[string]any)["properties"].(map[string]any)["attachment_ids"]
+			}
+		}
+		return upload, ids
+	}
+	for token, want := range map[string]bool{duet: true, plain: false, pi: false} {
+		upload, ids := listed(token)
+		require.Equal(t, want, upload)
+		require.Equal(t, want, ids)
+	}
+	data := []byte(strings.Repeat("a", 300<<10))
+	b64 := base64.StdEncoding.EncodeToString
+	upload := map[string]any{"name": "large.txt", "mime": "text/plain", "size": len(data), "sha256": fmt.Sprintf("%x", sha256.Sum256(data)), "offset": 0, "chunk_base64": b64(data[:256<<10])}
+	first := a.tool(t, duet, "attachment_upload", upload)
+	require.Equal(t, false, first["complete"])
+	upload["upload_id"], upload["offset"], upload["chunk_base64"] = first["upload_id"], 256<<10, b64(data[256<<10:])
+	completed := a.tool(t, duet, "attachment_upload", upload)
+	require.Equal(t, true, completed["complete"])
+	sent := a.send(t, duet, sessionTwo, map[string]any{"to": sessionOne, "body": "Here is the file", "attachment_ids": []any{completed["attachment_id"]}, "request_id": requestIDOne})
+	path := "/api/omni/messages/" + sent["id"].(string) + "/attachments/large.txt"
+	downloaded := a.request("GET", path, pi, nil)
+	require.Equal(t, 200, downloaded.Code)
+	require.Equal(t, len(data), downloaded.Body.Len())
+	require.Equal(t, 403, a.request("GET", path, other, nil).Code)
+	require.Equal(t, "oauth", pageItems(a.inbox(t, pi, sessionOne))[0]["from_via"])
+	require.Equal(t, "forbidden", a.toolError(t, plain, "attachment_upload", upload))
+	require.Equal(t, "forbidden", a.sendError(t, plain, coreSessionMate, map[string]any{"to": sessionOne, "body": "x", "attachment_ids": []any{completed["attachment_id"]}, "request_id": requestIDTwo}))
 }

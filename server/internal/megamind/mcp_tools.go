@@ -28,6 +28,7 @@ type omniMCPDef struct {
 	Serves       []string       `json:"serves"`
 	CompanyProps []string       `json:"company_props"`
 	MMProps      []string       `json:"mm_props"`
+	AttachProps  []string       `json:"attach_props"`
 	Feature      string         `json:"feature"`
 	Description  string         `json:"description"`
 	InputSchema  map[string]any `json:"inputSchema"`
@@ -137,6 +138,9 @@ func init() {
 		}, scope: omniOwnerScope},
 		"read_space":     {in: func(a map[string]any) map[string]any { return omniMCPRename(a, "space", "space_id") }, run: omniMCPReadSpace, scope: omniOwnerScope},
 		"set_space_work": {in: func(a map[string]any) map[string]any { return a }, run: omniToolSpaceWork},
+		// Served by the runtime path (omniRuntimeTools) with its own checks;
+		// listed here only for a client that may attach (omniMCPAttach).
+		"attachment_upload": {in: func(a map[string]any) map[string]any { return a }, run: omniOperatorUpload},
 	}
 	for _, def := range omniMCPDefs {
 		if omniMCPTools[def.Name] == nil {
@@ -336,20 +340,52 @@ func omniMCPCallable(s omniScope, def *omniMCPDef) bool {
 	if def.Feature == "spaces" && !spaceSessionsEnabled() {
 		return false
 	}
+	if def.Feature == "attach" && !omniMCPAttach(s) {
+		return false
+	}
 	if scope := omniMCPTools[def.Name].scope; scope != "" && !omniCanControl(s, scope) {
 		return false
 	}
 	return true
 }
 
+// omniMCPAttach reports a client that may send files to its owner's own
+// sessions: an OAuth client granted attach (the Duet). Only it lists
+// attachment_upload and send_message's attachment_ids.
+func omniMCPAttach(s omniScope) bool {
+	return s.device != nil && s.device.GetString("source") == "oauth" && omniCan(s, "attach", nil) == nil
+}
+
 func omniMCPList(s omniScope) []map[string]any {
 	tools := []map[string]any{}
+	attach := omniMCPAttach(s)
 	for _, def := range omniMCPDefs {
-		if omniMCPCallable(s, def) {
-			tools = append(tools, map[string]any{"name": def.Name, "description": def.Description, "inputSchema": def.InputSchema, "annotations": def.Annotations})
+		if !omniMCPCallable(s, def) {
+			continue
 		}
+		schema := def.InputSchema
+		if len(def.AttachProps) > 0 && !attach {
+			schema = omniMCPWithout(schema, def.AttachProps)
+		}
+		tools = append(tools, map[string]any{"name": def.Name, "description": def.Description, "inputSchema": schema, "annotations": def.Annotations})
 	}
 	return tools
+}
+
+// omniMCPWithout is a copy of schema without the given properties.
+func omniMCPWithout(schema map[string]any, drop []string) map[string]any {
+	out := map[string]any{}
+	for k, v := range schema {
+		out[k] = v
+	}
+	props := map[string]any{}
+	for k, v := range schema["properties"].(map[string]any) {
+		if !slices.Contains(drop, k) {
+			props[k] = v
+		}
+	}
+	out["properties"] = props
+	return out
 }
 
 // omniMCPInstructions describe the listed tools only (under 600 characters).

@@ -22,6 +22,7 @@ type toolDef struct {
 	Serves       []string `json:"serves"`
 	CompanyProps []string `json:"company_props"`
 	MMProps      []string `json:"mm_props"`
+	AttachProps  []string `json:"attach_props"`
 	Feature      string   `json:"feature"`
 	Description  string   `json:"description"`
 	InputSchema  object   `json:"inputSchema"`
@@ -88,6 +89,9 @@ func cloneObject(v object) object {
 func toolView(c caller, companies []string, hubListed map[string]bool) view {
 	v := view{schemas: map[string]object{}, companies: companies, hub: map[string]bool{}}
 	for _, d := range catalog {
+		if d.Feature == "attach" {
+			continue // the Duet's file upload: mm never offers it
+		}
 		company := d.company() && len(companies) > 0 && hubListed[d.Name]
 		if !d.local() && !company {
 			continue
@@ -100,6 +104,9 @@ func toolView(c caller, companies []string, hubListed map[string]bool) view {
 		}
 		schema := cloneObject(d.InputSchema)
 		props, _ := schema["properties"].(map[string]any)
+		for _, p := range d.AttachProps {
+			delete(props, p)
+		}
 		if !company {
 			for _, p := range d.CompanyProps {
 				delete(props, p)
@@ -165,12 +172,12 @@ func (v view) instructions() string {
 func CompanyTools() []object {
 	out := []object{}
 	for _, d := range catalog {
-		if !d.company() {
-			continue
+		if !d.company() || d.Feature == "attach" {
+			continue // a device is never offered the Duet's file upload
 		}
 		schema := cloneObject(d.InputSchema)
 		props, _ := schema["properties"].(map[string]any)
-		for _, p := range d.MMProps {
+		for _, p := range append(slices.Clone(d.MMProps), d.AttachProps...) {
 			delete(props, p)
 		}
 		out = append(out, object{"name": d.Name, "description": d.Description, "inputSchema": schema, "annotations": d.Annotations})
