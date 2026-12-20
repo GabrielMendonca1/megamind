@@ -37,6 +37,10 @@ type fakeHub struct {
 	readBarrier                                     chan<- struct{}
 	readReady                                       <-chan struct{}
 	toolErrorText                                   string
+	// catalogTools, when set, is the hub's tools/list; every tool in it
+	// answers {"ok":true,"tool":name} and counts in catalogCalls.
+	catalogTools []map[string]any
+	catalogCalls int
 }
 
 func makeHub(t *testing.T, id string) *fakeHub {
@@ -151,13 +155,25 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 			result = map[string]any{}
 		case "tools/list":
 			h.catalogs++
+			if h.catalogTools != nil {
+				result = map[string]any{"tools": h.catalogTools}
+				break
+			}
 			all := []any{}
-			for _, name := range []string{"projects_list", "reply", "read", "time_report", "who"} {
-				all = append(all, map[string]any{"name": name, "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cursor": map[string]string{"type": "string"}}, "additionalProperties": false}})
+			for _, name := range []string{"list_projects", "reply_request", "read_inbox", "list_sessions", "claim_area"} {
+				read := name != "reply_request" && name != "claim_area"
+				all = append(all, map[string]any{"name": name, "description": "hub " + name, "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"cursor": map[string]string{"type": "string"}, "id": map[string]string{"type": "string"}, "result": map[string]string{"type": "string"}}, "additionalProperties": false},
+					"annotations": map[string]any{"readOnlyHint": read, "destructiveHint": false, "idempotentHint": read, "openWorldHint": false}})
 			}
 			result = map[string]any{"tools": all}
 		case "tools/call":
 			args := rpc.Params.Arguments
+			if h.catalogTools != nil && rpc.Params.Name != "hello" {
+				h.catalogCalls++
+				raw, _ := json.Marshal(map[string]any{"ok": true, "tool": rpc.Params.Name})
+				result = map[string]any{"content": []map[string]string{{"type": "text", "text": string(raw)}}}
+				break
+			}
 			if _, exists := args["empresa"]; exists {
 				w.WriteHeader(400)
 				return
@@ -181,7 +197,7 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 					owner = h.ownerOverride
 				}
 				payload = map[string]any{"you": map[string]string{"handle": h.ID + "-user", "name": "Sócio"}, "session": map[string]string{"owner_id": owner}}
-			case "projects_list", "read":
+			case "list_projects", "read_inbox":
 				if h.oversized {
 					payload = map[string]any{"items": []map[string]string{{"body": strings.Repeat("z", 2100000)}}}
 					break
@@ -206,15 +222,11 @@ func (h *fakeHub) serve(w http.ResponseWriter, r *http.Request) {
 					id = "second"
 					next = nil
 				}
-				cursorKey := "next_cursor"
-				if rpc.Params.Name == "read" {
-					cursorKey = "cursor"
-				}
-				payload = map[string]any{"items": []any{map[string]any{"id": id, "ids": []string{"other"}, "session_id": "session", "body": "id: keep"}}, cursorKey: next}
-			case "who":
+				payload = map[string]any{"items": []any{map[string]any{"id": id, "body": "id: keep"}}, "cursor": next}
+			case "list_sessions":
 				payload = map[string]any{"status": "ok", "count": 1}
-			case "reply":
-				if args["id"] != "first" || args["session_id"] != "session" {
+			case "reply_request":
+				if args["id"] != "first" || args["session_id"] != nil || rpc.Params.Meta["megamind/session_id"] == nil {
 					w.WriteHeader(400)
 					return
 				}
@@ -493,8 +505,8 @@ func TestBrokerOAuthAndMCP(t *testing.T) {
 	}
 	code.Set("code", singleTarget.Query().Get("code"))
 	single := jsonAs[tokens](t, post("/oauth/token", code).expect(t, 200).body)
-	defaultReply := do(t, browser, "POST", base+"/mcp", "application/json", single.Access, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reply","arguments":{"session_id":"session","id":"first"}}}`).expect(t, 200)
-	if !bytes.Contains(defaultReply.body, []byte("arca:first")) {
+	defaultReply := do(t, browser, "POST", base+"/mcp", "application/json", single.Access, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"reply_request","arguments":{"id":"first"}}}`).expect(t, 200)
+	if !bytes.Contains(defaultReply.body, []byte(`\"hub\":\"arca\"`)) {
 		t.Fatalf("escrita não usou a única empresa: %s", defaultReply.body)
 	}
 }
@@ -531,31 +543,34 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 	}
 	do(t, browser, "POST", base+"/mcp", "application/json", tok.Access, `{"jsonrpc":"2.0","method":"notifications/initialized"}`).expect(t, 202)
 	type tool struct {
-		Name   string `json:"name"`
-		Schema struct {
-			Properties map[string]struct {
-				Enum []string `json:"enum"`
-			} `json:"properties"`
-			Required []string `json:"required"`
+		Name        string         `json:"name"`
+		Description string         `json:"description"`
+		Annotations map[string]any `json:"annotations"`
+		Schema      struct {
+			Properties map[string]map[string]any `json:"properties"`
+			Required   []string                  `json:"required"`
 		} `json:"inputSchema"`
 	}
 	catalog := jsonAs[struct {
 		Tools []tool `json:"tools"`
 	}](t, result(mcp("tools/list", "")))
-	readFilter := catalog.Tools[1].Schema.Properties
-	if _, exists := readFilter["empresa"]; exists {
-		t.Fatal("leitura não pode expor o seletor de escrita")
-	}
-	if _, exists := readFilter["empresas"]; !exists {
-		t.Fatal("filtro de leitura ausente")
-	}
+	names := []string{}
 	for _, listed := range catalog.Tools {
-		if _, hidden := hiddenTools[listed.Name]; hidden {
-			t.Fatalf("%s não faz parte do conector", listed.Name)
+		names = append(names, listed.Name)
+		if listed.Name == "empresas" || listed.Name == awaitToolName {
+			continue
+		}
+		empresa := listed.Schema.Properties["empresa"]
+		enum, _ := json.Marshal(empresa["enum"])
+		if empresa["type"] != "string" || string(enum) != `["arca","omni"]` || empresa["oneOf"] != nil || slices.Contains(listed.Schema.Required, "empresa") || listed.Schema.Properties["empresas"] != nil || listed.Schema.Properties["session_id"] != nil {
+			t.Fatalf("%s: empresa must be a plain optional enum and no session argument: %+v", listed.Name, listed.Schema)
+		}
+		if listed.Annotations["readOnlyHint"] == nil || listed.Annotations["destructiveHint"] == nil || listed.Annotations["openWorldHint"] != false {
+			t.Fatalf("%s: annotations not the hub's: %v", listed.Name, listed.Annotations)
 		}
 	}
-	if len(catalog.Tools) != 7 || catalog.Tools[6].Name != awaitToolName || catalog.Tools[0].Name != "empresas" || catalog.Tools[1].Name != "projects_list" || !slices.Equal(catalog.Tools[2].Schema.Properties["empresa"].Enum, []string{"arca", "omni"}) || slices.Contains(catalog.Tools[2].Schema.Required, "empresa") {
-		t.Fatalf("unexpected tools/list: %+v", catalog)
+	if !slices.Equal(names, []string{"empresas", "list_projects", "reply_request", "read_inbox", "list_sessions", awaitToolName}) {
+		t.Fatalf("unexpected tools/list (claim_area cannot be served): %v", names)
 	}
 	_ = mcp("tools/list", "")
 	arca.mu.Lock()
@@ -569,7 +584,6 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 		Content []struct {
 			Text string `json:"text"`
 		} `json:"content"`
-		Extra bool `json:"upstream_extra"`
 	}
 	list := jsonAs[toolResult](t, result(mcp("tools/call", `{"name":"empresas"}`)))
 	for _, id := range []string{"arca-user", "omni-user"} {
@@ -580,57 +594,42 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 	call := func(name, args string) toolResult {
 		return jsonAs[toolResult](t, result(mcp("tools/call", `{"name":`+fmt.Sprintf("%q", name)+`,"arguments":`+args+`}`)))
 	}
-	type item struct {
-		ID, Body string
-		IDs      []string
-		Empresa  struct{ ID, Label string }
+	type page struct {
+		Items []struct{ ID, Body string }
+		Erro  string
 	}
-	type aggregate struct {
-		Items  []item
-		Cursor string
-		Next   string `json:"next_cursor"`
-		Blocos []struct {
-			Empresa struct{ ID string }
-			Dados   map[string]any
-		}
-		Avisos []struct {
-			Empresa struct{ ID, Label string }
-			Motivo  string
-		}
+	type fanned struct {
+		Empresas map[string]page
+		Cursor   string
 	}
-	read := func(name, args string) aggregate {
+	read := func(name, args string) fanned {
 		t.Helper()
 		out := call(name, args)
 		if out.IsError || len(out.Content) != 1 {
-			t.Fatalf("resultado agregado inválido: %+v", out)
+			t.Fatalf("resultado por empresa inválido: %+v", out)
 		}
-		return jsonAs[aggregate](t, []byte(out.Content[0].Text))
+		return jsonAs[fanned](t, []byte(out.Content[0].Text))
 	}
 	const fallback = "A ferramenta falhou no hub. Confira os argumentos e a sessão ativa desta empresa."
-	const message = "@offline não tem sessão aberta; use request_create para deixar na inbox."
+	const message = "@offline não tem sessão aberta; use delegate_task para deixar na inbox."
 	longMessage := strings.Repeat("ã", 320)
-	for _, tc := range []struct{ upstream, warning, single string }{
-		{`{"error":{"code":"no_active_session","message":"` + message + `","detail":"não encaminhar"},"other":"não encaminhar"}`,
-			"omni: no_active_session — " + message, `{"error":{"code":"no_active_session","message":"` + message + `"}}`},
-		{"texto inválido do hub", fallback, fallback},
-		{`{"error":{"code":"unexpected_code","message":"não encaminhar"}}`, fallback, fallback},
-		{`{"error":{"code":"no_active_session","message":"  Sessão\n\r\t\u001b[31minativa\u001b[0m\u202e\u200b\u0007\u0085\u009b1m\u001b]0;oculto\u0007  agora  "}}`,
-			"omni: no_active_session — Sessão inativa agora", `{"error":{"code":"no_active_session","message":"Sessão inativa agora"}}`},
-		{`{"error":{"code":"forbidden","message":"\n\u001b[31m\u202e"}}`,
-			"omni: forbidden — Acesso negado.", `{"error":{"code":"forbidden","message":"Acesso negado."}}`},
-		{`{"error":{"code":"no_active_session","message":"` + longMessage + `"}}`,
-			"omni: no_active_session — " + strings.Repeat("ã", 273) + "…",
-			`{"error":{"code":"no_active_session","message":"` + strings.Repeat("ã", 279) + `…"}}`},
+	for _, tc := range []struct{ upstream, want string }{
+		{`{"error":{"code":"no_active_session","message":"` + message + `","detail":"não encaminhar"},"other":"não encaminhar"}`, "no_active_session: " + message},
+		{"texto inválido do hub", fallback},
+		{`{"error":{"code":"unexpected_code","message":"não encaminhar"}}`, fallback},
+		{`{"error":{"code":"no_active_session","message":"  Sessão\n\r\t\u001b[31minativa\u001b[0m\u202e\u200b\u0007\u0085\u009b1m\u001b]0;oculto\u0007  agora  "}}`, "no_active_session: Sessão inativa agora"},
+		{`{"error":{"code":"forbidden","message":"\n\u001b[31m\u202e"}}`, "forbidden: Acesso negado."},
+		{`{"error":{"code":"no_active_session","message":"` + longMessage + `"}}`, "no_active_session: " + strings.Repeat("ã", 279) + "…"},
 	} {
 		omni.mu.Lock()
 		omni.toolErrorText = tc.upstream
 		omni.mu.Unlock()
-		out := read("who", `{}`)
-		if len(out.Blocos) != 1 || len(out.Avisos) != 1 || out.Avisos[0].Empresa.ID != "omni" || out.Avisos[0].Motivo != tc.warning {
-			t.Fatalf("erro agregado inesperado: %+v", out)
+		out := read("list_sessions", `{}`)
+		if out.Empresas["omni"].Erro != tc.want || out.Empresas["arca"].Erro != "" {
+			t.Fatalf("erro por empresa inesperado: %+v", out)
 		}
-		sent := call("send", `{"empresa":"omni"}`)
-		if !sent.IsError || len(sent.Content) != 1 || sent.Content[0].Text != tc.single {
+		sent := call("reply_request", `{"empresa":"omni","id":"first"}`)
+		if !sent.IsError || len(sent.Content) != 1 || sent.Content[0].Text != tc.want {
 			t.Fatalf("erro de hub único inesperado: %+v", sent)
 		}
 	}
@@ -645,49 +644,36 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 		hub.mu.Unlock()
 	}
 	go func() { <-barrier; <-barrier; close(ready) }()
-	first := read("projects_list", `{}`)
-	if len(first.Items) != 2 || first.Items[0].ID != "arca:first" || first.Items[1].ID != "omni:first" || first.Items[0].Empresa.ID != "arca" || first.Items[1].Empresa.Label != "omni" || !slices.Equal(first.Items[0].IDs, []string{"arca:other"}) || first.Items[0].Body != "id: keep" || len(first.Avisos) != 0 {
-		t.Fatalf("agregação inválida: %+v", first)
+	first := read("list_projects", `{}`)
+	if first.Empresas["arca"].Items[0].ID != "first" || first.Empresas["omni"].Items[0].Body != "id: keep" {
+		t.Fatalf("leitura em paralelo inválida: %+v", first)
 	}
-	blocks := read("who", `{}`)
-	if len(blocks.Blocos) != 2 || blocks.Blocos[0].Empresa.ID != "arca" || blocks.Blocos[1].Dados["status"] != "ok" {
-		t.Fatalf("resposta sem lista perdida: %+v", blocks)
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(first.Next)
+	inbox := read("read_inbox", `{}`)
+	raw, err := base64.RawURLEncoding.DecodeString(inbox.Cursor)
 	if err != nil || !strings.Contains(string(raw), `"omni":"omni-cursor"`) {
-		t.Fatalf("cursor inválido: %s", first.Next)
+		t.Fatalf("cursor composto inválido: %q", inbox.Cursor)
 	}
-	second := read("projects_list", fmt.Sprintf(`{"cursor":%q}`, first.Next))
-	if len(second.Items) != 2 || second.Items[1].ID != "omni:second" || second.Next != "" {
-		t.Fatalf("segunda página inválida: %+v", second)
-	}
-	inbox := read("read", `{"session_id":{"arca":"arca:session","omni":"omni:session"},"cursor":""}`)
-	if inbox.Cursor == "" {
-		t.Fatal("read não retornou cursor composto")
-	}
-	inbox = read("read", fmt.Sprintf(`{"session_id":"session","cursor":%q}`, inbox.Cursor))
-	if len(inbox.Items) != 2 || inbox.Items[0].ID != "arca:second" {
+	inbox = read("read_inbox", fmt.Sprintf(`{"cursor":%q}`, inbox.Cursor))
+	if inbox.Empresas["arca"].Items[0].ID != "second" || inbox.Empresas["omni"].Items[0].ID != "second" || inbox.Cursor != "" {
 		t.Fatalf("segunda página do inbox inválida: %+v", inbox)
 	}
-	if out := call("projects_list", `{"empresas":["jp"]}`); !out.IsError || !strings.Contains(out.Content[0].Text, "não vinculada") {
-		t.Fatalf("filtro inválido aceito: %+v", out)
+	if out := call("list_projects", `{"empresa":"jp"}`); !out.IsError || !strings.Contains(out.Content[0].Text, "não vinculada") {
+		t.Fatalf("empresa inválida aceita: %+v", out)
 	}
 	arca.mu.Lock()
 	arca.offline = true
 	arca.mu.Unlock()
-	partial := read("projects_list", `{}`)
-	if len(partial.Items) != 1 || partial.Items[0].ID != "omni:first" || len(partial.Avisos) != 1 || partial.Avisos[0].Empresa.ID != "arca" {
+	partial := read("list_projects", `{}`)
+	if partial.Empresas["arca"].Erro == "" || len(partial.Empresas["omni"].Items) != 1 {
 		t.Fatalf("falha parcial invisível: %+v", partial)
 	}
 	arca.mu.Lock()
 	arca.offline = false
-	arca.mu.Unlock()
-	arca.mu.Lock()
 	arca.oversized = true
 	arca.mu.Unlock()
-	bounded := read("projects_list", `{}`)
-	if len(bounded.Items) != 1 || bounded.Items[0].ID != "omni:first" || len(bounded.Avisos) != 1 || !strings.Contains(bounded.Avisos[0].Motivo, "Limite de bytes") {
-		t.Fatalf("orçamento de bytes: %+v", bounded)
+	bounded := read("list_projects", `{}`)
+	if bounded.Empresas["arca"].Erro == "" || len(bounded.Empresas["omni"].Items) != 1 {
+		t.Fatalf("resposta grande demais aceita: %+v", bounded)
 	}
 	arca.mu.Lock()
 	arca.oversized = false
@@ -695,11 +681,11 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 	for range 32 {
 		b.hubCalls <- struct{}{}
 	}
-	capped := read("projects_list", `{}`)
+	capped := read("list_projects", `{}`)
 	for range 32 {
 		<-b.hubCalls
 	}
-	if len(capped.Items) != 0 || len(capped.Avisos) != 2 || !strings.Contains(capped.Avisos[0].Motivo, "Limite global") {
+	if !strings.Contains(capped.Empresas["arca"].Erro, "Limite global") || !strings.Contains(capped.Empresas["omni"].Erro, "Limite global") {
 		t.Fatalf("orçamento global: %+v", capped)
 	}
 	var grantID string
@@ -707,34 +693,27 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 		t.Fatal(err)
 	}
 	n, release := b.grantCalls.take(grantID, 30)
-	blockedWrite := call("reply", `{"empresa":"arca","id":"first","session_id":"session"}`)
+	blockedWrite := call("reply_request", `{"empresa":"arca","id":"first"}`)
 	if !blockedWrite.IsError || !strings.Contains(blockedWrite.Content[0].Text, "Limite de chamadas") {
 		t.Fatalf("escrita escapou da cota: %+v", blockedWrite)
 	}
-	overlap := read("projects_list", `{}`)
 	release()
-	if n != 4 || len(overlap.Items) != 0 || len(overlap.Avisos) != 2 || !strings.Contains(overlap.Avisos[0].Motivo, "simultâneas desta conexão") {
-		t.Fatalf("orçamento por grant: %d %+v", n, overlap)
+	if n != 4 {
+		t.Fatalf("orçamento por grant: %d", n)
 	}
 
 	omni.mu.Lock()
 	omni.expired = true
 	omni.mu.Unlock()
-	if out := read("projects_list", `{"empresas":["omni"]}`); len(out.Items) != 1 || len(out.Avisos) != 0 {
+	if out := read("list_projects", `{}`); len(out.Empresas["omni"].Items) != 1 {
 		t.Fatalf("refresh não recuperou resultado: %+v", out)
 	}
-	out := call("reply", `{"session_id":"session","id":"omni:first","result":"arca: não é ID"}`)
-	if out.IsError || !out.Extra || !strings.Contains(out.Content[0].Text, `"hub":"omni"`) || !strings.Contains(out.Content[0].Text, `"id":"omni:first"`) || !strings.Contains(out.Content[0].Text, "arca: não é ID") {
-		t.Fatalf("reply não foi roteado: %+v", out)
+	out := call("reply_request", `{"empresa":"omni","id":"first","result":"arca: não é ID"}`)
+	if out.IsError || !strings.Contains(out.Content[0].Text, `"hub":"omni"`) || !strings.Contains(out.Content[0].Text, "arca: não é ID") {
+		t.Fatalf("reply_request não foi roteado: %+v", out)
 	}
-	for _, tc := range []struct{ args, want string }{
-		{`{"session_id":"arca:session","id":"omni:first"}`, "empresas diferentes"},
-		{`{"session_id":"session","id":"first"}`, "arca, omni"},
-		{`{"empresa":"arca","session_id":"session","id":"omni:first"}`, "empresas diferentes"},
-	} {
-		if out := call("reply", tc.args); !out.IsError || !strings.Contains(out.Content[0].Text, tc.want) {
-			t.Fatalf("roteamento inválido aceito: %+v", out)
-		}
+	if out := call("reply_request", `{"id":"first"}`); !out.IsError || !strings.Contains(out.Content[0].Text, "arca, omni") {
+		t.Fatalf("escrita sem empresa aceita com duas empresas: %+v", out)
 	}
 	omni.mu.Lock()
 	rotations := omni.rotations
@@ -747,16 +726,15 @@ func checkMCP(t *testing.T, b *broker, browser *http.Client, base string, tok to
 	before := omni.refreshAttempts
 	omni.mu.Unlock()
 
-	revoked := read("projects_list", `{}`)
-	if len(revoked.Items) != 1 || revoked.Items[0].ID != "arca:first" || len(revoked.Avisos) != 1 || revoked.Avisos[0].Empresa.ID != "omni" || !strings.Contains(revoked.Avisos[0].Motivo, "Reconecte") {
+	revoked := read("list_projects", `{}`)
+	if len(revoked.Empresas["arca"].Items) != 1 || !strings.Contains(revoked.Empresas["omni"].Erro, "Reconecte") {
 		t.Fatalf("revogação não sinalizada: %+v", revoked)
 	}
-	_ = read("projects_list", `{}`)
+	_ = read("list_projects", `{}`)
 	omni.mu.Lock()
 	attempts := omni.refreshAttempts
 	omni.mu.Unlock()
 	if attempts != before+1 {
 		t.Fatalf("cooldown de refresh não aplicado: %d → %d", before, attempts)
 	}
-
 }

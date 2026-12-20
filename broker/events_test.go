@@ -359,13 +359,13 @@ func TestEventsStreamAndAwaitTool(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 		h.events.add("session.turn_finished", h.session)
 	}()
-	call := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aguardar_evento","arguments":{"session_id":"` + h.session + `","timeout_s":10}}}`
+	call := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"aguardar_evento","arguments":{"session":"` + h.session + `","timeout_s":10}}}`
 	began = time.Now()
 	out := do(t, h.client, "POST", h.base+"/mcp", "application/json", h.tok.Access, call).expect(t, 200)
 	if !bytes.Contains(out.body, []byte(`"expirou":false`)) || !bytes.Contains(out.body, []byte(h.session)) || time.Since(began) > 5*time.Second {
 		t.Fatalf("%s after %v", out.body, time.Since(began))
 	}
-	expired := do(t, h.client, "POST", h.base+"/mcp", "application/json", h.tok.Access, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aguardar_evento","arguments":{"session_id":"nada","timeout_s":1}}}`).expect(t, 200)
+	expired := do(t, h.client, "POST", h.base+"/mcp", "application/json", h.tok.Access, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"aguardar_evento","arguments":{"session":"nada","timeout_s":1}}}`).expect(t, 200)
 	if !bytes.Contains(expired.body, []byte(`"expirou":true`)) {
 		t.Fatalf("%s", expired.body)
 	}

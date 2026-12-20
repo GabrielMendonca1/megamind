@@ -44,7 +44,7 @@ func TestSkillsCompanyRouting(t *testing.T) {
 		return Reply{}, nil
 	}}
 	call := func(m, u string) Reply {
-		return s.dispatch(t.Context(), request{Method: m, Params: raw(object{"uri": u})})
+		return s.dispatch(t.Context(), caller{}, request{Method: m, Params: raw(object{"uri": u})})
 	}
 	var page struct{ Skills []routedSkill }
 	if err := json.Unmarshal(call("skills/list", "").Result, &page); err != nil || len(page.Skills) != 2 {

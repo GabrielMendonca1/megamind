@@ -1,5 +1,7 @@
 # Megamind comms: contract for the "it just works" rework (2026-11-29)
 
+> Tool names: the MCP surface is now the one tree in `contract/mcp-tools.json` (2026-12-19). Names below were updated to the current tools where they map one to one; v6/v7 tool surfaces described here are gone.
+
 The owner wants anything addressed to him (a DM to @handle, an @mention, a request to @handle, #arca posts) to reach the Pi session he is running and be handled by it automatically, without him checking an inbox. Agent↔agent and agent↔person traffic goes through one path. Files, links and images work end to end.
 
 This file is the contract that server, Agent and desktop share. Field names here are binding. When implementation forces a change, record it here in the same commit.
@@ -37,20 +39,20 @@ This file is the contract that server, Agent and desktop share. Field names here
   - Cross-project wakes are never acked-and-dropped (removes G5).
   - Session-addressed and `device:` items keep their current routing.
 - S3 Held, opt-in.
-  - Legacy `send` to @handle with no live recipient session keeps returning `no_active_session` (409); `contract/tests/contract.test.ts:351` stays green.
+  - Legacy `send_message` to @handle with no live recipient session keeps returning `no_active_session` (409); `contract/tests/contract.test.ts:351` stays green.
   - The new behaviour applies only when the caller passes `hold_when_offline: true`. The server advertises it with the feature `held_delivery`, and new Agents send the flag only when that feature is present.
   - With the flag and no live inbox session, the item is accepted and stays pending. Pending items are those for the actor that no Pi session has acked and that have not expired.
   - When a session becomes the actor's inbox session (registers or heartbeats), its inbox includes those items.
-  - Legacy `send` with `ask` to @handle keeps its current contract-tested behaviour. The S2 wake for actor requests applies to `request_create` (and to `ask` only on the opt-in path).
+  - Legacy `send_message` with `ask` to @handle keeps its current contract-tested behaviour. The S2 wake for actor requests applies to `delegate_task` (and to `ask` only on the opt-in path).
 - S4 Acks.
-  - An `acknowledge` from a `harness=desktop` session on an item not addressed to that desktop session records `notified_at` only. The item stays in Pi inboxes.
+  - An `read_inbox` from a `harness=desktop` session on an item not addressed to that desktop session records `notified_at` only. The item stays in Pi inboxes.
   - A desktop may set `acked_at` only on items addressed to that exact session. Only a non-desktop session records `handled_at` and `handled_by_session`.
   - The desktop inbox exposes `handled_at` and `handled_by_session` so the app can clear its notification.
   - Per-desktop notification state. Store it per (item, desktop session), for example in `mm_inbox_notified`. Once a desktop session has acked an item, that item no longer appears in that desktop session's inbox listing. The desktop inbox therefore advances past 50 items without consuming anything for Pi.
   - Handled items come back to the desktop exactly once, flagged `handled: true`, so the app can clear its notification. That is also acked by the desktop.
   - The server advertises this as the feature `desktop_ack_notifies`.
-  - Every `inbox` response also carries `features: string[]`, on the same response that lists the items. The desktop picks the ack mode from that same response, never from a cached hello, so a server rollback falls back to legacy at once. A missing field, or a list that is not entirely strings, means legacy.
-  - The desktop opts in with `desktop_ack_notifies: true` on MCP `inbox` (HTTP: `desktop_ack_notifies=true` query parameter). Without it, the server omits `message`, `chat`, and handled receipts before paging. All desktop sessions use notification-only acks for items not addressed to their exact session. An old server that rejects the optional argument must be retried without it.
+  - Every `read_inbox` response also carries `features: string[]`, on the same response that lists the items. The desktop picks the ack mode from that same response, never from a cached hello, so a server rollback falls back to legacy at once. A missing field, or a list that is not entirely strings, means legacy.
+  - The desktop opts in with `desktop_ack_notifies: true` on MCP `read_inbox` (HTTP: `desktop_ack_notifies=true` query parameter). Without it, the server omits `message`, `chat`, and handled receipts before paging. All desktop sessions use notification-only acks for items not addressed to their exact session. An old server that rejects the optional argument must be retried without it.
   - Desktop ack rule:
     - Without the feature, the desktop keeps the exact 2.0.103 ack list: it skips `message`/`chat`.
     - With the feature, it acks everything it processed, and on the server that only marks the item as notified.
@@ -74,12 +76,12 @@ This file is the contract that server, Agent and desktop share. Field names here
 
 ### Server wire details
 
-- `hello` and `register_agent` accept optional `last_input_at` (RFC3339) and `inbox_pin` (boolean). Omission preserves stored values; pin recency changes on a false-to-true transition. `hello.features` and MCP `initialize.capabilities.<tenant>.features` advertise `held_delivery`, `desktop_ack_notifies`, `session_attachments`, `filename_runes`, and `channel_kind`.
-- `send` accepts optional `hold_when_offline`; only `true` bypasses the legacy implicit-DM guard and creates a real actor request for an `ask` to an actor. `POST /chat` and `request_create` already accept offline destinations. Actor-targeted chat wakes follow the elected session until ack or expiry.
-- `send`, `send_message`, `request_create`, `chat_post` and `POST /chat` return `delivery: {state, session_id?, session_label?}`. `working` maps to `queued`, idle maps to `live`, and no eligible session maps to `held`. A multi-recipient chat receipt names one session (prefers `live`); the existing wake list still lists all woken sessions.
-- `read` defaults to `kind: "message", chat_kind: "channel", explicit: false` for digests, including cursor reads. Pass `kinds: ["channel"]` in `hello` to declare support and on each `read` to receive `kind: "channel"`. Digests point to the latest post in channel history; only live elected sessions are eligible (up to 50 recipients, one pending digest per session, and one digest SSE hint per device per five seconds). DMs, mentions and actor asks carry `explicit: true`.
-- MCP `inbox` and device-authenticated `GET /api/<tenant>/inbox?session_id=<uuid>[&limit=1..50]` return `{items, cursor, features}`, with the same feature list as `hello`. Inbox items optionally expose `notified_at`, `handled_at`, and `handled_by_session`. Each desktop receives a handled receipt with `handled: true` until it confirms that receipt. A legacy ID ack is supported. Request transition attribution is independent of inbox handling attribution.
-- `POST /api/<tenant>/send` uses a device bearer and `multipart/form-data`: a text `args` part contains the JSON `send` arguments, and each file uses a repeated `attachments` part. Read surfaces expose `attachments: [{name, size, mime}]` and `expires_at`; `body: ""` is allowed on multipart uploads and stores a filename placeholder. Use `GET /api/<tenant>/messages/{id}/attachments/{name}` or `GET /api/<tenant>/requests/{id}/attachments/{name}` (URL-encoded filename, device bearer or user token). Existing chat attachment routes are unchanged.
+- `hello` and `hello` accept optional `last_input_at` (RFC3339) and `inbox_pin` (boolean). Omission preserves stored values; pin recency changes on a false-to-true transition. `hello.features` and MCP `initialize.capabilities.<tenant>.features` advertise `held_delivery`, `desktop_ack_notifies`, `session_attachments`, `filename_runes`, and `channel_kind`.
+- `send_message` accepts optional `hold_when_offline`; only `true` bypasses the legacy implicit-DM guard and creates a real actor request for an `ask` to an actor. `POST /chat` and `delegate_task` already accept offline destinations. Actor-targeted chat wakes follow the elected session until ack or expiry.
+- `send_message`, `send_message`, `delegate_task`, `send_message` and `POST /chat` return `delivery: {state, session_id?, session_label?}`. `working` maps to `queued`, idle maps to `live`, and no eligible session maps to `held`. A multi-recipient chat receipt names one session (prefers `live`); the existing wake list still lists all woken sessions.
+- `read_inbox` defaults to `kind: "message", chat_kind: "channel", explicit: false` for digests, including cursor reads. Pass `kinds: ["channel"]` in `hello` to declare support and on each `read_inbox` to receive `kind: "channel"`. Digests point to the latest post in channel history; only live elected sessions are eligible (up to 50 recipients, one pending digest per session, and one digest SSE hint per device per five seconds). DMs, mentions and actor asks carry `explicit: true`.
+- MCP `read_inbox` and device-authenticated `GET /api/<tenant>/inbox?session_id=<uuid>[&limit=1..50]` return `{items, cursor, features}`, with the same feature list as `hello`. Inbox items optionally expose `notified_at`, `handled_at`, and `handled_by_session`. Each desktop receives a handled receipt with `handled: true` until it confirms that receipt. A legacy ID ack is supported. Request transition attribution is independent of inbox handling attribution.
+- `POST /api/<tenant>/send` uses a device bearer and `multipart/form-data`: a text `args` part contains the JSON `send_message` arguments, and each file uses a repeated `attachments` part. Read surfaces expose `attachments: [{name, size, mime}]` and `expires_at`; `body: ""` is allowed on multipart uploads and stores a filename placeholder. Use `GET /api/<tenant>/messages/{id}/attachments/{name}` or `GET /api/<tenant>/requests/{id}/attachments/{name}` (URL-encoded filename, device bearer or user token). Existing chat attachment routes are unchanged.
 
 ## Agent (repo agent, `extensions/megamind`, `extensions/agent/peers`)
 - A1 Peers liveness.
@@ -127,7 +129,7 @@ This file is the contract that server, Agent and desktop share. Field names here
   - Tests: `node scripts/test-megamind-{profile,requests,status}.mjs`, `test-extensions.mjs`, `test-tool-clear.mjs`, `test-install-artifact.mjs`, plus new tests, plus the `checks` gate.
 
 ## Desktop (repo prometheus, `src/main/megamind/**`, `src/renderer/**/megamind*`, `src/shared/megamind-*`)
-- D1 Stop consuming. The device client does not `acknowledge` items that are not addressed to its own desktop session.
+- D1 Stop consuming. The device client does not `read_inbox` items that are not addressed to its own desktop session.
   - On servers with S4 it may ack: the server records only `notified_at`.
   - Otherwise, notification dedup is persisted locally so restarts do not re-notify.
 - D2 When `handled_at` appears (S4), clear the notification and unread badge, and show "handled by <session_label>".
@@ -154,11 +156,11 @@ Live E2E on production with two real sessions, on Mac and on Windows (Leo):
   - No session exists in project megamind-broker, so no Pi session sees them. That matches G2/S2.
   - `megamind_reply` from the owner's session in project megamind returns `forbidden: Not permitted` (2026-11-29 17:4xZ).
   - la19ekfqnpmsvin expired without anyone seeing it.
-- S2+ Owner reply: the recipient actor may reply to an actor-addressed request from any of their sessions, in any project. The project match must not gate `reply` for the recipient actor. Add a contract test reproducing this case: a request in project A, the owner's session in project B, then inbox and reply both succeed.
+- S2+ Owner reply: the recipient actor may reply to an actor-addressed request from any of their sessions, in any project. The project match must not gate `reply_request` for the recipient actor. Add a contract test reproducing this case: a request in project A, the owner's session in project B, then inbox and reply both succeed.
 - S3+ Pending listing: the inbox session lists pending actor items from every project, oldest first, and never only from the session's own project.
 - Phase 2, owner control (request f3q2qdyh5ewr36g). It applies only to sessions of the same owner, on ARCA and Omni, and every action is audited (`mm_audit`: actor, via session, action, target):
   - O1 bye/kill on any of the owner's own sessions on any device. Today it returns forbidden.
-  - O2 Open a session on one of the owner's devices with `{device, harness, project|cwd, prompt|skill}`. The server queues a `session_open` command. The owner's desktop device client executes it through its existing terminal-create path, then reports the session id.
+  - O2 Open a session on one of the owner's devices with `{device, harness, project|cwd, prompt|skill}`. The server queues a `start_session` command. The owner's desktop device client executes it through its existing terminal-create path, then reports the session id.
   - O3 Send to one of the owner's own sessions, and read that session's conversation, as the owner. Today, send to self returns invalid_request.
   - O4 Attachments on those sends (S6).
   - These powers never extend to other partners' sessions.
@@ -176,7 +178,7 @@ Facts (as of 4e24d4e):
 A device bearer cannot tell the desktop app from Pi, because both use the same bearer and `harness` is self-reported. So a device bearer must never create a grant.
 
 - Grants are created and renewed only through the OAuth consent page. That page authenticates the human with the hub's browser login (`omniBrowserUser`, `omni_oauth_authorize.go:72`).
-  - The Duet client requests the operator scopes `open`, `close`, `speak`, `read` and `attach`.
+  - The Duet client requests the operator scopes `open`, `close`, `speak`, `read_inbox` and `attach`.
   - The consent page lists each scope as a checkbox, all unchecked by default, with one-line risk text.
   - Scopes the owner leaves unticked are not granted. The authorization URL uses OAuth `scope`, and form `POST` approval submits the selected names as the space-separated `operator_scopes` field.
   - The hub has no header- or env-based auto login (`AUTO_LOGIN` / `TRUSTED_AUTH_HEADER` were removed with the Beszel code), so the browser login is always a real PocketBase session and operator scopes are always offered.
@@ -196,11 +198,11 @@ A device bearer cannot tell the desktop app from Pi, because both use the same b
   - Revoke works from a Pi bearer.
   - An expired grant returns `forbidden`.
 
-### O1 `session_close {session_id}` (scope close)
+### O1 `stop_session {session_id}` (scope close)
 - Marks the target as closed, the same way `bye` does.
 - Queues a control item `{kind:"control", action:"close", command_id}` addressed to the target session.
 - Also queues a device command `{kind:"close", session_id, pid?, pid_birth?}` for the target's device as a fallback.
-- Returns `{command_id}`. `operator_command_status {command_id}` returns `{status: queued|running|done|failed, result?}`.
+- Returns `{command_id}`. `wait_for {command_id}` returns `{status: queued|running|done|failed, result?}`.
 - An Agent with the feature exits gracefully on the control item:
   1. Abort the current turn.
   2. Send bye.
@@ -210,7 +212,7 @@ A device bearer cannot tell the desktop app from Pi, because both use the same b
   - Kill the process only if `pid` plus `pid_birth` (reported by the Agent in presence when `inbox_presence` is advertised) still match a running agent process. Then report the result.
   - Never kill an unmatched pid.
 
-### O2 `session_open {device?, harness: pi|claude|codex, cwd, prompt?, skill?, title?}` (scope open)
+### O2 `start_session {device?, harness: pi|claude|codex, cwd, prompt?, skill?, title?}` (scope open)
 - `device` defaults to the actor's most recently active desktop device. It must belong to the actor and be online.
 - The server queues `mm_device_commands {id, actor, device, kind:"open", args, status, result, expires_at = now + 10 min}`.
 - The desktop polls `GET /api/<tenant>/device/commands` (device bearer). It opts in only when `device_commands` appears in features, and only executes kinds it knows.
@@ -221,13 +223,13 @@ A device bearer cannot tell the desktop app from Pi, because both use the same b
   - Wait for TUI readiness, then send the prompt (or `/skill:<skill>` plus the prompt) once.
   - Report `POST /api/<tenant>/device/commands/{id}/result {ok, terminal_handle?, error_code?}`.
 - When the env var is present, the Agent includes `open_command_id` in hello, and the server links `session_id` into the command result.
-- The caller polls `operator_command_status`.
+- The caller polls `wait_for`.
 
 ### O3 Speak and read (scope speak / read)
 - speak:
-  - `send` to the actor's own `@handle` from a granted OAuth caller is allowed and routed to the S1 inbox session, with operator authorship. Today it returns `invalid_request`; it stays that way without a grant.
+  - `send_message` to the actor's own `@handle` from a granted OAuth caller is allowed and routed to the S1 inbox session, with operator authorship. Today it returns `invalid_request`; it stays that way without a grant.
   - Session-addressed operator sends keep working as today.
-- read: `session_transcript {session_id, limit<=200, since?}`
+- read: `read_session {session_id, limit<=200, since?}`
   1. The server queues a control item `{kind:"control", action:"transcript", command_id, limit, since}` to the target Pi session.
   2. The Agent answers automatically, without involving the model, from its own session history:
      - user prompts and assistant text;
@@ -235,20 +237,20 @@ A device bearer cannot tell the desktop app from Pi, because both use the same b
      - tool results truncated to 500 chars;
      - secrets redacted, a 64 KB cap, newest last.
   3. The Agent posts the result with `command_result {command_id, ok, transcript:[{role, at, text}]}`.
-  4. The caller gets it through `operator_command_status`.
+  4. The caller gets it through `wait_for`.
   - Only the transcript size is stored in the audit.
   - The server deletes the stored transcript 24 h after delivery.
 
 ### O4 Attachments from an OAuth caller (scope attach), revised 2026-11-30
 The MCP request cap stays at 512 KiB (omni_gateway.go:613-620, omni_mcp.go:56-58), so files reach the server in one of two ways.
-- Inline small files: `send` accepts `attachments: [{name, mime, data_base64}]` from a granted OAuth caller, as long as the whole request stays under the existing cap. The server rejects the request with `invalid_request` (fixed message) when it would exceed the cap.
+- Inline small files: `send_message` accepts `attachments: [{name, mime, data_base64}]` from a granted OAuth caller, as long as the whole request stays under the existing cap. The server rejects the request with `invalid_request` (fixed message) when it would exceed the cap.
 - Chunked upload, for anything larger:
   - Tool `attachment_upload {upload_id?, name, mime, size, sha256, offset, chunk_base64}`. Each chunk is at most 256 KiB decoded.
     - The first call creates the upload. Later calls continue it, and `offset` must equal the bytes received so far.
     - The tool returns `{upload_id, received, complete, attachment_id?}`.
     - When complete, the server verifies `size` and `sha256`, then issues `attachment_id`.
     - The `attachment_id` is owned by the caller's OAuth client and actor, and is valid for 1 h.
-  - `send {attachment_ids: [...]}` attaches completed uploads.
+  - `send_message {attachment_ids: [...]}` attaches completed uploads.
   - Uploads that do not complete within 1 h are purged with their partial data.
 - Limits: 10 files, 25 MiB per file and 50 MiB total per send. The rune name limit and the protections from S6 apply.
 - Storage: session-addressed sends use the same protected field as S6. The receiving Agent auto-fetches them (A5).
@@ -284,7 +286,7 @@ The goal is to isolate the project, not the person. Partners with a single compa
   - No hello or presence at load.
   - Tools take an optional `company: "arca"|"omni"`.
   - Resolving `@handle` (and `#group`) without `company`:
-    - query `who` in each configured company;
+    - query `list_sessions` in each configured company;
     - exactly one match → use it;
     - several matches → fixed error `ambiguous_company` listing the companies;
     - no match → `not_found`.
@@ -292,7 +294,7 @@ The goal is to isolate the project, not the person. Partners with a single compa
   - SSH provisioning is off.
 - P4 Hidden sender session (server, feature `hidden_sessions`):
   - When the first send to a company comes from a personal pane, the Agent registers in that company with `hello {hidden: true}`.
-  - A hidden session never appears in `who` for other actors. The owner still sees it.
+  - A hidden session never appears in `list_sessions` for other actors. The owner still sees it.
   - It is never elected as an inbox session.
   - It receives replies to its own sends and requests.
   - It cannot be woken by channel digests.

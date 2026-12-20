@@ -332,10 +332,11 @@ func (e *Engine) commitDelivery(ctx context.Context, id string, p *pendingDelive
 		}
 	}
 	for company, cursor := range p.hubs {
-		args := map[string]json.RawMessage{"session_id": jsonString(id), "cursor": jsonString(cursor)}
-		reply, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "acknowledge", Arguments: args})
+		// read_inbox with the page's cursor marks that page delivered.
+		args := map[string]json.RawMessage{"cursor": jsonString(cursor)}
+		reply, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "read_inbox", Arguments: args, Meta: sessionMeta(id)})
 		if err == nil && (len(reply.Error) > 0 || toolFailed(reply.Result)) {
-			err = errors.New("hub refused acknowledge")
+			err = errors.New("hub refused the delivery receipt")
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -370,8 +371,8 @@ func (e *Engine) sessionCompanies(ctx context.Context, id string) []string {
 }
 
 func (e *Engine) readHub(ctx context.Context, id, company string) ([]map[string]any, string, []map[string]any, error) {
-	args := map[string]json.RawMessage{"session_id": jsonString(id), "cursor": jsonString("")}
-	reply, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "read", Arguments: args})
+	args := map[string]json.RawMessage{"cursor": jsonString("")}
+	reply, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "read_inbox", Arguments: args, Meta: sessionMeta(id)})
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -553,4 +554,10 @@ func (e *Engine) interruptClaude(ctx context.Context, id string) {
 		}
 		return
 	}
+}
+
+// sessionMeta names the caller's session on a hub call (never an argument).
+func sessionMeta(id string) json.RawMessage {
+	b, _ := json.Marshal(map[string]string{mcp.SessionMeta: id})
+	return b
 }

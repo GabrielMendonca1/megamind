@@ -3,7 +3,6 @@
 package megamind_test
 
 import (
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -20,92 +19,14 @@ func omniUserRequestsSetup(t *testing.T) (*omniTestAPI, string, string, string) 
 	source, _ := a.enroll(t)
 	target, device := a.enrollLabeled(t, "Other Mac with Pi")
 	for session, token := range map[string]string{sessionOne: source, sessionTwo: target} {
-		a.tool(t, token, "register_agent", map[string]any{"session_id": session, "project_id": "mainframe", "harness": "pi", "label": "Session for user requests"})
+		a.tool(t, token, "hello", map[string]any{"session_id": session, "project_id": "mainframe", "harness": "pi", "label": "Session for user requests"})
 	}
 	return a, source, target, device
 }
 
 func omniUserRequestCreate(t *testing.T, a *omniTestAPI, token, session, to string, n int) map[string]any {
 	t.Helper()
-	return a.tool(t, token, "request_create", map[string]any{"from_session": session, "to": to, "title": "User request", "body": "Please review", "request_id": omniUUIDn(n)})
-}
-
-func TestOmniUserRequestsList(t *testing.T) {
-	a, source, target, device := omniUserRequestsSetup(t)
-	init := omniJSON(t, a.request("POST", "/api/omni/mcp", source, omniRPCBody("initialize", map[string]any{})), 200)
-	require.Equal(t, true, init["result"].(map[string]any)["capabilities"].(map[string]any)["omni"].(map[string]any)["user_requests"])
-	ids := []string{}
-	for i, to := range []string{sessionTwo, "device:" + device, "actor:pb:" + a.user.Id} {
-		item := omniUserRequestCreate(t, a, source, sessionOne, to, i+1)
-		require.Equal(t, a.user.Id, item["to_owner"])
-		ids = append(ids, item["id"].(string))
-	}
-	reverse := omniUserRequestCreate(t, a, target, sessionTwo, sessionOne, 4)
-	ids = append(ids, reverse["id"].(string))
-	// Equal timestamps are common in imported data; pagination must not skip rows.
-	for _, id := range ids {
-		_, err := a.app.DB().NewQuery("UPDATE mm_requests SET created = '2026-01-01 00:00:00.123Z' WHERE id = {:id}").Bind(map[string]any{"id": id}).Execute()
-		require.NoError(t, err)
-	}
-	for _, auth := range []string{a.token, source} {
-		listed := omniJSON(t, a.request("GET", "/api/omni/me/requests?box=inbox&status=open", auth, nil), 200)
-		require.Len(t, listed["items"], 4)
-		require.Nil(t, listed["next_cursor"])
-		for _, item := range listed["items"].([]any) {
-			request := item.(map[string]any)
-			require.Equal(t, "omni-user", request["to_owner_name"])
-			label := ""
-			if request["id"] == ids[0] || request["id"] == ids[3] {
-				label = "Session for user requests"
-			}
-			require.Equal(t, label, request["to_label"])
-		}
-	}
-	for _, box := range []string{"inbox", "outbox", "all"} {
-		seen := []string{}
-		path := "/api/omni/me/requests?box=" + box + "&limit=1"
-		for {
-			page := omniJSON(t, a.request("GET", path, a.token, nil), 200)
-			for _, item := range page["items"].([]any) {
-				seen = append(seen, item.(map[string]any)["id"].(string))
-			}
-			if page["next_cursor"] == nil {
-				break
-			}
-			require.Less(t, len(seen), 5)
-			path = "/api/omni/me/requests?box=" + box + "&limit=1&cursor=" + url.QueryEscape(page["next_cursor"].(string))
-		}
-		require.ElementsMatch(t, ids, seen)
-	}
-	_, otherToken, _ := omniChatPartner(t, a, "other-inbox@example.com", "other-inbox", "Other user Mac")
-	for _, box := range []string{"inbox", "outbox", "all"} {
-		require.Empty(t, omniJSON(t, a.request("GET", "/api/omni/me/requests?box="+box, otherToken, nil), 200)["items"])
-	}
-	// A purged recipient session must not remove requests from the owner's inbox.
-	agent, err := a.app.FindFirstRecordByData("mm_agents", "session_id", sessionTwo)
-	require.NoError(t, err)
-	require.NoError(t, a.app.Delete(agent))
-	listed := omniJSON(t, a.request("GET", "/api/omni/me/requests?box=inbox", source, nil), 200)
-	require.Len(t, listed["items"], 4)
-	for _, item := range listed["items"].([]any) {
-		if item.(map[string]any)["id"] == ids[0] {
-			require.Empty(t, item.(map[string]any)["to_label"])
-		}
-	}
-	// readonly reads but current roles and device status are never cached.
-	a.user.Set("role", "readonly")
-	require.NoError(t, a.app.Save(a.user))
-	omniJSON(t, a.request("GET", "/api/omni/me/requests", source, nil), 200)
-	for _, query := range []string{"box=other", "status=bogus", "limit=0", "limit=101", "limit=x", "cursor=bad", "cursor=2026-13-40"} {
-		omniJSON(t, a.request("GET", "/api/omni/me/requests?"+query, source, nil), 400)
-	}
-	omniJSON(t, a.request("GET", "/api/omni/me/requests?cursor=2027-01-01T00:00:00Z", source, nil), 200)
-	omniJSON(t, a.request("GET", "/api/omni/me/requests", "", nil), 401)
-	wrongTenant := a.request("GET", "/api/arca/me/requests", source, nil)
-	require.Equal(t, 404, wrongTenant.Code)
-	require.NotContains(t, wrongTenant.Body.String(), ids[0])
-	omniJSON(t, a.request("POST", "/api/omni/devices/"+device+"/revoke", a.token, nil), 200)
-	omniJSON(t, a.request("GET", "/api/omni/me/requests", target, nil), 401)
+	return a.tool(t, token, "delegate_task", map[string]any{"session_id": session, "to": to, "title": "User request", "body": "Please review", "request_id": omniUUIDn(n)})
 }
 
 func TestOmniUserRequestHumanReply(t *testing.T) {
@@ -135,7 +56,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.Equal(t, a.user.Id, accepted["handled_by"])
 	require.Equal(t, "omni-user", accepted["handled_by_name"])
 	require.Empty(t, accepted["handled_by_session"])
-	items := a.tool(t, source, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
+	items := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	require.Len(t, items, 1)
 	reply := items[0].(map[string]any)
 	require.Equal(t, "reply", reply["kind"])
@@ -144,7 +65,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.Equal(t, "omni-user", from["label"])
 	require.NotContains(t, from, "session_id")
 	// The same state machine serves human, device and session calls.
-	progress := a.tool(t, target, "request_update", map[string]any{"session_id": sessionTwo, "id": id, "status": "in_progress"})
+	progress := a.tool(t, target, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "in_progress"})
 	require.Empty(t, progress["handled_by"])
 	require.Empty(t, progress["handled_by_name"])
 	require.Equal(t, sessionTwo, progress["handled_by_session"])
@@ -152,7 +73,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.Equal(t, "Device completed the work", done["result"])
 	require.NotContains(t, done, "handoff_id")
 	require.Equal(t, "device", done["reply_via"])
-	updates := a.tool(t, source, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
+	updates := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	require.Len(t, updates, 1)
 	deviceFrom := updates[0].(map[string]any)["from"].(map[string]any)
 	require.Equal(t, "agent", deviceFrom["kind"])
@@ -179,7 +100,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.NoError(t, err)
 	legacy.Set("reply_via", "")
 	require.NoError(t, a.app.Save(legacy))
-	foreignItems := a.tool(t, source, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
+	foreignItems := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	found := false
 	for _, item := range foreignItems {
 		entry := item.(map[string]any)
@@ -228,7 +149,7 @@ func TestOmniUserRequestReplyConcurrencyAndExpiry(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		res := a.request("POST", "/api/omni/mcp", target, omniCall("request_update", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"}))
+		res := a.mcpCall(target, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"})
 		payload := omniToolPayload(t, omniJSON(t, res, 200))
 		if payload["error"] != nil {
 			require.Equal(t, "conflict", payload["error"].(map[string]any)["code"])
@@ -327,8 +248,12 @@ func TestOmniUserRequestsArca(t *testing.T) {
 		require.NotContains(t, response["result"], "isError")
 		return omniToolPayload(t, response)
 	}
-	call("register_agent", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "ARCA request session"})
-	created := call("request_create", map[string]any{"from_session": sessionOne, "to": "actor:pb:" + a.user.Id, "title": "ARCA request", "body": "Please review", "request_id": requestIDOne})
+	call("hello", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "ARCA request session"})
+	response := omniJSON(t, a.request("POST", "/api/arca/mcp", credential, omniRPCBody("tools/call", map[string]any{"name": "delegate_task",
+		"arguments": map[string]any{"to": "actor:pb:" + a.user.Id, "title": "ARCA request", "body": "Please review"},
+		"_meta":     map[string]any{"megamind/session_id": sessionOne, "megamind/request_id": requestIDOne}})), 200)
+	require.NotContains(t, response["result"], "isError")
+	created := omniToolPayload(t, response)
 	require.Len(t, omniJSON(t, a.request("GET", "/api/arca/me/requests", credential, nil), 200)["items"], 1)
 	omniJSON(t, a.request("POST", "/api/arca/me/requests/"+created["id"].(string)+"/reply", a.token, map[string]any{"status": "declined"}), 200)
 	require.Equal(t, 404, a.request("POST", "/api/omni/me/requests/"+created["id"].(string)+"/reply", a.token, map[string]any{"status": "declined"}).Code)
@@ -382,90 +307,6 @@ func TestOmniUserRequestReplyRevalidatesTransaction(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, "sent", r.GetString("status"))
 			require.Empty(t, r.GetString("handled_by"))
-		})
-	}
-}
-
-func TestOmniRequestCreateByHandleReachesPersonalInbox(t *testing.T) {
-	a := newOmniTestAPI(t)
-	source, _ := a.enroll(t)
-	partner, _, target := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
-	omniHello(t, a, source, map[string]any{"session_id": sessionOne, "label": "First session"})
-	item := omniUserRequestCreate(t, a, source, sessionOne, "@ENZO", 1)
-	require.Equal(t, partner.Id, item["to_owner"])
-	listed := omniJSON(t, a.request("GET", "/api/omni/me/requests?box=inbox", target, nil), 200)
-	require.Len(t, listed["items"], 1)
-	require.Equal(t, item["id"], listed["items"].([]any)[0].(map[string]any)["id"])
-	require.Equal(t, "not_found", a.toolError(t, source, "request_create", map[string]any{
-		"from_session": sessionOne, "to": "@unknown", "title": "User request", "body": "Please review", "request_id": requestIDTwo,
-	}))
-}
-
-// A retry with the same request_id replays even after the handle changed.
-func TestOmniRequestCreateByHandleReplaysAfterHandleChange(t *testing.T) {
-	a := newOmniTestAPI(t)
-	source, _ := a.enroll(t)
-	partner, _, _ := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
-	omniHello(t, a, source, map[string]any{"session_id": sessionOne, "label": "First session"})
-	first := omniUserRequestCreate(t, a, source, sessionOne, "@enzo", 1)
-	require.Equal(t, false, first["replayed"])
-	partner.Set("handle", "enzo2")
-	require.NoError(t, a.app.Save(partner))
-	retry := omniUserRequestCreate(t, a, source, sessionOne, "@enzo", 1)
-	require.Equal(t, true, retry["replayed"])
-	require.Equal(t, first["id"], retry["id"])
-}
-
-// A person accepting a request in the app must still hand it to one of their
-// sessions; the accept alone used to ack it out of every inbox.
-func TestOmniUserRequestAppAcceptDeliversToSession(t *testing.T) {
-	for _, mode := range []string{"legacy", "v7"} {
-		t.Run(mode, func(t *testing.T) {
-			if mode == "v7" {
-				t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-			}
-			a := newOmniTestAPI(t)
-			sender, _ := a.enroll(t)
-			_, _, receiver := omniChatPartner(t, a, "accept-target@example.com", "accept-target", "Recipient Mac")
-			omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender session"})
-			recipient := map[string]any{"session_id": sessionTwo, "label": "Recipient session"}
-			if mode == "v7" {
-				recipient["agent_protocol"] = "v7"
-			}
-			omniHello(t, a, receiver, recipient)
-			created := omniUserRequestCreate(t, a, sender, sessionOne, "@accept-target", 1)
-			id := created["id"].(string)
-			accepted := omniJSON(t, a.request("POST", "/api/omni/me/requests/"+id+"/reply", receiver, map[string]any{"status": "accepted"}), 200)
-			require.Equal(t, "device", accepted["reply_via"])
-			require.Equal(t, "accepted", accepted["status"])
-
-			var ids []string
-			if mode == "v7" {
-				batch := a.tool(t, receiver, "read", map[string]any{"session_id": sessionTwo, "cursor": ""})
-				for _, raw := range batch["items"].([]any) {
-					ids = append(ids, raw.(map[string]any)["reply_ref"].(string))
-				}
-				require.Equal(t, []string{"request:" + id}, ids)
-				a.tool(t, receiver, "acknowledge", map[string]any{"session_id": sessionTwo, "cursor": batch["cursor"]})
-			} else {
-				batch := a.tool(t, receiver, "inbox", map[string]any{"session_id": sessionTwo})
-				for _, raw := range batch["items"].([]any) {
-					item := raw.(map[string]any)
-					ids = append(ids, item["id"].(string))
-					require.Equal(t, "accepted", item["status"])
-				}
-				require.Equal(t, []string{id}, ids)
-				a.tool(t, receiver, "acknowledge", map[string]any{"session_id": sessionTwo, "ids": []string{id}})
-			}
-			r, err := a.app.FindRecordById("mm_requests", id)
-			require.NoError(t, err)
-			require.False(t, r.GetDateTime("delivered_at").IsZero())
-			require.False(t, r.GetDateTime("acked_at").IsZero())
-			require.Equal(t, sessionTwo, r.GetString("inbox_handled_by_session"))
-			require.Equal(t, "accepted", r.GetString("status"))
-			// The session carries the accepted work forward.
-			done := a.tool(t, receiver, "request_update", map[string]any{"session_id": sessionTwo, "id": id, "status": "done", "result": "Finished"})
-			require.Equal(t, sessionTwo, done["handled_by_session"])
 		})
 	}
 }

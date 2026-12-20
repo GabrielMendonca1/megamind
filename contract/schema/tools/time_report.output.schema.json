@@ -1,9 +1,0 @@
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "tools/time_report.output.schema.json",
-  "title": "time_report result",
-  "type": "object",
-  "required": ["reported"],
-  "properties": { "reported": { "type": "integer", "minimum": 1 } },
-  "additionalProperties": false
-}

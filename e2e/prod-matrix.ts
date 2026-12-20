@@ -251,7 +251,7 @@ async function desktopAccept(dev: Device, id: string) {
 
 // The hub refuses a DM to your own handle (which of your sessions?); a client
 // must surface that reason, not a bare code.
-const SELF_DM = /Destino ambíguo|to_session de outra sessão sua|to_session with another of your sessions|cannot go to your own handle/;
+const SELF_DM = /Destino ambíguo|to_session de outra sessão sua|to_session with another of your sessions|one of your other sessions by its id or label|cannot go to your own handle/;
 async function personSend(send: () => Promise<string>, then: (sent: string) => Promise<string>) {
   const t = await send();
   if (SELF_DM.test(t)) return 'n/a by design: self DM refused with its reason';

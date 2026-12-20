@@ -23,9 +23,9 @@ func TestPersonalIdentityPostsAsAgent(t *testing.T) {
 	// The personal identity cannot hello or bye.
 	require.Equal(t, "invalid_request", a.toolError(t, owner, "hello", map[string]any{"session_id": personal, "harness": "pi", "label": "personal session"}))
 
-	a.tool(t, owner, "chat_post", map[string]any{"session_id": personal, "to": "enzo", "body": "do agente pessoal", "request_id": omniUUIDn(41)})
-	a.tool(t, owner, "chat_post", map[string]any{"session_id": chatSessionEnzoDesktop, "to": "enzo", "body": "digitado no desktop", "request_id": omniUUIDn(42)})
-	items := a.tool(t, partnerToken, "read", map[string]any{"session_id": chatSessionEnzoNew, "cursor": ""})["items"].([]any)
+	a.tool(t, owner, "send_message", map[string]any{"session_id": personal, "to": "@enzo", "project": "mainframe", "body": "do agente pessoal", "request_id": omniUUIDn(41)})
+	a.tool(t, owner, "send_message", map[string]any{"session_id": chatSessionEnzoDesktop, "to": "@enzo", "project": "mainframe", "body": "digitado no desktop", "request_id": omniUUIDn(42)})
+	items := a.tool(t, partnerToken, "read_inbox", map[string]any{"session_id": chatSessionEnzoNew})["items"].([]any)
 	kinds := map[string]string{}
 	for _, raw := range items {
 		item := raw.(map[string]any)
@@ -35,7 +35,7 @@ func TestPersonalIdentityPostsAsAgent(t *testing.T) {
 	require.Equal(t, "person", kinds["digitado no desktop"], "%v", items)
 
 	// Never listed in who, never addressable.
-	who := a.tool(t, partnerToken, "who", map[string]any{"session_id": chatSessionEnzoNew})
+	who := a.tool(t, partnerToken, "list_sessions", map[string]any{"session_id": chatSessionEnzoNew})
 	require.NotContains(t, mustJSON(t, who), personal)
-	require.NotEqual(t, "", a.toolError(t, partnerToken, "send", map[string]any{"session_id": chatSessionEnzoNew, "to": "session:" + personal, "body": "oi", "request_id": omniUUIDn(43)}))
+	require.NotEqual(t, "", a.toolError(t, partnerToken, "send_message", map[string]any{"session_id": chatSessionEnzoNew, "to": personal, "body": "oi", "request_id": omniUUIDn(43)}))
 }

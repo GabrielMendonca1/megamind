@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"megamind/node/internal/engine"
-	"megamind/node/internal/mcp"
 )
 
 func onboardError(w http.ResponseWriter, err error) {
@@ -55,21 +54,6 @@ func (s *Server) onboardRoutes(m *http.ServeMux) {
 			return
 		}
 		writeJSON(w, 200, p)
-	})
-	m.HandleFunc("POST /v1/onboard/approve", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			PlanID string `json:"plan_id"`
-		}
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		tok, err := mcp.IssueApproval(s.Layout.State, in.PlanID)
-		if err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		writeJSON(w, 200, map[string]string{"plan_id": in.PlanID, "approval_token": tok})
 	})
 	m.HandleFunc("POST /v1/onboard/apply", func(w http.ResponseWriter, r *http.Request) {
 		var in engine.OnboardSelection

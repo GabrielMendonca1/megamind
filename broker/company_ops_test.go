@@ -133,7 +133,7 @@ func TestCompanyVMAdmissionAndRemoval(t *testing.T) {
 		} `json:"content"`
 	}
 	rpc := func(auth, name string, args map[string]any) result {
-		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": callParams{name, args}})
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": callParams{Name: name, Arguments: args}})
 		req := httptest.NewRequest("POST", "/mcp", bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+auth)

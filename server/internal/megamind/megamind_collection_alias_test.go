@@ -12,7 +12,7 @@ import (
 func TestMegamindCollectionAliases(t *testing.T) {
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
-	a.tool(t, token, "register_agent", map[string]any{
+	a.tool(t, token, "hello", map[string]any{
 		"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Alias test"})
 	devices, err := a.app.FindCollectionByNameOrId("mm_devices")
 	require.NoError(t, err)

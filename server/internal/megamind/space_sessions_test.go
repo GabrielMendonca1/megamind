@@ -97,141 +97,6 @@ func TestSpaceSessionsHelloLinksAndLocks(t *testing.T) {
 	require.Empty(t, agent.GetString("space"))
 }
 
-func TestSpaceSessionsWorkAndLists(t *testing.T) {
-	t.Setenv("MEGAMIND_SPACE_SESSIONS", "1")
-	a, owner, member, outsider, sp1, _ := spaceSessionsFixture(t)
-	mine, theirs, unlinked := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	a.tool(t, owner, "hello", spaceHello(mine, "alpha", map[string]any{"space_id": sp1, "branch": "feat/alpha"}))
-	a.tool(t, member, "hello", spaceHello(theirs, "alpha", map[string]any{"space_id": sp1}))
-	a.tool(t, owner, "hello", spaceHello(unlinked, "alpha", map[string]any{"branch": "feat/alpha"}))
-
-	require.Equal(t, "space_required", a.toolError(t, owner, "space_work", map[string]any{"session_id": unlinked, "goal": "x"}))
-	require.Equal(t, "forbidden", a.toolError(t, member, "space_work", map[string]any{"session_id": mine, "goal": "x"}))
-	require.Equal(t, "secret_detected", a.toolError(t, owner, "space_work", map[string]any{"session_id": mine, "goal": "token=ghp_1234567890abcdefghijklmnopqrstuvwxyz1234"}))
-	tooMany := make([]any, 11)
-	for i := range tooMany {
-		tooMany[i] = map[string]any{"title": "task", "state": "working"}
-	}
-	require.Equal(t, "invalid_request", a.toolError(t, owner, "space_work", map[string]any{"session_id": mine, "tasks": tooMany}))
-	long := make([]rune, 281)
-	for i := range long {
-		long[i] = 'g'
-	}
-	require.Equal(t, "invalid_request", a.toolError(t, owner, "space_work", map[string]any{"session_id": mine, "goal": string(long)}))
-
-	for _, bad := range []any{
-		[]any{"plain string"},
-		[]any{map[string]any{"title": "x", "state": "paused"}},
-		[]any{map[string]any{"title": "", "state": "done"}},
-		[]any{map[string]any{"title": "x", "state": "done", "extra": 1}},
-	} {
-		require.Equal(t, "invalid_request", a.toolError(t, owner, "space_work", map[string]any{"session_id": mine, "tasks": bad}), bad)
-	}
-	set := a.tool(t, owner, "space_work", map[string]any{"session_id": mine, "goal": "Ship login", "tasks": []any{
-		map[string]any{"title": "tests", "state": "working"}, map[string]any{"title": " docs ", "state": "blocked"}}})
-	require.Equal(t, []any{map[string]any{"title": "tests", "state": "working"}, map[string]any{"title": "docs", "state": "blocked"}}, set["tasks"])
-	// The whole snapshot is replaced.
-	a.tool(t, owner, "space_work", map[string]any{"session_id": mine, "goal": "Ship login v2"})
-
-	require.Equal(t, "space_required", a.toolError(t, owner, "space_work_list", map[string]any{"session_id": unlinked}))
-	// Default: the caller session's own Space.
-	list := a.tool(t, member, "space_work_list", map[string]any{"session_id": theirs})["sessions"].([]any)
-	require.Len(t, a.tool(t, owner, "space_work_list", map[string]any{"session_id": unlinked, "space_id": sp1})["sessions"], 2)
-	require.Len(t, list, 2)
-	byID := map[string]map[string]any{}
-	for _, item := range list {
-		m := item.(map[string]any)
-		byID[m["session_id"].(string)] = m
-		require.ElementsMatch(t, []string{"session_id", "label", "harness", "owner_name", "last_seen", "goal", "tasks"}, mapKeys(m))
-	}
-	require.Equal(t, "Ship login v2", byID[mine]["goal"])
-	require.Equal(t, []any{}, byID[mine]["tasks"])
-	require.NotContains(t, byID, unlinked)
-
-	outsiderSession := uuid.NewString()
-	a.tool(t, outsider, "hello", spaceHello(outsiderSession, "alpha", nil))
-	f := a.toolFailure(t, outsider, "space_work_list", map[string]any{"session_id": outsiderSession, "space_id": sp1})
-	require.Equal(t, "space_forbidden", f["code"])
-
-	// Person API: members get sessions; agents only by exact link.
-	detail := omniJSON(t, a.request("GET", "/api/omni/person/spaces/"+sp1, owner, nil), 200)
-	require.Len(t, detail["sessions"], 2)
-	agents := []string{}
-	for _, m := range detail["members"].([]any) {
-		for _, s := range m.(map[string]any)["agents"].([]any) {
-			agents = append(agents, s.(map[string]any)["session_id"].(string))
-		}
-	}
-	require.ElementsMatch(t, []string{mine, theirs}, agents, "the unlinked session on the same project/branch is not a Space agent")
-	a.tool(t, owner, "hello", spaceHello(mine, "alpha", map[string]any{"note": "private note"}))
-	notes := func(token string) []string {
-		out := []string{}
-		for _, m := range omniJSON(t, a.request("GET", "/api/omni/person/spaces/"+sp1, token, nil), 200)["members"].([]any) {
-			for _, s := range m.(map[string]any)["agents"].([]any) {
-				out = append(out, s.(map[string]any)["note"].(string))
-			}
-		}
-		return out
-	}
-	require.Contains(t, notes(owner), "private note")
-	require.NotContains(t, notes(outsider), "private note", "non-members never see session notes")
-	res := a.request("GET", "/api/omni/person/spaces/"+sp1, outsider, nil)
-	require.Contains(t, res.Header().Get("Megamind-Person-Features"), "space_sessions_v1")
-	require.NotContains(t, omniJSON(t, res, 200), "sessions")
-	for _, item := range omniJSON(t, a.request("GET", "/api/omni/person/spaces", owner, nil), 200)["items"].([]any) {
-		require.NotContains(t, item, "sessions")
-	}
-
-	// Guests (Space Pass) never see sessions.
-	pass := omniJSON(t, a.request("POST", "/api/omni/person/spaces/"+sp1+"/passes", owner, map[string]any{"guest_name": "Guest", "ttl_hours": 1}), 201)
-	guest := omniJSON(t, a.request("POST", "/api/omni/person/passes/exchange", "", map[string]any{"invite_token": pass["invite_token"]}), 200)["bearer"].(string)
-	require.NotContains(t, omniJSON(t, a.request("GET", "/api/omni/person/spaces/"+sp1, guest, nil), 200), "sessions")
-	require.NotContains(t, notes(guest), "private note", "guests never see session notes")
-
-	// who does not carry Space data.
-	who := a.tool(t, owner, "who", map[string]any{})
-	for _, p := range who["people"].([]any) {
-		for _, s := range p.(map[string]any)["sessions"].([]any) {
-			require.NotContains(t, s, "goal")
-			require.NotContains(t, s, "space_id")
-		}
-	}
-
-	// bye clears the work and the session leaves the list.
-	a.tool(t, member, "space_work", map[string]any{"session_id": theirs, "goal": "Review"})
-	a.tool(t, member, "bye", map[string]any{"session_id": theirs, "summary": "done"})
-	agent, err := a.app.FindFirstRecordByData("mm_agents", "session_id", theirs)
-	require.NoError(t, err)
-	require.Contains(t, []string{"", "null"}, agent.GetString("work"))
-	list = a.tool(t, owner, "space_work_list", map[string]any{"session_id": mine})["sessions"].([]any)
-	require.Len(t, list, 1)
-	require.Equal(t, "space_required", a.toolError(t, member, "space_work", map[string]any{"session_id": theirs, "goal": "x"}))
-
-	// A member who leaves stops showing up and cannot publish.
-	omniJSON(t, a.request("POST", "/api/omni/person/spaces/"+sp1+"/join", member, nil), 200)
-	a.tool(t, member, "hello", spaceHello(theirs, "alpha", map[string]any{"space_id": sp1}))
-	a.tool(t, member, "space_work", map[string]any{"session_id": theirs, "goal": "before leaving"})
-	omniJSON(t, a.request("POST", "/api/omni/person/spaces/"+sp1+"/leave", member, nil), 200)
-	require.Len(t, a.tool(t, owner, "space_work_list", map[string]any{"session_id": mine})["sessions"], 1)
-	require.Equal(t, "space_forbidden", a.toolError(t, member, "space_work", map[string]any{"session_id": theirs, "goal": "x"}))
-	agent, err = a.app.FindFirstRecordByData("mm_agents", "session_id", theirs)
-	require.NoError(t, err)
-	require.Contains(t, []string{"", "null"}, agent.GetString("work"), "leaving withdraws the work")
-	// Every hello re-checks membership: the linked hello is refused, the plain one keeps the session alive.
-	f = a.toolFailure(t, member, "hello", spaceHello(theirs, "alpha", map[string]any{"space_id": sp1}))
-	require.Equal(t, "not_member", spaceFailureReason(f))
-	a.tool(t, member, "hello", spaceHello(theirs, "alpha", nil))
-
-	// The work expires when heartbeats stop, before an idle session ages out.
-	a.tool(t, owner, "hello", spaceHello(mine, "alpha", map[string]any{"idle": true}))
-	list = a.tool(t, owner, "space_work_list", map[string]any{"session_id": unlinked, "space_id": sp1})["sessions"].([]any)
-	require.Equal(t, "Ship login v2", list[0].(map[string]any)["goal"])
-	omniChatAge(t, a, mine, 3*time.Minute)
-	list = a.tool(t, owner, "space_work_list", map[string]any{"session_id": unlinked, "space_id": sp1})["sessions"].([]any)
-	require.Len(t, list, 1)
-	require.Equal(t, "", list[0].(map[string]any)["goal"])
-}
-
 func mapKeys(m map[string]any) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -247,7 +112,7 @@ func TestSpaceSessionsOffByDefault(t *testing.T) {
 	out := a.tool(t, owner, "hello", spaceHello(s, "alpha", nil))
 	require.NotContains(t, out["features"], "space_sessions_v1")
 	require.Equal(t, "invalid_request", a.toolError(t, owner, "hello", spaceHello(s, "alpha", map[string]any{"space_id": sp1})))
-	require.Equal(t, "invalid_request", a.toolError(t, owner, "space_work", map[string]any{"session_id": s}))
+	require.Equal(t, "invalid_request", a.toolError(t, owner, "set_space_work", map[string]any{"session_id": s}))
 	tools := omniJSON(t, a.request("POST", "/api/omni/mcp", owner, omniRPCBody("tools/list", nil)), 200)["result"].(map[string]any)["tools"].([]any)
 	for _, tool := range tools {
 		m := tool.(map[string]any)
@@ -259,22 +124,6 @@ func TestSpaceSessionsOffByDefault(t *testing.T) {
 	res := a.request("GET", "/api/omni/person/spaces/"+sp1, owner, nil)
 	require.NotContains(t, res.Header().Get("Megamind-Person-Features"), "space_sessions_v1")
 	require.NotContains(t, omniJSON(t, res, 200), "sessions")
-}
-
-func TestSpaceSessionsListedWhenEnabled(t *testing.T) {
-	t.Setenv("MEGAMIND_SPACE_SESSIONS_OMNI", "1")
-	a, owner, _, _, _, _ := spaceSessionsFixture(t)
-	tools := omniJSON(t, a.request("POST", "/api/omni/mcp", owner, omniRPCBody("tools/list", nil)), 200)["result"].(map[string]any)["tools"].([]any)
-	names := []string{}
-	for _, tool := range tools {
-		m := tool.(map[string]any)
-		names = append(names, m["name"].(string))
-		if m["name"] == "hello" {
-			require.Contains(t, m["inputSchema"].(map[string]any)["properties"], "space_id")
-		}
-	}
-	require.Contains(t, names, "space_work")
-	require.Contains(t, names, "space_work_list")
 }
 
 func TestSpaceListLastActive(t *testing.T) {

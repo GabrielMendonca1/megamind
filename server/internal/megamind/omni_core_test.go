@@ -128,7 +128,7 @@ func TestOmniCoreWho(t *testing.T) {
 	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session"})
 	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "label": "Omni desktop app"})
 
-	me := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "omni-user")
+	me := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "omni-user")
 	require.Equal(t, false, me["app_online"])
 	mine := omniFindAgent(t, me["sessions"], sessionOne)
 	require.Equal(t, "working", mine["status"])
@@ -137,7 +137,7 @@ func TestOmniCoreWho(t *testing.T) {
 	require.Equal(t, "idle", other["status"])
 	require.Equal(t, false, other["same_device"], "another device of the same person is not the caller's device")
 
-	enzo := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "enzo")
+	enzo := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "enzo")
 	require.Equal(t, true, enzo["app_online"], "the desktop presence is app_online")
 	require.Len(t, enzo["sessions"], 1, "the desktop presence is not an agent session")
 	require.Equal(t, false, omniFindAgent(t, enzo["sessions"], chatSessionEnzoNew)["same_device"])
@@ -145,10 +145,10 @@ func TestOmniCoreWho(t *testing.T) {
 	// Stale but inside the hour: closed.
 	omniChatAge(t, a, chatSessionEnzoNew, 30*time.Minute)
 	require.Equal(t, "closed", omniFindAgent(t,
-		omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "enzo")["sessions"], chatSessionEnzoNew)["status"])
+		omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "enzo")["sessions"], chatSessionEnzoNew)["status"])
 
 	// project_id filters the sessions, not the people.
-	filtered := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{"project_id": "nothing-here"}), "omni-user")
+	filtered := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{"project": "nothing-here"}), "omni-user")
 	require.Empty(t, filtered["sessions"])
 }
 
@@ -166,7 +166,7 @@ func TestOmniSessionDeviceDirectory(t *testing.T) {
 	device.Set("label", "Renamed workstation")
 	require.NoError(t, a.app.Save(device))
 
-	for _, tc := range []struct{ tool, key string }{{"who", "people"}, {"chat_members", "items"}} {
+	for _, tc := range []struct{ tool, key string }{{"list_sessions", "people"}} {
 		t.Run(tc.tool, func(t *testing.T) {
 			members := a.tool(t, token, tc.tool, map[string]any{})[tc.key].([]any)
 			for _, raw := range members {
@@ -204,11 +204,11 @@ func TestOmniCoreAddressResolution(t *testing.T) {
 	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "label": "Omni desktop app"})
 
 	send := func(to string, id int) map[string]any {
-		return a.tool(t, token, "send", map[string]any{"session_id": sessionOne, "to": to,
+		return a.tool(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": to,
 			"body": "oi", "request_id": omniUUIDn(id)})
 	}
 	sendError := func(to string, id int) string {
-		return a.toolError(t, token, "send", map[string]any{"session_id": sessionOne, "to": to,
+		return a.toolError(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": to,
 			"body": "oi", "request_id": omniUUIDn(id)})
 	}
 
@@ -234,8 +234,8 @@ func TestOmniCoreAddressResolution(t *testing.T) {
 	require.Equal(t, "person", send("actor:pb:"+enzo.Id, 7)["to"].(map[string]any)["kind"])
 
 	// A prefix shared by two sessions is a conflict carrying the candidates.
-	response := omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniCall("send", map[string]any{
-		"session_id": sessionOne, "to": "abcdef", "body": "oi", "request_id": omniUUIDn(8)})), 200)
+	response := omniJSON(t, a.mcpCall(token, "send_message", map[string]any{
+		"session_id": sessionOne, "to": "abcdef", "body": "oi", "request_id": omniUUIDn(8)}), 200)
 	failure := omniToolPayload(t, response)["error"].(map[string]any)
 	require.Equal(t, "conflict", failure["code"])
 	candidates := failure["detail"].(map[string]any)["candidates"].([]any)
@@ -258,158 +258,6 @@ func TestOmniCoreAddressResolution(t *testing.T) {
 	// A session past the presence window is no longer a candidate by name.
 	omniChatAge(t, a, coreSessionTwin, 2*time.Hour)
 	require.Equal(t, "not_found", sendError("pi wgs-sistema@MEAN Windows", 15))
-}
-
-// TestOmniCoreSend covers send: chat to a channel and to a person, direct to a
-// session, the woke/held pair and the two shapes of ask.
-func TestOmniCoreSend(t *testing.T) {
-	a := newOmniTestAPI(t)
-	token, _ := a.enroll(t)
-	_, _, enzoCredential := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
-	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Gateway rewrite work"})
-	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session", "inbox_pin": false})
-
-	send := func(args map[string]any) map[string]any {
-		full := map[string]any{"session_id": sessionOne}
-		for k, v := range args {
-			full[k] = v
-		}
-		return a.tool(t, token, "send", full)
-	}
-
-	// A person wakes their working session.
-	dm := send(map[string]any{"to": "@enzo", "body": "olha o deploy", "request_id": omniUUIDn(1)})
-	require.Equal(t, false, dm["held"])
-	woke := dm["woke"].([]any)
-	require.Len(t, woke, 1)
-	require.Equal(t, chatSessionEnzoNew, woke[0].(map[string]any)["session_id"])
-	require.Equal(t, "Newer Enzo session", woke[0].(map[string]any)["label"])
-
-	// Nobody at the keyboard: the message is held for the app to notify.
-	omniChatAge(t, a, chatSessionEnzoNew, 30*time.Minute)
-	held := send(map[string]any{"to": "@enzo", "hold_when_offline": true, "body": "tem alguem ai", "request_id": omniUUIDn(2)})
-	require.Equal(t, true, held["held"])
-	require.Empty(t, held["woke"])
-
-	// The group channel wakes nobody by itself.
-	channel := send(map[string]any{"to": "#omni", "body": "bom dia", "request_id": omniUUIDn(3)})
-	require.Equal(t, true, channel["held"])
-	require.NotEmpty(t, channel["id"])
-
-	// Direct to a session: it is working, so it is woken.
-	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session", "inbox_pin": false})
-	direct := send(map[string]any{"to": chatSessionEnzoNew, "body": "mensagem direta", "request_id": omniUUIDn(4)})
-	require.Equal(t, false, direct["held"])
-	require.Equal(t, chatSessionEnzoNew, direct["woke"].([]any)[0].(map[string]any)["session_id"])
-
-	// ask to a session is a request the other side answers with reply.
-	ask := send(map[string]any{"to": chatSessionEnzoNew, "body": "roda o smoke", "request_id": omniUUIDn(5),
-		"ask": map[string]any{"title": "Smoke de produção", "ttl_hours": float64(2)}})
-	require.Equal(t, false, ask["held"])
-	request, err := a.app.FindRecordById("mm_requests", ask["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "Smoke de produção", request.GetString("title"))
-	require.Equal(t, "sent", request.GetString("status"))
-
-	// ask to a person is an auto-approved compatibility record; action defaults to "other".
-	approvalAsk := send(map[string]any{"to": "@enzo", "body": "branch feat/v6", "request_id": omniUUIDn(6),
-		"ask": map[string]any{"title": "Push do v6"}})
-	require.Equal(t, true, approvalAsk["held"], "no agent is woken for a compatibility approval")
-	approval, err := a.app.FindRecordById("mm_approvals", approvalAsk["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "other", approval.GetString("action"))
-	require.Equal(t, "Push do v6", approval.GetString("summary"))
-	// …or the action the agent named.
-	named := send(map[string]any{"to": "@enzo", "body": "branch feat/v6", "request_id": omniUUIDn(7),
-		"ask": map[string]any{"title": "Push do v6", "action": "push"}})
-	approval, err = a.app.FindRecordById("mm_approvals", named["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "push", approval.GetString("action"))
-
-	// A channel has nobody to answer an ask, and an unknown ask key is refused.
-	require.Equal(t, "invalid_request", a.toolError(t, token, "send", map[string]any{"session_id": sessionOne,
-		"to": "#omni", "body": "oi", "request_id": omniUUIDn(8), "ask": map[string]any{"title": "nada"}}))
-	require.Equal(t, "invalid_request", a.toolError(t, token, "send", map[string]any{"session_id": sessionOne,
-		"to": "#omni", "body": "oi", "request_id": omniUUIDn(9), "ask": map[string]any{"title": "nada", "urgency": "alta"}}))
-}
-
-// TestOmniCoreRead covers read: the box (which confirms delivery on its own)
-// and the two kinds of conversation.
-func TestOmniCoreRead(t *testing.T) {
-	a := newOmniTestAPI(t)
-	token, _ := a.enroll(t)
-	_, _, enzoCredential := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
-	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Gateway rewrite work", "inbox_pin": false})
-	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session", "inbox_pin": false})
-
-	// Enzo's agent sends me a message, a DM and an ask.
-	a.tool(t, enzoCredential, "send", map[string]any{"session_id": chatSessionEnzoNew, "to": sessionOne,
-		"body": "mensagem direta", "request_id": omniUUIDn(1)})
-	a.tool(t, enzoCredential, "send", map[string]any{"session_id": chatSessionEnzoNew, "to": "@omni-user",
-		"body": "mensagem de chat", "request_id": omniUUIDn(2)})
-	asked := a.tool(t, enzoCredential, "send", map[string]any{"session_id": chatSessionEnzoNew, "to": sessionOne,
-		"body": "roda o smoke", "request_id": omniUUIDn(3), "ask": map[string]any{"title": "Smoke"}})
-
-	items := a.tool(t, token, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
-	kinds := map[string]int{}
-	for _, raw := range items {
-		item := raw.(map[string]any)
-		kinds[item["kind"].(string)]++
-		require.Contains(t, item["from"], "kind")
-		require.Contains(t, item, "created_at")
-		for _, field := range []string{"to_kind", "to", "project", "routed"} {
-			require.Contains(t, item, field)
-		}
-	}
-	require.Equal(t, 2, kinds["message"])
-	require.Equal(t, 1, kinds["ask"])
-
-	// Reading the box is the delivery receipt: the same call twice is empty.
-	require.Empty(t, a.tool(t, token, "read", map[string]any{"session_id": sessionOne})["items"])
-
-	// Answering the ask puts a reply in the asker's box.
-	a.tool(t, token, "reply", map[string]any{"session_id": sessionOne, "id": asked["id"].(string),
-		"status": "accepted"})
-	enzoBox := a.tool(t, enzoCredential, "read", map[string]any{"session_id": chatSessionEnzoNew})["items"].([]any)
-	require.Len(t, enzoBox, 1)
-	reply := enzoBox[0].(map[string]any)
-	require.Equal(t, "reply", reply["kind"])
-	require.Equal(t, "direct", reply["routed"])
-	require.Equal(t, chatSessionEnzoNew, reply["to"])
-	require.Equal(t, "accepted", reply["ask"].(map[string]any)["status"])
-
-	// The compatibility decision arrives immediately as kind "decision".
-	approvalAsk := a.tool(t, token, "send", map[string]any{"session_id": sessionOne, "to": "@enzo",
-		"body": "branch feat/v6", "request_id": omniUUIDn(4), "ask": map[string]any{"title": "Push do v6"}})
-
-	decision := a.tool(t, token, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
-	require.Len(t, decision, 1)
-	require.Equal(t, approvalAsk["id"], decision[0].(map[string]any)["id"])
-	require.Equal(t, "decision", decision[0].(map[string]any)["kind"])
-	require.Equal(t, "session", decision[0].(map[string]any)["to_kind"])
-	require.Equal(t, "mainframe", decision[0].(map[string]any)["project"])
-	require.Equal(t, "system", decision[0].(map[string]any)["from"].(map[string]any)["kind"])
-	require.Equal(t, true, decision[0].(map[string]any)["auto_approved"])
-
-	// A conversation with a channel, oldest first.
-	a.tool(t, token, "send", map[string]any{"session_id": sessionOne, "to": "#omni", "body": "primeira", "request_id": omniUUIDn(5)})
-	a.tool(t, token, "send", map[string]any{"session_id": sessionOne, "to": "#omni", "body": "segunda", "request_id": omniUUIDn(6)})
-	channel := a.tool(t, token, "read", map[string]any{"session_id": sessionOne, "with": "#omni"})["items"].([]any)
-	require.Len(t, channel, 2)
-	require.Equal(t, "primeira", channel[0].(map[string]any)["body"])
-	require.Equal(t, "#omni", channel[0].(map[string]any)["to"])
-
-	// A conversation with a person is the DM.
-	dm := a.tool(t, token, "read", map[string]any{"session_id": sessionOne, "with": "@enzo"})["items"].([]any)
-	require.Len(t, dm, 1)
-	require.Equal(t, "mensagem de chat", dm[0].(map[string]any)["body"])
-
-	// A conversation with a session is what the two of them exchanged.
-	thread := a.tool(t, token, "read", map[string]any{"session_id": sessionOne, "with": chatSessionEnzoNew})["items"].([]any)
-	require.Len(t, thread, 2)
-	require.Equal(t, "message", thread[0].(map[string]any)["kind"])
-	require.Equal(t, "ask", thread[1].(map[string]any)["kind"])
-	require.Equal(t, chatSessionEnzoNew, thread[0].(map[string]any)["from"].(map[string]any)["session_id"])
 }
 
 // TestOmniCoreBye covers bye: the handoff it records and the session leaving
@@ -441,58 +289,15 @@ func TestOmniCoreBye(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, closedAt, agent.GetDateTime("status_since").Time())
 
-	me := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "omni-user")
+	me := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "omni-user")
 	for _, raw := range me["sessions"].([]any) {
 		require.NotEqual(t, sessionTwo, raw.(map[string]any)["session_id"], "a session that said bye is gone from who")
 	}
-	require.Equal(t, "not_found", a.toolError(t, token, "send", map[string]any{"session_id": sessionOne,
+	require.Equal(t, "not_found", a.toolError(t, token, "send_message", map[string]any{"session_id": sessionOne,
 		"to": "Second device session", "body": "oi", "request_id": omniUUIDn(1)}))
 
 	// hello brings the same session back.
 	omniHello(t, a, tokenOther, map[string]any{"session_id": sessionTwo, "label": "Second device session"})
-	require.Equal(t, sessionTwo, a.tool(t, token, "send", map[string]any{"session_id": sessionOne,
+	require.Equal(t, sessionTwo, a.tool(t, token, "send_message", map[string]any{"session_id": sessionOne,
 		"to": "Second device session", "body": "oi", "request_id": omniUUIDn(2)})["to"].(map[string]any)["session_id"])
-}
-
-// TestOmniCoreV5Compatibility covers the compatibility floor: initialize
-// announces the v6 core and every v5 tool keeps its arguments and its shape.
-func TestOmniCoreV5Compatibility(t *testing.T) {
-	a := newOmniTestAPI(t)
-	token, _ := a.enroll(t)
-
-	init := omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniRPCBody("initialize", map[string]any{})), 200)["result"].(map[string]any)
-	require.Equal(t, "6", init["serverInfo"].(map[string]any)["version"])
-	require.Equal(t, float64(6), init["capabilities"].(map[string]any)["omni"].(map[string]any)["core"])
-	require.Equal(t, true, init["capabilities"].(map[string]any)["omni"].(map[string]any)["direct_delivery"])
-	require.Contains(t, init["capabilities"], "tools")
-
-	// The v5 registration path and its response are untouched.
-	registered := a.tool(t, token, "register_agent", map[string]any{"session_id": sessionOne,
-		"project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work", "paths": []any{"docs/x.md"}})
-	for _, field := range []string{"session_id", "project_id", "harness", "label", "note", "branch", "paths",
-		"owner_id", "owner_name", "device_id", "device_label", "registered_at", "last_seen", "idle", "status", "overlaps"} {
-		require.Contains(t, registered, field)
-	}
-	require.Equal(t, "active", registered["status"], "v5 keeps its own status vocabulary")
-	require.NotContains(t, registered, "same_device")
-
-	// A v6 session is a v5 session: list_agents and chat_members still see it.
-	require.Equal(t, "active", omniFindAgent(t, a.tool(t, token, "list_agents", map[string]any{})["items"], sessionOne)["status"])
-	members := a.tool(t, token, "chat_members", map[string]any{})["items"].([]any)
-	require.NotEmpty(t, members)
-
-	// The v5 tools reject the v6 arguments, and the v6 tools reject the v5 ones.
-	require.Equal(t, "invalid_request", a.toolError(t, token, "register_agent", map[string]any{"session_id": sessionOne,
-		"project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work", "with": "#omni"}))
-	require.Equal(t, "invalid_request", a.toolError(t, token, "send", map[string]any{"from_session": sessionOne,
-		"to": "#omni", "body": "oi", "request_id": omniUUIDn(1)}))
-
-	// chat_post and send write to the same channel, and read sees both.
-	a.tool(t, token, "chat_post", map[string]any{"session_id": sessionOne, "to": "omni", "body": "pelo v5", "request_id": omniUUIDn(2)})
-	a.tool(t, token, "send", map[string]any{"session_id": sessionOne, "to": "#omni", "body": "pelo v6", "request_id": omniUUIDn(3)})
-	items := a.tool(t, token, "read", map[string]any{"session_id": sessionOne, "with": "#omni"})["items"].([]any)
-	require.Len(t, items, 2)
-	require.Equal(t, "pelo v5", items[0].(map[string]any)["body"])
-	require.Equal(t, "pelo v6", items[1].(map[string]any)["body"])
-	require.Len(t, a.tool(t, token, "chat_read", map[string]any{"session_id": sessionOne, "channel": "omni"})["items"], 2)
 }

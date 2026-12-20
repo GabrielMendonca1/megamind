@@ -7,8 +7,7 @@ import { SchemaRegistry } from "./validator";
 
 const root = join(import.meta.dir, "..");
 const registry = new SchemaRegistry(join(root, "schema"));
-const manifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8"));
-const listed: string[] = [...manifest.listed.core, ...manifest.listed.legacy];
+const catalog = JSON.parse(readFileSync(join(root, "mcp-tools.json"), "utf8"));
 
 describe("schemas", () => {
   test("every schema uses supported keywords, resolvable refs and valid patterns", () => {
@@ -34,23 +33,26 @@ describe("schemas", () => {
     expect(validate("companyWriteAccountError", { error: "other" })).not.toEqual([]);
   });
 
-  test("each listed tool has an input and an output schema", () => {
-    expect(listed).toHaveLength(12);
-    for (const name of listed) {
-      expect(() => registry.get(`tools/${name}.input.schema.json`)).not.toThrow();
-      expect(() => registry.get(`tools/${name}.output.schema.json`)).not.toThrow();
+  test("the catalog: flat strict schemas, typed props, short descriptions, full annotations", () => {
+    const names = catalog.tools.map((t: any) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+    expect(names.length).toBeLessThanOrEqual(25);
+    for (const t of catalog.tools) {
+      expect(t.description.length).toBeLessThan(250);
+      expect(["read", "write"]).toContain(t.group);
+      expect(t.annotations.readOnlyHint).toBe(t.group === "read");
+      for (const k of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) expect(typeof t.annotations[k]).toBe("boolean");
+      expect(t.inputSchema.type).toBe("object");
+      expect(t.inputSchema.additionalProperties).toBe(false);
+      expect(t.inputSchema.anyOf ?? t.inputSchema.oneOf).toBeUndefined();
+      for (const [name, prop] of Object.entries<any>(t.inputSchema.properties)) {
+        expect(typeof prop.type).toBe("string");
+        expect(name).not.toMatch(/session_id|secret|token/);
+      }
+      for (const r of t.inputSchema.required) expect(Object.keys(t.inputSchema.properties)).toContain(r);
     }
-  });
-
-  test("input schemas encode the address rules the audit found missing", () => {
-    const session = "0b5d4a62-3b9f-4f0e-9a3c-2f9a8d6e1c11";
-    const base = { from_session: session, title: "Review", body: "Please review", request_id: "1c4f0e2a-9b7d-4c3e-8a1f-6d2b5e9c0a77" };
-    expect(registry.validate("tools/request_create.input.schema.json", { ...base, to: "@bob" })).toEqual([]);
-    expect(registry.validate("tools/request_create.input.schema.json", { ...base, to: `actor:pb:abc123def456ghi` })).toEqual([]);
-    expect(registry.validate("tools/request_create.input.schema.json", { ...base, to: "bob" })).not.toEqual([]);
-    expect(registry.validate("tools/request_create.input.schema.json", { ...base, to: "@bob", extra: 1 })).not.toEqual([]);
-    expect(registry.validate("tools/read.input.schema.json", { session_id: session, cursor: "" })).toEqual([]);
-    expect(registry.validate("tools/read.input.schema.json", { session_id: session.toUpperCase() })).not.toEqual([]);
+    expect(catalog.tools.filter((t: any) => t.annotations.destructiveHint).map((t: any) => t.name)).toEqual(["stop_session"]);
+    expect(JSON.stringify(catalog.tools.map(({ name, description, inputSchema, annotations }: any) => ({ name, description, inputSchema, annotations }))).length / 4).toBeLessThan(6000);
   });
 
   test("read items accept optional sender provenance with a closed from_via enum", () => {

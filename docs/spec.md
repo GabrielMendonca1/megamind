@@ -1,5 +1,7 @@
 # Megamind SOTA — spec de produto e arquitetura
 
+> Tool names: the MCP surface is now the one tree in `contract/mcp-tools.json` (2026-12-19). Names below were updated to the current tools where they map one to one; v6/v7 tool surfaces described here are gone.
+
 Data: 2026-10-24. Fontes: spec MCP 2026-07-28 (atual) e 2025-11-25; auditoria do servidor Omni (`~/Omni/mainframe`); código atual em `mark-pi`, `ARCA/arca`, `prometheus`; A2A e OTel GenAI (síntese, não verificados linha a linha nesta data).
 
 ## 1. O que o Megamind é
@@ -21,8 +23,8 @@ Domínios do produto, em ordem de valor:
 | Área | Hoje | SOTA (2026) | Fonte |
 |---|---|---|---|
 | Versão MCP | `2025-03-26`, handshake `initialize`, tools `hello`/`bye` fazem sessão | **2026-07-28**: MCP é *stateless*. Sem `initialize`, sem `Mcp-Session-Id`. Estado entre chamadas vai em *handles* que o servidor emite e o cliente passa como argumento. `server/discover` obrigatório. | changelog 2026-07-28, SEP-2575, SEP-2567 |
-| Pedido longo (ask → accepted → done) | Estado só na coleção `requests`; o agente faz polling por `read` | **Extensão `io.modelcontextprotocol/tasks`**: a tool devolve um *task handle*; cliente usa `tasks/get` para estado e `tasks/update` para mandar input. Estados padrão. | SEP-2663 |
-| Aprovação humana | `send{ask}` cria `approval`; qualquer `user`/`admin` decide (bug, auditoria item 2) | **MRTR** (`resultType: "input_required"`) quando quem decide é o próprio usuário do cliente; **task em `input_required`** quando quem decide é outra pessoa. Decisão gravada como evento imutável com ator, escopo e hora. | SEP-2322 |
+| Pedido longo (ask → accepted → done) | Estado só na coleção `requests`; o agente faz polling por `read_inbox` | **Extensão `io.modelcontextprotocol/tasks`**: a tool devolve um *task handle*; cliente usa `tasks/get` para estado e `tasks/update` para mandar input. Estados padrão. | SEP-2663 |
+| Aprovação humana | `send_message{ask}` cria `approval`; qualquer `user`/`admin` decide (bug, auditoria item 2) | **MRTR** (`resultType: "input_required"`) quando quem decide é o próprio usuário do cliente; **task em `input_required`** quando quem decide é outra pessoa. Decisão gravada como evento imutável com ator, escopo e hora. | SEP-2322 |
 | Notificações servidor → cliente | SSE próprio em `/events`, sem `id`, sem replay | A spec **removeu** `Last-Event-ID` e resumabilidade: stream quebrado = cliente reemite. Notificações opt-in por `subscriptions/listen`. O `/events` do produto continua, mas o contrato passa a ser: *reconectou → reconcilia por cursor durável*, nunca "replay do stream". | SEP-2575, auditoria item 12 |
 | Auth | Bearer de aparelho, 365 dias, sem rotação; proxy stdio na ARCA | **OAuth 2.1 com Client ID Metadata Documents (CIMD)**; DCR fica como fallback. Descoberta por RFC 9728 (`.well-known`) e OIDC Discovery. Token de aparelho curto + refresh; rotação sem rematrícula. | 2025-11-25 SEP-991; 2026-07-28 deprecia DCR; auditoria itens 8 e 9 |
 | Rastreio | Logs do PocketBase; erros engolidos (auditoria 11) | **OTel**: `traceparent`/`tracestate` em `_meta` de cada chamada MCP; spans por tool call, task e aprovação; conteúdo fora dos spans (só ids, tipos, tamanhos, hash). | SEP-414, OTel GenAI semconv |
@@ -57,12 +59,12 @@ Tools (nomes finais; `megamind_` é o prefixo que o cliente mostra):
 
 | Tool | Entrada | Saída | Notas |
 |---|---|---|---|
-| `who` | `{ tenant?, project?, handle? }` | pessoas, sessões, aparelhos, projetos | `cacheScope: private`, `ttlMs: 10000` |
-| `send` | `{ to, body, files?: FileId[], reply_to?, tenant? }` | `{ message_id }` | idempotente por `Idempotency-Key` em `_meta` |
-| `read` | `{ cursor?, thread?, include_files?: bool }` | mensagens + `next_cursor` | arquivos pequenos/imagens voltam como `resource` inline (`megamind://files/{id}`) |
+| `list_sessions` | `{ tenant?, project?, handle? }` | pessoas, sessões, aparelhos, projetos | `cacheScope: private`, `ttlMs: 10000` |
+| `send_message` | `{ to, body, files?: FileId[], reply_to?, tenant? }` | `{ message_id }` | idempotente por `Idempotency-Key` em `_meta` |
+| `read_inbox` | `{ cursor?, thread?, include_files?: bool }` | mensagens + `next_cursor` | arquivos pequenos/imagens voltam como `resource` inline (`megamind://files/{id}`) |
 | `ask` | `{ to, title, body, action?, files?, ttl? }` | **task handle** | `to` = sessão → task entre agentes; `to` = `@pessoa` + `action` → aprovação humana |
-| `reply` | `{ task, status, result?, files? }` | task | mesmos estados da extensão tasks |
-| `fetch` | `{ file, dest? }` | caminho local | só para binários/grandes; o resto vem em `read` |
+| `reply_request` | `{ task, status, result?, files? }` | task | mesmos estados da extensão tasks |
+| `fetch` | `{ file, dest? }` | caminho local | só para binários/grandes; o resto vem em `read_inbox` |
 | `presence` | `{ session, project?, prompt_preview?, idle? }` | ok | substitui `hello`/`bye`: *session handle* emitido pelo servidor na primeira chamada |
 
 Sem `initialize`: cada chamada carrega `_meta.io.modelcontextprotocol/protocolVersion` e `clientInfo`; `server/discover` devolve versões suportadas (`2025-03-26` continua aceito por 12 meses para clientes antigos).
@@ -84,7 +86,7 @@ Regras que corrigem a auditoria:
 - Estado terminal nunca muda (item 4). Expiração só em aberto.
 - `accepted` é **evento**, não estado: grava quem aceitou; o estado vai a `working`.
 - Toda transição gera uma linha em `task_events` (append-only, mesma transação): `{task, from, to, actor, at, note, files}`. Aprovação é um `task_event` com `to=working` ou `to=rejected` e `actor` = aprovador **designado** (item 2). Override de admin é evento separado, com motivo.
-- `reply` aceita `Idempotency-Key`; repetir devolve o resultado gravado (item 5).
+- `reply_request` aceita `Idempotency-Key`; repetir devolve o resultado gravado (item 5).
 
 ### 4.2 Aprovação humana
 
@@ -112,7 +114,7 @@ GET  /files/{id}/meta
 - Rate limit e quota **antes** de ler o corpo (item 7).
 - Tipo detectado pelo conteúdo (magic bytes) além da extensão; HTML/SVG nunca inline (já feito).
 - Storage: interface `FileStore` com `disk` (padrão, `/data/files`) e `s3` (hospedado). Litestream cobre o SQLite; arquivos vão por sync do bucket.
-- Nos agentes: `read{include_files:true}` devolve imagens e textos ≤ 256 KiB como `resource` inline; o resto vem como referência e `fetch` baixa para `.megamind/inbox/<id>/`. Arquivo recebido é renderizado com marcador de dado de terceiro, como mensagem.
+- Nos agentes: `read_inbox{include_files:true}` devolve imagens e textos ≤ 256 KiB como `resource` inline; o resto vem como referência e `fetch` baixa para `.megamind/inbox/<id>/`. Arquivo recebido é renderizado com marcador de dado de terceiro, como mensagem.
 - Humano ↔ humano: drag-and-drop no Prometheus e no chat web, mesmo endpoint.
 
 Migração do que já existe: `omni_chat_attachments.go` vira o handler de `/files`; `chat_messages.files` passa a guardar ids; `attachments.ts` (mark-pi) e o trecho do `megamind-agent-tools.mjs` viram `packages/client/files.ts`. As branches `feat/megamind-agent-files` e `feat/megamind-activity-attachments` do mainframe ARCA entram nessa migração ou são descartadas.
@@ -159,5 +161,5 @@ Lucid Dream fica fora; quando quiser aprovação, chama `ask` como qualquer agen
 1. Base do servidor único: **fork Omni** (`~/Omni/mainframe`).
 2. Auth do agente: **daemon local `megamind`** roteia; servidor aceita OAuth e token de aparelho.
 3. Aprovação: **admin pode decidir no lugar do designado**, com motivo obrigatório e evento `override`.
-4. Arquivo inline no `read`: **até 1 MiB**; acima, `fetch`.
+4. Arquivo inline no `read_inbox`: **até 1 MiB**; acima, `fetch`.
 5. Código: **repo novo `megamind`** (server, contract, packages/client, mcp, pi). ARCA e Omni viram consumidores.

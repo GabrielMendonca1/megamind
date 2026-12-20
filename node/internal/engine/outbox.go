@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,7 +62,7 @@ type outboxEntry struct {
 	item    OutboxItem
 	account string
 	call    mcp.CallParams
-	timer   *time.Timer
+	timer   Timer
 	sending bool
 }
 
@@ -77,6 +76,14 @@ func (e *Engine) outboxHoldDuration() time.Duration {
 		return e.opt.OutboxHold
 	}
 	return defaultOutboxHold
+}
+
+// outboxAfter schedules the auto-send of draft id after d.
+func (e *Engine) outboxAfter(d time.Duration, id string) Timer {
+	if e.opt.OutboxTimer != nil {
+		return e.opt.OutboxTimer(d, func() { e.autoSendOutbox(id) })
+	}
+	return time.AfterFunc(d, func() { e.autoSendOutbox(id) })
 }
 
 func (e *Engine) outboxHoldSeconds() int {
@@ -379,7 +386,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 		existing.call = callCopy
 		if auto {
 			id := existing.item.ID
-			existing.timer = time.AfterFunc(hold, func() { e.autoSendOutbox(id) })
+			existing.timer = e.outboxAfter(hold, id)
 		}
 		item = cloneOutboxItem(existing.item)
 	} else {
@@ -400,7 +407,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 			call:    callCopy,
 		}
 		if auto {
-			entry.timer = time.AfterFunc(hold, func() { e.autoSendOutbox(id) })
+			entry.timer = e.outboxAfter(hold, id)
 		}
 		e.outbox.items[id] = entry
 		item = cloneOutboxItem(entry.item)
@@ -432,14 +439,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 }
 
 func parseOutboxCandidate(p mcp.CallParams) (reqID, status, result string, ok bool) {
-	switch p.Name {
-	case "reply":
-	case "task":
-		op := jsonStringArg(p.Arguments, "op")
-		if op != "" && op != "reply" && op != "update" {
-			return "", "", "", false
-		}
-	default:
+	if p.Name != "reply_request" {
 		return "", "", "", false
 	}
 	status = jsonStringArg(p.Arguments, "status")
@@ -451,9 +451,6 @@ func parseOutboxCandidate(p mcp.CallParams) (reqID, status, result string, ok bo
 		return "", "", "", false
 	}
 	reqID = jsonStringArg(p.Arguments, "id")
-	if reqID == "" {
-		reqID = jsonStringArg(p.Arguments, "request_id")
-	}
 	if reqID == "" {
 		return "", "", "", false
 	}
@@ -608,12 +605,6 @@ func toolError(raw json.RawMessage) *OutboxHubError {
 	return nil
 }
 
-// acceptFirst reports whether a final status was refused only because the
-// request was never accepted (sent -> done is not a valid transition).
-func acceptFirst(he *OutboxHubError) bool {
-	return he != nil && he.Code == "conflict" && slices.Contains(he.Allowed, "accepted")
-}
-
 func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.RawMessage, error) {
 	// Prefer replaying the original MCP tool call while the originating agent
 	// session is still live so session provenance is preserved.
@@ -636,18 +627,7 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.
 			}
 			return unwrapMCPReply(reply.Result), nil
 		}
-		out, err := call(entry.call)
-		var he *OutboxHubError
-		if errors.As(err, &he) && acceptFirst(he) {
-			accept := cloneCallParams(entry.call)
-			accept.Arguments["status"] = json.RawMessage(`"accepted"`)
-			delete(accept.Arguments, "result")
-			if _, aerr := call(accept); aerr != nil {
-				return nil, aerr
-			}
-			out, err = call(entry.call)
-		}
-		return out, err
+		return call(entry.call)
 	} else if !errors.Is(err, mcp.ErrSessionClosed) {
 		return nil, err
 	}
@@ -691,15 +671,7 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.
 		}
 		return json.RawMessage(raw), nil
 	}
-	out, err := post(entry.item.Status, entry.item.Result)
-	var he *OutboxHubError
-	if errors.As(err, &he) && acceptFirst(he) {
-		if _, aerr := post("accepted", ""); aerr != nil {
-			return nil, aerr
-		}
-		out, err = post(entry.item.Status, entry.item.Result)
-	}
-	return out, err
+	return post(entry.item.Status, entry.item.Result)
 }
 
 func unwrapMCPReply(raw json.RawMessage) json.RawMessage {
@@ -801,7 +773,7 @@ func (e *Engine) restoreOutbox() {
 			t := now.Add(wait).UTC()
 			entry.item.SendAt = &t
 			id := entry.item.ID
-			entry.timer = time.AfterFunc(wait, func() { e.autoSendOutbox(id) })
+			entry.timer = e.outboxAfter(wait, id)
 		}
 		e.outbox.items[entry.item.ID] = entry
 		companies[entry.item.Company] = struct{}{}

@@ -8,7 +8,7 @@
 Created and architected by **Gabriel Mendonça**.
 
 - **One Hub per organization (`server/`):** lightweight Go + SQLite server, zero cloud lock-in, identical self-hosted or managed.
-- **One local daemon per machine (`mm`):** OS keychain vault, project-to-folder routing, local MCP server (with `spaces_list`, `space_read`, `local_list`), Amendment 10 live deliveries, and loopback API for desktop apps.
+- **One local daemon per machine (`mm`):** OS keychain vault, project-to-folder routing, local MCP server (with `list_spaces`, `space_read`, `list_sessions`), Amendment 10 live deliveries, and loopback API for desktop apps.
 - **Temporary Multiplayer (`Space Pass`):** invite external collaborators into a single Space with TTL (`2h / 1d / 7d`), single-use invite exchange (`mm join <url>`), strict hub-side isolation, instant revocation (`410 guest_expired`), and inbox-only prompt-injection defense (guest requests never auto-spawn local agents).
 - **One account:** the Megamind account, the same as the site. `mm login` is the only place to sign in; companies, devices, the personal area and integrations come from it, and `mm` shows it in one line with the next step. See [docs/conta.md](docs/conta.md).
 - **Interoperable with any AI:** works with **Agent** (recommended), Claude Code, Claude Desktop, Codex, and MCP/OAuth clients.
@@ -81,7 +81,7 @@ mm leave acme-guest
 | --- | --- |
 | `server/` | Company Hub (Go + PocketBase/SQLite): `/person` v2 (Spaces, `#geral`, `/people` presence, `POST /requests`, `Space Pass`), MCP/HTTP v6, SSE, Skills MCP, SSH grants. See [`server/MAP.md`](server/MAP.md). |
 | `control/` | Identity & Directory Control Plane (Go + SQLite): OIDC PKCE, email OTP, company registry, GitHub App org binding, `/baixar`, signed `mm` releases. See [`control/README.md`](control/README.md). |
-| `node/` | `mm` local daemon & CLI (Go): OS keychain, SSE hub runners, multi-hub unique slugs, `mm join`/`leave`, loopback API (`/v1/*`), local MCP server (`spaces_list`, `space_read`, `local_list`), Amendment 10 live deliveries. See [`node/README.md`](node/README.md). |
+| `node/` | `mm` local daemon & CLI (Go): OS keychain, SSE hub runners, multi-hub unique slugs, `mm join`/`leave`, loopback API (`/v1/*`), local MCP server (`list_spaces`, `space_read`, `list_sessions`), Amendment 10 live deliveries. See [`node/README.md`](node/README.md). |
 | `contract/` | Executable HTTP/MCP contract, JSON Schemas, deprecation policy, and live-hub contract tests (`bash contract/run.sh`). |
 | `broker/` | Optional audited remote execution broker (`vm_exec`). |
 | `deploy/selfhost/` | 5-minute Docker Compose + Caddy Self-Host Kit (`control + hub + HTTPS`). |

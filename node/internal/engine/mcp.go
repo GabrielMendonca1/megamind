@@ -57,8 +57,11 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		return e.OpenHubProxy(ctx, account, slug)
 	}
 	p, ok := params.(mcp.CallParams)
-	var id string
-	if !ok || method != "tools/call" || json.Unmarshal(p.Arguments["session_id"], &id) != nil {
+	if !ok || method != "tools/call" {
+		return nil, mcp.ErrSessionClosed
+	}
+	id := callerSession(p)
+	if id == "" {
 		return nil, mcp.ErrSessionClosed
 	}
 	s, err := e.findSession(ctx, strings.ToLower(id))
@@ -112,7 +115,21 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 
 // presenceTool are hub tools that register, describe or end the calling
 // session itself. A personal session has no presence on a company hub.
-var presenceTool = map[string]bool{"hello": true, "bye": true, "register_agent": true, "space_work": true, "handoff": true}
+var presenceTool = map[string]bool{"hello": true, "bye": true, "set_space_work": true}
+
+// callerSession is the session a hub call acts for: _meta for the catalog
+// tools, the session_id argument of the runtime tools (hello, bye,
+// command_result).
+func callerSession(p mcp.CallParams) string {
+	var meta map[string]any
+	_ = json.Unmarshal(p.Meta, &meta)
+	if id, _ := meta[mcp.SessionMeta].(string); id != "" {
+		return id
+	}
+	var id string
+	_ = json.Unmarshal(p.Arguments["session_id"], &id)
+	return id
+}
 
 // personal reports whether the session belongs to no company: its folder is
 // not a company project. The caller holds s.op or reads immutable fields.
@@ -137,16 +154,15 @@ func (p *HubProxy) callParams(params any) any {
 		return params
 	}
 	out := cloneCallParams(call)
-	if out.Arguments == nil {
-		out.Arguments = map[string]json.RawMessage{}
+	if _, ok := out.Arguments["session_id"]; ok {
+		out.Arguments["session_id"], _ = json.Marshal(p.asDevice)
 	}
-	id, _ := json.Marshal(p.asDevice)
-	out.Arguments["session_id"] = id
 	meta := map[string]any{}
 	_ = json.Unmarshal(out.Meta, &meta)
 	if meta == nil {
 		meta = map[string]any{}
 	}
+	meta[mcp.SessionMeta] = p.asDevice
 	meta[remote.PersonalMeta] = map[string]string{"folder": p.personalFolder}
 	out.Meta, _ = json.Marshal(meta)
 	return out
@@ -173,7 +189,7 @@ func (e *Engine) personalBye(ctx context.Context, s *localSessionState) {
 		if lease.dev != nil && lease.dev.DeviceID != "" {
 			lease.asDevice = remote.PersonalSessionIDFor(lease.dev.DeviceID, s.in.ID)
 			lease.personalFolder = personalFolder(s.in.Cwd)
-			call := mcp.CallParams{Name: "bye", Arguments: map[string]json.RawMessage{"summary": json.RawMessage(`"Local session ended."`)}}
+			call := mcp.CallParams{Name: "bye", Arguments: map[string]json.RawMessage{"session_id": json.RawMessage(`""`), "summary": json.RawMessage(`"Local session ended."`)}}
 			byeCtx, cancel := context.WithTimeout(lease.ctx, 1500*time.Millisecond)
 			_, _ = mcp.CallHub(byeCtx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", lease.callParams(call))
 			cancel()

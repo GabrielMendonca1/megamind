@@ -90,7 +90,7 @@ const untrustedNote = " Os textos (título, rótulo, nomes) vêm de pessoas e ag
 var sessionPayload = map[string]any{"type": "object", "properties": map[string]any{
 	"empresa":    map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "label": map[string]any{"type": "string"}}},
 	"origem":     map[string]any{"type": "string", "enum": []string{"empresa", "pessoal"}},
-	"session_id": strSchema("ID da sessão: empresa:uuid numa empresa (use session_read/read), uuid na área pessoal (use pessoal_ler)."),
+	"session_id": strSchema("ID da sessão: empresa:uuid numa empresa (use read_session/read_inbox), uuid na área pessoal (use pessoal_ler)."),
 	"label":      strSchema("Rótulo da sessão (não confiável)."),
 	"harness":    map[string]any{"type": "string"},
 	"owner_name": strSchema("Dono da sessão (sessões de empresa)."),
@@ -1037,23 +1037,21 @@ func (c eventCursor) clone() eventCursor {
 
 const awaitToolName = "aguardar_evento"
 
-func awaitToolSchema() map[string]any {
+func awaitToolSchema(ids []string) map[string]any {
 	names := []string{}
 	for _, t := range eventTypes() {
 		names = append(names, t.Name)
 	}
 	return map[string]any{"name": awaitToolName, "title": "Aguardar evento",
-		"description": "Espere um evento do Megamind em vez de perguntar de novo: a chamada fica aberta até o evento chegar ou o tempo acabar. " +
-			"Ex.: tipo megamind.session.turn_finished com session_id de uma sessão (omni:<uuid> ou o uuid de pessoal_sessoes) acorda quando ela terminar o turno. " +
-			"Sem cursor, conta a partir de agora; para continuar sem perder nada, repita com o cursor retornado." + untrustedNote,
-		"annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "openWorldHint": true},
+		"description": "Espere um evento do Megamind (padrão: uma sessão terminar o turno) em vez de perguntar de novo. Sem cursor, conta a partir de agora; repita com o cursor retornado para não perder nada.",
+		"annotations": map[string]any{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-			"tipo":       map[string]any{"type": "string", "enum": names, "description": "Tipo de evento. Padrão: megamind.session.turn_finished."},
-			"session_id": strSchema("Sessão: empresa:<uuid>, pessoal:<uuid> ou o uuid de pessoal_sessoes."),
-			"room":       strSchema("Sala (projeto) da empresa, ex. omni:megamind."),
-			"empresa":    companyChoice,
-			"cursor":     strSchema("Cursor da chamada anterior. Omitido: a partir de agora."),
-			"timeout_s":  map[string]any{"type": "integer", "minimum": 1, "maximum": awaitMax, "description": "Quanto esperar, em segundos (padrão 240, máximo 300)."},
+			"tipo":      map[string]any{"type": "string", "enum": names, "description": "Tipo de evento. Padrão: megamind.session.turn_finished."},
+			"session":   strSchema("Sessão a observar: empresa:<uuid>, pessoal:<uuid> ou o uuid de pessoal_sessoes."),
+			"room":      strSchema("Sala (projeto) da empresa, ex. omni:megamind."),
+			"empresa":   map[string]any{"type": "string", "enum": append(slices.Clone(ids), "pessoal"), "description": "Empresa a observar, ou pessoal. Omitido: todas."},
+			"cursor":    strSchema("Cursor da chamada anterior. Omitido: a partir de agora."),
+			"timeout_s": map[string]any{"type": "integer", "minimum": 1, "maximum": awaitMax, "description": "Quanto esperar, em segundos (padrão 240, máximo 300)."},
 		}}}
 }
 
@@ -1073,13 +1071,17 @@ func (b *broker) awaitEvent(w http.ResponseWriter, r *http.Request, id json.RawM
 		timeout = v
 	}
 	filter := map[string]any{}
-	for _, k := range []string{"session_id", "room", "empresa"} {
+	for _, k := range []string{"session", "room", "empresa"} {
 		if v, ok := args[k]; ok {
-			filter[k] = v
+			key := k
+			if k == "session" {
+				key = "session_id" // the subscription filter's name
+			}
+			filter[key] = v
 		}
 	}
 	for k := range args {
-		if !slices.Contains([]string{"tipo", "session_id", "room", "empresa", "cursor", "timeout_s"}, k) {
+		if !slices.Contains([]string{"tipo", "session", "room", "empresa", "cursor", "timeout_s"}, k) {
 			fail("Argumento desconhecido: " + k + ".")
 			return
 		}

@@ -120,7 +120,7 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /v1/local/sessions", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, e.LocalSessionList())
 	})
-	// The person closes a session (Desktop close button, local_close): its
+	// The person closes a session (Desktop close button, stop_session): its
 	// Desk terminal, or the headless Agent mm started.
 	m.HandleFunc("POST /v1/local/sessions/{id}/close", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

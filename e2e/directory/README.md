@@ -63,10 +63,36 @@ It covers the following:
 - exchange on both hubs, and Agent files that are byte-exact and 0600;
 - device prefs without paths;
 - a person posting to a shared catalog space on the non-default API prefix, with a local SSE hint, conversation preview and exclusive history cursor (`MM_E2E_CHAT_ONLY=1 bash e2e/directory/mm.sh` stops after this check);
-- Space sessions v1 with the hub flag on: two Spaces of one project, `space` launch hints (linked, none, rejected), `space_work` replace/clear, `space_work_list`, `GET /spaces/{id}` sessions and exact `members[].agents`, guest refusal, and `mm mcp` refusing another session (`MM_E2E_SPACE_ONLY=1` stops after this check; `MM_E2E_SPACE_HOLD=1` keeps the fixture up and prints `MEGAMIND_HOME`, company, project, cwd and Space ids for an external client driver);
+- Space sessions v1 with the hub flag on: two Spaces of one project, `space` launch hints (linked, none, rejected), `set_space_work` replace/clear, `read_space`, `GET /spaces/{id}` sessions and exact `members[].agents`, guest refusal, and `mm mcp` refusing another session (`MM_E2E_SPACE_ONLY=1` stops after this check; `MM_E2E_SPACE_HOLD=1` keeps the fixture up and prints `MEGAMIND_HOME`, company, project, cwd and Space ids for an external client driver);
 - the Agent's own `extensions/megamind/profile.ts` loading those files, when `MEGAMIND_E2E_AGENT_DIR` (default `/Users/biel/Projects/agent`) exists;
 - `inbox_open` v2 to a headless Agent and to an App subscriber of the local API, with the hub results checked;
 - removal, where the files are gone and the bearer is refused in under 10 s;
 - logout.
 
 Logout revokes the device through `devices/self/revoke` (contract §6): the bearer is refused afterwards, no revocation stays pending, and a repeated self-revoke still answers `200 {"revoked": true}`.
+
+## Owner guarantees (G1–G6)
+
+`e2e/directory/guarantees.sh` reuses this harness to pin what the owner needs
+from Megamind, black box, offline: the real site, two hubs (`arca-test`,
+`lumen`), the real broker (Duet) and three real `mm` daemons, one per person
+(Alice, Bob, Carol; separate `HOME` and `MEGAMIND_HOME`), driven only through
+`mm`'s local API and MCP, the broker's MCP and the hub's HTTP. The hubs run
+with the production routing flags (`PRODUCTION_HUB_FLAGS`;
+`MM_G_FLAGS=default` turns them off). `MM_G_ONLY=G1,G3` selects guarantees.
+
+| Id | Guarantee |
+|---|---|
+| G1 | Local: session A → B on one machine arrives in B only, once; A gets the reply. |
+| G2 | Cross-person: `@bob` with a project reaches one live Bob session of that project, once; the reply reaches the asking session. |
+| G3 | Dead target: where items for an ended session go (thread reply, ask answer, session UUID with and without heir). |
+| G4 | Isolation: Alice's personal sessions, another company's member, a readonly member. |
+| G5 | Acting as me: Alice's Duet sees her company and personal sessions, speaks as her, cannot touch Bob's. |
+| G6 | Answering a question with a result takes one call. |
+
+A product gap is reported as `XFAIL` with its file:line and does not fail
+the run; any other broken check is `FAIL` (exit 1). Fixture-only operator
+actions: a hub superuser made with the hub CLI sets one member's role to
+`readonly` (the site only has owner and creator) and moves an ended
+session's `last_seen` back 2 h to stand for the 1 h resume window. Takes about
+4 minutes.

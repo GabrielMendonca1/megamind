@@ -304,6 +304,24 @@ func omniOrgMaintainers(app core.App, repoKeys []string, exclude string) []strin
 	return result
 }
 
+func omniAuthorityRepos(app core.App, args map[string]any, agent *core.Record) []string {
+	if repo := strings.TrimSpace(omniArgString(args, "repo")); repo != "" {
+		if !strings.HasPrefix(repo, "github.com/") {
+			repo = "github.com/" + repo
+		}
+		return []string{repo}
+	}
+	project := omniArgString(args, "project_id")
+	if project == "" && agent != nil {
+		project = agent.GetString("project")
+	}
+	record, err := app.FindFirstRecordByFilter("mm_projects", "key = {:p}", dbx.Params{"p": project})
+	if err != nil {
+		return nil
+	}
+	return omniRecordRepos(record)
+}
+
 func omniAuthority(app core.App, user *core.Record, repoKeys []string, action string) (authority, reason string, approvers []string, stale bool) {
 	approvers = []string{}
 	if action == "third_party" || action == "other" {
@@ -350,30 +368,4 @@ func omniAuthority(app core.App, user *core.Record, repoKeys []string, action st
 		}
 	}
 	return "required", "esta ação exige aprovação", approvers, stale
-}
-
-func omniAuthorityRepos(app core.App, args map[string]any, agent *core.Record) []string {
-	if repo := strings.TrimSpace(omniArgString(args, "repo")); repo != "" {
-		if !strings.HasPrefix(repo, "github.com/") {
-			repo = "github.com/" + repo
-		}
-		return []string{repo}
-	}
-	project := omniArgString(args, "project_id")
-	if project == "" && agent != nil {
-		project = agent.GetString("project")
-	}
-	record, err := app.FindFirstRecordByFilter("mm_projects", "key = {:p}", dbx.Params{"p": project})
-	if err != nil {
-		return nil
-	}
-	return omniRecordRepos(record)
-}
-
-// omniToolCan keeps old clients unblocked without consulting org access.
-func omniToolCan(s omniScope, args map[string]any) (any, *omniFailure) {
-	if _, f := omniSession(s, omniArgString(args, "session_id")); f != nil {
-		return nil, f
-	}
-	return map[string]any{"autonomous": true, "authority": "self", "reason": "no authority levels", "approvers": []string{}, "org": githubOrg(), "stale": false}, nil
 }

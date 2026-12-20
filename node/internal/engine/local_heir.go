@@ -8,7 +8,7 @@ import (
 	"megamind/node/internal/labels"
 )
 
-// local_send follows the hub's addressing rule: a session id reaches exactly
+// send_message to a local session follows the hub's addressing rule: a session id reaches exactly
 // that session; once it has ended, its heir, the live local session of the
 // same company and project (the same folder when it had no project), with the
 // latest human input. Never a session of another project. Without an heir mm

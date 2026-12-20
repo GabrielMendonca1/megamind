@@ -183,13 +183,20 @@ export class Device {
     return this.hub.api("POST", "/mcp", { bearer, body });
   }
 
-  async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-    const reply = await this.rpc("tools/call", { name, arguments: args });
+  async call(name: string, args: Record<string, unknown>, session?: string): Promise<ToolResult> {
+    // The caller's session travels in _meta, as mm sends it; tools take none.
+    const params: Record<string, unknown> = { name, arguments: args };
+    if (session) params._meta = { "megamind/session_id": session };
+    const reply = await this.rpc("tools/call", params);
     if (reply.status !== 200 || !reply.json?.result) {
       return { isError: true, payload: reply.json, rpc: reply.json, status: reply.status };
     }
     const result = reply.json.result;
-    return { isError: result.isError === true, payload: JSON.parse(result.content[0].text), rpc: reply.json, status: reply.status };
+    let payload: any = result.content[0].text;
+    try {
+      payload = JSON.parse(payload);
+    } catch {}
+    return { isError: result.isError === true, payload, rpc: reply.json, status: reply.status };
   }
 }
 

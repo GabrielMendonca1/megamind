@@ -10,7 +10,7 @@ publishes. Additive; off by default.
 
 Flag: `MEGAMIND_SPACE_SESSIONS_<TENANT>=1` or `MEGAMIND_SPACE_SESSIONS=1`
 (the tenant-specific variable wins when set). Off: `hello` has no `space_id`
-argument, `space_work`/`space_work_list` are not listed (a call answers
+argument, `set_space_work`/`read_space` are not listed (a call answers
 `invalid_request`), `GET /spaces/{id}` has no `sessions`, and
 `members[].agents` keeps the project/branch view.
 
@@ -18,7 +18,7 @@ Migration `zzzzzzzzzzzzzzzzzzzzz_space_sessions.go` (idempotent): `mm_agents.spa
 (relation to `mm_spaces`, optional) and `mm_agents.work` (JSON, 8 KiB), index
 `idx_mm_agents_space`. Down removes both.
 
-### `hello` / `register_agent`
+### `hello` / `hello`
 
 Optional `space_id`: `^([a-z0-9-]{1,40}:)?[a-z0-9]{15}$`. A `<company>:` prefix
 must be this tenant. On every hello that carries it the hub checks:
@@ -38,7 +38,7 @@ the flag on, membership is re-checked on every hello and a revoked member's
 work is cleared. `hello.features` and `initialize` features include
 `space_sessions_v1`.
 
-### MCP `space_work` (write)
+### MCP `set_space_work` (write)
 
 `{session_id, goal?: string ≤ 280 runes, tasks?: [{title: string 1..120 runes, state: "working"|"blocked"|"done"}] ≤ 10}`.
 Replaces the whole snapshot of the caller's own session (device + owner
@@ -47,11 +47,11 @@ Secret scan as every write (`secret_detected`). Session without a link, or
 closed: `space_required`. Revoked membership: `space_forbidden` (and the work
 is cleared). Returns `{session_id, space_id, goal, tasks}`.
 
-The work disappears on `bye`, `session_close`, the 24 h expiry, member removal
+The work disappears on `bye`, `stop_session`, the 24 h expiry, member removal
 from the company, leaving the Space, and is not shown once the session's
 heartbeats stop for more than 2 minutes.
 
-### MCP `space_work_list` (read)
+### MCP `read_space` (read)
 
 `{session_id, space_id?}`. Default Space: the session's own link (none and no
 `space_id` → `space_required`). Owner and members only (`space_forbidden`).
@@ -70,7 +70,7 @@ sessions linked exactly to the Space whose owner is still a member. `goal` and
 - `Megamind-Person-Features` includes `space_sessions_v1`.
 - Person streams (`GET /events` of the Desktop) get the hint
   `{kind: "space_work_updated", id: <space_id>}` for members when work changes.
-- Nothing is added to `who`, `board`, `chat_members`, other views, Space Pass
+- Nothing is added to `list_sessions`, `read_board`, `list_sessions`, other views, Space Pass
   views or transcripts.
 
 ## mm (`node/`)
@@ -92,13 +92,13 @@ sessions linked exactly to the Space whose owner is still a member. `goal` and
   - `none` (no hint).
   Rejected is final for the session. mm never remaps a hint.
 - `GET /v1/sessions/{id}/space` returns that object; `GET /v1/sessions/{id}`
-  (`session_info` over MCP) includes it as `space`. Treat a Space as shared
+  (`get_status` over MCP) includes it as `space`. Treat a Space as shared
   only when `state == "linked"`.
 - mm sends `space_id` only to the session's own company and only after the
   hub announced the feature, then on every hello. A hub refusal makes mm
   record the reason and repeat the hello without `space_id` (presence is
   never lost). Logout and account switch close the sessions.
-- MCP: `space_work` and `space_work_list` are forwarded like the other hub
+- MCP: `set_space_work` and `read_space` are forwarded like the other hub
   tools. Over `mm mcp` (stdio) the connection's session is injected and any
   other `session_id` answers `not_your_session` without reaching the hub. Over
   the HTTP `/mcp` route (local bearer holders) `session_id` is required and the

@@ -24,6 +24,7 @@ import (
 	"megamind/node/internal/engine"
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/localrun"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/remote"
 	"megamind/node/internal/update"
@@ -50,7 +51,6 @@ Usage:
   mm map [--company SLUG] --remove PROJECT
   mm map [--company SLUG] --base FOLDER  set the base folder ("home" target)
   mm onboard [--company SLUG] [--json] [--dry-run|--yes] [--scan-root DIR] | --undo PLAN_ID
-  mm onboard approve PLAN_ID             approve an agent's onboarding plan; prints a token
   mm rotate COMPANY                      rotate the device bearer
   mm accounts [--json]                   accounts known on this computer
   mm usage login PROVIDER NAME           sign in to a new, named Agent account
@@ -58,7 +58,7 @@ Usage:
   mm switch ACCOUNT                      make another signed-in account active
   mm logout                              revoke devices and remove Agent files
   mm daemon                              run the daemon and the local API
-  mm mcp [--harness CLIENT]               serve MCP over stdio
+  mm mcp [--harness CLIENT] [--read-only] [--toolsets LIST]  serve MCP over stdio
   mm integrations [--json]               Duet, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
   mm integrations connect|disconnect NAME connect or disconnect one of them
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
@@ -387,6 +387,7 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	var st engine.StatusView
 	var sessions *engine.LocalSessionList
+	var aliases map[string]any
 	daemonUp := false
 	if c, err := api.Dial(layout); err == nil {
 		if err := c.Do(context.Background(), http.MethodGet, "/v1/status", nil, &st); err != nil {
@@ -397,6 +398,7 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		if c.Do(context.Background(), http.MethodGet, "/v1/local/sessions", nil, &list) == nil {
 			sessions = &list
 		}
+		_ = c.Do(context.Background(), http.MethodGet, "/v1/mcp/aliases", nil, &aliases)
 	} else {
 		e, err := openEngine(layout, "", false)
 		if err != nil {
@@ -406,7 +408,12 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	account, accountErr := readAccount(layout)
 	if asJSON {
-		v := map[string]any{"daemon": daemonUp, "status": st}
+		if aliases == nil {
+			aliases = mcp.ReadAliasReport(api.AliasFile(layout))
+		}
+		// Hits per old MCP tool name: an entry with zero hits for 7 days
+		// is deleted from mm's alias table (node/internal/mcp/aliases.go).
+		v := map[string]any{"daemon": daemonUp, "status": st, "mcp_aliases": aliases}
 		if sessions != nil {
 			v["sessions"] = sessions
 		}

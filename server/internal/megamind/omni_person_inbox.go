@@ -3,7 +3,6 @@ package megamind
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -101,9 +100,6 @@ func omniPersonMayTake(owner string, scope ...string) string {
 // sessions can show a notice without putting it in their model's context.
 // Thread replies to an origin session are routed before this scope applies.
 func omniPersonProjectScope(table, row, session, owner string) string {
-	if !omniStrictAddressing() {
-		return omniPersonProjectScopeLegacy(table, row, session, owner)
-	}
 	if table != "mm_messages" && table != "mm_requests" && table != "mm_chat_messages" {
 		return ""
 	}
@@ -113,32 +109,6 @@ func omniPersonProjectScope(table, row, session, owner string) string {
 	}
 	return "((CASE WHEN " + row + ".project IN ('', 'unscoped') THEN " + session + ".project IN ('', 'unscoped') ELSE " + session + ".project = " + row + ".project END)" +
 		" AND (" + session + ".hidden = 0 OR " + sender + " = " + owner + "))"
-}
-
-// omniPersonProjectScopeLegacy is the scope without strict addressing: an
-// item of a project the owner never worked in is treated as unscoped, and
-// with inbox first a pinned session takes others' DMs of any project.
-func omniPersonProjectScopeLegacy(table, row, session, owner string) string {
-	if omniPersonInboxFirst() && (table == "mm_messages" || table == "mm_chat_messages") {
-		sender := row + ".from_owner"
-		if table == "mm_chat_messages" {
-			sender = row + ".author"
-		}
-		return "(" + sender + " = " + owner + " OR " + session + ".inbox_pin OR (" + row + ".project NOT IN ('', 'unscoped') AND " + session + ".project = " + row + ".project))"
-	}
-	if table != "mm_messages" && table != "mm_requests" {
-		return ""
-	}
-	return "(" + row + ".project IN ('', 'unscoped') OR " + session + ".project = " + row + ".project OR NOT " + omniOwnerKnowsProjectSQL(row, owner) + ")"
-}
-
-// omniPersonInboxFirst reads MEGAMIND_PERSON_INBOX_FIRST[_<TENANT>]=1.
-func omniPersonInboxFirst() bool {
-	v := os.Getenv("MEGAMIND_PERSON_INBOX_FIRST_" + strings.ToUpper(Tenant()))
-	if v == "" {
-		v = os.Getenv("MEGAMIND_PERSON_INBOX_FIRST")
-	}
-	return v == "1"
 }
 
 func omniOwnerKnowsProjectSQL(row, owner string) string {

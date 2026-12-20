@@ -56,7 +56,7 @@ func (t omniTarget) descriptor(app core.App) map[string]any {
 }
 
 // omniRecentSessions lists the open sessions of one person inside the one-hour
-// presence window, newest first. Shared by chat_members (v5) and who (v6).
+// presence window, newest first. Shared by list_sessions (v5) and who (v6).
 func omniRecentSessions(app core.App, ownerID string, now time.Time) []*core.Record {
 	records, err := app.FindRecordsByFilter("mm_agents", "owner = {:o} && closed = false && last_seen >= {:since} && harness != 'mcp'", "-last_seen", omniListLimit, 0,
 		dbx.Params{"o": ownerID, "since": omniDate(now.Add(-omniRecentWindow))})

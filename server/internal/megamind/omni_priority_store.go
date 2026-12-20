@@ -3,10 +3,8 @@ package megamind
 import (
 	"encoding/json"
 	"reflect"
-	"sort"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -145,66 +143,4 @@ type omniPriorityProject struct {
 	SyncedAt     *string             `json:"synced_at"`
 	Hours7dTotal float64             `json:"hours_7d_total"`
 	RecentEvents []omniPriorityEvent `json:"recent_events"`
-}
-
-func omniPrioritiesList(app core.App) (any, *omniFailure) {
-	projects, err := app.FindAllRecords("mm_projects")
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
-	hours := map[string]float64{}
-	if _, err = app.FindCollectionByNameOrId("mm_time_entries"); err == nil {
-		now := time.Now().UTC()
-		entries, e := app.FindAllRecords("mm_time_entries", dbx.NewExp("date >= {:since} AND date <= {:today}", dbx.Params{"since": now.AddDate(0, 0, -6).Format("2006-01-02"), "today": now.Format("2006-01-02")}))
-		if e != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		for _, r := range entries {
-			hours[r.GetString("project")] += r.GetFloat("seconds") / 3600
-		}
-	}
-	out := make([]omniPriorityProject, 0, len(projects))
-	for _, r := range projects {
-		p := omniPriorityProject{omniPriority: omniParsePriorities(r.GetString("status_md")), ProjectID: r.GetString("key"), Name: r.GetString("title"), RepoKey: r.GetString("context_repo"), Hours7dTotal: hours[r.GetString("key")], RecentEvents: []omniPriorityEvent{}}
-		var state omniPriority
-		if err = r.UnmarshalJSONField("priority_state", &state); err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		p.StartedAt = state.StartedAt
-		if stamp := r.GetDateTime("context_synced_at"); !stamp.IsZero() {
-			s := stamp.Time().UTC().Format(time.RFC3339Nano)
-			p.SyncedAt = &s
-		}
-		records, e := app.FindRecordsByFilter("mm_priority_events", "project = {:project}", "-at,-created,-id", 5, 0, dbx.Params{"project": p.ProjectID})
-		if e != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		for _, event := range records {
-			raw, e := json.Marshal(event)
-			if e != nil {
-				return nil, omniFail("upstream_unavailable")
-			}
-			var v omniPriorityEvent
-			if json.Unmarshal(raw, &v) != nil {
-				return nil, omniFail("upstream_unavailable")
-			}
-			v.At = event.GetDateTime("at").Time().UTC().Format(time.RFC3339Nano)
-			p.RecentEvents = append(p.RecentEvents, v)
-		}
-		out = append(out, p)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if (len(a.Blocked) > 0) != (len(b.Blocked) > 0) {
-			return len(a.Blocked) > 0
-		}
-		if (a.Percent == nil) != (b.Percent == nil) {
-			return a.Percent != nil
-		}
-		if a.Percent != nil && *a.Percent != *b.Percent {
-			return *a.Percent < *b.Percent
-		}
-		return a.ProjectID < b.ProjectID
-	})
-	return map[string]any{"projects": out}, nil
 }

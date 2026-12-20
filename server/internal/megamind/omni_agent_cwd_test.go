@@ -16,7 +16,7 @@ func TestOmniAgentCwd(t *testing.T) {
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
 	args := map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Presence metadata"}
-	item := a.tool(t, credential, "register_agent", args)
+	item := a.register(t, credential, args)
 	require.Equal(t, "", item["cwd"])
 	_, err := time.Parse(time.RFC3339Nano, item["status_since"].(string))
 	require.NoError(t, err)
@@ -24,20 +24,20 @@ func TestOmniAgentCwd(t *testing.T) {
 
 	for _, cwd := range []string{`C:\Users\Gabriel\project`, `\\host\share\project`, "/Users/biel/ação", strings.Repeat("ç", 512)} {
 		args["cwd"] = "  " + cwd + "  "
-		item = a.tool(t, credential, "register_agent", args)
+		item = a.register(t, credential, args)
 		require.Equal(t, cwd, item["cwd"])
 		require.Equal(t, first, item["status_since"], "cwd changes are not state changes")
 	}
 	delete(args, "cwd")
-	require.Equal(t, item["cwd"], a.tool(t, credential, "register_agent", args)["cwd"])
+	require.Equal(t, item["cwd"], a.register(t, credential, args)["cwd"])
 
 	args["cwd"] = ` C:\work\megamind `
 	hello := a.tool(t, credential, "hello", args)["session"].(map[string]any)
 	require.Equal(t, `C:\work\megamind`, hello["cwd"])
-	listed := omniFindAgent(t, a.tool(t, credential, "list_agents", map[string]any{})["items"], sessionOne)
-	member := omniMemberSession(t, a.tool(t, credential, "chat_members", map[string]any{}), "omni-user", sessionOne)
+	listed := omniFindAgent(t, omniFlatSessions(a.tool(t, credential, "list_sessions", map[string]any{})), sessionOne)
+	member := omniMemberSession(t, a.tool(t, credential, "list_sessions", map[string]any{}), "omni-user", sessionOne)
 	var who map[string]any
-	for _, raw := range a.tool(t, credential, "who", map[string]any{})["people"].([]any) {
+	for _, raw := range a.tool(t, credential, "list_sessions", map[string]any{})["people"].([]any) {
 		person := raw.(map[string]any)
 		if person["handle"] == "omni-user" {
 			who = omniFindAgent(t, person["sessions"], sessionOne)
@@ -50,9 +50,9 @@ func TestOmniAgentCwd(t *testing.T) {
 	}
 
 	other, _ := a.enrollLabeled(t, "Other device")
-	require.Equal(t, "forbidden", a.toolError(t, other, "register_agent", args))
+	require.Equal(t, "forbidden", a.toolError(t, other, "hello", args))
 
-	for _, tool := range []string{"register_agent", "hello"} {
+	for _, tool := range []string{"hello", "hello"} {
 		for _, invalid := range []any{strings.Repeat("ç", 513), "a\x00b", "\t/path", "path\n", "path\r", "path\x7f", "path\u0085", 123, nil} {
 			args["cwd"] = invalid
 			require.Equal(t, "invalid_request", a.toolError(t, credential, tool, args), "%s cwd=%q", tool, invalid)
@@ -66,14 +66,14 @@ func TestOmniAgentCwd(t *testing.T) {
 	}
 	delete(args, "cwd")
 	args["status_since"] = "2020-01-01T00:00:00Z"
-	require.Equal(t, "invalid_request", a.toolError(t, credential, "register_agent", args))
+	require.Equal(t, "invalid_request", a.toolError(t, credential, "hello", args))
 }
 
 func TestOmniAgentStatusSince(t *testing.T) {
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
 	args := map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "State changes"}
-	a.tool(t, credential, "register_agent", args)
+	a.tool(t, credential, "hello", args)
 	old := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	// Set a known instant before each operation: tests do not depend on sleeps
 	// or the precision of PocketBase's date storage.
@@ -86,14 +86,14 @@ func TestOmniAgentStatusSince(t *testing.T) {
 	for _, idle := range []bool{true, false} {
 		seed()
 		args["idle"] = idle
-		changed := a.tool(t, credential, "register_agent", args)
+		changed := a.register(t, credential, args)
 		at, err := time.Parse(time.RFC3339Nano, changed["status_since"].(string))
 		require.NoError(t, err)
 		require.WithinDuration(t, time.Now(), at, 5*time.Second)
 		seed()
-		require.Equal(t, old.Format(time.RFC3339), a.tool(t, credential, "register_agent", args)["status_since"])
+		require.Equal(t, old.Format(time.RFC3339), a.register(t, credential, args)["status_since"])
 		delete(args, "idle")
-		require.Equal(t, old.Format(time.RFC3339), a.tool(t, credential, "register_agent", args)["status_since"])
+		require.Equal(t, old.Format(time.RFC3339), a.register(t, credential, args)["status_since"])
 	}
 
 	seed()
@@ -113,13 +113,13 @@ func TestOmniAgentStatusSince(t *testing.T) {
 	require.NoError(t, err)
 	agent.Set("status_since", "")
 	require.NoError(t, a.app.Save(agent))
-	require.Nil(t, a.tool(t, credential, "register_agent", args)["status_since"])
+	require.Nil(t, a.register(t, credential, args)["status_since"])
 }
 
 func TestOmniAgentCwdMigration(t *testing.T) {
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
-	a.tool(t, credential, "register_agent", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Legacy session"})
+	a.tool(t, credential, "hello", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Legacy session"})
 	for _, migration := range core.AppMigrations.Items() {
 		if migration.File != "omni_megamind_agent_cwd.go" {
 			continue

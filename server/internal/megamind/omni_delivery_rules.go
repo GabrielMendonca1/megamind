@@ -3,7 +3,6 @@ package megamind
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,16 +25,13 @@ import (
 //     address: the client awaits its answers there.
 //   - Items for a person stay in one project (omniPersonProjectScope).
 
-// omniStrictAddressing reads MEGAMIND_STRICT_ADDRESSING[_<TENANT>]=1: the
-// rules above. Off, the hub keeps its previous routing (a rollback is an env
-// change).
-func omniStrictAddressing() bool {
-	v := os.Getenv("MEGAMIND_STRICT_ADDRESSING_" + strings.ToUpper(Tenant()))
-	if v == "" {
-		v = os.Getenv("MEGAMIND_STRICT_ADDRESSING")
-	}
-	return v == "1"
-}
+// omniRehomeUpdates marks the answers to asks in omniRehome's rows.
+const omniRehomeUpdates = "mm_requests_from"
+
+// omniUpdateRehomeWindow bounds which unread answers of an ended asking
+// session move to its heir: older ones stay in get_status (no flood of old
+// answers when a session opens).
+const omniUpdateRehomeWindow = 7 * 24 * time.Hour
 
 // omniEndedRerouteAfter is how long an ended session keeps its items held for
 // a resume before they go to its heir.
@@ -108,9 +104,6 @@ func omniSessionHeir(app core.App, dead *core.Record, now time.Time) (*core.Reco
 // It returns the session to store, and dead=true when the addressed session
 // has ended with no heir yet (the item keeps the address and waits).
 func omniSessionDestination(app core.App, session string, now time.Time) (string, bool, error) {
-	if !omniStrictAddressing() {
-		return session, false, nil
-	}
 	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
 	if errors.Is(err, sql.ErrNoRows) {
 		return session, false, nil
@@ -134,11 +127,14 @@ func omniSessionDestination(app core.App, session string, now time.Time) (string
 // omniRehome moves the pending items of dead sessions to their heirs, and
 // asks the person's desktop to open a session in the project when there is
 // no heir. owner limits it to one person ("" = everyone, for the sweep).
+//
+// Items are what was addressed to the session, and the unread answers to the
+// asks it sent (updated within omniUpdateRehomeWindow): an answer whose
+// asking session ended reaches a live session of the asker in the same
+// project, never only get_status. An asker that pulls (the session-less
+// "mcp" presence, an OAuth client) keeps its answers.
 func omniRehome(app core.App, owner string, now time.Time) {
-	if !omniStrictAddressing() {
-		return
-	}
-	p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniEndedRerouteAfter)), "owner": owner}
+	p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniEndedRerouteAfter)), "owner": owner, "recent": omniDate(now.Add(-omniUpdateRehomeWindow))}
 	ownerFilter := ""
 	if owner != "" {
 		ownerFilter = " AND d.owner = {:owner}"
@@ -157,6 +153,10 @@ func omniRehome(app core.App, owner string, now time.Time) {
  SELECT 'mm_requests', r.id, r.to_value, r.title FROM mm_requests r JOIN mm_agents d ON d.session_id = r.to_value
   WHERE r.to_kind = 'session' AND r.acked_at = '' AND r.expires_at > {:now} AND r.board_state = '' AND r.status IN ('sent','accepted')
   AND (d.last_seen < {:cutoff} OR d.harness = 'mcp') AND d.harness != 'desktop'` + ownerFilter + `
+ UNION ALL
+ SELECT '` + omniRehomeUpdates + `', r.id, r.from_session, r.title FROM mm_requests r JOIN mm_agents d ON d.session_id = r.from_session
+  WHERE r.status != 'sent' AND r.notified_status != r.status AND r.board_state = '' AND r.updated_at > {:recent}
+  AND d.last_seen < {:cutoff} AND d.harness NOT IN ('desktop', 'mcp')` + ownerFilter + `
  LIMIT 500`).Bind(p).All(&rows)
 	if err != nil {
 		app.Logger().Warn("megamind rehome failed", "error", err)
@@ -181,7 +181,12 @@ func omniRehome(app core.App, owner string, now time.Time) {
 			continue // not dead (resumed, or a client presence)
 		}
 		if heir != "" {
-			if _, err := app.DB().NewQuery("UPDATE " + r.Table + " SET to_value = {:heir} WHERE id = {:id} AND to_kind = 'session' AND to_value = {:dead} AND acked_at = ''").
+			move := "UPDATE " + r.Table + " SET to_value = {:heir} WHERE id = {:id} AND to_kind = 'session' AND to_value = {:dead} AND acked_at = ''"
+			if r.Table == omniRehomeUpdates {
+				// The answer to an ask: the heir becomes the asking session.
+				move = "UPDATE mm_requests SET from_session = {:heir} WHERE id = {:id} AND from_session = {:dead} AND notified_status != status"
+			}
+			if _, err := app.DB().NewQuery(move).
 				Bind(dbx.Params{"heir": heir, "id": r.ID, "dead": r.Session}).Execute(); err != nil {
 				app.Logger().Warn("megamind rehome failed", "item", r.ID, "error", err)
 			}
@@ -266,9 +271,9 @@ func omniPersonProjectCandidates(app core.App, owner string, now time.Time) []st
 // omniProjectRequired is the failure of an item for a person without a
 // project: the sender names one of candidates (or "home").
 func omniProjectRequired(app core.App, owner string, now time.Time) *omniFailure {
-	f := omniFailHint("invalid_request", `A message or task for a person needs a project: pass project_id (one of candidates), or project_id "home" for work on the person's machine outside any project.`)
+	f := omniFailHint("invalid_request", `A message or task for a person needs a project: pass project (one of candidates), or project "home" for work on the person's machine outside any project.`)
 	f.Message = "project_required"
-	f.Field, f.Expected = "project_id", "a project of the recipient, or home"
+	f.Field, f.Expected = "project", "a project of the recipient, or home"
 	f.Candidates = omniPersonProjectCandidates(app, owner, now)
 	f.Detail = map[string]any{"error": "project_required", "candidates": f.Candidates}
 	return f
@@ -278,10 +283,6 @@ func omniProjectRequired(app core.App, owner string, now time.Time) *omniFailure
 // project_id (home means none), else the sender's. explicitHome reports
 // project_id "home".
 func omniItemProject(explicit, sender string) (project string, explicitHome bool) {
-	if !omniStrictAddressing() && explicit == "" {
-		// Without strict addressing a person item may have no project.
-		return sender, true
-	}
 	switch {
 	case explicit == omniHomeProject:
 		return "", true
@@ -310,7 +311,7 @@ func omniSpawnTitleText(title string) string {
 // session in project: home always; a project when the desktop maps it (a
 // desktop that reports no mapped projects is not asked for one).
 func omniDesktopMapsProject(agent *core.Record, target string) bool {
-	if target == "home" || !omniStrictAddressing() {
+	if target == "home" {
 		return true
 	}
 	return slices.Contains(omniStringList(agent, "desktop_projects"), strings.TrimPrefix(target, "project:"))
@@ -323,7 +324,7 @@ const omniDesktopNoticeRunes = 140
 // omniDesktopNotice turns an item for the person's app into a short notice
 // with a shortcut to the session that has it ("handling_session_id").
 func omniDesktopNotice(app core.App, item map[string]any, session string) {
-	if session == "" || !omniStrictAddressing() {
+	if session == "" {
 		return
 	}
 	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
@@ -362,20 +363,6 @@ func omniDesktopNotice(app core.App, item map[string]any, session string) {
 	}
 }
 
-// omniEndedSessionOwner is the rule without strict addressing: the owner of
-// an agent session that ended over omniEndedRerouteAfter ago, or "".
-func omniEndedSessionOwner(app core.App, session string, now time.Time) string {
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
-	if err != nil || omniChatIsDesktop(a) || omniSessionStatus(a, now) != "closed" || now.Sub(a.GetDateTime("last_seen").Time()) < omniEndedRerouteAfter || omniOAuthPresence(app, a) {
-		return ""
-	}
-	owner := a.GetString("owner")
-	if _, f := omniCurrentUser(app, owner); f != nil {
-		return ""
-	}
-	return owner
-}
-
 // omniHeldReason says once, in the sender's receipt, why an item for owner in
 // project waits: "opening" (their desktop is opening a session there),
 // "not_mapped" (their app is online but does not map the project) or
@@ -403,7 +390,7 @@ func omniHeldReason(app core.App, owner, project string, now time.Time) string {
 
 // omniWithHeldReason adds the reason to a held delivery (strict addressing).
 func omniWithHeldReason(app core.App, delivery map[string]any, owner, project string) map[string]any {
-	if delivery["state"] == "held" && owner != "" && omniStrictAddressing() {
+	if delivery["state"] == "held" && owner != "" {
 		delivery["reason"] = omniHeldReason(app, owner, project, time.Now())
 	}
 	return delivery

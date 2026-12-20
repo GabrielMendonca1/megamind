@@ -119,7 +119,7 @@ func (b *broker) mcp(w http.ResponseWriter, r *http.Request) {
 		}
 		result := map[string]any{"protocolVersion": p.Version, "capabilities": capabilities, "serverInfo": info}
 		if !conn.personal {
-			result["instructions"] = ownerVoiceInstructions
+			result["instructions"] = b.instructionsFor(r.Context(), grant, nil)
 		}
 		rpcResult(w, rpc.ID, result)
 	case "ping":
@@ -209,10 +209,17 @@ const hubToolFailure = "A ferramenta falhou no hub. Confira os argumentos e a se
 // Keys mirror the enum in contract/schema/error.schema.json.
 var hubToolErrorDefaults = map[string]string{
 	"invalid_request":      "Solicitação inválida.",
-	"space_required":       "Vincule a sessão ao space com space_join.",
+	"space_required":       "A sessão não está ligada a um space.",
 	"space_forbidden":      "A sessão não pode participar deste space.",
 	"space_locked":         "A sessão já pertence a outro space.",
-	"no_active_session":    "O destino não tem sessão aberta; use request_create para deixar na inbox.",
+	"no_active_session":    "O destino não tem sessão aberta; use delegate_task para deixar na inbox.",
+	"unknown_session":      "Nenhuma sessão sua corresponde; veja list_sessions.",
+	"not_your_session":     "A sessão é de outra pessoa; use send_message para falar com ela.",
+	"scope_missing":        "O vínculo deste conector não cobre essa ação.",
+	"harness_unsupported":  "A sessão não oferece isso.",
+	"secret_detected":      "Remova a credencial do texto.",
+	"unsupported_feature":  "Recurso desligado nesta empresa.",
+	"no_desktop_online":    "Nenhum computador do dono está online.",
 	"unauthenticated":      "Autenticação necessária.",
 	"forbidden":            "Acesso negado.",
 	"not_found":            "Recurso não encontrado.",

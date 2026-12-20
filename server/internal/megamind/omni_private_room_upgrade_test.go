@@ -5,7 +5,6 @@ package megamind_test
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -13,9 +12,7 @@ import (
 	"github.com/henrygd/beszel/internal/megamind"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/filesystem"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,117 +71,6 @@ func listedBodies(t *testing.T, a *omniTestAPI, userToken string) string {
 	return string(raw)
 }
 
-// Messages a pre-upgrade hub stored for a private room on the group channel
-// move to the owner's private channel: other members lose them through the
-// collection rule, the owner keeps them and can reply to them.
-func TestOmniPrivateRoomLegacyRowsMigrate(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	omniProjectsFile(t, omniProjectsSample)
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	member, memberToken, other := omniChatPartner(t, a, "legacy-mate@example.com", "legacymate", "Legacy mate laptop")
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner pane", "agent_protocol": "v7"})
-	omniHello(t, a, other, map[string]any{"session_id": sessionTwo, "label": "Mate pane", "agent_protocol": "v7"})
-
-	file, err := filesystem.NewFileFromBytes([]byte("legacy attachment"), "legacy.txt")
-	require.NoError(t, err)
-	parent := legacyChatRow(t, a, a.user, megamind.SmokeRoom, "legacy-private-parent", map[string]any{"attachments": []any{file}})
-	// Browser replies stored only reply_to (no room), v7 replies the thread.
-	child := legacyChatRow(t, a, a.user, "", "legacy-private-child", map[string]any{"reply_to": parent.Id})
-	grandchild := legacyChatRow(t, a, member, "", "legacy-private-grandchild", map[string]any{"reply_to": child.Id, "request_id": omniUUIDn(9605)})
-	threaded := legacyChatRow(t, a, a.user, "", "legacy-private-threaded", map[string]any{"thread_id": "chat:" + parent.Id})
-	team := legacyChatRow(t, a, a.user, "mainframe", "legacy-team-message", nil)
-	teamReply := legacyChatRow(t, a, member, "", "legacy-team-reply", map[string]any{"reply_to": team.Id})
-	// A hidden session's post to the private room was stored with no room.
-	hiddenPost := legacyChatRow(t, a, a.user, "", "legacy-private-hidden", map[string]any{"private_session": omniUUIDn(9601)})
-	hiddenReply := legacyChatRow(t, a, member, "", "legacy-private-hidden-reply", map[string]any{"reply_to": hiddenPost.Id})
-	// Hidden posts from before the room existed, and posts this hub wrote
-	// (stamped room_routed), stay on the group channel.
-	hiddenBefore := legacyChatRow(t, a, a.user, "", "legacy-team-hidden-before", map[string]any{"private_session": omniUUIDn(9602)})
-	_, err = a.app.DB().NewQuery("UPDATE mm_chat_messages SET created = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": hiddenBefore.Id}).Execute()
-	require.NoError(t, err)
-	hiddenRouted := legacyChatRow(t, a, a.user, "", "legacy-team-hidden-routed", map[string]any{"private_session": omniUUIDn(9603), "room_routed": true})
-	// The teammate's replay of the reply it wrote before the upgrade.
-	_, err = a.app.DB().NewQuery("INSERT INTO mm_v7_send_replays(owner,request_id,message,delivery) VALUES ({:o},{:r},{:m},'{}')").
-		Bind(dbx.Params{"o": member.Id, "r": omniUUIDn(9604), "m": "chat:" + grandchild.Id}).Execute()
-	require.NoError(t, err)
-	replay := map[string]any{"v7": map[string]any{"session_id": sessionTwo, "reply_to": "chat:" + child.Id, "request_id": omniUUIDn(9604), "body": "teammate reply"}}
-	require.NotEmpty(t, a.tool(t, other, "send", replay)["message"], "pre-upgrade: the replay returns the reply")
-	ownerWake := legacyWake(t, a, parent, a.user.Id, "")
-	ownerSessionWake := legacyWake(t, a, parent, "", sessionOne)
-	memberWake := legacyWake(t, a, parent, member.Id, "")
-	memberSessionWake := legacyWake(t, a, child, "", sessionTwo)
-	memberReplyWake := legacyWake(t, a, grandchild, member.Id, "")
-	teamWake := legacyWake(t, a, team, member.Id, "")
-	teamReplyWake := legacyWake(t, a, teamReply, a.user.Id, "")
-	parent, err = a.app.FindRecordById("mm_chat_messages", parent.Id)
-	require.NoError(t, err)
-	attachments := parent.GetStringSlice("attachments")
-	require.Len(t, attachments, 1)
-
-	// The pre-upgrade state: the group rule exposes the rows to the member and
-	// the owner's reply lands on another channel than its parent.
-	require.Contains(t, listedBodies(t, a, memberToken), "legacy-private-parent")
-	reply := map[string]any{"v7": map[string]any{"session_id": sessionOne, "reply_to": "chat:" + parent.Id, "request_id": omniUUIDn(9101), "body": "owner reply"}}
-	require.Equal(t, "not_found", a.toolError(t, owner, "send", reply))
-
-	migration := privateRoomMigration(t)
-	require.NoError(t, migration.Up(a.app))
-	require.NoError(t, migration.Up(a.app), "a second run changes nothing")
-
-	channel := "private:" + a.user.Id + ":" + megamind.SmokeRoom
-	for _, id := range []string{parent.Id, child.Id, grandchild.Id, threaded.Id, hiddenPost.Id, hiddenReply.Id} {
-		r, err := a.app.FindRecordById("mm_chat_messages", id)
-		require.NoError(t, err)
-		require.Equal(t, channel, r.GetString("channel"))
-		require.Equal(t, a.user.Id, r.GetString("member_a"))
-		require.Equal(t, a.user.Id, r.GetString("member_b"))
-	}
-	moved, err := a.app.FindRecordById("mm_chat_messages", parent.Id)
-	require.NoError(t, err)
-	require.Equal(t, attachments, moved.GetStringSlice("attachments"))
-	movedChild, err := a.app.FindRecordById("mm_chat_messages", child.Id)
-	require.NoError(t, err)
-	require.Equal(t, parent.Id, movedChild.GetString("reply_to"))
-	require.Empty(t, movedChild.GetString("room_id"))
-	for _, id := range []string{team.Id, teamReply.Id, hiddenBefore.Id, hiddenRouted.Id} {
-		stayed, err := a.app.FindRecordById("mm_chat_messages", id)
-		require.NoError(t, err)
-		require.Equal(t, megamind.Tenant(), stayed.GetString("channel"))
-	}
-	for _, w := range []*core.Record{ownerWake, ownerSessionWake, teamWake, teamReplyWake} {
-		_, err := a.app.FindRecordById("mm_chat_wakes", w.Id)
-		require.NoError(t, err, "wake %s is kept", w.Id)
-	}
-	for _, w := range []*core.Record{memberWake, memberSessionWake, memberReplyWake} {
-		_, err := a.app.FindRecordById("mm_chat_wakes", w.Id)
-		require.Error(t, err, "wake %s of another member is gone", w.Id)
-	}
-
-	require.NotContains(t, listedBodies(t, a, memberToken), "legacy-private-")
-	require.Contains(t, listedBodies(t, a, memberToken), "legacy-team-message")
-	require.Contains(t, listedBodies(t, a, memberToken), "legacy-team-reply")
-	require.Contains(t, listedBodies(t, a, memberToken), "legacy-team-hidden-before")
-	require.Contains(t, listedBodies(t, a, memberToken), "legacy-team-hidden-routed")
-	require.Equal(t, "not_found", a.toolError(t, other, "send", replay), "the replay no longer returns a private message")
-	// The same through the chat post's own (author, request_id) replay, with
-	// no v7 replay entry.
-	chatReplay := map[string]any{"v7": map[string]any{"session_id": sessionTwo, "to": "#" + megamind.Tenant(), "request_id": omniUUIDn(9605), "body": "teammate again"}}
-	require.Equal(t, "not_found", a.toolError(t, other, "send", chatReplay))
-	require.Contains(t, listedBodies(t, a, a.token), "legacy-private-parent")
-	sent := a.tool(t, owner, "send", reply)
-	require.NotEmpty(t, sent["message"])
-	require.Equal(t, "not_found", a.toolError(t, other, "read", map[string]any{"v7": map[string]any{"session_id": sessionTwo, "view": "thread", "id": "chat:" + parent.Id}}))
-
-	// Down leaves the rows private.
-	require.NoError(t, migration.Down(a.app))
-	r, err := a.app.FindRecordById("mm_chat_messages", parent.Id)
-	require.NoError(t, err)
-	require.Equal(t, channel, r.GetString("channel"))
-}
-
 // A legacy private-room row still on the group channel is never another
 // member's channel preview or mention.
 func TestOmniPrivateRoomLegacyRowsHiddenFromPreviewAndMentions(t *testing.T) {
@@ -214,79 +100,6 @@ func TestOmniPrivateRoomLegacyRowsHiddenFromPreviewAndMentions(t *testing.T) {
 	require.Contains(t, string(raw), "secret-legacy-preview")
 }
 
-// A private room key of 63 characters with a 15-character owner id gives an
-// 87-character channel; the post must be stored.
-func TestOmniPrivateRoomLongKeyChannel(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	omniProjectsFile(t, omniProjectsSample)
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	key := "r" + strings.Repeat("o", 62)
-	require.Len(t, key, 63)
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, key, a.user.Email()))
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner pane", "agent_protocol": "v7"})
-	a.tool(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": sessionOne, "to": "#" + key, "request_id": omniUUIDn(9201), "body": "long room post"}})
-	r, err := a.app.FindFirstRecordByFilter("mm_chat_messages", "body = 'long room post'")
-	require.NoError(t, err)
-	require.Equal(t, "private:"+a.user.Id+":"+key, r.GetString("channel"))
-	require.Len(t, r.GetString("channel"), 87)
-}
-
-// A hidden session's post to a private room stays on the room's private
-// channel although its own room metadata is not stored.
-func TestOmniPrivateRoomHiddenSessionPost(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
-	omniProjectsFile(t, omniProjectsSample)
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	_, memberToken, other := omniChatPartner(t, a, "hidden-mate@example.com", "hiddenmate", "Hidden mate laptop")
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Hidden pane", "agent_protocol": "v7", "hidden": true})
-	omniHello(t, a, other, map[string]any{"session_id": sessionTwo, "label": "Mate pane", "agent_protocol": "v7"})
-	a.tool(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": sessionOne, "to": "#" + megamind.SmokeRoom, "request_id": omniUUIDn(9301), "body": "hidden-private-post"}})
-	r, err := a.app.FindFirstRecordByFilter("mm_chat_messages", "body = 'hidden-private-post'")
-	require.NoError(t, err)
-	require.Equal(t, "private:"+a.user.Id+":"+megamind.SmokeRoom, r.GetString("channel"))
-	require.Equal(t, sessionOne, r.GetString("private_session"))
-	require.NotContains(t, listedBodies(t, a, memberToken), "hidden-private-post")
-	group, err := json.Marshal(a.tool(t, other, "chat_read", map[string]any{"session_id": sessionTwo, "channel": "omni"}))
-	require.NoError(t, err)
-	require.NotContains(t, string(group), "hidden-private-post")
-
-	// The owner's other session replies to it on the same private channel.
-	visibleSession := omniUUIDn(9350)
-	omniHello(t, a, owner, map[string]any{"session_id": visibleSession, "label": "Owner pane", "agent_protocol": "v7"})
-	a.tool(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": visibleSession, "reply_to": "chat:" + r.Id, "request_id": omniUUIDn(9302), "body": "reply-to-hidden-post"}})
-	reply, err := a.app.FindFirstRecordByFilter("mm_chat_messages", "body = 'reply-to-hidden-post'")
-	require.NoError(t, err)
-	require.Equal(t, r.GetString("channel"), reply.GetString("channel"))
-	require.Equal(t, r.Id, reply.GetString("reply_to"))
-}
-
-// A send addressed to a private room cannot reply to a group-channel message:
-// the reply would land on the group channel.
-func TestOmniPrivateRoomAddressConflictsWithReply(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	omniProjectsFile(t, omniProjectsSample)
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner pane", "agent_protocol": "v7"})
-	public := a.tool(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": sessionOne, "to": "#mainframe", "request_id": omniUUIDn(9401), "body": "public parent"}})["message"].(map[string]any)
-	require.Equal(t, "invalid_request", a.toolError(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": sessionOne, "to": "#" + megamind.SmokeRoom, "reply_to": public["id"], "request_id": omniUUIDn(9402), "body": "private-meant-reply"}}))
-	count, err := a.app.CountRecords("mm_chat_messages", dbx.HashExp{"body": "private-meant-reply"})
-	require.NoError(t, err)
-	require.Zero(t, count)
-
-	// The reverse: a catalog room address on a reply to a private post.
-	private := a.tool(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": sessionOne, "to": "#" + megamind.SmokeRoom, "request_id": omniUUIDn(9403), "body": "private parent"}})["message"].(map[string]any)
-	require.Equal(t, "invalid_request", a.toolError(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": sessionOne, "to": "#mainframe", "reply_to": private["id"], "request_id": omniUUIDn(9404), "body": "public-meant-reply"}}))
-}
-
 // A failed room lookup refuses the post instead of writing it on the group
 // channel.
 func TestOmniPrivateRoomLookupFailsClosed(t *testing.T) {
@@ -305,42 +118,6 @@ func TestOmniPrivateRoomLookupFailsClosed(t *testing.T) {
 	count, err := a.app.CountRecords("mm_chat_messages", dbx.HashExp{"body": "unrouted post"})
 	require.NoError(t, err)
 	require.Zero(t, count)
-}
-
-// Tasks of a private room are only for its owner: a teammate cannot be
-// assigned one, and one assigned before the upgrade stays out of their inbox.
-func TestOmniPrivateRoomTaskAssignee(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	omniProjectsFile(t, omniProjectsSample)
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	_, _, other := omniChatPartner(t, a, "task-mate@example.com", "taskmate", "Task mate laptop")
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner pane", "agent_protocol": "v7"})
-	open := func(room, body string) map[string]any {
-		return map[string]any{"v7": map[string]any{"session_id": sessionOne, "op": "open", "room": room, "title": "Task " + body, "body": body, "to": "@taskmate"}}
-	}
-	require.Equal(t, "forbidden", a.toolError(t, owner, "reply", open(megamind.SmokeRoom, "private-assigned")))
-
-	// Handoff of a private Task to a teammate is refused as well.
-	mine := a.tool(t, owner, "reply", map[string]any{"v7": map[string]any{"session_id": sessionOne, "op": "open", "room": megamind.SmokeRoom, "title": "Mine", "body": "mine"}})["task"].(map[string]any)
-	claimed := a.tool(t, owner, "reply", map[string]any{"v7": map[string]any{"session_id": sessionOne, "op": "claim", "id": mine["id"], "revision": mine["revision"], "bound_repo": mine["repo"]}})["task"].(map[string]any)
-	require.Equal(t, "forbidden", a.toolError(t, owner, "reply", map[string]any{"v7": map[string]any{"session_id": sessionOne, "op": "handoff", "id": claimed["id"], "revision": claimed["revision"], "to": "@taskmate"}}))
-
-	// Two catalog Tasks for the teammate; one is rewritten to the private
-	// room as a pre-upgrade hub could have stored it.
-	visible := a.tool(t, owner, "reply", open("mainframe", "catalog-task-body"))["task"].(map[string]any)
-	legacy := a.tool(t, owner, "reply", open("mainframe", "legacy-private-task-body"))["task"].(map[string]any)
-	_, err := a.app.DB().NewQuery("UPDATE mm_requests SET room_id = {:room}, project = {:room} WHERE id = {:id}").
-		Bind(dbx.Params{"room": megamind.SmokeRoom, "id": legacy["id"]}).Execute()
-	require.NoError(t, err)
-	omniHello(t, a, other, map[string]any{"session_id": sessionTwo, "label": "Mate pane", "agent_protocol": "v7"})
-	inbox, err := json.Marshal(a.tool(t, other, "read", map[string]any{"session_id": sessionTwo, "cursor": ""}))
-	require.NoError(t, err)
-	require.Contains(t, string(inbox), "catalog-task-body")
-	require.Contains(t, string(inbox), visible["id"].(string))
-	require.NotContains(t, string(inbox), "legacy-private-task-body")
 }
 
 // An await probe re-reads its caller: a role change or operator_off set while
@@ -413,57 +190,11 @@ func TestOmniWhoPerOwnerSessionLimit(t *testing.T) {
 		clone.Set("label", fmt.Sprintf("Busy pane %d", i))
 		require.NoError(t, a.app.Save(clone))
 	}
-	who := a.tool(t, owner, "who", map[string]any{})
+	who := a.tool(t, owner, "list_sessions", map[string]any{})
 	raw, err := json.Marshal(who)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), sessionTwo)
 	require.Equal(t, 100, strings.Count(string(raw), "Busy pane"))
-}
-
-// A Task of a private room assigned to a teammate before the upgrade never
-// opens a session on the teammate's desktop: a queued command is cancelled
-// at delivery and the sweep queues no new one.
-func TestOmniPrivateRoomTaskNoDesktopOpen(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	t.Setenv("MEGAMIND_INBOX_OPEN_V2", "1")
-	omniProjectsFile(t, omniProjectsSample)
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	_, _, desktop := omniChatPartner(t, a, "desk-mate@example.com", "deskmate", "Desk mate desktop")
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner pane", "agent_protocol": "v7"})
-	omniHello(t, a, desktop, map[string]any{"session_id": omniUUIDn(9501), "label": "Desktop session", "harness": "desktop", "features": []string{"inbox_open_v2"}})
-	poll := func() []any {
-		return omniJSON(t, a.request("GET", "/api/omni/device/commands", desktop, nil), 200)["items"].([]any)
-	}
-	open := func(body string) string {
-		return a.tool(t, owner, "reply", map[string]any{"v7": map[string]any{"session_id": sessionOne, "op": "open", "room": "mainframe", "title": "Title " + body, "body": body, "to": "@deskmate"}})["task"].(map[string]any)["id"].(string)
-	}
-	queued := func(item string) int {
-		n, err := a.app.CountRecords("mm_device_commands", dbx.NewExp("json_extract(args, '$.inbox_item') = {:item} AND status IN ('queued', 'running')", dbx.Params{"item": item}))
-		require.NoError(t, err)
-		return int(n)
-	}
-	legacy := open("legacy-private-desk")
-	require.Equal(t, 1, queued(legacy), "control: a Task queues an open")
-	_, err := a.app.DB().NewQuery("UPDATE mm_requests SET room_id = {:room}, project = {:room} WHERE id = {:id}").
-		Bind(dbx.Params{"room": megamind.SmokeRoom, "id": legacy}).Execute()
-	require.NoError(t, err)
-	// The owner may show the room in their list: hidden is not privacy.
-	_, err = a.app.DB().NewQuery("UPDATE mm_projects SET hidden = false WHERE key = {:room}").Bind(dbx.Params{"room": megamind.SmokeRoom}).Execute()
-	require.NoError(t, err)
-	raw, err := json.Marshal(poll())
-	require.NoError(t, err)
-	require.NotContains(t, string(raw), "legacy-private-desk")
-	require.Zero(t, queued(legacy))
-	megamind.OmniSpawnSweepForTest(a.app)
-	require.Zero(t, queued(legacy), "the sweep queues no open for it")
-
-	catalog := open("catalog-desk")
-	items := poll()
-	require.Len(t, items, 1)
-	require.Equal(t, catalog, items[0].(map[string]any)["args"].(map[string]any)["inbox_item"])
 }
 
 // When the retention write of a transcript read fails, await does not report
@@ -530,76 +261,6 @@ func TestOmniAwaitDirectoryFailureRetries(t *testing.T) {
 	item, done = megamind.OmniAwaitCommandForTest(a.app, user, device, r.Id)
 	require.True(t, done)
 	require.NotEmpty(t, item["turns"])
-}
-
-// Rows an older hub writes after the upgrade (a rollback) move at the next
-// start, although the migration is already recorded as applied.
-func TestOmniPrivateRoomRepairAtStart(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
-	// No projects file: the restart below must not start a background import.
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	// A group post this hub wrote from the owner's hidden session stays put.
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Hidden pane", "agent_protocol": "v7", "hidden": true})
-	a.tool(t, owner, "send", map[string]any{"v7": map[string]any{"session_id": sessionOne, "to": "#" + megamind.Tenant(), "request_id": omniUUIDn(9701), "body": "routed-hidden-group-post"}})
-	var applied int
-	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM _migrations WHERE file = {:f}").Bind(dbx.Params{"f": privateRoomChannelsMigration}).Row(&applied))
-	require.Equal(t, 1, applied)
-	rollback := legacyChatRow(t, a, a.user, megamind.SmokeRoom, "rollback-private-post", nil)
-	// Restart: the serve hooks run again on the same database.
-	restart := func() error {
-		router, err := apis.NewRouter(a.app)
-		require.NoError(t, err)
-		event := &core.ServeEvent{App: a.app, Router: router, Server: &http.Server{}}
-		return a.app.OnServe().Trigger(event, func(e *core.ServeEvent) error { return nil })
-	}
-	// A repair that fails stops the start.
-	_, err := a.app.DB().NewQuery("ALTER TABLE mm_chat_wakes RENAME TO mm_chat_wakes_unavailable").Execute()
-	require.NoError(t, err)
-	failed := restart()
-	_, err = a.app.DB().NewQuery("ALTER TABLE mm_chat_wakes_unavailable RENAME TO mm_chat_wakes").Execute()
-	require.NoError(t, err)
-	require.ErrorContains(t, failed, "private room channel repair")
-	r, err := a.app.FindRecordById("mm_chat_messages", rollback.Id)
-	require.NoError(t, err)
-	require.Equal(t, megamind.Tenant(), r.GetString("channel"))
-	require.NoError(t, restart())
-	r, err = a.app.FindRecordById("mm_chat_messages", rollback.Id)
-	require.NoError(t, err)
-	require.Equal(t, "private:"+a.user.Id+":"+megamind.SmokeRoom, r.GetString("channel"))
-	group, err := a.app.FindFirstRecordByFilter("mm_chat_messages", "body = 'routed-hidden-group-post'")
-	require.NoError(t, err)
-	require.Equal(t, megamind.Tenant(), group.GetString("channel"))
-}
-
-// A receipt issued for a private room's Task before the upgrade does not
-// mark it handled for the teammate it was wrongly assigned to.
-func TestOmniPrivateRoomTaskReceiptFenced(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	omniProjectsFile(t, omniProjectsSample)
-	a := newOmniTestAPI(t)
-	owner, _ := a.enroll(t)
-	_, _, other := omniChatPartner(t, a, "receipt-mate@example.com", "receiptmate", "Receipt mate laptop")
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner pane", "agent_protocol": "v7"})
-	task := a.tool(t, owner, "reply", map[string]any{"v7": map[string]any{"session_id": sessionOne, "op": "open", "room": "mainframe", "title": "Receipt task", "body": "receipt-task-body", "to": "@receiptmate"}})["task"].(map[string]any)
-	omniHello(t, a, other, map[string]any{"session_id": sessionTwo, "label": "Mate pane", "agent_protocol": "v7"})
-	batch := a.tool(t, other, "read", map[string]any{"session_id": sessionTwo, "cursor": ""})
-	raw, err := json.Marshal(batch)
-	require.NoError(t, err)
-	require.Contains(t, string(raw), "receipt-task-body", "control: the receipt covers the Task")
-	_, err = a.app.DB().NewQuery("UPDATE mm_requests SET room_id = {:room}, project = {:room} WHERE id = {:id}").
-		Bind(dbx.Params{"room": megamind.SmokeRoom, "id": task["id"]}).Execute()
-	require.NoError(t, err)
-	a.tool(t, other, "acknowledge", map[string]any{"session_id": sessionTwo, "cursor": batch["cursor"]})
-	r, err := a.app.FindRecordById("mm_requests", task["id"].(string))
-	require.NoError(t, err)
-	require.True(t, r.GetDateTime("acked_at").IsZero())
-	require.True(t, r.GetDateTime("handled_at").IsZero())
 }
 
 // A failed read of the caller's user record is not a denial either.

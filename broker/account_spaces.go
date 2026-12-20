@@ -37,7 +37,7 @@ func accountSpaceSchemas() []map[string]any {
 	name := map[string]any{"type": "string", "minLength": 1, "maxLength": 100, "description": "Nome do space (uma linha)."}
 	visibility := map[string]any{"type": "string", "enum": []string{"so_eu", "empresa"}, "description": "so_eu: só no Desktop do dono. empresa: também um Space compartilhado na empresa (informe empresa e projeto)."}
 	company := str("Empresa do Space compartilhado (slug, ex.: arca ou omni).")
-	project := str("Projeto da empresa (de projects_list).")
+	project := str("Projeto da empresa (de list_projects).")
 	branch := str("Branch do Space compartilhado; padrão main.")
 	tool := func(name, title, desc string, read, destructive bool, schema map[string]any) map[string]any {
 		return map[string]any{"name": name, "title": title, "description": desc, "inputSchema": schema,
@@ -68,7 +68,7 @@ var spaceMessages = map[string]string{
 	"already_shared":      "Esse space já está ligado a um Space de empresa.",
 	"sharing_unavailable": "Não foi possível criar ou apagar o Space na empresa agora (hub sem Spaces ou fora do ar).",
 	"not_owner":           "O Space da empresa ligado a esse space é de outra pessoa.",
-	"unknown_project":     "Projeto não encontrado nessa empresa. Use projects_list.",
+	"unknown_project":     "Projeto não encontrado nessa empresa. Use list_projects.",
 	"cwd_invalid":         "Pasta inválida ou inexistente.",
 	"timeout":             "O Desktop não confirmou a operação a tempo; confira com pessoal_spaces.",
 	"invalid_request":     "Argumentos inválidos: confira nome (uma linha, até 100), space, visibilidade (so_eu ou empresa, com empresa e projeto).",

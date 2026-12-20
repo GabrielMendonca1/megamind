@@ -31,19 +31,21 @@ mm resolves the company and project from the cwd (§8 map). An unmapped cwd star
   - presence: other live sessions in the same repo or worktree, as a collision alert, with the busy note;
   - git state: branch, dirty, ahead/behind, and the test command if mm knows it;
   - counts and titles: up to 3 pending inbox items and the board tasks of this project;
-  - the handoff packet from session_start (repeated until a request sends `since` equal to one of the last 16 distinct hashes emitted with the handoff).
+  - the handoff packet from start_session (repeated until a request sends `since` equal to one of the last 16 distinct hashes emitted with the handoff).
 - **Pi:** in `before_agent_start` it calls delta with the last hash. If it changed, it attaches a custom message (`megamind-context`, not shown in the TUI) to the turn, after the user's input. The system prompt is never touched.
 - **Never mutable state in the system prompt.** Today the Agent's `<megamind_harness>` block carries the session/project/presence. It will be frozen at the first turn and then replaced by Layer 1.
 
 ## 3. `mm mcp`: tools (one server for every company)
-- **Hub v8 tools, proxied:** status, delegate, await, search, session (start/read/steer/stop), board, send, read, acknowledge, who, task, fetch, projects. mm lists the union of available hub tools; `board` can use `task` with `op:"board"`, and `fetch` is only listed if a hub advertises it. Each tool takes an optional `company` (slug). If it is missing, mm uses the session's company. If it is still ambiguous, the error is `ambiguous_company` naming the candidates and the next step.
-- **Session binding:** The tools carry a registered `session_id` from §1. mm checks the session's account and credential generation, not which HTTP client opened it, and sends to the hub with the device credential of that company. The client never reads a company token again. Stdio fills the caller ID from its own session and rejects a different ID. The bridge forwards `session_id` to the hub and refuses an inactive or signed-out account or changed credential with `session_closed`. A hub call in flight is cancelled when the device is removed, its credential is replaced, the site session ends or the account switches. Until `mm login` after the site session ends, no tool uses a device credential: hub tools return `session_closed`, `context_delta` returns local context only, and `onboard_plan` fails.
-- **Mirroring diagnostics:** stdio prints one line to stderr at open when its hub state is `failed` or `local_only`. `session_info {session_id}` returns the current binding, the opening company’s `hub` state, and the `hubs` map of attempted companies and their states; stdio supplies its own session ID.
-- **Hub delivery:** `read {session_id,cursor:"",company?}` returns the hub cursor without committing the page. Pass that cursor to `acknowledge {session_id,cursor,company?}` to commit. These are hub cursors, not local inbox cursors.
-- **Onboarding:** `onboard_plan {company?}`, `onboard_apply {plan_id, accept?, layout?, clone?, approval_token}`, `onboard_undo {plan_id}`. The user gets `approval_token` by running `mm onboard approve <plan_id>` in a terminal and confirming; no MCP tool issues one. The token is bound to that plan, valid for 10 minutes and single-use: mm stores its consumption before forwarding the apply body (without `approval_token`), and refuses the apply with `approval_record_failed` if it cannot.
-- **Context:** `context_static {session_id}`, `context_delta {session_id, since?}` (§2). An unchanged delta returns JSON `null`.
-- **Local presence:** `local_list {}` (each session's origin, `opened_by`, `visibility`, `activity` and `auto_close_at`), `local_close {session_id, target_session_id}` (a session closes the sessions it opened), `local_send {from_session_id, to_session_id, body, reply_to?, ask?, steer?:{mode}}`, `local_read {session_id, wait_s?, cursor?}`, `local_transcript {from_session_id, to_session_id, max_chars?}` (§4). A `local_read` with a preceding `cursor` acknowledges it before receiving the next items.
-- Local tool results are JSON encoded in an MCP `content` text item. A tool error sets `isError:true`, with text containing `{"error":{"code","message", "candidates"?}}`; `ambiguous_company` includes the candidate slugs. Hub results retain the hub's own shape.
+- **One catalog:** `contract/mcp-tools.json`, shared with the hubs (and the broker through them). Read: `get_status`, `list_sessions`, `read_session`, `read_inbox`, `wait_for`, `search_workspace`, `list_projects`, `read_board`. Write: `send_message`, `reply_request`, `delegate_task`, `start_session`, `steer_session`, `stop_session`, `claim_area`, `release_area`, `post_note`. With Spaces on: `list_spaces`, `read_space`, `set_space_work`.
+- **Local first:** with no company connected mm lists and serves the local subset (`get_status`, `list_sessions`, `read_session`, `read_inbox`, `wait_for`, `send_message`, `start_session`, `steer_session`, `stop_session`). A session id, 6+ hex prefix or label of this computer routes locally; anything else goes to the company. Company tools appear when a connected hub lists them for this device (role, grants, features).
+- **Company routing:** `company` (only on `send_message` and `delegate_task`, only with two or more companies) picks one; otherwise the session's company, else every connected company (reads answer per company, writes to a session try each until one knows it).
+- **Projects for people:** an item for `@person` belongs to a project (strict addressing is the hub's only routing): the session's own, or `project` on `send_message` and `delegate_task` (a project id, or `home`) when the session has none.
+- **Older clients:** mm keeps ONE alias table of the names it served before (`node/internal/mcp/aliases.go`, mirroring the hub's). Old names are never listed; their hits per name are in `mm status --json` → `mcp_aliases`, and an entry with zero hits for 7 days is deleted. An unbound `/mcp` (no `?session=`, the Agent extension before its update) lists the current tools with a `session_id` argument and takes the session from it.
+- **Session binding:** no tool takes a session id. stdio binds the session it opens; HTTP binds with `POST /mcp?session=<uuid>`. An unbound call gets one `session_unbound` error that says how to bind. mm sends the session to hubs in `_meta["megamind/session_id"]`.
+- **Narrowing:** `?read_only=true`, `?toolsets=read,write,sessions,board,spaces` (stdio: `--read-only`, `--toolsets`, `MEGAMIND_MCP_READ_ONLY`, `MEGAMIND_MCP_TOOLSETS`).
+- **Answers:** arguments are checked against the listed schema before any local or hub call; answers drop empties and internal fields and stop at 16k characters (`max_chars` on `read_session` raises it) with a note.
+- **Inbox:** `read_inbox` merges this computer's inbox and each company's; its cursor (one for all) marks the page it came with delivered.
+- **Onboarding** is CLI only (`mm onboard`); context is delivered by `mm deliver`/`mm context` hooks, not tools.
 
 ## 4. Local presence, replacing `peers`
 Local messages never pass through the hub. Send reports `delivered` if the receiver has an inbox long-poll waiting, otherwise `queued`. A cursor skips the prefix without acknowledging it; the explicit ack commits delivery. Unacknowledged messages replay with the same IDs if the same live client process reopens after a daemon crash; acknowledged messages do not replay. Close and the dead-PID sweep delete the inbox and cursor. Startup garbage collection removes orphaned inbox files. Clients use message IDs to deduplicate processing if they crash before their ack commits. mm allows at most four waiting inbox polls per session and 256 per daemon.
@@ -70,7 +72,7 @@ After local parity is proven in the Agent (two Pi sessions and one Claude Code s
   - Gemini has no `mcpServers` yet. Antigravity has an empty `mcp_config.json`, which is treated as `{}`.
 - **One client session per stdio process:** each client starts one `mm mcp` per session. That process opens the session in §1 at startup with `harness` from `--harness <client>` (default `gemini`), the process cwd and the parent's pid, and closes it on EOF. So the args are `["mcp","--harness","<client>"]`.
 - **Who owns what:** megamind-read-capability writes the per-client table and the validation (paths confirmed against each client's current docs, plus a fixture test for each). site-resend-api ships it inside the `mm` binary.
-- **Optional context for stdio clients:** a hook or instructions file that calls `mm context` at session start (Claude Code `SessionStart` hook; for the others, an `AGENTS.md`/`GEMINI.md` snippet pointing at the `context_static` tool). Only Layer 1 goes there; Layer 2 is fetched on demand through the tool.
+- **Optional context for stdio clients:** a hook or instructions file that calls `mm context` at session start (Claude Code `SessionStart` hook; for the others, an `AGENTS.md`/`GEMINI.md` snippet pointing at the `mm deliver` tool). Only Layer 1 goes there; Layer 2 is fetched on demand through the tool.
 
 ## 6. Order and ownership
 1. **Contract:** this file, signed off by both sides, then copied to `site-resend-api/docs/mm-context-mcp.md` together with the JSON schemas.
@@ -95,7 +97,7 @@ After local parity is proven in the Agent (two Pi sessions and one Claude Code s
 3. **Rules and SSH aliases for Layer 1 come from the hub, through existing data, with no new table in V1.**
    - The hub's `/ops` manual (`MEGAMIND_OPS_V1`), trimmed to its first ~600 tokens.
    - The broker VM labels/aliases the member is allowed to use, when the broker is configured.
-   - Projects come from `projects_list`; the §8 map comes from mm.
+   - Projects come from `list_projects`; the §8 map comes from mm.
    - mm caches each company's block and refreshes it at session open only.
    - A company without ops data simply has no rules block. mm prefs never hold rules.
 
@@ -123,7 +125,7 @@ See [`mm-context-v1.schema.json`](../contract/schema/mm-context-v1.schema.json).
 
 Failures use `{error,message}`: `400 invalid_request` (including an invalid cursor), `400 secret_detected` for local messages, `404 not_found` for missing session bindings, `409 target_busy` after a 10 s transcript timeout, and `429 local_capacity` if the session, queue, or waiting-poll limit is reached. Messages and cursor progress are stored privately under the daemon root by session ID. Reopening the same session ID under the same account restores the inbox and cursor unless a process mismatch or death is confirmed. An unknown PID birth or a lookup failure never discards either. Session bindings, transcript snapshots, and outstanding transcript controls are in memory.
 
-Hub heartbeats use `hello` with refreshed `idle`, `note` and `last_input_at`; the hub links `origin_session_id` through `open_command_id`, not a standalone hello argument. The hub collision lookup uses project scope; the local lookup uses the Git common directory. Board tasks come from project `status`. Hub inbox counts and available ask titles come from read-only `status`; delta does not claim or acknowledge hub deliveries. Local inbox titles are short body previews. The launch packet is included when this daemon received it; otherwise the delta includes only launch identity. A disconnect or a read without `since` does not acknowledge it.
+Hub heartbeats use `hello` with refreshed `idle`, `note` and `last_input_at`; the hub links `origin_session_id` through `open_command_id`, not a standalone hello argument. The hub collision lookup uses project scope; the local lookup uses the Git common directory. Board tasks come from project `get_status`. Hub inbox counts and available ask titles come from read-only `get_status`; delta does not claim or acknowledge hub deliveries. Local inbox titles are short body previews. The launch packet is included when this daemon received it; otherwise the delta includes only launch identity. A disconnect or a read without `since` does not acknowledge it.
 
 ## Amendment 7: transparent hub proxy for Pi (`hub_proxy_v1`, agreed 2026-12-06)
 Pi's hub channel needs more than the §3 surface. That includes hub `initialize` capabilities, the full `tools/list`, its own hello/bye with v7 fields (and `owner_id` read back), SSE intake, tools outside v8, and attachments. So V1.1 does not move Pi onto §3. Instead mm proxies the hub unchanged:
@@ -187,10 +189,10 @@ for every client, labelled once by mm.
 
 **Labels.** mm builds one label line per item (`node/internal/labels`):
 `[megamind] <kind> from <who> [person|agent|system] · company <slug> · project <id> · from session <uuid> · reply awaited: <title> (reply with id <id>) · id <id>`.
-Hub `read` items carry the fields it is built from (`author_kind`,
+Hub `read_inbox` items carry the fields it is built from (`author_kind`,
 `author_name`, `author_label`, `author_session`, `company`, `project_id`,
 `title`, `reply_awaited`; see `contract/schema/read.schema.json`); mm adds
-`label` to every item of a hub `read` result and of `GET /v1/sessions/{id}/inbox`.
+`label` to every item of a hub `read_inbox` result and of `GET /v1/sessions/{id}/inbox`.
 A field the hub cannot tell is omitted, and so is its part of the label.
 
 **Deliveries.** One door for local and hub items of a session:
@@ -199,11 +201,11 @@ A field the hub cannot tell is omitted, and so is its part of the label.
 |---|---|---|
 | `POST /v1/sessions/attach` | `{harness, cwd, pid, session_id?, label?}` | `200` open response. Returns the open session of that client process (same harness and pid) or opens one with `session_id`. The client's `mm mcp` and its hooks share one session. |
 | `GET /v1/sessions/{id}/deliveries` | `wait_s` 0–25, `waiter=1`, `notices=1` | `200 {token?, items:[{key, source, company?, kind, id, label, text, wake, steer?, raw}], notices?}`. One delivery is outstanding per session: until acknowledged or for 45 s, nobody else gets those items. A newer `waiter=1` call supersedes an older one (`409 superseded`). Hub controls are answered by mm and never shown. |
-| `POST /v1/sessions/{id}/deliveries/ack` | `{token}` | `204`. Commits the local cursor and each hub cursor (`acknowledge`). Call it only after the items entered the model's context. An unacknowledged delivery is handed out again after the lease. |
+| `POST /v1/sessions/{id}/deliveries/ack` | `{token}` | `204`. Commits the local cursor and each hub cursor (`read_inbox`). Call it only after the items entered the model's context. An unacknowledged delivery is handed out again after the lease. |
 
 `notices` are one-line texts for the person, never for the model: person
 items held for a project the person works in but has no live session in
-(hub `read` → `waiting_for_project`). Each is shown once per session.
+(hub `read_inbox` → `waiting_for_project`). Each is shown once per session.
 
 Hub inbox events on the company SSE stream wake the waiters of that
 company's sessions at once (otherwise mm reads each hub every 10 s while a
@@ -218,7 +220,7 @@ waiter waits) and are published on `GET /v1/events` as
 | Claude Code | `~/.claude/settings.json` hooks: `SessionStart` and `UserPromptSubmit` add context, `Stop` continues the turn, an `asyncRewake` waiter (`mm deliver --event wait`) wakes an idle session | yes | 2.1.322, end to end |
 | Codex | `$CODEX_HOME/hooks.json`: `SessionStart`, `UserPromptSubmit`, `Stop`; a detached waiter starts a turn on the thread through the Codex app-server control socket (`turn/start`, steering an active turn) | yes | 0.164.0, end to end |
 | Gemini CLI | `~/.gemini/settings.json` hooks: `SessionStart`, `BeforeAgent` add context, `AfterAgent` continues | only at the next prompt or turn end | installed, not verified end to end |
-| Antigravity | nothing that can inject | no | pull only: `local_read`, `read` |
+| Antigravity | nothing that can inject | no | pull only: `read_inbox`, `read_inbox` |
 
 Codex asks once, at startup, to review new hooks. Codex runs threads in its
 app-server daemon and starts one `mm mcp` per daemon, so all threads of one
@@ -229,7 +231,7 @@ last.
 `CLAUDE_CODE_SESSION_ID`; hooks attach by client pid. A reply goes out from
 the session that received the item.
 
-**Local starts.** `session_start` with `cwd` (any absolute folder on this
+**Local starts.** `start_session` with `cwd` (any absolute folder on this
 computer, registered or not) and no `project_id`/`device` is handled by mm
 without the hub: `POST /v1/local/sessions/start {from_session_id, cwd,
 harness?, prompt?, title?, worktree?, wait_s?}` → `{command_id, state:
@@ -241,8 +243,8 @@ headless; `worktree` makes a fresh worktree of the folder's repository under
 **Protections.** The hub refuses credentials in every write tool, whatever
 the client (`omniWriteCarriesSecret`); mm refuses local messages with
 secrets. A write from a session of one company into another company's hub
-(`send`, `delegate`, `reply`, `task`, `session_start`, `session_steer`,
-`handoff`) needs `cross_company:"<target slug>"`, which the tool schema says
+(`send_message`, `delegate_task`, `reply_request`, `task`, `start_session`, `steer_session`,
+`post_note`) needs `cross_company:"<target slug>"`, which the tool schema says
 to set only after the user confirmed; mm returns `cross_company_unconfirmed`
 otherwise and records each crossing in `<root>/mm/logs/audit.jsonl` (no
 content).

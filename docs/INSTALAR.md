@@ -182,7 +182,7 @@ acesso SSH nominal (owners-sync):
 3. No `users`, preencha `github_login` de cada pessoa pelo superuser/admin.
 4. Recrie o hub. A sincronização roda no boot e a cada 10 minutos.
 
-Isso preenche `org_role` e mantenedores em `who` e a lista de owners usada pelo
+Isso preenche `org_role` e mantenedores em `list_sessions` e a lista de owners usada pelo
 provisionamento SSH. Não é gate de operações: `can` e `approval_request`
 existem só por compatibilidade e sempre retornam autonomia (`authority:"self"`),
 com ou sem GitHub. Não cria usuários humanos, não substitui enrollment e não
@@ -331,11 +331,11 @@ versão instalada. Nunca comite o bearer em `.mcp.json`/TOML. O suporte automát
 dessas versões de Claude Code/Codex **não foi validado neste ensaio**. Verifique
 `initialize` e `tools/list` antes de depender do cliente.
 
-No MCP cru, os nomes são `hello`, `who`, `send`, `read`, `reply`, `bye` (também
+No MCP cru, os nomes são `hello`, `list_sessions`, `send_message`, `read_inbox`, `reply_request`, `bye` (também
 há ferramentas de compatibilidade). `megamind_who/send/ask` são wrappers do Mark.
 Para presença e envio, o cliente cru precisa chamar `hello` com `session_id`
-UUID, `project_id`, `harness` (`claude-code`/`codex`) e `label`; `send` exige
-`session_id`, `to`, `body`, `request_id` UUID. Pedido é `send` com `ask` adicional,
+UUID, `project_id`, `harness` (`claude-code`/`codex`) e `label`; `send_message` exige
+`session_id`, `to`, `body`, `request_id` UUID. Pedido é `send_message` com `ask` adicional,
 não uma ferramenta MCP chamada `megamind_ask`. Consulte os schemas de `tools/list`.
 O Mark registra/encerra presença automaticamente; um cliente MCP genérico não.
 

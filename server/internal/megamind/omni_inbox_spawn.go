@@ -41,7 +41,7 @@ func omniCheckSelfDestination(app core.App, r *core.Record, now time.Time) *omni
 		return omniFail("upstream_unavailable")
 	}
 	if target == nil {
-		return &omniFailure{Code: "no_active_session", Message: "No live session can take your own request. Choose session:<id> from who or explicitly open a session with session_open first."}
+		return &omniFailure{Code: "no_active_session", Message: "No live session can take your own request. Choose a session from list_sessions or start one with start_session first."}
 	}
 	return nil
 }
@@ -137,11 +137,7 @@ func omniEnsureInboxSession(app core.App, r *core.Record, now time.Time) (string
 		// Only when no live session of the person can take it in its
 		// project (omniPersonProjectScope): a session in another project
 		// never stands in.
-		if omniStrictAddressing() {
-			if taker, err := omniFindPersonSession(tx, r, owner, omniPersonRecordKind(r), r.Id, now); err != nil || taker != nil {
-				return err
-			}
-		} else if online, err := omniPersonOnline(tx, owner, now); err != nil || online {
+		if taker, err := omniFindPersonSession(tx, r, owner, omniPersonRecordKind(r), r.Id, now); err != nil || taker != nil {
 			return err
 		}
 		if command, handled, err := directoryQueueInboxOpen(tx, r, now); handled || err != nil {
@@ -275,7 +271,7 @@ func omniSpawnSweep(app core.App) {
 // company channel without a project stays a notice in the app.
 func omniEnsureWakeSession(app core.App, w *core.Record, now time.Time) error {
 	recipient := w.GetString("recipient")
-	if !omniStrictAddressing() || recipient == "" || w.GetString("session") != "" || !w.GetDateTime("acked_at").IsZero() || w.GetBool("digest") {
+	if recipient == "" || w.GetString("session") != "" || !w.GetDateTime("acked_at").IsZero() || w.GetBool("digest") {
 		return nil
 	}
 	if mode, err := omniRouting(app); err != nil || mode != omniRoutingV7 {

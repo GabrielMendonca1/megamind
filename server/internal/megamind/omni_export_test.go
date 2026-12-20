@@ -4,6 +4,7 @@ package megamind
 
 import (
 	"context"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -132,3 +133,9 @@ func PersonalSessionIDForTest(device string) string { return omniPersonalSession
 
 // EventLogSweepForTest runs the stalled/lost sweep of the event log now.
 func EventLogSweepForTest(app core.App) { eventLog.sweep(app) }
+
+// OmniCatalogTool reports whether name is a catalog tool of the hub.
+func OmniCatalogTool(name string) bool { return omniMCPDefByName(name) != nil }
+
+// OmniRehomeForTest runs the per-minute rehome sweep once.
+func OmniRehomeForTest(app core.App) { omniRehome(app, "", time.Now()) }

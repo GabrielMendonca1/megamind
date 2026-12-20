@@ -152,7 +152,7 @@ func TestWhatsAppOverSSH(t *testing.T) {
 	handler := b.handler()
 	rpc := func(token, method, name string, args map[string]any) json.RawMessage {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "id": 7, "params": callParams{name, args}})
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": method, "id": 7, "params": callParams{Name: name, Arguments: args}})
 		path := "/pessoal/mcp"
 		if token == mainOwner {
 			path = "/mcp"

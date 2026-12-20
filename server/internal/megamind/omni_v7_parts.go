@@ -293,7 +293,7 @@ func omniV7Refs(s omniScope, value any) ([]map[string]any, *omniFailure) {
 // omniRepoNotInProjects refuses an explicit repo that no project of this
 // company lists, saying so (Agent e2e 2026-12-06 needed a hub-side diagnosis).
 func omniRepoNotInProjects() *omniFailure {
-	f := omniFailHint("invalid_request", "Omit repo, or use a repo listed by projects_list.")
+	f := omniFailHint("invalid_request", "Omit repo, or use a repo listed by list_projects.")
 	f.Detail = map[string]any{"field": "repo", "reason": "not_in_company_projects"}
 	return f
 }

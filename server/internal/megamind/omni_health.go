@@ -49,6 +49,9 @@ func omniHealth(e *core.RequestEvent) error {
 	return e.JSON(http.StatusOK, map[string]any{
 		"code": http.StatusOK, "message": "API is healthy.", "data": data,
 		"directory": directory,
-		"version":   buildCommit, "built_at": builtAt,
+		// Calls by old MCP tool names: an alias with zero hits for 7 days
+		// is deleted (omniMCPAliases).
+		"mcp_aliases": omniAliasReport(e.App),
+		"version":     buildCommit, "built_at": builtAt,
 	})
 }

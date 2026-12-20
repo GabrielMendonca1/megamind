@@ -10,19 +10,22 @@ const grantPath = "/me/operator-grants";
 let authorize: string;
 const form = (body: Record<string,string>) => new URLSearchParams(body);
 const approve = (bearer: string, scopes: string) => hub.api("POST", authorize, { bearer, body: form({ action: "approve", operator_scopes: scopes }) });
-const ok = async (device: Device, name: string, args: Record<string,unknown>) => {
-  const reply = await device.call(name, args);
+const ok = async (device: Device, name: string, args: Record<string,unknown>, session?: string) => {
+  const reply = await device.call(name, args, session);
   expect(reply.isError).toBe(false);
   return reply.payload;
 };
-const failure = async (device: Device, name: string, args: Record<string,unknown>, code: string) => {
-  const reply = await device.call(name, args);
+const failure = async (device: Device, name: string, args: Record<string,unknown>, code: string, session?: string) => {
+  const reply = await device.call(name, args, session);
   expect(reply.isError).toBe(true);
   expect(reply.payload.error.code).toBe(code);
 };
 const hello = (device: Device, session_id: string, harness = "pi", extra = {}) => ok(device,"hello",{ session_id, harness, project_id: "contract", label: `${harness} session`, ...extra });
 const open = { harness: "pi", cwd: "/contract/repo" };
-const status = (command_id: string) => ok(duet,"operator_command_status",{command_id});
+const status = async (command_id: string) => {
+  const out = await ok(duet,"wait_for",{ids:[command_id],timeout_s:0},connector);
+  return out.ready?.find((i:any) => i.id === command_id) ?? {status:"queued"};
+};
 
 beforeAll(async () => {
   hub = await Hub.start();
@@ -53,80 +56,74 @@ test("operator grants are unchecked by default and only human consent creates th
   expect((await approve(pi.bearer,"open")).status).toBe(401);
   expect((await approve(duet.bearer,"open")).status).toBe(401);
   expect([404,405]).toContain((await hub.api("POST",grantPath,{bearer:pi.bearer,body:{oauth_client_id:clientId,scopes:["open"]}})).status);
-  await failure(duet,"session_open",open,"forbidden");
+  await failure(duet,"start_session",open,"scope_missing",connector);
   const tools = async () => (await duet.rpc("tools/list")).json.result.tools.map((t:any) => t.name);
-  expect(await tools()).not.toContain("session_open");
+  expect(await tools()).not.toContain("start_session");
   expect((await approve(owner.token,"open")).status).toBe(200);
-  expect(await tools()).toContain("session_open");
+  expect(await tools()).toContain("start_session");
+  expect(await tools()).not.toContain("stop_session");
   const [grant] = (await hub.api("GET",grantPath,{bearer:pi.bearer})).json.items;
   expect(grant).toMatchObject({ oauth_client_id:clientId, created_via:"consent", scopes:["open"] });
   expect((await hub.api("DELETE",`${grantPath}/${grant.id}`,{bearer:other.bearer})).status).toBe(404);
   expect((await hub.api("DELETE",`${grantPath}/${grant.id}`,{bearer:pi.bearer})).status).toBe(204);
-  await failure(duet,"session_open",open,"forbidden");
+  await failure(duet,"start_session",open,"scope_missing",connector);
   expect((await approve(owner.token,"open")).status).toBe(200);
   await hub.expireOperatorGrant(grant.id);
-  await failure(duet,"session_open",open,"forbidden");
+  await failure(duet,"start_session",open,"scope_missing",connector);
   expect((await approve(owner.token,"open close speak read attach")).status).toBe(200);
+  expect(await tools()).toEqual(expect.arrayContaining(["start_session","steer_session","stop_session"]));
 });
 
-test("commands are owner and device bound; open result links hello and transcript/close use control items", async () => {
-  await failure(duet,"session_close",{session_id:foreign},"forbidden");
-  await failure(duet,"session_transcript",{session_id:foreign},"forbidden");
-  const {command_id:id} = await ok(duet,"session_open",open);
-  expect(await status(id)).toEqual({status:"queued"});
-  expect((await hub.api("GET","/device/commands",{bearer:other.bearer})).json.items).toEqual([]);
-  const queue = (await hub.api("GET","/device/commands",{bearer:pi.bearer})).json.items;
-  expect(queue).toHaveLength(1);
-  expect(queue[0]).toMatchObject({id,kind:"open",args:open,status:"running"});
-  const result = `/device/commands/${id}/result`;
-  const post = (bearer:string) => hub.api("POST",result,{bearer,body:{ok:true,terminal_handle:"terminal-1"}});
-  expect((await post(other.bearer)).status).toBe(404);
-  const wrongTenant = await fetch(`${hub.base}/api/arca${result}`,{method:"POST",headers:{Authorization:`Bearer ${pi.bearer}`,"X-Forwarded-Proto":"https","Content-Type":"application/json"},body:'{"ok":true}'});
-  expect(wrongTenant.status).toBe(404);
-  expect((await post(pi.bearer)).status).toBe(204);
+test("commands are owner and device bound; transcript and close reach the session as control items", async () => {
+  await failure(duet,"stop_session",{session:foreign},"not_your_session",connector);
+  await failure(duet,"read_session",{session:foreign,view:"transcript"},"not_your_session",connector);
   const launched = uuid();
-  await hello(pi,launched,"pi",{open_command_id:id});
-  expect(await status(id)).toMatchObject({status:"done",result:{session_id:launched,terminal_handle:"terminal-1"}});
-  const {command_id:readId} = await ok(duet,"session_transcript",{session_id:launched,limit:2});
-  const batch = await ok(pi,"read",{session_id:launched,cursor:""});
-  expect(batch.items).toEqual([{kind:"control",action:"transcript",id:readId,command_id:readId,limit:2,from_via:"oauth",from_owner_id:owner.id,from_self:true}]);
-  await ok(pi,"acknowledge",{session_id:launched,cursor:batch.cursor});
+  await hello(pi,launched,"pi");
+  expect((await hub.api("GET","/device/commands",{bearer:other.bearer})).json.items).toEqual([]);
+  // read_session waits for the session's answer: the session reads the
+  // control item and answers while the call is held.
+  const read = ok(duet,"read_session",{session:launched,view:"transcript"},connector);
+  let batch:any;
+  for (let i = 0; i < 50 && !batch?.items?.length; i++) {
+    batch = await ok(pi,"read_inbox",{},launched);
+    if (!batch.items.length) await Bun.sleep(100);
+  }
+  const readId = batch.items[0].id;
+  expect(batch.items).toEqual([{kind:"control",action:"transcript",id:readId,command_id:readId,limit:20,from_via:"oauth",from_owner_id:owner.id,from_self:true}]);
+  await ok(pi,"read_inbox",{cursor:batch.cursor},launched);
   const transcript = [{role:"assistant",at:new Date().toISOString(),text:"not in audit"}];
   await ok(pi,"command_result",{session_id:launched,command_id:readId,ok:true,transcript});
-  expect(await status(readId)).toMatchObject({status:"done",result:{transcript}});
-  const {command_id:closeId} = await ok(duet,"session_close",{session_id:launched});
-  expect((await ok(pi,"inbox",{session_id:launched})).items).toContainEqual({kind:"control",action:"close",id:closeId,command_id:closeId,from_via:"oauth",from_owner_id:owner.id,from_self:true});
-  // A repeated close is the close in flight, never a conflict with the heartbeat.
-  expect((await ok(duet,"session_close",{session_id:launched})).command_id).toBe(closeId);
+  expect((await read).items).toEqual([{role:"assistant",at:transcript[0].at,text:"not in audit"}]);
+  const {command_id:closeId} = await ok(duet,"stop_session",{session:launched},connector);
+  expect((await ok(pi,"read_inbox",{},launched)).items).toContainEqual({kind:"control",action:"close",id:closeId,command_id:closeId,from_via:"oauth",from_owner_id:owner.id,from_self:true});
+  // A repeated stop is idempotent: the session is already closing.
+  expect(await ok(duet,"stop_session",{session:launched},connector)).toMatchObject({closed:true,already:true});
   await ok(pi,"command_result",{command_id:closeId,ok:true});
   const audit = (await hub.api("GET","/me/operator-audit?limit=100",{bearer:pi.bearer})).json.items;
-  expect(audit).toContainEqual(expect.objectContaining({action:"session_close",ok:false,error_code:"forbidden",target_session:foreign}));
+  expect(audit).toContainEqual(expect.objectContaining({action:"stop_session",ok:false,error_code:"not_your_session"}));
   expect(JSON.stringify(audit)).not.toContain("not in audit");
-});
+}, 30_000);
 
-test("session_start queues a worktree and links the opened session back to the caller", async () => {
+test("start_session queues a worktree and links the opened session back to the caller", async () => {
   await hello(pi, desktop, "desktop", {features:["operator_open_project", "operator_open_worktree", "operator_open_origin"], mapped_projects:["contract"]});
-  const args = {project_id:"contract", prompt:"Review login", session_id:target};
-  await failure(pi, "session_start", {...args, worktree:{branch:"fix/../bad"}}, "invalid_request");
-  await failure(pi, "session_start", {...args, worktree:true, origin_session_id:foreign}, "forbidden");
-  const worktree = {branch:"fix/login", base:"main"};
-  // This caller drives the desktop side itself, so enqueue without waiting for hello.
-  const started = await ok(pi, "session_start", {...args, worktree, wait_s:0});
-  expect(started).toEqual({command_id:started.command_id, await_id:started.command_id, state:"queued"});
+  const args = {project:"contract", prompt:"Review login"};
+  await failure(pi, "start_session", {...args, worktree:true, branch:"fix/../bad"}, "invalid_request", target);
+  await failure(pi, "start_session", {...args, worktree:{branch:"x"}}, "invalid_request", target);
+  const started = await ok(pi, "start_session", {...args, worktree:true, branch:"fix/login"}, target);
   const {json} = await hub.api("GET", "/device/commands", {bearer:pi.bearer});
   expect(json.items).toContainEqual(expect.objectContaining({id:started.command_id, kind:"open", args:{
-    harness:"pi", project_id:"contract", prompt:"Review login", worktree, origin_session_id:target,
+    harness:"pi", project_id:"contract", prompt:"Review login", worktree:{branch:"fix/login"}, origin_session_id:target,
   }}));
   const launched = uuid(), ref = launched.slice(0,8);
   expect((await hello(pi, launched, "pi", {open_command_id:started.command_id})).session.origin_session_id).toBe(target);
-  expect((await ok(pi, "session_read", {session:ref})).session).toMatchObject({ref, origin_session_id:target});
-  expect((await ok(pi, "await", {ids:[started.await_id], session_id:target, timeout_s:0})).ready).toMatchObject([
+  expect((await ok(pi, "read_session", {session:ref}, target)).session).toMatchObject({ref, origin_session_id:target});
+  expect((await ok(pi, "wait_for", {ids:[started.await_id], timeout_s:0}, target)).ready).toMatchObject([
     {id:started.command_id, session:ref, session_id:launched, session_item:{ref, origin_session_id:target}},
   ]);
-});
+}, 30_000);
 
-test("sends to self carry operator provenance; inline and chunked files are protected", async () => {
-  const send = (extra:Record<string,unknown>) => ok(duet,"send",{session_id:connector,to:"@operator-owner",body:"operator sent",request_id:uuid(),...extra});
+test("old clients: send with files to the owner's own session keeps operator provenance (alias table)", async () => {
+  const send = (extra:Record<string,unknown>) => ok(duet,"send",{session_id:connector,to:"@operator-owner",project_id:"contract",body:"operator sent",request_id:uuid(),...extra});
   const inline = await send({attachments:[{name:"inline.txt",mime:"text/plain",data_base64:"eA=="}]});
   expect(inline.delivery.session_id).toBe(target);
   const bytes = Buffer.alloc(310 * 1024, 0x79);
@@ -139,6 +136,6 @@ test("sends to self carry operator provenance; inline and chunked files are prot
   const path = `/messages/${sent.id}/attachments/chunked.txt`;
   expect((await hub.api("GET",path,{bearer:pi.bearer})).text).toBe(bytes.toString());
   expect((await hub.api("GET",path,{bearer:other.bearer})).status).toBe(403);
-  const items = (await ok(pi,"inbox",{session_id:target})).items;
+  const items = (await ok(pi,"read_inbox",{},target)).items;
   expect(items).toContainEqual(expect.objectContaining({id:sent.id,from_via:"oauth",from_owner_id:owner.id}));
 });
