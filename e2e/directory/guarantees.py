@@ -136,10 +136,10 @@ class Person:
         finally:
             conn.close()
 
-    def mcp(self, name, args):
-        """One tools/call on mm's MCP (what Pi, Claude Code and Codex use)."""
-        reply = self.local('POST', '/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                                            'params': {'name': name, 'arguments': args}})
+    def mcp(self, name, args, session):
+        """One tools/call on mm's MCP (what Pi, Claude Code and Codex use), bound to a session."""
+        reply = self.local('POST', '/mcp?session=' + session, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                                               'params': {'name': name, 'arguments': args}})
         require('result' in reply, f'{name}: JSON-RPC error {reply}')
         result = reply['result']
         text = result['content'][0]['text'] if result.get('content') else 'null'
@@ -149,8 +149,8 @@ class Person:
             payload = text
         return bool(result.get('isError')), payload
 
-    def ok(self, name, args):
-        err, out = self.mcp(name, args)
+    def ok(self, name, args, session):
+        err, out = self.mcp(name, args, session)
         require(not err, f'{self.name} {name}: {out}')
         return out
 
@@ -467,7 +467,7 @@ def g1_local(h):
     a, b, c = (h.alice.open(h.folders['alice', 'personal'], f'G1 local {n}')[0] for n in ('A', 'B', 'C'))
     for sid in (a, b, c):
         h.alice.drain(sid)
-    sent = h.alice.ok('local_send', {'from_session_id': a, 'to_session_id': b, 'body': 'G1 ping'})
+    sent = h.alice.ok('send_message', {'to': b, 'body': 'G1 ping'}, a)
     got_b = h.alice.wait_item(b, 'G1 ping', 10)
     require(len(mentions(got_b, 'G1 ping')) == 1, f'B got the ping {len(mentions(got_b, "G1 ping"))} times: {got_b}')
     item = mentions(got_b, 'G1 ping')[0]
@@ -476,7 +476,7 @@ def g1_local(h):
     require(not mentions(again, 'G1 ping'), f'B got the ping again after ack: {again}')
     for other in (a, c):
         require(not mentions(h.alice.deliveries(other, 1)[0], 'G1 ping'), 'the ping reached a session it was not for')
-    h.alice.ok('local_send', {'from_session_id': b, 'to_session_id': a, 'body': 'G1 pong', 'reply_to': sent['id']})
+    h.alice.ok('send_message', {'to': a, 'body': 'G1 pong', 'reply_to': sent['id']}, b)
     got_a = h.alice.wait_item(a, 'G1 pong', 10)
     pong = mentions(got_a, 'G1 pong')
     require(len(pong) == 1 and pong[0]['raw']['from_session_id'] == b and pong[0]['raw'].get('reply_to') == sent['id'],
@@ -498,7 +498,7 @@ def g2_cross_person(h):
         p.drain(sid)
     # a2 had the latest human input: a reply that ignored the thread would go there.
     h.alice.local('PUT', '/v1/sessions/' + a2, {'busy': False, 'last_input_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}, expected=204)
-    out = h.alice.ok('send', {'session_id': a1, 'to': '@partner', 'body': 'G2 question for Bob', 'project_id': h.projects['alpha']})
+    out = h.alice.ok('send_message', {'to': '@partner', 'body': 'G2 question for Bob'}, a1)
     got = h.bob.wait_item(b_alpha, 'G2 question for Bob', 15)
     hits = mentions(got, 'G2 question for Bob')
     require(len(hits) == 1, f'Bob alpha got {len(hits)} copies: {out} {got}')
@@ -508,12 +508,12 @@ def g2_cross_person(h):
     require(not mentions(h.bob.deliveries(b_alpha, 2)[0], 'G2 question'), 'Bob alpha got it twice')
     # Bob answers in the thread. The id the model is shown in the label:
     shown = re.search(r'· id (\w+)$', item['label'])[1]
-    err, by_label = h.bob.mcp('send', {'session_id': b_alpha, 'to': '@founder', 'body': 'G2 answer by label id', 'reply_to': shown})
+    err, by_label = h.bob.mcp('send_message', {'to': '@founder', 'body': 'G2 answer by label id', 'reply_to': shown}, b_alpha)
     gaps.check(not err, f'reply_to=<the "id" printed in the label> ({shown}) is refused: {by_label}. The label shows the wake id '
                         f'(server/internal/megamind/omni_chat.go:1051 item["id"]=wake.Id; node/internal/labels/labels.go:37 prefers item["id"]), '
                         f'send.reply_to wants the message id (raw.reply_ref "{item["raw"].get("reply_ref")}")')
     message_id = item['raw']['reply_ref'].split(':', 1)[1]
-    h.bob.ok('send', {'session_id': b_alpha, 'to': '@founder', 'body': 'G2 answer from Bob', 'reply_to': message_id})
+    h.bob.ok('send_message', {'to': '@founder', 'body': 'G2 answer from Bob', 'reply_to': message_id}, b_alpha)
     got_a1 = h.alice.wait_item(a1, 'G2 answer from Bob', 15)
     answer = mentions(got_a1, 'G2 answer from Bob')
     require(len(answer) == 1, f'asking session got {len(answer)} answers: {got_a1}')
@@ -539,20 +539,20 @@ def g3_dead_target(h):
     notes = []
 
     # (a) A thread reply whose origin session ended goes to a live session of the same person and project at once.
-    h.alice.ok('send', {'session_id': asker, 'to': '@partner', 'body': 'G3a ping', 'project_id': alpha})
+    h.alice.ok('send_message', {'to': '@partner', 'body': 'G3a ping'}, asker)
     ping = mentions(h.bob.wait_item(bob, 'G3a ping'), 'G3a ping')
     require(ping, 'Bob never got G3a ping')
     # (b) An ask whose asking session ends before the answer.
-    ask = h.alice.ok('send', {'session_id': asker, 'to': '@partner', 'body': 'G3b question', 'project_id': alpha, 'ask': {'title': 'G3b'}})
-    ask_id = re.search(r'Sent (\w+)', ask)[1]
+    ask = h.alice.ok('send_message', {'to': '@partner', 'body': 'G3b question', 'ask': True}, asker)
+    ask_id = ask['id']
     require(mentions(h.bob.wait_item(bob, 'G3b question'), 'G3b question'), 'Bob never got the G3b ask')
     h.alice.close(asker)                      # mm sends bye: the session ended
-    h.bob.ok('send', {'session_id': bob, 'to': '@founder', 'body': 'G3a answer', 'reply_to': ping[0]['raw']['reply_ref'].split(':', 1)[1]})
+    h.bob.ok('send_message', {'to': '@founder', 'body': 'G3a answer', 'reply_to': ping[0]['raw']['reply_ref'].split(':', 1)[1]}, bob)
     got = h.alice.wait_item(heir, 'G3a answer', 15)
     require(len(mentions(got, 'G3a answer')) == 1, f'(a) thread reply to an ended origin did not reach the heir once: {got}')
     require(not mentions(h.alice.deliveries(doomed, 1)[0], 'G3a answer'), '(a) thread reply also reached another session')
     notes.append('(a) thread reply to ended origin -> live session of same person+project at once')
-    h.bob.ok('reply', {'session_id': bob, 'id': ask_id, 'status': 'done', 'result': 'G3b answer'})
+    h.bob.ok('reply_request', {'id': ask_id, 'status': 'done', 'result': 'G3b answer'}, bob)
     for held in h.bob.local('GET', '/v1/outbox')['items']:       # skip mm's 30 s hold (see G6)
         h.bob.local('POST', f'/v1/outbox/{held["id"]}/send')
 
@@ -561,8 +561,8 @@ def g3_dead_target(h):
     lonely = h.alice.open(h.folders['alice', 'beta'], 'G3 Alice beta only')[0]
     h.alice.close(doomed)
     h.alice.close(lonely)
-    sent_c = h.bob.ok('send', {'session_id': bob, 'to': doomed, 'body': 'G3c to an ended session'})
-    sent_d = h.bob.ok('send', {'session_id': bob, 'to': lonely, 'body': 'G3d to an ended session, no heir'})
+    sent_c = h.bob.ok('send_message', {'to': doomed, 'body': 'G3c to an ended session'}, bob)
+    sent_d = h.bob.ok('send_message', {'to': lonely, 'body': 'G3d to an ended session, no heir'}, bob)
     early = h.alice.deliveries(heir, 5)[0] + h.alice.deliveries(heir, 0)[0]
     require(not mentions(early, 'G3c'), 'G3c moved before the 1 h resume window (behaviour changed: update G3)')
     notes.append(f'(c,d) sender told "{sent_c}" / "{sent_d}" (no sign the session ended); held for a resume for 1 h '
@@ -596,7 +596,7 @@ def g3_dead_target(h):
     late = h.alice.wait_item(heir, 'G3b answer', 70)
     fresh = h.alice.open(h.folders['alice', 'alpha'], 'G3 Alice fresh')[0]
     late += h.alice.wait_item(fresh, 'G3b answer', 5)
-    status = h.alice.ok('status', {'session_id': heir})
+    status = h.alice.ok('get_status', {}, heir)
     in_status = 'G3b answer' in json.dumps(status)
     gaps.check(bool(mentions(late, 'G3b answer')),
                'an answer (reply to an ask) whose asking session ended is never delivered to any session, even after the 1 h '
@@ -622,38 +622,36 @@ def g4_isolation(h):
     # (a) Bob: the site, the hub and his mm.
     require(not any(s['session_id'] == personal for s in h.site_api(h.bob.browser, h.bob.token, 'GET', '/me/personal')['sessions']),
             'Bob sees Alice\'s personal session on the site')
-    err, out = h.bob.mcp('who', {'session_id': bob})
+    err, out = h.bob.mcp('list_sessions', {'where': 'company'}, bob)
     require(not err and personal not in json.dumps(out), 'Bob\'s who lists Alice\'s personal session')
-    err, out = h.bob.mcp('send', {'session_id': bob, 'to': personal, 'body': 'G4 Bob into personal'})
+    err, out = h.bob.mcp('send_message', {'to': personal, 'body': 'G4 Bob into personal'}, bob)
     require(err and out['error']['code'] == 'not_found', f'Bob could address Alice\'s personal session: {out}')
-    err, out = h.bob.mcp('local_send', {'from_session_id': bob, 'to_session_id': personal, 'body': 'G4 Bob local'})
-    require(err, f'Bob\'s mm reached Alice\'s personal session: {out}')
     status, _, out = h.bob.browser.request('POST', h.site + '/api/me/personal/commands', (404,), token=h.bob.token,
                                             body={'kind': 'read', 'session_id': personal})
     require(out.get('error') == 'unknown_session', f'Bob queued a command on Alice\'s personal session: {out}')
     # (b) Carol, a member of another company only.
     require(set(h.carol.companies()) == {OTHER}, 'Carol\'s mm has a company she is not in')
     status = h.client().request('POST', h.hubs[CO] + base.PREFIXES[CO] + '/mcp', None, token=h.carol.bearer[OTHER],
-                                body={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'who', 'arguments': {}}})[0]
+                                body={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'list_sessions', 'arguments': {}}})[0]
     require(status in base.DENIED, f'Carol\'s credential was accepted by {CO}: HTTP {status}')
-    err, out = h.carol.mcp('who', {'session_id': carol})
+    err, out = h.carol.mcp('list_sessions', {'where': 'company'}, carol)
     require(not err and alice_co not in json.dumps(out) and bob not in json.dumps(out), 'Carol sees sessions of the other company')
     for to in (alice_co, '@partner'):
-        err, out = h.carol.mcp('send', {'session_id': carol, 'to': to, 'body': 'G4 Carol leak'})
+        err, out = h.carol.mcp('send_message', {'to': to, 'body': 'G4 Carol leak'}, carol)
         require(err and out['error']['code'] == 'not_found', f'Carol could address {to}: {out}')
-    err, out = h.carol.mcp('send', {'session_id': carol, 'to': alice_co, 'body': 'G4 Carol leak', 'company': CO})
+    err, out = h.carol.mcp('send_message', {'to': alice_co, 'body': 'G4 Carol leak', 'company': CO}, carol)
     require(err, f'Carol could pick {CO}: {out}')
     # (c) A readonly member (role set on the hub: the site only has owner and creator, control/directory.go:63).
     dana_device, dana_user = h.exchange(h.dana.browser, h.dana.token, CO, 'creator')
     h.superuser_patch(CO, 'users', dana_user, {'role': 'readonly'})
     tool = lambda name, args: h.client().request('POST', h.hubs[CO] + base.PREFIXES[CO] + '/mcp', None, token=dana_device, body={
         'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}})
-    st, _, who = tool('who', {})
+    st, _, who = tool('list_sessions', {})
     require(st == 200 and not who['result'].get('isError'), f'readonly cannot read who: {who}')
     refused = {}
     for name, args in (('hello', {'session_id': str(uuid.uuid4()), 'label': 'Dana readonly', 'harness': 'pi', 'project_id': h.projects['alpha']}),
-                       ('send', {'to': '@founder', 'body': 'G4 readonly write'}),
-                       ('send', {'to': alice_co, 'body': 'G4 readonly write'})):
+                       ('send_message', {'to': '@founder', 'body': 'G4 readonly write'}),
+                       ('send_message', {'to': alice_co, 'body': 'G4 readonly write'})):
         st, _, out = tool(name, args)
         refused[name + ' ' + args.get('to', '')] = (st, out.get('result', {}).get('isError'), out.get('result', {}).get('content', [{}])[0].get('text', '')[:120])
         require(st in base.DENIED or out.get('result', {}).get('isError'), f'readonly {name} was accepted: {out}')
@@ -677,13 +675,13 @@ def g5_acting_as_me(h):
     names = h.broker_tools(token)
     call = lambda name, **args: h.broker_call(token, name, args)
     # Sees all of Alice's sessions.
-    err, who = call('who')
+    err, who = call('list_sessions')
     require(not err and alice_co in who, f'Duet who misses Alice\'s company session: {who[:400]}')
     until(lambda: personal in call('pessoal_sessoes')[1], 'Duet sees Alice\'s personal session', 30)
     err, mine = call('pessoal_sessoes')
     require(not err and bob_personal not in mine, f'Duet lists Bob\'s personal session: {mine[:300]}')
     # Speaks as Alice, into her company session ...
-    err, out = call('send', to=f'{CO}:{alice_co}', body='G5 from my Duet (company)')
+    err, out = call('send_message', to=alice_co, body='G5 from my Duet (company)', empresa=CO)
     require(not err, f'Duet send to own company session: {out}')
     got = mentions(h.alice.wait_item(alice_co, 'G5 from my Duet (company)'), 'G5 from my Duet (company)')
     require(len(got) == 1, f'company session got {len(got)} copies')
@@ -700,10 +698,10 @@ def g5_acting_as_me(h):
     require(len(got_p) == 1, f'personal session got {len(got_p)} copies')
     # Cannot touch Bob.
     touched = {}
-    err, own = call('session_transcript', session_id=f'{CO}:{alice_co}')
-    touched['session_transcript (own, control)'] = ('refused: ' if err else 'allowed: ') + own[:80]
-    for name, args in (('session_transcript', {'session_id': f'{CO}:{bob}'}),
-                       ('session_close', {'session_id': f'{CO}:{bob}'}),
+    err, own = call('read_session', session=alice_co, view='history', empresa=CO)
+    touched['read_session (own, control)'] = ('refused: ' if err else 'allowed: ') + own[:80]
+    for name, args in (('read_session', {'session': bob, 'view': 'transcript', 'empresa': CO}),
+                       ('stop_session', {'session': bob, 'empresa': CO}),
                        ('pessoal_enviar', {'session_id': bob_personal, 'text': 'G5 into Bob personal'}),
                        ('pessoal_ler', {'session_id': bob_personal})):
         if name not in names:
@@ -727,10 +725,10 @@ def g6_one_call_answer(h):
     b = h.bob.open(h.folders['bob', 'alpha'], 'G6 Bob')[0]
     h.alice.drain(a), h.bob.drain(b)
     # (a) A session answers through mm: one reply call.
-    ask = h.alice.ok('send', {'session_id': a, 'to': '@partner', 'body': 'G6 what is 2+2?', 'project_id': alpha, 'ask': {'title': 'G6 sum'}})
-    ask_id = re.search(r'Sent (\w+)', ask)[1]
+    ask = h.alice.ok('send_message', {'to': '@partner', 'body': 'G6 what is 2+2?', 'ask': True}, a)
+    ask_id = ask['id']
     require(mentions(h.bob.wait_item(b, 'G6 what is 2+2?'), 'G6 what'), 'Bob never got the ask')
-    answered = h.bob.ok('reply', {'session_id': b, 'id': ask_id, 'status': 'done', 'result': 'G6 four'})
+    answered = h.bob.ok('reply_request', {'id': ask_id, 'status': 'done', 'result': 'G6 four'}, b)
     started = time.monotonic()
     got = mentions(h.alice.wait_item(a, 'G6 four', 45), 'G6 four')
     took = time.monotonic() - started
@@ -741,10 +739,10 @@ def g6_one_call_answer(h):
     # (b) Alice answers a question for her with her Duet (the hub directly): one reply call.
     a_any = h.alice.open(h.folders['alice', 'alpha'], 'G6 Alice receiver')[0]
     h.alice.drain(a_any)
-    q = h.bob.ok('send', {'session_id': b, 'to': '@founder', 'body': 'G6 Duet question', 'project_id': alpha, 'ask': {'title': 'G6 duet'}})
-    q_id = re.search(r'Sent (\w+)', q)[1]
+    q = h.bob.ok('send_message', {'to': '@founder', 'body': 'G6 Duet question', 'ask': True}, b)
+    q_id = q['id']
     token = h.duet_login(h.alice, CO) if not hasattr(h, '_duet') else h._duet
-    err, out = h.broker_call(token, 'reply', {'id': f'{CO}:{q_id}', 'status': 'done', 'result': 'G6 answered by Duet'})
+    err, out = h.broker_call(token, 'reply_request', {'id': q_id, 'status': 'done', 'result': 'G6 answered by Duet', 'empresa': CO})
     gaps.check(not err, f'the Duet (hub, no mm outbox) needs two calls: reply done on a "sent" ask -> {out[:200]}; '
                         'transitions sent -> accepted|declined only (server/internal/megamind/omni_store.go:1204, enforced in '
                         'omni_user_requests.go:125). mm hides it by sending accepted then done (node/internal/engine/outbox.go:613-643)')
