@@ -32,10 +32,10 @@ func TestOmniPersonRequestGoesToProjectSession(t *testing.T) {
 	a.tool(t, gabriel, "bye", map[string]any{"session_id": omniUUIDn(301), "summary": "done"})
 	gab, err := a.app.FindFirstRecordByFilter("users", "email = 'gabriel@example.com'")
 	require.NoError(t, err)
-	req := a.tool(t, bernardo, "request_create", map[string]any{"from_session": sessionOne, "to": "actor:pb:" + gab.Id, "title": "Review the sushi menu", "body": "Please check", "request_id": requestIDOne})
+	req := a.tool(t, bernardo, "delegate_task", map[string]any{"session_id": sessionOne, "to": "actor:pb:" + gab.Id, "title": "Review the sushi menu", "body": "Please check", "request_id": requestIDOne})
 	require.NotEmpty(t, req["id"])
 	read := func(id string) map[string]any {
-		return a.tool(t, gabriel, "read", map[string]any{"session_id": id, "cursor": ""})
+		return a.tool(t, gabriel, "read_inbox", map[string]any{"session_id": id})
 	}
 	other := read(chatSessionEnzoNew)
 	require.Empty(t, other["items"], "a session doing other work must not get it")
@@ -60,15 +60,17 @@ func TestOmniPersonRequestGoesToProjectSession(t *testing.T) {
 	require.Equal(t, "Review the sushi menu", item["title"])
 	require.Equal(t, true, item["reply_awaited"])
 	require.Empty(t, read(chatSessionEnzoNew)["waiting_for_project"], "no notice once a sushi session is live")
-	a.tool(t, gabriel, "acknowledge", map[string]any{"session_id": sessionTwo, "cursor": got["cursor"]})
+	a.tool(t, gabriel, "read_inbox", map[string]any{"session_id": sessionTwo, "cursor": got["cursor"]})
 	require.Empty(t, read(sessionTwo)["items"])
 
-	// A project Gabriel never worked in holds nothing back: the usual
-	// election (latest input) takes it.
-	finance := a.tool(t, bernardo, "request_create", map[string]any{"from_session": sessionOne, "to": "actor:pb:" + gab.Id, "project_id": "finance", "title": "Quick question", "body": "?", "request_id": requestIDTwo})
-	items = read(chatSessionEnzoNew)["items"].([]any)
-	require.Len(t, items, 1)
-	require.Equal(t, finance["id"], items[0].(map[string]any)["id"])
+	// A project Gabriel never worked in is no exception: the item waits for
+	// a finance session, never the latest input elsewhere.
+	finance := a.tool(t, bernardo, "delegate_task", map[string]any{"session_id": sessionOne, "to": "actor:pb:" + gab.Id, "project": "finance", "title": "Quick question", "body": "?", "request_id": requestIDTwo})
+	require.Empty(t, read(chatSessionEnzoNew)["items"])
+	pending, err := a.app.FindRecordById("mm_requests", finance["id"].(string))
+	require.NoError(t, err)
+	require.Equal(t, "finance", pending.GetString("project"))
+	require.True(t, pending.GetDateTime("acked_at").IsZero())
 }
 
 // Item 5: the hub refuses credentials in every write, whatever the client

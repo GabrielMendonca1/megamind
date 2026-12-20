@@ -26,7 +26,7 @@ func omniUserRequestsSetup(t *testing.T) (*omniTestAPI, string, string, string) 
 
 func omniUserRequestCreate(t *testing.T, a *omniTestAPI, token, session, to string, n int) map[string]any {
 	t.Helper()
-	return a.tool(t, token, "request_create", map[string]any{"from_session": session, "to": to, "title": "User request", "body": "Please review", "request_id": omniUUIDn(n)})
+	return a.tool(t, token, "delegate_task", map[string]any{"session_id": session, "to": to, "title": "User request", "body": "Please review", "request_id": omniUUIDn(n)})
 }
 
 func TestOmniUserRequestHumanReply(t *testing.T) {

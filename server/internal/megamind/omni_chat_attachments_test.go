@@ -129,6 +129,7 @@ func TestOmniChatAttachmentsPost(t *testing.T) {
 // other side of a DM may read the file, a partner outside the DM may not, and
 // the expiry sweep removes the stored files with the message.
 func TestOmniChatAttachmentDownload(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
 	a.tool(t, credential, "hello", map[string]any{
@@ -179,7 +180,7 @@ func TestOmniChatAttachmentDownload(t *testing.T) {
 	megamind.OmniExpireForTest(a.app)
 	require.Equal(t, 404, a.request("GET", path, a.token, nil).Code)
 	require.Equal(t, 200, a.request("GET", path, enzoToken, nil).Code)
-	omniHello(t, a, enzoDevice, map[string]any{"session_id": sessionTwo, "label": "Recipient", "inbox_pin": true})
+	omniHello(t, a, enzoDevice, map[string]any{"session_id": sessionTwo, "label": "Recipient", "inbox_pin": true, "agent_protocol": "v7", "project_id": nil})
 	batch := a.tool(t, enzoDevice, "read", map[string]any{"session_id": sessionTwo, "cursor": ""})
 	require.Len(t, batch["items"], 1)
 	a.tool(t, enzoDevice, "acknowledge", map[string]any{"session_id": sessionTwo, "cursor": batch["cursor"]})

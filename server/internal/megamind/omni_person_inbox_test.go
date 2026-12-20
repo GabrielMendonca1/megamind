@@ -16,7 +16,7 @@ func TestOmniPersonInboxReplyElection(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		name := "live origin wins"
 		if closed {
-			name = "closed origin falls back across projects"
+			name = "closed origin: the person's session of the reply's project"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
@@ -34,25 +34,27 @@ func TestOmniPersonInboxReplyElection(t *testing.T) {
 			// Send the root to Danilo's actor address, using his session's owner.
 			sender, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionOne})
 			require.NoError(t, err)
-			root := a.tool(t, gabriel, "send", map[string]any{"session_id": x, "to": "actor:pb:" + sender.GetString("owner"), "body": "Question from P1", "hold_when_offline": true, "request_id": requestIDOne})
+			root := a.tool(t, gabriel, "send_message", map[string]any{"session_id": x, "to": "actor:pb:" + sender.GetString("owner"), "body": "Question from P1", "request_id": requestIDOne})
 			if closed {
 				a.tool(t, gabriel, "bye", map[string]any{"session_id": x, "summary": "Closed origin"})
 			}
-			reply := a.tool(t, danilo, "send", map[string]any{"session_id": sessionOne, "to": "@gabriel", "reply_to": root["id"], "body": "Answer from P2", "request_id": requestIDTwo})
-			winner := x
+			reply := a.tool(t, danilo, "send_message", map[string]any{"session_id": sessionOne, "to": "@gabriel", "reply_to": root["id"], "body": "Answer from P2", "request_id": requestIDTwo})
+			winner, loser := x, y
 			if closed {
-				winner = z
+				// The ended origin cannot take it: the item is the person's,
+				// in its own project (p2), never the latest input elsewhere.
+				winner, loser = y, z
 			}
 			read := func(id string) map[string]any {
-				return a.tool(t, gabriel, "read", map[string]any{"session_id": id, "cursor": ""})
+				return a.tool(t, gabriel, "read_inbox", map[string]any{"session_id": id})
 			}
-			require.Empty(t, read(y)["items"], "the matching project must not get the reply")
+			require.Empty(t, read(loser)["items"], "only one session gets the reply")
 			batch := read(winner)
 			require.Len(t, batch["items"], 1)
 			require.Equal(t, "chat:"+reply["id"].(string), batch["items"].([]any)[0].(map[string]any)["reply_ref"])
-			hello(gabriel, y, "p2", 0)
-			require.Empty(t, read(y)["items"], "a second session cannot take an offered item")
-			a.tool(t, gabriel, "acknowledge", map[string]any{"session_id": winner, "cursor": batch["cursor"]})
+			hello(gabriel, loser, "p2", 0)
+			require.Empty(t, read(loser)["items"], "a second session cannot take an offered item")
+			a.tool(t, gabriel, "read_inbox", map[string]any{"session_id": winner, "cursor": batch["cursor"]})
 			require.Empty(t, read(winner)["items"])
 		})
 	}
@@ -79,15 +81,17 @@ func TestOmniPersonInboxVirginHomeDoesNotWin(t *testing.T) {
 	t.Setenv("MEGAMIND_INBOX_HOME_OMNI", fmt.Sprintf(`{%q:"/Users/biel/Biel"}`, owner.Id))
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
 	read := func(id string) []any {
-		return a.tool(t, receiver, "read", map[string]any{"session_id": id, "cursor": ""})["items"].([]any)
+		return a.tool(t, receiver, "read_inbox", map[string]any{"session_id": id})["items"].([]any)
 	}
-	// The person is working in another session; a fresh home session opens later.
+	// The person is working in another project; a fresh home session opens
+	// later. An item of the sender's project goes to neither: it waits for
+	// a session of that project.
 	omniHello(t, a, receiver, map[string]any{"session_id": chatSessionEnzoNew, "label": "Working elsewhere", "project_id": "other", "agent_protocol": "v7", "last_input_at": "2026-01-01T00:00:00Z"})
 	omniHello(t, a, receiver, map[string]any{"session_id": sessionTwo, "label": "Virgin home", "last_input_at": nil, "cwd": "/Users/biel/Biel", "project_id": "Biel", "agent_protocol": "v7"})
-	sent := a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@virgin", "body": "Report", "request_id": requestIDOne})
-	require.Equal(t, chatSessionEnzoNew, sent["delivery"].(map[string]any)["session_id"])
+	sent := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@virgin", "body": "Report", "request_id": requestIDOne})
+	require.Equal(t, true, sent["held"])
 	require.Empty(t, read(sessionTwo))
-	require.Len(t, read(chatSessionEnzoNew), 1)
+	require.Empty(t, read(chatSessionEnzoNew))
 }
 
 // With no other live session, a session without input yet still receives

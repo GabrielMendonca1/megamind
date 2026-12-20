@@ -11,8 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A live session receives person requests across projects. Only an offline
-// recipient needs the desktop to start an Agent in the requested workspace.
+// A person request about a project goes to the person's session in that
+// project. With none, the desktop starts an Agent there at once: a live
+// session in another project never stands in.
 func TestOmniInboxCrossProjectDeliveryAndOfflineSpawn(t *testing.T) {
 	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
@@ -47,7 +48,7 @@ func TestOmniInboxCrossProjectDeliveryAndOfflineSpawn(t *testing.T) {
 		return out
 	}
 	readRefs := func(token, session string) []string {
-		batch := a.tool(t, token, "read", map[string]any{"session_id": session, "cursor": ""})
+		batch := a.tool(t, token, "read_inbox", map[string]any{"session_id": session})
 		refs := []string{}
 		for _, item := range batch["items"].([]any) {
 			if ref, ok := item.(map[string]any)["reply_ref"].(string); ok {
@@ -58,19 +59,19 @@ func TestOmniInboxCrossProjectDeliveryAndOfflineSpawn(t *testing.T) {
 	}
 
 	live := omniUserRequestCreate(t, a, sender, senderSession, "@spawn-target", 1)["id"].(string)
-	require.Empty(t, commands(), "a live session in another project suppresses spawning")
-	// A request about mainframe does not go to the session working in
-	// another project; it stays held and that session only lists it.
+	opened := commands()
+	require.Len(t, opened, 1, "a live session in another project never stands in")
+	require.Equal(t, map[string]any{"harness": "pi", "cwd": "/w/mainframe", "title": "Megamind: User request", "inbox_project": "mainframe", "inbox_item": live}, opened[0])
+	// The request does not go to the session working in another project; it
+	// stays held and that session only lists it.
 	require.Empty(t, readRefs(receiver, other))
-	batch := a.tool(t, receiver, "read", map[string]any{"session_id": other, "cursor": ""})
+	batch := a.tool(t, receiver, "read_inbox", map[string]any{"session_id": other})
 	require.Len(t, batch["waiting_for_project"], 1)
 	require.Equal(t, live, batch["waiting_for_project"].([]any)[0].(map[string]any)["id"])
 	a.tool(t, receiver, "bye", map[string]any{"session_id": other, "summary": "Other project closed"})
 	first := omniUserRequestCreate(t, a, sender, senderSession, "@spawn-target", 2)["id"].(string)
 	second := omniUserRequestCreate(t, a, sender, senderSession, "@spawn-target", 3)["id"].(string)
-	opened := commands()
-	require.Len(t, opened, 1, "one Agent per person and project")
-	require.Equal(t, map[string]any{"harness": "pi", "cwd": "/w/mainframe", "title": "Megamind: User request", "inbox_project": "mainframe", "inbox_item": first}, opened[0])
+	require.Len(t, commands(), 1, "one Agent per person and project")
 
 	// The app runs the command and the new Agent says hello with it.
 	polled := omniJSON(t, a.request("GET", "/api/omni/device/commands", receiver, nil), 200)["items"].([]any)
@@ -86,14 +87,15 @@ func TestOmniInboxCrossProjectDeliveryAndOfflineSpawn(t *testing.T) {
 	a.tool(t, receiver, "bye", map[string]any{"session_id": spawned, "summary": "Spawned session closed"})
 	_, err := a.app.DB().NewQuery("UPDATE mm_agents SET project = 'unscoped' WHERE session_id = {:s}").Bind(dbx.Params{"s": senderSession}).Execute()
 	require.NoError(t, err)
-	third := omniUserRequestCreate(t, a, sender, senderSession, "@spawn-target", 4)["id"].(string)
+	// A sender without a project names the person's home.
+	third := a.tool(t, sender, "delegate_task", map[string]any{"session_id": senderSession, "to": "@spawn-target", "project": "home", "title": "User request", "body": "Please review", "request_id": omniUUIDn(4)})["id"].(string)
 	opened = commands()
 	require.Len(t, opened, 2)
 	require.Equal(t, home, opened[1]["cwd"])
 	require.Equal(t, "home", opened[1]["inbox_project"])
 	require.Equal(t, third, opened[1]["inbox_item"])
 	require.NotContains(t, readRefs(receiver, spawned), "request:"+third)
-	omniHello(t, a, receiver, map[string]any{"session_id": homeSession, "label": "Home session", "project_id": "Home", "cwd": home, "agent_protocol": "v7"})
+	omniHello(t, a, receiver, map[string]any{"session_id": homeSession, "label": "Home session", "project_id": nil, "cwd": home, "agent_protocol": "v7"})
 	require.Contains(t, readRefs(receiver, homeSession), "request:"+third)
 }
 
@@ -126,7 +128,7 @@ func TestDirectoryInboxOpenV2(t *testing.T) {
 	senderSession, desktopSession, pi := omniUUIDn(400), omniUUIDn(401), omniUUIDn(402)
 	omniHello(t, a, sender, map[string]any{"session_id": senderSession, "label": "Sender session", "project_id": "project.one"})
 	advertise := func(features []string) {
-		omniHello(t, a, desktop, map[string]any{"session_id": desktopSession, "label": "Desktop session", "harness": "desktop", "features": features})
+		omniHello(t, a, desktop, map[string]any{"session_id": desktopSession, "label": "Desktop session", "harness": "desktop", "features": features, "mapped_projects": []any{"project.one"}})
 	}
 	advertise([]string{"inbox_open_v2"})
 	poll := func() []any {
@@ -150,7 +152,7 @@ func TestDirectoryInboxOpenV2(t *testing.T) {
 	require.Equal(t, "conflict", a.toolError(t, desktop, "hello", wrong))
 	omniHello(t, a, desktop, hello)
 	omniHello(t, a, desktop, hello) // idempotent hello retry
-	batch := a.tool(t, desktop, "read", map[string]any{"session_id": pi, "cursor": ""})
+	batch := a.tool(t, desktop, "read_inbox", map[string]any{"session_id": pi})
 	refs := []string{}
 	for _, row := range batch["items"].([]any) {
 		if ref, ok := row.(map[string]any)["reply_ref"].(string); ok {
@@ -162,11 +164,11 @@ func TestDirectoryInboxOpenV2(t *testing.T) {
 	prefs := map[string]any{"auto_open": "off", "home_set": true, "os": "win32"}
 	omniJSON(t, a.request("PUT", "/api/omni/me/device-prefs", desktop, prefs), 200)
 	omniHello(t, a, sender, map[string]any{"session_id": senderSession, "label": "Sender session", "project_id": "unscoped"})
-	omniUserRequestCreate(t, a, sender, senderSession, "@spawn-v2", 413)
+	a.tool(t, sender, "delegate_task", map[string]any{"session_id": senderSession, "to": "@spawn-v2", "project": "home", "title": "User request", "body": "Please review", "request_id": omniUUIDn(413)})
 	require.Empty(t, poll())
 	prefs["auto_open"] = "all"
 	omniJSON(t, a.request("PUT", "/api/omni/me/device-prefs", desktop, prefs), 200)
-	omniUserRequestCreate(t, a, sender, senderSession, "@spawn-v2", 414)
+	a.tool(t, sender, "delegate_task", map[string]any{"session_id": senderSession, "to": "@spawn-v2", "project": "home", "title": "User request", "body": "Please review", "request_id": omniUUIDn(414)})
 	home := poll()
 	require.Len(t, home, 1)
 	command := home[0].(map[string]any)
