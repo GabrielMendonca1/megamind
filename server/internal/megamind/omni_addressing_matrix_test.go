@@ -37,11 +37,11 @@ func matrixSession(t *testing.T, a *omniTestAPI, token, id, project string, extr
 func matrixInbox(t *testing.T, a *omniTestAPI, token, session string) []string {
 	t.Helper()
 	out := []string{}
-	got := a.tool(t, token, "read", map[string]any{"session_id": session, "cursor": ""})
+	got := a.tool(t, token, "read_inbox", map[string]any{"session_id": session})
 	defer func() {
-		// Acknowledge, so the next read shows only what came after.
+		// Hand the page back, so the next read shows only what came after.
 		if cursor, _ := got["cursor"].(string); cursor != "" && len(got["items"].([]any)) > 0 {
-			a.tool(t, token, "acknowledge", map[string]any{"session_id": session, "cursor": cursor})
+			a.tool(t, token, "read_inbox", map[string]any{"session_id": session, "cursor": cursor})
 		}
 	}()
 	for _, raw := range got["items"].([]any) {

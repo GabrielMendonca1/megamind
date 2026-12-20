@@ -4,12 +4,15 @@ package megamind_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -429,4 +432,148 @@ func TestAnswerToEndedAskerReachesHeir(t *testing.T) {
 	r, err := a.app.FindRecordById("mm_requests", ask["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, heir, r.GetString("from_session"))
+}
+
+// A reply to an ended origin: within the hour it waits at the origin's
+// address; after it, with no heir in the project, it still waits (never a
+// session of another project) and the desktop mapping the project is asked
+// to open one, which then gets them all; with an heir live it goes there; a
+// message to the ended id says where it went; an MCP identity is no
+// recipient: its replies go to the owner's session in the project.
+// (TestAddressingReplyToEndedOrigin)
+func TestPortedReplyToEndedOrigin(t *testing.T) {
+	strictAddressing(t)
+	a := newOmniTestAPI(t)
+	gabriel, _ := a.enroll(t)
+	_, _, enzo := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
+	origin, heir, other, e := omniUUIDn(530), omniUUIDn(531), omniUUIDn(532), omniUUIDn(533)
+	desk, opened := omniUUIDn(534), omniUUIDn(535)
+	matrixSession(t, a, gabriel, origin, "x", nil)
+	matrixSession(t, a, gabriel, other, "y", map[string]any{"last_input_at": matrixInput(0)})
+	matrixSession(t, a, enzo, e, "x", nil)
+	ask := func(n int) string {
+		return a.send(t, gabriel, origin, map[string]any{"to": e, "body": "Check it", "request_id": omniUUIDn(600 + n)})["id"].(string)
+	}
+	reply := func(root string, n int) string {
+		return a.send(t, enzo, e, map[string]any{"to": origin, "reply_to": root, "body": "Checked", "request_id": omniUUIDn(700 + n)})["id"].(string)
+	}
+	r1, r2, r3 := ask(1), ask(2), ask(3)
+	a.tool(t, gabriel, "bye", map[string]any{"session_id": origin, "summary": "Done"})
+	omniChatAge(t, a, origin, 30*time.Minute)
+	early := reply(r1, 1)
+	_, to := matrixStored(t, a, "mm_messages", early)
+	require.Equal(t, origin, to)
+	omniChatAge(t, a, origin, 2*time.Hour)
+	omniHello(t, a, gabriel, map[string]any{"session_id": desk, "label": "Gabriel desktop", "harness": "desktop", "features": []string{"inbox_open_v2"}, "mapped_projects": []string{"x", "y"}})
+	late := reply(r2, 2)
+	kind, to := matrixStored(t, a, "mm_messages", late)
+	require.Equal(t, "session", kind)
+	require.Equal(t, origin, to)
+	require.Empty(t, matrixInbox(t, a, gabriel, other))
+	commands := matrixCommands(t, a, gabriel)
+	require.Len(t, commands, 1)
+	require.Equal(t, "project:x", commands[0]["args"].(map[string]any)["target"])
+	omniHello(t, a, gabriel, map[string]any{"session_id": opened, "label": "Opened in x", "harness": "pi", "project_id": "x", "agent_protocol": "v7", "spawn_command": commands[0]["id"], "last_input_at": nil})
+	require.ElementsMatch(t, []string{early, late}, matrixInbox(t, a, gabriel, opened))
+	require.Empty(t, matrixInbox(t, a, gabriel, other))
+	matrixSession(t, a, gabriel, heir, "x", map[string]any{"last_input_at": matrixInput(0)})
+	direct := reply(r3, 3)
+	_, to = matrixStored(t, a, "mm_messages", direct)
+	require.Contains(t, []string{heir, opened}, to)
+	require.NotEqual(t, other, to)
+	explicit := a.send(t, enzo, e, map[string]any{"to": origin, "body": "to the ended id", "request_id": omniUUIDn(802)})
+	require.Equal(t, false, explicit["held"])
+	require.Len(t, woke(explicit), 1)
+	require.Contains(t, []string{heir, opened}, woke(explicit)[0])
+	mcp := omniUUIDn(536)
+	base, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": heir})
+	require.NoError(t, err)
+	identity := core.NewRecord(base.Collection())
+	for _, field := range []string{"owner", "device", "owner_name", "registered_at"} {
+		identity.Set(field, base.Get(field))
+	}
+	identity.Set("session_id", mcp)
+	identity.Set("harness", "mcp")
+	identity.Set("label", "Personal agent")
+	identity.Set("project", "x")
+	identity.Set("last_seen", time.Now())
+	require.NoError(t, a.app.Save(identity))
+	root := a.send(t, gabriel, heir, map[string]any{"to": e, "body": "from the MCP identity", "request_id": omniUUIDn(801)})
+	_, err = a.app.DB().NewQuery("UPDATE mm_messages SET from_session = {:m} WHERE id = {:id}").Bind(dbx.Params{"m": mcp, "id": root["id"]}).Execute()
+	require.NoError(t, err)
+	m := a.send(t, enzo, e, map[string]any{"to": "@omni-user", "reply_to": root["id"], "body": "to the MCP identity", "request_id": omniUUIDn(800)})
+	_, to = matrixStored(t, a, "mm_messages", m["id"].(string))
+	require.Contains(t, []string{heir, opened}, to)
+}
+
+// Fifty answers read and handed back page by page, all acknowledged, none
+// twice. (TestOmniConfirmedReadAcknowledgesFullBatchOfUpdates)
+func TestPortedReceiptAcknowledgesEveryPage(t *testing.T) {
+	a := newOmniTestAPI(t)
+	one, _ := a.enroll(t)
+	two, _ := a.enrollLabeled(t, "Second device")
+	omniHello(t, a, one, map[string]any{"session_id": sessionOne, "label": "First session"})
+	omniHello(t, a, two, map[string]any{"session_id": sessionTwo, "label": "Second session"})
+	for i := range 50 {
+		id := a.delegate(t, one, sessionOne, map[string]any{"to": sessionTwo, "title": "Task", "body": "Work", "request_id": fmt.Sprintf("c0ffee00-dead-4bee-8fed-%012d", i)})["id"]
+		a.tool(t, two, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"})
+		a.tool(t, two, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "in_progress"})
+	}
+	seen := map[string]bool{}
+	page := a.inbox(t, one, sessionOne)
+	for len(pageItems(page)) > 0 {
+		for _, item := range pageItems(page) {
+			require.False(t, seen[item["id"].(string)], "read twice")
+			seen[item["id"].(string)] = true
+		}
+		page = a.receipt(t, one, sessionOne, page)
+	}
+	require.Len(t, seen, 50)
+	require.Empty(t, pageItems(a.inbox(t, one, sessionOne)))
+	var left int
+	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM mm_requests WHERE from_session = {:s} AND notified_status != status").Bind(dbx.Params{"s": sessionOne}).Row(&left))
+	require.Zero(t, left)
+}
+
+// The asker cancels its ask (never the recipient, and the asker never
+// answers it); the cancel reaches its status, events and wait_for; a
+// second cancel conflicts; a refused transition lists what is allowed.
+// (TestOmniRequestSenderCancels)
+func TestPortedRequestSenderCancels(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	a := newOmniTestAPI(t)
+	owner, _ := a.enroll(t)
+	_, _, partner := omniChatPartner(t, a, "cancel-partner@example.com", "partner", "Partner laptop")
+	mine, theirs := uuid.NewString(), uuid.NewString()
+	omniHello(t, a, owner, map[string]any{"session_id": mine, "label": "Owner main", "project_id": "mainframe"})
+	omniHello(t, a, partner, map[string]any{"session_id": theirs, "label": "Partner worker", "project_id": "mainframe"})
+	create := func() string {
+		return a.delegate(t, owner, mine, map[string]any{"to": theirs, "title": "Fix", "body": "Please fix", "request_id": uuid.NewString()})["id"].(string)
+	}
+	id := create()
+	f := a.toolFailure(t, partner, "reply_request", map[string]any{"session_id": theirs, "id": id, "status": "cancelled"})
+	require.Equal(t, "forbidden", f["code"])
+	f = a.toolFailure(t, owner, "reply_request", map[string]any{"session_id": mine, "id": id, "status": "done", "result": "x"})
+	require.Equal(t, "forbidden", f["code"])
+	require.Contains(t, f["message"], "cancelled")
+	cursor := eventFeed(t, a, owner, map[string]any{"after": nil})["cursor"]
+	out := a.tool(t, owner, "reply_request", map[string]any{"session_id": mine, "id": id, "status": "cancelled", "result": "não precisa mais"})
+	require.Equal(t, "cancelled", out["status"])
+	require.Equal(t, "Cancelled by the sender. não precisa mais", out["result"])
+	delegations := statusList(t, a, owner, mine, "delegations")
+	require.Len(t, delegations, 1)
+	require.Equal(t, "cancelled", delegations[0]["state"])
+	require.Contains(t, mustJSON(t, a.inbox(t, owner, mine)["items"]), `"status":"cancelled"`)
+	update := eventFeed(t, a, owner, map[string]any{"after": cursor})
+	require.Equal(t, []string{"request.updated"}, eventKinds(update))
+	require.Equal(t, "cancelled", update["events"].([]any)[0].(map[string]any)["data"].(map[string]any)["status"])
+	wait := a.tool(t, owner, "wait_for", map[string]any{"session_id": mine, "ids": []any{id}, "timeout_s": 0})
+	require.Empty(t, wait["pending"])
+	require.Contains(t, mustJSON(t, wait["ready"]), "cancelled")
+	require.Equal(t, "conflict", a.toolError(t, owner, "reply_request", map[string]any{"session_id": mine, "id": id, "status": "cancelled"}))
+	other := create()
+	f = a.toolFailure(t, partner, "reply_request", map[string]any{"session_id": theirs, "id": other, "status": "done"})
+	require.Equal(t, "conflict", f["code"])
+	require.Contains(t, f["detail"].(map[string]any)["allowed"], "accepted")
+	require.Contains(t, f["detail"].(map[string]any)["allowed"], "declined")
 }
