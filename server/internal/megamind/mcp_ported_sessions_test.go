@@ -4,6 +4,7 @@ package megamind_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -373,4 +374,206 @@ func TestPortedSteerBusySessionFromOwnedPane(t *testing.T) {
 			}
 		})
 	}
+}
+
+// start_session from a hidden (personal) caller holds until the child says
+// hello with the command, and reports the child and its origin.
+// (TestOmniV8SessionStartWaitsForChildOfHiddenCaller)
+func TestPortedStartSessionWaitsForChildOfHiddenCaller(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
+	omniProjectsFile(t, omniProjectsSample)
+	a := newOmniTestAPI(t)
+	pi, _ := a.enroll(t)
+	caller, child := uuid.NewString(), uuid.NewString()
+	omniHello(t, a, pi, map[string]any{"session_id": uuid.NewString(), "harness": "desktop", "label": "My desktop", "features": []any{"operator_open_project", "operator_open_worktree", "operator_open_origin"}, "mapped_projects": []any{"mainframe"}})
+	require.Contains(t, omniHello(t, a, pi, map[string]any{"session_id": caller, "label": "Personal pane", "agent_protocol": "v7", "hidden": true})["features"], "hidden_sessions")
+	out, wait := a.heldCall(t, pi, caller, "start_session", map[string]any{"project": "mainframe", "prompt": "run tests", "worktree": true})
+	var command map[string]any
+	require.Eventually(t, func() bool {
+		items := omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"].([]any)
+		if len(items) > 0 {
+			command = items[0].(map[string]any)
+		}
+		return command != nil
+	}, 3*time.Second, 50*time.Millisecond, "waiting call must make the command available to mm")
+	id := command["id"].(string)
+	require.Equal(t, caller, command["args"].(map[string]any)["origin_session_id"])
+	require.Equal(t, 204, a.request("POST", operatorCommands+"/"+id+"/result", pi, map[string]any{"ok": true}).Code)
+	select {
+	case <-out:
+		t.Fatal("start_session returned before the child's hello")
+	case <-time.After(100 * time.Millisecond):
+	}
+	omniHello(t, a, pi, map[string]any{"session_id": child, "label": "Started session", "agent_protocol": "v7", "open_command_id": id})
+	payload := omniToolPayload(t, <-out)
+	wait()
+	require.Equal(t, id, payload["command_id"])
+	require.Equal(t, "started", payload["state"])
+	require.Subset(t, payload["session"], map[string]any{"session_id": child, "origin_session_id": caller})
+	ready := a.tool(t, pi, "wait_for", map[string]any{"session_id": caller, "ids": []any{id}, "timeout_s": 0})["ready"].([]any)[0].(map[string]any)
+	require.Equal(t, "done", ready["state"])
+	require.Equal(t, child, ready["session_id"])
+}
+
+// A worktree start names a safe branch (or none); the command carries the
+// worktree and the caller as origin; the launched session keeps that origin
+// through heartbeats, and get_status, read_session and wait_for show it.
+// (TestOmniV8SessionStartWorktreeAndOrigin; an explicit other origin was an
+// argument of session_start only)
+func TestPortedStartSessionWorktreeAndOrigin(t *testing.T) {
+	omniProjectsFile(t, omniProjectsSample)
+	a := newOmniTestAPI(t)
+	pi, _ := a.enroll(t)
+	caller := uuid.NewString()
+	omniHello(t, a, pi, map[string]any{"session_id": uuid.NewString(), "harness": "desktop", "label": "My desktop", "features": []any{"operator_open_project", "operator_open_worktree", "operator_open_origin"}, "mapped_projects": []any{"mainframe"}})
+	omniHello(t, a, pi, map[string]any{"session_id": caller, "label": "Caller session"})
+	for _, args := range []map[string]any{
+		{"worktree": true, "branch": "fix/../bad"},
+		{"worktree": true, "branch": "x.lock/nested"},
+		{"worktree": true, "base": "-bad"},
+		{"worktree": true, "path": "/tmp"},
+	} {
+		call := map[string]any{"session_id": caller, "project": "mainframe"}
+		for k, v := range args {
+			call[k] = v
+		}
+		require.Equal(t, "invalid_request", a.toolError(t, pi, "start_session", call), "%v", args)
+	}
+	require.Empty(t, omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"])
+	for _, tc := range []struct {
+		args     map[string]any
+		worktree any
+	}{{map[string]any{"worktree": true, "branch": "fix/login"}, map[string]any{"branch": "fix/login"}}, {map[string]any{"worktree": true}, true}} {
+		call := map[string]any{"project": "mainframe", "prompt": "run tests"}
+		for k, v := range tc.args {
+			call[k] = v
+		}
+		out, wait := a.heldCall(t, pi, caller, "start_session", call)
+		var item map[string]any
+		require.Eventually(t, func() bool {
+			queued := omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"].([]any)
+			if len(queued) == 1 {
+				item = queued[0].(map[string]any)
+			}
+			return item != nil
+		}, 3*time.Second, 50*time.Millisecond)
+		id := item["id"].(string)
+		require.Equal(t, map[string]any{"harness": "pi", "project_id": "mainframe", "prompt": "run tests", "worktree": tc.worktree, "origin_session_id": caller}, item["args"])
+		launched := uuid.NewString()
+		hello := omniHello(t, a, pi, map[string]any{"session_id": launched, "label": "Launched session", "open_command_id": id})
+		require.Equal(t, caller, hello["session"].(map[string]any)["origin_session_id"])
+		require.Equal(t, 204, a.request("POST", operatorCommands+"/"+id+"/result", pi, map[string]any{"ok": true}).Code)
+		<-out
+		wait()
+		// A heartbeat need not keep sending the binding to retain the origin.
+		hello = omniHello(t, a, pi, map[string]any{"session_id": launched, "label": "Launched session"})
+		require.Equal(t, caller, hello["session"].(map[string]any)["origin_session_id"])
+		var found map[string]any
+		for _, session := range a.tool(t, pi, "get_status", map[string]any{"session_id": caller, "scope": "me"})["sessions"].([]any) {
+			if s := session.(map[string]any); s["session_id"] == launched {
+				found = s
+			}
+		}
+		require.Equal(t, caller, found["origin_session_id"])
+		read := a.tool(t, pi, "read_session", map[string]any{"session_id": caller, "session": launched})
+		require.Equal(t, caller, read["session"].(map[string]any)["origin_session_id"])
+		ready := a.tool(t, pi, "wait_for", map[string]any{"session_id": caller, "ids": []any{id}, "timeout_s": 0})["ready"].([]any)[0].(map[string]any)
+		require.Equal(t, launched, ready["session_id"])
+		require.Equal(t, caller, ready["session_item"].(map[string]any)["origin_session_id"])
+	}
+}
+
+// A granted client's controls: never on another person's session; a start
+// is queued, polled once by the device, done with the launched session; a
+// transcript is a control item in the session's inbox, its result purged in
+// time; a message to the owner reaches the owner's pinned session, via
+// oauth; a repeated close is the same close, survives the heartbeat, and
+// falls back to the device when an older mm cannot do it.
+// (TestOmniOperatorCommandsAndAttachments; attachments: TestPortedDuetAttachments)
+func TestPortedOperatorCommands(t *testing.T) {
+	a := newOmniTestAPI(t)
+	pi, device := a.enroll(t)
+	_, _, other := omniChatPartner(t, a, "other@example.com", "other", "Other laptop")
+	client, approve, _ := operatorConsent(t, a)
+	duet := operatorRedeem(t, a, client, approve(a.token, "open close read speak attach"))
+	omniHello(t, a, duet, map[string]any{"session_id": sessionTwo, "label": "Duet session"})
+	omniHello(t, a, pi, map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "label": "Desktop session"})
+	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "Pi session", "inbox_pin": true, "pid": 123, "pid_birth": "2026-01-01T00:00:00Z"})
+	omniHello(t, a, other, map[string]any{"session_id": coreSessionMate, "label": "Other session"})
+	require.Contains(t, []string{"forbidden", "not_your_session"}, a.toolError(t, duet, "stop_session", map[string]any{"session_id": sessionTwo, "session": coreSessionMate}))
+	status := func(id string) map[string]any {
+		out := a.tool(t, duet, "wait_for", map[string]any{"session_id": sessionTwo, "ids": []any{id}, "timeout_s": 0})
+		for _, list := range []string{"ready", "pending_commands"} {
+			if items, ok := out[list].([]any); ok && len(items) > 0 {
+				return items[0].(map[string]any)
+			}
+		}
+		return map[string]any{"state": "pending"}
+	}
+	poll := func() []any { return omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"].([]any) }
+	started, wait := a.heldCall(t, duet, sessionTwo, "start_session", map[string]any{"harness": "codex", "cwd": "/repo", "prompt": "initial"})
+	var id string
+	require.Eventually(t, func() bool {
+		items := poll()
+		if len(items) > 0 {
+			id = items[0].(map[string]any)["id"].(string)
+		}
+		return id != ""
+	}, 3*time.Second, 50*time.Millisecond)
+	require.Empty(t, poll(), "polled once")
+	require.Equal(t, 404, a.request("POST", operatorCommands+"/"+id+"/result", other, map[string]any{"ok": true}).Code)
+	omniHello(t, a, pi, map[string]any{"session_id": coreSessionTwin, "label": "Launched session", "open_command_id": id})
+	require.Equal(t, 204, a.request("POST", operatorCommands+"/"+id+"/result", pi, map[string]any{"ok": true, "terminal_handle": "t1"}).Code)
+	<-started
+	wait()
+	done := status(id)
+	require.Equal(t, "done", done["state"])
+	require.Equal(t, coreSessionTwin, done["session_id"])
+
+	_, held := a.heldCall(t, duet, sessionTwo, "read_session", map[string]any{"session": sessionOne, "view": "transcript"})
+	transcriptID := pendingCommand(t, a, sessionOne, "session_transcript")
+	page := a.inbox(t, pi, sessionOne)
+	var control map[string]any
+	for _, item := range pageItems(page) {
+		if item["kind"] == "control" {
+			control = item
+		}
+	}
+	require.Equal(t, map[string]any{"kind": "control", "action": "transcript", "command_id": transcriptID, "id": transcriptID, "limit": float64(20), "from_via": "oauth", "from_owner_id": a.user.Id, "from_self": true}, control)
+	a.receipt(t, pi, sessionOne, page)
+	transcript := []map[string]any{{"role": "user", "at": "2026-01-01T00:00:00Z", "text": "not in audit"}}
+	a.tool(t, pi, "command_result", map[string]any{"session_id": sessionOne, "command_id": transcriptID, "ok": true, "transcript": transcript})
+	held()
+	record, err := a.app.FindRecordById("mm_device_commands", transcriptID)
+	require.NoError(t, err)
+	require.Contains(t, record.GetString("result"), "not in audit")
+	_, err = a.app.DB().Update("mm_device_commands", dbx.Params{"transcript_purge_at": "2000-01-01 00:00:00.000Z"}, dbx.HashExp{"id": transcriptID}).Execute()
+	require.NoError(t, err)
+	require.NotContains(t, fmt.Sprint(status(transcriptID)), "not in audit")
+
+	self := a.send(t, duet, sessionTwo, map[string]any{"to": "@omni-user", "body": "speak", "project": "mainframe", "request_id": requestIDOne})
+	require.Equal(t, sessionOne, self["delivery"].(map[string]any)["session_id"])
+	require.Equal(t, "oauth", pageItems(a.inbox(t, pi, sessionOne))[0]["from_via"])
+	a.take(t, pi, sessionOne)
+
+	closeID := a.tool(t, duet, "stop_session", map[string]any{"session_id": sessionTwo, "session": sessionOne})["command_id"].(string)
+	// A repeated close is the same close: the session is already closing.
+	require.Equal(t, true, a.tool(t, duet, "stop_session", map[string]any{"session_id": sessionTwo, "session": sessionOne})["already"])
+	require.Empty(t, poll())
+	require.Contains(t, fmt.Sprint(pageItems(a.inbox(t, pi, sessionOne))), closeID)
+	// An older mm answers the session's control with unsupported: the close
+	// waits for the device, available at once.
+	a.tool(t, pi, "command_result", map[string]any{"session_id": sessionOne, "command_id": closeID, "ok": false, "error_code": "unsupported"})
+	closing := poll()[0].(map[string]any)
+	require.Equal(t, closeID, closing["id"])
+	require.Equal(t, float64(123), closing["pid"])
+	stored, err := a.app.FindRecordById("mm_device_commands", closeID)
+	require.NoError(t, err)
+	require.Equal(t, device, stored.GetString("device"))
+	require.Equal(t, 204, a.request("POST", operatorCommands+"/"+closeID+"/result", pi, map[string]any{"ok": true}).Code)
+	require.Equal(t, "done", status(closeID)["state"])
+	audit := a.request("GET", "/api/omni/me/operator-audit", pi, nil)
+	require.Equal(t, 200, audit.Code)
+	require.NotContains(t, audit.Body.String(), "not in audit")
 }
