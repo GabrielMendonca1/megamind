@@ -83,7 +83,13 @@ type Options struct {
 	OnboardFS   OnboardFS
 	// OutboxHold overrides the default 30 s auto-reply hold window in tests.
 	OutboxHold time.Duration
+	// OutboxTimer schedules an outbox auto-send after d; nil uses
+	// time.AfterFunc. Tests fire it by hand instead of racing a real hold.
+	OutboxTimer func(d time.Duration, f func()) Timer
 }
+
+// Timer is a scheduled call that can be cancelled (time.Timer satisfies it).
+type Timer interface{ Stop() bool }
 
 // Engine owns the state of one MEGAMIND_HOME root.
 type Engine struct {

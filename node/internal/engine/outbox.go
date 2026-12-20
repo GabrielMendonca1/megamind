@@ -62,7 +62,7 @@ type outboxEntry struct {
 	item    OutboxItem
 	account string
 	call    mcp.CallParams
-	timer   *time.Timer
+	timer   Timer
 	sending bool
 }
 
@@ -76,6 +76,14 @@ func (e *Engine) outboxHoldDuration() time.Duration {
 		return e.opt.OutboxHold
 	}
 	return defaultOutboxHold
+}
+
+// outboxAfter schedules the auto-send of draft id after d.
+func (e *Engine) outboxAfter(d time.Duration, id string) Timer {
+	if e.opt.OutboxTimer != nil {
+		return e.opt.OutboxTimer(d, func() { e.autoSendOutbox(id) })
+	}
+	return time.AfterFunc(d, func() { e.autoSendOutbox(id) })
 }
 
 func (e *Engine) outboxHoldSeconds() int {
@@ -378,7 +386,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 		existing.call = callCopy
 		if auto {
 			id := existing.item.ID
-			existing.timer = time.AfterFunc(hold, func() { e.autoSendOutbox(id) })
+			existing.timer = e.outboxAfter(hold, id)
 		}
 		item = cloneOutboxItem(existing.item)
 	} else {
@@ -399,7 +407,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 			call:    callCopy,
 		}
 		if auto {
-			entry.timer = time.AfterFunc(hold, func() { e.autoSendOutbox(id) })
+			entry.timer = e.outboxAfter(hold, id)
 		}
 		e.outbox.items[id] = entry
 		item = cloneOutboxItem(entry.item)
@@ -765,7 +773,7 @@ func (e *Engine) restoreOutbox() {
 			t := now.Add(wait).UTC()
 			entry.item.SendAt = &t
 			id := entry.item.ID
-			entry.timer = time.AfterFunc(wait, func() { e.autoSendOutbox(id) })
+			entry.timer = e.outboxAfter(wait, id)
 		}
 		e.outbox.items[entry.item.ID] = entry
 		companies[entry.item.Company] = struct{}{}

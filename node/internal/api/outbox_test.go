@@ -19,13 +19,78 @@ import (
 	"megamind/node/internal/mcp"
 )
 
-func startOutboxFixture(t *testing.T, hold time.Duration) (*Client, *fake.Server, *engine.Engine, string) {
+// manualTimers stands in for the outbox hold: a scheduled auto-send runs only
+// when the test fires it, so no step races a real clock.
+type manualTimers struct {
+	mu      sync.Mutex
+	pending []*manualTimer
+}
+
+type manualTimer struct {
+	d       time.Duration
+	f       func()
+	stopped bool
+	fired   bool
+}
+
+func (m *manualTimers) after(d time.Duration, f func()) engine.Timer {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := &manualTimer{d: d, f: f}
+	m.pending = append(m.pending, t)
+	return &manualStop{m, t}
+}
+
+type manualStop struct {
+	m *manualTimers
+	t *manualTimer
+}
+
+func (s *manualStop) Stop() bool {
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	was := !s.t.stopped && !s.t.fired
+	s.t.stopped = true
+	return was
+}
+
+// live counts the scheduled sends neither stopped nor fired.
+func (m *manualTimers) live() []*manualTimer {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*manualTimer
+	for _, t := range m.pending {
+		if !t.stopped && !t.fired {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// fireAll runs every live scheduled send, as if its hold elapsed.
+func (m *manualTimers) fireAll(t *testing.T) int {
 	t.Helper()
-	c, e, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) { opt.OutboxHold = hold })
+	live := m.live()
+	for _, timer := range live {
+		m.mu.Lock()
+		timer.fired = true
+		m.mu.Unlock()
+		timer.f()
+	}
+	return len(live)
+}
+
+func startOutboxFixture(t *testing.T, hold time.Duration) (*Client, *fake.Server, *engine.Engine, string, *manualTimers) {
+	t.Helper()
+	timers := &manualTimers{}
+	c, e, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) {
+		opt.OutboxHold = hold
+		opt.OutboxTimer = timers.after
+	})
 	cwd := t.TempDir()
 	signInMappedSession(t, c, cwd)
 	openSession(t, c, sessionA, cwd, "pi", os.Getpid())
-	return c, hub, e, sessionA
+	return c, hub, e, sessionA, timers
 }
 
 func callMCPReply(t *testing.T, c *Client, sid, reqID, status, result string) (int, map[string]any) {
@@ -87,7 +152,7 @@ func doAPIJSON(t *testing.T, c *Client, method, path string, body any) (int, []b
 }
 
 func TestOutboxLifecycleAndAutoSend(t *testing.T) {
-	c, hub, _, sid := startOutboxFixture(t, 120*time.Millisecond)
+	c, hub, _, sid, timers := startOutboxFixture(t, 30*time.Second)
 
 	// 1. /v1/status advertises outbox_v1
 	code, raw := doAPIJSON(t, c, http.MethodGet, "/v1/status", nil)
@@ -290,16 +355,12 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 		t.Fatal("timed out waiting for outbox SSE event")
 	}
 
-	// Wait for auto-send timer (120ms) to fire automatically!
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(hubReplies)
-		mu.Unlock()
-		if n == 3 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	// The hold elapses: the draft sends itself (the 30 s hold, fired by hand).
+	if live := timers.live(); len(live) != 1 || live[0].d != 30*time.Second {
+		t.Fatalf("expected one 30 s auto-send scheduled, got %d", len(live))
+	}
+	if n := timers.fireAll(t); n != 1 {
+		t.Fatalf("fired %d auto-sends, want 1", n)
 	}
 	mu.Lock()
 	if len(hubReplies) != 3 || hubReplies[2]["id"] != "req_other_1" || hubReplies[2]["result"] != "deploy validado" {
@@ -325,8 +386,11 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 	if held.SendAt != nil {
 		t.Fatalf("expected send_at null after hold, got %+v", held)
 	}
-	// Sleep past hold duration to prove timer truly stopped.
-	time.Sleep(220 * time.Millisecond)
+	// The countdown is cancelled: nothing is left to fire.
+	if live := timers.live(); len(live) != 0 {
+		t.Fatalf("held draft still has %d auto-sends scheduled", len(live))
+	}
+	timers.fireAll(t)
 	mu.Lock()
 	if len(hubReplies) != 3 {
 		t.Fatalf("held draft auto-sent unexpectedly: %+v", hubReplies)
@@ -356,7 +420,10 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 		t.Fatalf("expected auto=false and send_at=null, got %+v", ob)
 	}
 	id3 := ob.Items[0].ID
-	time.Sleep(200 * time.Millisecond)
+	if live := timers.live(); len(live) != 0 {
+		t.Fatalf("auto=false scheduled %d auto-sends", len(live))
+	}
+	timers.fireAll(t)
 	mu.Lock()
 	if len(hubReplies) != 4 {
 		t.Fatalf("auto=false item must not auto-send, got %+v", hubReplies)
