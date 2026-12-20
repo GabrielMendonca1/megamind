@@ -33,6 +33,16 @@ func omniWithLabelFields(app core.App, item, entry map[string]any, reader string
 		authorKind = "system"
 	}
 	name := omniArgString(entry, "from_owner_name")
+	if entry["kind"] == "request_update" {
+		// An answer is written by whoever answered, never by the asker the
+		// request names in from_owner_name.
+		name = ""
+		if owner, _ := entry["from_owner_id"].(string); owner != "" {
+			if user, err := app.FindRecordById("users", owner); err == nil {
+				name = omniOwnerName(user)
+			}
+		}
+	}
 	if name == "" && authorKind == "person" {
 		name = omniArgString(from, "label")
 		label = ""
