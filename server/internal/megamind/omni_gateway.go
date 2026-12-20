@@ -87,7 +87,7 @@ func omniFailReason(reason string) *omniFailure {
 
 var omniInvalidReasons = map[string]string{
 	"session_required":   "This call needs the session_id of one of your open sessions.",
-	"self_address":       "Ambiguous destination: pass to_session with another of your sessions.",
+	"self_address":       "Ambiguous destination: address one of your other sessions by its id or label.",
 	"project_not_mapped": "No online device of yours maps this project. Map it to a folder in the App or with mm map, or pass cwd.",
 }
 
