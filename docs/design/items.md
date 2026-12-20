@@ -355,3 +355,14 @@ Decided in phase 4; candidates kept: `MEGAMIND_ACCOUNT_LOGIN` (site login vs pas
 - omni_v8.go:214:  app.OnRecordAfterUpdateSuccess("mm_agents").BindFunc(func(e *core.RecordEvent) error {
 - omni_v8.go:216:    omniWakeAll()
 - space_sessions.go:371:  omniEventsBus.publishPerson(members, omniEvent{"space_work_updated", space.Id})
+
+## 10. As built (deviations from §2–§6)
+
+- `items.kind` is `message, ask, note, claim, handoff, command`; there is no `task` kind: a delegated task and an ask were one table and one behaviour (`delegate_task` stores an ask with a title), and the v7 board tasks had no writer. `held` is not a state: nothing in the hub holds an item (the 30 s hold is mm's outbox).
+- `items.project` exists next to `place`: a post in a channel also carries its author's project, which routes its mentions. `from_device` exists for steer and device checks. `attachments_meta` keeps the original file names, sizes and types. `data` (JSON) holds the per-kind extras that are never filtered in SQL (display snapshots, answer provenance, steer mode, claim area, note kind).
+- `client_id` is `<session>:<request_id>` for addressed items (the old idempotency was per session) and the raw request id for posts (per person), so `UNIQUE(from_person, client_id)` keeps both old guarantees.
+- An answer to an ask is an item (kind `message`, `reply_to` the ask, `data.update` the state) addressed to the asking session; the newest one supersedes an unread older one. It is routed by the one routing function (G3 needs no special case). An answer to an mcp presence or the App stays put.
+- `receipts.generation` fences a lease: a read leases an item to one session for a minute; the cursor commits only that generation, within the lease.
+- `mm_device_commands` (operator and inbox_open commands) is **not** converted yet: it is the device control queue with its own lifecycle (available_at, transcript retention). Its creation hints go through `events`. Converting it is the next step.
+- Flags: every routing flag is gone (`INBOX_ELIGIBLE_ONLY`, `COLLAB_V7`, `HIDDEN_SESSIONS`, `HUMAN_COMPOSER`, `DESKTOP_HUMAN_INGRESS`, `INBOX_HOME`); the product flags (account login, member gate, device prefs, inbox open v2, projects, ops, space sessions, link review, email code login, strict config, directory cutover) stay: they are outside the message model.
+- The PB collection REST API and realtime no longer serve message rows (`items` has no list/view rules): no client used them (the web dashboard went with #43).
