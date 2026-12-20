@@ -123,7 +123,7 @@ test("start_session queues a worktree and links the opened session back to the c
 }, 30_000);
 
 test("old clients: send with files to the owner's own session keeps operator provenance (alias table)", async () => {
-  const send = (extra:Record<string,unknown>) => ok(duet,"send",{session_id:connector,to:"@operator-owner",body:"operator sent",request_id:uuid(),...extra});
+  const send = (extra:Record<string,unknown>) => ok(duet,"send",{session_id:connector,to:"@operator-owner",project_id:"contract",body:"operator sent",request_id:uuid(),...extra});
   const inline = await send({attachments:[{name:"inline.txt",mime:"text/plain",data_base64:"eA=="}]});
   expect(inline.delivery.session_id).toBe(target);
   const bytes = Buffer.alloc(310 * 1024, 0x79);
