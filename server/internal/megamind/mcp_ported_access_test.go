@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/henrygd/beszel/internal/megamind"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/dbx"
@@ -370,4 +371,181 @@ func TestPortedOwnerOAuth(t *testing.T) {
 	require.NoError(t, err)
 	reopened := a.tool(t, again, "start_session", startAgain)
 	require.True(t, reopened["command_id"] != nil || reopened["pending"] != nil, "%v", reopened)
+}
+
+// Operator grants come from the consent page only; tools/list follows them
+// (close lists stop_session, open lists start_session, a new consent
+// replaces the scopes); a revoked or expired grant refuses, and every
+// refusal is audited. (TestOmniOperatorGrants)
+func TestPortedOperatorGrants(t *testing.T) {
+	a := newOmniTestAPI(t)
+	pi, _ := a.enroll(t)
+	client, approve, path := operatorConsent(t, a)
+	page := a.request("GET", path, "", nil)
+	require.Equal(t, 200, page.Code)
+	require.Equal(t, 5, strings.Count(page.Body.String(), `type="checkbox"`))
+	require.NotContains(t, page.Body.String(), ` checked`)
+	require.Equal(t, 401, approve(pi, "close").Code)
+	require.Contains(t, []int{404, 405}, a.request("POST", operatorGrants, pi, map[string]any{"oauth_client_id": client, "scopes": []string{"close"}}).Code)
+	duet := operatorRedeem(t, a, client, approve(a.token, ""))
+	omniHello(t, a, duet, map[string]any{"session_id": sessionTwo, "harness": "desktop", "idle": true, "label": "Megamind broker"})
+	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "harness": "pi", "label": "Owner Pi session"})
+	list := func(token string) []any {
+		return omniJSON(t, a.request("GET", operatorGrants, token, nil), 200)["items"].([]any)
+	}
+	require.Empty(t, list(duet))
+	require.Equal(t, 401, approve(duet, "close").Code)
+	has := func(name string) bool {
+		for _, v := range omniJSON(t, a.request("POST", oauthMCP, duet, omniRPCBody("tools/list", nil)), 200)["result"].(map[string]any)["tools"].([]any) {
+			if v.(map[string]any)["name"] == name {
+				return true
+			}
+		}
+		return false
+	}
+	require.False(t, has("stop_session"))
+	require.NotEmpty(t, a.toolError(t, duet, "stop_session", map[string]any{"session_id": sessionTwo, "session": sessionOne}))
+	omniJSON(t, approve(a.token, "close read"), 200)
+	require.True(t, has("stop_session"))
+	require.True(t, has("read_session"))
+	require.False(t, has("start_session"))
+	grant := list(pi)[0].(map[string]any)
+	require.Equal(t, "consent", grant["created_via"])
+	require.Equal(t, client, grant["oauth_client_id"])
+	omniJSON(t, approve(a.token, "open"), 200)
+	require.False(t, has("stop_session"))
+	require.True(t, has("start_session"))
+	require.Len(t, list(pi), 1)
+	require.Equal(t, 204, a.request("DELETE", operatorGrants+"/"+grant["id"].(string), pi, nil).Code)
+	open := map[string]any{"session_id": sessionTwo, "cwd": "/repo"}
+	require.NotEmpty(t, a.toolError(t, duet, "start_session", open))
+	omniJSON(t, approve(a.token, "open"), 200)
+	_, err := a.app.DB().Update("mm_operator_grants", dbx.Params{"expires_at": "2000-01-01 00:00:00.000Z"}, dbx.HashExp{"id": grant["id"]}).Execute()
+	require.NoError(t, err)
+	require.NotEmpty(t, a.toolError(t, duet, "start_session", open))
+	require.Equal(t, 404, a.request("DELETE", "/api/arca/me/operator-grants/"+grant["id"].(string), pi, nil).Code)
+	audit := omniJSON(t, a.request("GET", "/api/omni/me/operator-audit?limit=3", pi, nil), 200)["items"].([]any)
+	require.Len(t, audit, 3)
+	for _, item := range audit {
+		require.Contains(t, []any{"forbidden", "scope_missing", "unsupported_feature"}, item.(map[string]any)["error_code"])
+	}
+}
+
+// start_session by project: only a desktop of the caller that maps the
+// project opens it; a legacy desktop opens by folder only; mapped projects
+// are ids, never paths; list_projects shows the caller's devices only, and
+// list_sessions the project's sessions with device, status and activity.
+// (TestOmniOperatorOpenByProject)
+func TestPortedOperatorOpenByProject(t *testing.T) {
+	omniProjectsFile(t, omniProjectsSample)
+	a := newOmniTestAPI(t)
+	pi, device := a.enroll(t)
+	_, otherBrowser, other := omniChatPartner(t, a, "project-other@example.com", "project-other", "Other laptop")
+	client, approve, _ := operatorConsent(t, a)
+	duet := operatorRedeem(t, a, client, approve(a.token, ""))
+	otherActor := operatorRedeem(t, a, client, approve(otherBrowser, ""))
+	_, err := a.app.DB().Insert("mm_operator_grants", dbx.Params{"id": "projectgrant001", "actor": a.user.Id, "oauth_client_id": client, "scopes": `["owner"]`, "expires_at": "2099-01-01 00:00:00.000Z"}).Execute()
+	require.NoError(t, err)
+	omniHello(t, a, duet, map[string]any{"session_id": sessionTwo, "harness": "desktop", "idle": true, "label": "Megamind broker"})
+	omniHello(t, a, otherActor, map[string]any{"session_id": coreSessionMate, "harness": "desktop", "idle": true, "label": "Megamind broker"})
+	start := func(token, session string, args map[string]any) map[string]any {
+		call := map[string]any{"session_id": session, "harness": "pi"}
+		for k, v := range args {
+			call[k] = v
+		}
+		return omniToolPayload(t, omniJSON(t, a.mcpCall(token, "start_session", call), 200))
+	}
+	refused := func(token, session string, args map[string]any) string {
+		out := start(token, session, args)
+		f, ok := out["error"].(map[string]any)
+		require.True(t, ok, "%v", out)
+		if detail, ok := f["detail"].(map[string]any); ok && detail["reason"] != nil {
+			return f["code"].(string) + ":" + detail["reason"].(string)
+		}
+		return f["code"].(string)
+	}
+	commandOf := func(out map[string]any) string {
+		if id, ok := out["command_id"].(string); ok {
+			return id
+		}
+		pending, _ := out["pending"].(map[string]any)
+		id, _ := pending["await_id"].(string)
+		require.NotEmpty(t, id, "%v", out)
+		return id
+	}
+	// A legacy desktop opens only by folder.
+	omniHello(t, a, pi, map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "label": "Owner desktop"})
+	require.Equal(t, "invalid_request:project_not_mapped", refused(duet, sessionTwo, map[string]any{"project": "mainframe"}), "a legacy desktop cannot resolve a project")
+	require.NotEmpty(t, commandOf(start(duet, sessionTwo, map[string]any{"cwd": "/repo/mainframe"})))
+	require.Equal(t, "invalid_request", a.toolError(t, pi, "hello", map[string]any{"session_id": sessionOne, "harness": "pi", "project_id": "mainframe", "label": "Owner Pi session", "mapped_projects": []any{"mainframe"}}))
+	require.Equal(t, "invalid_request", a.toolError(t, pi, "hello", map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "project_id": "desktop", "label": "Owner desktop", "mapped_projects": []any{"../etc"}}))
+	// mm advertises project opens and reports mapped project ids.
+	omniHello(t, a, pi, map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "label": "Owner desktop",
+		"features": []any{"inbox_open_v2", "operator_open_project"}, "mapped_projects": []any{"mainframe"}})
+	omniHello(t, a, other, map[string]any{"session_id": coreSessionTwin, "harness": "desktop", "label": "Other desktop",
+		"features": []any{"operator_open_project"}, "mapped_projects": []any{"mainframe", "pi"}})
+	command, err := a.app.FindRecordById("mm_device_commands", commandOf(start(duet, sessionTwo, map[string]any{"project": "mainframe"})))
+	require.NoError(t, err)
+	require.Equal(t, device, command.GetString("device"))
+	var args map[string]any
+	require.NoError(t, command.UnmarshalJSONField("args", &args))
+	require.Equal(t, "pi", args["harness"])
+	require.Equal(t, "mainframe", args["project_id"])
+	require.Equal(t, "invalid_request:project_not_mapped", refused(duet, sessionTwo, map[string]any{"project": "pi"}), "another person's mapping does not count")
+	require.Equal(t, "not_found", refused(duet, sessionTwo, map[string]any{"project": "unknown"}), "no such project")
+	require.Contains(t, refused(duet, sessionTwo, map[string]any{"project": "mainframe", "cwd": "/repo/mainframe"}), "invalid_request")
+	require.Contains(t, refused(duet, sessionTwo, map[string]any{}), "invalid_request")
+	// A member without a grant from this owner cannot open on the owner's desktop.
+	require.Contains(t, []string{"forbidden", "scope_missing"}, refused(otherActor, coreSessionMate, map[string]any{"project": "mainframe"}))
+	projects := a.tool(t, duet, "list_projects", map[string]any{"session_id": sessionTwo})["items"].([]any)
+	devices := map[string]any{}
+	for _, raw := range projects {
+		p := raw.(map[string]any)
+		devices[p["id"].(string)] = p["devices"]
+	}
+	require.Equal(t, []any{map[string]any{"id": device, "label": "Engineering laptop", "open": true}}, devices["mainframe"])
+	require.Equal(t, []any{}, devices["pi"], "only the caller's devices are listed")
+	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "harness": "pi", "project_id": "mainframe", "label": "Owner Pi session", "last_input_at": "2026-01-02T03:04:05Z"})
+	who := a.tool(t, duet, "list_sessions", map[string]any{"session_id": sessionTwo, "project": "mainframe"})
+	sessions := omniPersonByHandle(t, who, "omni-user")["sessions"].([]any)
+	require.Len(t, sessions, 1)
+	session := sessions[0].(map[string]any)
+	require.Equal(t, sessionOne, session["session_id"])
+	require.Equal(t, device, session["device_id"])
+	require.Equal(t, "2026-01-02T03:04:05Z", session["last_input_at"])
+	require.Contains(t, []any{"working", "idle"}, session["status"])
+	require.NotEmpty(t, session["last_seen"])
+}
+
+// The Duet asks as its owner: the request names the owner; with no session
+// of its own it is told to address a session or start one; once a session
+// of the owner is live the same ask goes. (TestDuetHubOwnerName,
+// TestDuetHubSelf; the v7 Task part went with the envelope)
+func TestPortedDuetAsksAsOwner(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	omniProjectsFile(t, omniProjectsSample)
+	a := newOmniTestAPI(t)
+	a.user.Set("handle", "gabriel")
+	require.NoError(t, a.app.Save(a.user))
+	pi, _ := a.enroll(t)
+	duet := duetOwner(t, a)
+	session := omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "test session"})["session"].(map[string]any)
+	require.Equal(t, "gabriel", session["owner_name"])
+	req := a.delegate(t, duet, sessionTwo, map[string]any{"to": sessionOne, "title": "Check", "body": "Check", "request_id": uuid.NewString()})
+	stored, err := a.app.FindRecordById("mm_requests", req["id"].(string))
+	require.NoError(t, err)
+	require.Equal(t, "gabriel", stored.GetString("from_owner_name"))
+
+	// To the owner as a person, about a project with no live session of theirs.
+	a.tool(t, pi, "bye", map[string]any{"session_id": sessionOne, "summary": "done"})
+	ask := map[string]any{"session_id": sessionTwo, "to": "@gabriel", "project": "pi", "title": "Check", "body": "Check", "request_id": uuid.NewString()}
+	f := a.toolFailure(t, duet, "delegate_task", ask)
+	require.Equal(t, "no_active_session", f["code"])
+	before, err := a.app.CountRecords("mm_requests")
+	require.NoError(t, err)
+	matrixSession(t, a, pi, coreSessionTwin, "pi", nil)
+	a.tool(t, duet, "delegate_task", ask)
+	after, err := a.app.CountRecords("mm_requests")
+	require.NoError(t, err)
+	require.Equal(t, before+1, after)
 }
