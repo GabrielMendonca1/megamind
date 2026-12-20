@@ -41,7 +41,8 @@ func Hub(item object, company string) (label, text string, ok bool) {
 	// A message is answered by its message id (send_message reply_to); the
 	// item id of a chat message is its delivery record.
 	if k := kind; k != "ask" && k != "request" && k != "reply" && k != "request_update" && k != "decision" && k != "approval_decision" && k != "task" {
-		id = first(str(item["message_id"]), id)
+		_, ref, _ := strings.Cut(str(item["reply_ref"]), ":")
+		id = first(str(item["message_id"]), ref, id)
 	}
 	from, _ := item["from"].(map[string]any)
 	ask, _ := item["ask"].(map[string]any)
