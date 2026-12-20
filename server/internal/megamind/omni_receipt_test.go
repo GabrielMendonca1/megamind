@@ -14,9 +14,9 @@ func TestOmniConfirmedReadRedeliversUntilAcknowledged(t *testing.T) {
 	two, _ := a.enrollLabeled(t, "Second device")
 	omniHello(t, a, one, map[string]any{"session_id": sessionOne, "label": "First session"})
 	omniHello(t, a, two, map[string]any{"session_id": sessionTwo, "label": "Second session"})
-	a.tool(t, one, "send", map[string]any{"session_id": sessionOne, "to": sessionTwo, "body": "First", "request_id": requestIDOne})
+	a.tool(t, one, "send_message", map[string]any{"session_id": sessionOne, "to": sessionTwo, "body": "First", "request_id": requestIDOne})
 	read := func(cursor string) map[string]any {
-		return a.tool(t, two, "read", map[string]any{"session_id": sessionTwo, "cursor": cursor})
+		return a.tool(t, two, "read_inbox", map[string]any{"session_id": sessionTwo, "cursor": cursor})
 	}
 	lost := read("")
 	require.Len(t, lost["items"], 1)
@@ -24,8 +24,8 @@ func TestOmniConfirmedReadRedeliversUntilAcknowledged(t *testing.T) {
 	require.Equal(t, lost, retry)
 	cursor := retry["cursor"].(string)
 	require.NotEmpty(t, cursor)
-	require.Equal(t, "invalid_request", a.toolError(t, one, "read", map[string]any{"session_id": sessionOne, "cursor": cursor}))
-	require.Equal(t, "invalid_request", a.toolError(t, two, "read", map[string]any{"session_id": sessionTwo, "cursor": "a" + cursor}))
+	require.Equal(t, "invalid_request", a.toolError(t, one, "read_inbox", map[string]any{"session_id": sessionOne, "cursor": cursor}))
+	require.Equal(t, "invalid_request", a.toolError(t, two, "read_inbox", map[string]any{"session_id": sessionTwo, "cursor": "a" + cursor}))
 	require.Empty(t, read(cursor)["items"])
 	require.Empty(t, read(cursor)["items"])
 }
@@ -36,15 +36,15 @@ func TestOmniConfirmedReadDoesNotAckNewerRequestStatus(t *testing.T) {
 	two, _ := a.enrollLabeled(t, "Second device")
 	omniHello(t, a, one, map[string]any{"session_id": sessionOne, "label": "First session"})
 	omniHello(t, a, two, map[string]any{"session_id": sessionTwo, "label": "Second session"})
-	id := a.tool(t, one, "request_create", map[string]any{"from_session": sessionOne, "to": sessionTwo, "title": "Task", "body": "Work", "request_id": requestIDOne})["id"]
+	id := a.tool(t, one, "delegate_task", map[string]any{"session_id": sessionOne, "to": sessionTwo, "title": "Task", "body": "Work", "request_id": requestIDOne})["id"]
 	update := func(status string) {
-		a.tool(t, two, "reply", map[string]any{"session_id": sessionTwo, "id": id, "status": status})
+		a.tool(t, two, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": status})
 	}
 	read := func() map[string]any {
-		return a.tool(t, one, "read", map[string]any{"session_id": sessionOne, "cursor": ""})
+		return a.tool(t, one, "read_inbox", map[string]any{"session_id": sessionOne})
 	}
 	ack := func(cursor any) {
-		a.tool(t, one, "acknowledge", map[string]any{"session_id": sessionOne, "cursor": cursor})
+		a.tool(t, one, "read_inbox", map[string]any{"session_id": sessionOne, "cursor": cursor})
 	}
 	update("accepted")
 	first := read()

@@ -72,9 +72,9 @@ func TestEventLogFeedVisibility(t *testing.T) {
 	// Inbox: a DM and an ask to Enzo reach only Enzo.
 	cursor = got["cursor"]
 	gCursor := mine["cursor"]
-	a.v8(t, gabriel, "send", map[string]any{"session_id": g, "to": "@enzo", "body": "oi"})
+	a.v8(t, gabriel, "send_message", map[string]any{"session_id": g, "to": "@enzo", "body": "oi"})
 	enzoID := matrixUserID(t, a, "enzo@example.com")
-	ask := a.tool(t, gabriel, "request_create", map[string]any{"from_session": g, "to": "actor:pb:" + enzoID, "project_id": "x", "title": "Revisar PR", "body": "?", "request_id": requestIDTwo})
+	ask := a.tool(t, gabriel, "delegate_task", map[string]any{"session_id": g, "to": "actor:pb:" + enzoID, "project": "x", "title": "Revisar PR", "body": "?", "request_id": requestIDTwo})
 	got = eventFeed(t, a, enzo, map[string]any{"after": cursor})
 	require.Equal(t, []string{"inbox.message:direct", "inbox.message:request"}, eventKinds(got))
 	last := got["events"].([]any)[1].(map[string]any)["data"].(map[string]any)

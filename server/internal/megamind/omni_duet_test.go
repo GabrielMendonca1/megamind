@@ -38,18 +38,12 @@ func TestOmniDuetSendToOwnSession(t *testing.T) {
 	for _, s := range []string{sessionOne, sessionTwo} {
 		omniHello(t, a, token, map[string]any{"session_id": s, "label": "Claude Duet"})
 	}
-	args := map[string]any{"session_id": sessionOne, "to": "@omni-user", "body": "Oi", "request_id": requestIDOne}
-	missing := duetToolFailure(t, a, token, "send", args)
-	require.Contains(t, missing["message"], "to_session")
-	args["to_session"] = sessionOne
-	self := duetToolFailure(t, a, token, "send", args)
-	require.Contains(t, self["message"], "sending session itself")
-	args["to_session"] = sessionTwo
-	sent := a.tool(t, token, "send", args)
+	// To yourself as a person is ambiguous: name one of your sessions.
+	missing := a.toolFailure(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": "@omni-user", "body": "Oi", "request_id": requestIDOne})
+	require.Contains(t, missing["message"], "id or label")
+	sent := a.tool(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": sessionTwo, "body": "Oi", "request_id": requestIDOne})
 	require.Equal(t, sessionTwo, sent["woke"].([]any)[0].(map[string]any)["session_id"])
-	args["to"] = sessionOne
-	delete(args, "to_session")
-	require.Contains(t, duetToolFailure(t, a, token, "send", args)["message"], "sending session itself")
+	require.Equal(t, "invalid_request", a.toolError(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": sessionOne, "body": "Oi", "request_id": requestIDTwo}), "never the sending session itself")
 }
 
 func TestOmniDuetExpirePresenceWithoutDeletingSession(t *testing.T) {
@@ -69,13 +63,13 @@ func TestOmniDuetExpirePresenceWithoutDeletingSession(t *testing.T) {
 		require.Equal(t, closed, record.GetBool("closed"))
 	}
 	// Polling refreshes last_seen, but cannot reopen an expired session.
-	a.tool(t, token, "read", map[string]any{"session_id": sessionOne})
-	who := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "omni-user")
+	a.tool(t, token, "read_inbox", map[string]any{"session_id": sessionOne})
+	who := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "omni-user")
 	require.Empty(t, who["sessions"])
 	members := a.tool(t, token, "list_sessions", map[string]any{})["people"].([]any)
 	require.NotEmpty(t, members)
 	require.Empty(t, members[0].(map[string]any)["sessions"])
 	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Megamind broker"})
-	who = omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "omni-user")
+	who = omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "omni-user")
 	require.Len(t, who["sessions"], 1)
 }

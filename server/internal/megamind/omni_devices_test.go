@@ -30,7 +30,7 @@ func TestOmniDeviceRevocationAndCurrentRoleAfterInitialization(t *testing.T) {
 	require.Equal(t, "forbidden", a.toolError(t, token, "hello", presence))
 	omniJSON(t, a.request("POST", "/api/omni/approvals/abc/decide", a.token, map[string]any{"decision": "approved", "confirm": true}), 403)
 	// readonly still reads.
-	a.tool(t, token, "projects_list", map[string]any{})
+	a.tool(t, token, "list_projects", map[string]any{})
 
 	// readonly may still enroll and revoke its own devices.
 	_, secondID := a.enroll(t)
@@ -224,7 +224,7 @@ func TestOmniDeviceLastUsedThrottling(t *testing.T) {
 	require.Equal(t, first.UTC().Format(time.RFC3339), listed())
 
 	// Within the throttle window nothing is written.
-	for _, body := range []any{omniRPCBody("ping", map[string]any{}), omniCall("projects_list", map[string]any{})} {
+	for _, body := range []any{omniRPCBody("ping", map[string]any{}), omniCall("list_projects", map[string]any{})} {
 		a.request("POST", "/api/omni/mcp", token, body)
 		require.Equal(t, first, stored())
 	}

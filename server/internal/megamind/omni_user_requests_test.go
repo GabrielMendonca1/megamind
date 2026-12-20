@@ -56,7 +56,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.Equal(t, a.user.Id, accepted["handled_by"])
 	require.Equal(t, "omni-user", accepted["handled_by_name"])
 	require.Empty(t, accepted["handled_by_session"])
-	items := a.tool(t, source, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
+	items := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	require.Len(t, items, 1)
 	reply := items[0].(map[string]any)
 	require.Equal(t, "reply", reply["kind"])
@@ -65,7 +65,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.Equal(t, "omni-user", from["label"])
 	require.NotContains(t, from, "session_id")
 	// The same state machine serves human, device and session calls.
-	progress := a.tool(t, target, "request_update", map[string]any{"session_id": sessionTwo, "id": id, "status": "in_progress"})
+	progress := a.tool(t, target, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "in_progress"})
 	require.Empty(t, progress["handled_by"])
 	require.Empty(t, progress["handled_by_name"])
 	require.Equal(t, sessionTwo, progress["handled_by_session"])
@@ -73,7 +73,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.Equal(t, "Device completed the work", done["result"])
 	require.NotContains(t, done, "handoff_id")
 	require.Equal(t, "device", done["reply_via"])
-	updates := a.tool(t, source, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
+	updates := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	require.Len(t, updates, 1)
 	deviceFrom := updates[0].(map[string]any)["from"].(map[string]any)
 	require.Equal(t, "agent", deviceFrom["kind"])
@@ -100,7 +100,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.NoError(t, err)
 	legacy.Set("reply_via", "")
 	require.NoError(t, a.app.Save(legacy))
-	foreignItems := a.tool(t, source, "read", map[string]any{"session_id": sessionOne})["items"].([]any)
+	foreignItems := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	found := false
 	for _, item := range foreignItems {
 		entry := item.(map[string]any)
@@ -149,7 +149,7 @@ func TestOmniUserRequestReplyConcurrencyAndExpiry(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		res := a.request("POST", "/api/omni/mcp", target, omniCall("request_update", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"}))
+		res := a.mcpCall(target, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"})
 		payload := omniToolPayload(t, omniJSON(t, res, 200))
 		if payload["error"] != nil {
 			require.Equal(t, "conflict", payload["error"].(map[string]any)["code"])

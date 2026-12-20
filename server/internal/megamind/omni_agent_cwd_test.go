@@ -37,7 +37,7 @@ func TestOmniAgentCwd(t *testing.T) {
 	listed := omniFindAgent(t, omniFlatSessions(a.tool(t, credential, "list_sessions", map[string]any{})), sessionOne)
 	member := omniMemberSession(t, a.tool(t, credential, "list_sessions", map[string]any{}), "omni-user", sessionOne)
 	var who map[string]any
-	for _, raw := range a.tool(t, credential, "who", map[string]any{})["people"].([]any) {
+	for _, raw := range a.tool(t, credential, "list_sessions", map[string]any{})["people"].([]any) {
 		person := raw.(map[string]any)
 		if person["handle"] == "omni-user" {
 			who = omniFindAgent(t, person["sessions"], sessionOne)

@@ -662,7 +662,9 @@ func TestPortedSessionHistory(t *testing.T) {
 		require.NoError(t, err)
 	}
 	path := "/api/omni/sessions/" + sessionOne + "/history"
-	read := func(auth, suffix string) map[string]any { return omniJSON(t, a.request("GET", path+suffix, auth, nil), 200) }
+	read := func(auth, suffix string) map[string]any {
+		return omniJSON(t, a.request("GET", path+suffix, auth, nil), 200)
+	}
 	full := read(a.token, "")
 	require.Equal(t, sessionOne, full["session"].(map[string]any)["session_id"])
 	require.Nil(t, full["next_before"])

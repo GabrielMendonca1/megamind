@@ -27,17 +27,17 @@ func TestOmniReplyRefusals(t *testing.T) {
 		{"one call needs the answer", "sent", "transition", "sent", "Add result: answering a request in one call (done) carries the answer.", []any{"accepted", "declined", "in_progress", "done", "failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			created := a.tool(t, sender, "request_create", map[string]any{
-				"from_session": sessionOne, "to": sessionTwo, "title": "Review", "body": "Please review", "request_id": omniUUIDn(20 + i),
+			created := a.tool(t, sender, "delegate_task", map[string]any{
+				"session_id": sessionOne, "to": sessionTwo, "title": "Review", "body": "Please review", "request_id": omniUUIDn(20 + i),
 			})
 			id := created["id"].(string)
 			args := map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"}
 			if tc.start != "sent" {
-				a.tool(t, recipient, "reply", args)
+				a.tool(t, recipient, "reply_request", args)
 			}
 			args["status"] = "done"
 			if tc.start == "done" {
-				a.tool(t, recipient, "reply", args)
+				a.tool(t, recipient, "reply_request", args)
 			}
 			if tc.start != "sent" {
 				r, err := a.app.FindRecordById("mm_requests", id)
@@ -45,7 +45,7 @@ func TestOmniReplyRefusals(t *testing.T) {
 				r.Set("expires_at", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 				require.NoError(t, a.app.Save(r))
 			}
-			failure := a.toolFailure(t, recipient, "reply", args)
+			failure := a.toolFailure(t, recipient, "reply_request", args)
 			require.Equal(t, "conflict", failure["code"])
 			require.Equal(t, tc.message, failure["message"])
 			detail := failure["detail"].(map[string]any)
@@ -62,7 +62,7 @@ func TestOmniReplyRefusals(t *testing.T) {
 			delete(detail, "handled_by_session")
 			require.Equal(t, detail, humanDetail)
 
-			forbidden := a.toolFailure(t, otherSession, "reply", map[string]any{"session_id": coreSessionTwin, "id": id, "status": "done"})
+			forbidden := a.toolFailure(t, otherSession, "reply_request", map[string]any{"session_id": coreSessionTwin, "id": id, "status": "done"})
 			require.Equal(t, "forbidden", forbidden["code"])
 			require.NotContains(t, forbidden, "detail")
 			r, err := a.app.FindRecordById("mm_requests", id)

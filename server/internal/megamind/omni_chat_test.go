@@ -64,11 +64,11 @@ func TestOmniChatRateLimit(t *testing.T) {
 	a.tool(t, token, "hello", map[string]any{
 		"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"})
 	for i := range 30 {
-		a.tool(t, token, "chat_post", map[string]any{"session_id": sessionOne, "to": "omni",
+		a.tool(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": "#omni",
 			"body": fmt.Sprintf("mensagem %d", i), "request_id": omniUUIDn(100 + i)})
 	}
-	require.Equal(t, "rate_limited", a.toolError(t, token, "chat_post", map[string]any{
-		"session_id": sessionOne, "to": "omni", "body": "uma a mais", "request_id": omniUUIDn(200)}))
+	require.Equal(t, "rate_limited", a.toolError(t, token, "send_message", map[string]any{
+		"session_id": sessionOne, "to": "#omni", "body": "uma a mais", "request_id": omniUUIDn(200)}))
 	// The web surface shares the per-author window.
 	omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{"channel": "omni", "body": "pelo site"}), 429)
 }

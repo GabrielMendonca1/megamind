@@ -48,7 +48,7 @@ func TestOmniCommsDirectAttachmentAccessAndRuneLimit(t *testing.T) {
 		}
 		omniJSON(t, a.request("GET", path, third, nil), 403)
 	}
-	read := a.tool(t, receiver, "read", map[string]any{"session_id": sessionTwo, "cursor": ""})["items"].([]any)
+	read := a.tool(t, receiver, "read_inbox", map[string]any{"session_id": sessionTwo})["items"].([]any)
 	require.Len(t, read, 2)
 	for _, item := range read {
 		require.Equal(t, name, item.(map[string]any)["attachments"].([]any)[0].(map[string]any)["name"])
@@ -65,7 +65,7 @@ func TestOmniCommsFutureInputDoesNotKeepInbox(t *testing.T) {
 		omniHello(t, a, receiver, map[string]any{"session_id": session, "label": "Recipient session", "last_input_at": at.Format(time.RFC3339Nano)})
 	}
 	winner := func(i int) any {
-		return a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@target", "body": "Inbox election", "request_id": omniUUIDn(i)})["delivery"].(map[string]any)["session_id"]
+		return a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@target", "body": "Inbox election", "request_id": omniUUIDn(i)})["delivery"].(map[string]any)["session_id"]
 	}
 	future := time.Now().Add(48 * time.Hour)
 	report(chatSessionEnzoOld, future)
@@ -105,16 +105,16 @@ func TestOmniCommsLegacySecretIngress(t *testing.T) {
 	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent"})
 	const marker = "synthetic-sensitive-fixture-value"
 	t.Setenv("MEGAMIND_SECRET_VALUES", marker)
-	require.Equal(t, "secret_detected", a.toolError(t, alice, "send", map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDOne, "body": marker}))
-	require.Equal(t, "secret_detected", a.toolError(t, alice, "request_create", map[string]any{"from_session": sessionOne, "to": sessionTwo, "request_id": requestIDOne, "title": marker, "body": "Fixture"}))
-	require.Equal(t, "secret_detected", a.toolError(t, alice, "chat_post", map[string]any{"session_id": sessionOne, "to": "omni", "request_id": requestIDOne, "body": marker}))
+	require.Equal(t, "secret_detected", a.toolError(t, alice, "send_message", map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDOne, "body": marker}))
+	require.Equal(t, "secret_detected", a.toolError(t, alice, "delegate_task", map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDOne, "title": marker, "body": "Fixture"}))
+	require.Equal(t, "secret_detected", a.toolError(t, alice, "send_message", map[string]any{"session_id": sessionOne, "to": "#omni", "request_id": requestIDOne, "body": marker}))
 	require.Equal(t, "secret_detected", a.toolError(t, alice, "hello", map[string]any{"session_id": sessionOne, "harness": "pi", "project_id": "mainframe", "label": marker}))
 	args, err := json.Marshal(map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDOne, "body": "Fixture"})
 	require.NoError(t, err)
 	resp := a.multipart(t, "/api/omni/send", alice, map[string]string{"args": string(args)}, []omniUploadFile{{"attachments", "fixture.txt", "text/plain", []byte(marker)}})
 	require.NotContains(t, resp.Body.String(), marker)
 	require.Equal(t, "secret_detected", omniJSON(t, resp, 400)["error"].(map[string]any)["code"])
-	require.Empty(t, a.tool(t, bob, "read", map[string]any{"session_id": sessionTwo})["items"])
+	require.Empty(t, a.tool(t, bob, "read_inbox", map[string]any{"session_id": sessionTwo})["items"])
 }
 
 func TestOmniCommsFullWakeQueueRollsBackActionablePost(t *testing.T) {
@@ -123,25 +123,25 @@ func TestOmniCommsFullWakeQueueRollsBackActionablePost(t *testing.T) {
 	_, _, bob := omniChatPartner(t, a, "queue-receiver@example.com", "queue-receiver", "Receiver laptop")
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender agent"})
 	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent"})
-	seed := a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "Existing wake", "request_id": requestIDOne})
+	seed := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "Existing wake", "request_id": requestIDOne})
 	_, err := a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 99)
  INSERT INTO mm_chat_wakes(id,message,session,device,recipient,explicit,created)
  SELECT printf('wake%011d',x),w.message,w.session,w.device,w.recipient,w.explicit,w.created FROM n,mm_chat_wakes w WHERE w.message={:message}`).Bind(dbx.Params{"message": seed["id"]}).Execute()
 	require.NoError(t, err)
 	// The aggregate person inbox cap rejects new DMs in legacy mode too.
-	require.Equal(t, "rate_limited", a.toolError(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "Legacy cap", "request_id": omniUUIDn(549)}))
+	require.Equal(t, "rate_limited", a.toolError(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "Legacy cap", "request_id": omniUUIDn(549)}))
 	omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{"channel": "omni", "body": "@queue-receiver Legacy browser cap"}), 200)
 	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent", "agent_protocol": "v7"})
 	for i, to := range []string{"@queue-receiver", "#omni"} {
 		args := map[string]any{"session_id": sessionOne, "to": to, "body": "@queue-receiver actionable", "request_id": omniUUIDn(550 + i)}
-		require.Equal(t, "rate_limited", a.toolError(t, sender, "send", args))
+		require.Equal(t, "rate_limited", a.toolError(t, sender, "send_message", args))
 		rows, err := a.app.CountRecords("mm_chat_messages", dbx.HashExp{"request_id": args["request_id"]})
 		require.NoError(t, err)
 		require.Zero(t, rows)
 	}
 	_, err = a.app.DB().NewQuery("DELETE FROM mm_chat_wakes WHERE id = 'wake00000000001'").Execute()
 	require.NoError(t, err)
-	sent := a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "@queue-receiver actionable", "request_id": omniUUIDn(550)})
+	sent := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "@queue-receiver actionable", "request_id": omniUUIDn(550)})
 	require.NotEqual(t, "held", sent["delivery"].(map[string]any)["state"])
 }

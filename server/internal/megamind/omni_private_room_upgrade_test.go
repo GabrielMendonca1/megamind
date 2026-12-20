@@ -190,7 +190,7 @@ func TestOmniWhoPerOwnerSessionLimit(t *testing.T) {
 		clone.Set("label", fmt.Sprintf("Busy pane %d", i))
 		require.NoError(t, a.app.Save(clone))
 	}
-	who := a.tool(t, owner, "who", map[string]any{})
+	who := a.tool(t, owner, "list_sessions", map[string]any{})
 	raw, err := json.Marshal(who)
 	require.NoError(t, err)
 	require.Contains(t, string(raw), sessionTwo)

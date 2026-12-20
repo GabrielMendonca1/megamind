@@ -38,12 +38,28 @@ func (a *omniTestAPI) rpcV8(t *testing.T, token, protocol, method string, params
 	return omniJSON(t, rec, 200)
 }
 
-// v8 calls one tool by its v8 name, through the hub's alias table onto the
-// current tool, and returns the payload and its JSON text; a tool error fails
-// the test.
+// modelCall is a tools/call as a model's client makes it through mm: the
+// caller session and request id in _meta, never arguments.
+func modelCall(name string, args map[string]any) map[string]any {
+	public, meta := map[string]any{}, map[string]any{}
+	for k, v := range args {
+		switch k {
+		case "session_id":
+			meta["megamind/session_id"] = v
+		case "request_id":
+			meta["megamind/request_id"] = v
+		default:
+			public[k] = v
+		}
+	}
+	return map[string]any{"name": name, "arguments": public, "_meta": meta}
+}
+
+// v8 calls one tool the way a model sees it (no full format) and returns
+// the payload and its JSON text; a tool error fails the test.
 func (a *omniTestAPI) v8(t *testing.T, token, name string, args map[string]any) (map[string]any, string) {
 	t.Helper()
-	res := a.rpcV8(t, token, "2025-06-18", "tools/call", map[string]any{"name": name, "arguments": args})
+	res := a.rpcV8(t, token, "2025-06-18", "tools/call", modelCall(name, args))
 	result := res["result"].(map[string]any)
 	text := result["content"].([]any)[0].(map[string]any)["text"].(string)
 	require.NotContains(t, result, "isError", text)
@@ -54,7 +70,7 @@ func (a *omniTestAPI) v8(t *testing.T, token, name string, args map[string]any) 
 
 func (a *omniTestAPI) v8Error(t *testing.T, token, name string, args map[string]any) map[string]any {
 	t.Helper()
-	res := a.rpcV8(t, token, "2025-06-18", "tools/call", map[string]any{"name": name, "arguments": args})
+	res := a.rpcV8(t, token, "2025-06-18", "tools/call", modelCall(name, args))
 	result := res["result"].(map[string]any)
 	require.Equal(t, true, result["isError"], result)
 	var payload map[string]any
@@ -73,53 +89,53 @@ func TestOmniV8DelegateAwaitAndStatus(t *testing.T) {
 	omniHello(t, a, owner, map[string]any{"session_id": mine, "label": "Owner main", "project_id": "mainframe", "last_prompt": "fix the login"})
 
 	// E8: a bad address gets candidates; the second call succeeds.
-	miss := a.v8Error(t, owner, "delegate", map[string]any{"to": "Partner workr", "title": "Fix", "body": "Do it"})
+	miss := a.v8Error(t, owner, "delegate_task", map[string]any{"to": "Partner workr", "title": "Fix", "body": "Do it"})
 	require.Equal(t, "not_found", miss["code"])
 	require.Equal(t, "to", miss["field"])
 	require.Contains(t, miss["candidates"], "Partner worker")
 
 	// E3: delegate without a session id (implicit caller), the worker replies,
 	// await returns the result in one held call.
-	out, text := a.v8(t, owner, "delegate", map[string]any{"to": "Partner worker", "title": "Fix login", "body": "Please fix"})
+	out, text := a.v8(t, owner, "delegate_task", map[string]any{"to": "Partner worker", "title": "Fix login", "body": "Please fix"})
 	id := out["id"].(string)
 	require.Equal(t, "sent", out["state"])
 	require.Contains(t, text, id)
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		a.tool(t, partner, "reply", map[string]any{"session_id": worker, "id": id, "status": "accepted"})
-		a.tool(t, partner, "reply", map[string]any{"session_id": worker, "id": id, "status": "done", "result": "fixed in abc123"})
+		a.tool(t, partner, "reply_request", map[string]any{"session_id": worker, "id": id, "status": "accepted"})
+		a.tool(t, partner, "reply_request", map[string]any{"session_id": worker, "id": id, "status": "done", "result": "fixed in abc123"})
 	}()
-	ready, text := a.v8(t, owner, "await", map[string]any{"ids": []any{id}, "timeout_s": 10})
+	ready, text := a.v8(t, owner, "wait_for", map[string]any{"ids": []any{id}, "timeout_s": 10})
 	require.Len(t, ready["ready"], 1, text)
 	require.Equal(t, "fixed in abc123", ready["ready"].([]any)[0].(map[string]any)["result"])
 
 	// The implicit caller is not a listed session anywhere.
-	who := a.tool(t, owner, "who", map[string]any{})
+	who := a.tool(t, owner, "list_sessions", map[string]any{})
 	sessions := omniPersonByHandle(t, who, "omni-user")["sessions"].([]any)
 	require.Len(t, sessions, 1)
 
 	// E1: status me names the working session and the delegation.
-	status, text := a.v8(t, owner, "status", map[string]any{})
+	status, text := a.v8(t, owner, "get_status", map[string]any{})
 	require.Len(t, status["sessions"], 1)
 	require.Contains(t, text, "Owner main")
 	require.Contains(t, text, "fix the login")
 	require.Contains(t, text, "fixed in abc123")
 
 	// An ask for me shows up under asks_for_me.
-	a.tool(t, partner, "request_create", map[string]any{"from_session": worker, "to": "@omni-user", "title": "Review PR", "body": "Can you review?", "request_id": uuid.NewString()})
-	status, text = a.v8(t, owner, "status", map[string]any{})
+	a.tool(t, partner, "delegate_task", map[string]any{"session_id": worker, "to": "@omni-user", "title": "Review PR", "body": "Can you review?", "request_id": uuid.NewString()})
+	status, text = a.v8(t, owner, "get_status", map[string]any{})
 	require.Contains(t, text, "Review PR")
 
 	// E7: search finds the reply.
-	hits, _ := a.v8(t, owner, "search", map[string]any{"query": "abc123"})
+	hits, _ := a.v8(t, owner, "search_workspace", map[string]any{"query": "abc123"})
 	require.NotEmpty(t, hits["hits"])
 
 	// session_read summary of another person's session; steer is refused.
-	read, _ := a.v8(t, owner, "session_read", map[string]any{"session": worker[:8]})
+	read, _ := a.v8(t, owner, "read_session", map[string]any{"session": worker[:8]})
 	require.Equal(t, "Partner worker", read["session"].(map[string]any)["label"])
-	refused := a.v8Error(t, owner, "session_steer", map[string]any{"session": worker[:8], "input": "stop"})
+	refused := a.v8Error(t, owner, "steer_session", map[string]any{"session": worker[:8], "input": "stop"})
 	require.Equal(t, "not_your_session", refused["code"])
-	refused = a.v8Error(t, owner, "session_stop", map[string]any{"session": worker})
+	refused = a.v8Error(t, owner, "stop_session", map[string]any{"session": worker})
 	require.Equal(t, "not_your_session", refused["code"])
 }
 
@@ -131,7 +147,7 @@ func TestOmniV8StatusCallerSession(t *testing.T) {
 	other, _ := a.enrollLabeled(t, "Gabriel other device")
 	me := func(token string, args map[string]any) map[string]any {
 		t.Helper()
-		status, _ := a.v8(t, token, "status", args)
+		status, _ := a.v8(t, token, "get_status", args)
 		return status["me"].(map[string]any)
 	}
 	unbound := me(personal, nil)
@@ -144,10 +160,10 @@ func TestOmniV8StatusCallerSession(t *testing.T) {
 		require.Equal(t, sessionOne[:8], bound["session"])
 	}
 	require.NotContains(t, me(other, nil), "session_id")
-	require.Equal(t, "forbidden", a.v8Error(t, other, "status", map[string]any{"session_id": sessionOne})["code"])
+	require.Equal(t, "forbidden", a.v8Error(t, other, "get_status", map[string]any{"session_id": sessionOne})["code"])
 
 	// An existing implicit session is also a binding; status itself doesn't create one.
-	a.v8(t, other, "inbox", nil)
+	a.v8(t, other, "read_inbox", nil)
 	implicit := me(other, nil)
 	id, ok := implicit["session_id"].(string)
 	require.True(t, ok)
@@ -183,13 +199,13 @@ func TestOmniV8SessionStartLegacyDesktop(t *testing.T) {
 	caller := uuid.NewString()
 	omniHello(t, a, pi, map[string]any{"session_id": caller, "label": "Caller session"})
 	omniHello(t, a, pi, map[string]any{"session_id": uuid.NewString(), "harness": "desktop", "label": "Old desktop", "features": []any{"operator_open_project"}, "mapped_projects": []any{"mainframe"}})
-	f := a.v8Error(t, pi, "session_start", map[string]any{"project_id": "mainframe", "worktree": true})
+	f := a.v8Error(t, pi, "start_session", map[string]any{"project": "mainframe", "worktree": true})
 	require.Equal(t, "unsupported_feature", f["code"])
 	require.Contains(t, f["hint"], "Update mm")
 	require.Empty(t, omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"])
 
 	// The v0.6.15 alias is accepted, but the frozen App must get no new keys.
-	started, _ := a.v8(t, pi, "session_start", map[string]any{"project_id": "mainframe", "origin_session": caller, "prompt": "run tests", "wait_s": 0})
+	started, _ := a.v8(t, pi, "start_session", map[string]any{"project": "mainframe", "origin_session": caller, "prompt": "run tests", "wait_s": 0})
 	id := started["command_id"].(string)
 	items := omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"].([]any)
 	require.Len(t, items, 1)
@@ -209,9 +225,9 @@ func TestOmniV8StartRetryReusesCommand(t *testing.T) {
 		if explicit {
 			args["request_id"] = uuid.NewString()
 		}
-		first, _ := a.v8(t, token, "session_start", args)
+		first, _ := a.v8(t, token, "start_session", args)
 		args["wait_s"] = 1 // waiting is not part of the launch identity
-		second, _ := a.v8(t, token, "session_start", args)
+		second, _ := a.v8(t, token, "start_session", args)
 		require.Equal(t, first["command_id"], second["command_id"])
 	}
 }
@@ -220,11 +236,11 @@ func TestOmniV8AcceptsForwardedCaller(t *testing.T) {
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	a.tool(t, token, "hello", map[string]any{"session_id": sessionOne, "harness": "pi", "label": "Caller session", "project_id": "mainframe"})
-	a.v8(t, token, "search", map[string]any{"session_id": sessionOne, "query": "nothing"})
-	a.v8(t, token, "projects", map[string]any{"session_id": sessionOne})
-	a.v8(t, token, "session_read", map[string]any{"session_id": sessionOne, "session": sessionOne})
-	a.tool(t, token, "who", map[string]any{"session_id": sessionOne})
-	a.v8(t, token, "session_stop", map[string]any{"session_id": sessionOne, "session": sessionOne})
+	a.v8(t, token, "search_workspace", map[string]any{"session_id": sessionOne, "query": "nothing"})
+	a.v8(t, token, "list_projects", map[string]any{"session_id": sessionOne})
+	a.v8(t, token, "read_session", map[string]any{"session_id": sessionOne, "session": sessionOne})
+	a.tool(t, token, "list_sessions", map[string]any{"session_id": sessionOne})
+	a.v8(t, token, "stop_session", map[string]any{"session_id": sessionOne, "session": sessionOne})
 }
 
 func TestOmniV8StatusFromUnscopedHello(t *testing.T) {
@@ -234,7 +250,7 @@ func TestOmniV8StatusFromUnscopedHello(t *testing.T) {
 	hello := a.guardedTool(t, token, "hello", map[string]any{"session_id": sessionOne, "harness": "codex", "label": "Unmapped caller", "agent_protocol": "v7"})
 	require.NotContains(t, hello["result"].(map[string]any), "isError", hello)
 	require.Empty(t, omniToolPayload(t, hello)["session"].(map[string]any)["project_id"])
-	payload, _ := a.v8(t, token, "status", map[string]any{"session_id": sessionOne})
+	payload, _ := a.v8(t, token, "get_status", map[string]any{"session_id": sessionOne})
 	require.Equal(t, sessionOne, payload["me"].(map[string]any)["session_id"])
 }
 

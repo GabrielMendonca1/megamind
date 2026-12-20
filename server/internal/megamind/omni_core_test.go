@@ -128,7 +128,7 @@ func TestOmniCoreWho(t *testing.T) {
 	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoNew, "label": "Newer Enzo session"})
 	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "label": "Omni desktop app"})
 
-	me := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "omni-user")
+	me := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "omni-user")
 	require.Equal(t, false, me["app_online"])
 	mine := omniFindAgent(t, me["sessions"], sessionOne)
 	require.Equal(t, "working", mine["status"])
@@ -137,7 +137,7 @@ func TestOmniCoreWho(t *testing.T) {
 	require.Equal(t, "idle", other["status"])
 	require.Equal(t, false, other["same_device"], "another device of the same person is not the caller's device")
 
-	enzo := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "enzo")
+	enzo := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "enzo")
 	require.Equal(t, true, enzo["app_online"], "the desktop presence is app_online")
 	require.Len(t, enzo["sessions"], 1, "the desktop presence is not an agent session")
 	require.Equal(t, false, omniFindAgent(t, enzo["sessions"], chatSessionEnzoNew)["same_device"])
@@ -145,10 +145,10 @@ func TestOmniCoreWho(t *testing.T) {
 	// Stale but inside the hour: closed.
 	omniChatAge(t, a, chatSessionEnzoNew, 30*time.Minute)
 	require.Equal(t, "closed", omniFindAgent(t,
-		omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "enzo")["sessions"], chatSessionEnzoNew)["status"])
+		omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "enzo")["sessions"], chatSessionEnzoNew)["status"])
 
 	// project_id filters the sessions, not the people.
-	filtered := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{"project_id": "nothing-here"}), "omni-user")
+	filtered := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{"project": "nothing-here"}), "omni-user")
 	require.Empty(t, filtered["sessions"])
 }
 
@@ -204,11 +204,11 @@ func TestOmniCoreAddressResolution(t *testing.T) {
 	omniHello(t, a, enzoCredential, map[string]any{"session_id": chatSessionEnzoDesktop, "harness": "desktop", "label": "Omni desktop app"})
 
 	send := func(to string, id int) map[string]any {
-		return a.tool(t, token, "send", map[string]any{"session_id": sessionOne, "to": to,
+		return a.tool(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": to,
 			"body": "oi", "request_id": omniUUIDn(id)})
 	}
 	sendError := func(to string, id int) string {
-		return a.toolError(t, token, "send", map[string]any{"session_id": sessionOne, "to": to,
+		return a.toolError(t, token, "send_message", map[string]any{"session_id": sessionOne, "to": to,
 			"body": "oi", "request_id": omniUUIDn(id)})
 	}
 
@@ -234,8 +234,8 @@ func TestOmniCoreAddressResolution(t *testing.T) {
 	require.Equal(t, "person", send("actor:pb:"+enzo.Id, 7)["to"].(map[string]any)["kind"])
 
 	// A prefix shared by two sessions is a conflict carrying the candidates.
-	response := omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniCall("send", map[string]any{
-		"session_id": sessionOne, "to": "abcdef", "body": "oi", "request_id": omniUUIDn(8)})), 200)
+	response := omniJSON(t, a.mcpCall(token, "send_message", map[string]any{
+		"session_id": sessionOne, "to": "abcdef", "body": "oi", "request_id": omniUUIDn(8)}), 200)
 	failure := omniToolPayload(t, response)["error"].(map[string]any)
 	require.Equal(t, "conflict", failure["code"])
 	candidates := failure["detail"].(map[string]any)["candidates"].([]any)
@@ -289,15 +289,15 @@ func TestOmniCoreBye(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, closedAt, agent.GetDateTime("status_since").Time())
 
-	me := omniPersonByHandle(t, a.tool(t, token, "who", map[string]any{}), "omni-user")
+	me := omniPersonByHandle(t, a.tool(t, token, "list_sessions", map[string]any{}), "omni-user")
 	for _, raw := range me["sessions"].([]any) {
 		require.NotEqual(t, sessionTwo, raw.(map[string]any)["session_id"], "a session that said bye is gone from who")
 	}
-	require.Equal(t, "not_found", a.toolError(t, token, "send", map[string]any{"session_id": sessionOne,
+	require.Equal(t, "not_found", a.toolError(t, token, "send_message", map[string]any{"session_id": sessionOne,
 		"to": "Second device session", "body": "oi", "request_id": omniUUIDn(1)}))
 
 	// hello brings the same session back.
 	omniHello(t, a, tokenOther, map[string]any{"session_id": sessionTwo, "label": "Second device session"})
-	require.Equal(t, sessionTwo, a.tool(t, token, "send", map[string]any{"session_id": sessionOne,
+	require.Equal(t, sessionTwo, a.tool(t, token, "send_message", map[string]any{"session_id": sessionOne,
 		"to": "Second device session", "body": "oi", "request_id": omniUUIDn(2)})["to"].(map[string]any)["session_id"])
 }

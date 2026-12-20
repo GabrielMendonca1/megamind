@@ -28,7 +28,7 @@ func TestDuetHubExistingOwnerNames(t *testing.T) {
 	pi, _ := a.enroll(t)
 	duet := duetOwner(t, a)
 	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "old session"})
-	req := a.tool(t, duet, "request_create", map[string]any{"from_session": sessionTwo, "to": sessionOne, "title": "Check", "body": "Check", "request_id": uuid.NewString()})
+	req := a.tool(t, duet, "delegate_task", map[string]any{"session_id": sessionTwo, "to": sessionOne, "title": "Check", "body": "Check", "request_id": uuid.NewString()})
 	a.user.Set("handle", "gabriel")
 	require.NoError(t, a.app.Save(a.user))
 	for _, m := range core.AppMigrations.Items() {

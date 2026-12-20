@@ -124,7 +124,7 @@ func TestCompanyProjectsManual(t *testing.T) {
 	require.Equal(t, "manual", item["source"])
 	require.Equal(t, []any{"github.com/other/example"}, item["repo_keys"])
 	device, _ := a.enroll(t)
-	require.Equal(t, item["repo_keys"], a.tool(t, device, "projects_list", map[string]any{})["items"].([]any)[0].(map[string]any)["repo_keys"])
+	require.Equal(t, item["repo_keys"], a.tool(t, device, "list_projects", map[string]any{})["items"].([]any)[0].(map[string]any)["repo_keys"])
 	// A previously manual repo can become visible to the installation; it
 	// still belongs to that manual project after being removed from GitHub.
 	var repos atomic.Bool

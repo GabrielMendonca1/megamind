@@ -15,9 +15,9 @@ func TestOmniReadDMReportsActualRecipient(t *testing.T) {
 	_, _, two := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
 	omniHello(t, a, one, map[string]any{"session_id": sessionOne, "label": "First session"})
 	omniHello(t, a, two, map[string]any{"session_id": sessionTwo, "label": "Second session"})
-	outgoing := a.tool(t, one, "send", map[string]any{"session_id": sessionOne, "to": "@enzo", "body": "Outgoing", "request_id": requestIDOne})
-	incoming := a.tool(t, two, "send", map[string]any{"session_id": sessionTwo, "to": "@omni-user", "body": "Incoming", "request_id": requestIDTwo})
-	items := a.tool(t, one, "read", map[string]any{"session_id": sessionOne, "with": "@enzo"})["items"].([]any)
+	outgoing := a.tool(t, one, "send_message", map[string]any{"session_id": sessionOne, "to": "@enzo", "body": "Outgoing", "request_id": requestIDOne})
+	incoming := a.tool(t, two, "send_message", map[string]any{"session_id": sessionTwo, "to": "@omni-user", "body": "Incoming", "request_id": requestIDTwo})
+	items := a.tool(t, one, "read_inbox", map[string]any{"session_id": sessionOne, "with": "@enzo"})["items"].([]any)
 	require.Len(t, items, 2)
 	recipients := map[any]any{}
 	for _, item := range items {
@@ -44,9 +44,9 @@ func TestOmniReadConversationKeyset(t *testing.T) {
 					table = "mm_chat_messages"
 				} else if i%2 == 0 {
 					table = "mm_requests"
-					args["ask"] = map[string]any{"title": "Page item"}
+					args["ask"] = true
 				}
-				id := a.tool(t, one, "send", args)["id"].(string)
+				id := a.tool(t, one, "send_message", args)["id"].(string)
 				_, err := a.app.DB().Update(table, map[string]any{"created": "2026-01-01 00:00:00.000Z"}, dbx.HashExp{"id": id}).Execute()
 				require.NoError(t, err)
 				ids = append(ids, id)
@@ -55,21 +55,13 @@ func TestOmniReadConversationKeyset(t *testing.T) {
 				// Same created: messages before asks, each in insertion order.
 				ids = []string{ids[1], ids[3], ids[0], ids[2]}
 			}
-			read := func(since string) string {
-				args := map[string]any{"session_id": sessionOne, "with": thread, "limit": 1}
-				if since != "" {
-					args["since"] = since
-				}
-				items := a.tool(t, one, "read", args)["items"].([]any)
-				require.Len(t, items, 1)
-				return items[0].(map[string]any)["id"].(string)
+			// The conversation reads in that order (read_inbox with has no
+			// since/limit window: the keyset order is the whole order).
+			got := []string{}
+			for _, item := range a.tool(t, one, "read_inbox", map[string]any{"session_id": sessionOne, "with": thread})["items"].([]any) {
+				got = append(got, item.(map[string]any)["id"].(string))
 			}
-			require.Equal(t, ids[3], read(""))
-			cursor := "2025-12-31T23:59:59Z"
-			for _, id := range ids {
-				cursor = read(cursor)
-				require.Equal(t, id, cursor)
-			}
+			require.Equal(t, ids, got)
 		})
 	}
 }
@@ -82,32 +74,14 @@ func TestOmniReadSameCreatedKeyset(t *testing.T) {
 	omniHello(t, a, one, map[string]any{"session_id": sessionOne, "label": "First session"})
 	ids := []string{}
 	for i := 0; i < 7; i++ {
-		id := a.tool(t, one, "send", map[string]any{"session_id": sessionOne, "to": "#omni", "body": "Same instant", "request_id": omniUUIDn(701 + i)})["id"].(string)
+		id := a.tool(t, one, "send_message", map[string]any{"session_id": sessionOne, "to": "#omni", "body": "Same instant", "request_id": omniUUIDn(701 + i)})["id"].(string)
 		_, err := a.app.DB().Update("mm_chat_messages", map[string]any{"created": "2026-01-01 00:00:00.000Z"}, dbx.HashExp{"id": id}).Execute()
 		require.NoError(t, err)
 		ids = append(ids, id)
 	}
-	read := func(since string, limit int) []string {
-		args := map[string]any{"session_id": sessionOne, "with": "#omni", "limit": limit}
-		if since != "" {
-			args["since"] = since
-		}
-		out := []string{}
-		for _, item := range a.tool(t, one, "read", args)["items"].([]any) {
-			out = append(out, item.(map[string]any)["id"].(string))
-		}
-		return out
+	got := []string{}
+	for _, item := range a.tool(t, one, "read_inbox", map[string]any{"session_id": sessionOne, "with": "#omni"})["items"].([]any) {
+		got = append(got, item.(map[string]any)["id"].(string))
 	}
-	require.Equal(t, ids, read("", 10))
-	require.Equal(t, ids[4:], read("", 3))
-	seen := []string{}
-	for cursor := "2025-12-31T23:59:59Z"; ; {
-		page := read(cursor, 2)
-		if len(page) == 0 {
-			break
-		}
-		seen = append(seen, page...)
-		cursor = page[len(page)-1]
-	}
-	require.Equal(t, ids, seen)
+	require.Equal(t, ids, got, "same created: insertion order")
 }

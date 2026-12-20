@@ -65,14 +65,14 @@ func TestOmniRequestUpdateRejectsExpiredBeforeCron(t *testing.T) {
 	a.tool(t, tokenOne, "hello", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
 	a.tool(t, tokenTwo, "hello", map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
 
-	created := a.tool(t, tokenOne, "request_create", map[string]any{
-		"from_session": sessionOne, "to": sessionTwo, "title": "About to expire", "body": "hurry", "request_id": requestIDOne})
+	created := a.tool(t, tokenOne, "delegate_task", map[string]any{
+		"session_id": sessionOne, "to": sessionTwo, "title": "About to expire", "body": "hurry", "request_id": requestIDOne})
 	record, err := a.app.FindRecordById("mm_requests", created["id"].(string))
 	require.NoError(t, err)
 	record.Set("expires_at", time.Now().Add(-time.Minute))
 	require.NoError(t, a.app.Save(record))
 
-	require.Equal(t, "conflict", a.toolError(t, tokenTwo, "request_update", map[string]any{
+	require.Equal(t, "conflict", a.toolError(t, tokenTwo, "reply_request", map[string]any{
 		"session_id": sessionTwo, "id": record.Id, "status": "accepted"}))
 	record, err = a.app.FindRecordById("mm_requests", record.Id)
 	require.NoError(t, err)
@@ -97,9 +97,8 @@ func TestOmniConcurrentUpdateAndIdempotency(t *testing.T) {
 		go func() {
 			defer done.Done()
 			start.Wait()
-			response := omniJSON(t, a.request("POST", "/api/omni/mcp", tokenOne,
-				omniCall("request_create", map[string]any{"from_session": sessionOne, "to": sessionTwo,
-					"title": "Race", "body": "same request id", "request_id": requestIDOne})), 200)
+			response := omniJSON(t, a.mcpCall(tokenOne, "delegate_task", map[string]any{"session_id": sessionOne, "to": sessionTwo,
+				"title": "Race", "body": "same request id", "request_id": requestIDOne}), 200)
 			payload := omniToolPayload(t, response)
 			if _, isError := payload["error"]; isError {
 				ids <- "error:" + payload["error"].(map[string]any)["code"].(string)
@@ -140,8 +139,7 @@ func TestOmniConcurrentUpdateAndIdempotency(t *testing.T) {
 		go func() {
 			defer doneUpdate.Done()
 			startUpdate.Wait()
-			response := omniJSON(t, a.request("POST", "/api/omni/mcp", tokenTwo,
-				omniCall("request_update", map[string]any{"session_id": sessionTwo, "id": id, "status": status})), 200)
+			response := omniJSON(t, a.mcpCall(tokenTwo, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": status}), 200)
 			payload := omniToolPayload(t, response)
 			if _, isError := payload["error"]; isError {
 				results <- "error"
@@ -170,18 +168,18 @@ func TestOmniProjectsSyncRejectsEmptyAndHidesSource(t *testing.T) {
 	path := omniProjectsFile(t, omniProjectsSample)
 	adminToken := omniAdminToken(t, a)
 	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
-	require.Len(t, a.tool(t, token, "projects_list", map[string]any{})["items"], 2)
+	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
 
 	// Valid JSON, no projects: the previous catalogue stays.
 	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[]}`), 0o600))
 	failed := omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 502)
 	require.Contains(t, failed["error"].(map[string]any)["detail"], "no projects")
-	require.Len(t, a.tool(t, token, "projects_list", map[string]any{})["items"], 2)
+	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
 
 	// Missing version is still rejected.
 	require.NoError(t, os.WriteFile(path, []byte(`{"projects":[{"id":"mainframe","title":"Mainframe","repos":[]}]}`), 0o600))
 	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 502)
-	require.Len(t, a.tool(t, token, "projects_list", map[string]any{})["items"], 2)
+	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
 
 	// Unreadable source: 503 and no path in the payload.
 	secret := filepath.Join(t.TempDir(), "secret-catalogue.json")
@@ -190,7 +188,7 @@ func TestOmniProjectsSyncRejectsEmptyAndHidesSource(t *testing.T) {
 	detail, _ := unavailable["error"].(map[string]any)["detail"].(string)
 	require.NotContains(t, detail, secret)
 	require.NotContains(t, detail, "secret-catalogue")
-	require.Len(t, a.tool(t, token, "projects_list", map[string]any{})["items"], 2)
+	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
 
 	// Same for an unreachable URL: the host never shows up in the answer.
 	t.Setenv("OMNI_PROJECTS_FILE", "")

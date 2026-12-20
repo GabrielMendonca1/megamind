@@ -239,21 +239,49 @@ func TestMCPAnswerCapAndFullFormat(t *testing.T) {
 
 // An old name is served by the alias table, never listed, and counted in
 // /api/health.
+// The ONE test of the alias table (omniMCPAliases): an older mm (0.5.0) or
+// client calls the old names, with the session in the arguments; each call
+// lands on the current tool, is counted per old name in /api/health, and is
+// never listed. The flows an old mm runs: read with an empty cursor then
+// acknowledge that cursor, send (to_session), request_create, reply.
 func TestMCPAliasesAreCounted(t *testing.T) {
 	a := newOmniTestAPI(t)
 	owner, _ := a.enroll(t)
-	me := uuid.NewString()
-	omniHello(t, a, owner, map[string]any{"session_id": me, "label": "Alias caller"})
+	me, other := uuid.NewString(), uuid.NewString()
+	a.tool(t, owner, "register_agent", map[string]any{"session_id": me, "label": "Alias caller", "harness": "pi"})
+	omniHello(t, a, owner, map[string]any{"session_id": other, "label": "Alias peer"})
 	who := a.tool(t, owner, "who", map[string]any{"session_id": me})
 	require.NotNil(t, who["people"])
+	sent := a.tool(t, owner, "send", map[string]any{"session_id": other, "to": "@omni-user", "to_session": me, "body": "old send", "request_id": uuid.NewString()})
+	require.Equal(t, me, sent["delivery"].(map[string]any)["session_id"])
+	page := a.tool(t, owner, "read", map[string]any{"session_id": me, "cursor": ""})
+	require.Len(t, page["items"], 1)
+	require.Len(t, a.tool(t, owner, "read", map[string]any{"session_id": me, "cursor": ""})["items"], 1, "an old read never consumes")
+	a.tool(t, owner, "acknowledge", map[string]any{"session_id": me, "cursor": page["cursor"]})
+	require.Empty(t, a.tool(t, owner, "read", map[string]any{"session_id": me, "cursor": ""})["items"])
+	created := a.tool(t, owner, "request_create", map[string]any{"from_session": other, "to": me, "title": "Old ask", "body": "Please", "request_id": uuid.NewString()})
+	answered := a.tool(t, owner, "reply", map[string]any{"session_id": me, "id": created["id"], "status": "done", "result": "ok"})
+	require.Equal(t, "done", answered["status"])
+	// The old desktop ingress (human:true) checks the harness and the whole draft.
+	t.Setenv("MEGAMIND_DESKTOP_HUMAN_INGRESS_OMNI", "1")
+	t.Setenv("MEGAMIND_SECRET_VALUES", "synthetic-draft-secret")
+	desktop := uuid.NewString()
+	omniHello(t, a, owner, map[string]any{"session_id": desktop, "label": "Actual desktop", "harness": "desktop"})
+	omniChatPartner(t, a, "draft-review@example.com", "draft-review", "Recipient laptop")
+	human := map[string]any{"session_id": me, "to": "@draft-review", "project_id": "mainframe", "body": "Review fixture", "request_id": uuid.NewString(), "human": true, "hold_when_offline": true}
+	require.Equal(t, "forbidden", a.toolError(t, owner, "send", human))
+	human["session_id"], human["ask"] = desktop, map[string]any{"title": "synthetic-draft-secret"}
+	require.Equal(t, "secret_detected", a.toolError(t, owner, "send", human))
 	unknown := a.hubCall(t, owner, "", "tools/call", map[string]any{"name": "local_send", "arguments": map[string]any{}})
 	require.Equal(t, "unknown_tool", unknown["error"].(map[string]any)["data"].(map[string]any)["code"])
 	names := omniJSON(t, a.request("GET", "/api/health", "", nil), 200)["mcp_aliases"].(map[string]any)["names"].(map[string]any)
-	require.Equal(t, float64(1), names["who"].(map[string]any)["hits"])
-	require.Equal(t, float64(0), names["status"].(map[string]any)["hits"])
+	for name, hits := range map[string]float64{"who": 1, "send": 3, "read": 3, "acknowledge": 1, "request_create": 1, "reply": 1, "register_agent": 1, "status": 0} {
+		require.Equal(t, hits, names[name].(map[string]any)["hits"], name)
+	}
 	list := a.hubCall(t, owner, "", "tools/list", map[string]any{})["result"].(map[string]any)["tools"].([]any)
 	for _, item := range list {
-		require.NotEqual(t, "who", item.(map[string]any)["name"])
+		_, isAlias := names[item.(map[string]any)["name"].(string)]
+		require.False(t, isAlias, item.(map[string]any)["name"])
 	}
 }
 

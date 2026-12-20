@@ -66,7 +66,7 @@ func TestOmniProjectsImport(t *testing.T) {
 	synced := omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
 	require.Equal(t, float64(2), synced["projects"])
 
-	list := a.tool(t, token, "projects_list", map[string]any{})
+	list := a.tool(t, token, "list_projects", map[string]any{})
 	items := list["items"].([]any)
 	require.Len(t, items, 2)
 	first := items[0].(map[string]any)
@@ -83,7 +83,7 @@ func TestOmniProjectsImport(t *testing.T) {
 	  {"id":"other","title":"Other","repos":[{"url":"https://github.com/Omni-tech/Infra"}]}]}`), 0o600))
 	failed := omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 502)
 	require.Contains(t, failed["error"].(map[string]any)["detail"], "belongs to projects")
-	require.Len(t, a.tool(t, token, "projects_list", map[string]any{})["items"], 2)
+	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
 
 	// No source configured at all is upstream_unavailable, not a rejected file.
 	t.Setenv("OMNI_PROJECTS_FILE", "")
@@ -93,7 +93,7 @@ func TestOmniProjectsImport(t *testing.T) {
 	// A project removed from the file disappears on the next import.
 	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[{"id":"pi","title":"Assistente Pi","status":"paused","repos":[]}]}`), 0o600))
 	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
-	list = a.tool(t, token, "projects_list", map[string]any{})
+	list = a.tool(t, token, "list_projects", map[string]any{})
 	require.Len(t, list["items"], 1)
 	require.Equal(t, "paused", list["items"].([]any)[0].(map[string]any)["status"])
 }

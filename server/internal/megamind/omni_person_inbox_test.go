@@ -69,7 +69,7 @@ func TestOmniPersonInboxPinWithoutInputDoesNotWin(t *testing.T) {
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender session"})
 	omniHello(t, a, receiver, map[string]any{"session_id": sessionTwo, "label": "Working pane", "agent_protocol": "v7", "last_input_at": time.Now().UTC().Format(time.RFC3339)})
 	omniHello(t, a, receiver, map[string]any{"session_id": chatSessionEnzoNew, "label": "Pinned fresh", "agent_protocol": "v7", "inbox_pin": true, "last_input_at": nil})
-	sent := a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@pinned", "body": "Report", "request_id": requestIDOne})
+	sent := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@pinned", "body": "Report", "request_id": requestIDOne})
 	require.Equal(t, sessionTwo, sent["delivery"].(map[string]any)["session_id"])
 }
 
@@ -103,9 +103,9 @@ func TestOmniPersonInboxLoneFreshSessionReceives(t *testing.T) {
 	_, _, receiver := omniChatPartner(t, a, "lone@example.com", "lone", "Recipient")
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
 	omniHello(t, a, receiver, map[string]any{"session_id": sessionTwo, "label": "Only session", "last_input_at": nil, "agent_protocol": "v7"})
-	sent := a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@lone", "body": "Hello", "request_id": requestIDOne})
+	sent := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@lone", "body": "Hello", "request_id": requestIDOne})
 	require.Equal(t, sessionTwo, sent["delivery"].(map[string]any)["session_id"])
-	require.Len(t, a.tool(t, receiver, "read", map[string]any{"session_id": sessionTwo, "cursor": ""})["items"], 1)
+	require.Len(t, a.tool(t, receiver, "read_inbox", map[string]any{"session_id": sessionTwo})["items"], 1)
 }
 
 func TestOmniPersonInboxReassignsUncommittedOffer(t *testing.T) {
@@ -121,12 +121,12 @@ func TestOmniPersonInboxReassignsUncommittedOffer(t *testing.T) {
 			}
 			hello(sessionTwo, true)
 			hello(chatSessionEnzoNew, false)
-			a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@lease", "body": "Recover this", "request_id": requestIDOne})
+			a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@lease", "body": "Recover this", "request_id": requestIDOne})
 			read := func(id string) map[string]any {
-				return a.tool(t, receiver, "read", map[string]any{"session_id": id, "cursor": ""})
+				return a.tool(t, receiver, "read_inbox", map[string]any{"session_id": id})
 			}
 			ack := func(id string, batch map[string]any) any {
-				return a.tool(t, receiver, "acknowledge", map[string]any{"session_id": id, "cursor": batch["cursor"]})["intake"].([]any)[0].(map[string]any)["state"]
+				return a.tool(t, receiver, "read_inbox", map[string]any{"session_id": id, "cursor": batch["cursor"]})["intake"].([]any)[0].(map[string]any)["state"]
 			}
 			first := read(sessionTwo)
 			require.Len(t, first["items"], 1)
@@ -163,11 +163,11 @@ func TestOmniPersonInboxHiddenRequestReplyStaysPrivate(t *testing.T) {
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane", "agent_protocol": "v7"})
 	omniHello(t, a, receiver, map[string]any{"session_id": sessionTwo, "label": "Hidden pane", "agent_protocol": "v7", "hidden": true})
 	req := omniUserRequestCreate(t, a, sender, sessionOne, "@private", 151)
-	response := a.tool(t, receiver, "reply", map[string]any{"session_id": sessionTwo, "id": req["id"], "status": "accepted", "result": "Working on it"})
+	response := a.tool(t, receiver, "reply_request", map[string]any{"session_id": sessionTwo, "id": req["id"], "status": "accepted", "result": "Working on it"})
 	require.Equal(t, sessionTwo, response["handled_by_session"])
 	for _, view := range []map[string]any{
 		a.tool(t, sender, "requests_list", map[string]any{"session_id": sessionOne, "box": "outbox"}),
-		a.tool(t, sender, "read", map[string]any{"session_id": sessionOne, "cursor": ""}),
+		a.tool(t, sender, "read_inbox", map[string]any{"session_id": sessionOne}),
 		omniJSON(t, a.request("GET", "/api/omni/me/requests?box=outbox", a.token, nil), 200),
 		omniJSON(t, a.request("GET", "/api/collections/mm_requests/records/"+req["id"].(string), a.token, nil), 200),
 	} {
@@ -182,18 +182,18 @@ func TestOmniPersonInboxRenewedRequestDeadlineIsFixedAndProjected(t *testing.T) 
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "ttl@example.com", "ttl", "Recipient laptop")
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
-	req := a.tool(t, sender, "request_create", map[string]any{"from_session": sessionOne, "to": "@ttl", "title": "Review fixture", "body": "Check deadline", "ttl_hours": 2, "request_id": requestIDOne})
+	req := a.tool(t, sender, "delegate_task", map[string]any{"session_id": sessionOne, "to": "@ttl", "title": "Review fixture", "body": "Check deadline", "request_id": requestIDOne})
 	omniHello(t, a, receiver, map[string]any{"session_id": sessionTwo, "label": "Recipient pane", "agent_protocol": "v7"})
 	for i := 0; i < 2; i++ {
 		_, err := a.app.DB().NewQuery("UPDATE mm_requests SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": req["id"]}).Execute()
 		require.NoError(t, err)
-		batch := a.tool(t, receiver, "read", map[string]any{"session_id": sessionTwo, "cursor": ""})
+		batch := a.tool(t, receiver, "read_inbox", map[string]any{"session_id": sessionTwo})
 		require.Len(t, batch["items"], 1)
 		raw := batch["items"].([]any)[0].(map[string]any)["expires_at"]
 		require.IsType(t, "", raw)
 		at, err := time.Parse(time.RFC3339, raw.(string))
 		require.NoError(t, err)
-		require.WithinDuration(t, time.Now().Add(2*time.Hour), at, 3*time.Second)
+		require.WithinDuration(t, time.Now().Add(24*time.Hour), at, 3*time.Second, "renewed by the default request TTL")
 	}
 }
 
@@ -202,7 +202,7 @@ func TestOmniPersonInboxOfflineCountCap(t *testing.T) {
 	sender, _ := a.enroll(t)
 	owner, _, _ := omniChatPartner(t, a, "cap@example.com", "capacity", "Recipient laptop")
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
-	posted := a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@capacity", "hold_when_offline": true, "body": "Pending item", "request_id": requestIDTwo})
+	posted := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@capacity", "body": "Pending item", "request_id": requestIDTwo})
 	// Fill the persisted wake backlog without tripping the independent sender rate limit.
 	_, err := a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x < 99)
  INSERT INTO mm_chat_wakes(id,message,session,device,recipient,explicit,created)
@@ -218,7 +218,7 @@ func TestOmniPersonInboxOfflineByteCapCountsAttachmentMetadata(t *testing.T) {
 	sender, _ := a.enroll(t)
 	owner, _, _ := omniChatPartner(t, a, "bytes@example.com", "byte-cap", "Recipient laptop")
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
-	posted := a.tool(t, sender, "send", map[string]any{"session_id": sessionOne, "to": "@byte-cap", "hold_when_offline": true, "body": "Pending file", "request_id": requestIDTwo})
+	posted := a.tool(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@byte-cap", "body": "Pending file", "request_id": requestIDTwo})
 	_, err := a.app.DB().NewQuery(`UPDATE mm_chat_messages SET attachments_meta = '[{"size":67108864}]' WHERE id = {:id}`).Bind(dbx.Params{"id": posted["id"]}).Execute()
 	require.NoError(t, err)
 	args := map[string]any{"from_session": sessionOne, "to": "actor:pb:" + owner.Id, "body": "Over byte quota", "request_id": requestIDOne}

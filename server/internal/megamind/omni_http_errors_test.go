@@ -19,7 +19,7 @@ func TestLumenStatusDisplayName(t *testing.T) {
 	t.Setenv("MEGAMIND_NAME", "Lumen") // legacy deploy override
 	a := newOmniTestAPI(t)
 	device, _ := a.enroll(t)
-	result, _ := a.v8(t, device, "status", nil)
+	result, _ := a.v8(t, device, "get_status", nil)
 	require.Equal(t, "Personal", result["company"])
 }
 

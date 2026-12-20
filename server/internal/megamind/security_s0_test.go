@@ -35,7 +35,7 @@ func TestSecurityS0V8AwaitAuthz(t *testing.T) {
 	dev.Set("operator_off", true)
 	require.NoError(t, a.app.Save(dev))
 
-	errPayload := a.v8Error(t, token, "await", map[string]any{"ids": []string{cmdRec.Id}, "timeout_s": 0})
+	errPayload := a.v8Error(t, token, "wait_for", map[string]any{"ids": []string{cmdRec.Id}, "timeout_s": 0})
 	require.Equal(t, "not_found", errPayload["code"])
 
 	// Re-enable operator control, but mark transcript_purge_at in the past -> no turns leaked.
@@ -44,7 +44,7 @@ func TestSecurityS0V8AwaitAuthz(t *testing.T) {
 	cmdRec.Set("transcript_purge_at", time.Now().Add(-time.Minute))
 	require.NoError(t, a.app.Save(cmdRec))
 
-	res, _ := a.v8(t, token, "await", map[string]any{"ids": []string{cmdRec.Id}, "timeout_s": 0})
+	res, _ := a.v8(t, token, "wait_for", map[string]any{"ids": []string{cmdRec.Id}, "timeout_s": 0})
 	rawRes, err := json.Marshal(res)
 	require.NoError(t, err)
 	require.NotContains(t, string(rawRes), "secret-transcript-s02")

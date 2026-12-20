@@ -112,7 +112,7 @@ func TestSpaceSessionsOffByDefault(t *testing.T) {
 	out := a.tool(t, owner, "hello", spaceHello(s, "alpha", nil))
 	require.NotContains(t, out["features"], "space_sessions_v1")
 	require.Equal(t, "invalid_request", a.toolError(t, owner, "hello", spaceHello(s, "alpha", map[string]any{"space_id": sp1})))
-	require.Equal(t, "invalid_request", a.toolError(t, owner, "space_work", map[string]any{"session_id": s}))
+	require.Equal(t, "invalid_request", a.toolError(t, owner, "set_space_work", map[string]any{"session_id": s}))
 	tools := omniJSON(t, a.request("POST", "/api/omni/mcp", owner, omniRPCBody("tools/list", nil)), 200)["result"].(map[string]any)["tools"].([]any)
 	for _, tool := range tools {
 		m := tool.(map[string]any)
