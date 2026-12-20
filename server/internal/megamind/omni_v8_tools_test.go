@@ -204,31 +204,52 @@ func TestOmniV8SessionStartLegacyDesktop(t *testing.T) {
 	require.Contains(t, f["hint"], "Update mm")
 	require.Empty(t, omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"])
 
-	// The v0.6.15 alias is accepted, but the frozen App must get no new keys.
-	started, _ := a.v8(t, pi, "start_session", map[string]any{"project": "mainframe", "origin_session": caller, "prompt": "run tests", "wait_s": 0})
-	id := started["command_id"].(string)
-	items := omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"].([]any)
-	require.Len(t, items, 1)
-	require.Equal(t, id, items[0].(map[string]any)["id"])
+	// The caller is the origin, but the frozen App must get no new keys.
+	out, wait := a.heldCall(t, pi, caller, "start_session", map[string]any{"project": "mainframe", "prompt": "run tests"})
+	var items []any
+	require.Eventually(t, func() bool {
+		items = omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"].([]any)
+		return len(items) == 1
+	}, 3*time.Second, 50*time.Millisecond)
+	id := items[0].(map[string]any)["id"].(string)
 	require.Equal(t, map[string]any{"project_id": "mainframe", "prompt": "run tests", "harness": "pi"}, items[0].(map[string]any)["args"])
 	child := omniHello(t, a, pi, map[string]any{"session_id": uuid.NewString(), "label": "Started session", "open_command_id": id})
 	require.Equal(t, caller, child["session"].(map[string]any)["origin_session_id"])
+	require.Equal(t, 204, a.request("POST", operatorCommands+"/"+id+"/result", pi, map[string]any{"ok": true}).Code)
+	require.Equal(t, id, omniToolPayload(t, <-out)["command_id"])
+	wait()
 }
 
 func TestOmniV8StartRetryReusesCommand(t *testing.T) {
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
+	caller := uuid.NewString()
+	omniHello(t, a, token, map[string]any{"session_id": caller, "label": "Retry caller"})
 	omniHello(t, a, token, map[string]any{"session_id": uuid.NewString(), "harness": "desktop", "label": "Retry desktop", "features": []any{"operator_open_project"}, "mapped_projects": []any{"mainframe"}})
-	for _, explicit := range []bool{false, true} {
-		args := map[string]any{"project_id": "mainframe", "prompt": "Retry test", "wait_s": 0}
+	opens := func() int {
+		n, err := a.app.CountRecords("mm_device_commands", dbx.HashExp{"kind": "open"})
+		require.NoError(t, err)
+		return int(n)
+	}
+	for i, explicit := range []bool{false, true} {
+		args := map[string]any{"project": "mainframe", "prompt": "Retry test"}
 		if explicit {
 			args["request_id"] = uuid.NewString()
 		}
-		first, _ := a.v8(t, token, "start_session", args)
-		args["wait_s"] = 1 // waiting is not part of the launch identity
-		second, _ := a.v8(t, token, "start_session", args)
-		require.Equal(t, first["command_id"], second["command_id"])
+		first, waitFirst := a.heldCall(t, token, caller, "start_session", args)
+		require.Eventually(t, func() bool { return opens() == i+1 }, 3*time.Second, 50*time.Millisecond)
+		second, waitSecond := a.heldCall(t, token, caller, "start_session", args)
+		time.Sleep(200 * time.Millisecond)
+		require.Equal(t, i+1, opens(), "a retry reuses the command")
+		rows, err := a.app.FindRecordsByFilter("mm_device_commands", "kind = 'open'", "-created", 1, 0)
+		require.NoError(t, err)
+		require.Len(t, omniJSON(t, a.request("GET", operatorCommands, token, nil), 200)["items"], 1, "the device polls it once")
+		omniHello(t, a, token, map[string]any{"session_id": uuid.NewString(), "label": "Started session", "open_command_id": rows[0].Id})
+		require.Equal(t, 204, a.request("POST", operatorCommands+"/"+rows[0].Id+"/result", token, map[string]any{"ok": true}).Code)
+		require.Equal(t, omniToolPayload(t, <-first)["command_id"], omniToolPayload(t, <-second)["command_id"])
+		waitFirst()
+		waitSecond()
 	}
 }
 
