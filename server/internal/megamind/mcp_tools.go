@@ -125,7 +125,7 @@ func init() {
 		"read_board":       {in: omniMCPTaskOp("board"), run: omniV8Task},
 		"send_message":     {in: omniMCPSendArgs, run: omniV8Send},
 		"reply_request":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8Reply},
-		"delegate_task":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8Delegate},
+		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate},
 		"start_session":    {in: omniMCPStartArgs, run: omniV8SessionStart, follow: omniV8SessionStartFollow, waits: "wait_s", scope: "open"},
 		"steer_session":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionSteer, scope: "speak"},
 		"stop_session":     {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionStop, scope: "close"},
@@ -152,7 +152,7 @@ func omniMCPReadSessionArgs(a map[string]any) map[string]any {
 }
 
 func omniMCPSendArgs(a map[string]any) map[string]any {
-	out := omniMCPRename(a)
+	out := omniMCPRename(a, "project", "project_id")
 	delete(out, "ask")
 	if a["ask"] == true {
 		out["ask"] = map[string]any{"title": omniMCPTitle(omniArgString(a, "body"))}

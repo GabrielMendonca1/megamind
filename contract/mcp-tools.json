@@ -333,6 +333,9 @@
         "local",
         "company"
       ],
+      "company_props": [
+        "project"
+      ],
       "mm_props": [
         "company"
       ],
@@ -355,6 +358,10 @@
           "ask": {
             "type": "boolean",
             "description": "Track as a question that expects an answer"
+          },
+          "project": {
+            "type": "string",
+            "description": "For @person: the project it is about, or home; default your session's project"
           },
           "company": {
             "type": "string",
@@ -429,6 +436,9 @@
       "serves": [
         "company"
       ],
+      "company_props": [
+        "project"
+      ],
       "mm_props": [
         "company"
       ],
@@ -447,6 +457,10 @@
           "body": {
             "type": "string",
             "description": "What to do and how to report"
+          },
+          "project": {
+            "type": "string",
+            "description": "For @person: the project it is about, or home; default your session's project"
           },
           "company": {
             "type": "string",

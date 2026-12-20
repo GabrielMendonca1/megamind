@@ -271,9 +271,9 @@ func omniPersonProjectCandidates(app core.App, owner string, now time.Time) []st
 // omniProjectRequired is the failure of an item for a person without a
 // project: the sender names one of candidates (or "home").
 func omniProjectRequired(app core.App, owner string, now time.Time) *omniFailure {
-	f := omniFailHint("invalid_request", `A message or task for a person needs a project: pass project_id (one of candidates), or project_id "home" for work on the person's machine outside any project.`)
+	f := omniFailHint("invalid_request", `A message or task for a person needs a project: pass project (one of candidates), or project "home" for work on the person's machine outside any project.`)
 	f.Message = "project_required"
-	f.Field, f.Expected = "project_id", "a project of the recipient, or home"
+	f.Field, f.Expected = "project", "a project of the recipient, or home"
 	f.Candidates = omniPersonProjectCandidates(app, owner, now)
 	f.Detail = map[string]any{"error": "project_required", "candidates": f.Candidates}
 	return f
