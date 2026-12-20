@@ -3,6 +3,8 @@
 package megamind_test
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -139,4 +141,100 @@ func TestPortedPresenceOverlaps(t *testing.T) {
 		}
 		require.Equal(t, "invalid_request", a.toolError(t, tokenOne, "hello", args))
 	}
+}
+
+// Events: a message wakes only the destination device; a request also the
+// owner's other devices; an answer the asker's; at most sixteen streams per
+// device. (TestOmniEventStream; its approval event went with approvals)
+func TestPortedEventStream(t *testing.T) {
+	a := newOmniTestAPI(t)
+	tokenOne, _ := a.enroll(t)
+	tokenTwo, _ := a.enrollLabeled(t, "Second workstation")
+	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
+	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
+	streamOne, _ := a.openStream(t, tokenOne)
+	streamTwo, _ := a.openStream(t, tokenTwo)
+	sent := a.send(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": "ping", "request_id": requestIDOne})
+	require.Eventually(t, func() bool { return len(omniStreamEvents(t, streamTwo)) == 1 }, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, map[string]any{"kind": "message", "id": sent["id"]}, omniStreamEvents(t, streamTwo)[0])
+	require.Empty(t, omniStreamEvents(t, streamOne))
+	created := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Review", "body": "please review", "request_id": requestIDTwo})
+	require.Eventually(t, func() bool { return len(omniStreamEvents(t, streamTwo)) == 2 }, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, map[string]any{"kind": "request", "id": created["id"]}, omniStreamEvents(t, streamTwo)[1])
+	a.tool(t, tokenTwo, "reply_request", map[string]any{"session_id": sessionTwo, "id": created["id"], "status": "accepted"})
+	require.Eventually(t, func() bool { return len(omniStreamEvents(t, streamOne)) == 2 }, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, map[string]any{"kind": "request", "id": created["id"]}, omniStreamEvents(t, streamOne)[0])
+	require.Equal(t, map[string]any{"kind": "request_update", "id": created["id"]}, omniStreamEvents(t, streamOne)[1])
+	for range 15 {
+		a.openStream(t, tokenOne)
+	}
+	extra := &syncRecorder{header: http.Header{}}
+	req := httptest.NewRequest("GET", "https://mainframe.example/api/omni/events", nil)
+	req.RemoteAddr = "192.0.2.10:1234"
+	req.Header.Set("Authorization", "Bearer "+tokenOne)
+	a.mux.ServeHTTP(extra, req)
+	require.Equal(t, 429, extra.status())
+}
+
+// Direct messages: idempotent by request_id, device and person addresses
+// reach the elected session, never back to the sender; bounds and ownership
+// are checked; conversations are never exposed by the collection API.
+// (TestOmniMessagesInboxAndAcknowledge; ack by id went with acknowledge)
+func TestPortedMessagesInbox(t *testing.T) {
+	a := newOmniTestAPI(t)
+	tokenOne, _ := a.enroll(t)
+	tokenTwo, deviceTwo := a.enrollLabeled(t, "Second workstation")
+	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
+	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here", "inbox_pin": true})
+	sent := a.send(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": "hello", "request_id": requestIDOne})
+	require.Equal(t, "queued", sent["delivery"].(map[string]any)["state"])
+	messageID := sent["id"].(string)
+	require.Regexp(t, `^[a-z0-9]{15}$`, messageID)
+	require.Equal(t, messageID, a.send(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": "hello again", "request_id": requestIDOne})["id"])
+	a.send(t, tokenOne, sessionOne, map[string]any{"to": "device:" + deviceTwo, "body": "by device", "request_id": requestIDTwo})
+	require.Empty(t, pageItems(a.inbox(t, tokenOne, sessionOne)))
+	items := a.take(t, tokenTwo, sessionTwo)
+	require.Equal(t, []string{"hello", "by device"}, itemBodies(items))
+	for _, item := range items {
+		require.Equal(t, "message", item["kind"])
+		require.Equal(t, "omni-user", item["author_name"])
+	}
+	require.Empty(t, pageItems(a.inbox(t, tokenTwo, sessionTwo)))
+	require.Equal(t, "invalid_request", a.sendError(t, tokenOne, sessionOne, map[string]any{"to": sessionOne, "body": "self", "request_id": omniUUIDn(4)}))
+	require.Equal(t, "invalid_request", a.sendError(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": strings.Repeat("a", 8193), "request_id": omniUUIDn(5)}))
+	require.Equal(t, "invalid_request", a.sendError(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": "bad\x00byte", "request_id": omniUUIDn(5)}))
+	require.Equal(t, "forbidden", a.sendError(t, tokenTwo, sessionOne, map[string]any{"to": sessionTwo, "body": "spoof", "request_id": omniUUIDn(6)}))
+	require.Equal(t, "not_found", a.toolError(t, tokenOne, "read_inbox", map[string]any{"session_id": omniUUIDn(7)}))
+	require.Equal(t, 403, a.request("GET", "/api/collections/mm_messages/records", a.token, nil).Code)
+	agents := omniJSON(t, a.request("GET", "/api/collections/mm_agents/records", a.token, nil), 200)
+	require.EqualValues(t, 2, agents["totalItems"])
+	require.Equal(t, 200, a.request("GET", "/api/collections/mm_requests/records", a.token, nil).Code)
+	guest := omniJSON(t, a.request("GET", "/api/collections/mm_agents/records", "", nil), 200)
+	require.EqualValues(t, 0, guest["totalItems"])
+	require.Equal(t, 404, a.request("GET", "/api/collections/mm_agents/records/"+agents["items"].([]any)[0].(map[string]any)["id"].(string), "", nil).Code)
+}
+
+// The owner grant speaks as the owner: its message reaches the owner's
+// session as the person's words, with no agent label.
+// (TestOmniOwnerGrantSpeaksAsOwner)
+func TestPortedOwnerGrantSpeaksAsOwner(t *testing.T) {
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	omniProjectsFile(t, omniProjectsSample)
+	a := newOmniTestAPI(t)
+	pi, _ := a.enroll(t)
+	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "agent_protocol": "v7", "label": "Owner Pi"})
+	client, approve, _ := operatorConsent(t, a)
+	duet := operatorRedeem(t, a, client, approve(a.token, ""))
+	omniHello(t, a, duet, map[string]any{"session_id": sessionTwo, "harness": "desktop", "idle": true, "label": "Megamind broker"})
+	_, err := a.app.DB().Insert("mm_operator_grants", dbx.Params{"id": "ownervoice00001", "actor": a.user.Id, "oauth_client_id": client, "scopes": `["owner"]`, "expires_at": "2099-01-01 00:00:00.000Z"}).Execute()
+	require.NoError(t, err)
+	a.send(t, duet, sessionTwo, map[string]any{"to": sessionOne, "body": "Run the tests", "request_id": requestIDOne})
+	items := pageItems(a.inbox(t, pi, sessionOne))
+	require.Len(t, items, 1)
+	require.Equal(t, "person", items[0]["author_kind"])
+	require.NotContains(t, items[0], "author_label")
+	require.NotContains(t, items[0], "from_label")
+	from := items[0]["from"].(map[string]any)
+	require.NotContains(t, from, "label")
+	require.Equal(t, "person", from["kind"])
 }
