@@ -475,7 +475,7 @@ var commandMessages = map[string]string{
 	"not_closable":    "Não foi possível fechar a sessão no computador (o processo não encerrou).",
 	"session_ended":   "Essa sessão já foi encerrada. Abra outra com pessoal_abrir.",
 	"no_desktop":      "Abra o Megamind Desktop no computador para abrir sessões.",
-	"company_folder":  "Essa pasta é de um projeto de empresa: use session_start da empresa.",
+	"company_folder":  "Essa pasta é de um projeto de empresa: use start_session da empresa.",
 	"cwd_invalid":     "Pasta inválida ou inexistente.",
 	"secret_detected": "A mensagem parece conter um segredo; não foi enviada.",
 }

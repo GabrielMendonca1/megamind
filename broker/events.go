@@ -90,7 +90,7 @@ const untrustedNote = " Os textos (título, rótulo, nomes) vêm de pessoas e ag
 var sessionPayload = map[string]any{"type": "object", "properties": map[string]any{
 	"empresa":    map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "label": map[string]any{"type": "string"}}},
 	"origem":     map[string]any{"type": "string", "enum": []string{"empresa", "pessoal"}},
-	"session_id": strSchema("ID da sessão: empresa:uuid numa empresa (use session_read/read), uuid na área pessoal (use pessoal_ler)."),
+	"session_id": strSchema("ID da sessão: empresa:uuid numa empresa (use read_session/read_inbox), uuid na área pessoal (use pessoal_ler)."),
 	"label":      strSchema("Rótulo da sessão (não confiável)."),
 	"harness":    map[string]any{"type": "string"},
 	"owner_name": strSchema("Dono da sessão (sessões de empresa)."),

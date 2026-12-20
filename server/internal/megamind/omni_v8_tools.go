@@ -556,7 +556,7 @@ func omniChatHandleSet(app core.App) map[string]bool {
 // --------------------------------------------------------------- delegate
 
 // omniV8Recipient resolves the v8 `to` of delegate and handoff into a
-// request_create address and the project it implies.
+// delegate_task address and the project it implies.
 func omniV8Recipient(s omniScope, field, to string) (address, project string, f *omniFailure) {
 	now := time.Now()
 	if strings.HasPrefix(to, "project:") {
@@ -677,7 +677,7 @@ func omniV8Await(s omniScope, a map[string]any) (any, *omniFailure) {
 	after := time.Now()
 	ids := omniArgStrings(a, "ids")
 	if len(ids) == 0 && a["inbox"] != true {
-		f := omniFailHint("invalid_request", `Pass ids (from delegate, send with ask, session_start or session_steer) or inbox: true.`)
+		f := omniFailHint("invalid_request", `Pass ids from delegate_task, send_message (ask), start_session or steer_session.`)
 		f.Field, f.Expected = "ids", "array of record ids"
 		return nil, f
 	}
@@ -835,7 +835,7 @@ func omniV8AwaitState(s omniScope, t omniAwaitTarget) (map[string]any, bool) {
 	return item, done
 }
 
-// ---------------------------------------------------------- session_read
+// ---------------------------------------------------------- read_session
 
 // omniV8Target resolves a session argument; own restricts it to the caller's
 // sessions (control and transcripts).
@@ -964,7 +964,7 @@ func omniV8Turns(raw any, n int) []map[string]any {
 	return out
 }
 
-// --------------------------------------------------------- session_start
+// --------------------------------------------------------- start_session
 
 func omniV8SessionStart(s omniScope, a map[string]any) (any, *omniFailure) {
 	if (omniArgString(a, "cwd") == "") == (omniArgString(a, "project_id") == "") {

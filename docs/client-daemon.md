@@ -171,7 +171,7 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 | `POST /v1/sync` | – | `200 [CompanyView]`, or `502` with the failure. Requests an explicit sync; `pending` and `link_required` are not enrollment failures. |
 | `GET /v1/companies` | – | `[CompanyView]`: `slug, name, role, origin, api_prefix, mcp_url, events_url, enrolled, user?, device_id?, config_path?, auto_open, base_folder?, projects{project_id: folder}, stream?, sync_error?, directory_state?`. The last field is the known `sync_state` from the site (`ready`, `pending`, `link_required`, `failed`), omitted with older sites. This endpoint reads cached state. `origin` is the HTTPS origin of `mcp_url`. `api_prefix`, `mcp_url` and `events_url` are the registered `/me/companies` values. |
 | `PUT /v1/companies/{slug}/prefs` | `{"auto_open"?: "projects"|"all"|"off", "base_folder"?: "<abs path>"|"", "scan_roots"?: ["<abs path>"]}` | `200 [CompanyView]`. Pushes §7 prefs. `""` clears the base folder; `[]` clears the company’s extra scan roots. |
-| `GET /v1/companies/{slug}/projects` | – | `[{id, title, repos[], source?, repo_keys[]?, folder?}]`. The hub catalog (`projects_list`, hidden projects dropped) joined with the local map. |
+| `GET /v1/companies/{slug}/projects` | – | `[{id, title, repos[], source?, repo_keys[]?, folder?}]`. The hub catalog (`list_projects`, hidden projects dropped) joined with the local map. |
 | `PUT /v1/companies/{slug}/projects/{project}/folder` | `{"folder": "<abs path>"}` | `200 {"folder": "<canonical>"}`. The folder must be an existing local directory and must not belong to another company. |
 | `DELETE /v1/companies/{slug}/projects/{project}/folder` | – | `204` |
 | `GET /v1/companies/{slug}/people`, `…/conversations`, `…/conversations/{with}/messages[?since=]` | – | Person directory, visible previews and message pages (`chat_person_v1`). |
@@ -204,7 +204,7 @@ Success responses are unchanged.
 
 | Event | Who gets it | Data |
 |---|---|---|
-| `status` | every subscriber, first | `StatusView` |
+| `get_status` | every subscriber, first | `StatusView` |
 | `account` | every subscriber | `StatusView`, after a login, logout or sign-out |
 | `companies` | every subscriber | `[CompanyView]`, after a sync or a device change |
 | `onboard` | every subscriber | `OnboardPlan`, after login or enrollment of a new company. No changes are applied. |
@@ -238,7 +238,7 @@ mm version
 - When a daemon owns the root, the CLI uses its local API.
 - Otherwise the CLI runs the engine in-process under the root lock. In that mode `mm companies` also syncs.
 - `mm onboard` scans home to depth four and the configured `scan_roots` recursively, subject to the scan limits. On Windows, home is `%USERPROFILE%` and `AppData` and `OneDrive*` under it are skipped. Repeat `--scan-root DIR` to replace the device-wide list. Cross-volume pairs are displayed but cannot move; a locked Windows move fails without stopping the others. The command prints each proposed move before asking once: `y` applies matches and listed moves, `k` maps in place, and `n` declines. Append listed `company/project` IDs to `y` or `k` to opt into those clones. `--yes` accepts the displayed matches and moves without cloning; `--json` writes just the plan to stdout.
-- `mm onboard approve PLAN_ID` is for a plan an agent proposed through the `onboard_apply` MCP tool. It needs a running daemon and a terminal, asks the user to confirm, and prints a token that lets an agent apply that plan once within 10 minutes.
+- `mm onboard approve PLAN_ID` is for a plan an agent proposed through the `mm onboard` MCP tool. It needs a running daemon and a terminal, asks the user to confirm, and prints a token that lets an agent apply that plan once within 10 minutes.
 - The [onboarding contract](project-onboarding.md#2-mm-onboard-mm--local-api) defines `OnboardPlan`, apply, and undo. An unapplied plan is held by the current mm process; completed applies and rename journals are persisted locally.
 
 ## Decisions
@@ -265,4 +265,4 @@ mm version
 - `MM_TEST_NATIVE_VAULT=1` also runs the OS store test, under a throwaway namespace.
 - `go test -tags testing ./...` also runs the `MEGAMIND_TEST_CA` test. The default build has a test that the hook is absent.
 - `node/build.sh` builds `dist/darwin-arm64/mm`, `dist/windows-amd64/mm.exe` and `dist/linux-amd64/mm`.
-- `e2e/directory/mm.sh` runs `mm` against the real control plane and two real hubs from the directory harness. It covers login, companies, exchange, the files written, the Agent `profile.ts` reading them, `inbox_open` headless and through the App, the CompanyView endpoints, an operator `open` queued with the hub's `session_open` (to an App subscriber with `handle=operator`, then headless, then by `project_id`, then refused with `cwd_not_registered`), an account switch to the founder and back (folder map kept, founder device revoked), removal (files gone and bearer refused in under 10 s), logout, and `POST /v1/shutdown`. It builds `mm` with `-tags testing` and trusts the harness CA through `MEGAMIND_TEST_CA`.
+- `e2e/directory/mm.sh` runs `mm` against the real control plane and two real hubs from the directory harness. It covers login, companies, exchange, the files written, the Agent `profile.ts` reading them, `inbox_open` headless and through the App, the CompanyView endpoints, an operator `open` queued with the hub's `start_session` (to an App subscriber with `handle=operator`, then headless, then by `project_id`, then refused with `cwd_not_registered`), an account switch to the founder and back (folder map kept, founder device revoked), removal (files gone and bearer refused in under 10 s), logout, and `POST /v1/shutdown`. It builds `mm` with `-tags testing` and trusts the harness CA through `MEGAMIND_TEST_CA`.

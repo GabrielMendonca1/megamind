@@ -52,7 +52,7 @@ type omniScope struct {
 	device    *core.Record
 	guestPass *core.Record
 	v7        *omniV7Metadata
-	// Set only by session_steer, never by legacy send arguments.
+	// Set only by steer_session, never by legacy send arguments.
 	steerMode string
 	// guard is set when a non-Pi runtime (the ARCA MCP proxy for Claude Code
 	// or Codex) sent omniV7GuardHeader: it attests the local intake, turn

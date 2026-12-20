@@ -32,7 +32,7 @@ Goal: nobody scans disks by hand, asks for folders or confirms maps one at a tim
   - The inventory never hides or deletes manual projects. Only `PUT /projects/<id>/hidden` or `DELETE /projects/<id>` (owner/admin) does.
   - The hub cannot verify that a manual repo exists. Its `repo_key` is still normalized, and it stays unique across the catalog.
 - **Additive contract.**
-  - `projects_list` items gain `source: "github"|"manual"` and `repo_keys: [host/owner/name]`.
+  - `list_projects` items gain `source: "github"|"manual"` and `repo_keys: [host/owner/name]`.
   - The company view on the site gains `github: {org, connected_at} | null`.
   - New errors use the `{"error":{code,message}}` shape: `github_not_connected`, `github_org_mismatch`, `github_token_expired` (hub), and `github_not_admin` (site).
 
@@ -54,7 +54,7 @@ Goal: nobody scans disks by hand, asks for folders or confirms maps one at a tim
 - **Limits:** 20 000 dirs and 10 s. If either is hit, the plan says it is partial.
 - **What it reads:** a repo is a dir with a `.git` directory. mm reads the remotes by parsing `.git/config` (no `git` exec, no hooks) and normalizes each remote URL to `repo_key` with the hub's rules (`host/owner/name`, lowercase, no scheme, no credentials, no `.git`).
 
-**Match per company.** The catalog comes from `projects_list` with `repo_keys`.
+**Match per company.** The catalog comes from `list_projects` with `repo_keys`.
 1. **`already_mapped`:** the folder in prefs still exists and its remote still matches. It is kept and never re-proposed.
 2. **`remote`:** a local `repo_key` is one of the project's `repo_keys`. With several clones of one repo, the order is:
    - the folder already mapped;
@@ -112,7 +112,7 @@ Local errors are flat `{"error":"plan_stale","message":"…"}` (409) or `{"error
 
 ## 4. Build order and tests
 1. **Hub.**
-   - `source`/`repo_keys` in `projects_list`.
+   - `source`/`repo_keys` in `list_projects`.
    - Manual projects outside the installation.
    - Token-source interface with the pushed token (`directory/github/token`).
    - Signed `directory/github` (PUT, DELETE, sync).
@@ -125,5 +125,5 @@ Local errors are flat `{"error":"plan_stale","message":"…"}` (409) or `{"error
 3. **mm.**
    - Scanner with an injectable FS, matcher, plan, apply/undo, and API + CLI + post-login trigger.
    - Tests: remote vs name precedence, duplicate clones, conflicts, the spread detector, a stale plan, the move journal and undo, and the scan limits.
-4. **Contract.** Schemas for the plan and the new `projects_list` fields; matrix rows for connect → inventory → onboard plan.
+4. **Contract.** Schemas for the plan and the new `list_projects` fields; matrix rows for connect → inventory → onboard plan.
 5. **Agent.** The `megamind_onboard` tool (the agent session).

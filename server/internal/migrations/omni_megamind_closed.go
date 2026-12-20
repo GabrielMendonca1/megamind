@@ -8,7 +8,7 @@ import (
 // v6 `bye` closes a session on purpose: it leaves `who` and the address
 // resolution immediately instead of waiting for the one-hour presence window to
 // run out. `hello` clears the flag when the same session id comes back. The v5
-// tools (list_agents, chat_members, wakes) never read it, so sessions written
+// tools (list_sessions, list_sessions, wakes) never read it, so sessions written
 // before this field behave exactly as they did.
 func init() {
 	m.Register(func(app core.App) error {

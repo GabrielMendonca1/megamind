@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-// Local session_start: the owner's own sessions open another session in any
+// Local start_session: the owner's own sessions open another session in any
 // folder of this computer, with no company project and no hub round trip.
 // Only a holder of the daemon bearer reaches it (the OS user, §1); hub
 // operator commands keep their company-folder rule in OperatorFolder.

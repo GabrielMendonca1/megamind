@@ -9,7 +9,7 @@ companies. Company hubs never see them.
 
 | Piece | Role |
 | --- | --- |
-| control | `/api/me/personal`: per-account snapshot of each computer's personal sessions and a command queue (`read`, `send`, `start`, `stop`) with long polls. OAuth client `megamind-broker` (`CONTROL_BROKER_REDIRECTS`) whose tokens reach only the owner routes. |
+| control | `/api/me/personal`: per-account snapshot of each computer's personal sessions and a command queue (`read_inbox`, `send_message`, `start`, `stop`) with long polls. OAuth client `megamind-broker` (`CONTROL_BROKER_REDIRECTS`) whose tokens reach only the owner routes. |
 | mm | Reports its personal sessions every 20 s (or on change) and takes the owner's commands: read the conversation, send as the owner (queued as the user's own input), start (Desktop first, headless Pi otherwise), stop (Desktop tab, or an Agent mm launched). |
 | mm → company hub | A personal session never registers on a company hub. Its calls carry the device's personal identity (`sha256("megamind-mcp-personal:" + device_id)` as a UUID), which the hub keeps as an implicit `mcp` row: labelled as the owner's agent, never as the person at the desktop; not listed, not addressable, not routed to. Presence and inbox tools are refused. |
 | broker | "Conta Megamind" link on the Megamind connector and the `pessoal_*` tools. |

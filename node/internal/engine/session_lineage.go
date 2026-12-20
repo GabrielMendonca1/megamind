@@ -14,7 +14,7 @@ import (
 	"megamind/node/internal/labels"
 )
 
-// Sessions opened by other sessions (session_start, hub opens) are visible
+// Sessions opened by other sessions (start_session, hub opens) are visible
 // and have a life cycle:
 //
 //   - mm starts them as terminals of the person's Desk (herdr-core): under the
@@ -266,7 +266,7 @@ func taskLabel(item LocalInboxItem) string {
 }
 
 // launchAgent is the one route for every Agent mm starts (local
-// session_start, hub open, inbox_open fallback). It returns the terminal
+// start_session, hub open, inbox_open fallback). It returns the terminal
 // handle for the command result.
 func (e *Engine) launchAgent(ctx context.Context, l Launch) (string, error) {
 	if e.opt.Desk != nil && l.Harness() == "pi" && !e.personaRoot() {
@@ -727,7 +727,7 @@ func resumeArgv(s *localSessionState) []string {
 var ErrNotYourChild = errors.New("a session closes only the sessions it opened")
 
 // CloseLocalSession closes a session on the person's request (the Desktop's
-// close button) or its origin's (local_close with from set).
+// close button) or its origin's (stop_session with from set).
 func (e *Engine) CloseLocalSession(ctx context.Context, id, from string) (ClosedSession, error) {
 	s, err := e.findSession(ctx, strings.ToLower(id))
 	if err != nil {

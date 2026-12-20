@@ -104,7 +104,7 @@ func omniParseHistoryCursor(raw string) (time.Time, string, string, bool) {
 	return at, parts[1], parts[2], true
 }
 
-// omniSessionHistory is the MCP form (session_read view=history).
+// omniSessionHistory is the MCP form (read_session view=history).
 func omniSessionHistory(app core.App, user *core.Record, sessionID string, limit int, cursor string) (map[string]any, *omniFailure) {
 	var at time.Time
 	var kind, id string

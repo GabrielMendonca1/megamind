@@ -21,8 +21,8 @@ monitoramento saiu deste código) que serve, no domínio
 | Feed de atualização do Prometheus | `/api/omni/desktop/updates/<canal>/<arquivo>` | `omni_desktop_updates.go` |
 | Telemetria do app | `POST /api/omni/telemetry` (ver `docs/TELEMETRY.md`) | `omni_telemetry.go` |
 | Catálogo de projetos | `POST /api/omni/projects/sync` + coleção `mm_projects` | `omni_projects*.go` |
-| Prioridades (STATUS.md dos repos) | tool MCP `priorities_list` | `omni_priorities*.go` |
-| Superfície MCP v8 (status, delegate, await, session_*, search, task) | `POST /api/omni/mcp`, protocolo ≥ 2025-06-18 | `omni_v8*.go`, `omni_can.go` (permissão única), `omni_board.go`, `omni_claims.go`; contrato em `docs/directory-contract.md` §8.2 |
+| Prioridades (STATUS.md dos repos) | tool MCP `list_projects` | `omni_priorities*.go` |
+| Superfície MCP (catálogo único: get_status, read_inbox, send_message, reply_request, start_session, claim_area...) | `POST /api/omni/mcp` | `mcp_tools.go`, `omni_mcp.go`, `omni_v8*.go` (handlers), `omni_can.go` (permissão única), `omni_board.go`, `omni_claims.go`; catálogo em `contract/mcp-tools.json` |
 
 A base do Megamind veio do Mainframe da ARCA (porte de 2026-10-09, commit `e8ab133`).
 Cada tenant tem banco e processo isolados, com o mesmo esquema `mm_*`. O perfil
@@ -56,9 +56,9 @@ só o usuário cujo id é `to_owner` pode responder. O banco/processo é isolado
 
 `GET /me/requests?box=inbox|outbox|all&status=<status>|open|closed&cursor=<cursor>&limit=1..100`
 
-- `box` padrão `inbox`: `to_owner = user.Id`; `outbox`: `from_owner = user.Id`;
+- `box` padrão `read_inbox`: `to_owner = user.Id`; `outbox`: `from_owner = user.Id`;
   `all`: união sem duplicatas. Inclui todas as sessões/aparelhos, inclusive encerrados.
-- `status` ausente: todos; `open`: `sent|accepted|in_progress`;
+- `get_status` ausente: todos; `open`: `sent|accepted|in_progress`;
   `closed`: `declined|done|failed|expired`; também aceita cada um desses sete estados.
   Os filtros usam o estado persistido; o cron e a tentativa de responder materializam a expiração.
 - `limit` padrão 50, intervalo 1..100. Ordem `created DESC, id DESC`.
@@ -93,7 +93,7 @@ os argumentos e as respostas antigas permanecem compatíveis.
 `result` tem até 8192 bytes, sem NUL; campo desconhecido/JSON extra é rejeitado.
 Resposta 200: `RequestItem` diretamente (sem envelope).
 
-A mesma `omniRequestTransition` serve a rota e o tool MCP `request_update`:
+A mesma `omniRequestTransition` serve a rota e o tool MCP `reply_request`:
 
 ```text
 sent        -> accepted | declined
@@ -110,20 +110,20 @@ de aparelho); `GET /me/requests` e a resposta da rota expõem `reply_via` quando
 vazio. Ela limpa `handled_by_session` e não cria handoff. O tool de sessão
 limpa os campos da rota e mantém a criação de handoff anterior.
 
-Na inbox antiga o solicitante recebe `request_update`. No `read`, uma resposta da
+Na inbox antiga o solicitante recebe `reply_request`. No `read_inbox`, uma resposta da
 rota aparece como `kind=reply`, com `from.kind` igual a `human` para `session` e
 `agent` para `device`. O handle vem do dono, o nome fica persistido e não há
 `session_id`. A migração aditiva `omni_zz_megamind_request_reply_via.go` mantém
 `reply_via` vazio nas respostas antigas, que conservam o rótulo anterior. SSE mantém payload `{kind,id}`:
 criação (`request`) acorda o destino e todos os aparelhos ativos de `to_owner`;
-atualização (`request_update`) acorda a sessão solicitante e os aparelhos ativos de
+atualização (`reply_request`) acorda a sessão solicitante e os aparelhos ativos de
 `to_owner` e `from_owner`, uma vez por aparelho. Mensagens comuns não mudam.
 
 Erros JSON: `{"error":{"code":"...","message":"..."}}`:
 400 `invalid_request`, 401 `unauthenticated`, 403 `forbidden`,
 404 `not_found`, 409 `conflict`, 503 `upstream_unavailable`.
 O `conflict` de resposta (HTTP ou MCP) inclui `error.detail` com `reason`
-(`closed`, `expired` ou `transition`), `status` atual e `allowed` (lista vazia
+(`closed`, `expired` ou `transition`), `get_status` atual e `allowed` (lista vazia
 para estados terminais). `updated_at` é opcional; `handled_by_session` só é
 informado à própria sessão que respondeu. Em `not_found` de pedido, sessão
 remetente ou resolução de endereço, `detail` inclui `lookup` (`request`,
@@ -140,7 +140,7 @@ purgar a sessão depois não perde a inbox. Rerun não sobrescreve donos já per
 Down remove apenas o índice/campos novos; rollback de binário dispensa down.
 
 Cliente Prometheus: usar as rotas novas **só** com `user_requests: true`, mantendo
-`requests_list` por sessão como fallback. Reenviar cursores opacos; responder pela
+`get_status` por sessão como fallback. Reenviar cursores opacos; responder pela
 rota nova e reler a lista ao receber os hints SSE. Num servidor antigo, GET desconhecido
 pode retornar SPA com 200 HTML: não tratar isso como lista JSON vazia. Pi não precisa mudar.
 
@@ -150,20 +150,20 @@ Em `POST /api/{tenant}/mcp` (`tenant = omni|arca`), `initialize` anuncia
 `capabilities.<tenant>.agent_cwd = true`. Clientes novos só enviam `cwd` quando
 essa capability existe; clientes antigos continuam funcionando sem alterações.
 
-- `register_agent` e `hello` aceitam `cwd?: string`: até 512 runas após trim,
+- `hello` e `hello` aceitam `cwd?: string`: até 512 runas após trim,
   sem caracteres Unicode de controle (incluindo NUL), com caminhos Windows
   (`C:\…`, UNC) e POSIX aceitos. É metadado de exibição, não acesso ao filesystem.
   Omissão preserva o anterior; string vazia ou espaços limpam. Inválido retorna
   `invalid_request`. Demais argumentos e autenticação de aparelho não mudam;
   uma sessão só pode ser renovada pelo aparelho que a criou.
-- `register_agent`, `list_agents.items[]` e `hello.session` acrescentam
+- `hello`, `list_sessions.items[]` e `hello.session` acrescentam
   `cwd: string` e `status_since: string|null`. `who.people[].sessions[]` e
-  `chat_members.items[].sessions[]` acrescentam os mesmos campos.
+  `list_sessions.items[].sessions[]` acrescentam os mesmos campos.
 - `status_since` é UTC RFC3339 com precisão fracionária quando disponível,
   carimbado **somente pelo servidor** no primeiro registro, transição explícita
   idle↔working, reabertura de sessão fechada, `bye` e expiração pelo cron. Heartbeats, mudanças de cwd
   e envelhecimento automático para recent não mudam o instante. Os valores de
-  `status` existentes permanecem inalterados em cada tool.
+  `get_status` existentes permanecem inalterados em cada tool.
 - Migração `omni_megamind_agent_cwd.go`: `mm_agents.cwd` (text, Max 512) e
   `mm_agents.status_since` (date), opcionais, com down. Registros anteriores
   têm cwd vazio e instante null até uma transição real; não há backfill fictício.
@@ -173,12 +173,12 @@ essa capability existe; clientes antigos continuam funcionando sem alterações.
 
 O `initialize` anuncia `capabilities.<tenant>.session_device = true` em Omni
 e ARCA. Cada entrada em `who.people[].sessions[]` e
-`chat_members.items[].sessions[]` inclui `device_id` (`mm_agents.device`) e
+`list_sessions.items[].sessions[]` inclui `device_id` (`mm_agents.device`) e
 `device_label` (o `mm_devices.label` atual, ou `""` se indisponível). Os dois
 campos são strings; não há novos argumentos, migração ou outros dados do
-aparelho na resposta. `same_device` no `who` continua disponível por sessão.
+aparelho na resposta. `same_device` no `list_sessions` continua disponível por sessão.
 
-Em `request_create`, use `to` com o UUID de outra sessão do mesmo aparelho
+Em `delegate_task`, use `to` com o UUID de outra sessão do mesmo aparelho
 (inclusive entre projetos). No inbox MCP, a entrega por UUID é exclusiva
 daquela sessão; o pedido também aparece em `/me/requests` do dono da sessão
 de destino, que pode respondê-lo.
@@ -323,7 +323,7 @@ com o hub parado e cópias fora da VM. Não faça `tar` do SQLite em uso.
 | `OMNI_PROJECTS_FILE` / `OMNI_PROJECTS_URL` (+ `OMNI_PROJECTS_TOKEN`) | catálogo `projects.json` |
 | `OMNI_GITHUB_TOKEN` | leitura de `STATUS.md`/contexto dos repos |
 | `OMNI_ALLOW_LOCAL_HTTP` | só para teste em loopback |
-| `MEGAMIND_SPACE_SESSIONS[_<TENANT>]` | `1` liga Space sessions v1 (`hello.space_id`, `space_work`, `space_work_list`, `GET /person/spaces/{id}.sessions`); contrato em `docs/space-sessions.md` |
+| `MEGAMIND_SPACE_SESSIONS[_<TENANT>]` | `1` liga Space sessions v1 (`hello.space_id`, `set_space_work`, `read_space`, `GET /person/spaces/{id}.sessions`); contrato em `docs/space-sessions.md` |
 
 O modo estrito também aceita `<TENANT>_DOMAIN`, `<TENANT>_SSH_HOST` e
 `<TENANT>_GITHUB_ORG` (ex.: `OMNI_SSH_HOST`) se a respectiva variável
@@ -466,43 +466,20 @@ invalidam ambos os snapshots (`unknown` + `error`), sem permissões de repo.
 Não criar snapshots manualmente. O cron `omni-org-access-sync` roda
 `*/10 * * * *`, inclusive sem fonte de projetos, com uma passagem no boot.
 Falhas preservam o último snapshot e registram `error`. O sync permanece ativo
-para owners-sync SSH (`GET /owners/ssh-keys`) e os campos informativos de `who`;
+para owners-sync SSH (`GET /owners/ssh-keys`) e os campos informativos de `list_sessions`;
 não controla aprovações nem níveis de autoridade. Todos os sócios têm o mesmo
 acesso às ações; autenticação, isolamento por usuário/tenant e restrições de
 credenciais readonly continuam em vigor.
 
 Contrato de compatibilidade para Pi/Prometheus (prefixo `/api/omni` ou `/api/arca`):
 
-- As ferramentas MCP `can` e `approval_request` continuam chamáveis; saem do
-  `tools/list` padrão e voltam com `MEGAMIND_MCP_LEGACY_TOOLS=1`.
-  Nenhuma rota, argumento ou capability nova: clientes antigos continuam usando
-  o mesmo contrato, sem negociação adicional no `initialize`.
-- `can(session_id, action, project_id?, repo?)` mantém a validação de argumentos
-  e exige sessão do próprio aparelho. Retorna sempre
-  `{autonomous:true, authority:"self", reason:"no authority levels",
-  approvers:[], org:<org configurada>, stale:false}`, independentemente de
-  GitHub, repo, snapshot ou ação. `action` continua aceitando
-  `push|pr|merge|deploy|production|destructive|third_party|other`.
-- `approval_request(session_id, action, summary, detail?, request_id,
-  related_request?)` mantém idempotência e autorização do pedido relacionado.
-  Cria `mm_approvals` já com `status:"approved"`, `authority:"self"`,
-  `decided_by_name:"megamind"`, `decision_kind:"self"`,
-  `note:"approvals disabled"`, `decided_at` no servidor e `decided_by` vazio.
-  `notified_status` começa vazio. O item de resposta mantém todos os campos
-  anteriores (`id`, `request_id`, `session_id`, `project_id`, `action`,
-  `summary`, `detail`, `status`, `note`, `decided_by_name`, `decided_at`,
-  `approver`, `decision_kind`, `authority`, `related_request`, `created_at`,
-  `expires_at`, `replayed`). O TTL de 24h permanece informativo; cron não expira
-  registros já aprovados. Pendências históricas não limitam novas criações.
-- `send(session_id, to:"@pessoa", body, request_id, ask:{title, action?,
-  ttl_hours?})` cria a mesma aprovação compatível (`action` default `other`),
-  preservando a pessoa em `approver`. Mantém a resposta de `send`, com
-  `authority:"self"`, `approvers:[]`, `notice:"approvals disabled"`;
-  nenhum agente é acordado (`woke:[]`, `held:true`). Isso **não** solicita
-  resposta humana. Pedidos a sessões continuam sendo pedidos reais.
+- As ferramentas MCP `can` e `approval_request` foram removidas com a
+  superfície legada.
+- `send_message` com `ask: true` para `@pessoa` cria um pedido acompanhado
+  (`wait_for`), respondido com `reply_request` em uma chamada.
 - A criação publica SSE `approval_decision` apenas para o aparelho solicitante.
-  `inbox` entrega `kind:"approval_decision"`, `status:"approved"` e os campos
-  da decisão; `acknowledge` confirma a entrega. `read` v6 entrega
+  `read_inbox` entrega `kind:"approval_decision"`, `status:"approved"` e os campos
+  da decisão; `read_inbox` confirma a entrega. `read_inbox` v6 entrega
   `kind:"decision"`, `ask.status:"approved"`, `body:"approvals disabled"`,
   `auto_approved:true`,
   `from.kind:"system"` e `from.handle:"megamind"` (formato legado), e confirma
@@ -513,35 +490,35 @@ Contrato de compatibilidade para Pi/Prometheus (prefixo `/api/omni` ou `/api/arc
   sem alterar dados, inclusive registros históricos pending. Mantém erros de
   autenticação (401), readonly (403), validação (400) e id inexistente (404).
   Credencial de aparelho não é token PB.
-- `who` continua emitindo `org_role`; com `project_id`, mantém `org`,
+- `list_sessions` continua emitindo `org_role`; com `project_id`, mantém `org`,
   `maintainers` e `org_sync_error` quando houver falha. `mm_org_access`, cron,
   `users.github_login`, owners-sync SSH e dados históricos não mudam.
 
 ## Presença e entrega de chat (Duet)
 
-- `hello` / `register_agent`: `harness` aceita `pi`, `claude-code`, `codex` e
+- `hello` / `hello`: `harness` aceita `pi`, `claude-code`, `codex` e
   `desktop`. O erro de validação lista esses valores sem repetir o valor recebido.
-- `send` sem `ask` para um destino pessoal implícito exige que o destinatário
+- `send_message` sem `ask` para um destino pessoal implícito exige que o destinatário
   tenha alguma sessão de agente não encerrada com presença na última hora.
-  Se não houver, retorna `no_active_session` e recomenda `request_create` para
+  Se não houver, retorna `no_active_session` e recomenda `delegate_task` para
   a inbox pessoal. `to_session` explícito continua podendo endereçar sessão
   registrada sem presença. DM ao próprio dono exige `to_session` de outra
   sessão de agente desse dono; não é possível enviar para a sessão remetente.
 - `held:true` no recibo legado significa que nenhum wake foi emitido na hora.
   DMs, menções e posts sem menções registram pendências por destinatário; elas
   seguem a sessão de inbox enquanto não forem confirmadas ou expirarem. No
-  histórico (`read` com `with` ou `chat_read`), apenas o autor vê `held` e
+  histórico (`read_inbox` com `with` ou `read_inbox`), apenas o autor vê `held` e
   `held_reason`, que descrevem o momento do envio. DM/canal sem `since` traz as
   últimas N mensagens em ordem cronológica; `since` pagina para a frente.
 - `omni-megamind-expire` (a cada 5 min) marca `mm_agents.closed` após 24 h sem
   atualização de `last_seen`. A antiga remoção após 30 dias foi substituída
-  pelo encerramento sem exclusão. `who`/`chat_members` excluem sessões
+  pelo encerramento sem exclusão. `list_sessions`/`list_sessions` excluem sessões
   encerradas ou com presença de mais de uma hora; `hello` do aparelho original
   reabre a sessão.
 
 ## Inbox por destinatário, recibos e anexos diretos
 
-- O heartbeat do Agent usa MCP `hello` (`register_agent` no v5). Ambos aceitam
+- O heartbeat do Agent usa MCP `hello` (`hello` no v5). Ambos aceitam
   `last_input_at` (RFC3339) e `inbox_pin` (booleano), opcionais. O cliente
   envia esses campos somente quando `inbox_presence` estiver anunciada. Ao
   receber um dos campos, o servidor marca `inbox_capable`. Só sessões Pi vivas
@@ -549,46 +526,46 @@ Contrato de compatibilidade para Pi/Prometheus (prefixo `/api/omni` ou `/api/arc
   do item com maior `last_input_at`, depois a sessão com maior `last_input_at`
   em qualquer projeto. `last_seen` serve apenas para determinar presença.
   Sem sessão elegível, o item pessoal aguarda na inbox do ator. Cada item
-  inclui `to_kind`, `project` e `routed` (`direct` ou `elected`). No `read`,
+  inclui `to_kind`, `project` e `routed` (`direct` ou `elected`). No `read_inbox`,
   `to` continua sendo a sessão receptora (ou `#canal` para chat de grupo).
-  No `inbox` bruto usado pelo Desktop, `to` de um request continua sendo o
+  No `read_inbox` bruto usado pelo Desktop, `to` de um request continua sendo o
   endereço original; para injeção, o Desktop aceita atores eleitos só no Pi,
   exige o UUID da pane para entregas diretas de sessão e nunca injeta entregas
   de aparelho.
-- `send(hold_when_offline:true)` aceita DM sem sessão presente e transforma
+- `send_message(hold_when_offline:true)` aceita DM sem sessão presente e transforma
   `ask` a uma pessoa em request. Sem a opção, mantém o guard de presença e o
-  comportamento de aprovação automática. `request_create` a um ator e DMs e
+  comportamento de aprovação automática. `delegate_task` a um ator e DMs e
   menções entram na inbox eleita (`explicit:true`); posts sem menções entram
   como digest (`explicit:false`) para até 50 sessões eleitas vivas, sem incluir
   o autor, com um digest pendente por sessão (aponta para o último post) e um
-  sinal SSE por aparelho a cada 5 s. `read` mantém `kind:"message"` e
+  sinal SSE por aparelho a cada 5 s. `read_inbox` mantém `kind:"message"` e
   `chat_kind:"channel"` por padrão, inclusive com cursor; use
-  `kinds:["channel"]` em `hello` e `read` para receber `kind:"channel"`. Mensagens e pedidos para um ator entram na inbox
+  `kinds:["channel"]` em `hello` e `read_inbox` para receber `kind:"channel"`. Mensagens e pedidos para um ator entram na inbox
   eleita independentemente do projeto, por ordem de criação. Um pedido `sent`
   sem `acked_at` e ainda válido aparece mesmo se `delivered_at` já estiver
-  preenchido. `reply` e `request_update` aceitam qualquer sessão autenticada
+  preenchido. `reply_request` e `reply_request` aceitam qualquer sessão autenticada
   do ator destinatário; as transições e o acesso por sessão/aparelho não mudam.
-- O recibo `delivery:{state,session_id?,session_label?}` é aditivo em `send`,
-  `send_message`, `request_create`, `chat_post` e `POST /chat`: `live` (ocioso
+- O recibo `delivery:{state,session_id?,session_label?}` é aditivo em `send_message`,
+  `send_message`, `delegate_task`, `send_message` e `POST /chat`: `live` (ocioso
   e acordado), `queued` (trabalhando), `held` (sem destino vivo elegível).
   Para canal, o recibo aponta para uma sessão representativa, preferindo `live`.
 - O desktop opta pela nova inbox com `desktop_ack_notifies:true` no MCP
-  `inbox` ou `desktop_ack_notifies=true` na query HTTP. Sem a opção, a
+  `read_inbox` ou `desktop_ack_notifies=true` na query HTTP. Sem a opção, a
   listagem omite `message`, `chat` e confirmações de processamento antes
   da paginação. Se uma versão antiga rejeitar o parâmetro, repetir sem ele.
   Com ou sem opção, o ack do desktop registra `notified_at` sem consumir
   para Pi, salvo itens endereçados à própria sessão desktop. No feed completo,
   cada desktop recebe também `handled:true`, `handled_at` e
   `handled_by_session` até confirmar a baixa da notificação.
-- O `inbox` MCP e `GET /api/<tenant>/inbox?session_id=<uuid>[&limit=1..50]`
+- O `read_inbox` MCP e `GET /api/<tenant>/inbox?session_id=<uuid>[&limit=1..50]`
   (bearer de aparelho) retornam `{items, cursor, features}`. O desktop escolhe
   como confirmar com base nas `features` do próprio lote, não no `hello`.
   `inbox.features`, `hello.features` e `initialize.capabilities.<tenant>.features` anunciam
   `held_delivery`, `desktop_ack_notifies`, `session_attachments`, `filename_runes`, `channel_kind` e `inbox_presence`.
 - `POST /api/<tenant>/send` com bearer de aparelho: `multipart/form-data` com
-  `args` (JSON dos argumentos de `send`) e partes `attachments` repetidas.
+  `args` (JSON dos argumentos de `send_message`) e partes `attachments` repetidas.
   Corpo vazio gera um placeholder. Limites: 10 arquivos, 25 MiB por arquivo,
-  50 MiB no total e nome de 200 runas. A resposta tem o formato de `send`.
+  50 MiB no total e nome de 200 runas. A resposta tem o formato de `send_message`.
 - `GET /api/<tenant>/messages/{id}/attachments/{name}` / `GET /api/<tenant>/requests/{id}/attachments/{name}`
   exigem TLS e bearer de aparelho ou token de usuário, vinculado ao ator que
   enviou ou ao ator destinatário no tenant. `name` é o nome URL-encoded emitido
@@ -635,7 +612,7 @@ Sem body. `limit` padrão 30; fora de 1..100, vazio, repetido ou não inteiro �
 400 `invalid_request`. `since` é opcional; inválido → 400 `invalid_request`.
 
 Resposta `{items: [omniChatMessageItem], next_cursor: string|null}`. Cada item
-usa a serialização integral de `chat_read`: `from`, `id`, `channel`,
+usa a serialização integral de `read_inbox`: `from`, `id`, `channel`,
 `author_kind`, `author_name`, `author_label`, `author_session`, `project`,
 `body`, `mentions`, `reply_to`, `attachments`, `body_placeholder`, `request_id`,
 `created_at`. Não trunca o corpo dos itens da caixa.
@@ -649,7 +626,7 @@ handles alheios. Usuário sem handle endereçável recebe `items: []`,
 
 Ordem `created DESC, id DESC`. **Nesta caixa, `since` é um limite superior
 exclusivo para buscar itens anteriores**, não o filtro de novidades de
-`chat_read`. Sem `since`, começa pelos mais recentes. Timestamp filtra
+`read_inbox`. Sem `since`, começa pelos mais recentes. Timestamp filtra
 `created < since`. ID filtra `(created, id)` estritamente anterior ao cursor;
 o ID precisa ser de uma mensagem visível que mencione o próprio usuário.
 ID inexistente, de DM alheio ou fora da caixa → 404 `not_found`, sem revelar
@@ -707,10 +684,10 @@ Campos opcionais vazios são omitidos. Fontes e conteúdo:
 | --- | --- | --- |
 | `registered` | `mm_agents.session_id`, `registered_at` | nenhum |
 | `closed` | mesmo agente, se `closed`, `updated` | `status: "closed"` |
-| `handoff` | `mm_handoffs.session`, `created_at` | `body: summary` |
+| `post_note` | `mm_handoffs.session`, `created_at` | `body: summary` |
 | `ask` | `mm_requests.from_session`, `created` | `title`, `body`, status atual |
 | `asked` | `mm_requests.to_kind=session && to_value=session_id`, `created` | `title`, `body`, status atual |
-| `reply` | `mm_requests.handled_by_session`, `updated_at` | `title`, `body: result`, status atual |
+| `reply_request` | `mm_requests.handled_by_session`, `updated_at` | `title`, `body: result`, status atual |
 | `chat` | `mm_chat_messages.author_session` + membresia, `created` | `body`, `channel` |
 
 Ordem: instante decrescente; empates por kind crescente e id decrescente.
@@ -740,47 +717,38 @@ SPA HTML 200 de servidor antigo como histórico vazio.
 
 ### MCP: confirmação de inbox
 
-- `read {session_id, cursor:""}` opta pela entrega com confirmação: retorna `items` e `cursor` sem tirar os itens da inbox. Se a resposta se perder, leia novamente sem confirmar o lote perdido.
-- Depois de processar o lote, passe o `cursor` retornado ao próximo `read` ou a `acknowledge {session_id, cursor}`. Um cursor vazio na resposta significa que não há lote a confirmar.
+- `read_inbox {session_id, cursor:""}` opta pela entrega com confirmação: retorna `items` e `cursor` sem tirar os itens da inbox. Se a resposta se perder, leia novamente sem confirmar o lote perdido.
+- Depois de processar o lote, passe o `cursor` retornado ao próximo `read_inbox` ou a `read_inbox {session_id, cursor}`. Um cursor vazio na resposta significa que não há lote a confirmar.
 - O cursor é vinculado à conta, aparelho e sessão. Repetir um recibo é seguro; ele só confirma o tipo de item e o status entregues, sem ocultar um status mais novo. `initialize` anuncia `inbox_cursor`.
-- `read` sem `cursor` mantém o contrato anterior: retorna só `items` e confirma por IDs automaticamente, registrando falhas no log. O `inbox` v5 também retorna um cursor; `acknowledge` só com `ids` permanece compatível, mas não distingue versões do status.
+- `read_inbox` sem `cursor` mantém o contrato anterior: retorna só `items` e confirma por IDs automaticamente, registrando falhas no log. O `read_inbox` v5 também retorna um cursor; `read_inbox` só com `ids` permanece compatível, mas não distingue versões do status.
 
 ### MCP: descoberta de tools
 
-`tools/list` lista por padrão as seis tools v6 (`hello`, `who`, `send`, `read`,
-`reply`, `bye`) e as legadas sem equivalente v6. Saem só as legadas com
-substituto v6 direto e os no-ops de aprovação. `MEGAMIND_MCP_LEGACY_TOOLS=1`
-lista as 23. Toda tool continua chamável, listada ou não.
+O hub serve o subconjunto de empresa do catálogo único `contract/mcp-tools.json`
+(cópia em `internal/megamind/mcp_catalog.json`, código em `mcp_tools.go`): os
+mesmos nomes, schemas e anotações que o `mm` serve. O `tools/list` é filtrado
+por chamador: membro readonly vê só as tools de leitura; `start_session`,
+`steer_session` e `stop_session` pedem controle de sessão (grant OAuth ou
+aparelho com controle ligado); `list_spaces`, `read_space` e `set_space_work`
+pedem `MEGAMIND_SPACE_SESSIONS`. `?read_only=true` e `?toolsets=read,write,sessions,board,spaces`
+estreitam a lista. A sessão do chamador vem em `_meta["megamind/session_id"]`,
+nunca como argumento. `hello`, `bye`, `time_report`, `command_result` e
+`attachment_upload` são chamáveis por runtimes e nunca listados.
 
-| Tool legada | Padrão | Substituto v6 |
-| --- | --- | --- |
-| `register_agent` | oculta | `hello` |
-| `list_agents` | oculta | `who` |
-| `chat_members` | oculta | `who` |
-| `send_message` | oculta | `send` |
-| `chat_post` | oculta | `send` |
-| `inbox` | oculta | `read` (`cursor: ""`) |
-| `acknowledge` | oculta | `read` com o `cursor` recebido |
-| `chat_read` | oculta | `read` com `with` |
-| `request_update` | oculta | `reply` |
-| `can` | oculta | nenhum (no-op, aprovações desativadas) |
-| `approval_request` | oculta | nenhum (no-op, aprovações desativadas) |
-| `request_create` | listada | nenhum para pedidos pessoais (`@pessoa`); `send` com `ask` cobre sessões |
-| `requests_list` | listada | nenhum |
-| `handoff` | listada | nenhum (`bye` também fecha a sessão) |
-| `projects_list` | listada | nenhum |
-| `priorities_list` | listada | nenhum (`hello` traz só a prioridade do projeto) |
-| `time_report` | listada | nenhum |
+Nomes antigos (v6, v8 e os legados) são aceitos só em `tools/call`, por uma
+tabela de aliases (`omniMCPAliases`) que os leva às tools novas. `/api/health`
+mostra `mcp_aliases`: chamadas por nome antigo desde a primeira contagem. Um
+alias com zero chamadas por 7 dias sai da tabela.
 
 ### Owner control (Phase 2)
 
 - OAuth `GET /api/<tenant>/oauth/authorize?...&scope=megamind%20open%20close%20speak%20read%20attach` shows the requested operator scopes unchecked. The existing browser-authenticated form `POST` takes `action=approve` and optional space-separated `operator_scopes`. Scoped re-consent replaces the 30-day grant; choosing none disables that grant.
 - `GET /api/<tenant>/me/operator-grants` and `GET /api/<tenant>/me/operator-audit?limit=100` return `{items}` to the actor's bearer. `DELETE /api/<tenant>/me/operator-grants/{id}` revokes (`204`); there is no creation route. Audit `size` is in bytes (body plus attached files, completed upload, or serialized transcript as applicable).
 - Capabilities `operator_grants`, `device_commands`, and `operator_attachments` appear in hello, initialize, and inbox. Operator tools are visible only to OAuth callers with the applicable active consent scope.
-- MCP `session_open {device?,harness,cwd,prompt?,skill?,title?}`, `session_close {session_id}`, and `session_transcript {session_id,limit?,since?}` return `{command_id}`. `operator_command_status {command_id}` returns `{status,result?}`. `since` is RFC3339; transcript limit defaults to 200.
+- MCP `start_session {device?,harness,cwd,prompt?,skill?,title?}`, `stop_session {session_id}`, and `read_session {session_id,limit?,since?}` return `{command_id}`. `wait_for {command_id}` returns `{status,result?}`. `since` is RFC3339; transcript limit defaults to 200.
 - Device bearer: `GET /api/<tenant>/device/commands` claims `{items:[{id,kind,args,status,expires_at,session_id?,pid?,pid_birth?}]}` once, changing queued items to running. Close fallback is eligible after 20 s if the Agent has not finished the command. Never kill without a matching PID and process birth time. `POST /api/<tenant>/device/commands/{id}/result {ok,terminal_handle?,error_code?}` returns `204`. `hello {open_command_id}` links the session; Agent presence can report `pid` and RFC3339 `pid_birth` together.
-- Agent `read`/`inbox` control item: `{id,kind:"control",action:"close"|"transcript",command_id,limit?,since?}`. Acknowledge by cursor or item ID. MCP `command_result {command_id,ok,session_id?,error_code?,transcript?}` returns `{command_id}`; omitted session ID is resolved from the command and checked against the bearer. Transcript rows are `{role,at,text}` and the encoded transcript is capped at 64 KiB. Served transcript data expires 24 h after first retrieval.
-- OAuth `send` to the caller's own `@handle` requires `speak` and targets the elected inbox session. With `attach`, sends to owned sessions accept either `attachments:[{name,mime,data_base64}]` or `attachment_ids:[id]`, and may use an empty `body`. MCP JSON stays capped at 512 KiB. `attachment_upload {upload_id?,name,mime,size,sha256,offset,chunk_base64}` returns `{upload_id,received,complete,attachment_id?}`; chunks are sequential and at most 256 KiB decoded. Unfinished uploads and completed IDs expire after 1 h (from start and completion respectively). Protected download routes and limits are the same as S6.
+- Agent `read_inbox`/`read_inbox` control item: `{id,kind:"control",action:"close"|"transcript",command_id,limit?,since?}`. Acknowledge by cursor or item ID. MCP `command_result {command_id,ok,session_id?,error_code?,transcript?}` returns `{command_id}`; omitted session ID is resolved from the command and checked against the bearer. Transcript rows are `{role,at,text}` and the encoded transcript is capped at 64 KiB. Served transcript data expires 24 h after first retrieval.
+- OAuth `send_message` to the caller's own `@handle` requires `speak` and targets the elected inbox session. With `attach`, sends to owned sessions accept either `attachments:[{name,mime,data_base64}]` or `attachment_ids:[id]`, and may use an empty `body`. MCP JSON stays capped at 512 KiB. `attachment_upload {upload_id?,name,mime,size,sha256,offset,chunk_base64}` returns `{upload_id,received,complete,attachment_id?}`; chunks are sequential and at most 256 KiB decoded. Unfinished uploads and completed IDs expire after 1 h (from start and completion respectively). Protected download routes and limits are the same as S6.
 
 ### v7 routing cutover
 
@@ -792,16 +760,16 @@ re-enabling legacy election. Before cutover legacy clients still elect by pin,
 human input, and presence. A v7 Pi registers with `agent_protocol:"v7"` and
 can report `repo_key`; neither a pin nor input time grants eligibility.
 
-Pi intake uses `read {session_id,cursor:""}` and `acknowledge
+Pi intake uses `read_inbox {session_id,cursor:""}` and `read_inbox
 {session_id,cursor}`. The cursor binds generations to actor, device and
 session. A commit and a transfer serialize; a committed cursor remains
 replayable by its holder and cannot transfer. Desktop observers continue using
-`inbox`; pending and handled offers share their legacy delivery ID. Desktop
+`read_inbox`; pending and handled offers share their legacy delivery ID. Desktop
 notification acknowledgements do not consume actor deliveries.
 
 ### Agent expectations
 
-A personal pane (`MEGAMIND_CONFIG=personal`) starts without company presence. For an unqualified `megamind_send` to `@handle`, the Agent must call sessionless MCP `who {}` independently on every configured company's gateway, using that company's transport and device bearer. Count exact case-insensitive handle matches across companies, including people with no active session. Two or more matches produce a local typed `ambiguous_company`; do not call `hello` or `send` on any company. One match selects that company; zero matches after successful lookups produce local `not_found`. An explicit `company` selects just that gateway. Personal-to-company needs no cross-company confirmation. Keep `company` off the hub request.
+A personal pane (`MEGAMIND_CONFIG=personal`) starts without company presence. For an unqualified `megamind_send` to `@handle`, the Agent must call sessionless MCP `list_sessions {}` independently on every configured company's gateway, using that company's transport and device bearer. Count exact case-insensitive handle matches across companies, including people with no active session. Two or more matches produce a local typed `ambiguous_company`; do not call `hello` or `send_message` on any company. One match selects that company; zero matches after successful lookups produce local `not_found`. An explicit `company` selects just that gateway. Personal-to-company needs no cross-company confirmation. Keep `company` off the hub request.
 
 A directory transport/authentication failure is not absence or ambiguity. Report it without attempting a send or falling back to another enrollment. Each hub knows only its own directory. In E2E #37 the secondary enrollment points directly at a loopback HTTP hub, bypassing the fixture gateway that sets the trusted `X-Forwarded-Proto: https` header. The hub correctly rejects that request with HTTP 403 before MCP dispatch. Wire both fixture enrollments through their own gateways; do not change the server's HTTPS guard or teach the Agent to spoof proxy headers.
 

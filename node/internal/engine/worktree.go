@@ -19,7 +19,7 @@ type WorktreeArgs struct {
 	Base   string
 }
 
-// Keep the ref subset in sync with the hub's session_start validator.
+// Keep the ref subset in sync with the hub's start_session validator.
 var worktreeRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$`)
 
 func (w *WorktreeArgs) UnmarshalJSON(raw []byte) error {

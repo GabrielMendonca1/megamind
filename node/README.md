@@ -94,6 +94,31 @@ apply to hosts started by the new build, not to existing sessions.
 
 To verify on macOS, start an Agent headless (no App handler), then run `launchctl kickstart -k gui/$(id -u)/br.com.ogtecnologia.megamind.mm` in the login session. Check that the Agent still has the same PID and session, then send an operator `close` and confirm it exits. Use an Agent started with the new build, not one inherited from an older release.
 
+## MCP tools
+
+`mm mcp` (stdio, used by Claude Code, Codex, Gemini, Antigravity) and the
+daemon's `POST /mcp` (Pi) serve one tool tree, the catalog in
+`contract/mcp-tools.json`:
+
+- Read: `get_status`, `list_sessions`, `read_session`, `read_inbox`,
+  `wait_for`, `search_workspace`, `list_projects`, `read_board`.
+- Write: `send_message`, `reply_request`, `delegate_task`, `start_session`,
+  `steer_session`, `stop_session`, `claim_area`, `release_area`, `post_note`.
+- With Spaces on a hub: `list_spaces`, `read_space`, `set_space_work`.
+
+With no company connected mm still lists and serves the local ones
+(`get_status`, `list_sessions`, `read_session`, `read_inbox`, `wait_for`,
+`send_message`, `start_session`, `steer_session`, `stop_session`). The company
+tools appear when a connected hub lists them for this device. One address
+space: a session id, 6+ hex prefix or label of this computer routes locally,
+anything else (`@person`, `#channel`, a company session) goes to the company.
+
+No tool takes a session id. A stdio connection is bound to the session it
+opens; over HTTP, bind with `POST /mcp?session=<uuid>`. `?read_only=true` and
+`?toolsets=read,write,sessions,board,spaces` narrow the list (stdio:
+`mm mcp --read-only --toolsets ...` or `MEGAMIND_MCP_READ_ONLY`,
+`MEGAMIND_MCP_TOOLSETS`). Onboarding is CLI only (`mm onboard`).
+
 ## Local heavy jobs (macOS pilot)
 
 ```sh
@@ -159,18 +184,18 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 | `PUT /v1/companies/{slug}/projects/{project}/folder` `{"folder"}` | Maps a project (canonical, local, not owned by another company) |
 | `DELETE /v1/companies/{slug}/projects/{project}/folder` | Removes a project mapping |
 | `GET …/people`, `GET …/conversations`, `GET …/conversations/{with}/messages`, `POST …/messages`, `POST …/requests` | Device-authenticated person chat and person-initiated requests (`chat_person_v1`, `person_requests_v1`); see [route examples](../REPORT-mm-chat.md). |
-| `GET /v1/outbox`, `PUT /v1/outbox/settings`, `POST /v1/outbox/{id}/send`, `POST /v1/outbox/{id}/hold`, `DELETE /v1/outbox/{id}` | Auto-reply hold (`outbox_v1`): final `reply`/`task` results (`done`/`failed` + `result`) to requests from another person are held locally and auto-sent after 30 s unless held, edited or discarded. Changes emit `event: outbox {"company"}` on `/v1/events`. Replies to your own requests are never held. Held drafts persist in `outbox.json` (0600) and survive restarts. A final reply to a request that was never accepted is sent as `accepted` then the final status; any hub refusal returns `409 hub_rejected` and the draft stays held. |
+| `GET /v1/outbox`, `PUT /v1/outbox/settings`, `POST /v1/outbox/{id}/send`, `POST /v1/outbox/{id}/hold`, `DELETE /v1/outbox/{id}` | Auto-reply hold (`outbox_v1`): final `reply_request`/`task` results (`done`/`failed` + `result`) to requests from another person are held locally and auto-sent after 30 s unless held, edited or discarded. Changes emit `event: outbox {"company"}` on `/v1/events`. Replies to your own requests are never held. Held drafts persist in `outbox.json` (0600) and survive restarts. A final reply to a request that was never accepted is sent as `accepted` then the final status; any hub refusal returns `409 hub_rejected` and the draft stays held. |
 | `GET/POST …/spaces`, `GET/DELETE …/spaces/{id}`, `POST …/spaces/{id}/join` or `leave` | Shared project spaces (`spaces_v1`), membership and live activity. Prefix: `/v1/companies/{slug}`. All mutations require `Megamind-Account`. |
 | `POST /v1/companies/{slug}/rotate` | Rotates the device bearer |
 | `POST /v1/device-commands/{id}/result` `{"ok", "terminal_handle"?, "error_code"?}` | The App's outcome for a device command it handled. `POST /v1/inbox-open/{id}/result` is the same route. |
 | `GET /v1/onboard/plan` and `POST /v1/onboard/apply` | Preview and apply [project onboarding](../docs/project-onboarding.md#2-mm-onboard-mm--local-api) |
 | `POST /v1/sessions/attach`, `GET /v1/sessions/{id}/deliveries`, `POST /v1/sessions/{id}/deliveries/ack` | Delivery into live sessions, with mm's labels ([amendment 10](../docs/mm-context-mcp.md#amendment-10-delivery-into-live-sessions-labels-local-starts-mm-030)) |
 | `POST /v1/sessions` `{…, "space"?}`, `GET /v1/sessions/{id}/space` | Optional Space link hint `"<company>:<space_id>"` (`MEGAMIND_SPACE` for `mm mcp`/`mm deliver`); the response and `GET …/space` carry `space: {state: none\|pending\|linked\|rejected, company?, space_id?, reason?}`. Never fails the registration. See [Space sessions](../docs/space-sessions.md) (`space_sessions_v1`; per hub in `GET /v1/companies[].features`). |
-| `POST /v1/local/sessions/start` | `session_start` in any local folder, without the hub |
+| `POST /v1/local/sessions/start` | `start_session` in any local folder, without the hub |
 | `GET /v1/local/sessions` | `{items, recently_closed}`: each session with `origin_session_id`, `opened_by` (`person`, `session`, `hub`), `visibility` (`desktop`: a herdr-core terminal; `background`: headless; `other`: another terminal app), `terminal`, `activity` (`working`, `idle`, `done`), `idle_since`, `auto_close_at`, `kept` and `depth` (children follow their origin). Closed children carry `resume` (`pi --session <id>`). |
-| `POST /v1/local/sessions/{id}/close` `[{"from_session_id"}]` | Ends a session's Desk terminal or the headless Agent mm started. With `from_session_id` (the `local_close` tool) only the session's origin may close it (`403 not_your_child`); `409 not_closable` for sessions in other apps. |
+| `POST /v1/local/sessions/{id}/close` `[{"from_session_id"}]` | Ends a session's Desk terminal or the headless Agent mm started. With `from_session_id` (the `stop_session` tool) only the session's origin may close it (`403 not_your_child`); `409 not_closable` for sessions in other apps. |
 | `POST /v1/local/sessions/{id}/surface` | Stops a background (headless) session and returns `{session_id, cwd, argv}` to resume it in a tab |
-| `GET /v1/events[?handle=inbox_open,operator]` | SSE: `status`, `account`, `companies`, `agent_launched`, `onboard`, `chat` (refresh this account/company), and `inbox_open` / `device_command` (handlers only) |
+| `GET /v1/events[?handle=inbox_open,operator]` | SSE: `get_status`, `account`, `companies`, `agent_launched`, `onboard`, `chat` (refresh this account/company), and `inbox_open` / `device_command` (handlers only) |
 
 The prefs PUT and project-folder PUT/DELETE require `Megamind-Account` with
 the originating account ID and the `account_bound_company_writes_v1` status
@@ -181,9 +206,9 @@ daemon or through a pane whose `MEGAMIND_ACCOUNT` is no longer active.
 - An App that subscribes with `?handle=inbox_open` receives `inbox_open` frames: `{id, company, account, target, title, inbox_item, cwd, config_path, env, expires_at}`. It opens the Agent and posts the result.
 - With `?handle=operator` (or a kind name such as `open`) it receives `device_command` frames for every other kind: `{id, kind, company, account, args, config_path, env, expires_at}`.
 - If no handler takes a command, `mm` runs `inbox_open` and `open` (Pi only, `cwd` inside a folder of that company) itself and answers `close` only for Agents it started. Other kinds get `unsupported`.
-- **Visible sessions.** Every Agent mm starts (local `session_start`, `open`, the `inbox_open` fallback) runs as a herdr-core terminal when herdr-core is installed (Megamind Desktop, `hc`): under the terminal of its origin session; else, if an App subscribes with `?handle=session_open`, in the Desktop space it names (`session_open` frame `{id, company, account, cwd, project_id, title, origin_session_id}`, answered with `terminal_handle: "herdr-space:<id>"` or `error_code: "no_space"`); else as a parentless terminal labeled `megamind.background` (the Desktop's Background group). Headless only without herdr-core or for a persona root. The prompt is never in argv: mm hands it to the new session as its first local message (`[megamind] task from …`).
+- **Visible sessions.** Every Agent mm starts (local `start_session`, `open`, the `inbox_open` fallback) runs as a herdr-core terminal when herdr-core is installed (Megamind Desktop, `hc`): under the terminal of its origin session; else, if an App subscribes with `?handle=start_session`, in the Desktop space it names (`start_session` frame `{id, company, account, cwd, project_id, title, origin_session_id}`, answered with `terminal_handle: "herdr-space:<id>"` or `error_code: "no_space"`); else as a parentless terminal labeled `megamind.background` (the Desktop's Background group). Headless only without herdr-core or for a persona root. The prompt is never in argv: mm hands it to the new session as its first local message (`[megamind] task from …`).
 - **Life cycle.** A session opened for a task closes when it delivered (worked, then stopped) and stayed idle for `MEGAMIND_CHILD_IDLE_CLOSE`. When its origin closes, it closes at once if idle, else when it stops. A terminal the person kept as a tab (another `herdr.space` than the one mm set, or `megamind.keep`) never closes on its own. History stays in the Agent (`pi --session <id>`).
-- An `open` with `project_id` is resolved through the local map first. If `session_start` requested a `worktree`, mm creates it inside the mapped Git repository; the App or headless launcher gets the resolved `cwd`. An origin UUID is passed in `MEGAMIND_ORIGIN_SESSION`. The presence hello reports mapped project ids, never the folders.
+- An `open` with `project_id` is resolved through the local map first. If `start_session` requested a `worktree`, mm creates it inside the mapped Git repository; the App or headless launcher gets the resolved `cwd`. An origin UUID is passed in `MEGAMIND_ORIGIN_SESSION`. The presence hello reports mapped project ids, never the folders.
 
 ## Layout
 
