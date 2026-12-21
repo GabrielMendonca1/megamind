@@ -733,8 +733,13 @@ func (e *Engine) CloseLocalSession(ctx context.Context, id, from string) (Closed
 	if err != nil {
 		return ClosedSession{}, err
 	}
-	if from != "" && !strings.EqualFold(s.in.Origin, from) {
-		return ClosedSession{}, ErrNotYourChild
+	if from != "" {
+		if e.otherOwner(s, strings.ToLower(from)) {
+			return ClosedSession{}, ErrNotYourSession
+		}
+		if !strings.EqualFold(s.in.Origin, from) {
+			return ClosedSession{}, ErrNotYourChild
+		}
 	}
 	e.resolveTerminals(ctx, true)
 	if err := e.closeAgent(ctx, s, "closed"); err != nil {
@@ -783,7 +788,21 @@ type LocalSessionList struct {
 }
 
 func (e *Engine) LocalSessionList() LocalSessionList {
-	out := LocalSessionList{Items: e.LocalSessions()}
+	return e.localSessionList(nil)
+}
+
+// LocalSessionListFor is the list as the session viewer sees it: sessions of
+// another account carry other_account.
+func (e *Engine) LocalSessionListFor(ctx context.Context, viewer string) (LocalSessionList, error) {
+	s, err := e.findSession(ctx, strings.ToLower(viewer))
+	if err != nil {
+		return LocalSessionList{}, err
+	}
+	return e.localSessionList(s), nil
+}
+
+func (e *Engine) localSessionList(viewer *localSessionState) LocalSessionList {
+	out := LocalSessionList{Items: e.localSessionsFor(viewer)}
 	e.sessions.mu.Lock()
 	out.Closed = append([]ClosedSession{}, e.sessions.closed...)
 	e.sessions.mu.Unlock()

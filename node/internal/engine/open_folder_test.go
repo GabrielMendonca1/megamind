@@ -12,17 +12,23 @@ import (
 func TestOpenSessionNotBlockedByHeldFolder(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	held, free := t.TempDir(), t.TempDir()
-	release := make(chan struct{})
-	defer close(release)
+	release, released := make(chan struct{}), make(chan struct{})
 	saved, wait := resolveFolder, canonicalWait
 	resolveFolder = func(p string) (string, error) {
 		if p == held {
 			<-release
+			defer close(released)
 		}
 		return CanonicalFolder(p)
 	}
 	canonicalWait = 2 * time.Second
-	t.Cleanup(func() { resolveFolder, canonicalWait = saved, wait })
+	// The held lookup outlives the open (it timed out): restore the globals
+	// only once it has returned, or the race detector flags the read.
+	t.Cleanup(func() {
+		close(release)
+		<-released
+		resolveFolder, canonicalWait = saved, wait
+	})
 	ctx := context.Background()
 	slow := make(chan error, 1)
 	go func() {

@@ -79,7 +79,17 @@ type LocalInboxItem struct {
 	Label string `json:"label,omitempty"`
 	// Task marks the launch prompt of a session mm started (session_lineage.go).
 	Task *LocalTask `json:"task,omitempty"`
-	seq  uint64
+	// OtherAccount: the sender is bound to another account than this session.
+	OtherAccount bool `json:"other_account,omitempty"`
+	seq          uint64
+}
+
+// localLabel is the label of a local message (not a task or a control).
+func localLabel(item LocalInboxItem) string {
+	if item.OtherAccount {
+		return labels.LocalOtherAccount(item.ID, item.FromLabel, item.FromHarness, item.From, item.ReplyTo, item.Ask)
+	}
+	return labels.Local(item.ID, item.FromLabel, item.FromHarness, item.From, item.ReplyTo, item.Ask)
 }
 
 // LocalTask is the origin of a launch prompt.
@@ -152,7 +162,7 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	if errors.Is(err, ErrSessionNotFound) && from != nil {
 		// The addressed session ended: its heir in the same project, never
 		// a session of another project (local_heir.go).
-		to, err = e.localHeir(in.To, in.From)
+		to, err = e.localHeir(in.To, from)
 		heir = to != nil
 		if ended, known := e.endedLocal(in.To); errors.Is(err, ErrSessionNotFound) && known {
 			// No heir: open one in that project, visible (launchAgent).
@@ -161,6 +171,12 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	}
 	if err != nil {
 		return LocalSent{}, err
+	}
+	// Another account's session takes plain messages (its inbox is open; the
+	// label says where they come from) but no steer: nothing is queued.
+	other := !sameOwner(from, to)
+	if other && in.Steer != nil {
+		return LocalSent{}, ErrNotYourSession
 	}
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
@@ -172,7 +188,7 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	}
 	id := rand.Text()
 	// Use the same opaque identifier format for messages and reply_to.
-	if err := e.enqueueLocalLocked(from, to, LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer}); err != nil {
+	if err := e.enqueueLocalLocked(from, to, LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer, OtherAccount: other}); err != nil {
 		return LocalSent{}, err
 	}
 	state := "queued"
@@ -229,7 +245,7 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 				if items[i].Task != nil {
 					items[i].Label = taskLabel(items[i])
 				} else if items[i].Control == nil && items[i].FromHarness != "owner" {
-					items[i].Label = labels.Local(items[i].ID, items[i].FromLabel, items[i].FromHarness, items[i].From, items[i].ReplyTo, items[i].Ask)
+					items[i].Label = localLabel(items[i])
 				}
 			}
 			if len(items) > 0 {
@@ -387,6 +403,9 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 	from, to, err := e.localPair(ctx, in.From, in.To)
 	if err != nil {
 		return LocalTranscriptResult{}, err
+	}
+	if !sameOwner(from, to) {
+		return LocalTranscriptResult{}, ErrNotYourSession
 	}
 	e.sessions.mu.Lock()
 	if e.sessions.all[in.From] != from || e.sessions.all[to.in.ID] != to {

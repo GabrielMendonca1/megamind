@@ -24,6 +24,9 @@ func sessionFailure(w http.ResponseWriter, err error) {
 		fail(w, 400, "secret_detected", err)
 	case errors.Is(err, engine.ErrTargetBusy):
 		fail(w, 409, "target_busy", err)
+	case errors.Is(err, engine.ErrNotYourSession):
+		// Like not_your_child: the caller may not act on that session.
+		fail(w, 403, "not_your_session", err)
 	default:
 		fail(w, 503, "unavailable", nil)
 	}
@@ -118,6 +121,17 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 		writeJSON(w, 200, out)
 	})
 	m.HandleFunc("GET /v1/local/sessions", func(w http.ResponseWriter, r *http.Request) {
+		// ?from_session_id= reads the list as that session: sessions of
+		// another account carry other_account.
+		if viewer := r.URL.Query().Get("from_session_id"); viewer != "" {
+			out, err := e.LocalSessionListFor(r.Context(), viewer)
+			if err != nil {
+				sessionFailure(w, err)
+				return
+			}
+			writeJSON(w, 200, out)
+			return
+		}
 		writeJSON(w, 200, e.LocalSessionList())
 	})
 	// The person closes a session (Desktop close button, stop_session): its

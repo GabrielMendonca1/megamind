@@ -24,7 +24,15 @@ var (
 	ErrSessionCapacity = errors.New("local session or inbox capacity reached")
 	ErrLocalSecret     = errors.New("remove the credential from the text")
 	ErrTargetBusy      = errors.New("target did not return a transcript")
+	// ErrNotYourSession refuses a steer, a stop, a transcript read or an
+	// ended-session send aimed at a session of another account (sameOwner).
+	ErrNotYourSession = errors.New("that session belongs to another account on this computer")
 )
+
+// sameOwner reports whether two local sessions have the same owner: both are
+// bound to the same account (two sessions with no account count as the
+// same). A session binds to the active account when it opens and keeps it.
+func sameOwner(a, b *localSessionState) bool { return a.account == b.account }
 
 const maxLocalSessions = 256
 
@@ -95,6 +103,9 @@ type LocalSession struct {
 	AutoCloseAt *time.Time `json:"auto_close_at,omitempty"`
 	Kept        bool       `json:"kept,omitempty"`
 	Depth       int        `json:"depth"`
+	// OtherAccount marks, in a list read for a session (from_session_id),
+	// a session bound to another account than that session's.
+	OtherAccount bool `json:"other_account,omitempty"`
 }
 
 type sessionCredential struct {
@@ -518,7 +529,11 @@ func (e *Engine) readySessions() []*localSessionState {
 	return out
 }
 
-func (e *Engine) LocalSessions() []LocalSession {
+func (e *Engine) LocalSessions() []LocalSession { return e.localSessionsFor(nil) }
+
+// localSessionsFor lists the sessions; with a viewer, those of another
+// account are marked OtherAccount.
+func (e *Engine) localSessionsFor(viewer *localSessionState) []LocalSession {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	out := make([]LocalSession, 0, len(e.sessions.all))
@@ -526,7 +541,9 @@ func (e *Engine) LocalSessions() []LocalSession {
 		select {
 		case <-s.ready:
 			e.refreshLineageLocked(s)
-			out = append(out, s.view)
+			view := s.view
+			view.OtherAccount = viewer != nil && !sameOwner(viewer, s)
+			out = append(out, view)
 		default:
 		}
 	}

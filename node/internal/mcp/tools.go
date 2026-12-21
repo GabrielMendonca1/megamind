@@ -89,8 +89,10 @@ type localSession struct {
 	Activity string `json:"activity"`
 }
 
-func (s *Server) localSessions(ctx context.Context) ([]object, error) {
-	b, err := s.Local.do(ctx, http.MethodGet, "/v1/local/sessions", nil, "")
+// localSessions lists this computer's sessions as the session me sees them:
+// those of another account carry other_account.
+func (s *Server) localSessions(ctx context.Context, me string) ([]object, error) {
+	b, err := s.Local.do(ctx, http.MethodGet, "/v1/local/sessions?from_session_id="+url.QueryEscape(me), nil, "")
 	if err != nil {
 		return nil, err
 	}
@@ -102,13 +104,16 @@ func (s *Server) localSessions(ctx context.Context) ([]object, error) {
 }
 
 // findLocal resolves a session reference among the sessions on this computer:
-// a UUID, a unique 6+ hex prefix or a unique label.
-func (s *Server) findLocal(ctx context.Context, ref string) (object, bool) {
+// a UUID, a unique 6+ hex prefix or a unique label. A prefix or a label only
+// matches sessions of the caller's account (me); a full UUID matches any
+// session, and mm refuses what another account's session may not receive
+// (steer, stop, transcript: not_your_session).
+func (s *Server) findLocal(ctx context.Context, me, ref string) (object, bool) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" || strings.HasPrefix(ref, "@") || strings.HasPrefix(ref, "#") || strings.Contains(ref, ":") {
 		return nil, false
 	}
-	list, err := s.localSessions(ctx)
+	list, err := s.localSessions(ctx, me)
 	if err != nil {
 		return nil, false
 	}
@@ -117,9 +122,11 @@ func (s *Server) findLocal(ctx context.Context, ref string) (object, bool) {
 	for _, it := range list {
 		id, _ := it["session_id"].(string)
 		label, _ := it["label"].(string)
+		other, _ := it["other_account"].(bool)
 		switch {
 		case id == lower:
 			return it, true
+		case other:
 		case len(lower) >= 6 && strings.HasPrefix(id, lower), label != "" && strings.EqualFold(label, ref):
 			match = append(match, it)
 		}
@@ -206,7 +213,7 @@ func (t *turn) run(ctx context.Context) Reply {
 	case "list_sessions":
 		return t.listSessions(ctx)
 	case "read_session":
-		if target, ok := t.s.findLocal(ctx, t.arg("session")); ok {
+		if target, ok := t.s.findLocal(ctx, t.me.ID, t.arg("session")); ok {
 			id := target["session_id"].(string)
 			if view := t.arg("view"); view == "" || view == "summary" {
 				return t.answer(object{"session": target})
@@ -223,7 +230,7 @@ func (t *turn) run(ctx context.Context) Reply {
 		return t.waitFor(ctx)
 	case "send_message":
 		if t.arg("company") == "" {
-			if target, ok := t.s.findLocal(ctx, t.arg("to")); ok {
+			if target, ok := t.s.findLocal(ctx, t.me.ID, t.arg("to")); ok {
 				var ask bool
 				_ = json.Unmarshal(t.args["ask"], &ask)
 				return t.local(ctx, http.MethodPost, "/v1/local/messages", object{"from_session_id": t.me.ID, "to_session_id": target["session_id"], "body": t.arg("body"), "reply_to": t.arg("reply_to"), "ask": ask})
@@ -251,7 +258,7 @@ func (t *turn) run(ctx context.Context) Reply {
 		}
 		return t.local(ctx, http.MethodPost, "/v1/local/sessions/start", body)
 	case "steer_session":
-		if target, ok := t.s.findLocal(ctx, t.arg("session")); ok {
+		if target, ok := t.s.findLocal(ctx, t.me.ID, t.arg("session")); ok {
 			mode := t.arg("mode")
 			if mode == "" {
 				mode = "queue"
@@ -260,7 +267,7 @@ func (t *turn) run(ctx context.Context) Reply {
 		}
 		return t.company(ctx, firstMatch)
 	case "stop_session":
-		if target, ok := t.s.findLocal(ctx, t.arg("session")); ok {
+		if target, ok := t.s.findLocal(ctx, t.me.ID, t.arg("session")); ok {
 			return t.local(ctx, http.MethodPost, "/v1/local/sessions/"+target["session_id"].(string)+"/close", object{"from_session_id": t.me.ID})
 		}
 		return t.company(ctx, firstMatch)
@@ -302,7 +309,7 @@ func (t *turn) listSessions(ctx context.Context) Reply {
 	where := t.arg("where")
 	out := object{}
 	if where != "company" {
-		list, err := t.s.localSessions(ctx)
+		list, err := t.s.localSessions(ctx, t.me.ID)
 		if err != nil {
 			return localFailure(err)
 		}
@@ -587,7 +594,7 @@ func (t *turn) waitLocal(ctx context.Context, ids []string, timeout time.Duratio
 				}
 			}
 		}
-		if list, err := t.s.localSessions(ctx); err == nil {
+		if list, err := t.s.localSessions(ctx, t.me.ID); err == nil {
 			for _, it := range list {
 				id, _ := it["session_id"].(string)
 				activity, _ := it["activity"].(string)

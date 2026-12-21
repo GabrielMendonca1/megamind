@@ -14,10 +14,16 @@ import (
 // latest human input. Never a session of another project. Without an heir mm
 // opens one in that folder through launchAgent (visible in the Desktop) and the
 // message is its first prompt.
+//
+// Accounts: an heir is only a session of the ended session's account, and
+// only a sender of that same account reaches it. A send from another
+// account's session is refused with ErrNotYourSession: mm neither picks an
+// heir nor opens a session in a folder of another account.
 
 const maxEndedLocal = 256
 
 type endedLocalSession struct {
+	account               string
 	company, project, cwd string
 	at                    time.Time
 	// A personal session stays listed, ended, for a while (personal.go).
@@ -42,7 +48,7 @@ func (e *Engine) recordEndedLocked(s *localSessionState) {
 		}
 		delete(e.sessions.ended, oldest)
 	}
-	ended := endedLocalSession{company: s.company, project: s.project, cwd: s.view.Cwd, at: e.opt.Now()}
+	ended := endedLocalSession{account: s.account, company: s.company, project: s.project, cwd: s.view.Cwd, at: e.opt.Now()}
 	if s.company == "" {
 		ended.personal, ended.harness, ended.label, ended.opened = true, s.in.Harness, s.view.Label, s.opening
 		ended.turns = e.sessionTurnsLocked(s)
@@ -50,17 +56,22 @@ func (e *Engine) recordEndedLocked(s *localSessionState) {
 	e.sessions.ended[s.in.ID] = ended
 }
 
-// localHeir returns the heir of the ended session id, or ErrSessionNotFound.
-func (e *Engine) localHeir(id, from string) (*localSessionState, error) {
+// localHeir returns the heir of the ended session id for the sender from,
+// ErrNotYourSession when that session was another account's, or
+// ErrSessionNotFound.
+func (e *Engine) localHeir(id string, from *localSessionState) (*localSessionState, error) {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	ended, ok := e.sessions.ended[id]
 	if !ok {
 		return nil, ErrSessionNotFound
 	}
+	if ended.account != from.account {
+		return nil, ErrNotYourSession
+	}
 	var best *localSessionState
 	for sid, s := range e.sessions.all {
-		if sid == from || sid == id || s.company != ended.company {
+		if sid == from.in.ID || sid == id || s.account != ended.account || s.company != ended.company {
 			continue
 		}
 		select {
@@ -93,6 +104,20 @@ func inputAfter(a, b *localSessionState) bool {
 		return at.After(bt)
 	}
 	return a.in.ID < b.in.ID
+}
+
+// otherOwner reports whether the session id (live, else ended) is bound to
+// another account than s. An id mm does not know is not another owner.
+func (e *Engine) otherOwner(s *localSessionState, id string) bool {
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	if other := e.sessions.all[id]; other != nil {
+		return !sameOwner(s, other)
+	}
+	if ended, ok := e.sessions.ended[id]; ok {
+		return ended.account != s.account
+	}
+	return false
 }
 
 func (e *Engine) endedLocal(id string) (endedLocalSession, bool) {
