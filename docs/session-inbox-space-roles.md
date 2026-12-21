@@ -168,11 +168,8 @@ variable wins, as in `spaceSessionsEnabled`). When the flag is off: no `inbox`
 argument on `hello`, `session_inbox` is not listed, no checks, no grants, and no
 new fields. The migration runs anyway and its columns stay empty.
 
-Migration `zzzzzzzzzzzzzzzzzzzzzzzzzz_session_inbox.go` (26 `z`, after the two
-25-`z` migrations `owner_handles` and `space_detach`; idempotent, as there). The
-Space roles migration is 27 `z` and merges first; that is safe, because PocketBase
-applies every pending migration whatever its name order, and the two touch
-different fields.
+Migration `zzzzzzzzzzzzzzzzzzzzzzzzzzz_session_inbox.go` (27 `z`, after the Space
+roles migration, which is 26 `z` and merges first; idempotent, as there).
 
 - `mm_agents.inbox` text, `""|open|replies` (`""` = tenant default);
   `mm_agents.inbox_set_by` text, `""|person|launcher|agent` (audit, and the
@@ -468,7 +465,8 @@ process on the person's own computer (decision 9; open item below).
 Flag: `MEGAMIND_SPACE_ROLES[_<TENANT>]=1`. When it is off, `members` stays the only
 source and every member can do everything a member can do today.
 
-Migration `zzzzzzzzzzzzzzzzzzzzzzzzzzz_space_roles.go` (27 `z`, idempotent):
+Migration `zzzzzzzzzzzzzzzzzzzzzzzzzz_space_roles.go` (26 `z`, after the two 25-`z`
+migrations `owner_handles` and `space_detach`; idempotent):
 
 - New collection `mm_space_roles`: `space` (relation, cascade), `user` (relation,
   cascade), `role` (`viewer|participant|editor|admin`), `granted_by`, `created`,
