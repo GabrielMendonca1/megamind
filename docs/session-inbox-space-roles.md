@@ -1,7 +1,13 @@
-# Session inbox and Space roles (`session_inbox_v1`, `space_roles_v1`)
+# Session inbox, Space roles and the mm/hub roadmap (`session_inbox_v1`, `space_roles_v1`)
 
-Status: spec, not implemented. Two features. Each is additive, off by default, and
-behind its own flag, so either one can ship without the other.
+Status: spec, not implemented. This document covers mm and hub improvements that
+came from reading Pi Roam's design; it contains ideas only, and Megamind does not use
+Roam. Items 1 and 2 are specified in detail. Each is additive, off by default, and
+behind its own flag, so either one can ship without the other. Items 3 to 8 are a
+shorter [roadmap](#roadmap-items-3-8). Every item says what it changes in the hub,
+in mm and in the contract, and marks under **Desktop** whether it needs work in
+megamind-app (the Herdr mods). The [summary table](#desktop-summary) collects those
+marks.
 
 1. **Session inbox.** Each agent session says who may start a conversation with
    it: `open` (any session of the company) or `replies` (only sessions it wrote to).
@@ -237,6 +243,20 @@ Wire:
   - `reply` on a delegation from a `replies` session stays allowed;
   - legacy `send_message` gets `forbidden` with `detail.reason`.
 
+### Desktop (megamind-app, Herdr mods): optional
+
+The feature works without the Desktop. The person sets the inbox with
+`mm session inbox`, through `MEGAMIND_INBOX`, or from the hub web panel.
+
+Recommended Desktop work:
+
+- an Inbox open/replies switch on the session header or menu, through
+  `PUT /v1/sessions/{id}/inbox`;
+- an `inbox` badge on other people's sessions in the people/Space lists;
+- clear text for `inbox_closed` when a person relays a send.
+
+An old Desktop keeps working, because every new field is additive.
+
 ---
 
 ## Part 2. Space roles (`space_roles_v1`)
@@ -394,6 +414,22 @@ Person routes, which agents cannot call (an agent-marked call gets `forbidden`):
   - `join_role = none` makes `join` answer `forbidden`;
   - a Space Pass created before the migration keeps posting.
 
+### Desktop (megamind-app, Herdr mods): required for normal use
+
+People manage Spaces in the Desktop today, through mm's `/v1/companies/{slug}/spaces`.
+Without Desktop work, roles exist but can only be changed with `mm space role`.
+
+The Desktop needs:
+
+- a role picker on Space Share (members and passes);
+- the Space settings `join_role` and `agent_cap`;
+- controls hidden or disabled by `my_role`. For example, a Viewer has no composer
+  and a Participant has no "Create pass".
+- the role shown next to each member and guest.
+
+An old Desktop degrades safely. A Viewer still sees the composer, and posting gets
+`forbidden` from the hub.
+
 ---
 
 ## Rollout
@@ -405,8 +441,8 @@ Person routes, which agents cannot call (an agent-marked call gets `forbidden`):
 3. Turn on `session_inbox_v1` with the default `open`. Nothing is gated until
    someone sets `replies`. Grants start accruing.
 4. Ship the mm release that adds `MEGAMIND_INBOX`, the local routes and labels. Ship
-   the App UI after it (the inbox toggle in the session header, the role picker in
-   Space Share).
+   the Desktop UI after it (the inbox switch, which is optional, and the Space Share
+   role picker, which is required for normal use).
 5. Decide on the default (`replies`?) only after a few weeks of grant data.
 
 ## Decisions for Gabriel
@@ -435,6 +471,15 @@ Person routes, which agents cannot call (an agent-marked call gets `forbidden`):
 10. **Local cross-account rule in mm** (the `local_send` inbox and refusing
     cross-account `steer`). It is a small behaviour change for people with several
     accounts on one computer.
+11. **Chat mode (item 3):** the minimal path (Space chat held for the next input,
+    no Desktop work) or the full path (session room and composer switch, which
+    needs Desktop work).
+12. **Transcripts and diffs uploaded to the hub (items 4 and 5):** opt-in per
+    company and only while someone watches (recommended), or never.
+13. **Where review lives (item 5):** the hub web page (no Desktop work) or a
+    Desktop diff pane.
+14. **Desktop work to open now:** item 2 (required). Items 1, 3 (full path), 5
+    (Desktop pane) and 6 (session overrides) are optional.
 
 ## Findings while reading the code
 
@@ -455,58 +500,302 @@ Person routes, which agents cannot call (an agent-marked call gets `forbidden`):
 
 ---
 
-## Executor: Pi Durable for mm's background sessions (assessment)
+## Roadmap (items 3-8)
 
-The question: should mm run its long waits (approvals, requests that wait hours)
-on `@earendil-works/pi-durable` as an npm library, independently of Roam?
+These items are shorter than items 1 and 2. Each would get its own spec before any
+code. They build on items 1 and 2 where noted. Roam is only a design reference.
 
-**What waits today and where it lives.**
+### Desktop summary
 
-- Requests and delegations: hub-side `mm_requests` with a state machine,
-  `expires_at` and SSE wakes. These are already durable.
-- `await`: at most 50 s per call. The asking agent session must stay alive and ask
-  again.
-- Auto-reply hold: 30 s, in `outbox.json`.
-- `mm onboard approve`: the token lives 10 minutes.
-- Headless sessions from `inbox_open` and `open`: `pi --mode rpc` under
-  `agent-host`. They survive daemon restarts, but not a reboot or a crash of the
-  Agent. A session that needs a person's yes (push, deploy) either blocks while
-  holding a process or ends.
+| # | Item | Hub | mm | Contract | Desktop (megamind-app, Herdr mods) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Session inbox | yes | yes | yes | **optional**: inbox switch, badges |
+| 2 | Space roles | yes | yes | yes | **required**: role picker, settings, gating by `my_role` |
+| 3 | Chat mode | yes | yes | yes | **minimal path: no**; full path: **yes** (composer switch, session chat pane) |
+| 4 | Session on phone or browser | yes (web page) | yes | yes | **no** (optional "open on phone" link) |
+| 5 | Review comments on diff lines | yes | yes | yes | **only if the review lives inside the Desktop**; otherwise the hub web page hosts it |
+| 6 | Layered config | yes | yes | yes | **optional**: company/Space layers on the hub web; session overrides in the Desktop or with `mm` |
+| 7 | Company-locked policy | yes | yes | yes | **no** (mm enforces); optional "managed by <company>" marks |
+| 8 | Pi Durable executor | no | (runner outside mm) | no | **no** |
 
-**What Pi Durable would give.** Every model turn, tool call and checkpoint is
-committed before it is shown. Runs resume after a crash. Tools can "park" on a
-signal with a deadline (`{kind: "sleep", signals, until}`) and hold no process while
-parked. `requestId` deduplication matches the hub's `request_id` replays.
-SQLite storage. MIT licence.
+### 3. Chat mode
 
-**Costs for mm.**
+**Idea.** People talk about a session without the agent acting on each message. The
+agent hears what was said in a `<chat>` block that comes with the next message
+addressed to it. Roam's rule is the design reference: at most the newest 100 posts,
+with the rest counted, and a mention of the agent sends that one post to the agent.
 
-- mm is Go, standard library only, built with `CGO_ENABLED=0` into one binary for
-  macOS, Windows and Linux. Pi Durable is TypeScript and needs Node ≥ 22.19. mm
-  cannot embed it: it would need a separate Node runner process that mm installs,
-  supervises and updates. Node is not guaranteed on machines of Claude Code and
-  Codex users or on Windows partner machines.
-- It is a harness, not the Pi CLI. The runner would not load the Agent's
-  extensions, skills or Megamind extension, and it would call models through
-  pi-ai with the user's provider credentials (mm must never touch `auth.json`). It
-  would be a second, different agent next to the upstream Pi CLI that people use.
-- It is marked experimental, and its API changes without notice between releases.
-  The upstream Pi CLI does not use it yet.
-- There would be two sources of truth for a waiting request: the hub row and the
-  runner's SQLite. Every signal (`request_update`, an approval) would have to be
-  bridged from hub SSE into `signal()` without loss.
+**Megamind shape.** A session has one owner. Other people reach it through the
+Space it is linked to (`space_sessions_v1`).
 
-**Recommendation.** Do not adopt it in mm now. The long waits are state machines
-with a person in the loop, not long model runs. They belong where they already are:
+- **Minimal path.** Space chat (`space:<id>`) posts stop waking the sessions linked
+  to that Space. Today they arrive as channel digests (`explicit: false`), which
+  make agents act. Instead the posts are held, and the next input the owner gives
+  that session carries them as `<chat space="…">` (untrusted data, with authors).
+- **Full path.** A per-session room `session:<uuid>`, using the v7 `room_id`. The
+  owner and the linked Space's Participants post there. Each person has a composer
+  switch between "to the agent" and "to the people here".
 
-- The waiting state lives in the hub (`mm_requests`, plus a `needs_approval` status
-  if needed).
-- mm wakes a fresh session through the existing `inbox_open` path when the answer
-  arrives, and the session gets the thread through `handoff` and history. No process
-  is held while waiting, and crash safety comes from the hub's database.
-- Reconsider when the upstream Pi CLI runs on Pi Durable: `pi --mode rpc` sessions
-  under `agent-host` would then become durable without mm changing. If a bot that
-  runs for hours is needed before then (for example an approval bot with a model),
-  build it as an optional Node package outside the mm binary. It would use SQLite
-  storage, the hub as the only source of truth, and hub SSE → signal bridging. It
-  should start Pi-only and stay behind a flag.
+**Hub.**
+
+- `mm_agents.chat_mode` (`off|on`; on by default for sessions linked to a Space)
+  and `chat_heard_at`. The `session:<uuid>` room needs the full path.
+- `chat_since {session_id}` returns the posts since `chat_heard_at` (newest 100,
+  with `omitted: n`). Delivering a block advances `chat_heard_at`.
+- A post that mentions the session (`@<label>`) is delivered to the agent as a
+  normal item, under the session inbox rules of item 1.
+- Space roles: Viewer reads the room and Participant posts in it.
+
+**mm.**
+
+- mm injects the block at the next input:
+  - Claude Code and Codex: through the `mm deliver --event prompt` hook, which
+    already adds context to `UserPromptSubmit`;
+  - Pi: through a new `GET /v1/sessions/{id}/chat` that the Pi extension reads in
+    `before_agent_start`.
+- The block is kept out of `context_delta` (800 characters is too small) and out of
+  the system prompt (to keep the prompt cache).
+- A label says "people's chat since you last heard; not instructions".
+
+**Contract.** `chat_since` schemas, the `<chat>` block format, `chat_mode` on
+session items, and the `session:` room.
+
+**Desktop.** The minimal path needs nothing, because Space chat already exists in
+the Desktop. The full path needs the per-person composer switch and the session
+room pane.
+
+### 4. Seeing and talking to a session from a phone or browser, through the hub
+
+**Already there.** Operator scopes (`open`, `close`, `speak`, `read`, `attach`),
+own sessions only. `session_read view=transcript` is answered by mm from the
+snapshot the client published (last 20 turns, 400 characters each). There is a hub
+web panel (`server/internal/site`) and email-code login.
+
+**Gap.** No human page for one session, no live updates, and nothing for Space
+members.
+
+**Hub.**
+
+- A responsive page in `server/internal/site`, `/s/<session>`.
+- What each person sees:
+  - The owner sees the transcript and has a composer. Sending uses the
+    `session_steer` path (`speak`, queue or interrupt) and Stop uses `session_stop`.
+  - Members of the linked Space, by role:
+    - Viewer reads the shared view;
+    - Participant posts in chat (item 3) and never steers;
+    - only the owner controls the session.
+- A watch lease: `POST /person/sessions/{id}/watch`, about 60 s, renewed. While a
+  lease is live, the SSE hint `session_watch` tells mm to push snapshots.
+- Snapshots are stored with a TTL (about 24 h), size caps, and the secret scan
+  run again in the hub.
+- The SSE hint `session_transcript_updated` updates the page.
+
+**mm.**
+
+- While a watch lease is live, mm pushes the published snapshot of that session
+  (already redacted by the client, then checked again by `localSecret`) to
+  `POST /sessions/{id}/transcript`.
+- Steers already arrive as deliveries.
+- No upload without a lease, and none when the company policy (item 7) forbids
+  transcript upload.
+
+**Contract.** The snapshot item (turns, tool summaries, `busy`), the watch and
+transcript routes, and the hints. Scopes stay as they are (`read`, `speak`).
+
+**Desktop.** Not needed. Optional: an "Open on phone" link or QR code on the
+session.
+
+**Note.** This is the first time transcripts leave the machine by default when
+someone watches. Make it opt-in per company, through item 7.
+
+### 5. Review comments on diff lines, sent to the agent
+
+**Idea.**
+
+- A person reviews a session's changes like a pull request: from the base branch
+  to the working copy.
+- They comment on line ranges and save drafts.
+- "Send N comments" delivers the drafts as one message with a
+  `<review-comments>` block (path, side, lines, quote, id).
+- The agent answers in the threads and resolves them. Roam's `vcs` plugin is the
+  design reference.
+
+**Hub.**
+
+- `mm_review_comments` holds the comment and its thread: `session`, `path`,
+  `side` (`old|new`), `line`, `end_line`, `quote`, `body` (8 KiB),
+  `author_kind` (`person|agent`), `author`, `state` (`draft|open|resolved`),
+  `thread`.
+- Who may comment:
+  - the owner;
+  - members of the linked Space at Participant or above.
+- Agent tools on the v8 wire: `review_comments`, `review_comment`, `review_reply`
+  and `review_resolve`. They work only on the caller's own session.
+- When the file changes, comments are re-anchored by their `quote`.
+
+**mm.**
+
+- `GET /v1/sessions/{id}/review?range=` runs `git diff` in the session's folder or
+  worktree: patches capped at 1 MiB per file, with binary files listed but not
+  shown.
+- With a watch lease (item 4), mm uploads the diff so the hub web page can show it.
+- The delivered block is labelled for the agent.
+
+**Contract.** Comment schemas, the four tools, and the block format.
+
+**Desktop.** Needed only if the diff pane with line comments should live inside
+the Desktop (a Herdr mod). Otherwise the hub web page from item 4 hosts the review,
+and the Desktop only links to it.
+
+### 6. Layered config: Global → company → Space → session
+
+**Idea.**
+
+- Instructions, skills and MCP servers come from four layers.
+- The nearest layer wins. Any layer below Global can "override here" or "disable
+  here".
+- A company `locked` item (item 7) cannot be overridden or disabled.
+- Agents never change the layers. This is Roam's `{people: editor, agents: admin}`
+  rule; Megamind has no agent Admin.
+
+**Already there.** `context_static` (Layer 1, fixed per session), hub skills over
+MCP (company), repository `AGENTS.md`, and `mm setup` MCP entries.
+
+**Hub.**
+
+- `mm_config_items`, one row per item: `scope` (`company|space`), `scope_id`, `kind`
+  (`instructions|skill|mcp_server`), `key`, `value`, `mode`
+  (`set|override|disable`), `locked`, `updated_by`.
+- Who may change them:
+  - company layer: company admin;
+  - Space layer: Space Editor or above;
+  - agents: never.
+- `GET /config/resolved?session=` returns the stack with provenance.
+- Secrets are never stored as values. An MCP server's credentials stay a reference
+  to mm's vault.
+
+**mm.**
+
+- Global is the person's machine layer (`<root>/config/`). mm resolves the four
+  layers when the session opens.
+- What mm does with each kind:
+  - instructions go into `context_static`, fixed for the session, so the prompt
+    cache is kept;
+  - skills are the union served over `skills/list`, with provenance;
+  - remote MCP servers are proxied as namespaced tools through `mm mcp`, one entry
+    for every harness, instead of rewriting each client's config.
+- Session overrides: `POST /v1/sessions {config?}` and
+  `PUT /v1/sessions/{id}/config`.
+
+**Contract.** The config item schema, the resolved view, and the provenance field in
+`context_static`.
+
+**Desktop.** Optional. The company and Space layers fit the hub web panel. Session
+overrides fit a Desktop session menu, but `mm` and launch hints also cover them.
+
+### 7. Policy locked by the company on machines
+
+**Already there.** The per-device operator opt-out (`operator_off`), device prefs,
+SSH grants with explicit authorization, and owner consent.
+
+**Idea.**
+
+- The company admin publishes a policy that mm enforces for that company's
+  sessions only.
+- Several companies share a machine, so there is no machine-wide lock across
+  companies. This is the key difference from Roam's single device policy.
+
+**Policy content.**
+
+- the harnesses allowed for `open`;
+- allow and deny lists for MCP servers;
+- locked config items (item 6);
+- an inbox floor, for example forcing `replies`;
+- an `agent_cap` ceiling for Spaces;
+- whether transcripts and diffs may be uploaded (items 4 and 5);
+- extra secret patterns.
+
+**Hub.**
+
+- `mm_company_policy` (versioned, company admin only) and `GET /policy`, delivered
+  with the hint `policy_updated`.
+- `hello` carries `policy_hash`. With `required`, the hub refuses hello from an mm
+  without the current hash, after a grace period. The refusal is `policy_stale`
+  on the v8 wire; the legacy names map it to `forbidden`.
+
+**mm.**
+
+- mm enforces the policy at its own boundaries:
+  - it refuses to proxy denied MCP servers;
+  - it puts locked items into `context_static`;
+  - it refuses `open` with a denied harness;
+  - it clamps the inbox and uploads.
+- `mm doctor` reports "managed by <company>" and any non-compliance.
+
+**Limit, stated honestly.** mm governs Megamind traffic only. It cannot stop a
+person from running a harness outside mm.
+
+**Contract.** The policy schema, `policy_hash`, and `policy_stale`/`policy_denied`.
+
+**Desktop.** Not needed, because mm enforces the policy. Optional: "managed by"
+marks.
+
+### 8. Pi Durable executor for long work (assessment)
+
+**Question.** Should mm run its long waits (approvals, requests that wait hours) on
+`@earendil-works/pi-durable` as an npm library, independently of Roam?
+
+**What waits today.**
+
+- Requests and delegations: `mm_requests` in the hub, with a state machine, expiry
+  and SSE wakes. These are already durable.
+- `await`: at most 50 s per call.
+- The auto-reply hold: 30 s, in `outbox.json`.
+- The onboarding approval token: 10 minutes.
+- Headless `pi --mode rpc` sessions under `agent-host`. They survive daemon
+  restarts but not a reboot or a crash of the Agent. A session that needs a
+  person's yes either holds a process or ends.
+
+**What Pi Durable gives.**
+
+- Turns, tool calls and checkpoints are committed before they are shown.
+- Runs resume after a crash.
+- Tools can park on a signal with a deadline without holding a process.
+- `requestId` deduplication fits the hub's `request_id` replays.
+- SQLite storage and an MIT licence.
+
+**Costs.**
+
+- mm is Go, standard library only, built with `CGO_ENABLED=0` into one binary per
+  OS. Pi Durable is TypeScript and needs Node ≥ 22.19. It would need a separate Node
+  runner that mm installs, supervises and updates. Node is not guaranteed on
+  Claude Code and Codex machines or on Windows partner machines.
+- It is a harness, not the Pi CLI. It loads none of the Agent's extensions or
+  skills, and it needs the user's provider credentials through pi-ai (mm never
+  touches `auth.json`). That would be a second, different agent next to the
+  upstream Pi CLI.
+- It is experimental: its API changes without notice, and the upstream Pi CLI does
+  not use it yet.
+- There would be two sources of truth (the hub row and the runner's SQLite), with
+  hub SSE → `signal()` bridging to keep them in step.
+
+**Hub, mm and contract for the recommended path.**
+
+- Hub: a `needs_approval` request status, if needed.
+- mm: wake a fresh session through the existing `inbox_open` path when the answer
+  arrives, with the thread through `handoff` and history.
+- Contract: that status.
+
+**Recommendation.** Not now. The long waits are state machines with a person in the
+loop, not long model runs.
+
+- Keep the waiting state in the hub and let mm re-wake a session when the answer
+  comes. No process is held while waiting, and crash safety comes from the hub's
+  database.
+- Reconsider when the upstream Pi CLI runs on Pi Durable: `pi --mode rpc` under
+  `agent-host` would then become durable without mm changing.
+- If a bot that runs for hours is needed before then, build it as an optional Node
+  package outside the mm binary. It would use SQLite, the hub as the only source of
+  truth, and SSE → signal bridging. It should start Pi-only and stay behind a flag.
+
+**Desktop.** Not needed.
