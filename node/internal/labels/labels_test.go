@@ -29,3 +29,19 @@ func TestHubMessageShowsTheReplyID(t *testing.T) {
 		t.Fatalf("label: %q", label)
 	}
 }
+
+// A local message from a session of another account says so; one from the
+// same account does not. Both stay delivery headers.
+func TestLocalLabelNamesAnotherAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, origin string
+	}{
+		{"same account", Local("m1", "pi · site", "pi", "s1", "", true), "[agent, this computer] · reply awaited"},
+		{"another account", LocalOtherAccount("m1", "pi · site", "pi", "s1", "", true), "[agent, this computer, another account's session] · reply awaited"},
+	} {
+		want := "[megamind] local message from session pi · site (pi, s1) " + tc.origin + " (send_message with reply_to m1) · id m1"
+		if tc.label != want || !IsDeliveryHeader(tc.label) {
+			t.Errorf("%s: %q", tc.name, tc.label)
+		}
+	}
+}

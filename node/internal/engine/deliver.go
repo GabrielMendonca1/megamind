@@ -217,7 +217,7 @@ func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) 
 		raw, _ := json.Marshal(item)
 		label := item.Label
 		if label == "" {
-			label = labels.Local(item.ID, item.FromLabel, item.FromHarness, item.From, item.ReplyTo, item.Ask)
+			label = localLabel(item)
 		}
 		di := DeliveryItem{Key: "local:" + item.ID, Source: "local", Kind: "message", ID: item.ID, Label: label, Text: label + "\n\n" + nonEmpty(item.Body), Wake: true, Raw: raw}
 		if item.Steer != nil {

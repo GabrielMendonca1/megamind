@@ -113,6 +113,14 @@ tools appear when a connected hub lists them for this device. One address
 space: a session id, 6+ hex prefix or label of this computer routes locally,
 anything else (`@person`, `#channel`, a company session) goes to the company.
 
+Local sessions belong to the account active when they opened. A label or
+prefix only matches sessions of the caller's account (else it goes to the
+company). Across accounts mm refuses `steer_session`, `stop_session`,
+transcripts and messages to an ended session (`403 not_your_session`; no
+heir is picked and no session is opened in that folder); a plain message to a
+live session of another account by its full id is delivered, labelled as
+coming from another account's session.
+
 No tool takes a session id. A stdio connection is bound to the session it
 opens; over HTTP, bind with `POST /mcp?session=<uuid>`. `?read_only=true` and
 `?toolsets=read,write,sessions,board,spaces` narrow the list (stdio:
@@ -192,8 +200,8 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 | `POST /v1/sessions/attach`, `GET /v1/sessions/{id}/deliveries`, `POST /v1/sessions/{id}/deliveries/ack` | Delivery into live sessions, with mm's labels ([amendment 10](../docs/mm-context-mcp.md#amendment-10-delivery-into-live-sessions-labels-local-starts-mm-030)) |
 | `POST /v1/sessions` `{…, "space"?}`, `GET /v1/sessions/{id}/space` | Optional Space link hint `"<company>:<space_id>"` (`MEGAMIND_SPACE` for `mm mcp`/`mm deliver`); the response and `GET …/space` carry `space: {state: none\|pending\|linked\|rejected, company?, space_id?, reason?}`. Never fails the registration. See [Space sessions](../docs/space-sessions.md) (`space_sessions_v1`; per hub in `GET /v1/companies[].features`). |
 | `POST /v1/local/sessions/start` | `start_session` in any local folder, without the hub |
-| `GET /v1/local/sessions` | `{items, recently_closed}`: each session with `origin_session_id`, `opened_by` (`person`, `session`, `hub`), `visibility` (`desktop`: a herdr-core terminal; `background`: headless; `other`: another terminal app), `terminal`, `activity` (`working`, `idle`, `done`), `idle_since`, `auto_close_at`, `kept` and `depth` (children follow their origin). Closed children carry `resume` (`pi --session <id>`). |
-| `POST /v1/local/sessions/{id}/close` `[{"from_session_id"}]` | Ends a session's Desk terminal or the headless Agent mm started. With `from_session_id` (the `stop_session` tool) only the session's origin may close it (`403 not_your_child`); `409 not_closable` for sessions in other apps. |
+| `GET /v1/local/sessions` | `{items, recently_closed}`: each session with `origin_session_id`, `opened_by` (`person`, `session`, `hub`), `visibility` (`desktop`: a herdr-core terminal; `background`: headless; `other`: another terminal app), `terminal`, `activity` (`working`, `idle`, `done`), `idle_since`, `auto_close_at`, `kept` and `depth` (children follow their origin). Closed children carry `resume` (`pi --session <id>`). With `?from_session_id=` sessions of another account than that session's carry `other_account: true`. |
+| `POST /v1/local/sessions/{id}/close` `[{"from_session_id"}]` | Ends a session's Desk terminal or the headless Agent mm started. With `from_session_id` (the `stop_session` tool) only the session's origin may close it (`403 not_your_child`), and only a session of the same account (`403 not_your_session`); `409 not_closable` for sessions in other apps. |
 | `POST /v1/local/sessions/{id}/surface` | Stops a background (headless) session and returns `{session_id, cwd, argv}` to resume it in a tab |
 | `GET /v1/events[?handle=inbox_open,operator]` | SSE: `get_status`, `account`, `companies`, `agent_launched`, `onboard`, `chat` (refresh this account/company), and `inbox_open` / `device_command` (handlers only) |
 
