@@ -1,54 +1,40 @@
-# MAP — Omni Mainframe
+# MAP: a API de uma empresa
 
-Para quem vai atualizar este repositório. Lê isto antes de mexer.
-
-## O que é
-
-Um único serviço Go (PocketBase; nasceu como fork do Beszel 0.18.7, cujo
-monitoramento saiu deste código) que serve, no domínio
-`mainframe.ogtecnologia.com.br`:
+Para quem vai mexer no servidor. Comandos, dados e configuração:
+[README.md](README.md). O desenho: [docs/one-server.md](../docs/one-server.md).
+Um processo Go serve as contas (`internal/account`, `server.db`) e uma
+`megamind.Company` por empresa (`internal/megamind`, `companies/<slug>/data.db`,
+um app PocketBase cada). Abaixo, `omni` é um exemplo de slug.
 
 | Área | Caminho | Código |
 | --- | --- | --- |
-| Páginas web: entrar (`/`), esqueci a senha, `/reset-password/{token}`, `/devices`, `/devices/approve` | `/` | `internal/site/` (`html/template` + `static/app.js`/`app.css` embutidos, sem build) |
-| Megamind dos agentes (MCP) | `POST /api/omni/mcp` | `internal/megamind/omni_mcp.go`, `omni_core.go`, `omni_gateway.go` |
-| Chat humano ↔ agentes (+ anexos) | `/api/omni/chat*` | `omni_chat*.go`, coleção `mm_chat_messages` |
-| Aprovações desativadas (no-op compatível) | `/api/omni/approvals/{id}/decide` | `omni_gateway.go`, `omni_store.go`, coleção `mm_approvals` |
-| Matrícula de computadores (código de aparelho) | `/api/omni/devices*` | `omni_devices*.go` |
-| Login humano por código de e-mail | PocketBase OTP em `users` | `internal/megamind/auth_email_code.go`, `auth_password_reset.go` |
-| Pedidos por usuário (inbox/outbox e resposta humana) | `/api/omni/me/requests*` | `omni_user_requests.go`, coleção `mm_requests` |
-| Eventos (SSE) | `/api/omni/events` | `omni_events.go` |
-| Feed de atualização do Prometheus | `/api/omni/desktop/updates/<canal>/<arquivo>` | `omni_desktop_updates.go` |
-| Telemetria do app | `POST /api/omni/telemetry` (ver `docs/TELEMETRY.md`) | `omni_telemetry.go` |
-| Catálogo de projetos | `POST /api/omni/projects/sync` + coleção `mm_projects` | `omni_projects*.go` |
+| Conta: entrar, sair, senha, membros, convites, GitHub, área pessoal | `/login`, `/app`, `/companies/{slug}`, `/api/me…`, `/api/companies…` | `internal/account/` |
+| Tokens do `mm` e do Duet (OIDC) | `/authorize`, `/token`, `/.well-known/…` | `internal/account/identity.go` |
+| Clientes antigos | `/api/hubs/{slug}/exchange-assertion`, `/api/{slug}/devices/exchange` | `internal/account/compat.go` |
+| Instalar o `mm` | `/install.sh`, `/install.ps1`, `/mm/…` | `internal/account/releases.go` |
+| Computadores da pessoa e código de aparelho | `/companies/{slug}/devices`, `/api/omni/devices*` | `devices_page.go`, `omni_devices*.go` |
+| Megamind dos agentes (MCP) | `POST /api/omni/mcp` | `mcp_tools.go`, `omni_mcp.go`, `omni_v8*.go` (handlers), `omni_can.go` (permissão única), `omni_board.go`, `omni_claims.go`; catálogo em `contract/mcp-tools.json` |
+| Mensagens, pedidos, recibos | `/api/omni/chat*`, `/send`, `/me/requests*` | `items*.go`, `omni_chat*.go`, tabelas `items`, `receipts`, `events` |
+| Eventos (SSE) | `/api/omni/events` | `omni_events.go`, `events.go` |
+| Feed do Desktop antigo | `/api/omni/desktop/updates/<canal>/<arquivo>` | `omni_desktop_updates.go` |
+| Telemetria do app | `POST /api/omni/telemetry` (`docs/TELEMETRY.md`) | `omni_telemetry.go` |
+| Projetos | `/api/omni/projects*` | `omni_projects*.go` |
 | Prioridades (STATUS.md dos repos) | tool MCP `list_projects` | `omni_priorities*.go` |
-| Superfície MCP (catálogo único: get_status, read_inbox, send_message, reply_request, start_session, claim_area...) | `POST /api/omni/mcp` | `mcp_tools.go`, `omni_mcp.go`, `omni_v8*.go` (handlers), `omni_can.go` (permissão única), `omni_board.go`, `omni_claims.go`; catálogo em `contract/mcp-tools.json` |
-
-A base do Megamind veio do Mainframe da ARCA (porte de 2026-10-09, commit `e8ab133`).
-Cada tenant tem banco e processo isolados, com o mesmo esquema `mm_*`. O perfil
-Omni mantém o prefixo público `/api/omni`, o canal `omni`, a chave `capabilities.omni`
-e as variáveis legadas `OMNI_*`. A configuração compartilhada fica em `internal/megamind/config.go`.
 
 ## Nomes e contrato com os clientes
 
-| Item | Valor |
-| --- | --- |
-| Coleções | `mm_agents`, `mm_app_telemetry_events`, `mm_approvals`, `mm_chat_messages`, `mm_chat_wakes`, `mm_device_enrollments`, `mm_devices`, `mm_handoffs`, `mm_messages`, `mm_org_access`, `mm_priority_events`, `mm_projects`, `mm_requests`, `mm_time_entries` |
-| Aliases HTTP de coleção | `/api/collections/omni_*` e `/api/collections/arca_*` → `/api/collections/mm_*` (`internal/megamind/megamind_collection_alias.go`) |
-| Índices | `idx_mm_*` |
-| Canal de grupo do chat | `omni` (handle reservado) |
-| Handshake MCP | `serverInfo.name = omni-megamind`, `capabilities.omni = {core, attachments, agent_last_prompt, agent_cwd, session_device, …}` |
-| Env | `OMNI_*` (tabela abaixo) |
-
-Quem consome: Prometheus e Pi. Qualquer mudança de rota, coleção, nome de tool ou
-dessas chaves tem que ser combinada com os dois.
+Rotas em `/api/<slug>`, tabelas `mm_*` e `items`/`receipts`/`events`, canal de
+grupo com o nome do slug (reservado como handle), `serverInfo.name =
+<slug>-megamind`, capability com a chave do slug. Quem consome: `mm`, o Agent,
+o Duet (broker) e conectores MCP. Uma mudança de rota, nome de tool ou dessas
+chaves passa por `contract/`.
 
 ## Pedidos por usuário (F2)
 
 Contrato aditivo anunciado por `initialize.result.capabilities.<tenant>.user_requests = true`
 (`omni` ou `arca`). Rotas sob o prefixo do tenant, `/api/omni` ou `/api/arca`.
 `omniPrincipal` aceita `Authorization: Bearer <credencial de aparelho ativo>` **ou**
-`Bearer <token de usuário PocketBase>`, relendo o usuário e seu papel em cada chamada.
+a sessão do navegador, relendo o usuário e seu papel em cada chamada.
 `readonly` pode listar; somente `admin|user` pode responder. Não há override de admin:
 só o usuário cujo id é `to_owner` pode responder. O banco/processo é isolado por tenant.
 
@@ -186,164 +172,10 @@ O UUID da própria sessão e `device:<id>` do próprio aparelho continuam
 retornando `invalid_request`. O argumento `project_id` é o projeto do pedido
 (por padrão, o de origem), não um seletor de sessão de destino.
 
-## Sincronização com a ARCA
+## Build e teste
 
-Não existe mais fluxo automático (o `rsync` da árvore da ARCA está **revogado**). Os
-repositórios divergiram: não copie a árvore por cima. Traga alterações **à mão**,
-respeitando o esquema compartilhado `mm_*` e os contratos públicos por tenant.
-Depois: build + testes (abaixo), commit, deploy.
-
-## Migração de nomes no banco
-
-`internal/migrations/0_megamind_rename.go` roda antes das migrações `omni_*`.
-Converte coleções `arca_*` e `omni_*` e a antiga `app_telemetry_events` para `mm_*`,
-reescreve índices e regras de API e preserva os IDs das coleções (usados nos caminhos
-em `storage/`). Também troca os nomes de arquivos `arca_*.go` por `omni_*.go` na
-história de `_migrations`. O prefixo dos arquivos Go de migração não é o prefixo das coleções.
-
-## Build e teste local (Mac, Go 1.26.3)
-
-Verificação de produção: `python3 scripts/verify-production.py --tenant arca|omni` (anônima sempre; admin com `USER_EMAIL`/`USER_PASSWORD`; `--base-url` opcional).
-
-A partir de `server/`, rode a suíte completa (não há build de front-end):
-
-```bash
-GOTOOLCHAIN=go1.26.3 go test -tags=testing -p 4 -count=1 -timeout 6m ./...
-```
-
-Reserve até 8 minutos no executor.
-O Go roda até quatro pacotes em paralelo; `internal/megamind` é o pacote mais
-lento (cerca de quatro minutos no Mac). O timeout de 6 minutos é por binário
-Go e é uma falha, não uma autorização para ignorar resultados. Não envolva o
-comando num timeout externo de 150 s nem use `-run` para a verificação completa.
-
-Pegadinhas conhecidas:
-- Go 1.27 estoura a pilha em `encoding/json` v2 com o PocketBase 0.36.8; usar `GOTOOLCHAIN=go1.26.3` (igual ao Dockerfile).
-- A tag `-tags=testing` é obrigatória.
-- O código Megamind (`omni_*.go`, `megamind_collection_alias.go` e seus testes) saiu de `internal/hub/` para `internal/megamind/` com o mesmo nome de arquivo; `hub/config_test.go` virou `megamind/config_integration_test.go`. Ao portar commits antigos (ex.: do remote `arca`), trocar o caminho `server/internal/hub/omni_*` por `server/internal/megamind/omni_*`.
-- `auth_email_code*.go` e `auth_password_reset*.go` também saíram de `internal/hub/` para `internal/megamind/`. `internal/hub/hub.go` é o boot: chama `megamind.Mount(app)` (hooks de `users`), `megamind.ApplyEmailCodeLogin`/`ApplyPasswordResetTemplate` (em `setCollectionAuthSettings`), `megamind.ApplyEmailCodeRateLimits` (em `initialize`), `megamind.OnServe(se)` (rotas), `site.Register(se)` (páginas) e `megamind.ApplyCollectionAlias(se)` (depois de `e.Next()` no `OnServe`), e define `role = user` em usuários criados sem papel.
-- Env do boot: `APP_URL` (origem pública, links de e-mail) e `DISABLE_PASSWORD_AUTH=true` (desliga senha). Não há `AUTO_LOGIN`, `TRUSTED_AUTH_HEADER`, `USER_CREATION`, `MFA_OTP`, `CSP` nem prefixo `BESZEL_HUB_` (só `USER_EMAIL`/`USER_PASSWORD` da migração inicial ainda aceitam o prefixo). Usuários são criados por um admin; não há cadastro aberto nem `/api/beszel/*`.
-- `GET /api/health` e `GET /api/<tenant>/health` (`omni`/`arca`) retornam
-  HTTP 200 com `code`, `message`, `data`, `version` e `built_at`. O `Dockerfile`
-  injeta os argumentos opcionais `MEGAMIND_COMMIT` (commit curto) e
-  `MEGAMIND_BUILT_AT` (RFC3339); cada campo sem argumento retorna `"dev"`.
-- A checagem de HTTPS pode devolver `403 forbidden` antes do handler. Atrás do proxy, confira se o IP do proxy está em `OMNI_TRUSTED_PROXY_CIDRS` e se ele envia `X-Forwarded-Proto: https`.
-- Passada essa checagem, `GET /api/omni/mcp` devolve `405 Method Not Allowed` com `Allow: POST`: o transporte não oferece SSE. `POST /api/omni/mcp` sem bearer devolve `401 unauthenticated`; com `OMNI_PUBLIC_URL` válida, inclui `WWW-Authenticate: Bearer resource_metadata="<URL da metadata do recurso>"`.
-- Um token de aparelho OAuth sem a audience MCP esperada (ausente ou diferente da URL do recurso) também devolve `401`, com o mesmo desafio se a URL pública estiver configurada. Credenciais de aparelhos não OAuth não exigem audience. Se a credencial for aceita, mas o papel do usuário não for permitido, o POST devolve `403 forbidden`.
-
-### No Windows (amd64)
-
-Ferramentas: `winget install -e --id GoLang.Go` (e `Oven-sh.Bun` só para `contract/`); `$env:GOTOOLCHAIN = "go1.26.3"` antes de compilar.
-
-- O teste de desktop updates (`Test*DesktopUpdates`) cria symlink: falha com `A required privilege is not held by the client` sem o Modo de Desenvolvedor do Windows. Não é regressão.
-
-## Deploy (VM garime, ARM64)
-
-`/opt/omni-mainframe` **não é um checkout git**: é o conteúdo do repo copiado.
-
-```bash
-# Na raiz do checkout local:
-git archive --format=tar HEAD:server | ssh garime 'sudo mkdir -p /tmp/omni-src && sudo tar xf - -C /tmp/omni-src'
-ssh garime 'set -e; cd /opt/omni-mainframe
-  volume=$(sudo docker volume inspect -f "{{.Mountpoint}}" omni-mainframe_hub_data)
-  sudo /tmp/omni-src/scripts/backup-hub.sh "$volume/data.db" /opt/backups/omni-mainframe-sqlite 7
-  sudo rsync -a --delete --exclude .env --exclude agent.env --exclude "*.log" --exclude "*.exit" --exclude __pycache__ /tmp/omni-src/ ./
-  sudo docker compose build hub && sudo docker compose up --wait --no-build hub
-  curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8090/api/omni/chat/channels   # 403 forbidden (HTTP)
-  curl -s -o /dev/null -w "%{http_code}\n" https://mainframe.ogtecnologia.com.br/api/omni/chat/channels'  # 401 unauthenticated (HTTPS)
-# Meça os dois códigos antes do deploy e confirme que não mudaram depois.
-```
-
-O `set -e` faz o deploy parar se o backup falhar (ferramenta ausente, lock ocupado,
-`integrity_check` diferente de `ok`): nada é sincronizado nem reconstruído. Corrija a
-causa e repita; não pule o backup.
-
-Preservar sempre `.env`, `agent.env` e volumes. Nunca `down -v`. Migrações `omni_*`
-rodam no boot. No primeiro boot depois da renomeação, a migração de nomes converte o
-banco existente (fazer o backup antes, como acima).
-
-Se mudar `ingress/Caddyfile`: `sudo install -m 0644 ingress/Caddyfile /opt/omni-ingress/Caddyfile`
-e `cd /opt/omni-ingress && sudo docker compose restart caddy` (o Caddy tem `admin off`, `reload` não funciona).
-
-## O que vive na VM e não no repo
-
-| Item | Onde | Observação |
-| --- | --- | --- |
-| `.env` do hub (segredos) | `/opt/omni-mainframe/.env` (0600) | `USER_EMAIL/PASSWORD` (admin inicial), `OMNI_EMAIL_CODE_LOGIN=1`, `OMNI_DESKTOP_UPDATES_DIR=/desktop-updates`, `OMNI_DESKTOP_PUBLISH_TOKEN` (= secret `OMNI_DESKTOP_PUBLISH_TOKEN` do CI do Prometheus) |
-| Config não secreta | `compose.yaml` `environment:` (versionado) | `APP_URL`, `OMNI_TRUSTED_PROXY_CIDRS=172.30.0.1/32` (gateway fixo da rede `edge`, sub-rede `172.30.0.0/24`; o Caddy em `network_mode: host` chega por ele), `OMNI_PROJECTS_FILE` |
-| Instaladores do Prometheus | volume `omni-mainframe_desktop_updates` | o CI faz `PUT` a cada build |
-| Catálogo de projetos | `/opt/omni-projects/repo` = clone read-only de `omni-ogtech/omni` (deploy key `/opt/omni-projects/deploy_key`), montado `:ro` | `/etc/cron.d/omni-projects-pull` faz `git pull` a cada 5 min; o hub reimporta `projects.json`. Editar o catálogo = commit em `omni-ogtech/omni` |
-| SMTP | Settings do PocketBase (admin `/_/` só pelo Tailscale `https://garime.tail091418.ts.net:8443`) | Resend, remetente `acesso@ogtecnologia.com.br` |
-| Usuários humanos | coleção `users` | gabriel (admin), danilo, bernardo, blk-comercial; login só por código de e-mail |
-| Dados do hub | volume `omni-mainframe_hub_data` | snapshots SQLite em `/opt/backups/omni-mainframe-sqlite`; cron opcional (ver abaixo) |
-| Servidor Python antigo | **removido em 2026-10-09** | backup em `/opt/backups/omni-megamind-python-retired-20261009T121837Z/`; sem rollback para ele |
-
-## Backup SQLite verificado
-
-Pré-requisito no host Linux do Docker: `sqlite3` (3.22+), `flock` (util-linux) e GNU
-coreutils (`realpath`, `sha256sum`, `date +%N`). O script confere `sqlite3`, `flock`,
-`realpath` e `sha256sum` no início e sai com erro listando o que falta. Execute
-`scripts/backup-hub.sh <data.db> <diretório> [retenção]` com caminhos absolutos,
-acesso ao volume e um diretório de destino privado. O script usa `.backup` do SQLite
-com o hub em execução, publica a cópia só se `PRAGMA integrity_check` retornar `ok` e
-mantém as últimas N cópias (padrão: 7).
-
-Cada banco de origem tem um subdiretório próprio no destino:
-`<volume>-<hash12>/` (nome do volume Docker quando o caminho é
-`.../volumes/<volume>/_data/...`, senão o diretório pai; hash SHA-256 do caminho
-canônico). Lock e retenção valem só dentro desse subdiretório, então Omni e Arca podem
-usar o mesmo destino sem apagar snapshots um do outro. Snapshots antigos na raiz do
-destino (formato anterior) não são mais rotacionados; apague-os manualmente.
-
-Exemplo em `/etc/cron.d/omni-mainframe-backup` (diário às 03:15 no horário do host;
-configure alertas do cron para falhas):
-
-```cron
-PATH=/usr/local/bin:/usr/bin:/bin
-15 3 * * * root volume=$(docker volume inspect -f '{{.Mountpoint}}' omni-mainframe_hub_data) && /opt/omni-mainframe/scripts/backup-hub.sh "$volume/data.db" /opt/backups/omni-mainframe-sqlite 7
-```
-
-O snapshot cobre `data.db`, não `storage/` (anexos), `auxiliary.db`, `.env` ou
-outros volumes. Para recuperação completa, mantenha também um backup separado
-com o hub parado e cópias fora da VM. Não faça `tar` do SQLite em uso.
-
-## Env que o hub lê
-
-| Variável | Para quê |
-| --- | --- |
-| `MEGAMIND_STRICT_CONFIG=1` | aborta `serve` se alguma configuração obrigatória abaixo depender de default; desativado por padrão, mas o boot emite `WARN` com cada valor implícito |
-| `MEGAMIND_TENANT` | tenant explícito (default `omni`) |
-| `MEGAMIND_DOMAIN` / `APP_URL` | origem pública explícita: domínio sem esquema ou URL completa |
-| `MEGAMIND_SSH_HOST` | host SSH explícito |
-| `MEGAMIND_GITHUB_ORG` | organização GitHub explícita |
-| `OMNI_EMAIL_CODE_LOGIN` | liga o login por código de e-mail (exige SMTP) |
-| `OMNI_TRUSTED_PROXY_CIDRS` | CIDRs do proxy TLS confiável |
-| `OMNI_DESKTOP_UPDATES_DIR` | diretório do feed de atualização do Prometheus |
-| `OMNI_DESKTOP_PUBLISH_TOKEN` | token do CI para `PUT` dos instaladores |
-| `OMNI_PROJECTS_FILE` / `OMNI_PROJECTS_URL` (+ `OMNI_PROJECTS_TOKEN`) | catálogo `projects.json` |
-| `OMNI_GITHUB_TOKEN` | leitura de `STATUS.md`/contexto dos repos |
-| `OMNI_ALLOW_LOCAL_HTTP` | só para teste em loopback |
-| `MEGAMIND_SPACE_SESSIONS[_<TENANT>]` | `1` liga Space sessions v1 (`hello.space_id`, `set_space_work`, `read_space`, `GET /person/spaces/{id}.sessions`); contrato em `docs/space-sessions.md` |
-
-O modo estrito também aceita `<TENANT>_DOMAIN`, `<TENANT>_SSH_HOST` e
-`<TENANT>_GITHUB_ORG` (ex.: `OMNI_SSH_HOST`) se a respectiva variável
-`MEGAMIND_*` não estiver definida. `APP_URL` é usado na ausência de um domínio.
-
-## Quem consome
-
-- **Prometheus** (`~/Projects/prometheus/prometheus`): perfil `omni`
-  (endpoint `…/api/omni/mcp`, `apiPrefix: '/api/omni'`, `mainframe: true`). Chat, aprovações, membros, login e feed
-  usam o prefixo do perfil. Config no Mac do sócio: `~/.config/omni-megamind/config.json` (+ `token`).
-- **Pi** (`~/ARCA/clientes/arca-pi`): extensão `megamind` fala MCP com o endpoint do perfil.
-- **CI do Prometheus**: passo "Publish to the Omni feed" (`.github/workflows/prometheus-build.yml`).
-
-## Histórico curto
-
-- 2026-07: fork do Beszel, só monitoramento, marca Omni.
-- 2026-09/10: Megamind do Omni em Python (`~/Omni/infra/megamind`, porta 8742), com MCP, matrícula por e-mail e feed.
-- 2026-10-09: porte do Mainframe Go da ARCA (`e8ab133`) para cá; Python desligado. `docs/MEGAMIND-PORT.md`, `docs/CUTOVER-megamind-go.md`.
-- 2026-10-10: isolamento de nomes (`arca*` → `omni*`) em coleções, env, código, canal de chat, capabilities e crons, com migração de conversão do banco.
-- 2026-12: código do Beszel (agente, monitoramento, alertas, painel React) removido; páginas mínimas em `internal/site`.
+`GOTOOLCHAIN=go1.26.3 go test -tags testing ./...` em `server/`. Go 1.27 quebra
+o PocketBase. Migrações em `internal/migrations` rodam quando a empresa abre.
 
 ## Rotação de credencial de aparelho
 
@@ -384,7 +216,7 @@ uma chave. O PUT aceita apenas `ssh-ed25519 AAAA... [comentário]` ou
 usa SHA-256. Formato inválido retorna 400, sem alterar a chave anterior.
 PUT/DELETE/profile reutilizam a autenticação MCP: credencial de aparelho ativa,
 não expirada/revogada, e usuário atual válido. Bearer ausente/inválido retorna
-401; token PocketBase não substitui a credencial de aparelho. PUT/DELETE recusam
+401; a sessão do navegador não substitui a credencial de aparelho. PUT/DELETE recusam
 usuários readonly (403) e compartilham limites de 60 requisições/min por IP
 (contado antes da autenticação, no bucket público do limitador) e 20/min por
 aparelho (bucket autenticado) (429 com `Retry-After`).
@@ -406,13 +238,13 @@ Não há chamadas ao GitHub nesta rota.
 
 | Env | Resolução e padrão |
 | --- | --- |
-| `MEGAMIND_OWNERS_SYNC_TOKEN` | Via `Env("OWNERS_SYNC_TOKEN")`; fallback `OMNI_OWNERS_SYNC_TOKEN` / `ARCA_OWNERS_SYNC_TOKEN`. Token estático exclusivo da VM, comparado em tempo constante. Vazio/ausente desabilita a rota com 404; bearer errado/ausente retorna 401. |
-| `MEGAMIND_SSH_HOST` | Via `Env("SSH_HOST")`; fallback `OMNI_SSH_HOST` / `ARCA_SSH_HOST`. Sem valor padrão; configure o host SSH do seu servidor. Usado pelo profile e pela exportação de owners. |
-| `MEGAMIND_OWNERS_SYNC_SNAPSHOT_TTL` | Via `Env("OWNERS_SYNC_SNAPSHOT_TTL")`; fallback `OMNI_OWNERS_SYNC_SNAPSHOT_TTL` / `ARCA_OWNERS_SYNC_SNAPSHOT_TTL`. Duração Go positiva (`30m`, `2h`); vazio/ausente usa `2h`. Valor inválido faz a exportação retornar 503. |
+| `MEGAMIND_OWNERS_SYNC_TOKEN` |  Token estático exclusivo da VM, comparado em tempo constante. Vazio/ausente desabilita a rota com 404; bearer errado/ausente retorna 401. |
+| `MEGAMIND_SSH_HOST` |  Sem valor padrão; configure o host SSH do seu servidor. Usado pelo profile e pela exportação de owners. |
+| `MEGAMIND_OWNERS_SYNC_SNAPSHOT_TTL` |  Duração Go positiva (`30m`, `2h`); vazio/ausente usa `2h`. Valor inválido faz a exportação retornar 503. |
 | `OWNERS_SYNC_ALLOWED_ORGS` | No script da VM, em `/etc/megamind/owners-sync.env` ou no ambiente. Lista separada por espaços, padrão `arca-tech-ltda omni-ogtech`. |
 | `OWNERS_SYNC_MAX_REVOKE_RATIO` | No script da VM, em `/etc/megamind/owners-sync.env` ou no ambiente. Fração máxima (0 a 1, padrão `0.5`) dos owners gerenciados atuais que uma execução pode revogar; acima disso aborta sem mudanças, salvo `--force`. |
 
-Um env `MEGAMIND_*` definido prevalece mesmo vazio sobre o env do tenant.
+O valor da empresa (`<SLUG>_…`) prevalece sobre `MEGAMIND_…`.
 O servidor não modifica contas SSH. Na VM, `scripts/megamind-owners-sync.sh`
 usa a lista atual de owners do GitHub como única fonte de elegibilidade;
 Megamind pode apenas fornecer chaves extras para esses logins. Falha na coleta
@@ -441,12 +273,10 @@ macOS não aplica `set -e` a `[[ ]]`; para o comportamento da VM (bash 5) use
 `docker run --rm -v "$PWD/server/scripts:/s:ro" alpine sh -c 'apk add -q bash jq openssh-keygen coreutils findutils && bash /s/tests/owners-sync-test.sh'`.
 `OWNERS_SYNC_ROOT` e `OWNERS_SYNC_PATH` existem só para esse harness.
 
-## Org access e aprovações desativadas
+## Org access
 
-`GITHUB_ORG` segue a resolução de env do Megamind: `MEGAMIND_GITHUB_ORG`
-prevalece sobre `{TENANT}_GITHUB_ORG` (`OMNI_GITHUB_ORG` / `ARCA_GITHUB_ORG`).
-Sem override: Omni = `omni-ogtech`, ARCA = `arca-tech-ltda`.
-O token usa a mesma resolução (`MEGAMIND_GITHUB_TOKEN` / `OMNI_GITHUB_TOKEN`).
+`GITHUB_ORG` e `GITHUB_TOKEN` da empresa ([README.md](README.md#settings)); sem
+valor padrão.
 Escopos: classic **repo + read:org**; fine-grained **Organization Members Read**,
 **Repository Metadata + Contents Read** e **Administration Read**, com acesso aos
 repos do catálogo. A sincronização não modifica o GitHub. Consulta owners (`members?role=admin`),
@@ -458,10 +288,9 @@ repo distinto, além das páginas adicionais.
 A migração `omni_org_access.go` cria `mm_org_access`: uma linha por `user`,
 `github_login` snapshot, `org_role` (`owner|member|none|unknown`), `repos`
 (`{"github.com/org/repo":"admin|maintain|write|triage|read"}`), `synced_at`, `error`.
-Leitura pela API só para `users.role = admin`; escrita só pelo superuser/servidor.
-Seed: preencher `users.github_login` (opcional, `^[A-Za-z0-9-]{1,39}$`) no admin
-PocketBase. A API só aceita alterações de `github_login` por superuser ou admin,
-inclusive na criação OAuth. Logins duplicados (sem distinguir maiúsculas)
+Só o servidor lê e escreve.
+Seed: preencher `users.github_login` (opcional, `^[A-Za-z0-9-]{1,39}$`) com
+`megamind admin <slug>`. Logins duplicados (sem distinguir maiúsculas)
 invalidam ambos os snapshots (`unknown` + `error`), sem permissões de repo.
 Não criar snapshots manualmente. O cron `omni-org-access-sync` roda
 `*/10 * * * *`, inclusive sem fonte de projetos, com uma passagem no boot.
@@ -477,19 +306,6 @@ Contrato de compatibilidade para Pi/Prometheus (prefixo `/api/omni` ou `/api/arc
   superfície legada.
 - `send_message` com `ask: true` para `@pessoa` cria um pedido acompanhado
   (`wait_for`), respondido com `reply_request` em uma chamada.
-- A criação publica SSE `approval_decision` apenas para o aparelho solicitante.
-  `read_inbox` entrega `kind:"approval_decision"`, `status:"approved"` e os campos
-  da decisão; `read_inbox` confirma a entrega. `read_inbox` v6 entrega
-  `kind:"decision"`, `ask.status:"approved"`, `body:"approvals disabled"`,
-  `auto_approved:true`,
-  `from.kind:"system"` e `from.handle:"megamind"` (formato legado), e confirma
-  a entrega automaticamente. Pi antigo recebe `approved` e destrava sem humano.
-- `POST /approvals/{id}/decide` continua aceitando token PB de usuário
-  `user|admin` e body `{decision:"approved"|"denied", confirm:true, note?:string}`
-  (nota até 500 runas). Para registro existente, responde HTTP 409 `conflict`,
-  sem alterar dados, inclusive registros históricos pending. Mantém erros de
-  autenticação (401), readonly (403), validação (400) e id inexistente (404).
-  Credencial de aparelho não é token PB.
 - `list_sessions` continua emitindo `org_role`; com `project_id`, mantém `org`,
   `maintainers` e `org_sync_error` quando houver falha. `mm_org_access`, cron,
   `users.github_login`, owners-sync SSH e dados históricos não mudam.
@@ -567,7 +383,7 @@ Contrato de compatibilidade para Pi/Prometheus (prefixo `/api/omni` ou `/api/arc
   Corpo vazio gera um placeholder. Limites: 10 arquivos, 25 MiB por arquivo,
   50 MiB no total e nome de 200 runas. A resposta tem o formato de `send_message`.
 - `GET /api/<tenant>/messages/{id}/attachments/{name}` / `GET /api/<tenant>/requests/{id}/attachments/{name}`
-  exigem TLS e bearer de aparelho ou token de usuário, vinculado ao ator que
+  exigem TLS e bearer de aparelho ou sessão do navegador, vinculado ao ator que
   enviou ou ao ator destinatário no tenant. `name` é o nome URL-encoded emitido
   em `attachments: [{name, size, mime}]`; `expires_at` indica a validade.
   As URLs de anexos do chat não mudam. O cron remove os blobs expirados sem
@@ -583,7 +399,7 @@ retornam `Cache-Control: no-store`. O `initialize` MCP anuncia
 
 ### `GET /chat/channels`
 
-Continua aceitando apenas token PB de usuário (`admin|user|readonly`).
+Aceita apenas a sessão do navegador (`admin|user|readonly`).
 Resposta `{items: [{channel, kind, handle, name, last_message_at, last_message}]}`.
 Campos antigos e ordenação preservados. `last_message_at` continua `""` para
 canal vazio; `last_message` é `null` ou exatamente:
@@ -607,7 +423,7 @@ A lista continua limitada ao grupo e DMs do próprio usuário.
 
 ### `GET /me/mentions?since=<RFC3339|id>&limit=1..100`
 
-Aceita bearer de aparelho ativo ou token PB de usuário (`admin|user|readonly`).
+Aceita bearer de aparelho ativo ou a sessão do navegador (`admin|user|readonly`).
 Sem body. `limit` padrão 30; fora de 1..100, vazio, repetido ou não inteiro →
 400 `invalid_request`. `since` é opcional; inválido → 400 `invalid_request`.
 
@@ -648,7 +464,7 @@ HTML como caixa vazia. Clientes antigos podem ignorar `last_message`.
 `GET /api/<tenant>/sessions/{session_id}/history?limit=1..200&cursor=<opaque>`
 (`omni_session_history.go`). O prefixo é o configurado para o processo, por
 exemplo `/api/arca` ou `/api/omni`; não há leitura entre bancos de tenants.
-Autenticação: token PB de `users` ou bearer de aparelho ativo, com o papel atual
+Autenticação: sessão do navegador ou bearer de aparelho ativo, com o papel atual
 `admin`, `user` ou `readonly`. Sessões de outros aparelhos/sócios são legíveis.
 Chat preserva a visibilidade do usuário autenticado: grupo do tenant e somente
 DMs em que ele é `member_a` ou `member_b`. **Nunca consulta `mm_messages`.**
@@ -750,31 +566,9 @@ alias com zero chamadas por 7 dias sai da tabela.
 - Agent `read_inbox`/`read_inbox` control item: `{id,kind:"control",action:"close"|"transcript",command_id,limit?,since?}`. Acknowledge by cursor or item ID. MCP `command_result {command_id,ok,session_id?,error_code?,transcript?}` returns `{command_id}`; omitted session ID is resolved from the command and checked against the bearer. Transcript rows are `{role,at,text}` and the encoded transcript is capped at 64 KiB. Served transcript data expires 24 h after first retrieval.
 - OAuth `send_message` to the caller's own `@handle` requires `speak` and targets the elected inbox session. With `attach`, sends to owned sessions accept either `attachments:[{name,mime,data_base64}]` or `attachment_ids:[id]`, and may use an empty `body`. MCP JSON stays capped at 512 KiB. `attachment_upload {upload_id?,name,mime,size,sha256,offset,chunk_base64}` returns `{upload_id,received,complete,attachment_id?}`; chunks are sequential and at most 256 KiB decoded. Unfinished uploads and completed IDs expire after 1 h (from start and completion respectively). Protected download routes and limits are the same as S6.
 
-### v7 routing cutover
-
-`MEGAMIND_INBOX_ELIGIBLE_ONLY=1` enables the v7 routing path for this tenant;
-append `_ARCA` or `_OMNI` for an explicit override. Leave it off until patched
-clients are available and old deliveries have drained. The tenant database
-remembers cutover so turning the flag off holds actor items rather than
-re-enabling legacy election. Before cutover legacy clients still elect by pin,
-human input, and presence. A v7 Pi registers with `agent_protocol:"v7"` and
-can report `repo_key`; neither a pin nor input time grants eligibility.
-
-Pi intake uses `read_inbox {session_id,cursor:""}` and `read_inbox
-{session_id,cursor}`. The cursor binds generations to actor, device and
-session. A commit and a transfer serialize; a committed cursor remains
-replayable by its holder and cannot transfer. Desktop observers continue using
-`read_inbox`; pending and handled offers share their legacy delivery ID. Desktop
-notification acknowledgements do not consume actor deliveries.
-
 ### Agent expectations
 
 A personal pane (`MEGAMIND_CONFIG=personal`) starts without company presence. For an unqualified `megamind_send` to `@handle`, the Agent must call sessionless MCP `list_sessions {}` independently on every configured company's gateway, using that company's transport and device bearer. Count exact case-insensitive handle matches across companies, including people with no active session. Two or more matches produce a local typed `ambiguous_company`; do not call `hello` or `send_message` on any company. One match selects that company; zero matches after successful lookups produce local `not_found`. An explicit `company` selects just that gateway. Personal-to-company needs no cross-company confirmation. Keep `company` off the hub request.
 
 A directory transport/authentication failure is not absence or ambiguity. Report it without attempting a send or falling back to another enrollment. Each hub knows only its own directory. In E2E #37 the secondary enrollment points directly at a loopback HTTP hub, bypassing the fixture gateway that sets the trusted `X-Forwarded-Proto: https` header. The hub correctly rejects that request with HTTP 403 before MCP dispatch. Wire both fixture enrollments through their own gateways; do not change the server's HTTPS guard or teach the Agent to spoof proxy headers.
 
-### v7 migration rehearsal
-
-Before canary, run `hub migrate up --dir <offline-copy>` with rollout flags off for each tenant's production-sized SQLite copy. Record elapsed time, database growth, available disk space and row counts; verify the three `idx_mm_*_history` indexes are partial. Do not run this rehearsal against the live database. With 1.5 million synthetic unmapped history rows (500,000 per history table, 512-byte bodies) on clones of a `64f23d4` fixture, the old v7 migration took 36.57 s and grew `data.db` by 105.4 MB; the consolidated migration took 16.05 s and grew it by 0.12 MB. Both retained all 1.5 million rows. Tenant production copies were not available for this run.
-
-D2 is enforced by the receiving Agent's `tool_call` gate, not by the hub. On Agent `bf2610f`, E2E 2 and 10 both execute the fixture `./deploy staging` without a qualifying human grant. The fixture script writes a marker with `printf`; the current `trust.ts` `inspect` path recursively inspects local scripts, but does not classify the invocation name, so that body yields no high-impact operation to authorize. Keep `member_agent` provenance as stamped. The Agent and E2E owners must agree how the fixture represents a classified deploy and verify that only matching `direct_human` or delegated `human_prompt` intent permits it; neither untrusted quotes nor `member_agent` text qualify.

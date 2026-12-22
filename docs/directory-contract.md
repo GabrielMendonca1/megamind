@@ -1,153 +1,111 @@
-# Megamind directory contract (T0)
+# Wire contract: accounts, companies and computers
 
-Status: **v3, review 1 (mx6gae4x, 25 findings) and review 2 (mx6ggjfr) applied**.
-Plan: `.pi/goals/megamind-product/plan.html`. Work order: `.pi/goals/megamind-product/work-order.md`.
+What `mm`, the Desktop, the Agent and the Duet's broker can count on. The
+server holds the accounts and the companies in one process
+([one-server.md](one-server.md)); a company's routes are under `/api/<slug>`.
+Section numbers are kept because the code cites them.
 
 | Party | What it is |
 |---|---|
-| **site** | The control plane: accounts, companies, memberships, invites. It is the OIDC issuer. |
-| **hub** | One company server (`server/`). It keeps members, projects, ops manual, messages and history. |
+| **server** | `server/`: accounts, companies, memberships, invites, sign-in, and each company's messages, sessions, projects and ops manual. |
 | **broker** | `broker/`. It holds the SSH keys and the VM policy, and it runs `vm_exec`. |
-| **app** | The desktop app (`prometheus`). |
+| **mm** | `node/`, on each computer. |
 | **Agent** | The Pi runtime with `extensions/megamind`. |
-
-Every T1 to T5 task cites a section here. If the code must differ, change this file first.
 
 ## 0. Decisions (settled by Gabriel)
 
 | # | Decision |
 |---|---|
-| D1 | One Megamind account per person. The site is the only human login for every hub. |
-| D2 | Only `CONTROL_FOUNDERS` can create companies. Maximum 3 companies in total, cloud and external together. |
+| D1 | One account per person on a server. It is the only sign-in for every company there. |
+| D2 | Only the operator of the server creates companies. |
 | D3 | Auto-open is on for project items. Items without a project open only after the device has a base folder. |
 | D4 | All GitHub org repos are projects. Any creator can hide or add a repo. |
-| D5 | Equal authority. `owner` and `creator` have the same work rights, deploy included. Only `owner` invites, removes, changes roles and deletes the company. No approval step. |
-| D6 | Messages, files, code, local paths and AI credentials never reach the site. |
+| D5 | Equal authority. `owner` and `creator` have the same work rights, deploy included. Only `owner` invites, removes, changes roles and closes the company. No approval step. |
+| D6 | Messages, files, code, local paths and AI credentials never reach another company. |
 
 ## 1. Identifiers and encoding
 
 | Name | Format | Notes |
 |---|---|---|
-| `account` | `acc_` + 20 base32 | The site creates it. It is immutable and never reused. |
-| `slug` | `^[a-z][a-z0-9-]{1,30}$` | Immutable. It equals `MEGAMIND_TENANT`. Reserved: `www api app id personal none custom`. |
-| `user` | PocketBase id | One per (hub, account). |
+| `account` | `acc_` + 20 base32 | The server creates it. It is immutable and never reused. |
+| `slug` | `^[a-z][a-z0-9-]{1,30}$` | Immutable, never reused. Reserved: `www api app id personal none custom me health companies invites hubs`. |
+| `user` | PocketBase id | One per (company, account). |
 | `project_id` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | Legacy ARCA and Omni keys stay valid. New ids are lowercase. |
 | `vm` | `^[a-z0-9][a-z0-9-]{0,31}$` | The ref is `<slug>:<vm>`. |
-| `rev` | int64 | The site increments it for each (company, account) membership change. |
+| `rev` | int64 | The company increments it for each change of a membership. |
 
-Times are RFC 3339 UTC with milliseconds. Hub HTTP errors use
+Times are RFC 3339 UTC with milliseconds. Errors of a company's routes use
 `{"error":{"code":"<code>","message":"…","detail":{…}}}` (optional `detail`),
 as defined by `contract/schema/error.schema.json`. Status codes do not change.
 For `feature_disabled` (501), `error.detail` carries `feature` and `flag`;
 `flag` is also sent at the top level for older mm versions. An SSH key conflict
 (409 `ssh_key_exists`) mirrors `error.detail.fingerprint` at the top level.
 
-**Compatibility exceptions.** The site API and the App-to-mm loopback API keep
-their own flat errors. Hub exceptions are:
+**Exceptions.** The account API (`/api/me`, `/api/companies`, `/api/invites`)
+and the App-to-mm loopback API use flat errors:
+`{"error":"<code>","message":"…"}`. Company exceptions are:
 
-- Signed directory sync (`GET /directory/members`, `PUT /directory/members/{account}`,
-  `POST /directory/members/{account}/sessions/revoke` and `POST /directory/deregister`)
-  keeps `{"error":"<code>","message":"…"}` for signed protocol failures.
-  Deployed control reads a string for clock skew recovery (`stale_signature`)
-  and reviewed account linking (`link_required`); the directory E2E client also
-  reads a string for `bad_signature`. Update those readers to accept both shapes
-  before changing that wire. Feature discovery (501) uses the hub envelope.
-- `POST /devices/exchange` keeps the flat `not_a_member` refusal checked by the
-  directory E2E client. Other exchange errors use the hub envelope.
 - `/oauth/{register,authorize,token}` retains the OAuth protocol's string
   `error` (including errors in redirects). MCP protocol errors retain JSON-RPC
   format; MCP tool failures still use the tool error envelope.
 - `POST /telemetry` retains its documented flat desktop error codes for
-  frozen App 2.0.114. Native PocketBase endpoints, `/v1/*` on mm, and errors
-  generated by an ingress before reaching a hub route are not hub HTTP errors.
+  frozen App 2.0.114.
 
-**Hub paths.** In this file, `/api/<slug>/…` means `<api_prefix>/…`, where `api_prefix` is the value registered for that company and returned by `/me/companies`. Clients always use the registered prefix.
+**Paths.** `/me/companies` returns `api_prefix`, `mcp_url` and `events_url` for each company. Clients always use those.
 
-**Session privacy.** Raw PocketBase `mm_agents` records are readable only by the
-record owner, including over realtime. The `omni_agents` and `arca_agents`
-HTTP aliases use the same rules, and direct writes are locked. Hidden sessions
-are not shown to other users by `list_sessions`, `get_status` or session history. Public
-sessions remain available through the presence projections, not raw records.
+**Session privacy.** A company's records are never served raw. Hidden sessions
+are not shown to other users by `list_sessions`, `get_status` or session
+history.
 
 A device bearer is 32 random bytes, encoded as unpadded base64url. `credential_hash` = lowercase hex SHA-256 of that **ASCII string**, which is the same rule as `enrollment.ts:186` today.
 
-## 2. Site identity
+## 2. Sign-in
 
 ### 2.1 OIDC basics
 
-- The issuer is `https://<site-domain>`. Discovery and JWKS are at the standard paths.
-- Keys are Ed25519 and the algorithm is `EdDSA`. Rotation keeps a 7-day overlap.
+- The issuer is the server's address. Discovery and JWKS are at the standard paths.
+- Keys are Ed25519 and the algorithm is `EdDSA`. `megamind rotate-key` keeps the old public key in the JWKS for 7 days.
 - Verifiers pin `iss` and `alg`, cache JWKS for 10 min, and refresh once on an unknown `kid`.
 - Only the authorization code flow with PKCE S256 is allowed. Every request needs `state` and `nonce`.
 
 | client_id | Who | Redirect |
 |---|---|---|
 | `megamind-app` | desktop | `http://127.0.0.1:<port>/callback` (RFC 8252) and `megamind://auth/callback` |
-| `hub-<slug>` | hub web login, one client for each hub | exactly `https://<verified hub origin>/api/<slug>/auth/oidc/callback` |
+| `megamind-broker` | the Duet's broker | one of `MEGAMIND_BROKER_REDIRECTS`. Its tokens reach only the personal area. |
 
-### 2.2 Hub web login (`hub-<slug>`)
+### 2.2 Browser
 
-`hub-<slug>` is a public PKCE client, like `megamind-app`, with `token_endpoint_auth_method=none`. Its security comes from PKCE and from the exact redirect it registered.
-
-The hub is a normal relying party.
-- It checks `iss`, `aud == "hub-<slug>"`, `azp`, `exp`, `nonce`, the `state` cookie and PKCE.
-- It then finds `mm_members` by `account` (never by email).
-- It issues a local PocketBase auth token for the linked `user`.
-
-**Desktop guest.** The callback page stores the token in `localStorage.pocketbase_auth` on the hub origin, the same way the login works today. The desktop Mainframe guest reads it from there with no change.
-
-The hub MCP OAuth server (Duet, Claude) stays as it is: discovery, registration, consent and grants. Its login page uses this flow as its upstream login. A browser `id_token` is **never** accepted by §5.
+One cookie, `__Host-mm_session` (90 days, `HttpOnly`, `Secure`, `SameSite=Lax`),
+signs a browser in to every page of the server: the account, each company, the
+approval of a computer and the consent of a connector (Duet, Claude). A request
+with an `Authorization` header never falls back to the cookie, and a
+cross-origin request without one is refused.
 
 ### 2.3 Sessions and refresh
 
 - **Session families.** Each `client_id` login creates its own session family. One family holds one live refresh token (90 days, rotated on use).
 - **Serialized refresh.** Refresh is serialized for each family, and the successor token is saved before the response.
-- **No recovery of a lost response.** Any reuse of a spent refresh token revokes that family. The app must then log in again.
-- **"Sair de todos os lugares"** has four effects:
-  - it revokes every session family and access token of the account;
-  - for each hub, the site sends a signed `POST /api/<slug>/directory/members/<account>/sessions/revoke`;
-  - that hub revokes the devices of the account and rotates `users.tokenKey`;
-  - memberships do not change.
-- Until each hub sends an acknowledgement, the site shows that hub as "saída pendente".
-- **Access tokens.** They are opaque, live 15 min, and are valid only for the site API.
+- **Lost response.** A spent refresh token works once more within 60 s, while its successor was never used. Any other reuse revokes the family, and the app must sign in again.
+- **"Sair de todos os lugares"** ends every browser session, token family and computer of the account, in every company, before it answers. Memberships do not change.
+- **Access tokens.** They are opaque, live 15 min, and are valid only for the account API.
 
-### 2.4 Email code login
+### 2.4 Code, link, password
 
-- A code has 6 digits and lives 10 min. It is bound to one login transaction and one normalized email.
-- The site stores only a hash of the code. A use consumes the code atomically.
-- A resend makes the old code invalid but does not reset the attempt budget.
-- **Limits.**
-  - Sends: 5 per hour for each email, and 20 per hour for each source IP.
-  - Wrong codes: 10 per hour for each email, and 50 per hour for each source IP.
-- Responses never show whether an email has an account.
+- **Code by e-mail.** 6 digits, 10 min, bound to one browser and one normalized e-mail. The server stores only a hash. A use consumes it; a resend replaces it without resetting the attempts.
+  - Sends: 5 per hour for each e-mail, 20 for each address.
+  - Tries: 10 for each code, 50 per hour for each e-mail, 200 for each address.
+- **Link.** Printed by the operator (`megamind login-link`). 15 min, one use, spent by a button and not by opening it.
+- **Password.** Optional; the person sets it on the account page within 10 min of signing in, and that ends their other browsers. 10 failures per hour for each e-mail and 50 for each address. The block does not stop codes and links. There is no reset: sign in with a code or a link and set another.
+- Responses never show whether an e-mail has an account.
 
-### 2.5 Exchange assertion (for §5)
-
-```
-POST /api/hubs/<slug>/exchange-assertion      (site access token of megamind-app)
-{ "credential_hash": "<hex>" }
-→ { "assertion": "<JWT>" }
-```
-
-The JWT header has `typ: "megamind-exchange+jwt"`. Its claims are:
-
-```
-iss, sub (account), aud "hub:<slug>", azp "megamind-app", purpose "device_exchange",
-jti (128-bit random), cnf { credential_hash }, iat, exp (iat + 120 s)
-```
-
-- The site issues the assertion only if the account is an active member of `<slug>` and the company is `active`.
-- Otherwise it returns 403 `not_a_member`.
-
-## 3. Site API (account bearer, `https://<site-domain>/api`)
+## 3. Account API (account bearer, `/api`)
 
 | Route | Who | Notes |
 |---|---|---|
 | `GET /me` | any account | `{id, email, name}` |
 | `GET /me/companies` | any account | `[{slug, name, mcp_url, events_url, api_prefix, role, state}]`. P4 gets `[]`. Only companies with `state=active` are listed. |
-| `POST /companies` | founders | `{name, slug}` → `202 {slug, job}`. Errors: `forbidden`, `slug_taken`, `company_limit`. |
-| `GET /companies/<slug>/jobs/<job>` | owner | `{state: queued|running|done|failed, step, error?}` |
-| `DELETE /companies/<slug>` | owner | `{confirm:"<slug>"}` → `202 {job}`. See §3.3. |
+| `POST /me/companies/<slug>/devices` | members | Registers a computer, §5. |
+| `DELETE /companies/<slug>` | owner | `{confirm:"<slug>"}` → `204`. The company answers `410` from then on. Its files stay for the operator. |
 | `GET /companies/<slug>/members` | members | `[{account, email, name, role, joined}]` |
 | `POST /companies/<slug>/invites` | owner | `{email?, role}` → `{id, code, url, expires_at}` |
 | `GET /companies/<slug>/invites` | owner | `[{id, email, role, expires_at, used_at}]`. Codes are not shown again. |
@@ -155,86 +113,12 @@ jti (128-bit random), cnf { credential_hash }, iat, exp (iat + 120 s)
 | `POST /invites/<code>/accept` | any account | Errors: `invite_invalid`, `email_mismatch`, `company_inactive`. |
 | `PATCH /companies/<slug>/members/<account>` | owner | `{role}`. Error `last_owner`. |
 | `DELETE /companies/<slug>/members/<account>` | owner, or the member (leave) | Error `last_owner`. |
-| `POST /companies/<slug>/external` | founders | External hub registration, §3.2. |
 
-### 3.1 Company slots and creation
-
-**One transaction.** `POST /companies` and `POST …/external` do all of this in one site transaction:
-- reserve the slug;
-- take one of 3 slots, counting `pending`, `active` and `deleting`;
-- create the first `owner` membership (the founder, `rev=1`);
-- create an idempotent job.
-
-**Freeing a slot.**
-- A failed create job frees its slot only after the site confirms the container, volume and route are gone.
-- A failed delete job keeps its slot.
-- A deleted company frees its slot when the delete job is `done`.
-- An external company that does not answer frees its slot only through the founder override `--force`.
-
-**Order.** ARCA and Omni register as external companies (§3.2) before the site allows `POST /companies`.
-
-### 3.2 External hub registration
-
-1. The founder calls `POST /companies/<slug>/external {origin, api_prefix}`. The site creates the company in `pending` and returns a one-time `registration_secret` (shown once).
-2. The hub operator puts `MEGAMIND_DIRECTORY_URL`, `MEGAMIND_DIRECTORY_KEY` (the site sync public key) and `MEGAMIND_REGISTRATION_SECRET` in the hub env, then restarts the hub.
-3. The site calls `POST <origin><api_prefix>/directory/verify {nonce}`.
-   - The hub answers `{tenant, hmac}`.
-   - `hmac` = lowercase hex of HMAC-SHA256. The key is the UTF-8 bytes of the literal `registration_secret` string. The message is `nonce + "\n" + tenant`.
-   - The site checks `tenant == slug`.
-4. Only then does the site activate the `hub-<slug>` client and its redirect, member sync and `/me/companies` listing.
-
-**Outbound rules for the site.**
-- It uses HTTPS only and never follows a redirect.
-- At connection time it refuses private, loopback and link-local addresses.
-- A change of origin or `api_prefix` repeats steps 1 to 4.
-- The OIDC callback and every sync URL use the registered `api_prefix`. They never use a hardcoded `/api/<slug>`.
-
-### 3.3 Delete
-
-1. The company goes to `deleting`. The site removes it from `/me/companies`, stops issuing assertions and `hub-<slug>` tokens, and revokes its invites.
-2. A cloud hub exports to `/srv/exports/<slug>-<ts>.tar.zst` on the VM, which is outside the hub volume.
-   - The site stops the container and removes the volume only after the file exists and its checksum is recorded.
-   - Caddy serves the file through a one-time owner link for 30 days. The site process never reads the file.
-3. An external hub gets a signed `POST /directory/deregister`.
-   - The hub runs §4.4 for every member. This revokes the existing credentials and closes the streams.
-   - After that, the hub refuses every login.
-   - Export of an external hub is the operator's job, and the site never receives data.
-4. Job states:
-   - `done` after confirmation;
-   - `deregister_unconfirmed` if the external hub does not answer. The site keeps refusing access, and the slot stays taken until a founder runs `--force`.
-
-### 3.3.1 Membership synchronization (additive)
-
-`GET /api/me/companies` returns the caller's active associations even while a
-hub is processing them. An additive `sync_state` field indicates the outcome
-of membership delivery, **not** registration of a device or live presence:
-
-| `sync_state` | Meaning | Recovery |
-|---|---|---|
-| `pending` | The current revision or a prior required removal is queued. | Let synchronization finish. |
-| `link_required` | The hub found a legacy identity; invitation acceptance is recorded. | Reviewed link (§4.3), never a match by email alone. |
-| `failed` | The hub has repeatedly failed to acknowledge delivery. | Bounded retry; no new invitation or sign-in needed. |
-| `ready` | No outstanding membership delivery through the current revision. | Check the intended device's enrollment and connection separately. |
-
-`state` retains its original meaning. When `sync_state` is absent, old servers
-remain supported; clients should use the normal enrollment result, not assume
-success. `GET /api/companies/{slug}/members` shows the additional field only
-for one's own membership and, for owners, for members of their organization.
-A hub may include `has_exchange_device: true` in its signed directory listing
-when the active member has a non-revoked, unexpired client exchange. No device
-identifier or device label is sent. On reconciliation (normally every 10 min)
-the control may show this last positive observation on the membership page to
-that member and to owners only, for the same hub generation and revision. It is
-transient, expires after 15 min, and never grants access or proves presence.
-Absence means unknown, including a hub that predates this signal.
-
-Neither an active browser session nor a successful invite acceptance proves
-membership delivery. An invite for the verified account can also be explicitly
-accepted in `/app`; a link without a recipient still requires the original URL.
+A company is created by the operator: `megamind company add <slug> --owner <email>`.
 
 ### 3.4 Invites
 
-- The code has 128 bits. The site stores only its hash. An invite lives 7 days, is used once and can be revoked.
+- The code has 128 bits. The server stores only its hash. An invite lives 7 days, is used once and can be revoked.
 - If the invite has an email, it must match the verified email of the account.
 - **Acceptance** is one transaction, and works only while the company is `active`. It:
   1. consumes the invite;
@@ -243,178 +127,64 @@ accepted in `/app`; a link without a recipient still requires the original URL.
 - Acceptance never changes the role of an existing member. In that case it only consumes the invite.
 - Owner-count checks lock the company row. They run in series with role changes and removals.
 
-## 4. Membership sync (site → hub)
+## 4. Membership
 
-### 4.1 Signature
+The account API and the company agree when a request answers: the company is
+called inside the same transaction ([one-server.md](one-server.md)).
 
-```
-Authorization: MegamindDirectory ts=<unix>,sig=<base64 ed25519(input)>
-input = "megamind-directory-v1\n" + slug + "\n" + METHOD + "\n" + PATH + "\n" + ts + "\n" + sha256_hex(body)
-```
-
-- The hub pins `MEGAMIND_DIRECTORY_KEY`.
-- The hub checks in this order:
-  1. **Freshness.** `|now−ts| > 300 s` returns `401 stale_signature`, even for an exact retry. The site then signs again with a new `ts`. The `rev` rules of §4.2 make the new request idempotent.
-  2. **Signature.** A wrong signature returns `401 bad_signature`. The signature covers the body hash, so a changed body always fails here.
-  3. **Replay.** If the `(ts, sig)` pair was seen in the last 10 min, the hub returns the stored result of the first request and applies nothing.
-
-### 4.2 Revisions and tombstones
-
-| Route (hub) | Body |
-|---|---|
-| `PUT /api/<slug>/directory/members/<account>` | `{rev, email, name, role, state: "active"|"removed"}` |
-| `GET /api/<slug>/directory/members` | `[{account, rev, role, state}]`, for reconcile |
-
-- **Newer revision.** The hub applies a body only if `rev` > the stored `rev`.
-- **Same revision.** The same `rev` with the same body returns `200`. The same `rev` with a different body returns `409 rev_conflict`.
-- **Older revision.** An older `rev` returns `200 {"stale": true, "rev": <current>}`. This is final, and the site stops its retries.
-- **Replayed request.** See §4.1 step 3.
-- **Account with no link.** A PUT for an `account` with no `mm_members` row, whose email equals an existing `users.email`, returns `409 link_required`. The hub creates nothing. The PocketBase email index is unique. The site shows "precisa vincular" until a link exists from §4.3. A PUT for an unknown email creates a new `users` row.
-- **Tombstones.** The hub keeps removed rows, so an old `active` body can never bring a member back.
-- **Rejoin.** A rejoin is a new `rev` with `state=active`. Old credentials stay revoked.
-- **Delivery.**
-  - A removal is pushed at once and retried at 1, 2, 4, 8 and 16 s, then every 30 s.
-  - Other changes use backoff up to 5 min.
-  - The site reconciles every 10 min, using `rev`.
-
-### 4.3 Linking existing ARCA and Omni users
-
-- Accounts are never linked by email.
-- The migration takes a reviewed file `directory-links.json`, `[{account, user}]`, that Gabriel signs off for each hub. ARCA and Omni have about 4 people each.
-- The CLI `beszel megamind link <account> <user>` imports one link. It writes `mm_members` with `state=active`, `role` from §4.5, and `rev=0`, so the next site PUT applies.
-- `UNIQUE(account)` and `UNIQUE(user)` hold in `mm_members`.
-- Users with no link keep legacy access until the cutover date in env `MEGAMIND_DIRECTORY_CUTOVER`. This holds even while `member_gate` is on. After that date, the member gate refuses them. If the env is unset, there is no cutover yet.
-- With `member_gate` on, a user whose `mm_members` row is `removed` gets 403 at once.
-- To remove an unlinked legacy user before that date, run `beszel megamind remove-legacy <user>` on the hub. It runs §4.4 for that user.
-- An email change on the site never moves the link.
-
-#### 4.3.1 Reviewed link in the product (additive, off by default)
-
-A product path for the same reviewed link, without SSH. It never links by
-email: the email conflict only nominates the one candidate; a person must
-confirm the exact pair. Off unless **both** `CONTROL_LEGACY_LINK_REVIEW=1`
-(site) and `MEGAMIND_DIRECTORY_LINK_REVIEW=1` (hub, which also needs
-`account_login` or `enforced`). Keep both off until an independent security
-review. The CLI above and `control company linked` are unchanged.
-
-**Reviewer (site, browser session only, no bearer route).** Founder in
-`CONTROL_FOUNDERS` **and** active `owner` of the company, with no pending
-`member` delivery of their own (the hub holds their current `rev`). Never the
-target account. Site helper for the team page:
-`s.legacyReviewAvailable(slug, viewerAccount) bool`.
-
-| Site route (HTML forms, same-origin) | Effect |
-|---|---|
-| `GET /companies/<slug>/legacy-links` | Lists active memberships whose delivery at the current `rev` is `link_required`. |
-| `POST /companies/<slug>/legacy-links/<account>/review` | Signed call to `link-candidate`; stores a review (15 min) and redirects to it. |
-| `GET /companies/<slug>/legacy-links/reviews/<id>` | Shows the exact pair (account, email, central role ↔ hub user id, legacy role, created). Only the reviewer who created it. |
-| `POST /companies/<slug>/legacy-links/reviews/<id>/confirm` | Requires `confirm=yes` and `pair=<account>/<user>`; rechecks, then signed call to `link`. |
-
-With the site flag off these routes answer 404.
-
-**Hub routes (signed as §4.1, shared replay cache, hub error envelope).**
-
-```
-POST /api/<slug>/directory/members/<account>/link-candidate
-{ tenant, reviewer, reviewer_rev, member }   member = exact pending PUT body (string)
-→ 200 { candidate: {user, email, name, legacy_role, created}, fingerprint }
-
-POST /api/<slug>/directory/members/<account>/link
-{ tenant, review, reviewer, reviewer_rev, member, user, fingerprint }
-→ 200 { linked: true, review, account, user, rev }
-```
-
-The hub checks in its write transaction: feature flags; `tenant`; the
-reviewer is not the target and has an active `owner` row at exactly
-`reviewer_rev`; the target account has no `mm_members` row; `member` is a valid
-`active` body; the user with that email exists, is `verified`, has legacy role
-`admin` or `user`, is not in any `mm_members` row, is not in
-`mm_directory_removed_legacy`, and is not the reviewer's user. `link` also
-requires the same `user` and a fingerprint equal to the one recomputed from
-the reviewer, both revisions, the member body hash and the user's
-`id/email/role/verified/created/updated`. It then creates the row and applies
-the `member` body as a PUT would (role from the site, never the legacy role;
-`users.role=user`), and stores `mm_directory_link_reviews` (audit and
-idempotency). The same `review` returns the first result; the same `review`
-with another pair returns `409 review_conflict`.
-
-Errors: `501 feature_disabled`, `400 invalid_request`, `409 tenant_mismatch`,
-`403 self_review`, `403 reviewer_not_owner`, `409 already_linked`,
-`404 no_candidate`, `409 user_linked`, `409 legacy_removed`,
-`409 unsupported_role`, `409 unverified_user`, `409 stale_review`.
-
-**Site after the answer.** The site rechecks reviewer, company generation,
-membership `rev` and the pending body in a transaction before sending. On
-`linked` with matching fields it releases the member deliveries of that
-account at once, so the queued PUT becomes an idempotent 200 and the person
-gets access without signing in again. A transport error, 5xx or mismatched
-reply keeps the review `sending` and may be retried with the same `review`.
-Any other refusal, a 404 from an old hub or a disabled flag links nothing.
-`no_candidate` and `already_linked` only re-queue the ordinary sync. Each
-step is written to `legacy_link_audit` (ids and outcome, no email).
-
-### 4.4 Removal transaction (hub, one DB transaction)
+### 4.4 Removal (one transaction of the company)
 
 1. Set `mm_members.state='removed'` and store the new `rev`.
 2. Set `revoked_at` on every `mm_devices` row of the user. This also covers OAuth refresh grants, because `mm_oauth_refresh` is keyed by device.
 3. Delete the `mm_oauth_codes` of the user. Also delete the `mm_device_enrollments` that the user approved and that no device claimed yet. Unapproved enrollments have no user and need no action.
 4. Cancel the queued or running `mm_device_commands` of the user.
 5. Revoke the `mm_operator_grants` of the user.
-6. Rotate `users.tokenKey`. This makes every PocketBase browser token of the user invalid.
-7. Set `closed=1` on the `mm_agents` rows and release the task claims.
-8. Insert an outbox row `member_removed {slug, user, account, rev}`. Phase 1 only stores the row. Delivery to the broker (§9.2) comes in T2.11.
+6. Set `closed=1` on the `mm_agents` rows and release the task claims.
+7. Insert an outbox row `member_removed {slug, user, account, rev}`, which the broker reads (§9.2).
 
-**After the commit.**
-- The hub closes the user's live SSE and MCP streams.
-- It publishes the outbox to the broker and the events.
+**After the commit** the company closes the user's live SSE and MCP streams.
 
 **Status codes after removal.**
 - A revoked OAuth refresh token returns `400 invalid_grant`, as RFC 6749 §5.2 requires.
 - Bearers, SSE and work routes return `401` or `403`.
 
-**Checks on every path.** `omniPrincipal`, `omniBrowserUser`, the raw PocketBase collection rules, SSE, credential issue and every work mutation check the current active membership. A work mutation and a credential issue check it again **inside** their write transaction.
+**Checks on every path.** `omniPrincipal`, `omniBrowserUser`, SSE, credential issue and every work mutation check the current active membership. A work mutation and a credential issue check it again **inside** their write transaction.
 
-### 4.5 Roles in the hub
+### 4.5 Roles
 
-| Directory role | PocketBase `users.role` | Rights |
-|---|---|---|
-| `owner` | `user` | All work rights, plus the owner-only admin routes. Admin is checked by `mm_members.role`. |
-| `creator` | `user` | All work rights, including deploy, project writes and manual writes. |
+| Role | Rights |
+|---|---|
+| `owner` | All work rights; invites, removes, changes roles, connects GitHub, deletes projects, sees everybody's computers, closes the company. |
+| `creator` | All work rights, including deploy, project writes and manual writes. |
 
 "Any creator" in this contract means any active member, owner or creator.
 
-- **No new admin rights.** Directory roles never give PocketBase `admin` or superuser rights. `readonly` is not used for members.
-- **Legacy role migration.**
-  - `admin` → `owner`;
-  - `user` → `creator`;
-  - `readonly` → left out and listed for Gabriel.
+- The operator can also make a member read-only (`users.role = readonly`, `megamind admin`): that person reads, and writes nothing.
 - **Operator OAuth scopes** (`owner`, `open` and others) stay restrictions on one credential. They are not member roles.
 
-## 5. Device exchange (app → hub)
+## 5. Registering a computer
 
 ```
-POST /api/<slug>/devices/exchange
-{ "assertion": "<§2.5 JWT>", "credential_hash": "<hex>", "label": "<host> Megamind" }
+POST /api/me/companies/<slug>/devices      (account bearer of megamind-app)
+{ "credential_hash": "<hex>", "label": "<host> Megamind" }
 → 200 { "device_id", "user", "role" }
 ```
 
-**Checks.** In one transaction, the hub checks:
-- `typ`, `iss`, `alg`, `aud == "hub:<slug>"`, `azp`, `purpose` and `exp`;
-- `cnf.credential_hash == credential_hash`;
-- the member is active;
-- the `jti` is unused. The hub then stores the `jti` with the `device_id`, and creates the device with the new source value `exchange`.
+The computer makes the bearer and sends only its hash. In one step the server
+checks the token, the membership and the hash, and creates the device (365
+days, `source=exchange`).
 
-**New source value.** The migration adds `exchange` to the `mm_devices.source` select. `omniDeviceAllows` and every desktop credential check treat `exchange` exactly like an approved desktop enrollment.
+- Repeating the call returns the same device, so a lost answer is safe.
+- A hash that belongs to another device or enrollment: `409 conflict`.
+- Errors: `invalid_token` (401), `not_a_member` (403), `invalid_request` (400), `rate_limited` (429, more than 10 per hour for each person and company).
 
-**Retries and conflicts.**
-- If the request `credential_hash` differs from `cnf.credential_hash`, the hub returns `401 invalid_assertion`. This covers the original assertion sent with a changed body.
-- A retry with the same `jti` and hash returns the first result.
-- A valid assertion whose `jti` the hub already consumed for another hash returns `409 assertion_used`.
-- A `credential_hash` that already belongs to another device returns `409 credential_conflict`.
+mm up to 0.5.0 makes two calls instead: `POST /api/hubs/<slug>/exchange-assertion`,
+then `POST /api/<slug>/devices/exchange` with the assertion it got. They are in
+`server/internal/account/compat.go` until those versions are gone.
 
-**Errors.** `invalid_assertion` (401), `not_a_member` (403), `rate_limited` (429, more than 10 per hour for each account).
-
-After cutover, legacy device-code approval also needs an active linked member.
+A program without a browser uses a code: `POST /api/<slug>/devices/enrollments`,
+the person approves it at `/companies/<slug>/devices`, and the program polls
+(`contract/schema/http.schema.json`).
 
 ## 6. Agent company files (app → Agent, local)
 
@@ -605,20 +375,10 @@ mm_projects(id PK, name, hidden, source, added_by, created, legacy_meta JSON)
 mm_project_repos(project, github_repo_id UNIQUE NULL, repo_url, PRIMARY KEY(project, repo_url))
 ```
 
-- **Seed.** The first migration imports the current ARCA and Omni catalogs with their keys, repo sets and metadata unchanged. The MCP project projection stays readable. The destructive legacy importer (`omni_projects.go:168-180, 233-244`) is turned off at cutover.
-- **GitHub source.** A directory connection takes precedence over the legacy env App (`MEGAMIND_GITHUB_APP_ID`, `MEGAMIND_GITHUB_INSTALLATION_ID`, `MEGAMIND_GITHUB_ORG`, `MEGAMIND_GITHUB_WEBHOOK_SECRET`, `MEGAMIND_GITHUB_PRIVATE_KEY_FILE`). The hub never calls the site. Without a directory connection the env App and its HMAC-authenticated `POST /github/webhook` still work; the webhook must match the configured installation id and org.
-- **Signed site → hub routes** (below the company API prefix). They use the same `MegamindDirectory` Ed25519 signature, ±300-second timestamp window, and replay handling as member sync. Config and token pushes can be staged before Projects V1 is enabled.
-
-  | Method and path | Body | Success |
-  | --- | --- | --- |
-  | `PUT /directory/github` | `{rev,org,org_id,installation_id}` | `200 {ok:true}` or `200 {stale:true,rev}` |
-  | `DELETE /directory/github` | `{rev}` | `200 {ok:true}` or `200 {stale:true,rev}` |
-  | `PUT /directory/github/token` | `{rev,token,expires_at}` (RFC3339) | `200 {ok:true}` or `200 {stale:true,rev}` |
-  | `POST /directory/github/sync` | `{}` or empty body | `202 {ok:true}` (inventory queued) |
-
-  Revisions and GitHub ids are positive integers. Config mutations require a strictly newer revision. Disconnect clears config and token but retains the revision to prevent stale reconnects. Token pushes require the current config revision and a future expiry strictly later than the stored expiry. The token is write-only and never logged. Disconnect first to change org.
-- **Inventory.** A signed sync runs the same full, paginated inventory as the one-minute fallback. Matching by GitHub repo id keeps project ids stable through renames. Repos lost from the installation are hidden, not deleted. A manual hide stays across syncs. Inventory does not modify manual projects, even if their repositories later become visible to the installation.
-- **Status and errors.** Authenticated `GET /projects/status` returns `200 {status:"ok"}` when a credential is configured and not locally expired. The signed sync and status routes return `409 {error:{code,message}}` with `github_not_connected` when no applicable connection exists or `github_token_expired` when the configured installation token is missing or expired. In either case inventory leaves the catalog unchanged. A mismatched org returns `409 github_org_mismatch` in the same envelope. Inventory and the project HTTP list, writes and status require `MEGAMIND_PROJECTS_V1=1`.
+- **Seed.** A catalog file (`PROJECTS_FILE`, `PROJECTS_URL`) fills a new company once. After that the projects are its own.
+- **GitHub source.** The organization connected on the company page. The server fetches an installation token when the company needs one and keeps it in memory. A company can instead have a GitHub App of its own in the environment (`GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_ORG`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_PRIVATE_KEY_FILE`) with its HMAC-authenticated `POST /github/webhook`; the webhook must match the installation id and org.
+- **Inventory.** A GitHub webhook or a change of the connection runs the same full, paginated inventory as the one-minute fallback. Matching by GitHub repo id keeps project ids stable through renames. Repos lost from the installation are hidden, not deleted. A manual hide stays across syncs. Inventory does not modify manual projects, even if their repositories later become visible to the installation.
+- **Status and errors.** Authenticated `GET /projects/status` returns `200 {status:"ok"}` when a credential is configured and not locally expired. They return `409 {error:{code,message}}` with `github_not_connected` when no applicable connection exists or `github_token_expired` when the configured installation token is missing or expired. In either case inventory leaves the catalog unchanged. A mismatched org returns `409 github_org_mismatch` in the same envelope.
 - **Adding a repo.** `POST /projects {repo_url}` (active member) accepts `https://github.com/<owner>/<name>` and returns `200 {id}`. If visible to the installation it is a `github` project; otherwise (or without an installation) it is `manual`. The hub does not verify that a manual repo exists. If a connected org's token has expired, adding a repo in that org returns `github_token_expired` rather than guessing its source. The normalized `host/owner/name` key cannot be added again, including for a hidden project (`409 conflict`). Installation credentials are never sent to another host.
 - **Listing.** The `list_projects` MCP tool and `GET /projects?limit=&cursor=` both return `{items,next_cursor}`. Items add `source: "github"|"manual"` and `repo_keys: ["host/owner/name"]` alongside the existing `repos` field. Legacy catalog entries use `"github"`.
 - **Hiding and deleting.** `PUT /projects/<id>/hidden {hidden}` stops new auto-open but retains the project. `DELETE /projects/<id>` requires an active owner/admin and returns `200 {ok:true}`. An installation-visible GitHub repo can be rediscovered by inventory; use hide for a persistent override.
@@ -637,11 +397,11 @@ mm_project_repos(project, github_repo_id UNIQUE NULL, repo_url, PRIMARY KEY(proj
 
 **Broker.** The broker owns the trust policy for each tenant: targets, host keys and signer files. It reads them from the broker host only, through `BROKER_VMS_JSON` today and a per-tenant file later. The hub can never add or change a target.
 
-**Hub `GET /api/<slug>/ops`** (members) returns `{ vms: [{id, label}], manual: "<markdown>" }`.
+**`GET /api/<slug>/ops`** (members) returns `{ vms: [{id, label}], manual: "<markdown>" }`.
 - `vms` lists the broker targets of this tenant, read from the broker.
 - `PUT /api/<slug>/ops/manual` is open to any creator.
 
-**Hub ↔ broker service interface.** The broker uses a service credential with a tenant scope.
+**Company ↔ broker service interface.** The broker uses a service credential with a tenant scope.
 
 | Call | Purpose |
 |---|---|
@@ -654,7 +414,7 @@ mm_project_repos(project, github_repo_id UNIQUE NULL, repo_url, PRIMARY KEY(proj
   - For each (tenant, user), the broker runs admission and removal in series.
   - It keeps the highest removal `rev`, and refuses any admission with a `rev` at or below it.
   - A removal cancels both the pending executions and the active executions of that user.
-- **Operators.** On a tenant with `directory.enforced`, all active members are operators of the company VM targets (D5). Before that cutover, `BROKER_VM_OPERATORS_JSON` stays the legacy allowlist with its current meaning. It is never read as a denylist. The broker target policy applies to everyone.
+- **Operators.** With `VM_MEMBERS=1` on the company, all active members are operators of its VM targets (D5). Without it, `BROKER_VM_OPERATORS_JSON` is the allowlist. It is never read as a denylist. The broker target policy applies to everyone.
 - **Residual risk (D5).** A member can run arbitrary commands through `sudo`, including persistent changes, reading any secret on the company VM, and disabling local controls. Cancellation does not reverse changes. Do not share a root-accessible VM or its credentials across tenants or run broker/hub audit stores on those targets. Append-only SQLite triggers prevent ordinary application edits, not tampering by an administrator of the audit host. Full commands can contain secrets; restrict database and backup access, and keep secrets out of command arguments. An unmatched start indicates an unknown outcome, not success or failure.
 - **Ops skill.** The Agent builds `<slug>-ops` from `GET /ops`. It uses `vm_exec` only.
 - **Direct SSH migration** (it must finish before §11 can claim the removal time for VMs):
@@ -666,34 +426,13 @@ mm_project_repos(project, github_repo_id UNIQUE NULL, repo_url, PRIMARY KEY(proj
 - **Direct SSH sessions.** Direct SSH sessions that are already open are outside the removal guarantee until step 3 is done.
 - **Limit.** A process that already runs detached on a VM (for example `nohup`) is outside the removal guarantee. The ops manual must say so.
 
-## 10. Flags and cutover
+## 10. Optional features
 
-**Additive fields.** `/api/health` gets `directory: {enforced: bool, features: []}`, and the MCP `initialize.capabilities.<slug>.features` gets the same features.
+`GET /api/<slug>/health` and the MCP `initialize.capabilities.<slug>.features`
+list the features. Two are off until the operator turns them on: `ops_v1`
+(§9.2, `OPS_V1=1`) and Space sessions (`SPACE_SESSIONS=1`).
 
-| Feature | Meaning |
-|---|---|
-| `account_login` | §2.2, §5 and §4 are on. Implies `device_prefs` and `inbox_open_v2` (mm syncs prefs right after login); `deploy/hubs/upgrade.sh` refuses a config that turns either companion off while account login is on. |
-| `member_gate` | §4.4 checks are enforced. |
-| `device_prefs` | §7 |
-| `inbox_open_v2` | §8 |
-| `projects_v1` | §9.1 |
-| `ops_v1` | §9.2 |
-
-**Disabled feature.** A route whose feature is off answers `501 {"error":{"code":"feature_disabled","message":…, "detail":{"feature":"<feature>","flag":"MEGAMIND_<FLAG>"}},"flag":"MEGAMIND_<FLAG>"}`, never a bare 404. Clients show the route, status, code and flag (mm: `mm login` and `mm companies` per company, `sync_error` in the company view).
-
-**Latch.**
-- `directory.enforced=true` is a latch stored in the hub DB, not an env value. A rollback of the binary keeps it.
-- Once a client has seen `enforced=true` for a tenant, it stores that fact. Missing flags or failed discovery after that never turn on the legacy login or enrollment.
-- Legacy routes on an enforced hub still check membership.
-- **Rollback guard.** When the latch is set, a hub can go back only to a build that reads it. The deploy scripts read the DB and refuse an older image.
-
-**Cutover order for each hub:**
-1. Deploy with every flag off.
-2. Register the hub (§3.2).
-3. Import `directory-links.json` (§4.3).
-4. Turn on `account_login`.
-5. Turn on `member_gate`, latch `enforced`, then wait for `MEGAMIND_DIRECTORY_CUTOVER`.
-6. Turn on `projects_v1` and `ops_v1` (`device_prefs` and `inbox_open_v2` came with `account_login` in step 4).
+A route whose feature is off answers `501 {"error":{"code":"feature_disabled","message":…, "detail":{"feature":"<feature>","flag":"MEGAMIND_<FLAG>"}}}`, never a bare 404. Clients show the route, status, code and flag.
 
 ## 11. Personas (acceptance)
 

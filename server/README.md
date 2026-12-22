@@ -1,30 +1,107 @@
-# Megamind hub (`server/`)
+# Megamind server
 
-**Antes de atualizar este diretório, leia [MAP.md](MAP.md)**: o que cada parte é, como fazer build, deploy e o que vive só na VM.
-
-Servidor Go único (PocketBase) que serve o Megamind de uma empresa: MCP, chat, aprovações, matrícula de aparelhos, feed de atualização do Prometheus, login por código de e-mail e as páginas web mínimas (entrar, redefinir senha, dispositivos, autorizar dispositivo). Começou como fork do Beszel (licença MIT original em `LICENSE`); o monitoramento do Beszel saiu deste código e, quando necessário, roda como contêiner upstream à parte.
-
-## Instalação (Omni)
-
-- VM: `ssh garime` (ARM64). Diretório `/opt/omni-mainframe`, projeto Compose `omni-mainframe`.
-- Hub: `127.0.0.1:8090`; público em https://mainframe.ogtecnologia.com.br pelo proxy isolado em `/opt/omni-ingress`.
-- Volumes: `omni-mainframe_hub_data` (banco em `/beszel_data`) e `omni-mainframe_desktop_updates`.
-- Segredos só no `.env` (0600) da VM; nunca versionar.
-
-A imagem mantém a compatibilidade com os deploys existentes: binário `/beszel`, dados em `/beszel_data`, porta 8090, `serve --http=0.0.0.0:8090` e `beszel health --url http://127.0.0.1:8090` no healthcheck.
-
-## Operação
-
-Na VM, em `/opt/omni-mainframe`:
+One program, `megamind`. It holds the accounts and any number of companies,
+each in a database file of its own. The design is in
+[docs/one-server.md](../docs/one-server.md); how to host it is in
+[deploy/selfhost](../deploy/selfhost/README.md). [MAP.md](MAP.md) describes the
+company API in detail.
 
 ```sh
-docker compose build hub
-docker compose up -d --no-build hub
-python3 verify.py --tenant omni
+go build -o megamind ./cmd/megamind     # Go 1.26 (GOTOOLCHAIN=go1.26.3)
+MEGAMIND_URL=https://megamind.acme.com ./megamind serve
 ```
 
-Para atualizar, preservar `.env` e volumes; não usar `down -v`. Usuários são criados por um administrador (admin do PocketBase, `beszel superuser upsert` para o superusuário); não há cadastro aberto.
+| Command | What it does |
+|---|---|
+| `megamind serve` | Runs the server. |
+| `megamind company add <slug> --name "Acme" --owner ana@acme.com` | Creates a company and prints a sign-in link for its owner. |
+| `megamind login-link <email>` | Prints a sign-in link for a person. One use, 15 minutes. |
+| `megamind admin <slug> [--listen 127.0.0.1:8091]` | Opens the database of a company in the browser until Ctrl-C: records, logs, backups. Here the operator makes a person read-only (`users.role`) or sets their GitHub login (`users.github_login`). |
+| `megamind rotate-key` | Replaces the server's secret. Restart afterwards. Nobody is signed out. |
+| `megamind health [url]` | Exit 0 if the server answers. |
 
-`scripts/verify-production.py` (também via `verify.py`) confere health, métodos de login, páginas, marca e APIs anônimas; com `USER_EMAIL`/`USER_PASSWORD` no ambiente, confere também o login de administrador.
+They work while the server runs. The server never serves the database page.
 
-Administração PocketBase (`/_` e autenticação `_superusers`) fica bloqueada no proxy público, disponível pelo acesso privado.
+## Data
+
+`MEGAMIND_DATA` (`./data`, only for the server's user):
+
+```
+server.key                 the server's secret, made at the first start
+server.key.previous        the one before the last rotate-key
+server.db                  accounts, sign-in, companies, members, invites, personal sessions
+companies/<slug>/data.db   one company; its files are in storage/, its log in auxiliary.db
+mm/                        mm releases this server offers (docs/mm-releases.md)
+```
+
+Back up the whole folder. Stop the server and copy it, or, while it runs, copy
+`server.key` and the `storage/` folders and run
+`scripts/backup-hub.sh /data/server.db /backups` and the same for each
+`companies/<slug>/data.db`.
+
+## Settings
+
+From the environment. Nothing but `MEGAMIND_URL` is needed.
+
+| Server | |
+|---|---|
+| `MEGAMIND_URL` | Public address, `https://megamind.acme.com`. |
+| `MEGAMIND_DATA`, `MEGAMIND_LISTEN` | See above; `127.0.0.1:8090`, or `https` for ports 443 and 80 with its own certificate. |
+| `MEGAMIND_TRUSTED_PROXY_CIDRS` | Addresses of the proxy that does https. Forwarded addresses of anybody else are ignored. Default: this computer, when listening on it. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, `SMTP_USER`, `SMTP_PASSWORD` or `SMTP_PASSWORD_FILE` | E-mail. Port 465 is TLS, any other needs STARTTLS. |
+| `MAIL_TRANSPORT=resend_api`, `RESEND_API_KEY_FILE`, `RESEND_WEBHOOK_SECRET_FILE` | E-mail through Resend instead, and its delivery reports at `/webhooks/resend`. |
+| `MEGAMIND_MAIL_CAPTURE=1` | Allows a test mail server (Mailpit) on a public address. |
+| `DISABLE_PASSWORD_AUTH=true` | No passwords: only codes and links. |
+| `MEGAMIND_MM_RELEASES` | Folder with the mm releases, if not `$MEGAMIND_DATA/mm`. |
+| `MEGAMIND_MM_MIN_VERSION` | Older mm updates itself at once. |
+| `MEGAMIND_BROKER_REDIRECTS` | Callback addresses of the Duet's broker. |
+| `GITHUB_APP_ID`, `_SLUG`, `_CLIENT_ID`, `_PRIVATE_KEY_FILE`, `_CLIENT_SECRET_FILE`, `GITHUB_WEBHOOK_SECRET_FILE` | The GitHub App behind "Conectar GitHub". All six, or the button is hidden. |
+| `ONBOARDING_HOOK_COMPANY`, `_URL`, `_SECRET_FILE` | Tells another system about the invitations of one company, below. |
+
+Secret files must be private (0600).
+
+A company reads `MEGAMIND_<KEY>`, and first `<SLUG>_<KEY>` (`ACME_GITHUB_TOKEN`;
+`-` becomes `_`). Use the second form for secrets when a server has more than
+one company.
+
+| Company | |
+|---|---|
+| `PROJECTS_FILE`, `PROJECTS_URL`, `PROJECTS_TOKEN` | A `projects.json` to fill a new company with. Read once. |
+| `GITHUB_ORG`, `GITHUB_TOKEN` | Roles in the GitHub organization, maintainers and `STATUS.md` of the projects. |
+| `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_FILE`, `GITHUB_WEBHOOK_SECRET` | A GitHub App of the company's own, without "Conectar GitHub". |
+| `OAUTH_REDIRECT_ALLOWLIST` | Callback addresses of connectors. Default: Claude's. |
+| `SPACE_SESSIONS=1` | Space sessions (`docs/space-sessions.md`). |
+| `OPS_V1=1`, `BROKER_OPS_URL`, `BROKER_SERVICE_TOKEN` | The company's machines (`docs/PROJECTS-OPS.md`). |
+| `VM_MEMBERS=1` | Every active member may operate those machines. Without it, only the owners of the GitHub organization and the people listed in the broker. |
+| `SSH_HOST`, `SSH_GRANTS`, `SSH_GRANT_SECONDS`, `OWNERS_SYNC_TOKEN`, `OWNERS_SYNC_SNAPSHOT_TTL` | SSH access (`docs/access-grants.md`, MAP.md). |
+| `DESKTOP_UPDATES_DIR`, `DESKTOP_PUBLISH_TOKEN` | The update feed of the older desktop app. |
+| `MCP_SERVER_NAME` | The MCP name, if not `<slug>-megamind`. |
+
+`MEGAMIND_SKILLS_DIR` is one folder of skills for every company; without it each
+has its own `skills/`. `MEGAMIND_SECRET_VALUES` adds values that messages may
+never contain.
+
+### Onboarding webhook
+
+Events: `invite.created`, `invite.accepted`, `email.delivered`, `email.failed`.
+Only opaque ids leave the server:
+
+```json
+{"id":"…","type":"invite.accepted","company":"acme","invite_id":"…","created_at":1800000000}
+```
+
+Check `Megamind-Timestamp`, then compare `Megamind-Signature` with `v1=` and the
+hex HMAC-SHA256 of `timestamp + "." + body`. Deduplicate by `id`. Network
+errors, 408, 429 and 5xx are tried again with 5, 10, 20, 40, 80 and 160 seconds
+in between. The address must be public https, without a query. An owner sees the
+last 20 deliveries on the company page.
+
+## Test
+
+```sh
+GOTOOLCHAIN=go1.26.3 go test -tags testing ./...   # Go 1.27 breaks PocketBase
+bash ../contract/run.sh                            # MCP and HTTP contract
+../e2e/directory/acceptance.sh                     # a team with only this server
+```
+
+This server started as a fork of Beszel (MIT, see `LICENSE`).

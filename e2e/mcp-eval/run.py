@@ -1,7 +1,7 @@
 """MCP eval (plan §6, E1-E8, plus the E9 claim subset) with a scripted MCP client.
 
-Boots the local directory harness (e2e/directory: real control plane and a real
-Lumen hub built from --hub-root), enrolls two people, seeds one scenario, and
+Boots the local directory harness (e2e/directory: the real server, built from
+--hub-root, with a company named lumen), enrolls two people, seeds one scenario, and
 plays each task the way an agent that knows the surface would: the fewest calls
 that reach the pass condition. Fake clients stand in for the other side (an
 owner Pi session that answers a delegation, mm that takes an open command and
@@ -119,9 +119,6 @@ class Eval:
         h = self.h
         owner = h.client()
         token, _ = h.login(owner, FOUNDER)
-        h.hub_launch = {}
-        job = h.register(owner, token, SLUG)
-        until(lambda: h.site_api(owner, token, 'GET', job)['state'] == 'done', 'lumen registration', 30)
         partner = h.client()
         ptoken, _ = h.login(partner, P3)
         h.invite(owner, token, partner, ptoken, SLUG, P3)
@@ -130,7 +127,7 @@ class Eval:
         self.agent, self.owner_id = h.exchange(owner, token, SLUG, 'owner')
         self.client, _ = h.exchange(owner, token, SLUG, 'owner')
         self.partner, self.partner_id = h.exchange(partner, ptoken, SLUG, 'creator')
-        db = h.work / (SLUG + '-db') / 'data.db'
+        db = h.data / 'companies' / SLUG / 'data.db'
         until(lambda: self.seed_status(db), 'projects import', 30)
 
     def seed_status(self, db):
@@ -454,11 +451,11 @@ def main():
         saved = base.ROOT
         base.ROOT = root
         try:
-            h.build(('control', 'hub'), False)
+            h.build(('megamind',), False)
         finally:
             base.ROOT = saved
-        h.boot_ops_fixtures()
-        h.boot_control()
+        h.boot_server()
+        h.add_company(SLUG)
         results = Eval(h, args.surface).run()
     Path(args.out).write_text(json.dumps(results, indent=1))
 
