@@ -43,16 +43,6 @@ const omniProjectsSample = `{"version":1,"root_default":"~/Omni","projects":[
   {"id":"pi","title":"Assistente Pi","repos":[{"url":"git@github.com:omni-tech/pi.git","path":"~/Omni/pi"}]}
 ]}`
 
-// admin returns a PB admin user token (the projects sync route requires it).
-func omniAdminToken(t *testing.T, a *omniTestAPI) string {
-	t.Helper()
-	admin, err := beszelTests.CreateUserWithRole(a.app, "omni-admin@example.com", "password123", "admin")
-	require.NoError(t, err)
-	token, err := admin.NewAuthToken()
-	require.NoError(t, err)
-	return token
-}
-
 // TestOmniProjectsSeed: a company without projects starts from its catalog
 // file: repo_key normalisation, whole-file rejection on conflicts. After that
 // the file is not read again.
@@ -69,8 +59,37 @@ func TestOmniProjectsSeed(t *testing.T) {
 	require.Equal(t, []any{"github.com/omni-tech/infra"}, first["repos"])
 	require.Equal(t, []any{"github.com/omni-tech/pi"}, items[1].(map[string]any)["repos"])
 	require.NotEmpty(t, first["synced_at"])
-	// There is no re-import, by anyone.
-	require.Equal(t, 404, a.request("POST", "/api/omni/projects/sync", omniAdminToken(t, a), nil).Code)
+	const sync = "/api/omni/projects/sync"
+	boss, err := beszelTests.CreateUser(a.app, "boss@example.com", "")
+	require.NoError(t, err)
+	setMember(t, a, boss, "owner", true)
+	owner, err := boss.NewAuthToken()
+	require.NoError(t, err)
+	omniJSON(t, a.request("POST", sync, "", nil), 401)
+	omniJSON(t, a.request("POST", sync, token, nil), 401)
+	omniJSON(t, a.request("POST", sync, a.token, nil), 403)
+	// An owner reads the file again: it is the whole list.
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[
+	  {"id":"mainframe","title":"Renamed","repos":[{"url":"https://github.com/omni-tech/infra"}]},
+	  {"id":"new-one","title":"New","repos":[{"url":"https://github.com/omni-tech/new"}]}]}`), 0o600))
+	require.Equal(t, float64(2), omniJSON(t, a.request("POST", sync, owner, nil), 200)["projects"])
+	items = a.tool(t, token, "list_projects", map[string]any{})["items"].([]any)
+	require.Len(t, items, 2)
+	require.Equal(t, "Renamed", items[0].(map[string]any)["title"])
+	require.Equal(t, "new-one", items[1].(map[string]any)["id"])
+	// A file that is wrong or gone changes nothing.
+	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[]}`), 0o600))
+	omniJSON(t, a.request("POST", sync, owner, nil), 502)
+	require.NoError(t, os.Remove(path))
+	gone := a.request("POST", sync, owner, nil)
+	omniJSON(t, gone, 503)
+	require.NotContains(t, gone.Body.String(), path)
+	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
+	// A project of the company's own is never lost to an import.
+	require.NoError(t, os.WriteFile(path, []byte(omniProjectsSample), 0o600))
+	omniJSON(t, a.request("POST", "/api/omni/projects", token, map[string]any{"repo_url": "https://github.com/omni-tech/ours"}), 200)
+	omniJSON(t, a.request("POST", sync, owner, nil), 409)
+	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 3)
 
 	for name, content := range map[string]string{
 		"a repo claimed by two projects": `{"version":1,"projects":[

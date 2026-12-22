@@ -18,7 +18,7 @@ type loginData struct {
 	NoMail, Password                       bool
 }
 
-//go:embed web/*.html web/assets/*.png web/assets/*.css web/assets/*.svg
+//go:embed web/*.html web/assets/*.png web/assets/*.css web/assets/*.svg web/assets/*.json
 var webFiles embed.FS
 
 var pages = template.Must(template.ParseFS(webFiles, "web/*.html"))
@@ -27,7 +27,7 @@ var pages = template.Must(template.ParseFS(webFiles, "web/*.html"))
 // stylesheet and artwork; scripts, inline styles and external assets stay blocked.
 func htmlHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 }
 
 func render(w http.ResponseWriter, page string, data any) {

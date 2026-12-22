@@ -196,9 +196,10 @@ func omniParseProjects(raw []byte) ([]omniProjectEntry, map[string][]string, err
 	return file.Projects, repos, nil
 }
 
-// omniSyncProjects fills an empty mm_projects from the catalog file in a
-// single transaction. After that the company's projects are its own.
-func omniSyncProjects(ctx context.Context, app core.App) (int, error) {
+// omniSyncProjects makes mm_projects equal to the catalog file in a single
+// transaction, if allowed agrees. It fills an empty company by itself
+// (projectColdSeed); after that only an owner asks for it, below.
+func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.App) error) (int, error) {
 	raw, err := omniFetchProjects(app, ctx)
 	if err != nil {
 		return 0, &omniFetchFailure{err}
@@ -209,7 +210,7 @@ func omniSyncProjects(ctx context.Context, app core.App) (int, error) {
 	}
 	now := time.Now()
 	err = app.RunInTransaction(func(tx core.App) error {
-		if err := projectColdSeed(tx); err != nil {
+		if err := allowed(tx); err != nil {
 			return err
 		}
 		col, err := tx.FindCollectionByNameOrId("mm_projects")
@@ -259,4 +260,55 @@ func omniSyncProjects(ctx context.Context, app core.App) (int, error) {
 	// import and nobody waits for GitHub (single pass at a time).
 	omniStartContextPass(app)
 	return len(entries), nil
+}
+
+// projectsFollowCatalog: every project came from the file. Once the company
+// connected GitHub or somebody added a project, importing again would delete
+// what is only theirs.
+func projectsFollowCatalog(tx core.App) error {
+	var own int
+	if err := tx.DB().NewQuery(`SELECT count(*) FROM mm_projects WHERE source IN ('github','manual')`).Row(&own); err != nil {
+		return err
+	}
+	if _, err := activeProjectsApp(tx); own > 0 || err == nil {
+		return omniFailHint("conflict", "This company has projects of its own; importing the catalog would delete them.")
+	}
+	return nil
+}
+
+// POST /projects/sync: an owner reads the catalog file again.
+func omniProjectsSyncRoute(e *core.RequestEvent) error {
+	user, f := omniBrowserUser(e)
+	if f != nil {
+		return omniWriteError(e, f)
+	}
+	if !memberIsOwner(e.App, user) {
+		return omniError(e, "forbidden")
+	}
+	if kind, _ := omniProjectsSource(e.App); kind == "" {
+		return omniError(e, "not_found")
+	}
+	count, err := omniSyncProjects(e.Request.Context(), e.App, func(tx core.App) error {
+		if f := checkBrowserWrite(e, tx, user); f != nil {
+			return f
+		}
+		if !memberIsOwner(tx, user) {
+			return omniFail("forbidden")
+		}
+		return projectsFollowCatalog(tx)
+	})
+	var unreachable *omniFetchFailure
+	var failure *omniFailure
+	switch {
+	case errors.As(err, &failure):
+	case errors.As(err, &unreachable):
+		failure = omniFail("upstream_unavailable")
+		failure.Detail = "projects.json source unavailable" // never its address
+	case err != nil:
+		failure = omniFail("upstream_failure")
+		failure.Detail = string([]rune(err.Error())[:min(300, len([]rune(err.Error())))])
+	default:
+		return e.JSON(http.StatusOK, map[string]any{"status": "ok", "projects": count, "synced_at": omniStamp(time.Now())})
+	}
+	return omniWriteError(e, failure)
 }

@@ -18,8 +18,10 @@ keeps its resume cursor and removal revisions in SQLite, and cancels enforced
 executions on stream loss. Back up the broker DB along with the server.
 
 A new company can start with a catalog: `<COMPANY>_PROJECTS_FILE` or
-`<COMPANY>_PROJECTS_URL`, read once, while the company has no project. After
-that the projects are the company's own: "Conectar GitHub" on the company page
+`<COMPANY>_PROJECTS_URL`, read by itself while the company has no
+project. Later an owner can read it again with `POST /projects/sync`, which makes
+the list equal to the file and is refused once the company has projects of its
+own: "Conectar GitHub" on the company page
 adds the repositories of the organization, and any member can add one.
 
 Without "Conectar GitHub", a company can have a GitHub App of its own:

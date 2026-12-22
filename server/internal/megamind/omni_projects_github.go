@@ -46,13 +46,14 @@ func registerCompanyProjects(app core.App, g *router.RouterGroup[*core.RequestEv
 	g.GET("/projects", projectList)
 	g.GET("/projects/status", projectStatus)
 	g.POST("/projects", p.add)
+	g.POST("/projects/sync", omniProjectsSyncRoute)
 	g.PUT("/projects/{id}/hidden", projectHide)
 	g.DELETE("/projects/{id}", projectDelete)
 	every(app, "megamind-github-projects", "* * * * *", func() { p.refresh(app) })
 	// Cold installs have no previously imported projection. Seed before any
 	// GitHub inventory from the catalog file configured for this company.
 	if kind, _ := omniProjectsSource(app); kind != "" && projectColdSeed(app) == nil {
-		if _, err := omniSyncProjects(context.Background(), app); err != nil && !errors.Is(err, errProjectSeeded) {
+		if _, err := omniSyncProjects(context.Background(), app, projectColdSeed); err != nil && !errors.Is(err, errProjectSeeded) {
 			app.Logger().Warn("could not seed company projects", "error", err)
 		}
 	}
@@ -446,7 +447,7 @@ func (p *companyProjects) sync(ctx context.Context, app core.App, source func(co
 	}
 	if err := projectColdSeed(app); err == nil {
 		if kind, _ := omniProjectsSource(app); kind != "" {
-			if _, err := omniSyncProjects(ctx, app); err != nil && !errors.Is(err, errProjectSeeded) {
+			if _, err := omniSyncProjects(ctx, app, projectColdSeed); err != nil && !errors.Is(err, errProjectSeeded) {
 				return err
 			}
 		}

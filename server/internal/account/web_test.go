@@ -53,6 +53,15 @@ func TestWebAssets(t *testing.T) {
 			t.Errorf("invalid public asset: %s", file)
 		}
 	}
+	// The browser can install the server as an app.
+	pageContains(t, get("/login"), `rel="manifest" href="/assets/manifest.json"`)
+	manifest := parse[struct {
+		Name, Display string
+		Icons         []struct{ Src string }
+	}](t, get("/assets/manifest.json"))
+	if manifest.Name != "Megamind" || manifest.Display != "standalone" || len(manifest.Icons) != 1 || get("/assets/"+manifest.Icons[0].Src).Code != 200 {
+		t.Errorf("web app manifest: %+v", manifest)
+	}
 	for _, path := range []string{"/assets/", "/assets/login.html", "/assets/schema.sql"} {
 		status(t, get(path), http.StatusNotFound)
 	}

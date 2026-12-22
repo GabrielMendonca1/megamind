@@ -67,7 +67,7 @@ one company.
 
 | Company | |
 |---|---|
-| `PROJECTS_FILE`, `PROJECTS_URL`, `PROJECTS_TOKEN` | A `projects.json` to fill a new company with. Read once. |
+| `PROJECTS_FILE`, `PROJECTS_URL`, `PROJECTS_TOKEN` | A `projects.json` to fill a new company with. An owner can read it again (`POST /api/<slug>/projects/sync`) while the company has no project of its own. |
 | `GITHUB_ORG`, `GITHUB_TOKEN` | Roles in the GitHub organization, maintainers and `STATUS.md` of the projects. |
 | `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_FILE`, `GITHUB_WEBHOOK_SECRET` | A GitHub App of the company's own, without "Conectar GitHub". |
 | `OAUTH_REDIRECT_ALLOWLIST` | Callback addresses of connectors. Default: Claude's. |

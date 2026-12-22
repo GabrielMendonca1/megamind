@@ -206,7 +206,7 @@ our signature either way.
 | PocketBase's API for members (`/api/collections`, `/api/realtime`) | not served | Only the hub's own pages used it. It was a second way in, guarded by a separate set of hooks. |
 | Commands `superuser`, `health --url`, `megamind smoke-room`, `oauth-smoke`, `oauth-smoke-revoke` | `megamind admin`, `health`, `smoke` | |
 | Commands `megamind link`, `remove-legacy`, `enforce-directory` | gone with the move they served | See "Moving the pilots". |
-| Re-import of a project catalog (`POST /projects/sync`) | a catalog fills a new company once | It replaced the whole list, and was off wherever companies own their projects (`PROJECTS_V1`: both pilots and self-hosting). |
+| Import of a project catalog, every 5 minutes and by `POST /projects/sync` | fills a new company by itself; after that an owner calls `POST /projects/sync` | It replaces the whole list, so it refuses once the company connected GitHub or added a project. It was off with `PROJECTS_V1` (both pilots and self-hosting). |
 | Device code enrollment | kept | Used by clients without a browser. Approval page: `/companies/<slug>/devices`. |
 | MCP OAuth for connectors | kept, per company | |
 | `MEGAMIND_ACCOUNT_LOGIN`, `MEMBER_GATE`, `DIRECTORY_*`, `REGISTRATION_*`, `DEVICE_PREFS`, `INBOX_OPEN_V2`, `PROJECTS_V1` | deleted | Each was a step of the move to the site, or implied by it. All are on. |
