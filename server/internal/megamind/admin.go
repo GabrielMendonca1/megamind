@@ -17,8 +17,7 @@ const adminEmail = "operator@megamind.invalid"
 // The password works while this runs. Changes reach the running server at
 // once, except the settings, which it reads when it starts.
 func Admin(ctx context.Context, dir string, settings Settings, listen string, ready func(url, email, password string)) error {
-	app := core.NewBaseApp(core.BaseAppConfig{DataDir: dir})
-	app.Store().Set(companyKey, newState(settings))
+	app := newApp(dir, settings)
 	defer app.ResetBootstrapState()
 	if err := app.Bootstrap(); err != nil {
 		return err

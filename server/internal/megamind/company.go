@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
 )
@@ -91,10 +92,23 @@ func every(app core.App, id, schedule string, fn func()) {
 	})
 }
 
+func newApp(dir string, settings Settings) core.App {
+	app := core.NewBaseApp(core.BaseAppConfig{DataDir: dir, DBConnect: connect})
+	app.Store().Set(companyKey, newState(settings))
+	return app
+}
+
+// connect is PocketBase's own, except that a transaction takes the write lock
+// when it begins. Another process may write to the same file (megamind admin):
+// one that reads first and writes later would fail with "database is locked"
+// (SQLITE_BUSY_SNAPSHOT) instead of waiting for its turn.
+func connect(path string) (*dbx.DB, error) {
+	return dbx.Open("sqlite", path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=journal_size_limit(200000000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32000)&_txlock=immediate")
+}
+
 // Open opens the company stored in dir, creating or migrating its database.
 func Open(dir string, settings Settings) (*Company, error) {
-	app := core.NewBaseApp(core.BaseAppConfig{DataDir: dir})
-	app.Store().Set(companyKey, newState(settings))
+	app := newApp(dir, settings)
 	c := &Company{app: app}
 	if err := c.start(); err != nil {
 		stateOf(app).stop()

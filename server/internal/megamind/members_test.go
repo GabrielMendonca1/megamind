@@ -3,9 +3,12 @@
 package megamind_test
 
 import (
+	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -277,4 +280,33 @@ func countRows(t *testing.T, a *omniTestAPI, query string) (n int) {
 	t.Helper()
 	require.NoError(t, a.app.DB().NewQuery(query).Row(&n))
 	return
+}
+
+// `megamind admin` writes to the same file from another process. Both wait for
+// their turn; neither fails.
+func TestCompanyFileHasTwoWriters(t *testing.T) {
+	a := newOmniTestAPI(t)
+	db, err := sql.Open("sqlite", filepath.Join(a.app.DataDir(), "data.db")+"?_pragma=busy_timeout(10000)")
+	require.NoError(t, err)
+	defer db.Close()
+	stop, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+				if _, err := db.Exec(`UPDATE users SET updated=updated`); err != nil {
+					done <- err
+					return
+				}
+			}
+		}
+	}()
+	for i := range 60 {
+		require.NoError(t, a.app.SetMember(megamind.Member{Account: fmt.Sprintf("acc_%020d", i), Email: fmt.Sprintf("p%d@example.com", i), Role: "creator", Active: true}))
+	}
+	close(stop)
+	require.NoError(t, <-done)
 }

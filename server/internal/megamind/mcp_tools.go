@@ -916,7 +916,7 @@ var omniMCPAliases = map[string]omniMCPAlias{
 		}
 		return "list_spaces", omniMCPPick(a, "project_id", "project")
 	},
-	"space_read":      omniMCPTo("read_space", "space_id", "space", "since", "since"),
+	"space_read": omniMCPTo("read_space", "space_id", "space", "since", "since"),
 	// The old name takes either field alone and clears the other
 	// (docs/space-sessions.md); the new one asks for both.
 	"space_work": func(_ core.App, a map[string]any) (string, map[string]any) {
