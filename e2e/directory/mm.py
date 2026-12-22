@@ -1,7 +1,7 @@
-"""mm against the real site and hubs of the directory harness.
+"""mm against the real server of the directory harness.
 
 Covers: browser PKCE login through `mm login`, /me/companies, device
-exchange, Agent company files (read back by the Agent's own profile.ts when
+registration, Agent company files (read back by the Agent's own profile.ts when
 the Agent checkout is present), device prefs without paths, inbox_open v2 to
 a headless Agent and to an App subscriber of the local API, operator
 `open` through the hub (session_open) to an App subscriber and headless,
@@ -46,11 +46,11 @@ exec cat >/dev/null
 
 
 class MM(base.Harness):
-    # Space sessions v1 is behind a hub flag; this harness turns it on.
-    hub_extra_env = {'MEGAMIND_SPACE_SESSIONS': '1'}
+    # Space sessions v1 is behind a flag; this harness turns it on.
+    server_extra_env = {'MEGAMIND_SPACE_SESSIONS': '1'}
 
-    def build_mm(self):
-        self.run('go', 'build', '-tags', 'testing', '-o', self.work / 'mm', './cmd/mm', cwd=ROOT / 'node')
+    def build_mm(self, *flags):
+        self.go_build('mm', ROOT / 'node', 'cmd/mm', *flags)
         self.agent_out = self.work / 'agent-out'
         self.agent_out.mkdir()
         agent = self.work / 'fake-agent.sh'
@@ -78,13 +78,10 @@ class MM(base.Harness):
         return {row['slug']: row for row in self.mm_json('companies')}
 
     def boot(self):
+        for slug in SLUGS:
+            self.add_company(slug)
         self.owner = self.client()
         self.owner_token, self.acc_founder = self.login(self.owner, FOUNDER)
-        self.hub_launch = {}
-        jobs = {slug: self.register(self.owner, self.owner_token, slug, projects_v1=True) for slug in SLUGS}
-        for slug, job in jobs.items():
-            until(lambda: self.site_api(self.owner, self.owner_token, 'GET', job)['state'] == 'done',
-                  f'{slug} external verification', 25)
         self.p3 = self.client()
         token3, self.acc3 = self.login(self.p3, P3)
         for slug in SLUGS:
@@ -149,7 +146,7 @@ class MM(base.Harness):
     def person_chat(self):
         # Provision only the catalog entry at the hub. Everything below it is
         # the Herdr contract, using the temporary daemon's loopback token.
-        slug = 'arca-test'  # non-default hub API prefix
+        slug = 'arca-test'
         project = self.hub(self.client(), slug, 'POST', '/projects', token=self.bearers[slug],
                            body={'repo_url': 'https://github.com/local-fixture/chat-test'})[2]['id']
         host, auth = self.local_api()
@@ -328,7 +325,7 @@ class MM(base.Harness):
 
     def command_result(self, slug, inbox_item):
         def done():
-            db = sqlite3.connect(f'file:{self.work / (slug + "-db") / "data.db"}?mode=ro', uri=True)
+            db = sqlite3.connect(f'file:{self.data / "companies" / slug / "data.db"}?mode=ro', uri=True)
             try:
                 row = db.execute("SELECT status, result FROM mm_device_commands WHERE kind='inbox_open' "
                                  "AND json_extract(args,'$.inbox_item')=?", (inbox_item,)).fetchone()
@@ -437,7 +434,6 @@ class MM(base.Harness):
     def operator_token(self, slug):
         """P3 consents to an operator client with open and close, like Duet (contract O2)."""
         c = self.client()
-        browser = self.oidc(self.p3, slug, self.users[slug])
         redirect = f'http://127.0.0.1:{port()}/callback'
         client_id = self.hub(c, slug, 'POST', '/oauth/register', 201, body={
             'client_name': 'mm e2e operator', 'redirect_uris': [redirect],
@@ -448,8 +444,9 @@ class MM(base.Harness):
         q = dict(base_q, redirect_uri=redirect, state=state, response_type='code', scope='megamind open close',
                  code_challenge_method='S256', code_challenge=b64(hashlib.sha256(verifier.encode()).digest()))
         path = '/oauth/authorize?' + urlencode(q)
-        approved = self.hub(c, slug, 'POST', path, token=browser, form={'action': 'approve', 'operator_scopes': 'open close'})[2]
-        location, query = split_callback(approved['redirect_uri'])
+        location, query = split_callback(self.p3.request(
+            'POST', self.hubs[slug] + base.PREFIXES[slug] + path, 303, headers={'Origin': self.site},
+            form={'action': 'approve', 'operator_scopes': 'open close'})[1]['Location'])
         require(location == redirect and query['state'] == state, 'operator OAuth callback')
         return self.hub(c, slug, 'POST', '/oauth/token', form=dict(
             base_q, grant_type='authorization_code', code=query['code'], redirect_uri=redirect,
@@ -579,8 +576,9 @@ def main():
         stack.callback(lambda: None if keep or failed else shutil.rmtree(temp, True))
         h = MM(Path(temp), stack)
         try:
-            h.case('Build control, hub and mm with the local TLS root', lambda: (h.build(('control', 'hub'), False), h.build_mm()))
-            h.case('Control plane, two hubs, P3 invited to both', lambda: (h.boot_control(), h.boot_ops_fixtures(), h.boot()))
+            h.case('Build the server and mm with the local TLS root', lambda: (h.build(('megamind',), False), h.build_mm()))
+            h.case('One server, two companies, P3 invited to both',
+                   lambda: (h.boot_ops_fixtures(), h.boot_server(**h.server_settings()), h.boot()))
             h.case('mm login: browser PKCE through the loopback', h.mm_login)
             h.case('mm exchanges and writes byte-exact Agent files; prefs carry no paths', h.companies_written)
             h.case('Shared space, human post, preview, cursor and local SSE', h.person_chat)
