@@ -45,7 +45,7 @@ const omniProjectsSample = `{"version":1,"root_default":"~/Omni","projects":[
 
 // TestOmniProjectsSeed: a company without projects starts from its catalog
 // file: repo_key normalisation, whole-file rejection on conflicts. After that
-// the file is not read again.
+// only an owner reads it again, while the company has no project of its own.
 func TestOmniProjectsSeed(t *testing.T) {
 	path := omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
