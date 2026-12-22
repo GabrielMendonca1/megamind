@@ -21,26 +21,9 @@ type State struct {
 	// "revogação pendente"). The bearer is in the vault under Key.
 	Pending   []*Pending `json:"pending"`
 	ScanRoots []string   `json:"scan_roots,omitempty"`
-	// Passes are temporary Space-scoped guest credentials joined across any hub
-	// domain via `mm join` / `POST /v1/passes/join`. Bearers live only in the vault.
-	Passes map[string]*SpacePass `json:"passes,omitempty"`
 	// OutboxAuto controls whether cross-person agent replies auto-send after
 	// the hold window (default true when nil).
 	OutboxAuto *bool `json:"outbox_auto,omitempty"`
-}
-
-// SpacePass is a temporary guest credential scoped to a single Space on any hub.
-type SpacePass struct {
-	Slug       string         `json:"slug"`
-	RemoteSlug string         `json:"remote_slug"`
-	PassID     string         `json:"pass_id"`
-	Name       string         `json:"name"`
-	SpaceID    string         `json:"space_id"`
-	SpaceName  string         `json:"space_name"`
-	GuestName  string         `json:"guest_name"`
-	Company    remote.Company `json:"company"`
-	ExpiresAt  time.Time      `json:"expires_at"`
-	CreatedAt  time.Time      `json:"created_at"`
 }
 
 // Account is one site account known on this machine.
@@ -104,7 +87,7 @@ type Pending struct {
 }
 
 func newState() *State {
-	return &State{Version: 1, Accounts: map[string]*Account{}, Pending: []*Pending{}, Passes: map[string]*SpacePass{}}
+	return &State{Version: 1, Accounts: map[string]*Account{}, Pending: []*Pending{}}
 }
 
 func defaultPrefs() *Prefs {
@@ -141,9 +124,6 @@ func loadState(path string) (*State, error) {
 	}
 	if st.Pending == nil {
 		st.Pending = []*Pending{}
-	}
-	if st.Passes == nil {
-		st.Passes = map[string]*SpacePass{}
 	}
 	return st, nil
 }

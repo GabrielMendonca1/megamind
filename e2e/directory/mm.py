@@ -184,7 +184,7 @@ class MM(base.Harness):
     def space_sessions(self):
         """Space sessions v1 end to end: real mm, real hub, two Spaces of one
         project, launch hints, space_work replace/clear, lists, GET /spaces,
-        guest refusal and the stdio connection binding."""
+        and the stdio connection binding."""
         slug = 'arca-test'
         project = self.hub(self.client(), slug, 'POST', '/projects', token=self.bearers[slug],
                            body={'repo_url': 'https://github.com/local-fixture/space-sessions'})[2]['id']
@@ -258,14 +258,6 @@ class MM(base.Harness):
         err, out = mcp('space_work', {'session_id': sessions[0], 'goal': '', 'tasks': []})
         item = listed(sessions[0])[sessions[0]]
         require(not err and item['goal'] == '' and item['tasks'] == [], f'clear {item}')
-
-        # A guest pass never sees sessions and cannot reach the MCP surface.
-        pass_ = local('POST', f'/v1/companies/{slug}/spaces/{spaces[0]}/passes', {'guest_name': 'Guest', 'ttl_hours': 1}, expected=201)
-        guest = self.hub(self.client(), slug, 'POST', '/person/passes/exchange', body={'invite_token': pass_['invite_token']})[2]['bearer']
-        seen = self.hub(self.client(), slug, 'GET', '/person/spaces/' + spaces[0], token=guest)[2]
-        require('sessions' not in seen, 'guest saw space sessions')
-        self.hub(self.client(), slug, 'POST', '/mcp', 401, token=guest, body={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-                 'params': {'name': 'space_work_list', 'arguments': {'session_id': sessions[0]}}})
 
         # mm mcp (stdio) acts only for its own session.
         proc = subprocess.Popen([str(self.work / 'mm'), 'mcp', '--harness', 'codex'], cwd=folder, env=base.ENV | self.mm_env | {'MEGAMIND_SPACE': f'{slug}:{spaces[1]}'},
@@ -584,7 +576,7 @@ def main():
             h.case('mm login: browser PKCE through the loopback', h.mm_login)
             h.case('mm exchanges and writes byte-exact Agent files; prefs carry no paths', h.companies_written)
             h.case('Shared space, human post, preview, cursor and local SSE', h.person_chat)
-            h.case('Space sessions: two Spaces of one project, launch hints, work, lists, guest, stdio binding', h.space_sessions)
+            h.case('Space sessions: two Spaces of one project, launch hints, work, lists, stdio binding', h.space_sessions)
             if os.environ.get('MM_E2E_SPACE_ONLY') == '1':
                 return 0
             if os.environ.get('MM_E2E_CHAT_ONLY') == '1':

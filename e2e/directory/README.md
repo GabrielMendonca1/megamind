@@ -63,7 +63,7 @@ It covers the following:
 - exchange on both hubs, and Agent files that are byte-exact and 0600;
 - device prefs without paths;
 - a person posting to a shared catalog space on the non-default API prefix, with a local SSE hint, conversation preview and exclusive history cursor (`MM_E2E_CHAT_ONLY=1 bash e2e/directory/mm.sh` stops after this check);
-- Space sessions v1 with the hub flag on: two Spaces of one project, `space` launch hints (linked, none, rejected), `set_space_work` replace/clear, `read_space`, `GET /spaces/{id}` sessions and exact `members[].agents`, guest refusal, and `mm mcp` refusing another session (`MM_E2E_SPACE_ONLY=1` stops after this check; `MM_E2E_SPACE_HOLD=1` keeps the fixture up and prints `MEGAMIND_HOME`, company, project, cwd and Space ids for an external client driver);
+- Space sessions v1 with the hub flag on: two Spaces of one project, `space` launch hints (linked, none, rejected), `set_space_work` replace/clear, `read_space`, `GET /spaces/{id}` sessions and exact `members[].agents`, and `mm mcp` refusing another session (`MM_E2E_SPACE_ONLY=1` stops after this check; `MM_E2E_SPACE_HOLD=1` keeps the fixture up and prints `MEGAMIND_HOME`, company, project, cwd and Space ids for an external client driver);
 - the Agent's own `extensions/megamind/profile.ts` loading those files, when `MEGAMIND_E2E_AGENT_DIR` (default `/Users/biel/Projects/agent`) exists;
 - `inbox_open` v2 to a headless Agent and to an App subscriber of the local API, with the hub results checked;
 - removal, where the files are gone and the bearer is refused in under 10 s;

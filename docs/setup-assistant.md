@@ -33,7 +33,7 @@ Códigos de saída: `ready`, `personal` e `installed` saem com 0; `action_requir
 | outcome / code | Quando |
 |---|---|
 | ready / ready, partial | sessão ativa no site certo; todas as empresas (ready) ou pelo menos uma (partial) com `enrolled` e stream `sse`, com o mm rodando (mesma regra do `mm doctor`) |
-| personal / no_org | sessão ativa e nenhuma empresa além de `lumen` (Pessoal) e dos Space Passes |
+| personal / no_org | sessão ativa e nenhuma empresa além de `lumen` (Pessoal) |
 | installed / installed | modo `agente` |
 | pending / registered | computador registrado (`enrolled`), mas sem stream ativo: registro confirmado, ainda não conectado |
 | pending / sync_pending, link_required | aguardando o hub, ou vínculo de perfil anterior que precisa ser revisto por um responsável |

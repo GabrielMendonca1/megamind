@@ -33,9 +33,6 @@ func joinedSpace(app core.App, id, user string) (*core.Record, *omniFailure) {
 	return r, f
 }
 func personConversations(e *core.RequestEvent, s omniScope) error {
-	if s.guestPass != nil {
-		return personGuestConversations(e, s)
-	}
 	// Resolve membership and read the previews at the same point in time.
 	var items []map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {
@@ -69,14 +66,7 @@ func registerSpaceRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 func spaceList(e *core.RequestEvent, s omniScope) error {
 	filter, p := visibleSpace, dbx.Params{}
 	id := e.Request.PathValue("id")
-	if s.guestPass != nil {
-		allowed := s.guestPass.GetString("space")
-		if id != "" && id != allowed {
-			return omniError(e, "forbidden")
-		}
-		filter += " && id = {:id}"
-		p["id"] = allowed
-	} else if id != "" {
+	if id != "" {
 		filter += " && id = {:id}"
 		p["id"] = id
 	}
@@ -87,9 +77,6 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 	rows, err := s.app.FindRecordsByFilter("mm_spaces", filter, "created,id", 0, 0, p)
 	if err != nil {
 		return omniError(e, "upstream_unavailable")
-	}
-	if s.guestPass != nil && len(rows) == 0 {
-		return spacePassWriteExpired(e)
 	}
 	if id != "" && len(rows) == 0 {
 		return omniError(e, "not_found")
@@ -135,7 +122,7 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 		ownerID := r.GetString("owner")
 		members := []map[string]any{}
 		// With Space sessions on, a session note is shown only to members.
-		hideNote := exact && (s.user == nil || s.guestPass != nil || !spaceMember(r, s.user.Id))
+		hideNote := exact && !spaceMember(r, s.user.Id)
 		for _, u := range r.GetStringSlice("members") {
 			sessions := []map[string]any{}
 			match := ownerProject{u, key}
@@ -169,21 +156,11 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 			}
 			members = append(members, map[string]any{"id": u, "handle": handles[u], "role": role, "agents": sessions})
 		}
-		for _, g := range personActiveSpaceGuests(s.app, r.Id, now) {
-			members = append(members, map[string]any{
-				"id":         "guest:" + g.Id,
-				"handle":     g.GetString("guest_handle"),
-				"name":       g.GetString("guest_name"),
-				"role":       "guest",
-				"expires_at": omniStamp(g.GetDateTime("expires_at").Time()),
-				"agents":     []map[string]any{},
-			})
-		}
 		items = append(items, map[string]any{"id": r.Id, "company": Tenant(), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "last_active_at": omniStamp(lastActive[r.Id]), "members": members})
 	}
 	if id != "" {
-		// Members (never guests) also see each linked session's goal and tasks.
-		if exact && s.guestPass == nil && s.user != nil && spaceMember(rows[0], s.user.Id) {
+		// Members also see each linked session's goal and tasks.
+		if exact && spaceMember(rows[0], s.user.Id) {
 			sessions, err := spaceSessionItems(s.app, rows[0], now)
 			if err != nil {
 				return omniError(e, "upstream_unavailable")
@@ -244,9 +221,6 @@ func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 // session link commit, or neither does. REST joins remain person-only.
 func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, omniScope) error {
 	return func(e *core.RequestEvent, s omniScope) error {
-		if s.guestPass != nil {
-			return omniError(e, "forbidden")
-		}
 		var in struct{ Project, Name, Branch string }
 		if action == "create" && (omniDecode(e, &in) != nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Branch) == "" || len(in.Name) > 100 || len(in.Branch) > 255 || !omniNoNUL(in.Name+in.Branch)) {
 			return omniError(e, "invalid_request")

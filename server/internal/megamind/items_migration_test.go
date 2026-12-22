@@ -162,7 +162,7 @@ func checkItemsMigration(t *testing.T, dir string) {
 		old.counts["mm_handoffs"] + old.counts["mm_board"] + old.counts["mm_claims"] + report["answers_unread"]
 	require.Equal(t, converted, items, "every row is one item (plus the unseen answers)")
 	// The old tables are gone.
-	for _, table := range []string{"mm_requests", "mm_messages", "mm_chat_messages", "mm_chat_wakes", "mm_approvals", "mm_handoffs", "mm_board", "mm_claims",
+	for _, table := range []string{"mm_requests", "mm_messages", "mm_chat_messages", "mm_chat_wakes", "mm_approvals", "mm_handoffs", "mm_board", "mm_claims", "mm_space_passes",
 		"mm_person_inbox", "mm_inbox_intake", "mm_inbox_notified", "mm_person_ttl", "mm_v7_cutover", "mm_event_log", "systems", "alerts"} {
 		var n int
 		require.NoError(t, app.DB().NewQuery("SELECT count(*) FROM sqlite_master WHERE name = {:n}").Bind(dbx.Params{"n": table}).Row(&n))

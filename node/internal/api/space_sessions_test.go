@@ -101,7 +101,6 @@ func TestSessionSpaceRejectionsNeverFailRegistration(t *testing.T) {
 		{name: "old hub", hint: "lumen:" + spaceTestID, reason: "unsupported"},
 		{name: "not member", hint: "lumen:" + spaceTestID, refusal: "space_forbidden", refusalReason: "not_member", reason: "not_member", features: []string{engine.SpaceSessionsFeature}},
 		{name: "project", hint: "lumen:" + spaceTestID, refusal: "space_forbidden", refusalReason: "project_mismatch", reason: "project_mismatch", features: []string{engine.SpaceSessionsFeature}},
-		{name: "guest", hint: "lumen:" + spaceTestID, refusal: "space_forbidden", refusalReason: "guest", reason: "guest", features: []string{engine.SpaceSessionsFeature}},
 		{name: "locked", hint: "lumen:" + spaceTestID, refusal: "space_locked", reason: "space_locked", features: []string{engine.SpaceSessionsFeature}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

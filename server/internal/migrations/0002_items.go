@@ -470,9 +470,6 @@ func (c *converter) chat() error {
 			place = "space:" + space
 		}
 		client := str(r, "request_id")
-		if pass := str(r, "guest_pass"); pass != "" && client != "" {
-			client = "guest:" + pass + ":" + client
-		}
 		it := item{"id": id, "kind": "message", "place": place, "project": str(r, "project"), "thread": typedRef(str(r, "thread_id")), "reply_to": str(r, "reply_to"),
 			"from_person": author, "from_session": str(r, "author_session"), "via": str(r, "from_via"), "body": str(r, "body"), "parts": str(r, "parts"),
 			"refs": str(r, "refs"), "attachments": str(r, "attachments"), "attachments_meta": str(r, "attachments_meta"), "expires_at": str(r, "expires_at"),
@@ -488,7 +485,7 @@ func (c *converter) chat() error {
 		_ = json.Unmarshal([]byte(str(r, "mentions")), &mentions)
 		data := map[string]any{"author_kind": str(r, "author_kind"), "author_name": str(r, "author_name"), "author_label": str(r, "author_label"),
 			"mentions": mentions, "room_id": str(r, "room_id"), "room_routed": str(r, "room_routed") == "1" || str(r, "room_routed") == "true",
-			"guest_pass": str(r, "guest_pass"), "private_session": str(r, "private_session"), "repo_key": str(r, "repo_key"),
+			"private_session": str(r, "private_session"), "repo_key": str(r, "repo_key"),
 			"operator_origin": str(r, "operator_origin") == "1" || str(r, "operator_origin") == "true"}
 		for _, w := range byMessage[id] {
 			// A wake addressed to one session (a to_session DM, a personal thread).
@@ -655,7 +652,7 @@ func (c *converter) events() error {
 // dropOld deletes the converted collections and tables, and the Beszel
 // tables nothing has read since the monitoring was removed.
 func (c *converter) dropOld() error {
-	for _, name := range []string{"mm_chat_wakes", "mm_approvals", "mm_chat_messages", "mm_messages", "mm_requests", "mm_handoffs", "mm_board", "mm_claims",
+	for _, name := range []string{"mm_chat_wakes", "mm_approvals", "mm_chat_messages", "mm_messages", "mm_requests", "mm_handoffs", "mm_board", "mm_claims", "mm_space_passes",
 		"alerts_history", "alerts", "container_stats", "containers", "fingerprints", "smart_devices", "system_details", "system_stats",
 		"systemd_services", "quiet_hours", "user_settings", "universal_tokens", "systems", "board_items", "provider_keys"} {
 		col, err := c.app.FindCollectionByNameOrId(name)

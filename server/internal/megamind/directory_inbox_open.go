@@ -77,10 +77,6 @@ func directoryLatestDesktop(app core.App, owner, device string, now time.Time) *
 // Return handled when the recipient has a v2 desktop, even if its prefs or
 // backoff prevent queueing. Never substitute a path-bearing command for it.
 func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id string, handled bool, err error) {
-	// Defense in depth: never auto-open an Agent for a guest-origin request.
-	if itemDataString(item, "from_role") == "guest" {
-		return "", directoryInboxOpenEnabled(), nil
-	}
 	return directoryQueueInboxOpenFor(tx, item.GetString("to_person"), item.GetString("project"), omniSpawnTitle(item), item.Id, now)
 }
 
