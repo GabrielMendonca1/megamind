@@ -28,7 +28,9 @@ import (
 // MEGAMIND_ITEMS_FIXTURES adds more old data dirs (colon separated), e.g. the
 // hub dirs kept by the old e2e guarantees and contract runs.
 func TestItemsMigration(t *testing.T) {
-	dirs := []string{untarFixture(t, "testdata/old-hub-eb6e873.tar.gz")}
+	fixture := untarFixture(t, "testdata/old-hub-eb6e873.tar.gz")
+	renewFixture(t, fixture)
+	dirs := []string{fixture}
 	for _, extra := range strings.Split(os.Getenv("MEGAMIND_ITEMS_FIXTURES"), ":") {
 		if extra != "" {
 			dirs = append(dirs, extra)
@@ -40,6 +42,20 @@ func TestItemsMigration(t *testing.T) {
 			require.NoError(t, os.CopyFS(copied, os.DirFS(dir)))
 			checkItemsMigration(t, copied)
 		})
+	}
+}
+
+// renewFixture moves the deadlines the fixture had open when it was written
+// (2026-12-20 16:37 UTC) to the same distance from now: its asks last a day.
+func renewFixture(t *testing.T, dir string) {
+	t.Helper()
+	db, err := dbx.Open("sqlite", filepath.Join(dir, "data.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	for _, table := range []string{"mm_requests", "mm_messages", "mm_chat_messages"} {
+		_, err := db.NewQuery("UPDATE " + table + ` SET expires_at = strftime('%Y-%m-%d %H:%M:%fZ',
+ julianday(expires_at) + julianday('now') - julianday('2026-12-20 16:37:17')) WHERE expires_at > '2026-12-20 16:37:17'`).Execute()
+		require.NoError(t, err)
 	}
 }
 
@@ -96,6 +112,9 @@ func readOld(t *testing.T, dir string) oldFacts {
 		require.NoError(t, db.NewQuery("SELECT count(*) FROM "+table).Row(&n))
 		facts.counts[table] = n
 	}
+	var approvals int
+	require.NoError(t, db.NewQuery("SELECT count(*) FROM mm_approvals").Row(&approvals))
+	facts.counts["mm_approvals"] = approvals
 	var tasks int
 	require.NoError(t, db.NewQuery("SELECT count(*) FROM mm_requests WHERE board_state != ''").Row(&tasks))
 	facts.counts["mm_requests.tasks_skipped"] = tasks
@@ -131,6 +150,8 @@ func checkItemsMigration(t *testing.T, dir string) {
 	// The row-count report.
 	report := migrations.LastItemsReport
 	require.NotNil(t, report, "the conversion ran")
+	require.Equal(t, old.counts["mm_approvals"], report["mm_approvals_dropped"])
+	require.Zero(t, report["files_missing"])
 	for _, table := range []string{"mm_requests", "mm_messages", "mm_chat_messages", "mm_chat_wakes", "mm_handoffs", "mm_board", "mm_claims", "mm_event_log", "mm_requests.tasks_skipped"} {
 		require.Equal(t, old.counts[table], report[table], table)
 	}

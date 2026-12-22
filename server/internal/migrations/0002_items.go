@@ -98,6 +98,14 @@ func convertToItems(app core.App) error {
 		return fmt.Errorf("items conversion: private room repair: %w", err)
 	}
 	c := &converter{app: app, report: ItemsReport{}, ids: map[string]string{}, clients: map[string]bool{}, now: time.Now()}
+	// Approvals have no successor (the old hub approved every one by itself); say how many go.
+	if tableExists(app, "mm_approvals") {
+		var approvals int
+		if err := app.DB().NewQuery("SELECT count(*) FROM mm_approvals").Row(&approvals); err != nil {
+			return fmt.Errorf("items conversion: %w", err)
+		}
+		c.report["mm_approvals_dropped"] = approvals
+	}
 	for _, step := range []func() error{c.requests, c.messages, c.chat, c.handoffs, c.board, c.claims, c.events} {
 		if err := step(); err != nil {
 			return fmt.Errorf("items conversion: %w", err)
@@ -114,7 +122,7 @@ func convertToItems(app core.App) error {
 	LastItemsReport = c.report
 	args := []any{}
 	for _, k := range []string{"mm_requests", "mm_requests.tasks_skipped", "mm_messages", "mm_chat_messages", "mm_chat_wakes", "mm_handoffs", "mm_board", "mm_claims",
-		"mm_event_log", "answers_unread", "files", "client_ids_dropped", "items", "receipts", "events"} {
+		"mm_event_log", "mm_approvals_dropped", "answers_unread", "files", "files_missing", "client_ids_dropped", "items", "receipts", "events"} {
 		args = append(args, k, c.report[k])
 	}
 	app.Logger().Info("megamind items conversion", args...)
