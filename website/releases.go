@@ -17,43 +17,6 @@ var (
 	sha256Of = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
-// mmFiles are the only files of an mm release that are published
-// (docs/mm-releases.md). mm checks the signature of SHA256SUMS itself.
-var mmFiles = []string{"SHA256SUMS", "SHA256SUMS.sig", "mm-darwin-arm64", "mm-darwin-amd64", "mm-windows-amd64.exe", "mm-windows-arm64.exe"}
-
-// mmReleases publishes /install.*, /mm/latest and /mm/<version>/<file>.
-func (s site) mmReleases() error {
-	for _, name := range []string{"install.sh", "install.ps1"} {
-		b, err := files.ReadFile("mm-install/" + name)
-		if err != nil {
-			return err
-		}
-		if err := s.write(name, string(b)); err != nil {
-			return err
-		}
-	}
-	versions, err := folders(s.mm)
-	if err != nil {
-		return err
-	}
-	for _, v := range versions {
-		if !version.MatchString(v) {
-			continue
-		}
-		for _, name := range mmFiles {
-			if _, _, err := s.copy(s.mm, v+"/"+name, "mm/"+v+"/"+name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-		}
-	}
-	latest, err := read(s.mm, "latest", 128)
-	if latest = strings.TrimSpace(latest); err != nil || !version.MatchString(latest) {
-		log.Printf("mm/latest left out: %q, %v", latest, err)
-		return nil
-	}
-	return s.write("mm/latest", latest+"\n")
-}
-
 // appReleases publishes the update feed of the Desktop app (its src/update.rs)
 // under /app-releases/app. The upstream feed under /app-releases/core is a
 // redirect in the Caddyfile.

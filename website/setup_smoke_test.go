@@ -211,7 +211,7 @@ func newSetupHarness(t *testing.T) *setupHarness {
 		"desktop.tar.gz": pkg,
 	}
 	s := publish(t, site{app: app.dir})
-	mm, err := files.ReadFile("mm-install/install." + h.ext)
+	mm, err := s.mmInstaller(h.ext)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func newSetupHarness(t *testing.T) *setupHarness {
 		if strings.Contains(body, "elsewhere.example") || (mode == "completo") != strings.Contains(body, "https://control.test/app-releases/app/"+fixtureDesktop+"/herdr-app-"+platform+".tar.gz") {
 			t.Fatal("desktop package must come from this site's versioned file")
 		}
-		script := strings.NewReplacer(hash(string(mm)), hash(fixtureInstallers[h.ext]["mm"]), bootstrapHash[h.ext], hash(fixtureInstallers[h.ext]["agent"])).Replace(body)
+		script := strings.NewReplacer(hash(mm), hash(fixtureInstallers[h.ext]["mm"]), bootstrapHash[h.ext], hash(fixtureInstallers[h.ext]["agent"])).Replace(body)
 		if h.ps {
 			// Hosted Windows runners are administrators and macOS has no
 			// WindowsIdentity: drop only the elevation check in the test copy.

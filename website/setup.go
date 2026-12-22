@@ -44,6 +44,17 @@ func (s site) setup(desktops map[string]desktop) error {
 	return nil
 }
 
+// officialSite is what the mm installers name. A server that offers mm releases
+// serves them with its own address instead.
+const officialSite = "https://megamind.ogtecnologia.com.br"
+
+// mmInstaller is /install.<ext> as the server of this site serves it. The setup
+// scripts run it only if it has this digest.
+func (s site) mmInstaller(ext string) (string, error) {
+	b, err := files.ReadFile("mm-install/install." + ext)
+	return strings.ReplaceAll(string(b), officialSite, s.origin), err
+}
+
 // assistant is the setup script of a mode; "" when its Desktop is missing.
 // Literal values come only from the checked origin and release files.
 func (s site) assistant(mode, ext string, desktops map[string]desktop) (string, error) {
@@ -58,13 +69,13 @@ func (s site) assistant(mode, ext string, desktops map[string]desktop) (string, 
 	if err != nil {
 		return "", err
 	}
-	mm, err := files.ReadFile("mm-install/install." + ext)
+	mm, err := s.mmInstaller(ext)
 	if err != nil {
 		return "", err
 	}
 	return strings.NewReplacer(
 		"@SITE@", s.origin, "@MODE@", mode,
-		"@MM_SHA@", hash(string(mm)), "@MM_MIN@", mmMinimum,
+		"@MM_SHA@", hash(mm), "@MM_MIN@", mmMinimum,
 		"@AGENT_TAG@", agentRelease, "@AGENT_SHA@", bootstrapHash[ext],
 		"@DESKTOP_URL@", d.URL, "@DESKTOP_SHA@", d.SHA, "@DESKTOP_VERSION@", d.Version,
 	).Replace(string(script)), nil

@@ -1,5 +1,6 @@
 # Our domain: the website's folder and the server behind one address. Released
-# mm and Desktop versions already look for their updates here.
+# Desktop versions already look for their updates here. mm's installers and
+# releases (/install.*, /mm/*) come from the server.
 #
 #   MEGAMIND_DOMAIN   the domain
 #   WEBSITE_DIR       the folder written by this program
@@ -20,12 +21,14 @@
 	header X-Content-Type-Options nosniff
 	header Cache-Control no-cache
 	header /baixar* Cache-Control no-store
-	@version path_regexp ^/(mm|app-releases/app)/v?[0-9]+\.[^/]*/[^/]+$
+	@version path_regexp ^/app-releases/app/v?[0-9]+\.[^/]*/[^/]+$
 	header @version Cache-Control "public, max-age=31536000, immutable"
 
-	@text path /install.sh /install.ps1 /mm/latest /mm/*/SHA256SUMS /baixar/*/megamind.sh /baixar/*/megamind.ps1 /app-releases/app/install.ps1
+	@text path /baixar/*/megamind.sh /baixar/*/megamind.ps1 /app-releases/app/install.ps1
 	header @text Content-Type "text/plain; charset=utf-8"
 	header /app-releases/app/install.sh Content-Type "text/x-shellscript; charset=utf-8"
+	@markdown path_regexp ^/app-releases/app/.*\.md$
+	header @markdown Content-Type "text/markdown; charset=utf-8"
 	@attachment path /baixar/*/megamind.sh /baixar/*/megamind.ps1 /baixar/instalador/*
 	header @attachment Content-Disposition attachment
 
@@ -52,7 +55,7 @@
 
 	@website {
 		method GET HEAD
-		path /docs /baixar /baixar/* /site/* /robots.txt /sitemap.xml /install.sh /install.ps1 /mm/* /app-releases/*
+		path /docs /baixar /baixar/* /site/* /robots.txt /sitemap.xml /app-releases/*
 	}
 	handle @website {
 		route {

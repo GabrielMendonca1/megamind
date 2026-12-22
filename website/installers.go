@@ -39,7 +39,7 @@ var setupTeam = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 var setupVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$`)
 
 type downloadView struct {
-	page
+	PublicPage
 	Version                  string
 	Mac, Windows, DMG        bool
 	MacScript, WindowsScript bool
@@ -49,7 +49,7 @@ type downloadView struct {
 
 // downloads is what the download page may offer: only files already written.
 func (s site) downloads(desktops map[string]desktop) downloadView {
-	v := downloadView{page: page{s.origin, "/baixar", "Baixar", "Baixe o Megamind para Mac ou Windows. Instale o Desktop, o Agent e o mm juntos ou escolha só o que precisa."}}
+	v := downloadView{PublicPage: PublicPage{s.origin, "/baixar", "Baixar", "Baixe o Megamind para Mac ou Windows. Instale o Desktop, o Agent e o mm juntos ou escolha só o que precisa."}}
 	for ext, d := range desktops {
 		v.Version = d.Version // the same for both
 		v.Mac = v.Mac || ext == "sh"

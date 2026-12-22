@@ -1,7 +1,8 @@
 // Command website writes the Megamind website as a folder of static files:
-// the pages, the setup scripts and the checked mm and Desktop releases.
+// the pages, the setup scripts and the checked Desktop releases. mm itself is
+// installed from the server behind the same address.
 //
-//	go run . -site https://megamind.example -mm /srv/mm -app /srv/app -out dist
+//	go run . -site https://megamind.example -app /srv/app -out dist
 //
 // A file that fails its check is left out, and no page links to it. Publishing
 // a release is copying its files and running this again.
@@ -31,14 +32,13 @@ var pages = template.Must(template.ParseFS(files, "web/*.html"))
 // Links and scripts carry the origin, so it is checked, never guessed.
 var origin = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
 
-// page is what every public page needs.
-type page struct {
+// PublicPage is what every public page needs.
+type PublicPage struct {
 	Issuer, Path, Title, Description string
 }
 
 type site struct {
 	origin string
-	mm     string // folder with the mm releases; "" has none
 	app    string // folder with the Desktop releases; "" has none
 	out    string
 	// Pins of the native installers, "<package sha256>:<manifest sha256>".
@@ -48,7 +48,6 @@ type site struct {
 func main() {
 	var s site
 	flag.StringVar(&s.origin, "site", "", "address of the website, https://…")
-	flag.StringVar(&s.mm, "mm", "", "folder with the mm releases")
 	flag.StringVar(&s.app, "app", "", "folder with the Desktop releases")
 	flag.StringVar(&s.out, "out", "dist", "folder to write; replaced")
 	flag.StringVar(&s.macPin, "mac-installer", "", "pin of the Mac installer (native-downloads.md)")
@@ -99,7 +98,6 @@ func (s site) build() error {
 	}
 	for _, step := range []func() error{
 		s.assets,
-		s.mmReleases,
 		s.appReleases,
 		func() error { return s.setup(desktops) },
 		func() error { return s.pages(desktops) },
@@ -112,7 +110,7 @@ func (s site) build() error {
 }
 
 func (s site) pages(desktops map[string]desktop) error {
-	for name, p := range map[string]page{
+	for name, p := range map[string]PublicPage{
 		"home": {s.origin, "/", "Desenvolvimento multiplayer", "Trabalhe com pessoas e agentes de IA no mesmo projeto. Instale o Megamind, conecte seu agente ou entre na sua equipe."},
 		"docs": {s.origin, "/docs", "Primeiros passos", "Aprenda a entrar em uma equipe, conectar um agente, trocar de computador e hospedar o Megamind."},
 	} {

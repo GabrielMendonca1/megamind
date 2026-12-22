@@ -115,32 +115,6 @@ func TestOriginIsChecked(t *testing.T) {
 	}
 }
 
-func TestMMReleases(t *testing.T) {
-	mm := newFolder(t)
-	mm.put("latest", "1.2.3\n")
-	mm.put("1.2.3/SHA256SUMS", "fixture")
-	mm.put("1.2.3/other", "private")
-	mm.put("draft/SHA256SUMS", "private")
-	mm.put("secret", "outside a version")
-	s := publish(t, site{mm: mm.dir})
-	contains(t, s.file(t, "install.sh"), "#!/bin/sh")
-	contains(t, s.file(t, "install.ps1"), "PowerShell")
-	if s.file(t, "mm/latest") != "1.2.3\n" || s.file(t, "mm/1.2.3/SHA256SUMS") != "fixture" {
-		t.Error("release not published")
-	}
-	for _, name := range []string{"mm/1.2.3/other", "mm/draft/SHA256SUMS", "mm/secret"} {
-		if s.file(t, name) != "" {
-			t.Errorf("published %s", name)
-		}
-	}
-	for _, bad := range []string{"", "../x", "latest", strings.Repeat("1", 200)} {
-		mm.put("latest", bad)
-		if got := publish(t, site{mm: mm.dir}).file(t, "mm/latest"); got != "" {
-			t.Errorf("latest %q published as %q", bad, got)
-		}
-	}
-}
-
 func TestAppReleases(t *testing.T) {
 	app := newFolder(t)
 	app.desktop("1.2.3", "windows", "mac")
@@ -325,14 +299,12 @@ func TestCaddyfile(t *testing.T) {
 		}
 		t.Skip("caddy is not installed")
 	}
-	mm, app := newFolder(t), newFolder(t)
-	mm.put("latest", "1.2.3\n")
-	mm.put("1.2.3/SHA256SUMS", "fixture")
+	app := newFolder(t)
 	app.desktop("1.2.3", "windows", "tarball")
 	app.put("app/install.sh", "#!/bin/sh")
 	app.put("app/1.2.3/changelog.md", "# 1.2.3")
 	app.put("app/1.2.3/manifest.json", `{"targets":{}}`)
-	s := publish(t, site{mm: mm.dir, app: app.dir})
+	s := publish(t, site{app: app.dir})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gone" {
 			w.WriteHeader(404)
@@ -397,12 +369,9 @@ func TestCaddyfile(t *testing.T) {
 		path, cache, ctype, body string
 		status                   int
 	}{
-		{"/install.sh", "no-cache", plain, "#!/bin/sh", 200},
-		{"/install.ps1", "no-cache", plain, "PowerShell", 200},
-		{"/mm/latest", "no-cache", plain, "1.2.3\n", 200},
-		{"/mm/1.2.3/SHA256SUMS", immutable, plain, "fixture", 200},
-		{"/mm/1.2.3/other", "", "", "", 404},
-		{"/mm/%2e%2e/SHA256SUMS", "", "", "", 404},
+		{"/install.sh", "", "", "server GET /install.sh", 200},
+		{"/mm/latest", "", "", "server GET /mm/latest", 200},
+		{"/mm/1.2.3/SHA256SUMS", "", "", "server GET /mm/1.2.3/SHA256SUMS", 200},
 		{"/app-releases/app/latest.json", "no-cache", "application/json", `"version":"1.2.3"`, 200},
 		{"/app-releases/app/install.sh", "no-cache", "text/x-shellscript; charset=utf-8", "#!/bin/sh", 200},
 		{"/app-releases/app/install.ps1", "", "", "", 404},
@@ -464,10 +433,10 @@ func TestCaddyfile(t *testing.T) {
 	if w, _ := ask("GET", "/baixar/terminal/megamind.sh"); !strings.HasPrefix(w.Header.Get("Content-Disposition"), "attachment") {
 		t.Error("setup script is not a download")
 	}
-	if w, body := ask("HEAD", "/install.sh"); w.StatusCode != 200 || body != "" {
+	if w, body := ask("HEAD", "/app-releases/app/install.sh"); w.StatusCode != 200 || body != "" {
 		t.Error("HEAD wrote a body")
 	}
-	if w, body := ask("GET", "/install.sh", "Range", "bytes=0-3"); w.StatusCode != 206 || body != "#!/b" {
+	if w, body := ask("GET", "/app-releases/app/install.sh", "Range", "bytes=0-3"); w.StatusCode != 206 || body != "#!/b" {
 		t.Error("no partial downloads")
 	}
 	// Signed in, the front page is the server's; so is everything written.
