@@ -270,7 +270,7 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if !spaceSessionsEnabled() {
 		return nil, omniFail("unknown_tool")
 	}
-	if f := omniV7Scan(args, nil); f != nil {
+	if f := omniSecretScan(args, nil); f != nil {
 		return nil, f
 	}
 	var out any
@@ -361,12 +361,13 @@ func spaceLinkedAgents(app core.App, space string, now time.Time) ([]*core.Recor
 // spaceWorkChanged hints the members' person streams (Desktop) to re-read
 // the Space; the event carries only the Space id.
 func spaceWorkChanged(app core.App, space *core.Record) {
-	if omniEventsBus == nil {
-		return
-	}
 	members := space.GetStringSlice("members")
 	if owner := space.GetString("owner"); owner != "" && !slices.Contains(members, owner) {
 		members = append(members, owner)
 	}
-	omniEventsBus.publishPerson(members, omniEvent{"space_work_updated", space.Id})
+	audience := []string{}
+	for _, m := range members {
+		audience = append(audience, "c:"+m)
+	}
+	omniHint(app, "space_work_updated", space.Id, audience...)
 }

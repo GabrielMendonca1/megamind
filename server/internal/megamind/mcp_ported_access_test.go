@@ -106,7 +106,7 @@ func TestPortedOrgAccess(t *testing.T) {
 	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Organization authority"})
 	// An ask to a maintainer is a tracked request (no approval shape).
 	sent := a.send(t, token, sessionOne, map[string]any{"to": "@maintainer", "body": "Posso fazer push?", "ask": true, "request_id": omniUUIDn(101)})
-	request, err := a.app.FindRecordById("mm_requests", sent["id"].(string))
+	request, err := megamind.LegacyRecordForTest(a.app, "mm_requests", sent["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, "sent", request.GetString("status"))
 	who := a.tool(t, token, "list_sessions", map[string]any{"session_id": sessionOne, "project": "mainframe"})
@@ -532,7 +532,7 @@ func TestPortedDuetAsksAsOwner(t *testing.T) {
 	session := omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "test session"})["session"].(map[string]any)
 	require.Equal(t, "gabriel", session["owner_name"])
 	req := a.delegate(t, duet, sessionTwo, map[string]any{"to": sessionOne, "title": "Check", "body": "Check", "request_id": uuid.NewString()})
-	stored, err := a.app.FindRecordById("mm_requests", req["id"].(string))
+	stored, err := megamind.LegacyRecordForTest(a.app, "mm_requests", req["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, "gabriel", stored.GetString("from_owner_name"))
 
@@ -541,11 +541,11 @@ func TestPortedDuetAsksAsOwner(t *testing.T) {
 	ask := map[string]any{"session_id": sessionTwo, "to": "@gabriel", "project": "pi", "title": "Check", "body": "Check", "request_id": uuid.NewString()}
 	f := a.toolFailure(t, duet, "delegate_task", ask)
 	require.Equal(t, "no_active_session", f["code"])
-	before, err := a.app.CountRecords("mm_requests")
+	before, err := a.app.CountRecords("items", dbx.HashExp{"kind": "ask"})
 	require.NoError(t, err)
 	matrixSession(t, a, pi, coreSessionTwin, "pi", nil)
 	a.tool(t, duet, "delegate_task", ask)
-	after, err := a.app.CountRecords("mm_requests")
+	after, err := a.app.CountRecords("items", dbx.HashExp{"kind": "ask"})
 	require.NoError(t, err)
 	require.Equal(t, before+1, after)
 }

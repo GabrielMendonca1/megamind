@@ -16,7 +16,7 @@ func TestPerfAwaitWakeLatency(t *testing.T) {
 	go func() {
 		time.Sleep(15 * time.Millisecond)
 		ready = true
-		omniWakeAll()
+		eventsWake()
 	}()
 	ok := omniWaitBetweenProbes(start.Add(omniIdlePollStep), start.Add(5*time.Second), done, func() bool {
 		return ready

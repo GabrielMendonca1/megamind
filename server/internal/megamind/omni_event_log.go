@@ -10,22 +10,16 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// Event log for MCP Events (io.modelcontextprotocol/events, SEP-3415). The
-// broker serves the protocol; the hub only records what happened, in commit
-// order, and answers megamind/events with the rows the caller may see.
-//
-// Each row carries the minimum to identify and triage a change (ids, who, a
-// short title, a state). The content stays behind the usual tools. Access is
-// decided when the row is read, never when it is written: a caller who lost a
-// room, a Space or a session stops receiving its events at the next read.
+// The feed of megamind/events (MCP Events, SEP-3415) on the events table. The
+// broker serves the protocol (and the webhooks); the hub answers with the
+// rows the caller may see. A row carries the minimum to identify and triage
+// a change; access is decided when the row is read, never when it is written.
 //
 // Kinds:
 //   session.turn_finished  a session went from working to idle
-//   session.status         opened, closed, stalled (working, no heartbeat),
-//                          lost (no heartbeat at all), resumed
-//   inbox.message          a direct message, request or chat mention/DM to a person
+//   session.status         opened, closed, stalled, lost, resumed
+//   inbox.message          a direct message, request or DM/mention to a person
 //   request.updated        a request changed status (sender and recipient)
-//   task.updated           a board Task changed state (room)
 //   space.post             a post in a Space (members)
 
 const (
@@ -38,125 +32,83 @@ const (
 	// idle one past the idle window is lost.
 	omniEventStalledAfter = omniActiveWindow
 	omniEventLostAfter    = omniIdleWindow
+	omniEventsFeature     = "events_feed_v1"
+	omniEventsMethod      = "megamind/events"
 )
 
-const (
-	omniEventsFeature = "events_feed_v1"
-	omniEventsMethod  = "megamind/events"
-)
-
-type omniEventLog struct {
-	mu      sync.Mutex
-	changed chan struct{}
-	// Sessions the sweep marked stalled or lost; the next heartbeat resumes them.
+// omniSessionEvents remembers the sessions the sweep marked stalled or lost;
+// their next heartbeat resumes them.
+var omniSessionEvents = struct {
+	sync.Mutex
 	down map[string]string
-}
-
-var eventLog = &omniEventLog{changed: make(chan struct{}), down: map[string]string{}}
-
-type omniEventRow struct {
-	kind, session, owner, room, space, ref, dedupe string
-	audience                                       []string
-	private                                        bool
-	data                                           map[string]any
-}
-
-func (l *omniEventLog) wake() {
-	l.mu.Lock()
-	close(l.changed)
-	l.changed = make(chan struct{})
-	l.mu.Unlock()
-}
-
-func (l *omniEventLog) waiter() <-chan struct{} {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.changed
-}
-
-func (l *omniEventLog) add(app core.App, row omniEventRow) {
-	data, err := json.Marshal(row.data)
-	if err != nil {
-		return
-	}
-	var dedupe any
-	if row.dedupe != "" {
-		dedupe = row.dedupe
-	}
-	private := 0
-	if row.private {
-		private = 1
-	}
-	_, err = app.DB().NewQuery(`INSERT OR IGNORE INTO mm_event_log(at,kind,session,owner,room,space,audience,private,ref,dedupe,data)
-   VALUES({:at},{:kind},{:session},{:owner},{:room},{:space},{:audience},{:private},{:ref},{:dedupe},{:data})`).Bind(dbx.Params{
-		"at": time.Now().UnixMilli(), "kind": row.kind, "session": row.session, "owner": row.owner, "room": row.room, "space": row.space,
-		"audience": strings.Join(row.audience, ","), "private": private, "ref": row.ref, "dedupe": dedupe, "data": string(data),
-	}).Execute()
-	if err != nil {
-		app.Logger().Warn("event log write failed", "kind", row.kind, "error", err)
-		return
-	}
-	l.wake()
-}
-
-// --- writers ---
+}{down: map[string]string{}}
 
 func omniEventSessionVisible(agent *core.Record) bool {
 	return agent.GetString("harness") != "mcp" && !omniChatIsDesktop(agent)
 }
 
-func omniEventSession(agent *core.Record, kind, state string) omniEventRow {
-	return omniEventRow{kind: kind, session: agent.GetString("session_id"), owner: agent.GetString("owner"), room: agent.GetString("project"),
-		private: agent.GetBool("hidden"), ref: agent.GetString("session_id"),
-		data: map[string]any{
-			"session_id": agent.GetString("session_id"), "label": omniTruncateRunes(agent.GetString("label"), omniEventTitle),
-			"harness": agent.GetString("harness"), "owner_id": agent.GetString("owner"), "owner_name": agent.GetString("owner_name"),
-			"room": agent.GetString("project"), "state": state,
-		}}
-}
-
-func (l *omniEventLog) sessionCreated(app core.App, agent *core.Record) {
-	if !omniEventSessionVisible(agent) {
-		return
+// omniSessionEvent writes a session's state change to the feed. A personal
+// (hidden) session is seen only by its owner; a session of a project by those
+// who may see the project.
+func omniSessionEvent(app core.App, agent *core.Record, kind, state string, extra map[string]any) {
+	data := map[string]any{
+		"session_id": agent.GetString("session_id"), "label": omniTruncateRunes(agent.GetString("label"), omniEventTitle),
+		"harness": agent.GetString("harness"), "owner_id": agent.GetString("owner"), "owner_name": agent.GetString("owner_name"),
+		"room": agent.GetString("project"), "state": state,
 	}
-	l.add(app, omniEventSession(agent, "session.status", "opened"))
+	for k, v := range extra {
+		data[k] = v
+	}
+	audience := []string{}
+	if agent.GetBool("hidden") {
+		audience = append(audience, "p:"+agent.GetString("owner"))
+	}
+	place := ""
+	if project := agent.GetString("project"); project != "" {
+		place = "project:" + project
+	}
+	eventAppend(app, itemEvent{Kind: kind, Session: agent.GetString("session_id"), Place: place, Audience: audience, Data: data})
 }
 
-func (l *omniEventLog) sessionUpdated(app core.App, agent *core.Record) {
+func omniSessionForget(session string) string {
+	omniSessionEvents.Lock()
+	defer omniSessionEvents.Unlock()
+	state := omniSessionEvents.down[session]
+	delete(omniSessionEvents.down, session)
+	return state
+}
+
+// omniSessionChanged writes the feed rows of a session save (hello, bye).
+func omniSessionChanged(app core.App, agent *core.Record) {
 	if !omniEventSessionVisible(agent) {
 		return
 	}
 	before := agent.Original()
 	id := agent.GetString("session_id")
+	if before == nil || agent.IsNew() || before.GetString("session_id") == "" {
+		omniSessionEvent(app, agent, "session.status", "opened", nil)
+		return
+	}
 	switch {
 	case !before.GetBool("closed") && agent.GetBool("closed"):
-		l.forget(id)
-		l.add(app, omniEventSession(agent, "session.status", "closed"))
+		omniSessionForget(id)
+		omniSessionEvent(app, agent, "session.status", "closed", nil)
 		return
 	case before.GetBool("closed") && !agent.GetBool("closed"):
-		l.forget(id)
-		l.add(app, omniEventSession(agent, "session.status", "opened"))
-	case agent.GetDateTime("last_seen").Time().After(before.GetDateTime("last_seen").Time()) && l.forget(id) != "":
-		l.add(app, omniEventSession(agent, "session.status", "resumed"))
+		omniSessionForget(id)
+		omniSessionEvent(app, agent, "session.status", "opened", nil)
+	case agent.GetDateTime("last_seen").Time().After(before.GetDateTime("last_seen").Time()) && omniSessionForget(id) != "":
+		omniSessionEvent(app, agent, "session.status", "resumed", nil)
 	}
 	if !agent.GetBool("closed") && !before.GetBool("idle") && agent.GetBool("idle") {
-		row := omniEventSession(agent, "session.turn_finished", "idle")
-		row.data["turn_ended_at"] = omniStamp(time.Now())
-		l.add(app, row)
+		omniSessionEvent(app, agent, "session.turn_finished", "idle", map[string]any{"turn_ended_at": omniStamp(time.Now())})
 	}
 }
 
-func (l *omniEventLog) forget(session string) string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	state := l.down[session]
-	delete(l.down, session)
-	return state
-}
-
-// sweep marks sessions whose heartbeats stopped. It runs every minute; the
-// log itself remembers the last state, so a restart does not repeat it.
-func (l *omniEventLog) sweep(app core.App) {
+// omniSessionSweep marks sessions whose heartbeats stopped. It runs every
+// minute; the feed itself remembers the last state, so a restart does not
+// repeat it.
+func omniSessionSweep(app core.App) {
 	now := time.Now()
 	agents, err := app.FindRecordsByFilter("mm_agents", "closed = false && harness != 'mcp' && last_seen >= {:floor} && last_seen < {:stalled}", "-last_seen", 500, 0,
 		dbx.Params{"floor": omniDate(now.Add(-24 * time.Hour)), "stalled": omniDate(now.Add(-omniEventStalledAfter))})
@@ -179,18 +131,18 @@ func (l *omniEventLog) sweep(app core.App) {
 		}
 		id := agent.GetString("session_id")
 		var last string
-		_ = app.DB().NewQuery(`SELECT json_extract(data,'$.state') FROM mm_event_log WHERE session = {:s} AND kind = 'session.status' ORDER BY seq DESC LIMIT 1`).
+		_ = app.DB().NewQuery(`SELECT json_extract(data,'$.state') FROM events WHERE session = {:s} AND kind = 'session.status' ORDER BY seq DESC LIMIT 1`).
 			Bind(dbx.Params{"s": id}).Row(&last)
-		l.mu.Lock()
-		l.down[id] = state
-		if len(l.down) > 4096 {
-			l.down = map[string]string{id: state}
+		omniSessionEvents.Lock()
+		omniSessionEvents.down[id] = state
+		if len(omniSessionEvents.down) > 4096 {
+			omniSessionEvents.down = map[string]string{id: state}
 		}
-		l.mu.Unlock()
+		omniSessionEvents.Unlock()
 		if last == state || (last == "lost" && state == "stalled") {
 			continue
 		}
-		l.add(app, omniEventSession(agent, "session.status", state))
+		omniSessionEvent(app, agent, "session.status", state, nil)
 	}
 }
 
@@ -205,117 +157,6 @@ func omniEventUserName(app core.App, id string) string {
 	return omniOwnerName(user)
 }
 
-func (l *omniEventLog) directCreated(app core.App, r *core.Record) {
-	kind := "direct"
-	if r.Collection().Name == "mm_requests" {
-		if r.GetString("board_state") != "" {
-			l.taskChanged(app, r)
-			return
-		}
-		kind = "request"
-	}
-	recipient := omniRequestRecipient(app, r)
-	if recipient == "" {
-		return
-	}
-	data := map[string]any{
-		"kind": kind, "id": r.Id, "from_id": r.GetString("from_owner"), "from_name": r.GetString("from_owner_name"),
-		"from_session": omniVisibleSession(app, r.GetString("from_session")), "from_label": omniTruncateRunes(r.GetString("from_label"), omniEventTitle),
-		"room": firstNonEmpty(r.GetString("room_id"), r.GetString("project")), "from_self": r.GetString("from_owner") == recipient,
-	}
-	if title := r.GetString("title"); title != "" {
-		data["title"] = omniTruncateRunes(title, omniEventTitle)
-	}
-	if thread := r.GetString("thread_id"); thread != "" {
-		data["thread_id"] = thread
-	}
-	l.add(app, omniEventRow{kind: "inbox.message", owner: recipient, audience: []string{recipient}, ref: r.Id, dedupe: "inbox:" + r.Id + ":" + recipient, data: data})
-}
-
-func (l *omniEventLog) requestUpdated(app core.App, r *core.Record) {
-	before := r.Original()
-	if r.GetString("board_state") != "" || before.GetString("board_state") != "" {
-		if r.GetString("board_state") != before.GetString("board_state") {
-			l.taskChanged(app, r)
-		}
-		return
-	}
-	if r.GetString("status") == before.GetString("status") {
-		return
-	}
-	recipient := omniRequestRecipient(app, r)
-	audience := []string{}
-	for _, id := range []string{r.GetString("from_owner"), recipient} {
-		if id != "" && !strings.Contains(strings.Join(audience, ","), id) {
-			audience = append(audience, id)
-		}
-	}
-	if len(audience) == 0 {
-		return
-	}
-	l.add(app, omniEventRow{kind: "request.updated", audience: audience, ref: r.Id, data: map[string]any{
-		"request_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "status": r.GetString("status"),
-		"previous_status": before.GetString("status"), "from_id": r.GetString("from_owner"), "from_name": r.GetString("from_owner_name"),
-		"to_id": recipient, "to_name": omniEventUserName(app, recipient),
-	}})
-}
-
-func (l *omniEventLog) taskChanged(app core.App, r *core.Record) {
-	assignee := ""
-	if r.GetString("to_value") != "unassigned" {
-		assignee = omniOwnerOfAddress(app, r.GetString("to_kind"), r.GetString("to_value"))
-	}
-	previous := ""
-	if orig := r.Original(); orig != nil && !r.IsNew() {
-		previous = orig.GetString("board_state")
-	}
-	l.add(app, omniEventRow{kind: "task.updated", room: r.GetString("room_id"), ref: r.Id, data: map[string]any{
-		"task_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "state": r.GetString("board_state"),
-		"previous_state": previous, "room": r.GetString("room_id"), "assignee_id": assignee, "assignee_name": omniEventUserName(app, assignee),
-		"claim_session": omniVisibleSession(app, r.GetString("claim_session")),
-	}})
-}
-
-func (l *omniEventLog) chatCreated(app core.App, m *core.Record) {
-	author := m.GetString("author")
-	from := map[string]any{"from_id": author, "from_name": m.GetString("author_name"), "from_kind": m.GetString("author_kind"),
-		"from_session": omniVisibleSession(app, m.GetString("author_session"))}
-	if space := m.GetString("space"); space != "" {
-		data := map[string]any{"space_id": space, "message_id": m.Id}
-		for k, v := range from {
-			data[k] = v
-		}
-		if s, f := spaceRecord(app, space); f == nil {
-			data["space_name"] = omniTruncateRunes(s.GetString("name"), omniEventTitle)
-		}
-		l.add(app, omniEventRow{kind: "space.post", space: space, ref: m.Id, data: data})
-	}
-	// A DM goes to its other member; a mention to each mentioned person.
-	recipients := map[string]string{}
-	for _, member := range []string{m.GetString("member_a"), m.GetString("member_b")} {
-		if member != "" && member != author {
-			recipients[member] = "direct"
-		}
-	}
-	if len(recipients) == 0 {
-		for _, handle := range omniStringList(m, "mentions") {
-			if user, f := omniChatUserByHandle(app, handle); f == nil && user.Id != author {
-				recipients[user.Id] = "mention"
-			}
-		}
-	}
-	for user, kind := range recipients {
-		data := map[string]any{"kind": kind, "id": m.Id, "room": firstNonEmpty(m.GetString("room_id"), m.GetString("project")), "from_self": false}
-		for k, v := range from {
-			data[k] = v
-		}
-		if space := m.GetString("space"); space != "" {
-			data["space_id"] = space
-		}
-		l.add(app, omniEventRow{kind: "inbox.message", owner: user, audience: []string{user}, ref: "chat:" + m.Id, space: m.GetString("space"), dedupe: "chat:" + m.Id + ":" + user, data: data})
-	}
-}
-
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if v != "" {
@@ -325,44 +166,18 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func (l *omniEventLog) prune(app core.App) {
-	cutoff := time.Now().Add(-omniEventRetention).UnixMilli()
-	_ = app.RunInTransaction(func(tx core.App) error {
-		var through int64
-		if err := tx.DB().NewQuery(`SELECT COALESCE(MAX(seq),0) FROM mm_event_log WHERE at < {:cutoff}`).Bind(dbx.Params{"cutoff": cutoff}).Row(&through); err != nil || through == 0 {
-			return err
-		}
-		if _, err := tx.DB().NewQuery(`DELETE FROM mm_event_log WHERE seq <= {:through}`).Bind(dbx.Params{"through": through}).Execute(); err != nil {
-			return err
-		}
-		_, err := tx.DB().NewQuery(`UPDATE mm_event_log_meta SET pruned_through = MAX(pruned_through, {:through}) WHERE id = 1`).Bind(dbx.Params{"through": through}).Execute()
-		return err
-	})
-}
-
-func (l *omniEventLog) bind(app core.App) {
+// omniEventsBind writes the session rows and runs the sweeps.
+func omniEventsBind(app core.App) {
 	app.OnRecordAfterCreateSuccess("mm_agents").BindFunc(func(e *core.RecordEvent) error {
-		l.sessionCreated(e.App, e.Record)
+		omniSessionChanged(e.App, e.Record)
 		return e.Next()
 	})
 	app.OnRecordAfterUpdateSuccess("mm_agents").BindFunc(func(e *core.RecordEvent) error {
-		l.sessionUpdated(e.App, e.Record)
+		omniSessionChanged(e.App, e.Record)
 		return e.Next()
 	})
-	app.OnRecordAfterCreateSuccess("mm_messages", "mm_requests").BindFunc(func(e *core.RecordEvent) error {
-		l.directCreated(e.App, e.Record)
-		return e.Next()
-	})
-	app.OnRecordAfterUpdateSuccess("mm_requests").BindFunc(func(e *core.RecordEvent) error {
-		l.requestUpdated(e.App, e.Record)
-		return e.Next()
-	})
-	app.OnRecordAfterCreateSuccess("mm_chat_messages").BindFunc(func(e *core.RecordEvent) error {
-		l.chatCreated(e.App, e.Record)
-		return e.Next()
-	})
-	app.Cron().MustAdd("omni-event-log", "* * * * *", func() { l.sweep(app) })
-	app.Cron().MustAdd("omni-event-log-prune", "23 * * * *", func() { l.prune(app) })
+	app.Cron().MustAdd("omni-event-log", "* * * * *", func() { omniSessionSweep(app) })
+	app.Cron().MustAdd("omni-event-log-prune", "23 * * * *", func() { eventsPrune(app) })
 }
 
 // --- reader ---
@@ -385,23 +200,20 @@ type omniEventRecord struct {
 	Seq      int64  `db:"seq"`
 	At       int64  `db:"at"`
 	Kind     string `db:"kind"`
+	Item     string `db:"item"`
 	Session  string `db:"session"`
-	Owner    string `db:"owner"`
-	Room     string `db:"room"`
-	Space    string `db:"space"`
+	Place    string `db:"place"`
 	Audience string `db:"audience"`
-	Private  bool   `db:"private"`
-	Ref      string `db:"ref"`
 	Data     string `db:"data"`
 }
 
-// omniEventVisible decides, at read time, whether user may see a row.
+// omniEventViewer decides, at read time, whether user may see a row.
 type omniEventViewer struct {
 	app     core.App
 	user    string
 	private map[string]string // room key -> private owner
 	spaces  map[string]bool
-	chats   map[string]bool
+	items   map[string]bool
 }
 
 func (v *omniEventViewer) room(key string) bool {
@@ -433,48 +245,38 @@ func (v *omniEventViewer) space(id string) bool {
 	return ok
 }
 
-func (v *omniEventViewer) chat(id string) bool {
-	if ok, seen := v.chats[id]; seen {
+// post: a post the user may see (a DM, a mention in a room they may see).
+func (v *omniEventViewer) post(id string) bool {
+	if ok, seen := v.items[id]; seen {
 		return ok
 	}
-	m, err := v.app.FindRecordById("mm_chat_messages", id)
-	ok := err == nil && omniChatMessageVisible(v.app, m, v.user)
-	v.chats[id] = ok
+	m, err := itemFind(v.app, id)
+	ok := err == nil && (m.GetString("place") == "" || omniChatMessageVisible(v.app, m, v.user))
+	v.items[id] = ok
 	return ok
 }
 
 func (v *omniEventViewer) visible(r omniEventRecord) bool {
+	audience := strings.TrimSpace(r.Audience)
+	mine := strings.Contains(r.Audience, " p:"+v.user+" ")
 	switch r.Kind {
 	case "session.turn_finished", "session.status":
-		if r.Private && r.Owner != v.user {
-			return false
+		if strings.Contains(audience, "p:") && !mine {
+			return false // a personal session: its owner only
 		}
-		return v.room(r.Room)
+		return v.room(strings.TrimPrefix(r.Place, "project:"))
 	case "inbox.message", "request.updated":
-		if !strings.Contains(","+r.Audience+",", ","+v.user+",") {
+		if !mine {
 			return false
 		}
-		if r.Space != "" && !v.space(r.Space) {
+		if space, ok := strings.CutPrefix(r.Place, "space:"); ok && !v.space(space) {
 			return false
 		}
-		if chat, ok := strings.CutPrefix(r.Ref, "chat:"); ok {
-			return v.chat(chat)
-		}
-		return true
-	case "task.updated":
-		return v.room(r.Room)
+		return r.Item == "" || v.post(r.Item)
 	case "space.post":
-		return v.space(r.Space)
+		return v.space(strings.TrimPrefix(r.Place, "space:"))
 	}
 	return false
-}
-
-func omniEventHead(app core.App) (head, pruned int64) {
-	_ = app.DB().NewQuery(`SELECT COALESCE((SELECT MAX(seq) FROM mm_event_log),0), COALESCE((SELECT pruned_through FROM mm_event_log_meta WHERE id=1),0)`).Row(&head, &pruned)
-	if pruned > head {
-		head = pruned
-	}
-	return head, pruned
 }
 
 // omniEventFeed answers megamind/events: the rows after `after` that the
@@ -492,14 +294,8 @@ func omniEventFeed(s omniScope, raw json.RawMessage) (map[string]any, *omniFailu
 	if p.Limit <= 0 || p.Limit > omniEventLimit {
 		p.Limit = omniEventLimit
 	}
-	wait := time.Duration(p.Wait) * time.Second
-	if wait < 0 {
-		wait = 0
-	}
-	if wait > omniEventWaitMax {
-		wait = omniEventWaitMax
-	}
-	head, pruned := omniEventHead(s.app)
+	wait := min(max(time.Duration(p.Wait)*time.Second, 0), omniEventWaitMax)
+	head, pruned := eventsHead(s.app)
 	result := map[string]any{"events": []omniEventItem{}, "truncated": false, "more": false, "retention_ms": omniEventRetention.Milliseconds(), "pruned_through": pruned}
 	if p.After == nil || *p.After < 0 {
 		result["cursor"] = head
@@ -516,17 +312,16 @@ func omniEventFeed(s omniScope, raw json.RawMessage) (map[string]any, *omniFailu
 	}
 	if p.MinAt > 0 {
 		var skipped int64
-		_ = s.app.DB().NewQuery(`SELECT COALESCE(MAX(seq),0) FROM mm_event_log WHERE seq > {:after} AND at < {:min}`).Bind(dbx.Params{"after": after, "min": p.MinAt}).Row(&skipped)
+		_ = s.app.DB().NewQuery(`SELECT COALESCE(MAX(seq),0) FROM events WHERE seq > {:after} AND at < {:min}`).Bind(dbx.Params{"after": after, "min": p.MinAt}).Row(&skipped)
 		if skipped > after {
 			after, truncated = skipped, true
 		}
 	}
-	viewer := &omniEventViewer{app: s.app, user: s.user.Id, spaces: map[string]bool{}, chats: map[string]bool{}}
+	viewer := &omniEventViewer{app: s.app, user: s.user.Id, spaces: map[string]bool{}, items: map[string]bool{}}
 	deadline := time.Now().Add(wait)
 	for {
-		changed := eventLog.waiter()
 		var rows []omniEventRecord
-		if err := s.app.DB().NewQuery(`SELECT seq,at,kind,session,owner,room,space,audience,private,ref,data FROM mm_event_log WHERE seq > {:after} ORDER BY seq LIMIT {:scan}`).
+		if err := s.app.DB().NewQuery(`SELECT seq,at,kind,item,session,place,audience,data FROM events WHERE seq > {:after} ORDER BY seq LIMIT {:scan}`).
 			Bind(dbx.Params{"after": after, "scan": omniEventScan}).All(&rows); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
@@ -541,6 +336,7 @@ func omniEventFeed(s omniScope, raw json.RawMessage) (map[string]any, *omniFailu
 			if json.Unmarshal([]byte(r.Data), &data) != nil {
 				continue
 			}
+			delete(data, "hint")
 			events = append(events, omniEventItem{Seq: r.Seq, Kind: r.Kind, At: time.UnixMilli(r.At).UTC().Format("2006-01-02T15:04:05.000Z"), Data: data})
 			if len(events) == p.Limit {
 				more = more || i < len(rows)-1
@@ -551,15 +347,11 @@ func omniEventFeed(s omniScope, raw json.RawMessage) (map[string]any, *omniFailu
 			result["events"], result["cursor"], result["more"], result["truncated"] = events, after, more, truncated
 			return result, nil
 		}
-		timer := time.NewTimer(time.Until(deadline))
-		select {
-		case <-changed:
-		case <-timer.C:
-		case <-s.done:
-			timer.Stop()
-			result["cursor"], result["truncated"] = after, truncated
-			return result, nil
+		if !eventsWait(s.app, after, deadline, s.done) {
+			if time.Now().Before(deadline) { // cancelled
+				result["cursor"], result["truncated"] = after, truncated
+				return result, nil
+			}
 		}
-		timer.Stop()
 	}
 }

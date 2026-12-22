@@ -13,31 +13,21 @@ import (
 func TestOmniInboxQueryPlans(t *testing.T) {
 	a := newOmniTestAPI(t)
 	db := a.app.DB()
-	// Interleave all address kinds so that the indexes must isolate one branch
-	// without scanning and sorting the other branches.
-	for _, table := range []string{"mm_requests", "mm_messages"} {
-		fields, values := "", ""
-		if table == "mm_requests" {
-			fields, values = ",status", ",'sent'"
-		}
-		_, err := db.NewQuery(`WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 6000)
-   INSERT INTO ` + table + ` (id,request_id,to_kind,to_value,created,expires_at,acked_at` + fields + `)
-   SELECT printf('%015d',n), printf('fixture-%d',n), CASE n % 3 WHEN 0 THEN 'actor' WHEN 1 THEN 'device' ELSE 'session' END,
-    printf('address-%d',n % 77), datetime('2025-01-01',printf('+%d seconds',n)), '2099-01-01',''` + values + ` FROM rows`).Execute()
-		require.NoError(t, err)
-	}
-	_, err := db.NewQuery(`WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 4000)
+	// Interleave all address kinds so that the indexes must isolate one
+	// address without scanning and sorting the others.
+	_, err := db.NewQuery(`WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 6000)
+   INSERT INTO items (id,kind,client_id,to_person,to_session,to_device,created,expires_at,state)
+   SELECT printf('%015d',n), CASE n % 2 WHEN 0 THEN 'ask' ELSE 'message' END, printf('fixture-%d',n), printf('owner-%d',n % 40),
+    CASE n % 3 WHEN 2 THEN printf('address-%d',n % 77) ELSE '' END, CASE n % 3 WHEN 1 THEN printf('address-%d',n % 77) ELSE '' END,
+    datetime('2025-01-01',printf('+%d seconds',n)), '2099-01-01', CASE n % 2 WHEN 0 THEN 'open' ELSE '' END FROM rows`).Execute()
+	require.NoError(t, err)
+	_, err = db.NewQuery(`INSERT INTO receipts (item,person,session,read_at) SELECT id,to_person,to_session,CASE WHEN rowid % 5 = 0 THEN '2025-01-01' ELSE '' END FROM items`).Execute()
+	require.NoError(t, err)
+	_, err = db.NewQuery(`WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 4000)
   INSERT INTO mm_agents (id,session_id,owner,closed,last_seen)
   SELECT printf('%015d',n),printf('session-%d',n),printf('owner-%d',n % 40),false,
    datetime('2025-01-01',printf('+%d seconds',n)) FROM rows`).Execute()
 	require.NoError(t, err)
-	_, err = db.NewQuery(`WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < 6000)
- INSERT INTO mm_chat_wakes (id,session,recipient,explicit,digest,acked_at,handled_at,created)
- SELECT printf('%015d',n),printf('session-%d',n % 4000+1), CASE WHEN n % 2 = 0 THEN '' ELSE printf('owner-%d',n % 40) END,
- false,false,CASE WHEN n % 5 = 0 THEN '2025-01-01' ELSE '' END,CASE WHEN n % 5 = 0 THEN '2025-01-01' ELSE '' END,
- datetime('2025-01-01',printf('+%d seconds',n)) FROM rows`).Execute()
-	require.NoError(t, err)
-
 	_, err = db.NewQuery("ANALYZE").Execute()
 	require.NoError(t, err)
 	plan := func(query, index string, params dbx.Params) {
@@ -55,35 +45,9 @@ func TestOmniInboxQueryPlans(t *testing.T) {
 	}
 	plan(`SELECT * FROM mm_agents WHERE owner = {:owner} AND closed = false AND last_seen >= {:since} ORDER BY last_seen DESC,id`,
 		"idx_mm_agents_owner_presence", dbx.Params{"owner": "owner-1", "since": "2025-01-01"})
-	for _, table := range []string{"mm_requests", "mm_messages"} {
-		extra := ""
-		if table == "mm_requests" {
-			extra = " AND status = 'sent'"
-		}
-		for _, kind := range []string{"actor", "session", "device"} {
-			project := ""
-			if kind == "device" {
-				project = " AND (project = '' OR project = 'test')"
-			}
-			plan("SELECT * FROM "+table+" WHERE acked_at = '' AND expires_at > '2026-01-01' AND to_value = {:value} AND to_kind = '"+kind+"'"+extra+project+" ORDER BY created LIMIT 50", "idx_"+table+"_pending_"+kind, dbx.Params{"value": "address-1"})
-		}
-	}
-	plan(`SELECT * FROM mm_chat_wakes WHERE recipient = {:owner} AND acked_at = '' ORDER BY created,id LIMIT 50`,
-		"idx_mm_chat_wakes_recipient_pending", dbx.Params{"owner": "owner-1"})
-	plan(`SELECT * FROM mm_chat_wakes WHERE session = {:session} AND handled_at != '' ORDER BY handled_at DESC,id LIMIT 50`,
-		"idx_mm_chat_wakes_session_handled", dbx.Params{"session": "session-1"})
-	var history []struct {
-		Detail string `db:"detail"`
-	}
-	require.NoError(t, db.NewQuery(`EXPLAIN QUERY PLAN SELECT * FROM mm_chat_wakes
- WHERE recipient = '' AND explicit = false AND digest = false AND acked_at = ''
- AND session IN (SELECT session_id FROM mm_agents WHERE owner = {:owner}) ORDER BY created,id LIMIT 50`).
-		Bind(dbx.Params{"owner": "owner-1"}).All(&history))
-	var details []string
-	for _, row := range history {
-		details = append(details, row.Detail)
-	}
-	require.Contains(t, strings.Join(details, "; "), "idx_mm_agents_owner_session")
-	require.Contains(t, strings.Join(details, "; "), "SEARCH mm_chat_wakes USING INDEX")
+	plan(`SELECT * FROM items WHERE to_session = {:value} ORDER BY created LIMIT 50`, "idx_items_to_session", dbx.Params{"value": "address-1"})
+	plan(`SELECT * FROM items WHERE to_device = {:value} AND to_session = '' ORDER BY created LIMIT 50`, "idx_items_to_device", dbx.Params{"value": "address-1"})
+	plan(`SELECT * FROM items WHERE to_person = {:value} ORDER BY created LIMIT 50`, "idx_items_to_person", dbx.Params{"value": "owner-1"})
+	plan(`SELECT item FROM receipts WHERE person = {:owner} AND read_at = ''`, "idx_receipts_unread", dbx.Params{"owner": "owner-1"})
 
 }

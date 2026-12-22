@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -114,28 +113,4 @@ func TestOmniAgentStatusSince(t *testing.T) {
 	agent.Set("status_since", "")
 	require.NoError(t, a.app.Save(agent))
 	require.Nil(t, a.register(t, credential, args)["status_since"])
-}
-
-func TestOmniAgentCwdMigration(t *testing.T) {
-	a := newOmniTestAPI(t)
-	credential, _ := a.enroll(t)
-	a.tool(t, credential, "hello", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Legacy session"})
-	for _, migration := range core.AppMigrations.Items() {
-		if migration.File != "omni_megamind_agent_cwd.go" {
-			continue
-		}
-		require.NoError(t, migration.Down(a.app))
-		collection, err := a.app.FindCollectionByNameOrId("mm_agents")
-		require.NoError(t, err)
-		require.Nil(t, collection.Fields.GetByName("cwd"))
-		require.Nil(t, collection.Fields.GetByName("status_since"))
-		require.NoError(t, migration.Up(a.app))
-		require.NoError(t, migration.Up(a.app))
-		agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionOne})
-		require.NoError(t, err)
-		require.Empty(t, agent.GetString("cwd"))
-		require.True(t, agent.GetDateTime("status_since").IsZero())
-		return
-	}
-	t.Fatal("presence migration not registered")
 }

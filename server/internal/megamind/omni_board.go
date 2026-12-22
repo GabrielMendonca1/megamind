@@ -14,41 +14,35 @@ import (
 
 var omniBoardKinds = []string{"claim", "decision", "blocker", "done", "note"}
 
-// omniEventsBus is the device event stream of this process (set by
-// RegisterRoutes), used for overlap and board events.
-var omniEventsBus *omniEvents
-
+// omniBoardWrite posts one entry (a note item) to a project's board.
 func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
-	if f := omniV7Scan(map[string]any{"text": text, "task": task}, nil); f != nil {
+	if f := omniSecretScan(map[string]any{"text": text, "task": task}, nil); f != nil {
 		return nil, f
 	}
-	col, err := app.FindCollectionByNameOrId("mm_board")
+	r, err := itemNew(app, itemNote)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	r := core.NewRecord(col)
 	r.Set("project", project)
-	r.Set("task", task)
-	r.Set("kind", kind)
-	r.Set("text", omniV8Trunc(text, 4000))
-	r.Set("author_owner", s.user.Id)
-	r.Set("author_name", omniOwnerName(s.user))
-	r.Set("author_session", session)
-	r.Set("via", via)
-	r.Set("at", time.Now())
+	r.Set("title", task)
+	r.Set("body", omniV8Trunc(text, 4000))
+	r.Set("from_person", s.user.Id)
+	r.Set("from_session", session)
+	itemSetData(r, "note", kind, "from_name", omniOwnerName(s.user), "via", via)
 	if err := app.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
+	eventsWake()
 	return r, nil
 }
 
 func omniBoardItem(app core.App, r *core.Record, now time.Time) map[string]any {
-	item := map[string]any{"id": r.Id, "kind": r.GetString("kind"), "text": r.GetString("text"),
-		"by": omniHandleOrName(app, r.GetString("author_owner"), r.GetString("author_name")), "at": omniV8Ago(r.GetDateTime("at").Time(), now)}
-	if task := r.GetString("task"); task != "" {
+	item := map[string]any{"id": r.Id, "kind": itemDataString(r, "note"), "text": r.GetString("body"),
+		"by": omniHandleOrName(app, r.GetString("from_person"), itemDataString(r, "from_name")), "at": omniV8Ago(r.GetDateTime("created").Time(), now)}
+	if task := r.GetString("title"); task != "" {
 		item["task"] = task
 	}
-	if via := r.GetString("via"); via == "hub" {
+	if via := itemDataString(r, "via"); via == "hub" {
 		item["via"] = via
 	}
 	return item
@@ -56,7 +50,7 @@ func omniBoardItem(app core.App, r *core.Record, now time.Time) map[string]any {
 
 // omniBoardEntries is the newest page of one project's board.
 func omniBoardEntries(app core.App, project string, limit int, now time.Time) []map[string]any {
-	rs, err := app.FindRecordsByFilter("mm_board", "project = {:p}", "-at,-id", limit, 0, dbx.Params{"p": project})
+	rs, err := app.FindRecordsByFilter(omniItems, "kind = 'note' && project = {:p}", "-created,-id", limit, 0, dbx.Params{"p": project})
 	out := []map[string]any{}
 	if err != nil {
 		return out
@@ -169,16 +163,13 @@ func omniBoardVia(s omniScope) string {
 // omniBoardPublish wakes the project's people on a board change; clients
 // that do not know the event ignore it.
 func omniBoardPublish(s omniScope, project string) {
-	if omniEventsBus == nil {
-		return
-	}
 	devices := []string{}
 	rs, err := s.app.FindRecordsByFilter("mm_agents", "project = {:p} && closed = false && last_seen >= {:since}", "", 100, 0,
 		dbx.Params{"p": project, "since": omniDate(time.Now().Add(-omniActiveWindow))})
 	if err == nil {
 		for _, r := range rs {
-			devices = append(devices, r.GetString("device"))
+			devices = append(devices, "d:"+r.GetString("device"))
 		}
 	}
-	omniEventsBus.publish(devices, omniEvent{"board", project})
+	omniHint(s.app, "board", project, devices...)
 }

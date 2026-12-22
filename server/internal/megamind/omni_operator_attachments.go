@@ -69,7 +69,7 @@ func omniOperatorUpload(s omniScope, a map[string]any) (any, *omniFailure) {
 		if preflightErr == nil {
 			// The overlap scan bounds per-chunk work; the final scan catches
 			// credentials longer than those bounds before publishing the upload.
-			unsafe = omniV7SecretText(string(data))
+			unsafe = omniSecretText(string(data))
 			checksumOK = fmt.Sprintf("%x", sha256.Sum256(data)) == expected
 		}
 	}

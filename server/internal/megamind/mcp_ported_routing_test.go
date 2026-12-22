@@ -75,7 +75,7 @@ func TestPortedRequestReplyReturnsToAskingSession(t *testing.T) {
 	// both reach the asking session, and no other.
 	reply := a.send(t, bob, sessionTwo, map[string]any{"to": "@omni-user", "reply_to": id, "body": "Checked", "request_id": requestIDTwo})
 	require.Equal(t, sessionOne, reply["delivery"].(map[string]any)["session_id"])
-	r, err := a.app.FindFirstRecordByFilter("mm_messages", "id = {:id}", dbx.Params{"id": reply["id"]})
+	r, err := megamind.LegacyRecordForTest(a.app, "mm_messages", reply["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, id, r.GetString("reply_to"))
 	got := map[string]map[string]any{}
@@ -125,7 +125,7 @@ func TestPortedReplyFromOtherSessionDoesNotAnswer(t *testing.T) {
 	created := a.delegate(t, duet, origin, map[string]any{"to": coordinator, "title": "Check", "body": "Please check", "request_id": requestIDOne})
 	id := created["id"].(string)
 	a.send(t, pi, sessionTwo, map[string]any{"to": "@omni-user", "reply_to": id, "body": "Not mine", "request_id": requestIDTwo})
-	r, err := a.app.FindRecordById("mm_requests", id)
+	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
 	require.NoError(t, err)
 	require.NotEqual(t, "done", r.GetString("status"))
 	require.Empty(t, r.GetString("result"))
@@ -178,7 +178,7 @@ func TestPortedRequestReplyWithoutOriginWaitsOnThread(t *testing.T) {
 	created := a.delegate(t, origin, sessionOne, map[string]any{"to": sessionTwo, "title": "Check", "body": "Please check", "request_id": requestIDOne})
 	id := created["id"].(string)
 	require.Equal(t, "invalid_request", a.sendError(t, origin, sessionOne, map[string]any{"to": sessionTwo, "reply_to": id, "body": "Self reply", "request_id": omniUUIDn(906)}))
-	_, err := a.app.DB().NewQuery(`UPDATE mm_requests SET from_session = '' WHERE id = {:id}`).Bind(map[string]any{"id": id}).Execute()
+	_, err := a.app.DB().NewQuery(`UPDATE items SET from_session = '' WHERE id = {:id}`).Bind(map[string]any{"id": id}).Execute()
 	require.NoError(t, err)
 	answer := a.send(t, receiver, sessionTwo, map[string]any{"to": "@omni-user", "reply_to": id, "body": "Legacy reply", "request_id": requestIDTwo})
 	require.Equal(t, "held", answer["delivery"].(map[string]any)["state"])
@@ -207,12 +207,12 @@ func TestPortedClosedOAuthRequesterKeepsReply(t *testing.T) {
 	omniHello(t, a, pi, map[string]any{"session_id": sessionTwo, "label": "riva-radar-licitacoes", "agent_protocol": "v7", "inbox_pin": true})
 	created := a.delegate(t, duet, origin, map[string]any{"to": coordinator, "title": "Check", "body": "Please check", "request_id": requestIDOne})
 	id := created["id"].(string)
-	r, err := a.app.FindRecordById("mm_requests", id)
+	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
 	require.NoError(t, err)
 	require.Equal(t, "oauth", r.GetString("from_via"))
 	// Duet does not heartbeat. Model expiry without reopening it for the read below.
 	_, err = a.app.DB().NewQuery(`UPDATE mm_agents SET closed = true,
- last_seen = (SELECT created FROM mm_requests WHERE id = {:id}) WHERE session_id = {:session}`).
+ last_seen = (SELECT created FROM items WHERE id = {:id}) WHERE session_id = {:session}`).
 		Bind(map[string]any{"id": id, "session": origin}).Execute()
 	require.NoError(t, err)
 	answer := a.send(t, pi, coordinator, map[string]any{"to": "@omni-user", "reply_to": id, "body": "Checked", "request_id": requestIDTwo})
@@ -334,20 +334,23 @@ func TestPortedInboxPagesPastFiftyWithoutConsuming(t *testing.T) {
 	// One timestamp across an entire branch; the secondary cursor key must
 	// keep entries at that timestamp on both sides of the page boundary.
 	var columns []string
-	require.NoError(t, a.app.DB().NewQuery("SELECT name FROM pragma_table_info('mm_messages')").Column(&columns))
+	require.NoError(t, a.app.DB().NewQuery("SELECT name FROM pragma_table_info('items')").Column(&columns))
 	copied := []string{}
 	for _, c := range columns {
 		switch c {
 		case "id":
 			copied = append(copied, "printf('row%012d',x)")
-		case "request_id":
+		case "client_id":
 			copied = append(copied, "printf('00000000-0000-4000-8000-%012d',x+7000)")
 		default:
 			copied = append(copied, c)
 		}
 	}
 	_, err := a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<51)
- INSERT INTO mm_messages(` + strings.Join(columns, ",") + `) SELECT ` + strings.Join(copied, ",") + ` FROM n,mm_messages WHERE id={:id}`).Bind(dbx.Params{"id": sent["id"]}).Execute()
+ INSERT INTO items(` + strings.Join(columns, ",") + `) SELECT ` + strings.Join(copied, ",") + ` FROM n,items WHERE id={:id}`).Bind(dbx.Params{"id": sent["id"]}).Execute()
+	require.NoError(t, err)
+	_, err = a.app.DB().NewQuery(`WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<51)
+ INSERT INTO receipts(item,person,session) SELECT printf('row%012d',x),person,session FROM n,receipts WHERE item={:id}`).Bind(dbx.Params{"id": sent["id"]}).Execute()
 	require.NoError(t, err)
 	first := a.inbox(t, bob, sessionTwo)
 	require.NotEmpty(t, pageItems(first))
@@ -429,9 +432,10 @@ func TestAnswerToEndedAskerReachesHeir(t *testing.T) {
 	require.Equal(t, "answerer", got[0]["author_name"])
 	require.Empty(t, pageItems(a.inbox(t, alice, heir)), "delivered once")
 	require.Empty(t, pageItems(a.inbox(t, alice, other)))
-	r, err := a.app.FindRecordById("mm_requests", ask["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, heir, r.GetString("from_session"))
+	// The answer is an item addressed to the heir now.
+	var to string
+	require.NoError(t, a.app.DB().NewQuery("SELECT to_session FROM items WHERE reply_to = {:id} AND json_extract(data, '$.update') IS NOT NULL").Bind(dbx.Params{"id": ask["id"]}).Row(&to))
+	require.Equal(t, heir, to)
 }
 
 // A reply to an ended origin: within the hour it waits at the origin's
@@ -499,7 +503,7 @@ func TestPortedReplyToEndedOrigin(t *testing.T) {
 	identity.Set("last_seen", time.Now())
 	require.NoError(t, a.app.Save(identity))
 	root := a.send(t, gabriel, heir, map[string]any{"to": e, "body": "from the MCP identity", "request_id": omniUUIDn(801)})
-	_, err = a.app.DB().NewQuery("UPDATE mm_messages SET from_session = {:m} WHERE id = {:id}").Bind(dbx.Params{"m": mcp, "id": root["id"]}).Execute()
+	_, err = a.app.DB().NewQuery("UPDATE items SET from_session = {:m} WHERE id = {:id}").Bind(dbx.Params{"m": mcp, "id": root["id"]}).Execute()
 	require.NoError(t, err)
 	m := a.send(t, enzo, e, map[string]any{"to": "@omni-user", "reply_to": root["id"], "body": "to the MCP identity", "request_id": omniUUIDn(800)})
 	_, to = matrixStored(t, a, "mm_messages", m["id"].(string))
@@ -531,7 +535,7 @@ func TestPortedReceiptAcknowledgesEveryPage(t *testing.T) {
 	require.Len(t, seen, 50)
 	require.Empty(t, pageItems(a.inbox(t, one, sessionOne)))
 	var left int
-	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM mm_requests WHERE from_session = {:s} AND notified_status != status").Bind(dbx.Params{"s": sessionOne}).Row(&left))
+	require.NoError(t, a.app.DB().NewQuery("SELECT count(*) FROM receipts rc JOIN items m ON m.id = rc.item WHERE m.to_session = {:s} AND json_extract(m.data, '$.update') IS NOT NULL AND rc.read_at = ''").Bind(dbx.Params{"s": sessionOne}).Row(&left))
 	require.Zero(t, left)
 }
 

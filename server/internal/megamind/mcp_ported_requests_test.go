@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
@@ -76,12 +78,12 @@ func TestPortedRequestCycleAndHandoff(t *testing.T) {
 	created := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Review the dispatcher", "body": "Please review internal/hub/omni_store.go", "request_id": requestIDOne})
 	id := created["id"].(string)
 	require.Equal(t, "sent", created["state"])
-	stored, err := a.app.FindRecordById("mm_requests", id)
+	stored, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
 	require.NoError(t, err)
 	require.Equal(t, "mainframe", stored.GetString("project"))
 	replay := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Review the dispatcher", "body": "duplicate", "request_id": requestIDOne})
 	require.Equal(t, id, replay["id"])
-	stored, err = a.app.FindRecordById("mm_requests", id)
+	stored, err = megamind.LegacyRecordForTest(a.app, "mm_requests", id)
 	require.NoError(t, err)
 	require.Equal(t, "Please review internal/hub/omni_store.go", stored.GetString("body"))
 
@@ -116,7 +118,7 @@ func TestPortedRequestCycleAndHandoff(t *testing.T) {
 	require.Equal(t, "done", done["status"])
 	handoffID, ok := done["handoff_id"].(string)
 	require.True(t, ok)
-	handoff, err := a.app.FindRecordById("mm_handoffs", handoffID)
+	handoff, err := megamind.LegacyRecordForTest(a.app, "mm_handoffs", handoffID)
 	require.NoError(t, err)
 	require.Equal(t, "Reviewed; two comments on the dispatcher.", handoff.GetString("summary"))
 	require.Equal(t, "feat/worker", handoff.GetString("branch"))
@@ -130,7 +132,7 @@ func TestPortedRequestCycleAndHandoff(t *testing.T) {
 
 	// Ending the session with a summary records a handoff too.
 	a.tool(t, tokenTwo, "bye", map[string]any{"session_id": sessionTwo, "summary": "Stopping here; rebase pending."})
-	count, err := a.app.CountRecords("mm_handoffs")
+	count, err := a.app.CountRecords("items", dbx.HashExp{"kind": "handoff"})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, count)
 }
@@ -146,7 +148,7 @@ func TestPortedRequestSameDeviceSessions(t *testing.T) {
 	omniHello(t, a, token, map[string]any{"session_id": coreSessionTwin, "label": "Same-project session"})
 
 	created := a.delegate(t, token, sessionOne, map[string]any{"to": sessionTwo, "title": "Cross-project task", "body": "Please review", "request_id": requestIDOne})
-	stored, err := a.app.FindRecordById("mm_requests", created["id"].(string))
+	stored, err := megamind.LegacyRecordForTest(a.app, "mm_requests", created["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, "mainframe", stored.GetString("project"), "request metadata still defaults to the source project")
 	require.Empty(t, pageItems(a.inbox(t, token, sessionOne)))
@@ -230,7 +232,7 @@ func TestPortedSenderProvenance(t *testing.T) {
 	a.take(t, device, sessionTwo)
 	askToOAuth := a.send(t, device, sessionTwo, map[string]any{"to": sessionOne, "body": "another question", "request_id": omniUUIDn(5), "ask": true})["id"].(string)
 	stored := func() map[string]any {
-		r, err := a.app.FindRecordById("mm_requests", askToOAuth)
+		r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", askToOAuth)
 		require.NoError(t, err)
 		return map[string]any{"result_owner_id": r.GetString("result_owner_id"), "result_via": r.GetString("result_via"), "result": r.GetString("result"),
 			"from_owner_id": r.GetString("from_owner"), "from_via": r.GetString("from_via")}
@@ -359,7 +361,7 @@ func TestPortedSameOwnerSessionDelivery(t *testing.T) {
 
 func requestRecord(t *testing.T, a *omniTestAPI, id any) *core.Record {
 	t.Helper()
-	r, err := a.app.FindRecordById("mm_requests", id.(string))
+	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id.(string))
 	require.NoError(t, err)
 	return r
 }
@@ -424,7 +426,7 @@ func TestPortedUserRequestsList(t *testing.T) {
 	}
 	ids = append(ids, omniUserRequestCreate(t, a, target, sessionTwo, sessionOne, 4)["id"].(string))
 	for _, id := range ids {
-		_, err := a.app.DB().NewQuery("UPDATE mm_requests SET created = '2026-01-01 00:00:00.123Z' WHERE id = {:id}").Bind(map[string]any{"id": id}).Execute()
+		_, err := a.app.DB().NewQuery("UPDATE items SET created = '2026-01-01 00:00:00.123Z' WHERE id = {:id}").Bind(map[string]any{"id": id}).Execute()
 		require.NoError(t, err)
 	}
 	for _, auth := range []string{a.token, source} {
@@ -589,25 +591,19 @@ func TestPortedQuantityLimits(t *testing.T) {
 		a.seedRequest(t, map[string]any{"request_id": omniUUIDn(1000 + i), "status": "sent", "from_session": sessionTwo, "to_value": sessionTwo})
 	}
 	require.Equal(t, "rate_limited", a.toolError(t, tokenOne, "delegate_task", map[string]any{"session_id": sessionOne, "to": sessionTwo, "title": "One too many", "body": "no room", "request_id": requestIDOne}))
-	closed, err := a.app.FindFirstRecordByFilter("mm_requests", "request_id = {:r}", map[string]any{"r": omniUUIDn(1000)})
+	closed, err := a.app.FindFirstRecordByFilter("items", "client_id = {:r}", map[string]any{"r": sessionTwo + ":" + omniUUIDn(1000)})
 	require.NoError(t, err)
-	closed.Set("status", "done")
+	closed.Set("state", "done")
 	require.NoError(t, a.app.Save(closed))
 	a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Now it fits", "body": "room again", "request_id": requestIDOne})
-	handoffCol, err := a.app.FindCollectionByNameOrId("mm_handoffs")
-	require.NoError(t, err)
 	for range 200 {
-		handoff := core.NewRecord(handoffCol)
-		handoff.Set("session", sessionOne)
-		handoff.Set("summary", "seeded")
-		handoff.Set("created_at", time.Now().Add(-time.Hour))
-		require.NoError(t, a.app.Save(handoff))
+		_, err := megamind.SeedLegacyForTest(a.app, "mm_handoffs", map[string]any{"session": sessionOne, "summary": "seeded", "created_at": time.Now().Add(-time.Hour)})
+		require.NoError(t, err)
 	}
 	require.Equal(t, "rate_limited", a.toolError(t, tokenOne, "bye", map[string]any{"session_id": sessionOne, "summary": "one handoff too many"}))
-	old, err := a.app.FindFirstRecordByFilter("mm_handoffs", "session = {:s}", map[string]any{"s": sessionOne})
+	_, err = a.app.DB().NewQuery("UPDATE items SET created = {:at} WHERE id = (SELECT id FROM items WHERE kind = 'handoff' AND from_session = {:s} LIMIT 1)").
+		Bind(dbx.Params{"at": time.Now().Add(-48 * time.Hour).UTC().Format("2006-01-02 15:04:05.000Z"), "s": sessionOne}).Execute()
 	require.NoError(t, err)
-	old.Set("created_at", time.Now().Add(-48*time.Hour))
-	require.NoError(t, a.app.Save(old))
 	require.NotEmpty(t, a.tool(t, tokenOne, "bye", map[string]any{"session_id": sessionOne, "summary": "fits again"})["id"])
 }
 

@@ -133,7 +133,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	if protocol == "" {
 		protocol = omniProtocolLegacy
 	}
-	guard := e.Request.Header.Get(omniV7GuardHeader) == "v7" && device.GetString("source") != "oauth" && user.GetString("role") != "readonly"
+	guard := e.Request.Header.Get(omniGuardHeader) == "v7" && device.GetString("source") != "oauth" && user.GetString("role") != "readonly"
 	// mm (and other runtimes) ask for the full payload: they format answers
 	// for their own model and read fields a model never needs.
 	full := e.Request.Header.Get("X-Megamind-Format") == "full"
@@ -313,7 +313,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		}
 		return answer(nil, omniFailHint("unsupported_feature", "This tool is off for this company."))
 	}
-	if def.Group != "read" && omniV7SecretValue(args) {
+	if def.Group != "read" && omniSecretValue(args) {
 		return answer(nil, omniFailHint("secret_detected", "Remove the credential from the text."))
 	}
 	internal := tool.in(args)
@@ -393,7 +393,7 @@ func omniRuntimeCall(e *core.RequestEvent, rpc omniRPC, s omniScope, name string
 	if s.user.GetString("role") == "readonly" {
 		return answer(nil, omniFailHint("forbidden", "Your role is read-only."))
 	}
-	if name != "attachment_upload" && omniV7SecretValue(args) {
+	if name != "attachment_upload" && omniSecretValue(args) {
 		return answer(nil, omniFailHint("secret_detected", "Remove the credential from the text."))
 	}
 	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {

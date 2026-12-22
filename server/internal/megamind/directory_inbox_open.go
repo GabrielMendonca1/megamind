@@ -78,10 +78,10 @@ func directoryLatestDesktop(app core.App, owner, device string, now time.Time) *
 // backoff prevent queueing. Never substitute a path-bearing command for it.
 func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id string, handled bool, err error) {
 	// Defense in depth: never auto-open an Agent for a guest-origin request.
-	if item.GetString("from_role") == "guest" {
+	if itemDataString(item, "from_role") == "guest" {
 		return "", directoryInboxOpenEnabled(), nil
 	}
-	return directoryQueueInboxOpenFor(tx, item.GetString("to_value"), item.GetString("project"), omniSpawnTitle(item), item.Id, now)
+	return directoryQueueInboxOpenFor(tx, item.GetString("to_person"), item.GetString("project"), omniSpawnTitle(item), item.Id, now)
 }
 
 // directoryQueueInboxOpenFor asks one of owner's desktops to open a session in

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,9 +23,6 @@ import (
 //   - The desktop and OAuth client presences (the Duet broker) keep their own
 //     address: the client awaits its answers there.
 //   - Items for a person stay in one project (omniPersonProjectScope).
-
-// omniRehomeUpdates marks the answers to asks in omniRehome's rows.
-const omniRehomeUpdates = "mm_requests_from"
 
 // omniUpdateRehomeWindow bounds which unread answers of an ended asking
 // session move to its heir: older ones stay in get_status (no flood of old
@@ -122,123 +118,6 @@ func omniSessionDestination(app core.App, session string, now time.Time) (string
 		return session, true, nil
 	}
 	return heir.GetString("session_id"), false, nil
-}
-
-// omniRehome moves the pending items of dead sessions to their heirs, and
-// asks the person's desktop to open a session in the project when there is
-// no heir. owner limits it to one person ("" = everyone, for the sweep).
-//
-// Items are what was addressed to the session, and the unread answers to the
-// asks it sent (updated within omniUpdateRehomeWindow): an answer whose
-// asking session ended reaches a live session of the asker in the same
-// project, never only get_status. An asker that pulls (the session-less
-// "mcp" presence, an OAuth client) keeps its answers.
-func omniRehome(app core.App, owner string, now time.Time) {
-	p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniEndedRerouteAfter)), "owner": owner, "recent": omniDate(now.Add(-omniUpdateRehomeWindow))}
-	ownerFilter := ""
-	if owner != "" {
-		ownerFilter = " AND d.owner = {:owner}"
-	}
-	type row struct {
-		Table   string `db:"tbl"`
-		ID      string `db:"id"`
-		Session string `db:"session"`
-		Title   string `db:"title"`
-	}
-	var rows []row
-	err := app.DB().NewQuery(`SELECT 'mm_messages' AS tbl, m.id AS id, m.to_value AS session, '' AS title FROM mm_messages m JOIN mm_agents d ON d.session_id = m.to_value
-  WHERE m.to_kind = 'session' AND m.acked_at = '' AND m.expires_at > {:now} AND m.steer_mode = '' AND (d.last_seen < {:cutoff} OR d.harness = 'mcp')
-  AND d.harness != 'desktop'` + ownerFilter + `
- UNION ALL
- SELECT 'mm_requests', r.id, r.to_value, r.title FROM mm_requests r JOIN mm_agents d ON d.session_id = r.to_value
-  WHERE r.to_kind = 'session' AND r.acked_at = '' AND r.expires_at > {:now} AND r.board_state = '' AND r.status IN ('sent','accepted')
-  AND (d.last_seen < {:cutoff} OR d.harness = 'mcp') AND d.harness != 'desktop'` + ownerFilter + `
- UNION ALL
- SELECT '` + omniRehomeUpdates + `', r.id, r.from_session, r.title FROM mm_requests r JOIN mm_agents d ON d.session_id = r.from_session
-  WHERE r.status != 'sent' AND r.notified_status != r.status AND r.board_state = '' AND r.updated_at > {:recent}
-  AND d.last_seen < {:cutoff} AND d.harness NOT IN ('desktop', 'mcp')` + ownerFilter + `
- LIMIT 500`).Bind(p).All(&rows)
-	if err != nil {
-		app.Logger().Warn("megamind rehome failed", "error", err)
-		return
-	}
-	heirs := map[string]string{}
-	opened := map[string]bool{}
-	for _, r := range rows {
-		heir, seen := heirs[r.Session]
-		if !seen {
-			value, dead, err := omniSessionDestination(app, r.Session, now)
-			if err != nil {
-				app.Logger().Warn("megamind rehome failed", "session", r.Session, "error", err)
-				continue
-			}
-			if dead {
-				value = ""
-			}
-			heirs[r.Session], heir = value, value
-		}
-		if heir == r.Session {
-			continue // not dead (resumed, or a client presence)
-		}
-		if heir != "" {
-			move := "UPDATE " + r.Table + " SET to_value = {:heir} WHERE id = {:id} AND to_kind = 'session' AND to_value = {:dead} AND acked_at = ''"
-			if r.Table == omniRehomeUpdates {
-				// The answer to an ask: the heir becomes the asking session.
-				move = "UPDATE mm_requests SET from_session = {:heir} WHERE id = {:id} AND from_session = {:dead} AND notified_status != status"
-			}
-			if _, err := app.DB().NewQuery(move).
-				Bind(dbx.Params{"heir": heir, "id": r.ID, "dead": r.Session}).Execute(); err != nil {
-				app.Logger().Warn("megamind rehome failed", "item", r.ID, "error", err)
-			}
-			continue
-		}
-		if opened[r.Session] {
-			continue
-		}
-		opened[r.Session] = true
-		dead, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": r.Session})
-		if err != nil || dead.GetBool("hidden") {
-			// A personal session is never reopened by the hub.
-			continue
-		}
-		title := r.Title
-		if err := app.RunInTransaction(func(tx core.App) error {
-			_, _, err := directoryQueueInboxOpenFor(tx, dead.GetString("owner"), dead.GetString("project"), omniSpawnTitleText(title), r.ID, now)
-			return err
-		}); err != nil {
-			app.Logger().Warn("megamind rehome open failed", "item", r.ID, "error", err)
-		}
-	}
-}
-
-// omniCloseUndeliverable closes what nobody can receive any more: expired
-// unread direct messages (a person's are held omniPersonMaxHold), and items
-// whose recipient left the company. They
-// leave the unread count and the person's lists; the sender sees
-// handled_by_session "undeliverable".
-func omniCloseUndeliverable(app core.App, now time.Time) {
-	p := dbx.Params{"now": omniDate(now), "hold": omniDate(now.Add(-omniPersonMaxHold)), "ttl": "+" + strconv.Itoa(int(omniOAuthSessionTTL.Seconds())) + " seconds"}
-	// Items for an OAuth client presence (the Duet broker) live a day.
-	if _, err := app.DB().NewQuery(`UPDATE mm_messages SET expires_at = strftime('%Y-%m-%d %H:%M:%fZ', created, {:ttl})
- WHERE acked_at = '' AND to_kind = 'session' AND expires_at > strftime('%Y-%m-%d %H:%M:%fZ', created, {:ttl})
-  AND to_value IN (SELECT a.session_id FROM mm_agents a JOIN mm_devices d ON d.id = a.device WHERE d.source = 'oauth')`).Bind(p).Execute(); err != nil {
-		app.Logger().Warn("megamind oauth expiry failed", "error", err)
-	}
-	if _, err := app.DB().NewQuery(`UPDATE mm_messages SET acked_at = {:now}, handled_at = CASE WHEN handled_at = '' THEN {:now} ELSE handled_at END,
-  handled_by_session = CASE WHEN handled_by_session = '' THEN 'undeliverable' ELSE handled_by_session END
- WHERE acked_at = '' AND ((to_kind != 'actor' AND expires_at <= {:now}) OR (to_kind = 'actor' AND created <= {:hold})
-  OR (to_kind = 'actor' AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = mm_messages.to_value))
-  OR (to_kind = 'session' AND EXISTS (SELECT 1 FROM mm_agents d WHERE d.session_id = mm_messages.to_value AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = d.owner))))`).Bind(p).Execute(); err != nil {
-		app.Logger().Warn("megamind undeliverable sweep failed", "error", err)
-	}
-}
-
-func omniDeliveryRulesBind(app core.App) {
-	app.Cron().MustAdd("omni-delivery-rehome", "* * * * *", func() {
-		now := time.Now()
-		omniRehome(app, "", now)
-		omniCloseUndeliverable(app, now)
-	})
 }
 
 // omniPersonProjectCandidates lists the projects an item for a person can

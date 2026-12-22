@@ -1,8 +1,6 @@
 package megamind
 
 import (
-	"time"
-
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -113,52 +111,4 @@ func omniWithLabelFields(app core.App, item, entry map[string]any, reader string
 		}
 	}
 	return item
-}
-
-// omniHeldForProjects lists, for the person who owns a session, the items
-// addressed to that person about a project in which none of their sessions
-// is live. They stay held in the person's inbox until a session opens in
-// that project; read returns them under "held" so every other session can
-// show the person a one-line notice without putting them in its context.
-func omniHeldForProjects(app core.App, owner string, now time.Time) []map[string]any {
-	if owner == "" {
-		return nil
-	}
-	p := dbx.Params{"person_owner": owner}
-	omniPersonPresenceParams(p, now)
-	noSession := func(row string) string {
-		return omniOwnerKnowsProjectSQL(row, "{:person_owner}") + " AND NOT EXISTS (SELECT 1 FROM mm_agents a WHERE a.owner = {:person_owner} AND " + omniPersonLive + " AND a.project = " + row + ".project)"
-	}
-	var rows []struct {
-		Kind    string `db:"kind"`
-		ID      string `db:"id"`
-		Project string `db:"project"`
-		Title   string `db:"title"`
-		From    string `db:"from_name"`
-	}
-	err := app.DB().NewQuery(`SELECT * FROM (
- SELECT 'request' AS kind, r.id AS id, r.project AS project, r.title AS title, r.from_owner_name AS from_name, r.created AS created FROM mm_requests r
-  WHERE r.to_kind = 'actor' AND r.to_value = {:person_owner} AND r.acked_at = '' AND r.board_state = '' AND r.status IN ('sent','accepted')
-  AND r.project NOT IN ('', 'unscoped') AND r.created > {:person_hold_cutoff} AND ` + noSession("r") + `
- UNION ALL
- SELECT 'message', m.id, m.project, '', m.from_owner_name, m.created FROM mm_messages m
-  WHERE m.to_kind = 'actor' AND m.to_value = {:person_owner} AND m.acked_at = '' AND ` + omniUnthreadedDirectSQL("m") + `
-  AND m.project NOT IN ('', 'unscoped') AND m.created > {:person_hold_cutoff} AND ` + noSession("m") + `
-) ORDER BY created DESC LIMIT 5`).Bind(p).All(&rows)
-	if err != nil {
-		app.Logger().Warn("omni held notices failed", "error", err)
-		return nil
-	}
-	out := make([]map[string]any, 0, len(rows))
-	for _, r := range rows {
-		item := map[string]any{"kind": r.Kind, "id": r.ID, "project_id": r.Project, "company": Tenant()}
-		if r.Title != "" {
-			item["title"] = r.Title
-		}
-		if r.From != "" {
-			item["author_name"] = r.From
-		}
-		out = append(out, item)
-	}
-	return out
 }

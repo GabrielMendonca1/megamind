@@ -168,7 +168,7 @@ func TestOmniChatAttachmentDownload(t *testing.T) {
 
 	// Expired pending files remain available only to the recipient, then
 	// expire normally once the recipient has taken the item.
-	message, err := a.app.FindRecordById("mm_chat_messages", id)
+	message, err := a.app.FindRecordById("items", id)
 	require.NoError(t, err)
 	stored := message.GetStringSlice("attachments")
 	require.Len(t, stored, 1)
@@ -188,12 +188,12 @@ func TestOmniChatAttachmentDownload(t *testing.T) {
 	batch := a.tool(t, enzoDevice, "read_inbox", map[string]any{"session_id": sessionTwo})
 	require.Len(t, batch["items"], 1)
 	a.tool(t, enzoDevice, "read_inbox", map[string]any{"session_id": sessionTwo, "cursor": batch["cursor"]})
-	_, err = a.app.DB().NewQuery("UPDATE mm_chat_messages SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(map[string]any{"id": id}).Execute()
+	_, err = a.app.DB().NewQuery("UPDATE items SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(map[string]any{"id": id}).Execute()
 	require.NoError(t, err)
 	require.Equal(t, 404, a.request("GET", path, enzoToken, nil).Code, "expired delivered files are unavailable even before the sweep")
 	megamind.OmniExpireForTest(a.app)
 
-	_, err = a.app.FindRecordById("mm_chat_messages", id)
+	_, err = megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 	require.Error(t, err)
 	// PB deletes the storage prefix of a deleted record in the background.
 	require.Eventually(t, func() bool {
@@ -310,12 +310,12 @@ func TestOmniChatAttachmentFilesRouteProtected(t *testing.T) {
 		map[string]string{"channel": "enzo", "body": "sigiloso"},
 		[]omniUploadFile{{field: "attachments", name: "segredo.pdf", mime: "application/pdf", data: []byte("%PDF-secret")}}), 200)
 	id := posted["message_id"].(string)
-	message, err := a.app.FindRecordById("mm_chat_messages", id)
+	message, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 	require.NoError(t, err)
 	stored := message.GetStringSlice("attachments")
 	require.Len(t, stored, 1)
 
-	filesPath := "/api/files/mm_chat_messages/" + id + "/" + stored[0]
+	filesPath := "/api/files/items/" + id + "/" + stored[0]
 	// No token, and even a valid PB auth token of a DM side: /api/files wants a
 	// file token for a protected field and never gets one here.
 	for _, token := range []string{"", a.token, enzoToken} {
@@ -344,7 +344,7 @@ func TestOmniChatAttachmentDuplicateNames(t *testing.T) {
 			{field: "attachments", name: "notas", mime: "text/plain", data: []byte("outra")},
 		}), 200)
 	id := posted["message_id"].(string)
-	message, err := a.app.FindRecordById("mm_chat_messages", id)
+	message, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 	require.NoError(t, err)
 	// The placeholder body of a multi-file post counts the files.
 	require.Equal(t, "\U0001F4CE 5 arquivos", message.GetString("body"))
@@ -381,7 +381,7 @@ func TestOmniChatAttachmentExpiryAllBatches(t *testing.T) {
 	ids = append(ids, textPost["message_id"].(string))
 
 	for _, id := range ids {
-		message, err := a.app.FindRecordById("mm_chat_messages", id)
+		message, err := a.app.FindRecordById("items", id)
 		require.NoError(t, err)
 		for _, name := range message.GetStringSlice("attachments") {
 			files = append(files, storedFile{message.BaseFilesPath() + "/" + name})
@@ -393,7 +393,7 @@ func TestOmniChatAttachmentExpiryAllBatches(t *testing.T) {
 	megamind.OmniExpireForTest(a.app)
 
 	for _, id := range ids {
-		_, err := a.app.FindRecordById("mm_chat_messages", id)
+		_, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
 		require.Error(t, err, id)
 	}
 	// PB deletes the storage prefix of a deleted record in the background.

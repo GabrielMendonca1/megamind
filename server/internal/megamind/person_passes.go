@@ -543,7 +543,7 @@ func personGuestConversations(e *core.RequestEvent, s omniScope) error {
 		"last_at":    "",
 		"preview":    "",
 	}
-	rows, err := s.app.FindRecordsByFilter("mm_chat_messages", "channel = {:c}", "-created,-id", 1, 0, dbx.Params{"c": ch})
+	rows, err := s.app.FindRecordsByFilter(omniItems, "place = {:c}", "-created,-id", 1, 0, dbx.Params{"c": ch})
 	if err == nil && len(rows) > 0 {
 		item["last_at"] = omniStamp(rows[0].GetDateTime("created").Time())
 		item["preview"] = rows[0].GetString("body")
@@ -568,7 +568,7 @@ func personGuestSend(e *core.RequestEvent, s omniScope, to, body, replyTo, reque
 			return errGuestExpired
 		}
 		if replyTo != "" {
-			parent, err := tx.FindFirstRecordByFilter("mm_chat_messages", "id = {:id} && channel = {:c}", dbx.Params{"id": replyTo, "c": channel})
+			parent, err := tx.FindFirstRecordByFilter(omniItems, "id = {:id} && place = {:c}", dbx.Params{"id": replyTo, "c": channel})
 			if errors.Is(err, sql.ErrNoRows) || parent == nil {
 				return omniFail("not_found")
 			}
@@ -577,44 +577,36 @@ func personGuestSend(e *core.RequestEvent, s omniScope, to, body, replyTo, reque
 			}
 		}
 		now := time.Now()
-		recent, err := tx.CountRecords("mm_chat_messages",
-			dbx.HashExp{"guest_pass": pass.Id},
-			dbx.NewExp("created > {:from}", dbx.Params{"from": omniDate(now.Add(-time.Minute))}),
-		)
-		if err != nil {
+		var recent int
+		if err := tx.DB().NewQuery("SELECT count(*) FROM items WHERE json_extract(data, '$.guest_pass') = {:g} AND created > {:from}").
+			Bind(dbx.Params{"g": pass.Id, "from": omniDate(now.Add(-time.Minute))}).Row(&recent); err != nil {
 			return err
 		}
 		if recent >= omniChatPostsPerMin {
 			return omniFail("rate_limited")
 		}
+		client := ""
 		if requestID != "" {
-			if existing, err := tx.FindFirstRecordByFilter("mm_chat_messages", "guest_pass = {:g} && request_id = {:rid}", dbx.Params{"g": pass.Id, "rid": requestID}); err == nil {
+			client = itemClient("guest:"+pass.Id, requestID)
+			if existing, err := itemByClient(tx, "", client); err == nil {
 				messageID = existing.Id
 				return nil
 			}
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_chat_messages")
+		r, err := itemNew(tx, itemMessage)
 		if err != nil {
 			return err
 		}
-		r := core.NewRecord(col)
-		r.Set("channel", channel)
-		r.Set("space", spaceID)
-		r.Set("author_kind", "human")
-		r.Set("author_name", pass.GetString("guest_name"))
-		r.Set("guest_pass", pass.Id)
+		r.Set("place", channel)
+		itemSetData(r, "author_kind", "human", "author_name", pass.GetString("guest_name"), "guest_pass", pass.Id, "mentions", []string{})
 		r.Set("body", body)
-		r.Set("mentions", []string{})
-		if replyTo != "" {
-			r.Set("reply_to", replyTo)
-		}
-		if requestID != "" {
-			r.Set("request_id", requestID)
-		}
+		r.Set("reply_to", replyTo)
+		r.Set("client_id", client)
 		r.Set("expires_at", now.Add(omniChatTTL))
 		if err := tx.Save(r); err != nil {
 			return err
 		}
+		omniChatEvents(tx, r, nil)
 		messageID = r.Id
 		return nil
 	})
@@ -670,53 +662,45 @@ func personGuestRequestCreate(e *core.RequestEvent, s omniScope, to, projectID, 
 		if projectID != "" && projectID != spaceProj {
 			return omniFail("forbidden")
 		}
-		if existing, err := tx.FindFirstRecordByFilter("mm_requests", "from_session = {:s} && request_id = {:r}", dbx.Params{"s": originSession, "r": requestID}); err == nil {
+		if existing, err := itemByClient(tx, "", itemClient(originSession, requestID)); err == nil && existing.GetString("kind") == itemAsk {
 			item = omniUserRequestItem(tx, existing, "")
 			return nil
 		}
-		recent, err := tx.CountRecords("mm_requests",
-			dbx.HashExp{"from_session": originSession},
-			dbx.NewExp("created > {:from}", dbx.Params{"from": omniDate(now.Add(-time.Minute))}),
-		)
-		if err != nil {
+		var recent, open int
+		if err := tx.DB().NewQuery("SELECT count(*) FROM items WHERE kind = 'ask' AND from_session = {:s} AND created > {:from}").
+			Bind(dbx.Params{"s": originSession, "from": omniDate(now.Add(-time.Minute))}).Row(&recent); err != nil {
 			return err
 		}
 		if recent >= omniChatPostsPerMin {
 			return omniFail("rate_limited")
 		}
-		open, err := tx.CountRecords("mm_requests", dbx.HashExp{"to_kind": "actor", "to_value": targetUser.Id},
-			dbx.In("status", "sent", "accepted", "in_progress"))
-		if err == nil && open >= omniOpenRequestLimit {
+		_ = tx.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", "actor", "v") + " AND m.state IN ('open','accepted','in_progress')").
+			Bind(dbx.Params{"v": targetUser.Id}).Row(&open)
+		if open >= omniOpenRequestLimit {
 			return omniFail("rate_limited")
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_requests")
+		r, err := itemNew(tx, itemAsk)
 		if err != nil {
 			return omniFail("upstream_unavailable")
 		}
-		r := core.NewRecord(col)
 		r.Set("from_session", originSession)
-		r.Set("from_owner_name", pass.GetString("guest_name"))
-		r.Set("from_label", pass.GetString("guest_name")+" (guest)")
-		r.Set("from_role", "guest")
-		r.Set("browser_origin", true)
-		r.Set("to_kind", "actor")
-		r.Set("to_value", targetUser.Id)
-		r.Set("to_owner", targetUser.Id)
+		itemSetData(r, "from_name", pass.GetString("guest_name"), "from_label", pass.GetString("guest_name")+" (guest)", "from_role", "guest",
+			"browser_origin", true, "space_id", allowedSpace, "ttl", int64(ttl.Seconds()))
+		itemSetAddress(r, "actor", targetUser.Id, targetUser.Id)
 		r.Set("project", spaceProj)
-		r.Set("space_id", allowedSpace)
 		r.Set("title", title)
 		r.Set("body", body)
-		r.Set("status", "sent")
-		r.Set("request_id", requestID)
+		r.Set("state", stateOpen)
+		r.Set("client_id", itemClient(originSession, requestID))
 		r.Set("expires_at", now.Add(ttl))
-		r.Set("updated_at", now)
+		r.Set("updated", now)
 		if f := omniAdmitPersonItem(tx, targetUser.Id, r); f != nil {
 			return f
 		}
 		if err := tx.Save(r); err != nil {
 			return err
 		}
-		if _, err := tx.DB().NewQuery(`INSERT INTO mm_person_ttl (kind,item,seconds) VALUES ('request',{:id},{:seconds})`).Bind(dbx.Params{"id": r.Id, "seconds": int64(ttl.Seconds())}).Execute(); err != nil {
+		if err := itemCreated(tx, r, now); err != nil {
 			return err
 		}
 		item = omniUserRequestItem(tx, r, "")

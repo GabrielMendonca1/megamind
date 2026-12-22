@@ -3,7 +3,6 @@
 package megamind_test
 
 import (
-	"github.com/henrygd/beszel/internal/megamind"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/henrygd/beszel/internal/megamind"
 
 	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/stretchr/testify/require"

@@ -118,17 +118,6 @@ export class Hub {
     return raw(method, `${this.base}/api/${this.tenant}${path}`, { bearer: opts.bearer, body: opts.body, headers });
   }
 
-  // Simulate the old app having read, but not acknowledged, a sent request.
-  async markPreviouslyDeliveredRequest(id: string) {
-    const saved = await raw("PATCH", `${this.base}/api/collections/mm_requests/records/${id}`, {
-      bearer: this.superToken,
-      body: { delivered_at: new Date().toISOString() },
-    });
-    if (saved.status !== 200 || !saved.json.delivered_at || saved.json.acked_at !== "" || saved.json.status !== "sent") {
-      throw new Error(`seed previously delivered request: ${saved.status} ${saved.text}`);
-    }
-  }
-
   async expireOperatorGrant(id: string) {
     const saved = await raw("PATCH", `${this.base}/api/collections/mm_operator_grants/records/${id}`, {
       bearer: this.superToken, body: { expires_at: "2000-01-01T00:00:00Z" },

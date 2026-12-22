@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
@@ -19,21 +21,13 @@ import (
 // rate limited per device.
 func (a *omniTestAPI) seedRequest(t *testing.T, fields map[string]any) *core.Record {
 	t.Helper()
-	col, err := a.app.FindCollectionByNameOrId("mm_requests")
-	require.NoError(t, err)
-	record := core.NewRecord(col)
-	record.Set("from_session", sessionOne)
-	record.Set("to_kind", "session")
-	record.Set("to_value", sessionTwo)
-	record.Set("title", "seeded")
-	record.Set("body", "seeded")
-	record.Set("status", "done")
-	record.Set("expires_at", time.Now().Add(time.Hour))
-	record.Set("updated_at", time.Now().Add(-time.Hour))
+	seed := map[string]any{"from_session": sessionOne, "to_kind": "session", "to_value": sessionTwo, "title": "seeded", "body": "seeded",
+		"status": "done", "expires_at": time.Now().Add(time.Hour), "updated_at": time.Now().Add(-time.Hour)}
 	for k, v := range fields {
-		record.Set(k, v)
+		seed[k] = v
 	}
-	require.NoError(t, a.app.Save(record))
+	record, err := megamind.SeedLegacyForTest(a.app, "mm_requests", seed)
+	require.NoError(t, err)
 	return record
 }
 
@@ -67,14 +61,13 @@ func TestOmniRequestUpdateRejectsExpiredBeforeCron(t *testing.T) {
 
 	created := a.tool(t, tokenOne, "delegate_task", map[string]any{
 		"session_id": sessionOne, "to": sessionTwo, "title": "About to expire", "body": "hurry", "request_id": requestIDOne})
-	record, err := a.app.FindRecordById("mm_requests", created["id"].(string))
+	record, err := megamind.LegacyRecordForTest(a.app, "mm_requests", created["id"].(string))
 	require.NoError(t, err)
-	record.Set("expires_at", time.Now().Add(-time.Minute))
-	require.NoError(t, a.app.Save(record))
+	require.NoError(t, megamind.SetLegacyFieldForTest(a.app, record.Id, "expires_at", time.Now().Add(-time.Minute)))
 
 	require.Equal(t, "conflict", a.toolError(t, tokenTwo, "reply_request", map[string]any{
 		"session_id": sessionTwo, "id": record.Id, "status": "accepted"}))
-	record, err = a.app.FindRecordById("mm_requests", record.Id)
+	record, err = megamind.LegacyRecordForTest(a.app, "mm_requests", record.Id)
 	require.NoError(t, err)
 	require.Equal(t, "expired", record.GetString("status"), "the update marks the deadline it found")
 }
@@ -118,7 +111,7 @@ func TestOmniConcurrentUpdateAndIdempotency(t *testing.T) {
 	for id := range unique {
 		require.NotContains(t, id, "error:")
 	}
-	count, err := a.app.CountRecords("mm_requests")
+	count, err := a.app.CountRecords("items", dbx.HashExp{"kind": "ask"})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, count)
 

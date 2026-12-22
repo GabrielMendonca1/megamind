@@ -176,14 +176,14 @@ type omniClaimRow struct {
 // omniLiveClaims loads the unreleased claims matching filter and marks the
 // ones whose session stopped heartbeating (or closed) as stale.
 func omniLiveClaims(app core.App, filter string, params dbx.Params, now time.Time) ([]omniClaimRow, error) {
-	rs, err := app.FindRecordsByFilter("mm_claims", "state = 'live' && ("+filter+")", "created_at", 500, 0, params)
+	rs, err := app.FindRecordsByFilter(omniItems, "kind = 'claim' && state = 'open' && ("+filter+")", "created", 500, 0, params)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]omniClaimRow, 0, len(rs))
 	cache := map[string]*core.Record{}
 	for _, r := range rs {
-		session := r.GetString("session")
+		session := r.GetString("assignee")
 		agent, ok := cache[session]
 		if !ok {
 			agent, _ = app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
@@ -201,16 +201,16 @@ func omniClaimItem(app core.App, row omniClaimRow, now time.Time, viewer string)
 	if row.stale {
 		state = "stale"
 	}
-	by := "@" + omniHandleOrName(app, r.GetString("owner"), r.GetString("owner_name"))
-	if label := r.GetString("label"); label != "" {
+	by := "@" + omniHandleOrName(app, r.GetString("from_person"), itemDataString(r, "from_name"))
+	if label := itemDataString(r, "from_label"); label != "" {
 		by += " / " + label
 	}
-	if omniPersonalSessionRow(row.agent) && viewer != "" && viewer == r.GetString("owner") && row.agent.GetString("cwd") != "" {
+	if omniPersonalSessionRow(row.agent) && viewer != "" && viewer == r.GetString("from_person") && row.agent.GetString("cwd") != "" {
 		by += " · " + row.agent.GetString("cwd") // the folder is the owner's to see
 	}
-	item := map[string]any{"id": r.Id, "area": r.GetString("area"), "mode": r.GetString("mode"), "by": by,
-		"session": omniRef(r.GetString("session")), "state": state, "since": omniV8Ago(r.GetDateTime("created_at").Time(), now)}
-	if task := r.GetString("task"); task != "" {
+	item := map[string]any{"id": r.Id, "area": itemDataString(r, "area"), "mode": itemDataString(r, "mode"), "by": by,
+		"session": omniRef(r.GetString("assignee")), "state": state, "since": omniV8Ago(r.GetDateTime("created").Time(), now)}
+	if task := r.GetString("title"); task != "" {
 		item["task"] = task
 	}
 	if row.agent != nil {
@@ -283,23 +283,23 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 		for _, area := range areas {
 			for _, row := range rows {
 				r := row.record
-				if r.GetString("session") == session || !omniAreasOverlap(area, r.GetString("area")) {
+				if r.GetString("assignee") == session || !omniAreasOverlap(area, itemDataString(r, "area")) {
 					continue
 				}
-				if repo != "" && r.GetString("repo_key") != "" && r.GetString("repo_key") != repo {
+				if repo != "" && itemDataString(r, "repo_key") != "" && itemDataString(r, "repo_key") != repo {
 					continue
 				}
 				if row.stale {
 					stale = append(stale, row)
 					continue
 				}
-				hits = append(hits, hit{area, r.GetString("area"), row})
+				hits = append(hits, hit{area, itemDataString(r, "area"), row})
 			}
 		}
 		if len(stale) > 0 && !takeover {
 			items := []string{}
 			for _, row := range stale {
-				items = append(items, fmt.Sprintf("%s (%s, last heartbeat %s)", row.record.GetString("area"), omniClaimItem(tx, row, now, s.user.Id)["by"], omniV8Ago(omniHeartbeat(row), now)))
+				items = append(items, fmt.Sprintf("%s (%s, last heartbeat %s)", itemDataString(row.record, "area"), omniClaimItem(tx, row, now, s.user.Id)["by"], omniV8Ago(omniHeartbeat(row), now)))
 			}
 			f := omniFailHint("claim_stale", "These claims are stale (no heartbeat for 10 minutes). Retry with takeover: true to take them over.")
 			f.Field, f.Candidates = "areas", items
@@ -307,10 +307,10 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 			return nil
 		}
 		for _, h := range hits {
-			if mode == "exclusive" || h.row.record.GetString("mode") == "exclusive" {
+			if mode == "exclusive" || itemDataString(h.row.record, "mode") == "exclusive" {
 				items := []string{}
 				for _, x := range hits {
-					items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)", x.theirs, omniClaimItem(tx, x.row, now, s.user.Id)["by"], x.row.record.GetString("mode"), omniOr(x.row.record.GetString("task"), "-"), omniV8Ago(omniHeartbeat(x.row), now)))
+					items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)", x.theirs, omniClaimItem(tx, x.row, now, s.user.Id)["by"], itemDataString(x.row.record, "mode"), omniOr(x.row.record.GetString("title"), "-"), omniV8Ago(omniHeartbeat(x.row), now)))
 				}
 				f := omniFailHint("area_claimed", "Pick areas outside these claims, claim mode shared, or ask the holder (send to their session) to release.")
 				f.Field, f.Candidates = "areas", items
@@ -319,36 +319,32 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 			}
 		}
 		for _, row := range stale {
-			row.record.Set("state", "taken_over")
-			row.record.Set("released_at", now)
+			// Taken over: the sender of the new claim ends the stale one.
+			row.record.Set("state", itemStateFromWire(itemClaim, "taken_over"))
+			row.record.Set("updated", now)
 			if err := tx.Save(row.record); err != nil {
 				return err
 			}
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_claims")
-		if err != nil {
-			return err
-		}
 		created = nil
 		for _, area := range areas {
-			r := core.NewRecord(col)
+			r, err := itemNew(tx, itemClaim)
+			if err != nil {
+				return err
+			}
+			itemFromSession(r, s, agent)
 			r.Set("project", project)
-			r.Set("repo_key", repo)
-			r.Set("task", task)
-			r.Set("session", session)
-			r.Set("owner", s.user.Id)
-			r.Set("owner_name", omniOwnerName(s.user))
-			r.Set("label", agent.GetString("label"))
-			r.Set("area_kind", omniAreaKind(area))
-			r.Set("area", area)
-			r.Set("mode", mode)
-			r.Set("state", "live")
-			r.Set("created_at", now)
+			r.Set("title", task)
+			r.Set("assignee", session)
+			r.Set("state", stateOpen)
+			r.Set("updated", now)
+			itemSetData(r, "repo_key", repo, "area_kind", omniAreaKind(area), "area", area, "mode", mode)
 			if err := tx.Save(r); err != nil {
 				return err
 			}
 			created = append(created, r)
 		}
+		eventsWake()
 		text := fmt.Sprintf("%s claims %s (%s)", omniOr(task, "work"), strings.Join(areas, ", "), mode)
 		if len(stale) > 0 {
 			text += fmt.Sprintf("; took over %d stale claim(s)", len(stale))
@@ -377,7 +373,7 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 	}
 	overlaps := []map[string]any{}
 	for _, h := range hits {
-		overlaps = append(overlaps, map[string]any{"area": h.mine, "with": h.theirs, "by": omniClaimItem(s.app, h.row, now, s.user.Id)["by"], "session": omniRef(h.row.record.GetString("session")), "task": h.row.record.GetString("task")})
+		overlaps = append(overlaps, map[string]any{"area": h.mine, "with": h.theirs, "by": omniClaimItem(s.app, h.row, now, s.user.Id)["by"], "session": omniRef(h.row.record.GetString("assignee")), "task": h.row.record.GetString("title")})
 	}
 	return map[string]any{"claims": claims, "overlaps": overlaps}, nil
 }
@@ -415,70 +411,67 @@ func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode stri
 	}
 	now := time.Now()
 	seen := map[string]bool{}
-	devices := []string{s.device.Id}
+	devices := []string{"d:" + s.device.Id}
 	verb := "claimed"
 	if refused {
 		verb = "tried to claim (refused: your claim is exclusive or theirs was)"
 	}
 	for _, row := range holders {
-		session := row.record.GetString("session")
+		session := row.record.GetString("assignee")
 		if seen[session] {
 			continue
 		}
 		seen[session] = true
 		body := fmt.Sprintf("[megamind] overlap in %s: @%s (session %s, task %s) %s %s (%s), overlapping your claim %s (task %s). Coordinate before editing; see status scope project.",
 			project, omniHandleOrName(s.app, s.user.Id, omniOwnerName(s.user)), omniRef(agent.GetString("session_id")), omniOr(task, "-"), verb,
-			strings.Join(areas, ", "), mode, row.record.GetString("area"), omniOr(row.record.GetString("task"), "-"))
+			strings.Join(areas, ", "), mode, itemDataString(row.record, "area"), omniOr(row.record.GetString("title"), "-"))
 		if err := omniNotice(s, agent, session, project, body, now); err != nil {
 			s.app.Logger().Warn("overlap notice failed", "error", err)
 		}
 		if row.agent != nil {
-			devices = append(devices, row.agent.GetString("device"))
+			devices = append(devices, "d:"+row.agent.GetString("device"))
 		}
 	}
-	if bus := omniEventsBus; bus != nil {
-		bus.publish(devices, omniEvent{"overlap", project})
-	}
+	omniHint(s.app, "overlap", project, devices...)
 }
 
 // omniNotice writes a hub notice into one session's inbox as a message from
 // the acting session.
 func omniNotice(s omniScope, from *core.Record, toSession, project, body string, now time.Time) error {
-	col, err := s.app.FindCollectionByNameOrId("mm_messages")
+	m, err := itemNew(s.app, itemMessage)
 	if err != nil {
 		return err
 	}
-	m := core.NewRecord(col)
-	m.Set("from_session", from.GetString("session_id"))
-	m.Set("from_device", s.device.Id)
-	m.Set("from_owner", s.user.Id)
-	m.Set("from_via", omniSenderVia(s.device))
-	m.Set("from_owner_name", omniOwnerName(s.user))
-	m.Set("from_label", from.GetString("label"))
-	m.Set("to_kind", "session")
-	m.Set("to_value", toSession)
+	itemFromSession(m, s, from)
+	itemSetAddress(m, "session", toSession, omniOwnerOfAddress(s.app, "session", toSession))
 	m.Set("project", project)
 	m.Set("body", omniV8Trunc(body, omniMessageBodyLimit/2))
-	m.Set("request_id", omniDerivedRequestID(s.device.Id, "notice:"+toSession, map[string]any{"body": body}, now))
+	m.Set("client_id", itemClient(from.GetString("session_id"), omniDerivedRequestID(s.device.Id, "notice:"+toSession, map[string]any{"body": body}, now)))
 	m.Set("expires_at", now.Add(omniMessageTTL))
-	return s.app.Save(m)
+	if err := s.app.Save(m); err != nil {
+		return err
+	}
+	return itemCreated(s.app, m, now)
 }
 
 // omniReleaseClaims releases the session's live claims (one task, or all).
 func omniReleaseClaims(s omniScope, session, task string, now time.Time) int {
-	filter, params := "session = {:s} && state = 'live'", dbx.Params{"s": session}
+	filter, params := "kind = 'claim' && state = 'open' && assignee = {:s}", dbx.Params{"s": session}
 	if task != "" {
-		filter += " && task = {:t}"
+		filter += " && title = {:t}"
 		params["t"] = task
 	}
-	rs, err := s.app.FindRecordsByFilter("mm_claims", filter, "", 500, 0, params)
+	rs, err := s.app.FindRecordsByFilter(omniItems, filter, "", 500, 0, params)
 	if err != nil {
 		return 0
 	}
 	for _, r := range rs {
-		r.Set("state", "released")
-		r.Set("released_at", now)
+		r.Set("state", itemStateFromWire(itemClaim, "released"))
+		r.Set("updated", now)
 		_ = s.app.Save(r)
+	}
+	if len(rs) > 0 {
+		eventsWake()
 	}
 	return len(rs)
 }

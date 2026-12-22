@@ -36,12 +36,14 @@ func TestPortedIntakeEligibilityAndFencing(t *testing.T) {
 	sent := a.send(t, sender, sessionOne, map[string]any{"to": "@target", "body": "Inbox election", "request_id": omniUUIDn(401)})
 	require.Equal(t, "queued", sent["delivery"].(map[string]any)["state"])
 	require.Equal(t, chatSessionEnzoOld, sent["delivery"].(map[string]any)["session_id"], "no eligible session: the old pinned one")
-	// A wake from before the recipient was persisted, on a historical session.
-	_, err := a.app.DB().NewQuery("UPDATE mm_chat_wakes SET recipient = '', explicit = false, session = {:session} WHERE message = {:m}").Bind(dbx.Params{"session": chatSessionEnzoOld, "m": sent["id"]}).Execute()
-	require.NoError(t, err)
+	// The old session lets go (unpinned): the newer eligible session is elected and offered it.
+	presence(chatSessionEnzoOld, map[string]any{"inbox_pin": false})
 	presence(chatSessionEnzoNew, map[string]any{"agent_protocol": "v7"})
 	first := a.inbox(t, receiver, chatSessionEnzoNew)
 	require.Equal(t, []any{"chat:" + sent["id"].(string)}, refsOf(pageItems(first)))
+	// Its offer lapses unread; the old session, pinned again, takes it.
+	_, err := a.app.DB().NewQuery("UPDATE receipts SET lease_until = '2000-01-01 00:00:00.000Z' WHERE item = {:m}").Bind(dbx.Params{"m": sent["id"]}).Execute()
+	require.NoError(t, err)
 	presence(chatSessionEnzoOld, map[string]any{"agent_protocol": "v7", "inbox_pin": true})
 	second := a.inbox(t, receiver, chatSessionEnzoOld)
 	require.Len(t, pageItems(second), 1)
@@ -70,7 +72,7 @@ func TestPortedIntakeSkipsRemovedAuthorAndOldSession(t *testing.T) {
 	require.NoError(t, err)
 	to := "device:" + target.GetString("device")
 	stale := a.send(t, removedDevice, chatSessionEnzoOld, map[string]any{"to": to, "body": "Removed sender work", "request_id": requestIDOne})
-	_, err = a.app.DB().NewQuery("UPDATE mm_messages SET created = '2020-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": strings.TrimPrefix(stale["id"].(string), "direct:")}).Execute()
+	_, err = a.app.DB().NewQuery("UPDATE items SET created = '2020-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": strings.TrimPrefix(stale["id"].(string), "direct:")}).Execute()
 	require.NoError(t, err)
 	removed.Set("role", "")
 	require.NoError(t, a.app.Save(removed))

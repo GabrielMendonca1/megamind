@@ -1,0 +1,155 @@
+//go:build testing
+
+package megamind_test
+
+// A fixture for the items migration test: an OLD hub database (main eb6e873)
+// with every kind of message-like row, written through the old tools.
+// Run with MEGAMIND_ITEMS_FIXTURE=<dir>; the data stays in <dir>.
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/henrygd/beszel/internal/megamind"
+	beszelTests "github.com/henrygd/beszel/internal/tests"
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/apis"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/stretchr/testify/require"
+)
+
+func TestItemsMigrationFixture(t *testing.T) {
+	dir := os.Getenv("MEGAMIND_ITEMS_FIXTURE")
+	if dir == "" {
+		t.Skip("MEGAMIND_ITEMS_FIXTURE not set")
+	}
+	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
+	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
+	t.Setenv("APP_URL", "https://mainframe.example")
+	omniProjectsFile(t, omniProjectsSample)
+	t.Cleanup(megamind.OmniSetContextPassSyncForTest(true))
+	t.Cleanup(megamind.OmniSetOrgSyncSyncForTest(true))
+	app, err := beszelTests.NewTestHub(t.TempDir())
+	require.NoError(t, err)
+	_ = app.StartHub()
+	router, err := apis.NewRouter(app)
+	require.NoError(t, err)
+	event := &core.ServeEvent{App: app, Router: router, Server: &http.Server{}}
+	require.NoError(t, app.OnServe().Trigger(event, func(e *core.ServeEvent) error {
+		mux, err := e.Router.BuildMux()
+		if err != nil {
+			return err
+		}
+		e.Server.Handler = mux
+		return nil
+	}))
+	user, err := beszelTests.CreateUserWithRole(app, "omni-user@example.com", "password123", "user")
+	require.NoError(t, err)
+	token, err := user.NewAuthToken()
+	require.NoError(t, err)
+	a := &omniTestAPI{app: app, mux: event.Server.Handler, user: user, token: token}
+
+	alice, _ := a.enroll(t)
+	bobUser, bobBrowser, bob := omniChatPartner(t, a, "bob@example.com", "bob", "Bob laptop")
+	_, _, carol := omniChatPartner(t, a, "carol@example.com", "carol", "Carol laptop")
+	s1, s2, s3, s4, s5 := omniUUIDn(1), omniUUIDn(2), omniUUIDn(3), omniUUIDn(4), omniUUIDn(5)
+	omniHello(t, a, alice, map[string]any{"session_id": s1, "project_id": "mainframe", "harness": "pi", "label": "Alice mainframe", "agent_protocol": "v7", "last_input_at": time.Now().UTC().Format(time.RFC3339)})
+	omniHello(t, a, bob, map[string]any{"session_id": s2, "project_id": "mainframe", "harness": "pi", "label": "Bob mainframe", "agent_protocol": "v7", "last_input_at": time.Now().UTC().Format(time.RFC3339)})
+	omniHello(t, a, bob, map[string]any{"session_id": s3, "project_id": "other", "harness": "pi", "label": "Bob other", "agent_protocol": "v7"})
+	omniHello(t, a, carol, map[string]any{"session_id": s5, "project_id": "mainframe", "harness": "pi", "label": "Carol mainframe", "agent_protocol": "v7"})
+	n := 100
+	next := func() string { n++; return omniUUIDn(n) }
+
+	// Direct messages: one read, one unread, one to a device, one to a person (a DM post).
+	read := a.send(t, alice, s1, map[string]any{"to": s2, "body": "read direct", "request_id": next()})
+	a.take(t, bob, s2)
+	unread := a.send(t, alice, s1, map[string]any{"to": s2, "body": "unread direct", "request_id": next()})
+	_ = unread
+	_ = read
+	a.send(t, alice, s1, map[string]any{"to": "@bob", "body": "unread DM to bob", "request_id": next(), "project": "mainframe"})
+	// Asks: open, accepted, done (answer unseen by the asker), cancelled, expired, to a person.
+	open := a.delegate(t, alice, s1, map[string]any{"to": s2, "title": "Open ask", "body": "please", "request_id": next()})
+	accepted := a.delegate(t, alice, s1, map[string]any{"to": s2, "title": "Accepted ask", "body": "please", "request_id": next()})
+	a.tool(t, bob, "reply_request", map[string]any{"session_id": s2, "id": accepted["id"], "status": "accepted"})
+	done := a.delegate(t, alice, s1, map[string]any{"to": s2, "title": "Done ask", "body": "2+2", "request_id": next()})
+	a.tool(t, bob, "reply_request", map[string]any{"session_id": s2, "id": done["id"], "status": "done", "result": "4"})
+	cancelled := a.delegate(t, alice, s1, map[string]any{"to": s2, "title": "Cancelled ask", "body": "never mind", "request_id": next()})
+	a.tool(t, alice, "reply_request", map[string]any{"session_id": s1, "id": cancelled["id"], "status": "cancelled"})
+	expired := a.delegate(t, alice, s1, map[string]any{"to": s2, "title": "Expired ask", "body": "late", "request_id": next()})
+	_, err = app.DB().NewQuery("UPDATE mm_requests SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = {:id}").Bind(dbx.Params{"id": expired["id"]}).Execute()
+	require.NoError(t, err)
+	megamind.OmniExpireForTest(app)
+	person := a.delegate(t, alice, s1, map[string]any{"to": "@bob", "title": "Ask for bob", "body": "person ask", "request_id": next(), "project": "mainframe"})
+	_ = open
+	_ = person
+	// Bob's session reads its page without the receipt: offers and leases stay open.
+	a.inbox(t, bob, s2)
+	// An ask from the App (the person route).
+	omniUserRequestCreate(t, a, bob, s2, "@omni-user", 7)
+	_ = bobBrowser
+	// Channel posts: a mention with a project, a post with a file, a DM with a file.
+	a.send(t, alice, s1, map[string]any{"to": "#omni", "body": "@bob look at the deploy", "request_id": next()})
+	resp := a.multipart(t, "/api/omni/chat", a.token, map[string]string{"channel": "omni", "body": "a file"}, []omniUploadFile{{"attachments", "notes.txt", "text/plain", []byte("hello file")}})
+	require.Equal(t, 200, resp.Code, resp.Body.String())
+	resp = a.multipart(t, "/api/omni/chat", a.token, map[string]string{"channel": "bob", "body": "dm with file"}, []omniUploadFile{{"attachments", "dm.txt", "text/plain", []byte("hello dm")}})
+	require.Equal(t, 200, resp.Code, resp.Body.String())
+	_ = bobUser
+	// Claims and notes; a handoff from bye.
+	a.tool(t, alice, "claim_area", map[string]any{"session_id": s1, "areas": []any{"server/auth/"}, "task": "auth"})
+	a.tool(t, alice, "claim_area", map[string]any{"session_id": s1, "areas": []any{"docs/"}, "task": "docs"})
+	a.tool(t, alice, "release_area", map[string]any{"session_id": s1, "task": "docs"})
+	a.tool(t, alice, "post_note", map[string]any{"session_id": s1, "kind": "decision", "text": "Use items"})
+	// A session that ends with an unread message (rehome after the hour).
+	omniHello(t, a, bob, map[string]any{"session_id": s4, "project_id": "mainframe", "harness": "pi", "label": "Bob ending", "agent_protocol": "v7"})
+	a.send(t, alice, s1, map[string]any{"to": s4, "body": "for the ending session", "request_id": next()})
+	a.tool(t, bob, "bye", map[string]any{"session_id": s4, "summary": "leaving"})
+	// Old rows nothing writes any more: an approval, a v7 board task, a private-room post on the group channel.
+	approvals, err := app.FindCollectionByNameOrId("mm_approvals")
+	require.NoError(t, err)
+	ap := core.NewRecord(approvals)
+	ap.Set("session", s1)
+	ap.Set("owner", user.Id)
+	ap.Set("action", "push")
+	ap.Set("summary", "legacy approval")
+	ap.Set("status", "approved")
+	ap.Set("request_id", next())
+	ap.Set("expires_at", time.Now().Add(time.Hour))
+	require.NoError(t, app.Save(ap))
+	requests, err := app.FindCollectionByNameOrId("mm_requests")
+	require.NoError(t, err)
+	task := core.NewRecord(requests)
+	task.Set("from_session", s1)
+	task.Set("to_kind", "actor")
+	task.Set("to_value", "unassigned")
+	task.Set("title", "v7 task")
+	task.Set("body", "board task")
+	task.Set("status", "sent")
+	task.Set("board_state", "open")
+	task.Set("request_id", next())
+	task.Set("expires_at", time.Now().Add(time.Hour))
+	task.Set("updated_at", time.Now())
+	require.NoError(t, app.Save(task))
+	require.NoError(t, megamind.EnsurePrivateRoomForTest(app, megamind.SmokeRoom, user.Email()))
+	chats, err := app.FindCollectionByNameOrId("mm_chat_messages")
+	require.NoError(t, err)
+	private := core.NewRecord(chats)
+	private.Set("channel", "omni")
+	private.Set("room_id", megamind.SmokeRoom)
+	private.Set("author", user.Id)
+	private.Set("author_kind", "agent")
+	private.Set("author_name", "omni-user")
+	private.Set("body", "private room post on the group channel")
+	private.Set("expires_at", time.Now().Add(time.Hour))
+	require.NoError(t, app.Save(private))
+	// The whole DB on disk, then stop without deleting it.
+	_, _ = app.DB().NewQuery("PRAGMA wal_checkpoint(TRUNCATE)").Execute()
+	require.NoError(t, os.CopyFS(dir, os.DirFS(app.DataDir())))
+	tokens, _ := json.Marshal(map[string]any{"alice": alice, "bob": bob, "carol": carol, "s1": s1, "s2": s2, "s3": s3, "s4": s4, "s5": s5,
+		"open": open["id"], "accepted": accepted["id"], "done": done["id"], "cancelled": cancelled["id"], "expired": expired["id"], "person": person["id"],
+		"unread": unread["id"], "read": read["id"], "private": private.Id, "task": task.Id})
+	require.NoError(t, os.WriteFile(dir+"/fixture.json", tokens, 0o644))
+	t.Logf("fixture in %s (from %s)", dir, app.DataDir())
+}

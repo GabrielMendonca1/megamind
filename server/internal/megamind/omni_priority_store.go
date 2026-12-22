@@ -130,6 +130,8 @@ func omniSavePriorityContext(app core.App, id string, result omniProjectContext,
 			if err = tx.Save(r); err != nil {
 				return err
 			}
+			// Shared project data: every connected device stream gets the hint.
+			omniHint(tx, "priority", r.Id, "*")
 		}
 		return nil
 	})

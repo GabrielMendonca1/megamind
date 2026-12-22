@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,7 +68,7 @@ func TestOmniPersonRequestGoesToProjectSession(t *testing.T) {
 	// a finance session, never the latest input elsewhere.
 	finance := a.tool(t, bernardo, "delegate_task", map[string]any{"session_id": sessionOne, "to": "actor:pb:" + gab.Id, "project": "finance", "title": "Quick question", "body": "?", "request_id": requestIDTwo})
 	require.Empty(t, read(chatSessionEnzoNew)["items"])
-	pending, err := a.app.FindRecordById("mm_requests", finance["id"].(string))
+	pending, err := megamind.LegacyRecordForTest(a.app, "mm_requests", finance["id"].(string))
 	require.NoError(t, err)
 	require.Equal(t, "finance", pending.GetString("project"))
 	require.True(t, pending.GetDateTime("acked_at").IsZero())

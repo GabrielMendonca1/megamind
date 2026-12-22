@@ -192,15 +192,6 @@ func omniChatAttachmentItems(r *core.Record) []map[string]any {
 	return out
 }
 
-// omniChatCanRead applies the read rule of mm_chat_messages in Go: the group
-// channel is open to every partner, a DM only to its two sides.
-func omniChatCanRead(message *core.Record, userID string) bool {
-	if message.GetString("channel") == omniChatChannel() {
-		return true
-	}
-	return userID != "" && (message.GetString("member_a") == userID || message.GetString("member_b") == userID)
-}
-
 // GET /api/omni/chat/{message_id}/attachments/{name} — the file of a message
 // the caller may read. Both principals of the chat are accepted: a PB user
 // (browser) and a device credential (agent).
@@ -213,8 +204,8 @@ func omniChatAttachmentRoute(e *core.RequestEvent) error {
 	if !omniRecordID.MatchString(id) {
 		return omniError(e, "invalid_request")
 	}
-	message, err := e.App.FindRecordById("mm_chat_messages", id)
-	if err != nil {
+	message, err := itemFind(e.App, id)
+	if err != nil || message.GetString("place") == "" {
 		return omniError(e, "not_found")
 	}
 	if !omniChatMessageVisible(e.App, message, user.Id) {
@@ -222,13 +213,13 @@ func omniChatAttachmentRoute(e *core.RequestEvent) error {
 	}
 	if omniExpired(message, "expires_at") {
 		var pending bool
-		err := e.App.DB().NewQuery(`SELECT EXISTS (SELECT 1 FROM mm_chat_wakes
-    WHERE message = {:id} AND recipient = {:owner} AND acked_at = '' AND delivered_at = '')`).
+		err := e.App.DB().NewQuery(`SELECT EXISTS (SELECT 1 FROM receipts
+    WHERE item = {:id} AND person = {:owner} AND read_at = '' AND delivered_at = '')`).
 			Bind(dbx.Params{"id": id, "owner": user.Id}).Row(&pending)
 		if err != nil {
 			return omniError(e, "upstream_unavailable")
 		}
-		if message.GetString("channel") == omniChatChannel() || !pending || !message.GetDateTime("created").Time().After(time.Now().Add(-omniPersonMaxHold)) {
+		if message.GetString("place") == omniChatChannel() || !pending || !message.GetDateTime("created").Time().After(time.Now().Add(-omniPersonMaxHold)) {
 			return omniError(e, "not_found")
 		}
 	}
@@ -335,42 +326,4 @@ func omniChatReader(e *core.RequestEvent) (*core.Record, *omniFailure) {
 		return user, nil
 	}
 	return omniBrowserUser(e)
-}
-
-// omniChatWithFilesFilter selects the messages that actually carry files. An
-// empty file field is stored as the JSON array "[]", and a filter comparing it
-// to an empty string matched every text message too, so the length decides.
-const omniChatWithFilesFilter = "attachments:length > 0"
-
-// omniChatExpireBatch is a variable only so a test can prove the sweep drains
-// more than one page.
-var omniChatExpireBatch = 200
-
-// omniChatExpireAttachments deletes the expired messages that carry files
-// through the record API, so their stored files go with them; the plain text
-// messages are still swept by the bulk delete of omniChatExpire. It drains
-// every batch, so a day with more than one page of files is fully cleaned and
-// the bulk delete that follows never orphans a stored file.
-func omniChatExpireAttachments(app core.App) {
-	batch := omniChatExpireBatch
-	now := time.Now()
-	for {
-		var expired []*core.Record
-		err := app.RecordQuery("mm_chat_messages").Where(dbx.NewExp("json_array_length(attachments) > 0 AND "+omniChatExpirySQL, dbx.Params{"now": omniDate(now), "channel": omniChatChannel(), "hold_cutoff": omniDate(now.Add(-omniPersonMaxHold))})).OrderBy("expires_at").Limit(int64(batch)).All(&expired)
-		if err != nil || len(expired) == 0 {
-			return
-		}
-		deleted := 0
-		for _, message := range expired {
-			if err := app.Delete(message); err != nil {
-				app.Logger().Warn("omni chat attachment expiry failed", "message", message.Id, "error", err.Error())
-				continue
-			}
-			deleted++
-		}
-		// Nothing moved: the next page would be the same records.
-		if deleted == 0 || len(expired) < batch {
-			return
-		}
-	}
 }

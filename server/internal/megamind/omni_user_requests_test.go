@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
@@ -79,7 +80,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	require.Equal(t, "agent", deviceFrom["kind"])
 	require.Equal(t, "omni-user", deviceFrom["handle"])
 	require.NotContains(t, deviceFrom, "session_id")
-	count, err := a.app.CountRecords("mm_handoffs")
+	count, err := a.app.CountRecords("items", dbx.HashExp{"kind": "handoff"})
 	require.NoError(t, err)
 	require.Zero(t, count)
 	omniJSON(t, a.request("POST", path, a.token, map[string]any{"status": "failed"}), 409)
@@ -96,10 +97,7 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	foreignPath := "/api/omni/me/requests/" + foreign["id"].(string) + "/reply"
 	omniJSON(t, a.request("POST", foreignPath, a.token, map[string]any{"status": "accepted"}), 403)
 	omniJSON(t, a.request("POST", foreignPath, otherToken, map[string]any{"status": "declined", "result": "Not available"}), 200)
-	legacy, err := a.app.FindRecordById("mm_requests", foreign["id"].(string))
-	require.NoError(t, err)
-	legacy.Set("reply_via", "")
-	require.NoError(t, a.app.Save(legacy))
+	require.NoError(t, megamind.SetLegacyFieldForTest(a.app, foreign["id"].(string), "reply_via", ""))
 	foreignItems := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	found := false
 	for _, item := range foreignItems {
@@ -121,14 +119,6 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 		}
 	}
 	require.True(t, listedLegacy)
-	// When the re-read misses (row changed or gone), the reply keeps the
-	// legacy human attribution instead of defaulting to agent.
-	missing := megamind.OmniInboxItemForTest(a.app, map[string]any{"kind": "request_update", "id": "missingrequest1",
-		"status": "done", "handled_by": a.user.Id, "handled_by_name": "omni-user", "result": "Done in the browser"}, sessionOne)
-	require.Equal(t, "human", missing["from"].(map[string]any)["kind"])
-	stale := megamind.OmniInboxItemForTest(a.app, map[string]any{"kind": "request_update", "id": id,
-		"status": "accepted", "handled_by": a.user.Id, "handled_by_name": "omni-user"}, sessionOne)
-	require.Equal(t, "human", stale["from"].(map[string]any)["kind"])
 	adminRequest := omniUserRequestCreate(t, a, source, sessionOne, sessionTwo, 3)
 	adminPath := "/api/omni/me/requests/" + adminRequest["id"].(string) + "/reply"
 	for _, status := range []string{"accepted", "in_progress", "failed"} {
@@ -161,56 +151,13 @@ func TestOmniUserRequestReplyConcurrencyAndExpiry(t *testing.T) {
 	wg.Wait()
 	require.ElementsMatch(t, []int{200, 409}, codes)
 	expired := omniUserRequestCreate(t, a, source, sessionOne, sessionTwo, 2)
-	r, err := a.app.FindRecordById("mm_requests", expired["id"].(string))
+	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", expired["id"].(string))
 	require.NoError(t, err)
-	r.Set("expires_at", time.Now().Add(-time.Minute))
-	require.NoError(t, a.app.Save(r))
+	require.NoError(t, megamind.SetLegacyFieldForTest(a.app, r.Id, "expires_at", time.Now().Add(-time.Minute)))
 	omniJSON(t, a.request("POST", "/api/omni/me/requests/"+r.Id+"/reply", a.token, map[string]any{"status": "accepted"}), 409)
-	r, err = a.app.FindRecordById("mm_requests", r.Id)
+	r, err = megamind.LegacyRecordForTest(a.app, "mm_requests", r.Id)
 	require.NoError(t, err)
 	require.Equal(t, "expired", r.GetString("status"))
-}
-
-func TestOmniUserRequestsMigration(t *testing.T) {
-	a, source, _, device := omniUserRequestsSetup(t)
-	ids := []string{}
-	for i, to := range []string{sessionTwo, "device:" + device, "actor:pb:" + a.user.Id} {
-		ids = append(ids, omniUserRequestCreate(t, a, source, sessionOne, to, i+1)["id"].(string))
-	}
-	orphan := omniUserRequestCreate(t, a, source, sessionOne, sessionTwo, 4)["id"].(string)
-	_, err := a.app.DB().NewQuery("UPDATE mm_requests SET to_value = 'missing-session' WHERE id = {:id}").Bind(map[string]any{"id": orphan}).Execute()
-	require.NoError(t, err)
-	var migration *core.Migration
-	for _, m := range core.AppMigrations.Items() {
-		if m.File == "omni_megamind_requests_to_owner.go" {
-			migration = m
-		}
-	}
-	require.NotNil(t, migration)
-	require.NoError(t, a.app.RunInTransaction(migration.Down))
-	col, err := a.app.FindCollectionByNameOrId("mm_requests")
-	require.NoError(t, err)
-	for _, field := range []string{"to_owner", "handled_by", "handled_by_name"} {
-		require.Nil(t, col.Fields.GetByName(field))
-	}
-	require.NoError(t, a.app.RunInTransaction(migration.Up))
-	require.NoError(t, a.app.RunInTransaction(migration.Up))
-	for _, id := range ids {
-		r, err := a.app.FindRecordById("mm_requests", id)
-		require.NoError(t, err)
-		require.Equal(t, a.user.Id, r.GetString("to_owner"))
-	}
-	r, err := a.app.FindRecordById("mm_requests", orphan)
-	require.NoError(t, err)
-	require.Empty(t, r.GetString("to_owner"))
-	// Backfill reruns never overwrite the owner persisted before a session purge.
-	agent, err := a.app.FindFirstRecordByData("mm_agents", "session_id", sessionTwo)
-	require.NoError(t, err)
-	require.NoError(t, a.app.Delete(agent))
-	require.NoError(t, a.app.RunInTransaction(migration.Up))
-	r, err = a.app.FindRecordById("mm_requests", ids[0])
-	require.NoError(t, err)
-	require.Equal(t, a.user.Id, r.GetString("to_owner"))
 }
 
 func TestOmniUserRequestsWakeOtherMac(t *testing.T) {
@@ -297,13 +244,13 @@ func TestOmniUserRequestReplyRevalidatesTransaction(t *testing.T) {
 			}
 			for _, device := range identities {
 				require.NoError(t, a.app.RunInTransaction(func(tx core.App) error {
-					r, err := tx.FindRecordById("mm_requests", created["id"].(string))
+					r, err := tx.FindRecordById("items", created["id"].(string))
 					require.NoError(t, err)
 					require.Equal(t, expected, megamind.OmniUserRequestTransitionForTest(tx, r, staleUser, device))
 					return nil
 				}))
 			}
-			r, err := a.app.FindRecordById("mm_requests", created["id"].(string))
+			r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", created["id"].(string))
 			require.NoError(t, err)
 			require.Equal(t, "sent", r.GetString("status"))
 			require.Empty(t, r.GetString("handled_by"))

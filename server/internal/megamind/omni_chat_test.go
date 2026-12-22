@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/henrygd/beszel/internal/megamind"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -151,29 +152,16 @@ func TestOmniChatBrowserSurface(t *testing.T) {
 	outsiderToken, err := outsider.NewAuthToken()
 	require.NoError(t, err)
 
-	mine, theirs, other := omniRealtime(t, a, a.token), omniRealtime(t, a, enzoToken), omniRealtime(t, a, outsiderToken)
 	group := omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{
 		"channel": "omni", "body": "bom dia"}), 200)
 	dm := omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{
 		"channel": "enzo", "body": "te mandei o link"}), 200)
 	require.Equal(t, "dm:"+min(a.user.Id, enzo.Id)+":"+max(a.user.Id, enzo.Id), dm["channel"])
 
-	// Realtime honours the collection rule: both sides of the DM get it, a
-	// third partner only ever sees the group channel.
-	want := []string{"omni", dm["channel"].(string)}
-	require.Eventually(t, func() bool { return len(omniRealtimeChannels(t, mine)) == 2 }, 3*time.Second, 10*time.Millisecond)
-	require.Equal(t, want, omniRealtimeChannels(t, mine))
-	require.Eventually(t, func() bool { return len(omniRealtimeChannels(t, theirs)) == 2 }, 3*time.Second, 10*time.Millisecond)
-	require.Equal(t, want, omniRealtimeChannels(t, theirs))
-	require.Equal(t, []string{"omni"}, omniRealtimeChannels(t, other))
-
-	// The collection API lists a channel oldest first, filtered by channel.
-	listed := omniJSON(t, a.request("GET", "/api/collections/mm_chat_messages/records?sort=created&filter="+
-		url.QueryEscape(`channel="`+dm["channel"].(string)+`"`), enzoToken, nil), 200)
-	require.EqualValues(t, 1, listed["totalItems"])
-	require.Equal(t, group["message_id"], omniJSON(t, a.request("GET",
-		"/api/collections/mm_chat_messages/records?sort=created&filter="+url.QueryEscape(`channel="omni"`),
-		outsiderToken, nil), 200)["items"].([]any)[0].(map[string]any)["id"])
+	// Posts are not served by the raw collection API nor its realtime: the
+	// App reads them through mm (/person/*), the agents through read_inbox.
+	require.Equal(t, 403, a.request("GET", "/api/collections/items/records", enzoToken, nil).Code)
+	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+group["message_id"].(string), outsiderToken, nil).Code)
 
 	// The channel directory: the group plus one DM per partner, most recent
 	// conversation first, with the partner identity the users collection hides.
@@ -248,18 +236,6 @@ func TestOmniChatReservedHandles(t *testing.T) {
 	require.NoError(t, a.app.Save(fresh))
 }
 
-// omniRunMigration re-applies one registered migration against the test app.
-func omniRunMigration(t *testing.T, a *omniTestAPI, file string) {
-	t.Helper()
-	for _, migration := range core.AppMigrations.Items() {
-		if migration.File == file {
-			require.NoError(t, migration.Up(a.app), file)
-			return
-		}
-	}
-	t.Fatalf("migration %s is not registered", file)
-}
-
 func TestOmniChatChannelsDeviceOwnerScope(t *testing.T) {
 	a := newOmniTestAPI(t)
 	device, _ := a.enroll(t)
@@ -286,7 +262,7 @@ func TestOmniChatUserMentions(t *testing.T) {
 	post := func(token, channel, body string, at time.Time) string {
 		payload := omniJSON(t, a.request("POST", "/api/omni/chat", token, map[string]any{"channel": channel, "body": body}), 200)
 		id := payload["message_id"].(string)
-		_, err := a.app.DB().NewQuery("UPDATE mm_chat_messages SET created = {:at} WHERE id = {:id}").
+		_, err := a.app.DB().NewQuery("UPDATE items SET created = {:at} WHERE id = {:id}").
 			Bind(dbx.Params{"at": at.UTC().Format("2006-01-02 15:04:05.000Z"), "id": id}).Execute()
 		require.NoError(t, err)
 		return id
@@ -302,7 +278,7 @@ func TestOmniChatUserMentions(t *testing.T) {
 	post(enzoToken, "omni", "no mentions", at.Add(6*time.Second))
 	// A record that stores the canonical suffix is also readable.
 	canonical := post(enzoToken, "omni", "@omni-user-pi canonical", at.Add(7*time.Second))
-	_, err := a.app.DB().NewQuery(`UPDATE mm_chat_messages SET mentions = '["omni-user-pi"]' WHERE id = {:id}`).
+	_, err := a.app.DB().NewQuery(`UPDATE items SET data = json_set(data, '$.mentions', json('["omni-user-pi"]')) WHERE id = {:id}`).
 		Bind(dbx.Params{"id": canonical}).Execute()
 	require.NoError(t, err)
 	// Same instant: insertion order is the stable tie-break, so no message
@@ -430,7 +406,7 @@ func TestPersonSpaceMembership(t *testing.T) {
 	sent := call("POST", "/messages", owner, post, 200)
 	call("GET", history, other, nil, 403)
 	// The old PocketBase list/view paths must not expose space posts.
-	require.Equal(t, 404, a.request("GET", "/api/collections/mm_chat_messages/records/"+sent["message_id"].(string), enzoBrowser, nil).Code)
+	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+sent["message_id"].(string), enzoBrowser, nil).Code)
 	call("POST", space+"/join", other, nil, 200)
 	a.tool(t, other, "hello", map[string]any{"session_id": chatSessionEnzoOld, "project_id": "catalog-test", "harness": "pi", "label": "Catalog test session"})
 	agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": chatSessionEnzoOld})
@@ -461,7 +437,7 @@ func TestPersonSpaceMembership(t *testing.T) {
 	require.NoError(t, a.app.Save(p))
 	call("DELETE", space, owner, nil, 200)
 	call("GET", space, owner, nil, 404)
-	_, err = a.app.FindRecordById("mm_chat_messages", sent["message_id"].(string))
+	_, err = megamind.LegacyRecordForTest(a.app, "mm_chat_messages", sent["message_id"].(string))
 	require.Error(t, err)
 }
 
@@ -575,7 +551,7 @@ func TestPersonChatV2(t *testing.T) {
 	replied := omniJSON(t, a.request("POST", "/api/omni/me/requests/"+reqID+"/reply", other, map[string]any{"status": "done", "result": "Revisado e aprovado."}), 200)
 	require.Equal(t, "done", replied["status"])
 	require.Equal(t, "Revisado e aprovado.", replied["result"])
-	rec, err := a.app.FindRecordById("mm_requests", reqID)
+	rec, err := megamind.LegacyRecordForTest(a.app, "mm_requests", reqID)
 	require.NoError(t, err)
 	require.False(t, rec.GetDateTime("acked_at").IsZero())
 
