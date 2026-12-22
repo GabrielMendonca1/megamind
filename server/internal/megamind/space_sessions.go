@@ -98,9 +98,6 @@ func spaceMember(space *core.Record, user string) bool {
 // hidden or foreign Space and a non-member all answer not_member, so the
 // reason does not reveal which Spaces exist.
 func spaceForSession(s omniScope, id string) (*core.Record, *omniFailure) {
-	if s.guestPass != nil || s.user == nil {
-		return nil, spaceFailure("space_forbidden", "guest")
-	}
 	space, f := spaceRecord(s.app, id)
 	if f != nil {
 		if f.Code == "not_found" {
@@ -141,9 +138,6 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 	id, f := spaceSessionTarget(s.app, raw.(string))
 	if f != nil {
 		return "", "", f
-	}
-	if s.guestPass != nil {
-		return "", "", spaceFailure("space_forbidden", "guest")
 	}
 	if agent != nil {
 		if agent.GetBool("space_detached") {

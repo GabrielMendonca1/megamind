@@ -77,7 +77,6 @@ type doctorCompany struct {
 	Command  string `json:"command,omitempty"`
 	Enrolled bool   `json:"enrolled"`
 	Stream   string `json:"stream,omitempty"`
-	Pass     bool   `json:"pass,omitempty"`
 	// Reason is a short code for a failure (e.g. not_a_member); Detail is
 	// mm's technical cause (route, HTTP status, hub code).
 	Reason string `json:"reason,omitempty"`
@@ -287,7 +286,7 @@ func classify(c engine.CompanyView, daemonUp bool, streams map[string]string) do
 	if stream == "" && streams != nil {
 		stream = streams[c.Slug]
 	}
-	d := doctorCompany{Slug: c.Slug, Name: c.Name, Enrolled: c.Enrolled, Stream: stream, Pass: c.ExpiresAt != nil, Detail: c.SyncError}
+	d := doctorCompany{Slug: c.Slug, Name: c.Name, Enrolled: c.Enrolled, Stream: stream, Detail: c.SyncError}
 	if d.Name == "" {
 		d.Name = c.Slug
 	}

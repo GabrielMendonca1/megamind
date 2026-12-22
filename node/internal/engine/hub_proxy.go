@@ -203,14 +203,9 @@ func (p *HubProxy) ContainsBearer(data []byte) bool { return bytes.Contains(data
 // across chunks is still found.
 func (p *HubProxy) BearerOverlap() int { return max(len(p.bearer)-1, 0) }
 
-// PersonLease pins a read without an explicit account to the current sign-in,
-// or resolves an active Space Pass joined on this machine (even without a Site).
-// Mutations require the desktop's Megamind-Account header at the API boundary
-// unless the target slug is a guest Space Pass.
+// PersonLease pins a read without an explicit account to the current sign-in.
+// Mutations require the desktop's Megamind-Account header at the API boundary.
 func (e *Engine) PersonLease(ctx context.Context, account, slug string) (*HubProxy, error) {
-	if e.IsGuestPass(slug) {
-		return e.openPassProxy(ctx, slug)
-	}
 	if account == "" {
 		e.mu.Lock()
 		account = e.st.Active

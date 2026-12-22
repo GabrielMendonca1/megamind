@@ -26,7 +26,6 @@ must be this tenant. On every hello that carries it the hub checks:
 | Check | Failure |
 | --- | --- |
 | Space exists and is visible, caller (account of the device) is its owner or a member | `space_forbidden`, `detail.reason = not_member` (also for another company or a missing Space) |
-| Caller is not a guest (Space Pass) | `space_forbidden`, `reason = guest` (guest credentials cannot reach MCP at all) |
 | Space project == the hello's `project_id` | `space_forbidden`, `reason = project_mismatch` |
 | Session not linked to another Space | `space_locked` (no workaround: start a new session) |
 
@@ -62,7 +61,7 @@ sessions linked exactly to the Space whose owner is still a member. `goal` and
 
 ### Person API
 
-- `GET /person/spaces/{id}`: members (never guests or non-members) also get
+- `GET /person/spaces/{id}`: members (never non-members) also get
   `sessions` in the format above.
 - `GET /person/spaces` and `/spaces/{id}`: `members[].agents` lists only the
   sessions linked exactly to that Space; session `note` is blank for viewers
@@ -70,8 +69,8 @@ sessions linked exactly to the Space whose owner is still a member. `goal` and
 - `Megamind-Person-Features` includes `space_sessions_v1`.
 - Person streams (`GET /events` of the Desktop) get the hint
   `{kind: "space_work_updated", id: <space_id>}` for members when work changes.
-- Nothing is added to `list_sessions`, `read_board`, `list_sessions`, other views, Space Pass
-  views or transcripts.
+- Nothing is added to `list_sessions`, `read_board`, `list_sessions`, other views or
+  transcripts.
 
 ## mm (`node/`)
 
@@ -88,7 +87,7 @@ sessions linked exactly to the Space whose owner is still a member. `goal` and
   - `rejected`, `reason` one of `invalid_space`, `account_mismatch` (company not
     connected for the signed-in account), `project_mismatch` (the session's
     folder is not mapped to that company, or another project), `not_member`,
-    `guest`, `space_locked`, `unsupported` (hub without the feature);
+    `space_locked`, `unsupported` (hub without the feature);
   - `none` (no hint).
   Rejected is final for the session. mm never remaps a hint.
 - `GET /v1/sessions/{id}/space` returns that object; `GET /v1/sessions/{id}`

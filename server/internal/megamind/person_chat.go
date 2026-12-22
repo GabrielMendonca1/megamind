@@ -13,7 +13,7 @@ import (
 	"github.com/pocketbase/pocketbase/tools/router"
 )
 
-const personFeaturesHeader = "group_post,people_presence,space_branch_agents,person_requests,dm_asks,one_step_reply,space_pass"
+const personFeaturesHeader = "group_post,people_presence,space_branch_agents,person_requests,dm_asks,one_step_reply"
 
 // These endpoints never resolve a caller session, even implicitly.
 func personRoute(fn func(*core.RequestEvent, omniScope) error) func(*core.RequestEvent) error {
@@ -24,11 +24,6 @@ func personRoute(fn func(*core.RequestEvent, omniScope) error) func(*core.Reques
 			features += "," + spaceSessionsFeature
 		}
 		e.Response.Header().Set("Megamind-Person-Features", features)
-		if pass, handled, err := personSpacePassAuth(e); handled {
-			return err
-		} else if pass != nil {
-			return fn(e, omniScope{app: e.App, guestPass: pass})
-		}
 		user, device, f := omniDeviceUser(e)
 		if f != nil {
 			return omniWriteError(e, f)
@@ -42,7 +37,6 @@ func personRoute(fn func(*core.RequestEvent, omniScope) error) func(*core.Reques
 
 func registerPersonRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 	registerSpaceRoutes(g)
-	registerSpacePassRoutes(g)
 	g.GET("/people", personRoute(personPeople))
 	g.GET("/conversations", personRoute(personConversations))
 	g.GET("/conversations/{with}/messages", personRoute(personMessages))
@@ -51,9 +45,6 @@ func registerPersonRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 }
 
 func personPeople(e *core.RequestEvent, s omniScope) error {
-	if s.guestPass != nil {
-		return personGuestPeople(e, s)
-	}
 	now := time.Now()
 	users := omniChatDirectoryUsers(s.app)
 	handles := omniChatHandleIndex(e.App, users)
@@ -119,23 +110,10 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 	if since != "" && !omniArgChatSince(since) {
 		return omniError(e, "invalid_request")
 	}
-	if s.guestPass != nil {
-		if with != "space:"+s.guestPass.GetString("space") {
-			return omniError(e, "forbidden")
-		}
-	}
 	var items []map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {
 		isDM := false
-		viewerID := ""
-		if s.user != nil {
-			viewerID = s.user.Id
-		}
 		switch {
-		case s.guestPass != nil:
-			if _, f := spaceRecord(tx, s.guestPass.GetString("space")); f != nil {
-				return errGuestExpired
-			}
 		case strings.HasPrefix(with, "space:"):
 			if _, f := joinedSpace(tx, strings.TrimPrefix(with, "space:"), s.user.Id); f != nil {
 				return f
@@ -157,13 +135,13 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 			isDM = omniChatDMPattern.MatchString(channel)
 		}
 		if !isDM {
-			rows, f := omniReadChatRecords(tx, channel, since, omniChatReadDefault, viewerID)
+			rows, f := omniReadChatRecords(tx, channel, since, omniChatReadDefault, s.user.Id)
 			if f != nil {
 				return f
 			}
 			items = make([]map[string]any, 0, len(rows))
 			for _, r := range rows {
-				msg := map[string]any{
+				items = append(items, map[string]any{
 					"id":          r.Id,
 					"created_at":  omniStamp(r.GetDateTime("created").Time()),
 					"body":        r.GetString("body"),
@@ -171,12 +149,7 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 					"author_name": itemDataString(r, "author_name"),
 					"author_kind": itemDataString(r, "author_kind"),
 					"reply_to":    r.GetString("reply_to"),
-				}
-				if gp := itemDataString(r, "guest_pass"); gp != "" {
-					msg["author_id"] = "guest:" + gp
-					msg["author_role"] = "guest"
-				}
-				items = append(items, msg)
+				})
 			}
 			return nil
 		}
@@ -224,9 +197,6 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 		}
 		return nil
 	})
-	if errors.Is(err, errGuestExpired) {
-		return spacePassWriteExpired(e)
-	}
 	if err != nil {
 		return companyWriteFailure(e, err)
 	}
@@ -246,9 +216,6 @@ func personSend(e *core.RequestEvent, s omniScope) error {
 	}
 	if f := omniSecretScan(in.Body, nil); f != nil {
 		return omniWriteError(e, f)
-	}
-	if s.guestPass != nil {
-		return personGuestSend(e, s, in.To, in.Body, in.Reply, in.RequestID)
 	}
 	var to, input string
 	author := omniChatAuthor{user: s.user, device: s.device, kind: "human"}
@@ -311,9 +278,6 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 	ttl := omniRequestTTL
 	if in.TTLHours > 0 {
 		ttl = time.Duration(in.TTLHours) * time.Hour
-	}
-	if s.guestPass != nil {
-		return personGuestRequestCreate(e, s, in.To, in.ProjectID, in.SpaceID, in.Title, in.Body, in.RequestID, ttl)
 	}
 	// Deterministic synthetic origin UUID per user (same pattern as omni_v7_composer.go),
 	// keeping idx_mm_requests_idem scoped per user and schema-valid without requiring a live session.

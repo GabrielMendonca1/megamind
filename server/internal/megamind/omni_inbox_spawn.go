@@ -40,13 +40,13 @@ func omniCheckSelfDestination(app core.App, r *core.Record, now time.Time) *omni
 	return nil
 }
 
-// omniSpawnWanted: an unread open ask for a person (never a guest's, never the
-// owner's own through their client).
+// omniSpawnWanted: an unread open ask for a person (never the owner's
+// own through their client).
 func omniSpawnWanted(app core.App, r *core.Record) bool {
 	if r.GetString("kind") != itemAsk || !kindIsPerson(r) || itemRead(app, r) {
 		return false
 	}
-	if itemDataString(r, "from_role") == "guest" || omniOAuthSelfItem(r) {
+	if omniOAuthSelfItem(r) {
 		return false
 	}
 	state := r.GetString("state")

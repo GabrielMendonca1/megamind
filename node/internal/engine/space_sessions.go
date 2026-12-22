@@ -130,7 +130,7 @@ func spaceHubReason(err error) (string, bool) {
 		return "space_locked", true
 	case "space_forbidden":
 		reason := "not_member"
-		if r := toolErrorReason(toolErr); r == "not_member" || r == "project_mismatch" || r == "guest" {
+		if r := toolErrorReason(toolErr); r == "not_member" || r == "project_mismatch" {
 			reason = r
 		}
 		return reason, true

@@ -39,8 +39,6 @@ mm alone shows it in one line with the next step.
 Usage:
   mm                                     account, companies, integrations and the next step
   mm login [ADDRESS] [--no-browser]      sign in to a server (megamind.acme.com) in the browser
-  mm join <PASS_URL> [--label NAME]      join a temporary external Space Pass
-  mm leave <SLUG>                        leave and revoke a joined Space Pass
   mm status [--json]                     account, companies, daemon state
   mm run (--heavy|--exclusive) [--timeout-ms N] [--wait-ms N] -- command [args...]
   mm top [--json]                        local heavy jobs and memory pressure (macOS)
@@ -134,10 +132,6 @@ func run(args []string, out io.Writer) error {
 		return integrations(layout, rest, out)
 	case "login":
 		return login(layout, rest, out)
-	case "join":
-		return joinPass(layout, rest, out)
-	case "leave":
-		return leavePass(layout, rest, out)
 	case "status":
 		return status(layout, rest, out)
 	case "companies":

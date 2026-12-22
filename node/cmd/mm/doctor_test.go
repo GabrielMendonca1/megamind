@@ -25,7 +25,6 @@ func signedIn() engine.StatusView {
 }
 
 func TestDiagnoseStates(t *testing.T) {
-	exp := time.Now().Add(time.Hour)
 	for _, tc := range []struct {
 		name      string
 		in        doctorInput
@@ -59,8 +58,6 @@ func TestDiagnoseStates(t *testing.T) {
 			stateReady, actionNone, []string{stateReady}},
 		{"--company absent is not connected", doctorInput{daemonUp: true, status: signedIn(), company: "gamma", companies: []engine.CompanyView{
 			{Slug: "acme", Enrolled: true, Stream: "sse"}}}, stateNotMember, actionAcceptInvite, nil},
-		{"space pass", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "guest", Enrolled: true, Stream: "sse", ExpiresAt: &exp}}},
-			stateReady, actionNone, []string{stateReady}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := diagnose(tc.in)

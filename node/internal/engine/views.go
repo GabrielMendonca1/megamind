@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"time"
 
 	"megamind/node/internal/remote"
 )
@@ -39,7 +38,7 @@ type StatusView struct {
 // Status reports the engine state.
 func (e *Engine) Status() StatusView {
 	e.mu.Lock()
-	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "space_pass_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", AccountBoundCompanyWrites, SpaceSessionsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site,
+	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", AccountBoundCompanyWrites, SpaceSessionsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site,
 		Login: e.login, PendingRevocations: len(e.st.Pending)}
 	if v.Site == "" {
 		e.imu.Lock()
@@ -56,12 +55,6 @@ func (e *Engine) Status() StatusView {
 		id := a.Identity
 		v.Account, v.SignedIn, v.Companies = &id, a.SignedIn, len(a.Companies)
 	}
-	now := e.opt.Now()
-	for _, p := range e.st.Passes {
-		if now.Before(p.ExpiresAt) {
-			v.Companies++
-		}
-	}
 	e.mu.Unlock()
 	v.AppSubscribers = e.Bus.Handlers()
 	v.Streams = e.runners.states()
@@ -69,13 +62,7 @@ func (e *Engine) Status() StatusView {
 	return v
 }
 
-// CompanyScope restricts a temporary guest Space Pass entry to one Space.
-type CompanyScope struct {
-	SpaceID   string `json:"space_id"`
-	SpaceName string `json:"space_name,omitempty"`
-}
-
-// CompanyView is one company of the active account (or a joined Space Pass).
+// CompanyView is one company of the active account.
 type CompanyView struct {
 	Slug       string            `json:"slug"`
 	Name       string            `json:"name"`
@@ -93,8 +80,6 @@ type CompanyView struct {
 	Projects   map[string]string `json:"projects"`
 	ScanRoots  []string          `json:"scan_roots,omitempty"`
 	Stream     string            `json:"stream,omitempty"`
-	ExpiresAt  *time.Time        `json:"expires_at,omitempty"`
-	Scope      *CompanyScope     `json:"scope,omitempty"`
 	// SyncError is the last sync failure for this company: route, HTTP
 	// status and hub code. Empty after a good sync.
 	SyncError string `json:"sync_error,omitempty"`
@@ -103,8 +88,7 @@ type CompanyView struct {
 	Features []string `json:"features"`
 }
 
-// Companies lists the active account's companies with local prefs, plus active
-// temporary Space Passes joined across external hubs.
+// Companies lists the active account's companies with local prefs.
 func (e *Engine) Companies() []CompanyView {
 	streams := e.runners.states()
 	e.mu.Lock()
@@ -127,12 +111,6 @@ func (e *Engine) Companies() []CompanyView {
 				}
 			}
 			out = append(out, v)
-		}
-	}
-	now := e.opt.Now()
-	for _, p := range e.st.Passes {
-		if now.Before(p.ExpiresAt) {
-			out = append(out, passCompanyView(p))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Slug < out[j].Slug })

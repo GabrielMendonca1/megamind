@@ -21,28 +21,20 @@ type personEndpoint struct{ method, path, query string }
 func (s *Server) personRoutes(m *http.ServeMux) {
 	for _, route := range []personEndpoint{
 		{"GET", "/people", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/{with}/messages", "since"}, {"POST", "/messages", ""}, {"POST", "/requests", ""},
-		{"GET", "/spaces", "project"}, {"GET", "/spaces/{id}", ""}, {"POST", "/spaces", ""}, {"POST", "/spaces/{id}/join", ""}, {"POST", "/spaces/{id}/leave", ""}, {"PATCH", "/spaces/{id}", ""}, {"DELETE", "/spaces/{id}", ""},
-		{"GET", "/spaces/{id}/passes", ""}, {"POST", "/spaces/{id}/passes", ""}, {"DELETE", "/spaces/{id}/passes/{passId}", ""}} {
+		{"GET", "/spaces", "project"}, {"GET", "/spaces/{id}", ""}, {"POST", "/spaces", ""}, {"POST", "/spaces/{id}/join", ""}, {"POST", "/spaces/{id}/leave", ""}, {"PATCH", "/spaces/{id}", ""}, {"DELETE", "/spaces/{id}", ""}} {
 		handle := func(w http.ResponseWriter, r *http.Request, account string) { s.personRequest(w, r, account, route) }
 		pattern := route.method + " /v1/companies/{slug}" + route.path
 		if route.method == "GET" {
 			m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { handle(w, r, r.Header.Get("Megamind-Account")) })
 		} else {
-			m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-				// Guest Space Passes can operate without a signed-in Site account.
-				if s.E.IsGuestPass(r.PathValue("slug")) && len(r.Header.Values("Megamind-Account")) == 0 {
-					handle(w, r, "")
-					return
-				}
-				companyWrite(handle)(w, r)
-			})
+			m.HandleFunc(pattern, companyWrite(handle))
 		}
 	}
 }
 
 func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, account string, route personEndpoint) {
 	path := route.path
-	for _, key := range []string{"id", "with", "passId"} {
+	for _, key := range []string{"id", "with"} {
 		if !strings.Contains(path, "{"+key+"}") {
 			continue
 		}
@@ -118,9 +110,6 @@ func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, account s
 		if json.Unmarshal(raw, &problem) != nil || problem.Error.Code == "" {
 			fail(w, resp.StatusCode, "hub_error", nil)
 			return
-		}
-		if resp.StatusCode == 410 && problem.Error.Code == "guest_expired" {
-			s.E.PruneExpiredPass(r.PathValue("slug"))
 		}
 		fail(w, resp.StatusCode, problem.Error.Code, errors.New(problem.Error.Message))
 		return

@@ -14,7 +14,7 @@ Labels: **PROVEN** = read in the code / run; **GUESSED** = inference.
   - `/compose` (human composer), `/approvals/{id}/decide`, `GET /inbox` (desktop MCP inbox, `desktop_ack_notifies`): no caller in mm (`node/internal/api/hub_proxy.go:52-75` allow-list, `node/internal/remote/hub.go`), control, broker, contract or e2e (grep).
   - Approvals: `approval_request` is not in the tree nor in the alias table (`mcp_tools.go:829-919`); rows were only ever created auto-approved.
 - The hub HTTP routes that clients call (PROVEN by the proxy allow-list, `node/internal/remote/*.go`, `node/internal/api/person.go:23-25`, `node/internal/engine/outbox.go:510,648`, `control/*.go`, `broker/*.go`):
-  `POST/GET /mcp`, `GET /events`, `POST /send`, `POST /chat`, `GET /{chat|messages|requests}/{id}/attachments/{name}`, `GET /me/requests`, `GET /me/mentions`, `POST /me/requests/{id}/reply`, `GET /chat/channels`, `GET /device/commands`, `POST /device/commands/{id}/result`, `/person/{people,conversations,conversations/{with}/messages,messages,requests,spaces...,passes...}`, `/me/operator-*`, `/telemetry`, `/devices/*`, `/me/device-prefs`, `/ops`, `/directory/*`, `/broker/*` (+ MCP method `megamind/events` used by the broker, `broker/events.go:280`).
+  `POST/GET /mcp`, `GET /events`, `POST /send`, `POST /chat`, `GET /{chat|messages|requests}/{id}/attachments/{name}`, `GET /me/requests`, `GET /me/mentions`, `POST /me/requests/{id}/reply`, `GET /chat/channels`, `GET /device/commands`, `POST /device/commands/{id}/result`, `/person/{people,conversations,conversations/{with}/messages,messages,requests,spaces...}`, `/me/operator-*`, `/telemetry`, `/devices/*`, `/me/device-prefs`, `/ops`, `/directory/*`, `/broker/*` (+ MCP method `megamind/events` used by the broker, `broker/events.go:280`).
 
 ## 1. Inventory of the old model (message-like tables, event paths)
 
@@ -24,7 +24,7 @@ Old objects in the hub that say "someone sends something to someone, with a stat
 |---|---|---|---|---|
 | `mm_requests` (PB) | 49 | `status` 8 values; `board_state` 5; `notified_status`; 5 timestamps | `omni_store.go:994` create, `omni_user_requests.go:101` transition, `:73` cancel, `person_chat.go:365` app ask, `omni_gateway.go:720-760` expiry, `omni_v7_collab.go:111` (dead), `omni_v7_composer.go` (dead), `directory_members.go:549` | inbox `omni_store.go:1520-1600`, await `omni_v8_tools.go:776`, status `omni_v8_tools.go:176-320`, search `:1200`, `/me/requests` `omni_user_requests.go:206`, person conversations `person_chat.go`, events, spawn, rehome |
 | `mm_messages` (PB) | 32 | timestamps | `omni_store.go:713`, steer `omni_v8_tools.go:1081`, notices `omni_claims.go:446`, operator `omni_operator.go` | inbox `omni_store.go:1500`, conversation `omni_conversation.go:551`, history, search |
-| `mm_chat_messages` (PB) | 31 | — | `omni_chat.go:362` (MCP send to @/#, `/chat`, person `/messages`, space posts), passes | channel/DM read, `/me/mentions`, `/chat/channels`, person conversations, spaces |
+| `mm_chat_messages` (PB) | 31 | — | `omni_chat.go:362` (MCP send to @/#, `/chat`, person `/messages`, space posts) | channel/DM read, `/me/mentions`, `/chat/channels`, person conversations, spaces |
 | `mm_chat_wakes` (PB) | 13 | timestamps, `explicit`, `digest` | `omni_chat.go:637` | inbox `omni_chat.go:884`, ack, spawn, events |
 | `mm_approvals` (PB) | 22 | `status` 4, `decision_kind`, `authority` | `omni_store.go:1198` (unreachable) | inbox decisions `omni_store.go:1580` |
 | `mm_handoffs` (PB) | 12 | — | `omni_store.go:2053` (reply done/failed), bye | status, search, gateway enrich |
@@ -95,7 +95,7 @@ events(seq, at, kind, item, session, place, audience, data)
 | `mm_requests` row, `board_state=''` | `items` kind `ask`; `status` `sent`→`open`, others same; `title/body/result`; `handled_by_session`→`assignee`; `result_owner_id/result_via/result_session_id/reply_from_*/handled_by/reply_via/body_provenance/browser_origin/space_id/from_role` → `data`; `acked_at`/`delivered_at` → recipient receipt; `notified_status != status` (an unread answer) → an answer item (below) |
 | answer to an ask (old `request_update` inbox entry) | `items` kind `message`, `reply_to` = the ask, `to_session` = the asking session, `data.update` = the state it reports; superseded (read) when a newer answer for the same ask is created. Routed by the one routing function, so an ended asker's answer goes to the heir (G3) like any item |
 | `mm_requests` row, `board_state != ''` (v7 Task) | not migrated (no writer since #45; counted in the report). **GUESSED** none exist on pilots; the migration logs the count and keeps nothing |
-| `mm_chat_messages` row | `items` kind `message` with `place` = `channel`; `author*` → `from_*`; DM partner → `to_person`; `space`→ place `space:<id>`; `mentions`, `author_kind`, `author_name`, `author_label`, `room_id`, `room_routed`, `guest_pass`, `digest_woken` → `data` |
+| `mm_chat_messages` row | `items` kind `message` with `place` = `channel`; `author*` → `from_*`; DM partner → `to_person`; `space`→ place `space:<id>`; `mentions`, `author_kind`, `author_name`, `author_label`, `room_id`, `room_routed`, `digest_woken` → `data` |
 | `mm_chat_wakes` row | `receipts(item=message, person=recipient or the bound session's owner, session)`; `explicit` → `data.direct` on the item (a `to_session` address); `digest` dropped (no writer) |
 | `mm_approvals` | deleted (no writer, no client) |
 | `mm_handoffs` row | `items` kind `handoff`, `body`=summary, `data.branch/paths` |
@@ -185,7 +185,6 @@ Decided in phase 4; candidates kept: `MEGAMIND_ACCOUNT_LOGIN` (site login vs pas
 - omni_v8_tools.go: 196 208 615 659 693 791 1288 1290
 - omni_v8.go: 207
 - person_chat.go: 129 136 140 150 242 410 451 458 463
-- person_passes.go: 673 677 687 692
 ### mm_messages
 - omni_await_inbox.go: 42
 - omni_claims.go: 447
@@ -225,7 +224,6 @@ Decided in phase 4; candidates kept: `MEGAMIND_ACCOUNT_LOGIN` (site login vs pas
 - omni_v8_tools.go: 1270 1272
 - omni_v8.go: 207
 - person_chat.go: 125 128 139 150 238
-- person_passes.go: 546 571 580 591 596
 - person_spaces.go: 217
 ### mm_chat_wakes
 - omni_await_inbox.go: 70 71 73 82 92 93
@@ -286,7 +284,6 @@ Decided in phase 4; candidates kept: `MEGAMIND_ACCOUNT_LOGIN` (site login vs pas
 - omni_person_inbox.go: 19 314 323 348
 - omni_store.go: 1103
 - person_chat.go: 492
-- person_passes.go: 719
 ### mm_v7_cutover
 - omni_v7_features.go: 33 37 44
 ### mm_v7_send_replays

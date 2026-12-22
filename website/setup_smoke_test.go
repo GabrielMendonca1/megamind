@@ -357,7 +357,7 @@ func (s *setupHome) run(mode string, env ...string) setupRun {
 		t.Fatalf("stdout must end with the same result: %q", last)
 	}
 	want := map[string]int{"ready": 0, "personal": 0, "installed": 0, "action_required": 3, "pending": 4, "unsupported": 2, "error": 1}
-	if r.str("schema") != "megamind.setup/1" || r.str("mode") != mode || r.str("platform") != setupPlatform[s.h.ext] || want[r.str("outcome")] != code {
+	if r.str("schema") != "megamind.setup/1" || r.str("mode") != mode || r.str("platform") != platforms[s.h.ext] || want[r.str("outcome")] != code {
 		t.Fatalf("incoherent result (exit %d): %s", code, raw)
 	}
 	if strings.Contains(r.str("message"), "?") && strings.Contains(r.str("message"), "http") {

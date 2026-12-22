@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -277,7 +278,7 @@ func (e *Engine) personalReports(ctx context.Context) {
 		now := e.opt.Now()
 		t, err := e.personalTarget(ctx)
 		if err == nil && (t.device != lastDevice || !reflect.DeepEqual(sessions, last) || now.Sub(sent) >= personalRefresh) {
-			if err = t.site.PersonalReport(ctx, t.access, t.device, deviceLabelForOS(e.opt.Hostname), sessions); err == nil {
+			if err = t.site.PersonalReport(ctx, t.access, t.device, deviceLabel(runtime.GOOS, e.opt.Hostname), sessions); err == nil {
 				last, lastDevice, sent = sessions, t.device, now
 			} else if ctx.Err() == nil && remote.HTTPStatus(err) != 404 {
 				e.logf("mm: personal report: %v", err)
