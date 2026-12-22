@@ -551,3 +551,31 @@ func omniDeviceStatusTest(t *testing.T, a *omniTestAPI, id string) string {
 	}
 	return "revoked"
 }
+
+// The page of a person's computers: their sessions under each computer. An
+// owner of the company also sees the others' computers, not their sessions.
+func TestDevicesPageShowsOwnSessions(t *testing.T) {
+	a := newOmniTestAPI(t)
+	credential, _ := a.enroll(t)
+	omniHello(t, a, credential, map[string]any{"session_id": "af2b15d0-7cf2-4dd2-933f-a28413f2df31", "harness": "claude-code", "label": "Fixing the login"})
+	_, partner, _ := omniChatPartner(t, a, "partner@example.com", "partner", "Partner laptop")
+	page := func(token string) string {
+		w := a.request("GET", "/companies/omni/devices", token, nil)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		return w.Body.String()
+	}
+	mine := page(a.token)
+	require.Contains(t, mine, "Engineering laptop")
+	require.Contains(t, mine, "● Fixing the login · Claude Code")
+	require.Contains(t, mine, "expira")
+	require.NotContains(t, mine, "Partner laptop")
+	require.NotContains(t, page(partner), "Fixing the login")
+
+	member, err := a.app.FindFirstRecordByData("mm_members", "account", megamind.AccountForTest(a.app, a.user.Id))
+	require.NoError(t, err)
+	member.Set("role", "owner")
+	require.NoError(t, a.app.Save(member))
+	require.Contains(t, page(a.token), "Partner laptop</strong> · partner@example.com")
+	omniChatAge(t, a, "af2b15d0-7cf2-4dd2-933f-a28413f2df31", 10*time.Minute)
+	require.Contains(t, page(a.token), "○ Fixing the login")
+}

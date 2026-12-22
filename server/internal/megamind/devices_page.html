@@ -23,7 +23,8 @@
   <h2>Computadores e conectores</h2>
   {{if .Owner}}<p>Como administrador, você vê os de todas as pessoas.</p>{{end}}
   <ul class="members">
-    {{range .Devices}}<li><span class="person"><strong>{{.label}}</strong> · {{if eq .status "active"}}ativo{{else if eq .status "revoked"}}revogado{{else}}expirado{{end}} · desde <time datetime="{{.created_at}}">{{.created_at}}</time>{{if .last_used_at}} · último uso <time datetime="{{.last_used_at}}">{{.last_used_at}}</time>{{end}}</span>
+    {{range .Devices}}<li><span class="person"><strong>{{.label}}</strong>{{if .owner}} · {{.owner}}{{end}} · {{if eq .status "active"}}ativo{{else if eq .status "revoked"}}revogado{{else}}expirado{{end}} · desde <time datetime="{{.created_at}}">{{.created_at}}</time> · expira <time datetime="{{.expires_at}}">{{.expires_at}}</time>{{if .revoked_at}} · revogado <time datetime="{{.revoked_at}}">{{.revoked_at}}</time>{{end}}{{if .last_used_at}} · último uso <time datetime="{{.last_used_at}}">{{.last_used_at}}</time>{{end}}
+      {{range .sessions}}<br>{{if .Active}}●{{else}}○{{end}} {{.Label}} · {{.Harness}}{{end}}</span>
       {{if eq .status "active"}}<form method="post"><input type="hidden" name="device" value="{{.id}}"><button name="action" value="revoke">Revogar</button></form>{{end}}</li>
     {{else}}<li>Nenhum computador ainda.</li>{{end}}
   </ul>

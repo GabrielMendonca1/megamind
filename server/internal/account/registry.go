@@ -69,7 +69,7 @@ func (s *Server) company(slug string) *megamind.Company {
 	if state != "active" {
 		fail(410, "company_closed", "This company was closed")
 	}
-	c, err := megamind.Open(filepath.Join(s.Data, "companies", slug), megamind.Settings{Slug: slug, Name: name, URL: s.URL, GitHub: s.companyGitHub(slug)})
+	c, err := megamind.Open(s.companyDir(slug), megamind.Settings{Slug: slug, Name: name, URL: s.URL, GitHub: s.companyGitHub(slug)})
 	if err != nil {
 		log.Printf("company %s does not open: %v", slug, err)
 		fail(503, "company_unavailable", "This company is not available right now")
@@ -83,6 +83,8 @@ func (s *Server) company(slug string) *megamind.Company {
 	s.open[slug] = c
 	return c
 }
+
+func (s *Server) companyDir(slug string) string { return filepath.Join(s.Data, "companies", slug) }
 
 // OpenCompanies opens every company, so migrations run at the start. One that
 // fails is reported and does not stop the others.

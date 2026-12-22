@@ -221,6 +221,11 @@ func TestCompanyCookieRequests(t *testing.T) {
 	w = f.page(owner, page, url.Values{"action": {"inspect"}, "code": {code}})
 	status(t, w, 200)
 	pageContains(t, w, "Shop computer", founderEmail, `value="approve"`)
+	// The same from a link with the code, which also survives the sign-in.
+	pageContains(t, f.page(owner, page+"?code="+code, nil), "Shop computer", `value="approve"`)
+	if w := f.page(&browserTest{}, page+"?code="+code, nil); w.Header().Get("Location") != "/login?next="+url.QueryEscape(page+"?code="+code) || localNext(page+"?code="+code) != page+"?code="+code {
+		t.Fatal("the sign-in lost the code: ", w.Header().Get("Location"))
+	}
 	status(t, f.page(owner, page, url.Values{"action": {"inspect"}, "code": {"nope"}}), 400)
 	status(t, f.page(owner, page, url.Values{"action": {"approve"}, "code": {code}}), 303)
 	if got := f.alive("acme", credential); got != 200 {

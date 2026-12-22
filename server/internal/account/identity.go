@@ -303,6 +303,9 @@ func (s *Server) jwks(w http.ResponseWriter, r *http.Request) {
 		return map[string]string{"kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "use": "sig", "kid": kid(p), "x": raw64.EncodeToString(p)}
 	}
 	keys := []map[string]string{jwk(s.key.Public().(ed25519.PublicKey))}
+	if old := s.retiredKey(); old != nil {
+		keys = append(keys, jwk(idTokenKey(old).Public().(ed25519.PublicKey)))
+	}
 	w.Header().Set("Cache-Control", "public, max-age=600")
 	respond(w, 200, map[string]any{"keys": keys})
 }

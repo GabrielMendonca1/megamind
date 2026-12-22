@@ -77,7 +77,7 @@ func Open(c Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{Config: c, db: db, seed: seed, loginBusy: new(sync.Map), open: map[string]*megamind.Company{}}
-	s.key = ed25519.NewKeyFromSeed(s.derive("megamind-id-token-v1"))
+	s.key = idTokenKey(seed)
 	s.readDB, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)")
 	if err != nil {
 		db.Close()
@@ -140,9 +140,15 @@ func serverKey(path string) ([]byte, error) {
 }
 
 // derive is a separate key for each purpose.
-func (s *Server) derive(purpose string) []byte {
-	key := sha256.Sum256(append([]byte(purpose+"\x00"), s.seed...))
+func (s *Server) derive(purpose string) []byte { return deriveFrom(s.seed, purpose) }
+
+func deriveFrom(seed []byte, purpose string) []byte {
+	key := sha256.Sum256(append([]byte(purpose+"\x00"), seed...))
 	return key[:]
+}
+
+func idTokenKey(seed []byte) ed25519.PrivateKey {
+	return ed25519.NewKeyFromSeed(deriveFrom(seed, "megamind-id-token-v1"))
 }
 
 // A bounded fixed-window limiter. Sources consume a map entry only if the

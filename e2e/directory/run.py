@@ -233,7 +233,7 @@ func init() {
     if raw == "" { return }
     u, err := url.Parse(raw)
     if err != nil || u.Scheme != "https" || u.Hostname() != "127.0.0.1" { panic("fixture GitHub must be loopback HTTPS") }
-    omniGitHubAPI = raw
+    GitHubAPI = raw
 }
 ''')
             overlay[str(module / 'internal/megamind/zz_local_e2e_github.go')] = str(github)

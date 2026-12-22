@@ -28,6 +28,10 @@ const usage = `megamind: a Megamind server
   megamind company add <slug> --name "Acme" --owner ana@acme.com
                                           create a company; prints a sign-in link for its owner
   megamind login-link <email>             print a one-time sign-in link for a person
+  megamind admin <slug> [--listen 127.0.0.1:8091]
+                                          open the database of a company in the browser: records,
+                                          roles, GitHub logins, logs, backups; until Ctrl-C
+  megamind rotate-key                     replace the server's secret; restart it afterwards
   megamind health [url]                   exit 0 if the server answers
 
 Settings (environment):
@@ -38,6 +42,7 @@ Settings (environment):
   MEGAMIND_TRUSTED_PROXY_CIDRS   addresses of that proxy (this computer)
   SMTP_HOST SMTP_PORT SMTP_FROM SMTP_USER SMTP_PASSWORD[_FILE]
                      sign-in codes and invitations by e-mail; without it, use login-link
+  MEGAMIND_MM_RELEASES   folder with the mm releases to install from this server ($MEGAMIND_DATA/mm)
 
 All settings: server/README.md. The commands work while the server runs.`
 
@@ -66,6 +71,17 @@ func run(args []string) error {
 			return errors.New(usage)
 		}
 		return withServer(func(s *account.Server) error { return printLink(s, args[0]) })
+	case "admin":
+		return admin(args)
+	case "rotate-key":
+		config, err := account.LoadConfig()
+		if err == nil {
+			err = account.RotateKey(config.Data)
+		}
+		if err == nil {
+			fmt.Println("New key written. Restart the server to use it.\nPeople and computers stay signed in. Invitations still waiting to be sent must be reissued.")
+		}
+		return err
 	case "health":
 		target := "http://127.0.0.1:8090"
 		if len(args) == 1 {
@@ -112,6 +128,24 @@ func addCompany(slug string, args []string) error {
 		}
 		fmt.Printf("Company %s created.\n", slug)
 		return printLink(s, *owner)
+	})
+}
+
+func admin(args []string) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	f := flag.NewFlagSet("admin", flag.ContinueOnError)
+	listen := f.String("listen", "127.0.0.1:8091", "address of the admin page; keep it on this computer")
+	if err := f.Parse(args[1:]); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return withServer(func(s *account.Server) error {
+		return s.Admin(ctx, args[0], *listen, func(url, email, password string) {
+			fmt.Printf("%s\nE-mail:   %s\nPassword: %s (until this command ends)\n", url, email, password)
+		})
 	})
 }
 
