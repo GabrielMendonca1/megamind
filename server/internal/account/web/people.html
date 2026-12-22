@@ -25,5 +25,6 @@
 {{if .CanReissue}}<form method="post" action="/companies/{{$.Slug}}/invites/{{.ID}}/reissue"><button>Reemitir{{if .Email}} para {{.Email}}{{else}} link{{end}}</button></form>{{end}}</li>{{end}}</ul>
 <p>Reemitir invalida o link anterior e cria um novo com o mesmo e-mail e permissão; se já houver outro convite ativo com a mesma permissão, ele é mantido. Permissões diferentes exigem revisão. Para corrigir o destinatário, revogue e crie outro convite. Quem foi convidado por e-mail também encontra o convite em Meu Megamind ao entrar com esse endereço.</p>
 <a href="/companies/{{.Slug}}#convites">Atualizar status</a>{{end}}
+{{if .Events}}<details><summary>Entregas do webhook</summary><ul>{{range .Events}}<li><code>{{.Kind}}</code> · {{.State}} · tentativas: {{.Attempts}} · {{.Date}}</li>{{end}}</ul></details>{{end}}
 {{end}}
 </div></main>{{template "footer"}}</body></html>{{end}}

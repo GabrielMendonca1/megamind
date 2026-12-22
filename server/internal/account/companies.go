@@ -275,6 +275,7 @@ func (s *Server) insertInvite(tx *sql.Tx, slug, actor, email, r string) newInvit
 	if email != "" {
 		exec(tx, `INSERT INTO mail_receipts VALUES(?, '', 'queued', ?)`, "invite:"+id, expires)
 	}
+	s.queueEvent(tx, slug, id, "invite.created")
 	result := newInvite{Role: r, ID: id, Code: code, URL: s.URL + "/invites/" + code, Expires: date(expires), Slug: slug, Delivery: "Convite por link. Nenhum e-mail solicitado."}
 	if email != "" {
 		result.Delivery = mailLabel("queued", 0)
@@ -350,6 +351,8 @@ func (s *Server) admitInvite(a account, where string, args ...any) string {
 		if exec(tx, `INSERT INTO memberships(company,account,role,joined,state) VALUES(?,?,?,?,'active') ON CONFLICT(company,account) DO UPDATE SET role=excluded.role,joined=excluded.joined,state='active' WHERE memberships.state='removed'`, slug, a.ID, r, now) > 0 {
 			s.tell(tx, c, slug, a.ID)
 		}
+		s.queueEvent(tx, slug, id, "invite.accepted")
 	})
+	s.kick()
 	return slug
 }

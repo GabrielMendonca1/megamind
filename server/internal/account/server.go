@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +47,7 @@ type Server struct {
 	key                                    ed25519.PrivateKey // signs ID tokens
 	loginBusy                              *sync.Map          // in-flight requests per browser challenge; no DB lock during mail delivery
 	requestSlots, tokenSlots, webhookSlots chan struct{}
+	downloadSlots                          chan struct{}
 	tokenRate                              *tokenRate
 	wake                                   chan struct{}
 	companiesMu                            sync.Mutex
@@ -92,6 +92,7 @@ func Open(c Config) (*Server, error) {
 	s.requestSlots = make(chan struct{}, 24)
 	s.tokenSlots = make(chan struct{}, 4)
 	s.webhookSlots = make(chan struct{}, 8)
+	s.downloadSlots = make(chan struct{}, 32)
 	s.tokenRate = &tokenRate{}
 	if s.now == nil {
 		s.now = time.Now
@@ -317,6 +318,8 @@ func (s *Server) Handler() http.Handler {
 	s.companyRoutes(mux)
 	s.personalRoutes(mux)
 	s.webRoutes(mux)
+	s.passwordRoutes(mux)
+	s.releaseRoutes(mux)
 	s.compatRoutes(mux)
 	if s.GitHub != nil {
 		s.githubRoutes(mux)
@@ -354,6 +357,9 @@ func (s *Server) Handler() http.Handler {
 		if r.Header.Get("Authorization") == "" && cop.Check(r) != nil {
 			fail(403, "cross_origin", "Cross-origin request refused")
 		}
+		if badReleasePath(r.URL.Path) {
+			notFound()
+		}
 		if slug := companyPath(r.URL.Path); slug != "" {
 			if r.Method == http.MethodPost && r.URL.Path == "/api/"+slug+"/devices/exchange" {
 				s.oldExchange(w, r, slug) // compat.go
@@ -374,8 +380,8 @@ func (s *Server) Handler() http.Handler {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		// Personal routes may wait; they take a request slot only around their
-		// own database work.
-		if r.URL.Path != "/api/health" && !personalPath(r.URL.Path) {
+		// own database work. A download is long and has slots of its own.
+		if r.URL.Path != "/api/health" && !personalPath(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/mm/") {
 			defer admit(s.requestSlots)()
 		}
 		// The browser gets a way back; leave API errors alone.
@@ -390,5 +396,3 @@ func (s *Server) Handler() http.Handler {
 		mux.ServeHTTP(w, r)
 	})
 }
-
-var mmVersion = regexp.MustCompile(`^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$`)

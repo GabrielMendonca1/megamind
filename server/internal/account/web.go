@@ -16,7 +16,7 @@ type loginData struct {
 	Email, Next, Issuer, Message, Delivery string
 	Invite                                 bool
 	Sent                                   bool
-	NoMail                                 bool
+	NoMail, Password                       bool
 }
 
 //go:embed web/*.html web/assets/*.png web/assets/*.css web/assets/*.svg
@@ -51,7 +51,7 @@ func localNext(v string) string {
 	return "/"
 }
 func (s *Server) loginPage(w http.ResponseWriter, d loginData) {
-	d.Issuer, d.NoMail = s.URL, s.Mail == nil
+	d.Issuer, d.NoMail, d.Password = s.URL, s.Mail == nil, !s.NoPasswords
 	d.Invite = strings.HasPrefix(d.Next, "/invites/")
 	render(w, "login", d)
 }
@@ -102,7 +102,7 @@ func (s *Server) webError(w http.ResponseWriter, r *http.Request, f fault) bool 
 	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 		return false
 	}
-	if r.URL.Path == "/login/send" || r.URL.Path == "/login/verify" {
+	if r.URL.Path == "/login/send" || r.URL.Path == "/login/verify" || r.URL.Path == "/login/password" {
 		d := s.loginStep(r, localNext(r.PostForm.Get("next")))
 		switch f.code {
 		case "login_busy":
@@ -112,6 +112,9 @@ func (s *Server) webError(w http.ResponseWriter, r *http.Request, f fault) bool 
 			d.Sent = false
 		case "invalid_code":
 			d.Message = "Código inválido ou expirado. Confira o último e-mail ou solicite outro código."
+		case "invalid_password":
+			d.Email, d.Sent = r.PostForm.Get("email"), false
+			d.Message = "E-mail ou senha incorretos."
 		case "mail_not_configured":
 			d.Message = "Este servidor não envia e-mail."
 		case "mail_unavailable":
@@ -124,6 +127,12 @@ func (s *Server) webError(w http.ResponseWriter, r *http.Request, f fault) bool 
 		htmlHeaders(w)
 		w.WriteHeader(f.status)
 		s.loginPage(w, d)
+		return true
+	}
+	if f.code == "bad_password" {
+		htmlHeaders(w)
+		w.WriteHeader(f.status)
+		render(w, "notice", "Use uma senha de 8 a 72 caracteres.")
 		return true
 	}
 	if f.code == "link_expired" {
@@ -204,7 +213,7 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/app", 303) })
 	m.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
 		if a, ok := s.signedIn(w, r); ok {
-			s.accountPage(w, a)
+			s.accountPage(w, a, r.URL.Query().Get("password") == "1")
 		}
 	})
 	m.HandleFunc("GET /companies/{slug}", func(w http.ResponseWriter, r *http.Request) {
@@ -219,16 +228,19 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 		var connected sql.NullInt64
 		scan(s.readDB.QueryRow(`SELECT c.name,g.org,g.connected_at FROM companies c LEFT JOIN company_github g ON g.company=c.slug WHERE c.slug=?`, slug), &name, &org, &connected)
 		var recent []inviteRow
+		var events []eventProgress
 		if owner {
 			recent = s.inviteHistory(slug, a.ID)
+			events = s.recentEvents(slug, a.ID)
 		}
 		render(w, "people", struct {
 			Slug, Actor, Name, Issuer    string
 			Joined, Owner, GitHubEnabled bool
 			People                       []member
 			Recent                       []inviteRow
+			Events                       []eventProgress
 			GitHub                       *githubView
-		}{slug, a.ID, name, s.URL, r.URL.Query().Get("joined") == "1", owner, s.GitHub != nil, people, recent, viewGitHub(org, connected)})
+		}{slug, a.ID, name, s.URL, r.URL.Query().Get("joined") == "1", owner, s.GitHub != nil, people, recent, events, viewGitHub(org, connected)})
 	})
 	m.HandleFunc("POST /companies/{slug}/invites", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.signedIn(w, r)
@@ -396,14 +408,16 @@ func (s *Server) browserPost(w http.ResponseWriter, r *http.Request, next string
 	return s.signedIn(w, r)
 }
 
-func (s *Server) accountPage(w http.ResponseWriter, a account) {
+func (s *Server) accountPage(w http.ResponseWriter, a account, passwordSet bool) {
 	authorized := count(s.readDB, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, a.ID, appClient, s.unix()) == 1
 	_, personal := s.personalSnapshot(s.readDB, a.ID)
 	render(w, "companies", struct {
-		Email, Issuer    string
-		Companies        []company
-		Invites          []pendingInvite
-		Personal         []personalSession
-		Authorized, Duet bool
-	}{a.Email, s.URL, s.companies(a.ID), s.pendingInvites(a), personal, authorized, s.duetConnected(s.readDB, a.ID)})
+		Email, Issuer                      string
+		Companies                          []company
+		Invites                            []pendingInvite
+		Personal                           []personalSession
+		Authorized, Duet                   bool
+		Password, HasPassword, PasswordSet bool
+	}{a.Email, s.URL, s.companies(a.ID), s.pendingInvites(a), personal, authorized, s.duetConnected(s.readDB, a.ID),
+		!s.NoPasswords, count(s.readDB, `SELECT count(*) FROM passwords WHERE account=?`, a.ID) == 1, passwordSet})
 }

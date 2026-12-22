@@ -56,6 +56,7 @@ func (s *Server) sendTracked(ref string, expires int64, to, subject, body string
 	}
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `INSERT OR REPLACE INTO mail_receipts(ref,message_hash,state,expires_at) VALUES(?,?,?,?)`, ref, messageHash, state, expires)
+		s.queueMailEvent(tx, messageHash)
 	})
 	return err
 }
@@ -169,7 +170,9 @@ func (s *Server) receiveMailEvent(w http.ResponseWriter, r *http.Request) {
 	// Deduplicate retries and ignore late, lower-priority delivery transitions.
 	s.writeRequest(r.Context(), func(tx *sql.Tx) {
 		exec(tx, `INSERT INTO mail_events VALUES(?,?,?) ON CONFLICT(message_hash) DO UPDATE SET phase=excluded.phase WHERE excluded.phase>mail_events.phase`, hash(event.Data.ID), phase, now+7*86400)
+		s.queueMailEvent(tx, hash(event.Data.ID))
 	})
+	s.kick()
 	w.WriteHeader(204)
 }
 
@@ -326,6 +329,7 @@ func (s *Server) deliverInvite(id string) {
 				messageHash = hash(messageID)
 			}
 			exec(tx, `UPDATE mail_receipts SET message_hash=? WHERE ref=?`, messageHash, ref)
+			s.queueMailEvent(tx, messageHash)
 			set(state, "accepted", true, now)
 			return
 		}

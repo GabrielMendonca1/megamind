@@ -33,6 +33,10 @@ CREATE INDEX IF NOT EXISTS login_age ON login_limits(at);
 CREATE TABLE IF NOT EXISTS browser_sessions (
  hash TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts, expires_at INTEGER NOT NULL
 );
+-- Only of those who set one (password.go).
+CREATE TABLE IF NOT EXISTS passwords (
+ account TEXT PRIMARY KEY REFERENCES accounts, hash TEXT NOT NULL -- bcrypt
+);
 -- One-time sign-in links made by the operator.
 CREATE TABLE IF NOT EXISTS login_links (
  hash TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts, expires_at INTEGER NOT NULL
@@ -117,6 +121,16 @@ CREATE TABLE IF NOT EXISTS mail_outbox (
  reason TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mail_outbox_expiry ON mail_outbox(expires_at);
+-- The optional onboarding webhook (events.go). Only opaque invitation IDs leave
+-- the server. A waiting event belongs to its destination, not to a new one.
+CREATE TABLE IF NOT EXISTS onboarding_events (
+ id TEXT PRIMARY KEY, destination TEXT NOT NULL, company TEXT NOT NULL, invitation TEXT NOT NULL,
+ kind TEXT NOT NULL, created INTEGER NOT NULL, due INTEGER, attempts INTEGER NOT NULL DEFAULT 0,
+ status TEXT NOT NULL DEFAULT 'pending', expires_at INTEGER NOT NULL,
+ UNIQUE(destination,invitation,kind)
+);
+CREATE INDEX IF NOT EXISTS onboarding_events_due ON onboarding_events(destination,due);
+CREATE INDEX IF NOT EXISTS onboarding_events_expiry ON onboarding_events(expires_at);
 CREATE TABLE IF NOT EXISTS personal_devices (
  account TEXT NOT NULL REFERENCES accounts ON DELETE CASCADE, device TEXT NOT NULL, label TEXT NOT NULL,
  seen_at INTEGER NOT NULL, PRIMARY KEY(account,device)

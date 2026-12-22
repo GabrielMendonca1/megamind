@@ -63,6 +63,13 @@
       </ul>
       {{end}}
     </details>
+    {{if .Password}}<details id="senha" {{if .PasswordSet}}open{{end}}>
+      <summary>{{template "icon" "user"}}Senha<span>{{if .HasPassword}}Definida{{else}}Opcional{{end}}</span></summary>
+      {{if .PasswordSet}}<p role="status">Senha salva. Seus outros navegadores saíram da conta.</p>{{end}}
+      <p>Com uma senha, você entra sem esperar um código. Por segurança, só dá para mudar logo depois de entrar.</p>
+      <form method="post" action="/app/password"><input type="hidden" name="username" autocomplete="username" value="{{.Email}}">
+        <label>Nova senha <input name="password" type="password" required minlength="8" maxlength="72" autocomplete="new-password"></label><button>Salvar senha</button></form>
+    </details>{{end}}
     <details class="device" {{if not .Authorized}}open{{end}}>
       <summary>{{template "icon" "computer"}}Computador<span>{{if .Authorized}}cliente autorizado{{else}}Conectar{{end}}</span></summary>
       {{if .Authorized}}<p>A autorização não indica se este computador está online agora.</p>{{end}}

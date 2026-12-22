@@ -9,7 +9,13 @@ import (
 	"time"
 )
 
-// The background work of the accounts: invitation e-mail and cleanup.
+// The background work of the accounts: invitation e-mail, the onboarding
+// webhook and cleanup.
+
+type work struct {
+	id  string
+	run func()
+}
 
 func (s *Server) kick() {
 	select {
@@ -20,6 +26,7 @@ func (s *Server) kick() {
 
 const (
 	mailAtOnce     = 2
+	workAtOnce     = 4
 	cleanupEvery   = 10 * time.Minute
 	wakeRetryDelay = 5 * time.Second
 	wakeIdleDelay  = time.Minute
@@ -42,7 +49,7 @@ func (s *Server) cleanup() {
 	now := s.unix()
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `DELETE FROM login_limits WHERE at<=?`, now-3600)
-		for _, table := range []string{"mail_receipts", "mail_outbox", "mail_events", "login_codes", "login_links", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "old_mm_assertions", "github_states", "github_webhook_deliveries"} {
+		for _, table := range []string{"onboarding_events", "mail_receipts", "mail_outbox", "mail_events", "login_codes", "login_links", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "old_mm_assertions", "github_states", "github_webhook_deliveries"} {
 			exec(tx, `DELETE FROM `+table+` WHERE expires_at<=?`, now)
 		}
 		// Spent refresh tokens remain recognizable for the lifetime of the family.
@@ -63,9 +70,13 @@ func workerSafe(fn func()) {
 // nextWakeDelay returns how long the worker sleeps before its next pass. A
 // failed query is logged and yields wakeRetryDelay; it never panics.
 func (s *Server) nextWakeDelay() time.Duration {
-	now := s.unix()
+	now, destination := s.unix(), ""
+	if s.Events != nil {
+		destination = s.Events.destination
+	}
 	var earliest sql.NullInt64
-	err := s.readDB.QueryRow(`SELECT min(coalesce(o.due,0))`+invitesDue, now).Scan(&earliest)
+	err := s.readDB.QueryRow(`SELECT min(t) FROM (SELECT min(coalesce(o.due,0)) AS t`+invitesDue+`
+ UNION ALL SELECT min(due) FROM onboarding_events WHERE destination=? AND expires_at>?)`, now, destination, now).Scan(&earliest)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("background work: next wake query failed, retrying in %s: %v", wakeRetryDelay, err)
 		return wakeRetryDelay
@@ -85,7 +96,15 @@ func (s *Server) recoverMail() {
 	})
 }
 
-// Work runs until ctx ends, and returns after the e-mails in progress.
+// dueWork is what should start now. Work with the same id never overlaps.
+func (s *Server) dueWork(ctx context.Context) (out []work) {
+	for _, id := range s.dueInvites() {
+		out = append(out, work{"invite:" + id, func() { s.deliverInvite(id) }})
+	}
+	return append(out, s.dueEvents(ctx)...)
+}
+
+// Work runs until ctx ends, and returns after the work in progress.
 func (s *Server) Work(ctx context.Context) {
 	workerSafe(s.recoverMail)
 	timer := time.NewTimer(s.nextWakeDelay())
@@ -109,12 +128,12 @@ func (s *Server) Work(ctx context.Context) {
 			workerSafe(s.cleanup)
 		}
 		workerSafe(func() {
-			for _, id := range s.dueInvites() {
-				if busy[id] || len(busy) >= mailAtOnce {
+			for _, w := range s.dueWork(ctx) {
+				if busy[w.id] || len(busy) >= workAtOnce {
 					continue
 				}
-				busy[id] = true
-				go func() { defer func() { done <- id }(); workerSafe(func() { s.deliverInvite(id) }) }()
+				busy[w.id] = true
+				go func() { defer func() { done <- w.id }(); workerSafe(w.run) }()
 			}
 		})
 		timer.Reset(s.nextWakeDelay())

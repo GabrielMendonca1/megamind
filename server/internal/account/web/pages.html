@@ -41,5 +41,8 @@
 <p>Este link entra como <strong>{{.Email}}</strong> neste navegador. Ele vale uma vez.</p>
 <form method="post"><button>Entrar {{template "icon" "right"}}</button></form>{{template "endTicket"}}{{end}}
 
-{{define "connect"}}<p>Instale o <code>mm</code> (<a href="https://github.com/GabrielMendonca1/megamind/releases">versões no GitHub</a>) e rode no terminal:</p>
+{{define "connect"}}<p>Instale o <code>mm</code> no terminal:</p>
+<p>Mac: <code>curl -fsS {{.Issuer}}/install.sh | sh</code></p>
+<p>Windows (PowerShell): <code>irm {{.Issuer}}/install.ps1 | iex</code></p>
+<p>Ou baixe o instalador para <a href="/install.sh" download="mm.sh">Mac</a> ou <a href="/install.ps1" download="mm.ps1">Windows</a>. Depois conecte:</p>
 <p><code>mm login {{.Issuer}}</code></p>{{end}}

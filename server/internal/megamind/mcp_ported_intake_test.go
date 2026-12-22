@@ -5,6 +5,7 @@ package megamind_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/stretchr/testify/require"
@@ -25,6 +26,7 @@ func TestPortedIntakeEligibilityAndFencing(t *testing.T) {
 	_, _, receiver := omniChatPartner(t, a, "target@example.com", "target", "Recipient device")
 	require.Contains(t, omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender session", "agent_protocol": "v7"})["features"], "inbox_eligible_only")
 	presence := func(id string, extra map[string]any) {
+		time.Sleep(2 * time.Millisecond) // the election ends on last_seen, in milliseconds
 		args := map[string]any{"session_id": id, "label": "Recipient session"}
 		for key, value := range extra {
 			args[key] = value

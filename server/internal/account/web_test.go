@@ -64,7 +64,7 @@ func TestNoWebsiteInTheProduct(t *testing.T) {
 	f := newFixture(t)
 	owner := f.signIn(t, founderEmail)
 	f.company(t, "acme", owner, nil)
-	for path, want := range map[string]int{"/": 303, "/app": 303, "/companies/acme": 303, "/companies/acme/devices": 303, "/docs": 404, "/baixar": 404, "/install.sh": 404, "/mm/latest": 404, "/app-releases/app/latest.json": 404, "/api/collections/users/records": 403, "/_/": 404} {
+	for path, want := range map[string]int{"/": 303, "/app": 303, "/companies/acme": 303, "/companies/acme/devices": 303, "/docs": 404, "/baixar": 404, "/install.sh": 200, "/mm/latest": 404, "/app-releases/app/latest.json": 404, "/api/collections/users/records": 403, "/_/": 404} {
 		w := f.page(&browserTest{}, path, nil)
 		if w.Code != want && !(want == 403 && w.Code == 404) {
 			t.Errorf("%s = %d, want %d", path, w.Code, want)
