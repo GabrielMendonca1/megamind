@@ -43,11 +43,10 @@ const (
 
 // omniScope is the authenticated principal of a device MCP call.
 type omniScope struct {
-	app       core.App
-	user      *core.Record
-	device    *core.Record
-	guestPass *core.Record
-	stamp     *itemStamp
+	app    core.App
+	user   *core.Record
+	device *core.Record
+	stamp  *itemStamp
 	// Set only by steer_session, never by legacy send arguments.
 	steerMode string
 	// guard is set when a non-Pi runtime (the ARCA MCP proxy for Claude Code

@@ -203,7 +203,7 @@ func LegacyRecordForTest(app core.App, table, id string) (*core.Record, error) {
 		}
 		set("channel", r.GetString("place"), "author", r.GetString("from_person"), "author_kind", str("author_kind"), "author_name", str("author_name"),
 			"author_session", r.GetString("from_session"), "author_label", str("author_label"), "mentions", jsonText(data["mentions"]), "request_id", r.GetString("client_id"),
-			"member_a", a, "member_b", b, "from_via", r.GetString("via"), "from_owner_id", r.GetString("from_person"), "guest_pass", str("guest_pass"),
+			"member_a", a, "member_b", b, "from_via", r.GetString("via"), "from_owner_id", r.GetString("from_person"),
 			"space", strings.TrimPrefix(r.GetString("place"), "space:"), "room_routed", itemDataBool(r, "room_routed"))
 	case "mm_handoffs":
 		if r.GetString("kind") != itemHandoff {

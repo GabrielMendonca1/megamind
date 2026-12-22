@@ -15,9 +15,8 @@ This document defines the public contract that allows any paid module (RSI and f
 3. **Graceful degradation (`501 unsupported_feature`):** Any client requesting a capability not enabled on a given Hub or `mm` daemon receives a structured `501` error (`{"error":{"code":"unsupported_feature","message":"..."}}`), never an opaque crash or hidden paywall inside a core route.
 4. **Security invariants preserved:** Commercial modules never bypass:
    - OS-vault credential storage in `mm`;
-   - Hub-enforced tenant/device/Space Pass scoping (`mm_pass_` cannot access MCP, SSH, or company-wide routes);
-   - Server-side secret scanning (`omniV7Scan`) on writes;
-   - Inbox-only prompt-injection defense (`from_role: "guest"` never auto-spawns local agents).
+   - Hub-enforced tenant/device scoping;
+   - Server-side secret scanning (`omniV7Scan`) on writes.
 
 ---
 
@@ -27,13 +26,13 @@ Clients (Desktop App, CLI, AI harnesses) discover enabled commercial or optional
 
 | Layer | Mechanism | Example |
 | --- | --- | --- |
-| Local daemon (`mm`) | `GET /v1/status` → `features[]` | `"space_pass_v1"`, `"person_requests_v1"`, `"mod_rsi_v1"` |
-| Company Hub (`/person/*`) | Response header `Megamind-Person-Features` | `group_post,people_presence,space_pass` |
+| Local daemon (`mm`) | `GET /v1/status` → `features[]` | `"person_requests_v1"`, `"mod_rsi_v1"` |
+| Company Hub (`/person/*`) | Response header `Megamind-Person-Features` | `group_post,people_presence` |
 | Company Hub (MCP) | `initialize.capabilities.<tenant>` | Advertised feature map |
 
 Rules for module feature flags:
 - Use an explicit, versioned module namespace: `mod_<module>_v<N>` (for example, `mod_rsi_v1` for the first RSI commercial module).
-- Never overload or mutate existing core feature flags (`chat_person_v1`, `spaces_v1`, `space_pass_v1`, `person_requests_v1`, `sessions_v1`).
+- Never overload or mutate existing core feature flags (`chat_person_v1`, `spaces_v1`, `person_requests_v1`, `sessions_v1`).
 
 ---
 

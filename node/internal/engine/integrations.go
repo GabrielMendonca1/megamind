@@ -60,7 +60,7 @@ func (e *Engine) DuetStatus(ctx context.Context) DuetStatus {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, c := range e.Companies() {
-		if !c.Enrolled || c.Role == "guest" {
+		if !c.Enrolled {
 			continue
 		}
 		wg.Go(func() {

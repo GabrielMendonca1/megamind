@@ -232,7 +232,7 @@ func (s *Server) Handler() http.Handler {
 		Companies: func() []string {
 			var slugs []string
 			for _, company := range e.Companies() {
-				if company.Enrolled && company.Role != "guest" {
+				if company.Enrolled {
 					slugs = append(slugs, company.Slug)
 				}
 			}
@@ -245,33 +245,6 @@ func (s *Server) Handler() http.Handler {
 	m.Handle("/mcp", mcpServer)
 	m.HandleFunc("GET /v1/mcp/aliases", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, mcpServer.AliasReport())
-	})
-	m.HandleFunc("POST /v1/passes/join", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			JoinURL string `json:"join_url"`
-			Label   string `json:"label"`
-		}
-		if err := decode(r, &in); err != nil || strings.TrimSpace(in.JoinURL) == "" {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		v, err := e.JoinSpacePass(ctx, in.JoinURL, in.Label)
-		if err != nil {
-			fail(w, 400, "join_failed", err)
-			return
-		}
-		writeJSON(w, 200, v)
-	})
-	m.HandleFunc("DELETE /v1/passes/{slug}", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		defer cancel()
-		if err := e.LeaveSpacePass(ctx, r.PathValue("slug")); err != nil {
-			fail(w, 404, "not_found", err)
-			return
-		}
-		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 	m.HandleFunc("POST /v1/account/login", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {

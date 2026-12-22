@@ -88,9 +88,6 @@ func TestPortedSpaceSessionsWorkAndLists(t *testing.T) {
 	res := a.request("GET", "/api/omni/person/spaces/"+sp1, outsider, nil)
 	require.Contains(t, res.Header().Get("Megamind-Person-Features"), "space_sessions_v1")
 	require.NotContains(t, omniJSON(t, res, 200), "sessions")
-	pass := omniJSON(t, a.request("POST", "/api/omni/person/spaces/"+sp1+"/passes", owner, map[string]any{"guest_name": "Guest", "ttl_hours": 1}), 201)
-	guest := omniJSON(t, a.request("POST", "/api/omni/person/passes/exchange", "", map[string]any{"invite_token": pass["invite_token"]}), 200)["bearer"].(string)
-	require.NotContains(t, omniJSON(t, a.request("GET", "/api/omni/person/spaces/"+sp1, guest, nil), 200), "sessions")
 	for _, p := range a.tool(t, owner, "list_sessions", map[string]any{"session_id": mine})["people"].([]any) {
 		for _, s := range p.(map[string]any)["sessions"].([]any) {
 			require.NotContains(t, s, "goal")

@@ -23,7 +23,7 @@ marks.
    inbox says.
 2. **Space roles.** Space members get a role: Viewer, Participant, Editor or Admin.
    Agents (sessions and the Duet) act in a Space at their owner's role, capped at
-   Participant by default. Space Pass guests get Viewer or Participant.
+   Participant by default.
 
 Design reference only: Pi Roam's agent-to-agent plugin (per-session `open|replies`
 inbox, one reply grant per message) and its place roles (Viewer, Participant,
@@ -32,7 +32,7 @@ above). Megamind takes no dependency on Roam and does not integrate with it. Som
 rules differ on purpose; the differences are marked **(differs from Roam)**.
 
 Nothing here changes `space_sessions_v1` ([space-sessions.md](space-sessions.md)),
-Space Pass, the request state machine, the addressing and heir rules
+the request state machine, the addressing and heir rules
 (`omni_delivery_rules.go`), `omniCan`, or tenant isolation. Their checks only get
 stricter where noted.
 
@@ -381,9 +381,9 @@ under `space_sessions_v1`.
 
 | Power | Lowest role |
 | --- | --- |
-| Read the Space chat (`space:<id>` conversation, `read_space`), `GET /spaces/{id}` `sessions` and work, session notes, the pass list | Viewer |
-| Post in the Space chat (people and guests, person routes), a request with `space_id`, link one's own session (`hello space_id`), `set_space_work` | Participant |
-| Create and revoke Space Passes, add a company member as Viewer or Participant | Editor |
+| Read the Space chat (`space:<id>` conversation, `read_space`), `GET /spaces/{id}` `sessions` and work, session notes | Viewer |
+| Post in the Space chat (person routes), a request with `space_id`, link one's own session (`hello space_id`), `set_space_work` | Participant |
+| Add a company member as Viewer or Participant | Editor |
 | Set any role (up to Admin), remove members, Space settings (`join_role`, `agent_cap`) | Admin |
 | Delete the Space | owner (unchanged) |
 
@@ -414,7 +414,7 @@ An agent's role in Space X is `min(owner's role in X, X.agent_cap)`. `agent_cap`
 Admin of a Space, whatever the cap **(same ceiling as Roam's "at most Participant
 from above")**. It follows that:
 
-- agents never create passes, change roles or settings, or delete (no MCP tool
+- agents never change roles or settings, or delete (no MCP tool
   does these today; the cap keeps it so);
 - with `agent_cap = viewer`, a Space's agents read but cannot link sessions or
   publish work. `hello space_id` answers `space_forbidden`, `reason = "agent_cap"`,
@@ -430,19 +430,6 @@ API token (`mm/api.json`, 0600, same user), then call mm's person proxy as the
 person. The cap is therefore a policy fence, not a boundary against a hostile
 process on the person's own computer (decision 9; open item below).
 
-### Guests (Space Pass)
-
-- `mm_space_passes.role`: `viewer|participant`. `""` reads as `participant`, which
-  is what every pass can do today (read and post in the Space chat, create
-  requests to members). `POST /spaces/{id}/passes` accepts optional
-  `role`. A guest is never Editor. The pass's lifetime, revocation, exchange, 410
-  `guest_expired`, and the separate credential are unchanged.
-- A Viewer guest gets `forbidden` from `personGuestSend` and
-  `personGuestRequestCreate` (`m/person_passes.go:554, 632`). Reading is unchanged.
-- A guest has no MCP path (the hub's MCP needs a device credential), so a guest's
-  agents reach the Space only through mm's person proxy, capped by the pass role.
-- `members[]` entries with `role: "guest"` stay as they are. A new field
-  `space_role: "viewer"|"participant"` carries the pass role.
 
 ### Compatibility with `space_sessions_v1`
 
@@ -473,26 +460,21 @@ migrations `owner_handles` and `space_detach`; idempotent):
   `updated`. Unique `idx_mm_space_roles (space, user)`. Rules locked.
 - `mm_spaces.join_role` (text, `""` = `participant`) and `mm_spaces.agent_cap`
   (text, `""` = `participant`).
-- `mm_space_passes.role` (text, `""` = `participant`).
 - Backfill, once (skips rows that already exist): owner → `admin`; every other
   id in `members` → `editor` (decision 6). Editor keeps every power a member has
-  today, passes included, so nobody loses anything on day one.
+  today, so nobody loses anything on day one.
 - `mm_spaces.members` stays and is written on every role change as "role ≥
-  Participant". An old binary after rollback then never gives a Viewer access; it
-  gives Participants pass creation back, as before. Down drops the collection and
-  the three fields.
+  Participant". An old binary after rollback then never gives a Viewer access.
+  Down drops the collection and the two fields.
 
 Code:
 
 - `spaceRole(app, space, principal) string` replaces `spaceMember` and
-  `joinedSpace` as the single check. The principal is person, agent (with the cap
-  applied) or guest (the pass role). Call sites, each asking for a minimum role:
+  `joinedSpace` as the single check. The principal is a person or an agent (with
+  the cap applied). Call sites, each asking for a minimum role:
   `spaceMember` in `space_sessions.go` (`:101`, `:119`, `:337`),
   `person_spaces.go` (`:138`, `:186`) and `omni_event_log.go:431`; `joinedSpace` in
-  `person_chat.go` (`:178` read, `:426` request), `person_passes.go` (`:177` list,
-  `:230` create, `:292` revoke) and `omni_chat.go:379` (Space chat post).
-- `personPassCreate` and `personPassRevoke` require Editor (today they only require
-  membership).
+  `person_chat.go` (`:178` read, `:426` request) and `omni_chat.go:379` (Space chat post).
 
 Person routes. Agent-marked scopes get `forbidden` on all of them:
 
@@ -503,7 +485,7 @@ Person routes. Agent-marked scopes get `forbidden` on all of them:
   leave).
 - `PATCH /person/spaces/{id}` (today rename) gains `{join_role?, agent_cap?}`:
   Admin.
-- `GET /person/spaces[/{id}]`: `members[].role` stays `owner|member|guest`, because
+- `GET /person/spaces[/{id}]`: `members[].role` stays `owner|member`, because
   old clients read it. A new field `members[].space_role` and a top-level `my_role`,
   `join_role` and `agent_cap` are added. Viewers appear in `members[]` with
   `role: "member"`.
@@ -516,10 +498,9 @@ Person routes. Agent-marked scopes get `forbidden` on all of them:
   comes from the hub.
 - Local API, account-bound (`Megamind-Account`), all under
   `/v1/companies/{slug}`: `PUT|DELETE …/spaces/{id}/members/{user}`,
-  `PATCH …/spaces/{id}`, and `POST …/spaces/{id}/passes` with optional `role`. These
+  `PATCH …/spaces/{id}`. These
   are new entries in the person proxy list (`api/person.go`). The CLI is
-  `mm space role <space> @handle viewer|participant|editor|admin` (`mm passes`
-  gets `--role`).
+  `mm space role <space> @handle viewer|participant|editor|admin`.
 - `space.reason` adds `viewer`, `agent_cap` and `detached`. `views.go` shows
   `my_role`.
 - No MCP tool to change roles is added, on purpose.
@@ -532,18 +513,16 @@ Person routes. Agent-marked scopes get `forbidden` on all of them:
   `hello space_id` link, `space_locked`, `space_required`, `detached` after leave,
   `set_space_work` and `read_space`, and the `spaces` tools in `tools/list`.
 - `http.schema.json`: the Space item (`space_role`, `my_role`, `join_role`,
-  `agent_cap`), the member and pass routes, and the pass `role`.
+  `agent_cap`) and the member routes.
 - Role scenarios on the flags-on hub:
   - backfill (owner → admin, members → editor);
   - a Viewer reads the chat but cannot post (`forbidden`);
-  - a Participant links a session but cannot create a pass;
-  - an Editor creates a Viewer pass whose guest cannot post;
+  - a Participant links a session but cannot change roles;
   - `agent_cap = viewer` refuses `hello space_id` with `agent_cap` and clears the
     work;
   - an agent's `read_space` works at Viewer, and no MCP path reaches the member
     routes;
-  - `join_role = none` makes `join` answer `forbidden`;
-  - a Space Pass created before the migration keeps posting.
+  - `join_role = none` makes `join` answer `forbidden`.
 
 ### Desktop (megamind-app, Herdr mods): required for normal use; opened now
 
@@ -553,11 +532,10 @@ is the only Desktop work opened now (decision 14).
 
 The Desktop needs:
 
-- a role picker on Space Share (members and passes);
+- a role picker on Space Share (members);
 - the Space settings `join_role` and `agent_cap`;
-- controls hidden or disabled by `my_role`. For example, a Viewer has no composer
-  and a Participant has no "Create pass".
-- the role shown next to each member and guest.
+- controls hidden or disabled by `my_role`. For example, a Viewer has no composer.
+- the role shown next to each member.
 
 An old Desktop degrades safely. A Viewer still sees the composer, and posting gets
 `forbidden` from the hub.
@@ -622,8 +600,7 @@ An old Desktop degrades safely. A Viewer still sees the composer, and posting ge
   the contract misses it.
 - Space chat posts do not reach linked sessions: only `@mentions` wake the mentioned
   person's session, and agents read the chat on demand with `read_space`.
-- Any Space member can create and revoke any Space Pass, and anyone in the company
-  can `join` any visible Space. Part 2 gives both a role.
+- Anyone in the company can `join` any visible Space. Part 2 gives this a role.
 - mm maps the hub's `space_forbidden` reason `detached` to `not_member`
   (`spaceHubReason`).
 - Dead or stale references: `omniV8LegacyCodes` (`m/omni_can.go:77`) has no caller,
