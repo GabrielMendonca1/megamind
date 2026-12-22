@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-// The account link: the owner's Megamind account on the site (control), next
+// The account link: the owner's account on the Megamind server, next
 // to the company links. It reaches the owner's personal area: the sessions of
 // their computers outside company projects. Only the Megamind connector has
 // it, and only when BROKER_SITE_ISSUER is set. The site issues the broker a

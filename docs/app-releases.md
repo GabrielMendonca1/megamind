@@ -26,8 +26,8 @@ redirect). Content types: `.json` `application/json`, `.md`
 `application/octet-stream`. Versioned files ignore conditional headers (no
 304), as with `/mm/`.
 
-The host directory is `/opt/megamind-site/app-releases`, mounted read-only as
-`/app-releases` in control (`APP_RELEASES_DIR`, default `/app-releases`). Keep
+The host directory is `/opt/megamind-site/app-releases`, read by the
+website (`website/`, `-app`), which checks and publishes it as static files. Keep
 no unrelated files in it. Layout:
 
 ```
@@ -56,13 +56,15 @@ deployment's SSH hostname:
 version=0.1.21
 base=/opt/megamind-site/app-releases/app
 # /opt/megamind-site/app-releases/app must exist on SITE_HOST, be writable by
-# the deploy user and readable by control (UID 10001).
+# the deploy user and readable by the website.
 python3 -c 'import json,sys; d=json.load(open("dist/manifest.json")); assert d["version"]==sys.argv[1], d["version"]' "$version"
 ssh SITE_HOST "set -eu; test ! -e $base/$version; mkdir $base/.$version.staging"
 scp dist/herdr-app-*.tar.gz dist/manifest.json SITE_HOST:$base/.$version.staging/
 scp CHANGELOG.md SITE_HOST:$base/.$version.staging/changelog.md
 ssh SITE_HOST "set -eu; cd $base; test ! -e '$version'; cd '.$version.staging'; sha256sum herdr-app-*.tar.gz; cd ..; chmod 755 '.$version.staging'; chmod 644 '.$version.staging/'*; mv '.$version.staging' '$version'; cp '$version/manifest.json' .latest-new.json; chmod 644 .latest-new.json; mv -f .latest-new.json latest.json"
 ```
+
+Then write the website again (`docs/one-server.md`, "The website").
 
 Compare the printed sha256 values with `targets.*.sha256` in the manifest
 before relying on the release. Smoke:

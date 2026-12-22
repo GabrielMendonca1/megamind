@@ -2,8 +2,8 @@
 
 `mm` is the only implementation of the Megamind client protocol on a machine. It handles:
 
-- site login (OIDC PKCE in the system browser);
-- device exchange, rotation and self-revoke;
+- sign-in to a server (OIDC PKCE in the system browser);
+- registration, rotation and self-revoke of the computer;
 - the Agent company files;
 - the local project → folder map;
 - `inbox_open` v2 and the operator commands `open` and `close`;
@@ -29,21 +29,20 @@ Agent accounts (`anthropic` and `openai-codex`) belong to the local Agent profil
 GOTOOLCHAIN=go1.26.3 go test -race ./...   # unit tests
 ./build.sh                                  # dist/darwin-arm64/mm, dist/windows-amd64/mm.exe, dist/linux-amd64/mm
 MM_TAGS=testing ./build.sh                  # test variant in dist-testing/, honours MEGAMIND_TEST_CA
-../e2e/directory/mm.sh                      # against the real site and hubs of the directory harness
+../e2e/directory/mm.sh                      # against the real server
 ```
 
 There are no dependencies outside the Go standard library. Every target builds with `CGO_ENABLED=0`.
 
 ## Use
 
-One account, the same as the site: `mm login` is the only sign-in, and `mm`
+One account per server: `mm login` is the only sign-in, and `mm`
 alone prints the account, companies, integrations and the next step in one
 line ([docs/conta.md](../docs/conta.md)).
 
 ```sh
-export MEGAMIND_DIRECTORY_URL=https://<site>
 mm daemon &          # local API, sync loop, inbox_open runners
-mm login             # opens the browser; --no-browser prints the URL
+mm login megamind.acme.com   # opens the browser; --no-browser prints the URL
 mm companies
 mm doctor            # is this computer ready? one state and the next step (--json, --company SLUG)
 mm sync              # sync now, retrying companies that wait on a schedule
@@ -65,7 +64,7 @@ mm update [--check]  # POST /v1/update; the daemon also updates itself
 
 | Variable | Meaning |
 |---|---|
-| `MEGAMIND_DIRECTORY_URL` | Site origin (bare HTTPS). `mm login --site` overrides it. |
+| `MEGAMIND_DIRECTORY_URL` | Address of the server when `mm login` names none. |
 | `MEGAMIND_HOME` | Root instead of `~/.config/megamind`, one per persona. |
 | `MEGAMIND_VAULT=file` | 0600 file vault instead of the Keychain, Credential Manager or Secret Service. |
 | `MEGAMIND_AGENT_COMMAND`, `MEGAMIND_AGENT_ARGS` | The headless Agent command. The default is `pi --mode rpc`. |
@@ -74,13 +73,11 @@ mm update [--check]  # POST /v1/update; the daemon also updates itself
 | `MEGAMIND_TEST_CA` | PEM roots trusted for HTTPS. Only builds with `-tags testing` read it; release builds ignore it. |
 | `MEGAMIND_AUTO_UPDATE=0` | No automatic update checks. `mm update` and `mm update --check` still work. |
 
-**Self-update.** A release build installed where `install.sh`/`install.ps1` put it updates itself from the site's signed release files (docs/mm-releases.md, "Self-update"). It sends `Megamind-Mm-Version` to the site and hubs; a `Megamind-Min-Mm` answer above its version makes it update at once.
+**Self-update.** A release build installed where `install.sh`/`install.ps1` put it updates itself from our signed release files (docs/mm-releases.md, "Self-update"). It sends `Megamind-Mm-Version` to the server; a `Megamind-Min-Mm` answer above its version makes it update at once.
 
-**Company sync.** The site may add `sync_state` to each `/api/me/companies` row. mm enrolls a device only when it is absent or `ready`: `pending` and `link_required` wait without asking the hub, and `failed` is retried only by an explicit sync (`mm sync`, `POST /v1/sync`, sign-in). An enrolled device is kept whatever the state. A company whose enrollment or setup fails is retried on its own schedule (5 s doubling to 5 min after network errors and 5xx/429, 1 min doubling to 1 h after other refusals), so one blocked company does not keep the loop busy or delay the others; a change of `sync_state` retries at once.
+**Company sync.** mm registers the computer in every company of the account. A company whose registration or setup fails is retried on its own schedule (5 s doubling to 5 min after network errors and 5xx/429, 1 min doubling to 1 h after other refusals), so one blocked company does not keep the loop busy or delay the others. `mm sync` tries again at once.
 
-**Older sites.** No `/app` dashboard is required. Open the invitation link supplied by the team, accept it with the same account, then run `mm sync`. If `sync_state` is missing, `mm` uses the actual enrollment result; a hub refusal alone does not prove a legacy identity conflict.
-
-**mm doctor.** Prints one state, the next action and one line per company; `--json` gives `{state, action, message, command?, company?, version, daemon{running, version?}, signed_in, companies:[{slug, name, state, action, message, command?, enrolled, directory_state?, stream?, pass?, reason?, detail?}]}` with no tokens, e-mails, device ids or paths. States: `signed_out`, `signing_in`, `daemon_stopped`, `personal`, `not_member` (with `--company`), `pending`, `link_required`, `failed`, `not_enrolled`, `connecting`, `ready`. Only an enrolled company with a live stream in a running mm is `ready`. An explicit `link_required` or `failed` blocks that result even if a previously registered device is still cached. Exit status 0 for `ready` and `personal`, 2 otherwise. `mm sync` prints the same report after a sync, plus `sync{ok, message?}`.
+**mm doctor.** Prints one state, the next action and one line per company; `--json` gives `{state, action, message, command?, company?, version, daemon{running, version?}, signed_in, companies:[{slug, name, state, action, message, command?, enrolled, stream?, reason?, detail?}]}` with no tokens, e-mails, device ids or paths. States: `signed_out`, `signing_in`, `daemon_stopped`, `personal`, `not_member` (with `--company`), `failed`, `not_enrolled`, `connecting`, `ready`. Only an enrolled company with a live stream in a running mm is `ready`. Exit status 0 for `ready` and `personal`, 2 otherwise. `mm sync` prints the same report after a sync, plus `sync{ok, message?}`.
 
 Headless Agents started by this build stay running across daemon restarts and `mm stop`. The daemon that next opens the same root can still handle operator `close` for them. On Windows, the npm `pi.cmd` shim runs as `node.exe` directly; custom batch wrappers are not supported.
 
@@ -185,8 +182,8 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 | `POST /v1/account/switch` `{"account"}` | Makes another signed-in account active. The old account keeps its session, companies, prefs and folder map; its devices are self-revoked (§6). |
 | `POST /v1/shutdown` | Deletes `api.json`, answers `202` and stops the daemon (the clean stop on Windows) |
 | `POST /v1/update` | Checks the site now and installs a newer signed mm: `{"state": "up_to_date"\|"installed"\|"skipped"\|"disabled", "current", "latest"?, "waiting"?, "message"?}`. After `installed` the daemon restarts into it once nothing is in flight. |
-| `POST /v1/sync` | Syncs now. Companies waiting on a retry schedule are retried (at most every 10 s); a company the site reports as `pending` or `link_required` is not enrolled and is not a failure. |
-| `GET /v1/companies` | Companies with `origin`, `api_prefix`, `mcp_url`, `events_url`, enrollment, `auto_open`, the base folder and the project map. `sync_error` is mm's last failure; `directory_state` (`ready`, `pending`, `link_required`, `failed`) is the site's `sync_state`, omitted when the site does not send it. |
+| `POST /v1/sync` | Syncs now. Companies waiting on a retry schedule are retried (at most every 10 s). |
+| `GET /v1/companies` | Companies with `origin`, `api_prefix`, `mcp_url`, `events_url`, enrollment, `auto_open`, the base folder and the project map. `sync_error` is mm's last failure. |
 | `PUT /v1/companies/{slug}/prefs` `{"auto_open"?, "base_folder"?}` | Changes the local prefs and pushes §7 prefs (no paths) |
 | `GET /v1/companies/{slug}/projects` | The hub catalog joined with the local folders |
 | `PUT /v1/companies/{slug}/projects/{project}/folder` `{"folder"}` | Maps a project (canonical, local, not owned by another company) |
@@ -225,9 +222,9 @@ daemon or through a pane whose `MEGAMIND_ACCOUNT` is no longer active.
 | `cmd/mm` | CLI and daemon entry point |
 | `internal/engine` | Account session, sync and enrollment, prefs and folder map, inbox runners, headless launcher, event bus |
 | `internal/localrun` | Local macOS heavy-job slot and `top` snapshot |
-| `internal/remote` | Wire client: site OIDC and API, hub device routes, MCP `tools/call`, SSE |
+| `internal/remote` | Wire client: sign-in, account API, company device routes, MCP `tools/call`, SSE |
 | `internal/agentfiles` | The Agent file layout and its `JSON.stringify`-exact encoder |
 | `internal/vault` | OS secret stores and the file vault |
 | `internal/api` | Local API server and client |
 | `internal/fsx`, `internal/paths` | Atomic private files, the root lock, `MEGAMIND_HOME` |
-| `internal/fake` | In-memory site and hub for the unit tests |
+| `internal/fake` | In-memory server for the unit tests |

@@ -5,9 +5,9 @@ Code: `node/`. Wire contract: [directory-contract.md](directory-contract.md).
 
 `mm` is one Go binary (CLI and daemon). It is the only implementation of the Megamind client protocol on a machine:
 
-- site OIDC login (§2);
-- the site API (§3);
-- device exchange, rotation and self-revoke (§5, §6);
+- sign-in to a server (§2);
+- the account API (§3);
+- registration, rotation and self-revoke of the computer (§5, §6);
 - the Agent company files (§6);
 - device prefs (§7);
 - the `inbox_open` v2 loop (§8) and the operator commands `open` and `close`;
@@ -42,7 +42,7 @@ The App becomes a client of the local API below. The Agent stays as it is and re
 
 ## Secrets
 
-The secrets are site refresh tokens and device bearers. They are stored in the OS store behind `vault.Vault`.
+The secrets are account refresh tokens and device bearers. They are stored in the OS store behind `vault.Vault`.
 
 | OS | Backend |
 |---|---|
@@ -58,25 +58,25 @@ The secrets are site refresh tokens and device bearers. They are stored in the O
 ## Protocol behaviour
 
 **Login.**
-- The site is `MEGAMIND_DIRECTORY_URL` or `mm login --site`. It must be a bare HTTPS origin, and the account stays bound to it.
+- The server is the address given to `mm login`, or `MEGAMIND_DIRECTORY_URL`. It must be a bare HTTPS origin, and the account stays bound to it.
 - `megamind-app` uses PKCE S256 with `state` and `nonce` and a loopback redirect `http://127.0.0.1:<port>/callback`. The system browser opens the authorize URL, or the user does it with `--no-browser`.
 - The ID token is verified with EdDSA. The JWKS is cached for 10 min and refreshed once on an unknown `kid`. The checks are `iss`, `aud`/`azp`, `exp`, `nonce` and `sub`. After that the account must match `/api/me`.
 
 **Refresh (§2.3).**
 - The refresh token is deleted from the vault before it is sent, so a spent token is never reused.
-- The token is restored only when the request certainly did not reach the site: a failed dial or DNS lookup, or a 429.
+- The token is restored only when the request certainly did not reach the server: a failed dial or DNS lookup, or a 429.
 - Any other failure signs the account out.
 
-**Sync.** The daemon normally syncs once a minute. After failures the loop backs off from 5 s to 1 min. Each company has a separate retry timer for failed enrollment or setup (transient error: 5 s to 5 min; other refusals: 1 min to 1 h). A directory state change resets that timer; an explicit sync may retry after 10 s. Each sync:
+**Sync.** The daemon normally syncs once a minute. After failures the loop backs off from 5 s to 1 min. Each company has a separate retry timer for failed enrollment or setup (transient error: 5 s to 5 min; other refusals: 1 min to 1 h). An explicit sync may retry after 10 s. Each sync:
 1. reads `/api/me/companies`, which must validate;
 2. drops every device whose company left the list or changed `mcp_url` or `api_prefix`;
 3. writes `active.json`;
-4. enrolls eligible companies. A missing `sync_state` (old site) or `ready` allows enrollment. `pending` and `link_required` wait for the directory; `failed` waits for an explicit sync. This does not revoke existing devices;
+4. registers this computer in each company where it is not yet;
 5. rewrites the Agent files and pushes dirty prefs;
 6. retries pending revocations.
 
-**Exchange (§5).**
-- `mm` creates a bearer and asks for the assertion. It stores the bearer as a pending revocation **before** `POST /devices/exchange`.
+**Registration (§5).**
+- `mm` creates a bearer and stores it as a pending revocation **before** `POST /api/me/companies/<slug>/devices`.
 - It retries once on a network error or a 5xx. Only after that does the bearer become the device.
 - The label is `<machine name> Megamind` (up to 80 characters, keeping the suffix). On macOS it uses `scutil`’s `ComputerName` then `LocalHostName`; Windows uses `COMPUTERNAME`; Linux uses the system hostname. An empty name or IP address becomes `Mac`, `Windows PC`, or `Linux`.
 
@@ -168,8 +168,8 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 | `GET /v1/accounts` | – | `[{id, email, name, active, signed_in, companies}]`, the active account first. `signed_in` is false when the account must sign in again. `companies` counts the last company list. |
 | `POST /v1/account/switch` | `{"account": "<id>"}` | `200 StatusView`. `404 unknown_account`, `409 sign_in_required` (nothing changed), `502 switch_failed`. If only the sync after the switch fails, the answer is still `200` and the daemon retries. |
 | `POST /v1/shutdown` | – | `202 {"stopping": true}` |
-| `POST /v1/sync` | – | `200 [CompanyView]`, or `502` with the failure. Requests an explicit sync; `pending` and `link_required` are not enrollment failures. |
-| `GET /v1/companies` | – | `[CompanyView]`: `slug, name, role, origin, api_prefix, mcp_url, events_url, enrolled, user?, device_id?, config_path?, auto_open, base_folder?, projects{project_id: folder}, stream?, sync_error?, directory_state?`. The last field is the known `sync_state` from the site (`ready`, `pending`, `link_required`, `failed`), omitted with older sites. This endpoint reads cached state. `origin` is the HTTPS origin of `mcp_url`. `api_prefix`, `mcp_url` and `events_url` are the registered `/me/companies` values. |
+| `POST /v1/sync` | – | `200 [CompanyView]`, or `502` with the failure. Requests an explicit sync. |
+| `GET /v1/companies` | – | `[CompanyView]`: `slug, name, role, origin, api_prefix, mcp_url, events_url, enrolled, user?, device_id?, config_path?, auto_open, base_folder?, projects{project_id: folder}, stream?, sync_error?`sync_state` from the site (`ready`, `pending`, `link_required`, `failed`), omitted with older sites. This endpoint reads cached state. `origin` is the HTTPS origin of `mcp_url`. `api_prefix`, `mcp_url` and `events_url` are the registered `/me/companies` values. |
 | `PUT /v1/companies/{slug}/prefs` | `{"auto_open"?: "projects"|"all"|"off", "base_folder"?: "<abs path>"|"", "scan_roots"?: ["<abs path>"]}` | `200 [CompanyView]`. Pushes §7 prefs. `""` clears the base folder; `[]` clears the company’s extra scan roots. |
 | `GET /v1/companies/{slug}/projects` | – | `[{id, title, repos[], source?, repo_keys[]?, folder?}]`. The hub catalog (`list_projects`, hidden projects dropped) joined with the local map. |
 | `PUT /v1/companies/{slug}/projects/{project}/folder` | `{"folder": "<abs path>"}` | `200 {"folder": "<canonical>"}`. The folder must be an existing local directory and must not belong to another company. |
@@ -217,7 +217,7 @@ For `inbox_open` the App starts `pi` in `cwd` with `env`. For `device_command` i
 ## CLI
 
 ```
-mm login [--site URL] [--no-browser]
+mm login [ADDRESS] [--no-browser]
 mm status [--json]
 mm companies [--json]
 mm doctor [--company SLUG] [--json]
@@ -234,7 +234,7 @@ mm stop
 mm version
 ```
 
-- `mm doctor` reads the local state. `mm sync` requests a sync first and adds a `sync` result. `--company` filters the report, not the sync. Both return a state and next action (exit 0 for `personal` or `ready`, 2 for a valid not-ready report). A `ready` company needs a running daemon, an enrolled device and a live `sse` stream. An explicit `link_required` or `failed` directory state overrides a stale device. See [node/README.md](../node/README.md) for the JSON fields. The local connection is not proof of another person's presence or a message delivery.
+- `mm doctor` reads the local state. `mm sync` requests a sync first and adds a `sync` result. `--company` filters the report, not the sync. Both return a state and next action (exit 0 for `personal` or `ready`, 2 for a valid not-ready report). A `ready` company needs a running daemon, an enrolled device and a live `sse` stream. See [node/README.md](../node/README.md) for the JSON fields. The local connection is not proof of another person's presence or a message delivery.
 - When a daemon owns the root, the CLI uses its local API.
 - Otherwise the CLI runs the engine in-process under the root lock. In that mode `mm companies` also syncs.
 - `mm onboard` scans home to depth four and the configured `scan_roots` recursively, subject to the scan limits. On Windows, home is `%USERPROFILE%` and `AppData` and `OneDrive*` under it are skipped. Repeat `--scan-root DIR` to replace the device-wide list. Cross-volume pairs are displayed but cannot move; a locked Windows move fails without stopping the others. The command prints each proposed move before asking once: `y` applies matches and listed moves, `k` maps in place, and `n` declines. Append listed `company/project` IDs to `y` or `k` to opt into those clones. `--yes` accepts the displayed matches and moves without cloning; `--json` writes just the plan to stdout.
@@ -250,7 +250,7 @@ mm version
 4. **`MEGAMIND_HOME` replaces `~/.config/megamind`.** It does not replace `~`. All mm state lives under it, and the persona's Agent gets the matching `HOME`.
 5. **Headless fallback runs `pi --mode rpc`.** A detached host keeps its stdin open, the Agent binds the command through `MEGAMIND_SPAWN_COMMAND`, and it receives the inbox item over its hub connection.
 6. **An App subscriber claims device commands explicitly** with `?handle=inbox_open` and `?handle=operator`. Watchers such as the CLI or debugging tools never stop the headless fallback.
-7. **A hub 401 or 403 removes the company files at once.** The site list is still the authority for enrolling again.
+7. **A hub 401 or 403 removes the company files at once.** The account's list is still the authority for enrolling again.
 8. **An account switch revokes devices.** Contract §6 lists "sign-out or account switch" together: the old account's devices are self-revoked and its files deleted. `mm` keeps everything else of the old account (session, companies, prefs, folder map), so switching back needs no sign-in, but it enrolls new devices.
 9. **A test-only trust root.** A build with `-tags testing` reads `MEGAMIND_TEST_CA` (a PEM file) and adds it to the system roots for every HTTPS call. It prints a warning to stderr. `node/build.sh` builds without the tag, so release binaries ignore the variable; `MM_TAGS=testing node/build.sh` writes the test variant to `node/dist-testing/`.
 
@@ -261,8 +261,8 @@ mm version
 
 ## Tests
 
-- `cd node && GOTOOLCHAIN=go1.26.3 go test -race ./...` runs unit tests against an in-memory site and hub (`internal/fake`), plus the vault, file, OIDC and local API tests.
+- `cd node && GOTOOLCHAIN=go1.26.3 go test -race ./...` runs unit tests against an in-memory server (`internal/fake`), plus the vault, file, OIDC and local API tests.
 - `MM_TEST_NATIVE_VAULT=1` also runs the OS store test, under a throwaway namespace.
 - `go test -tags testing ./...` also runs the `MEGAMIND_TEST_CA` test. The default build has a test that the hook is absent.
 - `node/build.sh` builds `dist/darwin-arm64/mm`, `dist/windows-amd64/mm.exe` and `dist/linux-amd64/mm`.
-- `e2e/directory/mm.sh` runs `mm` against the real control plane and two real hubs from the directory harness. It covers login, companies, exchange, the files written, the Agent `profile.ts` reading them, `inbox_open` headless and through the App, the CompanyView endpoints, an operator `open` queued with the hub's `start_session` (to an App subscriber with `handle=operator`, then headless, then by `project_id`, then refused with `cwd_not_registered`), an account switch to the founder and back (folder map kept, founder device revoked), removal (files gone and bearer refused in under 10 s), logout, and `POST /v1/shutdown`. It builds `mm` with `-tags testing` and trusts the harness CA through `MEGAMIND_TEST_CA`.
+- `e2e/directory/mm.sh` runs `mm` against the real server with two companies. It covers login, companies, registration, the files written, the Agent `profile.ts` reading them, `inbox_open` headless and through the App, the CompanyView endpoints, an operator `open` queued with the hub's `start_session` (to an App subscriber with `handle=operator`, then headless, then by `project_id`, then refused with `cwd_not_registered`), an account switch to the founder and back (folder map kept, founder device revoked), removal (files gone and bearer refused in under 10 s), logout, and `POST /v1/shutdown`. It builds `mm` with `-tags testing` and trusts the harness CA through `MEGAMIND_TEST_CA`.

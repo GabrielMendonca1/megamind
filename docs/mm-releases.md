@@ -1,16 +1,25 @@
 # mm desktop releases (§14.1)
 
-The public URLs are `https://megamind.ogtecnologia.com.br/install.sh`,
-`/install.ps1`, `/mm/latest`, and `/mm/<version>/<file>`. Control serves
-versioned files with immutable caching and the installers and latest pointer
-with `no-cache`. The volume is `/opt/megamind-site/releases:/releases:ro`
-(`MM_RELEASES_DIR` overrides `/releases` inside control). Keep no unrelated
-files in that directory. Use a new version for every release, never overwrite
+Every server offers `/install.sh`, `/install.ps1`, `/mm/latest` and
+`/mm/<version>/<file>` at its own address, signed out. Versioned files have
+immutable caching, the installers and the latest pointer `no-cache`. The files
+come from a folder: `mm/` in the server's data, or `MEGAMIND_MM_RELEASES`.
+Keep no unrelated files in it.
+
+**A team's own server.** Copy the folder of a release and a `latest` file with
+its version into that folder. The installers served there then name that
+server only: they download from it, and the installed mm signs in to it.
+Nothing needs to be trusted on the way, because the installers check our
+signature. Without releases there, the installers are the official ones and
+download from our address.
+
+**Ours** is `https://megamind.ogtecnologia.com.br`, with the folder
+`/opt/megamind-site/releases`. Use a new version for every release, never overwrite
 an already-published version.
 
 ## Provision once (release owner)
 
-The private signing key stays outside the repo and is not deployed to control.
+The private signing key stays outside the repo and is not deployed to any server.
 These commands create it with mode 0600 and install **only** its public pin:
 
 ```sh
@@ -20,13 +29,13 @@ node/install/embed-key.sh /tmp/mm-release-owner.pub.pem
 
 `embed-key.sh` prints the SHA-256 fingerprint of the DER public key and updates
 `node/install/mm-release.pub.pem`, both installers, and their checked-in
-control embed copies. Verify and commit those public files. Until provisioned,
+copies in `server/` and `website/`. Verify and commit those public files. Until provisioned,
 production signing and installer verification fail closed. Key changes require
-redeploying control so it serves the newly pinned installers.
+redeploying the server so it serves the newly pinned installers.
 
 ## Publish a release (authorized operator only)
 
-With the pin provisioned and the matching control image deployed, run from the
+With the pin provisioned and the matching server deployed, run from the
 root of a clean standalone Git clone (not a linked worktree). Before signing,
 `release.sh` checks that Go stamped each binary with this checkout's exact
 `HEAD` and `vcs.modified=false`. Keep outputs ignored or outside the clone.
@@ -36,7 +45,7 @@ Replace `SITE_HOST` with the site deployment's SSH hostname:
 version=1.2.3
 node/release.sh "$version"
 # First ensure /opt/megamind-site/releases exists on SITE_HOST, is writable
-# by the deploy user and readable by control (UID 10001).
+# by the deploy user and readable by the server (UID 10001).
 ssh SITE_HOST "test ! -e /opt/megamind-site/releases/$version && mkdir /opt/megamind-site/releases/.$version.staging"
 scp node/release-dist/"$version"/* SITE_HOST:/opt/megamind-site/releases/.$version.staging/
 ssh SITE_HOST "set -eu; cd /opt/megamind-site/releases; test ! -e '$version'; chmod 755 '.$version.staging'; chmod 644 '.$version.staging/'*; mv '.$version.staging' '$version'; printf '%s\n' '$version' > .latest-new; chmod 644 .latest-new; mv -f .latest-new latest"
@@ -63,12 +72,13 @@ The installed mm keeps itself current; nobody runs the installer again.
   `latest`, a strictly newer version (never a downgrade) and an entry for its
   platform. The binary must match the signed SHA-256. Production builds only
   talk to `https://megamind.ogtecnologia.com.br`; redirects are refused.
+  Updating from the server one is signed in to is the next step
+  (`docs/one-server.md`).
 - **When.** The daemon checks 2 minutes after it starts, then every hour
   (±10 minutes). `MEGAMIND_AUTO_UPDATE=0` turns that off; `mm update` installs
   now and `mm update --check` only reports.
-- **Minimum version.** mm sends `Megamind-Mm-Version` to the site and the hubs.
-  When control has `MM_MIN_VERSION` (hubs: `MEGAMIND_MM_MIN_VERSION`) set, every
-  answer carries `Megamind-Min-Mm`; an mm below it checks at once (at most every
+- **Minimum version.** mm sends `Megamind-Mm-Version` to the server.
+  When the server has `MEGAMIND_MM_MIN_VERSION` set, every answer carries `Megamind-Min-Mm`; an mm below it checks at once (at most every
   10 minutes) instead of waiting for the hour. Publish the release first, then
   raise the minimum. Requests without `Megamind-Mm-Version` come from an mm
   older than 0.5.0.
@@ -109,9 +119,8 @@ The installed mm keeps itself current; nobody runs the installer again.
    it gets 0.5.0 once through the Desktop (the old Electron app updates the
    installed mm from `/mm/latest` by itself; the new Desktop does it with the
    patch in the self-update PR), or by running the installer once.
-5. Once most machines report `Megamind-Mm-Version`, set `MM_MIN_VERSION` on
-   control and `MEGAMIND_MM_MIN_VERSION` on the hubs to the oldest version you
-   still accept.
+5. Once most machines report `Megamind-Mm-Version`, set `MEGAMIND_MM_MIN_VERSION`
+   to the oldest version you still accept.
 
 ## Install and smoke
 

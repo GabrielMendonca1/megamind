@@ -6,7 +6,7 @@ so nothing changes for a repository that sets none.
 
 | Variable | Job | Hosted fallback |
 |---|---|---|
-| `CI_RUNNER_SERVER` | `CI / check` (site build, server tests, contract tests, shell checks) | `ubuntu-24.04` |
+| `CI_RUNNER_SERVER` | `CI / check` (server tests, the one-server acceptance test, contract tests, shell checks) | `ubuntu-24.04` |
 | `MM_RUNNER_MACOS` | `mm desktop smoke / mm (macos)` | `macos-latest` |
 | `MM_RUNNER_WINDOWS` | `mm desktop smoke / mm (windows-powershell)` and `mm (windows-pwsh)` | `windows-latest` |
 

@@ -40,15 +40,15 @@ pwsh -NoProfile -Command '
   }
   exit $bad'
 
-step 'Staging accepts assistants rendered from control/web/setup templates (read-only)'
+step 'Staging accepts assistants rendered from website/setup templates (read-only)'
 for ext in sh ps1; do
   for mode in completo terminal agente; do
-    mkdir -p "$tmp/control/$mode"
-    sed -e "s|@SITE@|$site|g" -e "s|@MODE@|$mode|g" -e 's|@[A-Z_]*@|x|g' "$repo/control/web/setup/megamind.$ext" >"$tmp/control/$mode/megamind.$ext"
+    mkdir -p "$tmp/website/$mode"
+    sed -e "s|@SITE@|$site|g" -e "s|@MODE@|$mode|g" -e 's|@[A-Z_]*@|x|g' "$repo/website/setup/megamind.$ext" >"$tmp/website/$mode/megamind.$ext"
   done
 done
-go run ./pack stage --channel dev --platform macos-arm64 --version 0.0.1 --site "$site" --from "$tmp/control" --out "$tmp/stage-sh" >/dev/null
-go run ./pack stage --channel dev --platform windows-x64 --version 0.0.1 --site "$site" --from "$tmp/control" --out "$tmp/stage-ps1" >/dev/null
+go run ./pack stage --channel dev --platform macos-arm64 --version 0.0.1 --site "$site" --from "$tmp/website" --out "$tmp/stage-sh" >/dev/null
+go run ./pack stage --channel dev --platform windows-x64 --version 0.0.1 --site "$site" --from "$tmp/website" --out "$tmp/stage-ps1" >/dev/null
 echo ok
 
 # Fixture assistants (contract megamind.setup/1 is exercised in the core tests).

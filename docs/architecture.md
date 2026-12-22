@@ -12,19 +12,17 @@ Kubernetes, Postgres clusters and multi-region are out on purpose. At this size 
 
 | Service | Instances | State | Failure impact |
 |---|---|---|---|
-| Site (control plane) | 1, on megamind-cloud | SQLite `control.db` | New logins and directory changes wait. Hubs keep working on the credentials they already issued. |
-| Company hub (kit) | 1 per company, on the company VM | SQLite `data.db` plus uploads | Only that company is affected. |
-| Broker | 1, on garime | SQLite | Duet and vm_exec wait. Hubs keep working. |
-| App + Agent | 1 per computer | local files | Only that person is affected. |
+| Server (`server/`) | 1 | `server.db`, and one `data.db` plus uploads per company | Everybody waits. Work on each computer goes on, and mm sends what it kept. |
+| Broker | 1 | SQLite | Duet and vm_exec wait. |
+| mm + App + Agent | 1 per computer | local files | Only that person is affected. |
 
-**Rule: no synchronous cross-service dependency on the hot path.**
-- A hub never calls the site to serve a request. It caches JWKS for 1 hour and serves the last good copy for up to 24 hours.
-- Membership arrives as signed pushes, plus a reconcile every 10 min.
-- The site being down never stops work in progress.
+One process serves the accounts and every company ([one-server.md](one-server.md)).
+A company that does not open is reported and does not stop the others. A team
+that hosts its own server runs the same program.
 
 ## 2. Performance
 
-**SQLite on every service.**
+**SQLite everywhere.**
 - WAL mode, `synchronous=NORMAL`, `busy_timeout=5000`.
 - One writer connection with a bounded queue, plus a pool of 4 readers.
 - Every write runs in a transaction with a short request deadline.
@@ -32,29 +30,28 @@ Kubernetes, Postgres clusters and multi-region are out on purpose. At this size 
 
 **HTTP.**
 - Caddy serves HTTP/2 and HTTP/3, with zstd/gzip, and static assets with immutable caching.
-- SSE streams are fanned out in memory per hub, with one goroutine per stream and backpressure: a slow client is dropped, not buffered.
+- SSE streams read one event table per company, with one goroutine per stream and backpressure: a slow client is dropped, not buffered.
 
 **Budgets, checked in CI with the e2e harness:**
 
 | Measure | Budget |
 |---|---|
-| Hub p99 on `/mcp` tool calls | < 100 ms |
+| p99 on `/mcp` tool calls | < 100 ms |
 | `inbox_open` from queue to delivery | < 1 s |
 | Removal to revoked everywhere | < 10 s |
-| Site memory | < 64 MB |
-| Hub memory | < 256 MB |
+| Server memory | < 256 MB |
 
 **Load test.** k6 runs locally against the e2e stack with 15 users and 50 sessions. It must hold the budgets at 10× the real load.
 
 ## 3. Replication and recovery
 
-**Litestream** runs as a sidecar next to each SQLite service (site, every hub, broker).
-- It streams the WAL to object storage, with one bucket prefix per service.
+**Litestream** runs next to the server (one replica per database file: `server.db` and each `companies/<slug>/data.db`) and the broker.
+- It streams the WAL to object storage, with one bucket prefix per file.
 - RPO is about 1 s. Point-in-time restore works for 14 days.
 - The replicas are encrypted at rest. The bucket key can write but cannot delete, and the bucket has object lock or versioning.
 - Uploads and attachments sync to the same bucket with `rclone`, every 5 min.
 
-**Restore drill.** Once a week, CI restores each replica into a scratch container. It runs `PRAGMA integrity_check` and the hub health check, and alerts on failure. A backup counts only when its restore has been tested.
+**Restore drill.** Once a week, CI restores each replica into a scratch container. It runs `PRAGMA integrity_check` and the server's health check, and alerts on failure. A backup counts only when its restore has been tested.
 
 **Disaster recovery for a VM:**
 1. Run cloud-init on a fresh VM.
@@ -65,27 +62,27 @@ Kubernetes, Postgres clusters and multi-region are out on purpose. At this size 
 The target is under 30 min. The runbook is in the kit, and the drill runs once a quarter.
 
 **Keys.**
-- The site signing keys and the hub secrets are backed up encrypted with age to the bucket, under a separate prefix.
+- `server.key` and the secrets of the environment are backed up encrypted with age to the bucket, under a separate prefix.
 - The age private key lives only in Gabriel's password manager, plus a sealed offline copy.
 
-**Warm standby.** There is none now. If a hub ever needs an RTO under 5 min, add a second VM running `litestream restore -f` in follow mode, and fail over through DNS. Until then this is listed, not built.
+**Warm standby.** There is none now. If the server ever needs an RTO under 5 min, add a second VM running `litestream restore -f` in follow mode, and fail over through DNS. Until then this is listed, not built.
 
 ## 4. Organization
 
 **Monorepo layout** (megamind):
 ```
-control/   site
-server/    hub (PocketBase + Megamind)
+server/    the server
+node/      mm
 broker/    broker
+website/   our public website: static pages, installers, Desktop releases
 deploy/
-  kit/     company hub kit: compose, company.env template, Caddy snippet, litestream.yml
-  cloud/   megamind-cloud: site + ingress
+  selfhost/  one container and Caddy
 e2e/       local stack + personas + k6
 docs/      contract, kit, architecture
 ```
 
 **Images.**
-- There is one image per service: `megamind-site`, `megamind-hub`, `megamind-broker`.
+- There is one image per service: `megamind`, `megamind-broker`.
 - GitHub Actions builds them for amd64 and arm64.
 - Each image gets an SBOM and is signed with cosign.
 - Images are pushed to GHCR.
@@ -96,18 +93,13 @@ docs/      contract, kit, architecture
 1. A PR runs unit tests, the e2e stack (21+ checks), k6 budgets and the security tests.
 2. A merge to main builds and signs the images.
 3. There is no staging hub since the test Lumen hub was removed (2026-12-08). The local e2e stack is the pre-production gate.
-4. Promotion is one command per hub, with Gabriel's OK, and uses the same digest: ARCA first, then Omni.
+4. Promotion is one command, with Gabriel's OK, and uses the same digest.
 
-**Config.** Each hub is fully described by:
-- `company.env`;
-- `secrets/`;
-- the image digest.
+**Config.** The server is described by its environment, its secret files and the image digest ([server/README.md](../server/README.md#settings)).
 
-These three are recorded in the site's company record. Drift checks compare the running digest and env hash with the record.
+**Migrations.** Migrations are forward-only and idempotent. They run when a company opens. Take a backup before each deploy; an older version may not open a newer file.
 
-**Migrations.** Migrations are forward-only and idempotent. There is a pre-deploy backup snapshot and a rollback guard, and the directory latch blocks downgrades.
-
-**Feature flags.** Flags are set per hub in `company.env`. They are turned on in order: ARCA, then Omni.
+**Optional features.** Per company, `<SLUG>_OPS_V1` and `<SLUG>_SPACE_SESSIONS`. There are no migration flags.
 
 ## 5. Observability
 
@@ -117,12 +109,12 @@ These three are recorded in the site's company record. Drift checks compare the 
   - writer queue depth;
   - Litestream lag;
   - outbox age.
-- Beszel, which already exists, scrapes the VMs. One small Prometheus plus Grafana collects the metrics. It does not run on megamind-cloud (1 vCPU / 2 GB, and it holds the control-plane keys); it runs on a separate monitoring host or as a managed service. Alerts go to the Megamind room of the founder.
-- Logs are structured JSON with a request id. That id travels site → hub → broker in a `traceparent` header.
+- Beszel, which already exists, scrapes the VMs. One small Prometheus plus Grafana collects the metrics. It does not run on megamind-cloud (1 vCPU / 2 GB); it runs on a separate monitoring host or as a managed service. Alerts go to the Megamind room of the founder.
+- Logs are structured JSON with a request id. That id travels server → broker in a `traceparent` header.
 - Log retention is 14 days, rotated by Docker. Logs never contain tokens or codes.
 
 **Alerts:**
-- a hub is unreachable for 15 min;
+- the server is unreachable for 5 min;
 - Litestream lag is over 60 s;
 - outbox age is over 2 min;
 - a restore drill fails;

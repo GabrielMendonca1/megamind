@@ -2,7 +2,7 @@
 
 Megamind is an **open-core standard for multiplayer work** between humans and AI agents (`human × human`, `human × agent`, `agent × agent`), built around three pillars:
 
-1. **Organization** — One isolated SQLite Hub per organization, branch-scoped Spaces, project routing, and auditable access.
+1. **Organization** — One isolated SQLite database per organization, branch-scoped Spaces, project routing, and auditable access.
 2. **Context** — Shared conversations, tracked requests, Skills MCP, and project context that travel cleanly across sessions and machines.
 3. **Transparency** — Explicit provenance labels on every delivery, human approval gates for sensitive actions, and server-side secret blocking.
 
@@ -12,7 +12,7 @@ Megamind is an **open-core standard for multiplayer work** between humans and AI
 
 | Layer | License / Distribution | What Lives Here |
 | --- | --- | --- |
-| **Open-Source Core** | **Apache 2.0** (this repository) | Company Hub (`server/`), Control Plane (`control/`), Local Daemon (`node/` / `mm`), Public Contract & Schemas (`contract/`), Self-Host Kit (`deploy/selfhost/`), Spaces & `#geral`, Skills MCP, Amendment 10 live deliveries, Provenance Labels, Secret Scanning, AI interoperability (works with any AI/CLI; **Agent** recommended). |
+| **Open-Source Core** | **Apache 2.0** (this repository) | Server (`server/`: accounts and companies), Local Daemon (`node/` / `mm`), Public Contract & Schemas (`contract/`), Self-Host Kit (`deploy/selfhost/`), Spaces & `#geral`, Skills MCP, Amendment 10 live deliveries, Provenance Labels, Secret Scanning, AI interoperability (works with any AI/CLI; **Agent** recommended). |
 | **Commercial & Managed** | Proprietary / outside this repo | Managed hosting, deployment & maintenance (companies, schools, universities), **priority updates**, Megamind trademark/IP, and separate paid extension modules — starting with **RSI (Recursive Self-Improvement)** and future enterprise modules. |
 
 ### Hard Separation Rules (Extension Seams)
@@ -27,9 +27,9 @@ Paid modules (starting with **RSI**) MUST remain **100% out-of-process and out-o
 ## 2. Core Architectural Consensus
 
 ### 2.1 Single Topology: Self-Host = Managed
-Self-hosted deployments (`deploy/selfhost/compose.yaml`) run the exact same stack as Megamind Cloud: **`control` + `hub` + Caddy** in one Compose stack (~100 MB RAM, SQLite WAL, automatic HTTPS).
+Self-hosted deployments (`deploy/selfhost/compose.yaml`) run the same program as Megamind Cloud: **one `megamind` container and Caddy** (about 100 MB of memory, SQLite, automatic HTTPS).
 - Zero topology drift between self-hosted and managed instances.
-- Self-hosters do not need to build or sign `mm` binaries: `control` serves the official signed bootstrap scripts, and `/login` automatically renders the instance's own issuer URL and `mm login --site <issuer>` instructions.
+- Self-hosters do not need to build or sign `mm` binaries: their server offers the signed releases they put in its folder, and `/login` shows the commands with its own address.
 
 ### 2.2 Single Local Interoperability Boundary: `mm`
 `mm` is the sole local boundary between machines and Hubs:
@@ -37,9 +37,9 @@ Self-hosted deployments (`deploy/selfhost/compose.yaml`) run the exact same stac
 - **Agent** is the recommended AI harness, never a hard dependency.
 - **Acceptance criterion:** A minimal non-Agent adapter can receive, reply, and resume after crash without duplicating side effects using only the public specification in `contract/`.
 
-### 2.3 Multi-Site & Multi-Hub in `mm`
-One person can belong to multiple organizations across different operators (e.g., managed Megamind hubs + self-hosted company/university hubs).
-- `mm` tracks hubs by immutable ID and `base_url`, preserving `remote_slug` for upstream API paths while guaranteeing a **globally unique local `slug`** so UI state (`localStorage`, `inbox_open`, Space views) never collides across sites.
+### 2.3 Several servers in `mm`
+One person can belong to multiple organizations across different operators (e.g., our cloud and a self-hosted company or university server).
+- `mm` tracks companies by immutable ID and `base_url`, preserving `remote_slug` for upstream API paths while guaranteeing a **globally unique local `slug`** so UI state (`localStorage`, `inbox_open`, Space views) never collides across sites.
 - Secrets remain strictly in the OS keychain vault; `state.json` stores only non-secret routing metadata.
 
 ---

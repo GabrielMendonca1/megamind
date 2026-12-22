@@ -52,7 +52,7 @@ Regra de sucesso: `schema == "megamind.setup/1"`, `mode` e `platform` (`macos-aa
 
 `installed` só vale no modo `agente`. Qualquer divergência, JSON ausente ou JSON inválido resulta em "Não foi possível confirmar o resultado", nunca em sucesso. Um `code` desconhecido usa a tela genérica do `outcome`. Tokens de consentimento fora da lista `migrate-legacy`, `update-desktop` e `install-git` nunca são oferecidos.
 
-### Com o control (ver [publicação e reversão](../control/native-downloads.md))
+### Com o site (ver [publicação e reversão](../website/native-downloads.md))
 
 Saída do build: `dist/<canal>/<plataforma>/{<pacote>, manifest.json, SHA256SUMS}`.
 
@@ -111,7 +111,7 @@ installer/scripts/verify-macos.sh dist/dev/macos-arm64 --expect-site https://…
 pwsh installer/scripts/verify-windows.ps1 -Dir dist/dev/windows-x64 -ExpectSite https://…
 ```
 
-Produção é manual e fica fora do CI. A assinatura é opcional para desenvolvimento e obrigatória só no canal prod: sem o material abaixo, o build prod falha antes de compilar, e o build dev nunca usa identidade real. Mesmo um pacote prod assinado só aparece em `/baixar` depois que a operação configura `CONTROL_SETUP_MAC_PIN` / `CONTROL_SETUP_WINDOWS_PIN` (vazios por padrão) conforme [publicação e reversão](../control/native-downloads.md).
+Produção é manual e fica fora do CI. A assinatura é opcional para desenvolvimento e obrigatória só no canal prod: sem o material abaixo, o build prod falha antes de compilar, e o build dev nunca usa identidade real. Mesmo um pacote prod assinado só aparece em `/baixar` depois que a operação configura os pins do site (vazios por padrão) conforme [publicação e reversão](../website/native-downloads.md).
 
 - **Mac:** requer `MEGAMIND_MAC_SIGN_IDENTITY` ("Developer ID Application: …"), `MEGAMIND_MAC_TEAM_ID` e `MEGAMIND_NOTARY_PROFILE` (perfil do `notarytool` já existente no keychain da máquina de release).
 - **Windows:** requer o próprio Windows, `MEGAMIND_WIN_CERT_THUMBPRINT` (certificado com chave privada no repositório de certificados), `MEGAMIND_WIN_TIMESTAMP_URL` e `signtool.exe`.
@@ -126,7 +126,7 @@ Os scripts assinam e verificam localmente, mas não publicam. Os `verify-*` de p
 - **`tests/run.sh`:** suíte local completa, sem rede além do NuGet de referência do net48. Cobre:
   - `go test` e o validador da UX
   - sintaxe dos scripts
-  - staging dos templates reais de `control/web/setup` (somente leitura)
+  - staging dos templates reais de `website/setup` (somente leitura)
   - prod falhando fechado em quatro casos
   - testes do core em Swift e C#, com os mesmos vetores de `shared/cases.json`: apresentação, redação e link de login
   - processo filho real: stdin fechado, ambiente filtrado, fallback do stdout e neto segurando o pipe sem travar
