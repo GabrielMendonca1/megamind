@@ -50,6 +50,7 @@ type Server struct {
 	downloadSlots                          chan struct{}
 	tokenRate                              *tokenRate
 	wake                                   chan struct{}
+	bodyTimeout                            time.Duration // to receive a request
 	companiesMu                            sync.Mutex
 	open                                   map[string]*megamind.Company
 }
@@ -98,6 +99,7 @@ func Open(c Config) (*Server, error) {
 		s.now = time.Now
 	}
 	s.wake = make(chan struct{}, 1)
+	s.bodyTimeout = 15 * time.Second
 	return s, nil
 }
 
@@ -304,6 +306,35 @@ func oauthFail(w http.ResponseWriter, status int, code, message string) {
 	respond(w, status, map[string]string{"error": code, "error_description": message})
 }
 
+// receive gives the client d to send the body (0: what the server gives), and
+// after that no limit. The limit must end with the body: the server keeps
+// reading to notice a client that left, and a read that times out cancels the
+// connection, with this request (a long poll, a stream) and every later one.
+func receive(w http.ResponseWriter, r *http.Request, d time.Duration) {
+	control := http.NewResponseController(w)
+	if r.Body == nil || r.Body == http.NoBody {
+		_ = control.SetReadDeadline(time.Time{})
+		return
+	}
+	if d > 0 {
+		_ = control.SetReadDeadline(time.Now().Add(d))
+	}
+	r.Body = &receivedBody{r.Body, control}
+}
+
+type receivedBody struct {
+	io.ReadCloser
+	control *http.ResponseController
+}
+
+func (b *receivedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		_ = b.control.SetReadDeadline(time.Time{})
+	}
+	return n, err
+}
+
 // Handler serves the pages, the account API and every company.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -376,11 +407,12 @@ func (s *Server) Handler() http.Handler {
 				s.oldExchange(w, r, slug) // compat.go
 				return
 			}
+			receive(w, r, 0) // attachments: the server's own limit
 			s.serveCompany(w, r, slug)
 			return
 		}
 		control := http.NewResponseController(w)
-		_ = control.SetReadDeadline(time.Now().Add(15 * time.Second))
+		receive(w, r, s.bodyTimeout)
 		_ = control.SetWriteDeadline(time.Now().Add(45 * time.Second))
 		limit := int64(32 << 10)
 		if s.GitHub != nil && r.Method == http.MethodPost && r.URL.Path == "/github/webhook" {

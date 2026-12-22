@@ -394,7 +394,7 @@ func init() {
         env = {
             'MEGAMIND_OAUTH_REDIRECT_ALLOWLIST': 'http://127.0.0.1:*,' + self.broker + '/oauth/hub-callback',
             'MEGAMIND_BROKER_REDIRECTS': self.broker + '/oauth/site-callback',
-            'MEGAMIND_OPS_V1': '1', 'MEGAMIND_BROKER_OPS_URL': self.broker,
+            'MEGAMIND_VM_MEMBERS': '1', 'MEGAMIND_OPS_V1': '1', 'MEGAMIND_BROKER_OPS_URL': self.broker,
             'OMNI_TEST_GITHUB_APP_ID': '42', 'OMNI_TEST_GITHUB_INSTALLATION_ID': '7',
             'OMNI_TEST_GITHUB_ORG': 'directory-fixture', 'OMNI_TEST_GITHUB_WEBHOOK_SECRET': self.webhook_secret,
             'OMNI_TEST_GITHUB_PRIVATE_KEY_FILE': str(self.work / 'github.pem'),
@@ -447,8 +447,8 @@ func init() {
         require(self.site_api(c, token, 'POST', path, 400)['error'] == 'invite_invalid',
                 'accepted invite was reusable')
 
-    def tool(self, c, slug, token, name, args, error=None):
-        result = self.hub(c, slug, 'POST', '/mcp', token=token, body={
+    def tool(self, c, slug, token, name, args, error=None, timeout=5):
+        result = self.hub(c, slug, 'POST', '/mcp', token=token, timeout=timeout, body={
             'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
             'params': {'name': name, 'arguments': args},
         })[2]['result']
@@ -457,8 +457,7 @@ func init() {
             require(result.get('isError') and payload['error']['code'] == error,
                     f'{name}: expected {error}')
         else:
-            code = payload.get('error', {}).get('code')
-            require(not result.get('isError'), f'{name}: {code}')
+            require(not result.get('isError'), f"{name}: {payload.get('error')}")
         return payload
 
     def hello(self, c, slug, token, **args):
@@ -473,7 +472,8 @@ func init() {
         self.hub(c, slug, 'PUT', '/me/device-prefs', token=recipient, body=prefs)
         actual = self.hub(c, slug, 'GET', '/me/device-prefs', token=recipient)[2]
         require(actual == prefs, 'device preference did not round-trip')
-        self.hello(c, slug, recipient, harness='desktop', features=['inbox_open_v2'])
+        # Only a computer with a folder for the project is asked to open a session.
+        self.hello(c, slug, recipient, harness='desktop', features=['inbox_open_v2'], mapped_projects=[project])
         pi = self.hello(c, slug, sender, harness='pi', project_id=project, agent_protocol='v7')
         item = self.tool(c, slug, sender, 'request_create', {
             'from_session': pi, 'to': 'actor:pb:' + user,
@@ -541,7 +541,7 @@ func init() {
         rows = projects()
         require(len(rows) == 1 and rows[0]['id'] == project and rows[0].get('hidden') is True,
                 'creator could not hide the project')
-        self.hello(c, slug, recipient, harness='desktop', features=['inbox_open_v2'])
+        self.hello(c, slug, recipient, harness='desktop', features=['inbox_open_v2'], mapped_projects=[project])
         pi = self.hello(c, slug, device, harness='pi', project_id=project, agent_protocol='v7')
         self.tool(c, slug, device, 'request_create', {
             'from_session': pi, 'to': 'actor:pb:' + user,
@@ -593,7 +593,7 @@ func init() {
     def vm_access(self, c, token):
         error, payload = self.broker_tool(c, token, 'vms')
         require(not error and [vm['id'] for vm in json.loads(payload)['vms']] == ['arca-test:app'],
-                'P3 did not see exactly the ARCA VM')
+                f'P3 did not see exactly the ARCA VM: {payload}')
         error, _ = self.broker_tool(c, token, 'vm_exec', vm='omni-test:app', comando='printf directory-vm-ok')
         require(error, 'P3 could execute on the Omni VM')
         error, payload = self.broker_tool(c, token, 'vm_exec', vm='arca-test:app', comando='printf directory-vm-ok')

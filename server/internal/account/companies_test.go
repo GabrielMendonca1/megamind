@@ -1,15 +1,19 @@
 package account
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -532,5 +536,72 @@ func TestCloseEndsStreams(t *testing.T) {
 	}
 	if _, err := io.ReadAll(resp.Body); err != nil && !strings.Contains(fmt.Sprint(err), "EOF") {
 		t.Log("stream ended with", err)
+	}
+}
+
+// A long poll longer than the time to receive a request. Reading for a client
+// that left must not end it, nor cancel what comes next on the connection.
+func TestLongRequestsKeepTheConnection(t *testing.T) {
+	t.Setenv("MEGAMIND_ALLOW_LOCAL_HTTP", "true")
+	f := newFixture(t)
+	owner := f.signIn(t, founderEmail)
+	f.company(t, "acme", owner, nil)
+	token := access(f.authenticate(t, owner, appClient, loopback))
+	credential := secret(32)
+	status(t, f.register(token, "acme", credential), 200)
+	f.s.bodyTimeout = 200 * time.Millisecond
+	canceled := make(chan bool, 8)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		canceled <- r.Context().Err() != nil
+		f.handler.ServeHTTP(w, r)
+	}))
+	server.Config.ReadTimeout = 300 * time.Millisecond
+	server.Start()
+	defer server.Close()
+	var connections atomic.Int32
+	client := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 1, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		connections.Add(1)
+		return new(net.Dialer).DialContext(ctx, network, address)
+	}}}
+	var answer string
+	call := func(method, path, bearer, body string) time.Duration {
+		t.Helper()
+		r, _ := http.NewRequest(method, server.URL+path, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		r.Header.Set("Content-Type", "application/json")
+		began := time.Now()
+		w, err := client.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Body.Close()
+		raw, _ := io.ReadAll(w.Body)
+		answer = string(raw)
+		if w.StatusCode/100 != 2 {
+			t.Fatalf("%s: %d %s", path, w.StatusCode, raw)
+		}
+		if <-canceled {
+			t.Fatalf("%s started canceled", path)
+		}
+		return time.Since(began)
+	}
+	const device = "0123456789abcdef"
+	call("PUT", "/api/me/personal/devices/"+device, token, `{"label":"Laptop","sessions":[]}`)
+	if took := call("GET", "/api/me/personal/devices/"+device+"/commands?wait=1", token, ""); took < 900*time.Millisecond {
+		t.Fatalf("the long poll ended after %s", took)
+	}
+	call("GET", "/api/me", token, "")
+	wait := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_inbox","arguments":{"wait_s":1},"_meta":{"megamind/session_id":"af2b15d0-7cf2-4dd2-933f-a28413f2df31"}}}`
+	hello := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hello","arguments":{"session_id":"af2b15d0-7cf2-4dd2-933f-a28413f2df31","label":"Waiting for news","harness":"pi"}}}`
+	call("POST", "/api/acme/mcp", credential, hello)
+	if strings.Contains(answer, `"isError":true`) {
+		t.Fatal(answer)
+	}
+	if took := call("POST", "/api/acme/mcp", credential, wait); took < 900*time.Millisecond {
+		t.Fatalf("the company's long poll ended after %s: %s", took, answer)
+	}
+	call("POST", "/api/acme/projects", credential, `{"repo_url":"https://github.com/acme/site"}`)
+	if n := connections.Load(); n != 1 {
+		t.Fatalf("%d connections", n)
 	}
 }

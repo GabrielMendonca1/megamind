@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -206,11 +207,15 @@ var aliases = map[string]alias{
 		}
 		return legacyCall{name: "read_inbox", args: pick(a, "cursor", "cursor"), company: arg(a, "company"), cursor: "hub"}, Reply{}
 	}},
-	"space_work": renamed("set_space_work", "goal", "goal", "tasks", "tasks"),
-	"space_work_list": {to: func(map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{name: "read_space", args: map[string]json.RawMessage{}}, Reply{}
+	// The old name took either field alone and cleared the other
+	// (docs/space-sessions.md); the current tool asks for both.
+	"space_work": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
+		args := map[string]json.RawMessage{"goal": json.RawMessage(`""`), "tasks": json.RawMessage(`[]`)}
+		maps.Copy(args, pick(a, "goal", "goal", "tasks", "tasks"))
+		return legacyCall{name: "set_space_work", args: args, company: arg(a, "company")}, Reply{}
 	}},
-	"fetch": removed("Attachments arrive with their message; read it with read_inbox."),
+	"space_work_list": renamed("read_space", "space_id", "space"),
+	"fetch":           removed("Attachments arrive with their message; read it with read_inbox."),
 }
 
 func (a alias) sessionKey() string {
@@ -249,8 +254,8 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 		t := &turn{s: s, me: me, v: v, limit: outputCap}
 		return t.local(ctx, method, path, body)
 	}
-	if old == "space_work_list" {
-		// The old call listed the work of this session's Space.
+	if old == "space_work_list" && arg(lc.args, "space") == "" {
+		// Without a Space the old call listed the session's own.
 		b, err := s.Local.do(ctx, http.MethodGet, sessionPath(me.ID)+"/space", nil, "")
 		var linked struct {
 			Space struct {

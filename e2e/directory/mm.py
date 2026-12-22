@@ -12,6 +12,7 @@ mm is built with the `testing` tag and trusts the harness CA through
 MEGAMIND_TEST_CA; release builds ignore that variable.
 """
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
@@ -234,10 +235,10 @@ class MM(base.Harness):
         require(err and out['error']['code'] == 'space_required', f'unlinked space_work {out}')
 
         def listed(sid, space=None):
-            args = {'session_id': sid} | ({'space_id': space} if space else {})
-            err, out = mcp('space_work_list', args)
+            # The old name, with and without a Space; its answer is read_space's.
+            err, out = mcp('space_work_list', {'session_id': sid} | ({'space_id': space} if space else {}))
             require(not err, f'space_work_list {out}')
-            return {item['session_id']: item for item in out['sessions']}
+            return {item['session_id']: item for item in out['space'].get('sessions', [])}
 
         one, two = listed(sessions[0]), listed(sessions[1])
         require(set(one) == {sessions[0]} and one[sessions[0]]['goal'] == 'Ship space sessions', f'space one list {one}')
@@ -254,7 +255,7 @@ class MM(base.Harness):
         require(listed(sessions[0])[sessions[0]]['tasks'] == [{'title': 'only', 'state': 'done'}], 'replace kept old tasks')
         err, out = mcp('space_work', {'session_id': sessions[0], 'goal': '', 'tasks': []})
         item = listed(sessions[0])[sessions[0]]
-        require(not err and item['goal'] == '' and item['tasks'] == [], f'clear {item}')
+        require(not err and not item.get('goal') and not item.get('tasks'), f'clear {item}')
 
         # mm mcp (stdio) acts only for its own session.
         proc = subprocess.Popen([str(self.work / 'mm'), 'mcp', '--harness', 'codex'], cwd=folder, env=base.ENV | self.mm_env | {'MEGAMIND_SPACE': f'{slug}:{spaces[1]}'},
@@ -273,7 +274,7 @@ class MM(base.Harness):
         finally:
             proc.stdin.close()
             proc.wait(timeout=15)
-        require(listed(sessions[0])[sessions[0]]['goal'] == '', 'stdio wrote into another session')
+        require(not listed(sessions[0])[sessions[0]].get('goal'), 'stdio wrote into another session')
 
         if os.environ.get('MM_E2E_SPACE_HOLD') == '1':
             print(json.dumps({'MEGAMIND_HOME': str(self.root), 'company': slug, 'project': project, 'cwd': str(folder),
@@ -444,52 +445,67 @@ class MM(base.Harness):
             base_q, grant_type='authorization_code', code=query['code'], redirect_uri=redirect,
             code_verifier=verifier))[2]['access_token']
 
-    def operator_status(self, slug, token, command_id):
+    def operator_status(self, slug, command_id):
+        """The company's record of the command. wait_for reports an open as
+        ready only once its session said hello, which the fake Agent never does."""
         def done():
-            row = self.tool(self.client(), slug, token, 'operator_command_status', {'command_id': command_id})
-            return row if row.get('status') in ('done', 'failed') else None
+            db = sqlite3.connect(f'file:{self.data / "companies" / slug / "data.db"}?mode=ro', uri=True)
+            try:
+                row = db.execute('SELECT status, result FROM mm_device_commands WHERE id=?', (command_id,)).fetchone()
+            finally:
+                db.close()
+            return {'status': row[0], 'result': json.loads(row[1] or '{}') or {}} if row and row[0] in ('done', 'failed') else None
         return until(done, f'{slug} operator command {command_id} settled', 30)
 
     def operator_open(self):
         slug = 'lumen'
         folder = (self.work / 'lumen-checkout').resolve()
         token = self.operator_token(slug)
+
+        def open_session(**args):
+            return self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi'} | args, timeout=60)['command_id']
         # With an App subscribed as operator handler, mm forwards the open.
         conn, frames = self.subscribe('inbox_open,operator', 'device_command')
         launched = len(list(self.agent_out.glob('*.json')))
-        command = self.tool(self.client(), slug, token, 'session_open',
-                            {'harness': 'pi', 'cwd': str(folder), 'title': 'mm operator'})['command_id']
-        until(lambda: frames, 'device_command on the local API', 30)
-        ev = frames[0]
+        # The call answers once the open is settled, so the App must act meanwhile.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            opening = worker.submit(open_session, cwd=str(folder), title='mm operator')
+            until(lambda: frames, 'device_command on the local API', 30)
+            ev = frames[0]
+            command = ev['id']
+            code, _ = self.local_post(f'/v1/device-commands/{command}/result', {'ok': True, 'terminal_handle': 'app-operator-pane'})
+            require(code == 204, f'App operator result refused ({code})')
+            require(opening.result() == command, 'the call answered another command')
         require(ev['id'] == command and ev['kind'] == 'open' and ev['company'] == slug and ev['account'] == self.acc3
                 and ev['args'].get('cwd') == str(folder) and ev['env'].get('MEGAMIND_OPEN_COMMAND_ID') == command
                 and ev['env'].get('MEGAMIND_CONFIG') == ev['config_path'], f'device_command event {ev}')
-        code, _ = self.local_post(f'/v1/device-commands/{command}/result', {'ok': True, 'terminal_handle': 'app-operator-pane'})
-        require(code == 204, f'App operator result refused ({code})')
         conn.close()
-        row = self.operator_status(slug, token, command)
+        row = self.operator_status(slug, command)
         require(row['status'] == 'done' and row.get('result', {}).get('terminal_handle') == 'app-operator-pane',
                 f'hub operator status {row}')
         require(len(list(self.agent_out.glob('*.json'))) == launched, 'mm launched an Agent although the App took the open')
         # Without a subscriber, mm opens Pi headless in the company folder.
         until(lambda: json.loads(self.mm('status', '--json'))['status']['app_subscribers'] == 0, 'App gone', 5)
-        command = self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi', 'cwd': str(folder)})['command_id']
+        command = open_session(cwd=str(folder))
         record = until(lambda: next(iter(self.agent_out.glob(f'{command}.json')), None), 'headless operator open', 30)
         seen = json.loads(record.read_text())
         require(seen['cwd'] == str(folder) and seen['open'] == command and not seen['spawn'], f'headless open {seen}')
-        row = self.operator_status(slug, token, command)
+        row = self.operator_status(slug, command)
         require(row['status'] == 'done' and row.get('result', {}).get('terminal_handle', '').startswith('headless:'),
                 f'hub headless open status {row}')
         # Open by project: the hub sees project ids only; mm resolves its own folder.
-        command = self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi', 'project_id': 'directory-e2e'})['command_id']
+        project = self.hub(self.client(), slug, 'POST', '/projects', token=self.bearers[slug],
+                           body={'repo_url': 'https://github.com/local-fixture/directory-e2e'})[2]['id']
+        require(project == 'directory-e2e', f'project id {project}')
+        command = open_session(project_id='directory-e2e')
         record = until(lambda: next(iter(self.agent_out.glob(f'{command}.json')), None), 'headless open by project', 30)
         seen = json.loads(record.read_text())
         require(seen['cwd'] == str(folder) and seen['open'] == command, f'headless open by project {seen}')
-        row = self.operator_status(slug, token, command)
+        row = self.operator_status(slug, command)
         require(row['status'] == 'done', f'hub open by project status {row}')
         # An unregistered folder is refused, not opened.
-        command = self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi', 'cwd': str(self.work)})['command_id']
-        row = self.operator_status(slug, token, command)
+        command = open_session(cwd=str(self.work))
+        row = self.operator_status(slug, command)
         require(row['status'] == 'failed' and row.get('result', {}).get('error_code') == 'cwd_not_registered',
                 f'unregistered cwd status {row}')
 

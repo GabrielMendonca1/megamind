@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -916,7 +917,13 @@ var omniMCPAliases = map[string]omniMCPAlias{
 		return "list_spaces", omniMCPPick(a, "project_id", "project")
 	},
 	"space_read":      omniMCPTo("read_space", "space_id", "space", "since", "since"),
-	"space_work":      omniMCPTo("set_space_work", "goal", "goal", "tasks", "tasks"),
+	// The old name takes either field alone and clears the other
+	// (docs/space-sessions.md); the new one asks for both.
+	"space_work": func(_ core.App, a map[string]any) (string, map[string]any) {
+		out := map[string]any{"goal": "", "tasks": []any{}}
+		maps.Copy(out, omniMCPPick(a, "goal", "goal", "tasks", "tasks"))
+		return "set_space_work", out
+	},
 	"space_work_list": omniMCPTo("read_space", "space_id", "space"),
 	"register_agent":  func(app core.App, a map[string]any) (string, map[string]any) { return "hello", a },
 }

@@ -68,6 +68,9 @@ func TestPortedSpaceSessionsWorkAndLists(t *testing.T) {
 	set := a.tool(t, owner, "set_space_work", work(owner, mine, map[string]any{"goal": "Ship login", "tasks": []any{
 		map[string]any{"title": "tests", "state": "working"}, map[string]any{"title": " docs ", "state": "blocked"}}}))
 	require.Equal(t, []any{map[string]any{"title": "tests", "state": "working"}, map[string]any{"title": "docs", "state": "blocked"}}, set["tasks"])
+	// The old name takes one field alone and clears the other.
+	require.Empty(t, a.tool(t, owner, "space_work", map[string]any{"session_id": mine, "goal": "Ship login v2"})["tasks"])
+	require.Equal(t, "invalid_request", a.toolError(t, owner, "set_space_work", map[string]any{"session_id": mine, "goal": "Ship login v2"}))
 	a.tool(t, owner, "set_space_work", work(owner, mine, map[string]any{"goal": "Ship login v2"}))
 
 	list := spaceSessions(t, a, member, theirs, sp1)
