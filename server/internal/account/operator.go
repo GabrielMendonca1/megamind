@@ -16,11 +16,28 @@ import (
 
 // Admin serves the database admin page of one company until ctx ends.
 func (s *Server) Admin(ctx context.Context, slug, listen string, ready func(url, email, password string)) error {
+	settings, err := s.settings(slug)
+	if err != nil {
+		return err
+	}
+	return megamind.Admin(ctx, s.companyDir(slug), settings, listen, ready)
+}
+
+// Smoke is one step of a check in production.
+func (s *Server) Smoke(slug, action, owner string) (string, error) {
+	settings, err := s.settings(slug)
+	if err != nil {
+		return "", err
+	}
+	return megamind.Smoke(s.companyDir(slug), settings, action, owner)
+}
+
+func (s *Server) settings(slug string) (megamind.Settings, error) {
 	var name string
 	if !slugOK(slug) || !scan(s.readDB.QueryRow(`SELECT name FROM companies WHERE slug=?`, slug), &name) {
-		return fmt.Errorf("no company %q", slug)
+		return megamind.Settings{}, fmt.Errorf("no company %q", slug)
 	}
-	return megamind.Admin(ctx, s.companyDir(slug), megamind.Settings{Slug: slug, Name: name, URL: s.URL}, listen, ready)
+	return megamind.Settings{Slug: slug, Name: name, URL: s.URL}, nil
 }
 
 // retiredKeyAge is how long other programs may still check an ID token signed

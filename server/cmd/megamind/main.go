@@ -32,6 +32,9 @@ const usage = `megamind: a Megamind server
                                           open the database of a company in the browser: records,
                                           roles, GitHub logins, logs, backups; until Ctrl-C
   megamind rotate-key                     replace the server's secret; restart it afterwards
+  megamind smoke token|room|revoke <slug> [email]
+                                          for a check in production: a connector token (15 minutes),
+                                          its private room, and the end of those tokens
   megamind health [url]                   exit 0 if the server answers
 
 Settings (environment):
@@ -73,6 +76,17 @@ func run(args []string) error {
 		return withServer(func(s *account.Server) error { return printLink(s, args[0]) })
 	case "admin":
 		return admin(args)
+	case "smoke":
+		if len(args) < 2 || (len(args) == 3) == (args[0] == "revoke") || len(args) > 3 {
+			return errors.New(usage)
+		}
+		return withServer(func(s *account.Server) error {
+			token, err := s.Smoke(args[1], args[0], append(args, "")[2])
+			if err == nil && token != "" {
+				fmt.Println(token)
+			}
+			return err
+		})
 	case "rotate-key":
 		config, err := account.LoadConfig()
 		if err == nil {

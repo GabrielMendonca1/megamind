@@ -18,6 +18,7 @@ MEGAMIND_URL=https://megamind.acme.com ./megamind serve
 | `megamind login-link <email>` | Prints a sign-in link for a person. One use, 15 minutes. |
 | `megamind admin <slug> [--listen 127.0.0.1:8091]` | Opens the database of a company in the browser until Ctrl-C: records, logs, backups. Here the operator makes a person read-only (`users.role`) or sets their GitHub login (`users.github_login`). |
 | `megamind rotate-key` | Replaces the server's secret. Restart afterwards. Nobody is signed out. |
+| `megamind smoke token\|room\|revoke <slug> [email]` | For a check in production (`e2e/prod-matrix.sh`): a connector token of 15 minutes, its private room, and the end of those tokens. |
 | `megamind health [url]` | Exit 0 if the server answers. |
 
 They work while the server runs. The server never serves the database page.

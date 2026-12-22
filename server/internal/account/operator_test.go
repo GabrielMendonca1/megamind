@@ -122,6 +122,25 @@ func TestOperatorAdminPage(t *testing.T) {
 			t.Fatal("an old session still works")
 		}
 	})
+	// The check in production: a connector token that lives until it is revoked.
+	smoke, err := f.s.Smoke("acme", "token", founderEmail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcp := func() int {
+		return f.api("POST", "/acme/mcp", smoke, `{"jsonrpc":"2.0","id":1,"method":"ping"}`).Code
+	}
+	if mcp() != 200 {
+		t.Fatal("the connector token does not work")
+	}
+	for _, action := range []string{"room", "revoke"} {
+		if _, err := f.s.Smoke("acme", action, founderEmail); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	if mcp() != 401 {
+		t.Fatal("the connector token outlived its revocation")
+	}
 	// Never on the server itself.
 	for _, path := range []string{"/_/", "/api/acme/_/", "/companies/acme/_/"} {
 		status(t, f.request(nil, "GET", path, "", "", ""), 404)

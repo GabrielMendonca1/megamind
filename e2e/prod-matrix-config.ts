@@ -2,8 +2,8 @@
 // test can check it without running the matrix (alignment §7).
 export type Tenant = 'arca' | 'omni';
 
-// The private smoke room per company: created by `beszel megamind smoke-room
-// <owner-email>` (deploy/hubs/upgrade.sh step `smoke`), followed only by its
+// The private smoke room per company: created by `megamind smoke room
+// <slug> <owner-email>` (deploy/hubs/upgrade.sh step `smoke`), followed only by its
 // owner. The matrix never opens Tasks or posts in a team room.
 export const SMOKE_ROOM = 'megamind-smoke';
 // Synthetic repository mapped to the smoke room; never fetched or pushed.

@@ -204,6 +204,8 @@ our signature either way.
 | Pages `/devices` and `/devices/approve` | `/companies/<slug>/devices` | Same content: computers, their sessions, codes. A link may carry `?code=`. |
 | PocketBase's admin page (`/_/`) | `megamind admin <slug>`, on the server's own computer | It was already blocked on the public proxy. Here the operator edits records (a read-only member, a GitHub login), reads logs and makes backups. The password lasts as long as the command. |
 | PocketBase's API for members (`/api/collections`, `/api/realtime`) | not served | Only the hub's own pages used it. It was a second way in, guarded by a separate set of hooks. |
+| Commands `superuser`, `health --url`, `megamind smoke-room`, `oauth-smoke`, `oauth-smoke-revoke` | `megamind admin`, `health`, `smoke` | |
+| Commands `megamind link`, `remove-legacy`, `enforce-directory` | gone with the move they served | See "Moving the pilots". |
 | Re-import of a project catalog (`POST /projects/sync`) | a catalog fills a new company once | It replaced the whole list, and was off wherever companies own their projects (`PROJECTS_V1`: both pilots and self-hosting). |
 | Device code enrollment | kept | Used by clients without a browser. Approval page: `/companies/<slug>/devices`. |
 | MCP OAuth for connectors | kept, per company | |
