@@ -1,3 +1,5 @@
+//go:build testing
+
 package megamind_test
 
 import (
@@ -13,7 +15,6 @@ import (
 // People without a configured home are never sent a spawned Agent; their
 // items wait for their next live session.
 func TestOmniInboxSpawnIsOptIn(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "spawn-none@example.com", "spawn-none", "Recipient Mac")
@@ -30,9 +31,6 @@ func TestOmniInboxSpawnIsOptIn(t *testing.T) {
 }
 
 func TestDirectoryInboxOpenV2(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_INBOX_OPEN_V2", "1")
-	t.Setenv("MEGAMIND_DEVICE_PREFS", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, desktop := omniChatPartner(t, a, "spawn-v2@example.com", "spawn-v2", "Recipient desktop")

@@ -22,11 +22,6 @@ const sshIssuerDir = "ssh-issuer"
 
 // A downloadable PocketBase snapshot is not a key backup. Never package
 // the live key (or a first-use temporary) and never install a key on restore.
-func excludeSSHIssuer(e *core.BackupEvent) error {
-	e.Exclude = append(e.Exclude, sshIssuerDir)
-	return e.Next()
-}
-
 // Publish a complete seed atomically without ever overwriting another issuer's key.
 func hubSSHCA(dir string) (ssh.Signer, error) {
 	dir = filepath.Join(dir, sshIssuerDir)
@@ -121,7 +116,7 @@ func omniSSHGrant(e *core.RequestEvent) error {
 			return omniFail("rate_limited")
 		}
 		var policy map[string]map[string][]string
-		if raw := os.Getenv("MEGAMIND_SSH_GRANTS"); raw != "" && json.Unmarshal([]byte(raw), &policy) != nil {
+		if raw := env(e.App, "SSH_GRANTS"); raw != "" && json.Unmarshal([]byte(raw), &policy) != nil {
 			return omniFail("upstream_unavailable")
 		}
 		if !slices.Contains(policy[input.Target][role], device.Id) {
@@ -137,7 +132,7 @@ func omniSSHGrant(e *core.RequestEvent) error {
 			return omniFail("invalid_request")
 		}
 		ttl := 600
-		if v := os.Getenv("MEGAMIND_SSH_GRANT_SECONDS"); v != "" {
+		if v := env(e.App, "SSH_GRANT_SECONDS"); v != "" {
 			ttl, err = strconv.Atoi(v)
 			if err != nil || ttl < 1 || ttl > 600 {
 				return omniFail("upstream_unavailable")

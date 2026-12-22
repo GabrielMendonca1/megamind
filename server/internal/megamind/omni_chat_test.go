@@ -160,8 +160,8 @@ func TestOmniChatBrowserSurface(t *testing.T) {
 
 	// Posts are not served by the raw collection API nor its realtime: the
 	// App reads them through mm (/person/*), the agents through read_inbox.
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records", enzoToken, nil).Code)
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+group["message_id"].(string), outsiderToken, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records", enzoToken, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records/"+group["message_id"].(string), outsiderToken, nil).Code)
 
 	// The channel directory: the group plus one DM per partner, most recent
 	// conversation first, with the partner identity the users collection hides.
@@ -192,10 +192,8 @@ func omniChatUser(t *testing.T, a *omniTestAPI, email, handle string) *core.Reco
 	t.Helper()
 	user, err := beszelTests.CreateUserWithRole(a.app, email, "password123", "user")
 	require.NoError(t, err)
-	if handle != "" {
-		user.Set("handle", handle)
-		require.NoError(t, a.app.Save(user))
-	}
+	user.Set("handle", handle)
+	require.NoError(t, a.app.Save(user))
 	return user
 }
 
@@ -242,7 +240,6 @@ func TestOmniChatChannelsDeviceOwnerScope(t *testing.T) {
 	partner, _, partnerDevice := omniChatPartner(t, a, "channels-peer@example.com", "channels-peer", "Peer laptop")
 	_, third, _ := omniChatPartner(t, a, "channels-third@example.com", "channels-third", "Third laptop")
 	omniJSON(t, a.request("POST", "/api/omni/chat", third, map[string]any{"channel": "omni-user", "body": "owner-only preview"}), 200)
-	t.Setenv("MEGAMIND_MEMBER_GATE", "1")
 	path := "/api/omni/chat/channels"
 	owner := a.request("GET", path, device, nil)
 	require.Equal(t, omniJSON(t, a.request("GET", path, a.token, nil), 200), omniJSON(t, owner, 200))
@@ -250,8 +247,9 @@ func TestOmniChatChannelsDeviceOwnerScope(t *testing.T) {
 	peer := a.request("GET", path, partnerDevice, nil)
 	omniJSON(t, peer, 200)
 	require.NotContains(t, peer.Body.String(), "owner-only preview", partner.Id)
-	t.Setenv("MEGAMIND_DIRECTORY_CUTOVER", "2026-01-01T00:00:00Z")
-	require.Equal(t, 403, a.request("GET", path, device, nil).Code)
+	setMember(t, a, a.user, "creator", false)
+	require.Equal(t, 401, a.request("GET", path, device, nil).Code)
+	require.Equal(t, 403, a.request("GET", path, a.token, nil).Code)
 }
 
 func TestOmniChatUserMentions(t *testing.T) {
@@ -406,7 +404,7 @@ func TestPersonSpaceMembership(t *testing.T) {
 	sent := call("POST", "/messages", owner, post, 200)
 	call("GET", history, other, nil, 403)
 	// The old PocketBase list/view paths must not expose space posts.
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+sent["message_id"].(string), enzoBrowser, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records/"+sent["message_id"].(string), enzoBrowser, nil).Code)
 	call("POST", space+"/join", other, nil, 200)
 	a.tool(t, other, "hello", map[string]any{"session_id": chatSessionEnzoOld, "project_id": "catalog-test", "harness": "pi", "label": "Catalog test session"})
 	agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": chatSessionEnzoOld})

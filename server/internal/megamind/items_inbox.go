@@ -80,9 +80,9 @@ type inboxRow struct {
 // unread receipts (alias m = items, rc = receipts).
 func inboxFilter(s omniScope, agent *core.Record, now time.Time, p dbx.Params) (string, error) {
 	session := agent.GetString("session_id")
-	p["owner"], p["session"], p["device"], p["now"], p["channel"] = agent.GetString("owner"), session, s.device.Id, omniDate(now), omniChatChannel()
+	p["owner"], p["session"], p["device"], p["now"], p["channel"] = agent.GetString("owner"), session, s.device.Id, omniDate(now), Tenant(s.app)
 	p["project"] = agent.GetString("project")
-	omniPersonPresenceParams(p, now)
+	omniPersonPresenceParams(s.app, p, now)
 	// A post's copy for the owner's own personal session that opened its thread.
 	routes := []string{"m.to_session = {:session}", "(rc.person = m.from_person AND json_extract(m.data, '$.copy_session') = {:session})"}
 	if !agent.GetBool("hidden") && !omniChatIsDesktop(agent) {
@@ -395,8 +395,8 @@ func omniRequestUpdateOwner(r *core.Record) string {
 
 func inboxChat(app core.App, r *core.Record, session string) map[string]any {
 	item := omniChatMessageItem(r)
-	to := "#" + omniChatChannel()
-	if r.GetString("place") != omniChatChannel() {
+	to := "#" + Tenant(app)
+	if r.GetString("place") != Tenant(app) {
 		to = session
 	}
 	out := map[string]any{"id": r.Id, "kind": "message", "attachments": item["attachments"],
@@ -583,7 +583,7 @@ func omniHeldForProjects(app core.App, owner string, now time.Time) []map[string
 		return nil
 	}
 	p := dbx.Params{"person_owner": owner}
-	omniPersonPresenceParams(p, now)
+	omniPersonPresenceParams(app, p, now)
 	var rows []struct {
 		Kind    string `db:"kind"`
 		ID      string `db:"id"`
@@ -605,7 +605,7 @@ func omniHeldForProjects(app core.App, owner string, now time.Time) []map[string
 	}
 	out := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
-		item := map[string]any{"kind": r.Kind, "id": r.ID, "project_id": r.Project, "company": Tenant()}
+		item := map[string]any{"kind": r.Kind, "id": r.ID, "project_id": r.Project, "company": Tenant(app)}
 		if r.Title != "" {
 			item["title"] = r.Title
 		}

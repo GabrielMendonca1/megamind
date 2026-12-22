@@ -15,7 +15,6 @@ import (
 // his sessions had the latest input; with none open in sushi it stays held
 // and his other sessions only see it under held, for a one-line notice.
 func TestOmniPersonRequestGoesToProjectSession(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	bernardo, _ := a.enroll(t)
 	_, _, gabriel := omniChatPartner(t, a, "gabriel@example.com", "gabriel", "Gabriel laptop")

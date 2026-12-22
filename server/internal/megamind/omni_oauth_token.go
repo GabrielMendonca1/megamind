@@ -41,10 +41,7 @@ func (o *omniOAuth) token(e *core.RequestEvent) error {
 	if !ok || q.Has("client_secret") || e.Request.Header.Get("Authorization") != "" {
 		return omniOAuthError(e, 400, "invalid_request")
 	}
-	u, err := omniOAuthEndpoints()
-	if err != nil {
-		return omniOAuthError(e, 400, "invalid_request")
-	}
+	u := omniOAuthEndpoints(e.App)
 	if !omniOAuthResourceMatches(q, u.resource) {
 		return omniOAuthError(e, 400, "invalid_target")
 	}
@@ -103,7 +100,7 @@ func omniOAuthGrant(app core.App, collection, secret string, client *core.Record
 func omniOAuthRedeem(tx core.App, client *core.Record, resource string, q url.Values) (omniOAuthTokens, error) {
 	var empty omniOAuthTokens
 	verifier := q.Get("code_verifier")
-	if !omniOAuthVerifier.MatchString(verifier) || !omniOAuthRedirectAllowed(q.Get("redirect_uri")) {
+	if !omniOAuthVerifier.MatchString(verifier) || !omniOAuthRedirectAllowed(tx, q.Get("redirect_uri")) {
 		return empty, errOmniOAuthGrant
 	}
 	code, err := omniOAuthGrant(tx, "mm_oauth_codes", q.Get("code"), client, resource)

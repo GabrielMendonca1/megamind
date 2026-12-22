@@ -38,7 +38,7 @@ mm alone shows it in one line with the next step.
 
 Usage:
   mm                                     account, companies, integrations and the next step
-  mm login [--site URL] [--no-browser]   sign in through the site in the browser
+  mm login [ADDRESS] [--no-browser]      sign in to a server (megamind.acme.com) in the browser
   mm join <PASS_URL> [--label NAME]      join a temporary external Space Pass
   mm leave <SLUG>                        leave and revoke a joined Space Pass
   mm status [--json]                     account, companies, daemon state
@@ -67,7 +67,7 @@ Usage:
   mm version
 
 Environment:
-  MEGAMIND_DIRECTORY_URL  site origin (https), the OIDC issuer
+  MEGAMIND_DIRECTORY_URL  server address, when mm login names none
   MEGAMIND_HOME           state root instead of ~/.config/megamind
   MEGAMIND_VAULT=file     use the 0600 file vault instead of the OS store
   MEGAMIND_AGENT_COMMAND  Agent executable for headless launches (default: pi --mode rpc)
@@ -290,12 +290,18 @@ func daemon(layout paths.Layout, out io.Writer) error {
 
 func login(layout paths.Layout, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
-	site := fs.String("site", "", "site origin (overrides MEGAMIND_DIRECTORY_URL)")
+	site := fs.String("site", "", "server address (same as the argument)")
 	noBrowser := fs.Bool("no-browser", false, "print the URL instead of opening the browser")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	*site = strings.TrimRight(*site, "/")
+	switch {
+	case fs.NArg() == 1 && *site == "":
+		*site = fs.Arg(0)
+	case fs.NArg() > 0:
+		return errors.New("use: mm login <server address>")
+	}
+	*site = serverAddress(*site)
 	if c, err := api.Dial(layout); err == nil {
 		if *site == "" {
 			*site = strings.TrimRight(os.Getenv("MEGAMIND_DIRECTORY_URL"), "/")
@@ -324,10 +330,6 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 		if err := printSignedIn(out, st); err != nil {
 			return err
 		}
-		var list []engine.CompanyView
-		if c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &list) == nil {
-			printWaiting(out, list)
-		}
 		return nil
 	}
 	l, err := inProcess(layout, *site)
@@ -351,7 +353,6 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 	if err := printSignedIn(out, st); err != nil {
 		return err
 	}
-	printWaiting(out, l.e.Companies())
 	// Without the background mm nothing retries a failed company sync.
 	fmt.Fprintln(out, "mm is not running in the background: start it (mm daemon) so companies finish setup and stay in sync.")
 	return nil
@@ -851,27 +852,23 @@ func printSignedIn(out io.Writer, st engine.StatusView) error {
 	return nil
 }
 
-// companyNote explains a company the directory has not delivered to its hub
-// yet; empty when there is nothing to add.
+// companyNote explains why a company is not connected; empty when there is
+// nothing to add.
 func companyNote(c engine.CompanyView) string {
-	if c.Enrolled {
+	if c.Enrolled || c.SyncError == "" {
 		return ""
 	}
-	switch c.DirectoryState {
-	case "pending", "link_required", "failed":
-		return classify(c, true, nil).Message
-	}
-	return ""
+	return classify(c, true, nil).Message
 }
 
-// printWaiting lists, after sign-in, the companies that cannot connect yet
-// and why, so a signed-in account is not mistaken for a connected one.
-func printWaiting(out io.Writer, list []engine.CompanyView) {
-	for _, c := range list {
-		if note := companyNote(c); note != "" {
-			fmt.Fprintf(out, "\n! %s: %s\n", c.Name, note)
-		}
+// serverAddress accepts what a person types: megamind.acme.com or
+// https://megamind.acme.com/.
+func serverAddress(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw != "" && !strings.Contains(raw, "://") {
+		raw = "https://" + raw
 	}
+	return raw
 }
 
 // loginWaitCap is a safety net only: the daemon bounds every sign-in step

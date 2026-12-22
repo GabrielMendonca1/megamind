@@ -17,48 +17,50 @@ type omniAliasHit struct {
 	Last time.Time `json:"last"`
 }
 
-var omniAliasHits = struct {
+type omniAliasHits struct {
 	sync.Mutex
 	loaded bool
-	dir    string
 	Since  time.Time                `json:"since"`
 	Names  map[string]*omniAliasHit `json:"names"`
 	saved  time.Time
-}{}
+}
 
 const omniAliasHitsFile = "mcp_alias_hits.json"
 
-func omniAliasLoad(app core.App) {
-	if omniAliasHits.loaded && omniAliasHits.dir == app.DataDir() {
-		return
+// omniAliasLoad returns the counters locked.
+func omniAliasLoad(app core.App) *omniAliasHits {
+	hits := &stateOf(app).aliases
+	hits.Lock()
+	if hits.loaded {
+		return hits
 	}
-	omniAliasHits.loaded, omniAliasHits.dir = true, app.DataDir()
-	omniAliasHits.Since, omniAliasHits.Names = time.Now().UTC(), map[string]*omniAliasHit{}
+	hits.loaded = true
+	hits.Since, hits.Names = time.Now().UTC(), map[string]*omniAliasHit{}
 	var stored struct {
 		Since time.Time                `json:"since"`
 		Names map[string]*omniAliasHit `json:"names"`
 	}
 	if b, err := os.ReadFile(filepath.Join(app.DataDir(), omniAliasHitsFile)); err == nil && json.Unmarshal(b, &stored) == nil && stored.Names != nil {
-		omniAliasHits.Since, omniAliasHits.Names = stored.Since, stored.Names
+		hits.Since, hits.Names = stored.Since, stored.Names
 	}
+	return hits
 }
 
 // omniMCPAliasHit counts one call by an old name; the file is written at
 // most once a minute.
 func omniMCPAliasHit(app core.App, name string) {
-	omniAliasHits.Lock()
-	defer omniAliasHits.Unlock()
-	omniAliasLoad(app)
-	hit := omniAliasHits.Names[name]
+	hits := omniAliasLoad(app)
+	defer hits.Unlock()
+	hit := hits.Names[name]
 	if hit == nil {
 		hit = &omniAliasHit{}
-		omniAliasHits.Names[name] = hit
+		hits.Names[name] = hit
 	}
 	hit.Hits++
 	hit.Last = time.Now().UTC()
-	if time.Since(omniAliasHits.saved) >= time.Minute {
-		omniAliasHits.saved = time.Now()
-		b, _ := json.Marshal(map[string]any{"since": omniAliasHits.Since, "names": omniAliasHits.Names})
+	if time.Since(hits.saved) >= time.Minute {
+		hits.saved = time.Now()
+		b, _ := json.Marshal(map[string]any{"since": hits.Since, "names": hits.Names})
 		_ = os.WriteFile(filepath.Join(app.DataDir(), omniAliasHitsFile), b, 0o600)
 	}
 }
@@ -66,16 +68,15 @@ func omniMCPAliasHit(app core.App, name string) {
 // omniAliasReport is the /api/health view: hits per old name since the
 // first count, and every old name still served.
 func omniAliasReport(app core.App) map[string]any {
-	omniAliasHits.Lock()
-	defer omniAliasHits.Unlock()
-	omniAliasLoad(app)
+	hits := omniAliasLoad(app)
+	defer hits.Unlock()
 	names := map[string]any{}
 	for name := range omniMCPAliases {
 		entry := map[string]any{"hits": int64(0)}
-		if hit := omniAliasHits.Names[name]; hit != nil {
+		if hit := hits.Names[name]; hit != nil {
 			entry["hits"], entry["last"] = hit.Hits, hit.Last
 		}
 		names[name] = entry
 	}
-	return map[string]any{"since": omniAliasHits.Since, "names": names}
+	return map[string]any{"since": hits.Since, "names": names}
 }

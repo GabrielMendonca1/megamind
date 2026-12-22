@@ -224,7 +224,7 @@ func personPassCreate(e *core.RequestEvent, s omniScope) error {
 	}
 	var resp map[string]any
 	err = s.app.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckDeviceWrite(tx, s.user, s.device); f != nil {
+		if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
 			return f
 		}
 		sp, f := joinedSpace(tx, spaceID, s.user.Id)
@@ -256,7 +256,7 @@ func personPassCreate(e *core.RequestEvent, s omniScope) error {
 		if err := tx.Save(r); err != nil {
 			return err
 		}
-		origin := strings.TrimRight(BaseURL(), "/")
+		origin := strings.TrimRight(BaseURL(e.App), "/")
 		if origin == "" {
 			scheme := "https"
 			if e.Request.TLS == nil && strings.HasPrefix(e.Request.Host, "127.0.0.1") || strings.HasPrefix(e.Request.Host, "localhost") {
@@ -264,7 +264,7 @@ func personPassCreate(e *core.RequestEvent, s omniScope) error {
 			}
 			origin = scheme + "://" + e.Request.Host
 		}
-		joinURL := origin + APIPrefix() + "/person/passes/exchange?token=" + url.QueryEscape(inviteToken)
+		joinURL := origin + APIPrefix(e.App) + "/person/passes/exchange?token=" + url.QueryEscape(inviteToken)
 		resp = personPassItem(r, now)
 		resp["space_name"] = sp.GetString("name")
 		resp["invite_token"] = inviteToken
@@ -286,7 +286,7 @@ func personPassRevoke(e *core.RequestEvent, s omniScope) error {
 		return omniError(e, "invalid_request")
 	}
 	err := s.app.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckDeviceWrite(tx, s.user, s.device); f != nil {
+		if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
 			return f
 		}
 		if _, f := joinedSpace(tx, spaceID, s.user.Id); f != nil {
@@ -388,7 +388,7 @@ func personPassExchange(e *core.RequestEvent) error {
 		if err := tx.Save(pass); err != nil {
 			return err
 		}
-		origin := strings.TrimRight(BaseURL(), "/")
+		origin := strings.TrimRight(BaseURL(e.App), "/")
 		if origin == "" {
 			scheme := "https"
 			if e.Request.TLS == nil && (strings.HasPrefix(e.Request.Host, "127.0.0.1") || strings.HasPrefix(e.Request.Host, "localhost")) {
@@ -400,10 +400,10 @@ func personPassExchange(e *core.RequestEvent) error {
 			"pass_id":      pass.Id,
 			"bearer":       bearer,
 			"role":         "guest",
-			"company_slug": Tenant(),
-			"company_name": strings.ToUpper(Tenant()),
+			"company_slug": Tenant(e.App),
+			"company_name": strings.ToUpper(Tenant(e.App)),
 			"hub_origin":   origin,
-			"api_prefix":   APIPrefix(),
+			"api_prefix":   APIPrefix(e.App),
 			"space_id":     sp.Id,
 			"space_name":   sp.GetString("name"),
 			"guest_name":   pass.GetString("guest_name"),
@@ -440,7 +440,7 @@ func personGuestPeople(e *core.RequestEvent, s omniScope) error {
 	memberIDs := sp.GetStringSlice("members")
 	ownerID := sp.GetString("owner")
 	users := omniChatDirectoryUsers(s.app)
-	handles := omniChatHandleIndex(users)
+	handles := omniChatHandleIndex(e.App, users)
 	usersByID := map[string]*core.Record{}
 	for _, u := range users {
 		usersByID[u.Id] = u
@@ -629,7 +629,7 @@ func personGuestRequestCreate(e *core.RequestEvent, s omniScope, to, projectID, 
 	if requestID == "" {
 		requestID = uuid.NewString()
 	}
-	originSession := uuid.NewSHA1(uuid.NameSpaceURL, []byte("megamind:"+Tenant()+":guest:"+s.guestPass.Id)).String()
+	originSession := uuid.NewSHA1(uuid.NameSpaceURL, []byte("megamind:"+Tenant(e.App)+":guest:"+s.guestPass.Id)).String()
 	var item map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {
 		now := time.Now()
@@ -643,7 +643,7 @@ func personGuestRequestCreate(e *core.RequestEvent, s omniScope, to, projectID, 
 		}
 		handle := strings.TrimPrefix(to, "@")
 		users := omniChatDirectoryUsers(tx)
-		handles := omniChatHandleIndex(users)
+		handles := omniChatHandleIndex(e.App, users)
 		var targetUser *core.Record
 		for _, u := range users {
 			if strings.EqualFold(handles[u.Id], handle) {

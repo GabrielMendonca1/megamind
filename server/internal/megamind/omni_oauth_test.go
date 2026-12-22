@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -24,20 +23,19 @@ const (
 )
 
 func TestOmniOAuthDiscovery(t *testing.T) {
-	t.Setenv("OMNI_PUBLIC_URL", "https://public.example/issuer")
 	a := newOmniTestAPI(t)
-	resource := "https://public.example" + oauthMCP
-	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource" + oauthMCP} {
+	resource := "https://mainframe.example" + oauthMCP
+	for _, path := range []string{"/.well-known/oauth-protected-resource" + oauthMCP} {
 		prm := omniJSON(t, a.request("GET", path, "", nil), 200)
 		require.Equal(t, resource, prm["resource"])
 		require.Equal(t, []any{"megamind"}, prm["scopes_supported"])
-		require.Equal(t, []any{"https://public.example/issuer"}, prm["authorization_servers"])
+		require.Equal(t, []any{"https://mainframe.example/api/omni"}, prm["authorization_servers"])
 	}
-	for _, path := range []string{"/.well-known/oauth-authorization-server", "/.well-known/oauth-authorization-server/issuer"} {
+	for _, path := range []string{"/.well-known/oauth-authorization-server/api/omni"} {
 		as := omniJSON(t, a.request("GET", path, "", nil), 200)
-		require.Equal(t, "https://public.example/issuer", as["issuer"])
+		require.Equal(t, "https://mainframe.example/api/omni", as["issuer"])
 		for name, suffix := range map[string]string{"registration_endpoint": "register", "authorization_endpoint": "authorize", "token_endpoint": "token"} {
-			require.Equal(t, "https://public.example"+oauthBase+"/"+suffix, as[name])
+			require.Equal(t, "https://mainframe.example"+oauthBase+"/"+suffix, as[name])
 		}
 		require.Equal(t, []any{"S256"}, as["code_challenge_methods_supported"])
 		require.Equal(t, []any{"megamind"}, as["scopes_supported"])
@@ -45,7 +43,7 @@ func TestOmniOAuthDiscovery(t *testing.T) {
 	for _, token := range []string{"", omniSecretTest(t)} {
 		r := a.request("POST", oauthMCP, token, omniRPCBody("tools/list", nil))
 		require.Equal(t, 401, r.Code)
-		require.Equal(t, `Bearer resource_metadata="https://public.example/.well-known/oauth-protected-resource/api/omni/mcp"`, r.Header().Get("WWW-Authenticate"))
+		require.Equal(t, `Bearer resource_metadata="https://mainframe.example/.well-known/oauth-protected-resource/api/omni/mcp"`, r.Header().Get("WWW-Authenticate"))
 	}
 }
 
@@ -61,9 +59,15 @@ func oauthForm(a *omniTestAPI, path, token string, values url.Values) *httptest.
 	return r
 }
 
+// oauthRedirect is where the consent page sends the browser.
+func oauthRedirect(t *testing.T, r *httptest.ResponseRecorder) string {
+	t.Helper()
+	require.Equal(t, http.StatusSeeOther, r.Code, r.Body.String())
+	return r.Header().Get("Location")
+}
+
 func TestOmniOAuthConnectorLifecycle(t *testing.T) {
 	a := newOmniTestAPI(t)
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	t.Setenv("OMNI_OAUTH_REDIRECT_ALLOWLIST", "")
 	register := func(uri string, status int) map[string]any {
 		return omniJSON(t, a.request("POST", oauthBase+"/register", "", map[string]any{
@@ -97,18 +101,20 @@ func TestOmniOAuthConnectorLifecycle(t *testing.T) {
 	q.Set("redirect_uri", "https://claude.com/api/mcp/auth_callback") // allowed, but not registered for this client
 	require.Equal(t, 400, a.request("GET", authorize(), "", nil).Code)
 	q.Set("redirect_uri", claudeCallback)
-	page := a.request("GET", authorize(), "", nil)
+	login := a.request("GET", authorize(), "", nil)
+	require.Equal(t, "/login?next="+url.QueryEscape(authorize()), oauthRedirect(t, login))
+	page := a.request("GET", authorize(), a.token, nil)
 	require.Equal(t, 200, page.Code)
-	require.Contains(t, page.Body.String(), "Entrar no hub")
+	require.Contains(t, page.Body.String(), a.user.Email())
 	require.Contains(t, page.Body.String(), "não verificado")
 	require.Contains(t, page.Body.String(), "claude.ai")
-	nonce := regexp.MustCompile(`<script nonce="([A-Za-z0-9_-]+)">`).FindStringSubmatch(page.Body.String())
-	require.Len(t, nonce, 2)
-	require.Contains(t, page.Header().Get("Content-Security-Policy"), "'nonce-"+nonce[1]+"'")
+	require.NotContains(t, page.Body.String(), "<script")
+	require.Contains(t, page.Header().Get("Content-Security-Policy"), "form-action 'self' https://claude.ai; frame-ancestors 'none'")
 	require.Equal(t, 401, oauthForm(a, authorize(), "", url.Values{"action": {"approve"}}).Code)
-	omniJSON(t, oauthForm(a, authorize(), a.token, url.Values{"action": {"inspect"}}), 200)
-	approved := omniJSON(t, oauthForm(a, authorize(), a.token, url.Values{"action": {"approve"}}), 200)
-	callback, err := url.Parse(approved["redirect_uri"].(string))
+	denied := oauthRedirect(t, oauthForm(a, authorize(), a.token, url.Values{"action": {"deny"}}))
+	require.Contains(t, denied, "error=access_denied")
+	approved := oauthRedirect(t, oauthForm(a, authorize(), a.token, url.Values{"action": {"approve"}}))
+	callback, err := url.Parse(approved)
 	require.NoError(t, err)
 	require.Equal(t, "claude.ai", callback.Host)
 	require.Equal(t, "claude-state", callback.Query().Get("state"))
@@ -181,9 +187,12 @@ func TestOmniOAuthConnectorLifecycle(t *testing.T) {
 	require.Len(t, owners, 1)
 	require.Empty(t, owners[0].(map[string]any)["keys"])
 	mcp(access, 200)
-	t.Setenv("OMNI_PUBLIC_URL", "https://different.example")
+	// A token for another resource is refused.
+	device.Set("oauth_audience", "https://other.example"+oauthMCP)
+	require.NoError(t, a.app.Save(device))
 	mcp(access, 401)
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
+	device.Set("oauth_audience", resource)
+	require.NoError(t, a.app.Save(device))
 	refresh := url.Values{"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {tokens["refresh_token"].(string)}}
 	// An unused refresh token still counts as a live grant after the access token expires.
 	device.Set("expires_at", time.Now().Add(-time.Hour))
@@ -206,11 +215,9 @@ func TestOmniOAuthConnectorLifecycle(t *testing.T) {
 }
 
 func TestOmniOAuthSharedClientKeepsPartnerIdentity(t *testing.T) {
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	t.Setenv("OMNI_OAUTH_REDIRECT_ALLOWLIST", "")
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", omniAdminToken(t, a), map[string]any{"confirm": true}), 200)
 	partner, err := beszelTests.CreateUserWithRole(a.app, "other-partner@example.com", "password123", "user")
 	require.NoError(t, err)
 	partnerToken, err := partner.NewAuthToken()
@@ -231,14 +238,14 @@ func TestOmniOAuthSharedClientKeepsPartnerIdentity(t *testing.T) {
 				"state": {tc.handle}, "scope": {tc.scope}, "code_challenge_method": {"S256"},
 				"code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}}
 			authorize := oauthBase + "/authorize?" + q.Encode()
-			require.Equal(t, 200, a.request("GET", authorize, "", nil).Code)
+			page := a.request("GET", authorize, tc.token, nil)
+			require.Equal(t, 200, page.Code)
+			require.Contains(t, page.Body.String(), tc.email)
 			form := func(path, token string, values url.Values) map[string]any {
 				return omniJSON(t, oauthForm(a, path, token, values), 200)
 			}
-			inspected := form(authorize, tc.token, url.Values{"action": {"inspect"}})
-			require.Equal(t, tc.email, inspected["account"])
-			approved := form(authorize, tc.token, url.Values{"action": {"approve"}})
-			callback, err := url.Parse(approved["redirect_uri"].(string))
+			approved := oauthRedirect(t, oauthForm(a, authorize, tc.token, url.Values{"action": {"approve"}}))
+			callback, err := url.Parse(approved)
 			require.NoError(t, err)
 			require.Equal(t, tc.handle, callback.Query().Get("state"))
 			tokens := form(oauthBase+"/token", "", url.Values{"grant_type": {"authorization_code"}, "client_id": {client},
@@ -255,30 +262,7 @@ func TestOmniOAuthSharedClientKeepsPartnerIdentity(t *testing.T) {
 	}
 }
 
-func TestOmniOAuthDisabledWithoutPublicURL(t *testing.T) {
-	a := newOmniTestAPI(t)
-	for _, publicURL := range []string{"", "https://example.com?invalid=1"} {
-		t.Setenv("OMNI_PUBLIC_URL", publicURL)
-		for _, route := range []struct{ method, path string }{
-			{"GET", "/.well-known/oauth-protected-resource"},
-			{"GET", "/.well-known/oauth-protected-resource" + oauthMCP},
-			{"GET", "/.well-known/oauth-authorization-server"},
-			{"GET", "/.well-known/oauth-authorization-server/issuer"},
-			{"POST", oauthBase + "/register"}, {"GET", oauthBase + "/authorize"},
-			{"POST", oauthBase + "/authorize"}, {"POST", oauthBase + "/token"},
-		} {
-			require.Contains(t, []int{404, 503}, a.request(route.method, route.path, "", nil).Code, route.path)
-		}
-		r := a.request("POST", oauthMCP, "", omniRPCBody("tools/list", nil))
-		require.Equal(t, 401, r.Code)
-		require.Empty(t, r.Header().Get("WWW-Authenticate"))
-	}
-	device, _ := a.enroll(t)
-	omniJSON(t, a.request("POST", oauthMCP, device, omniRPCBody("tools/list", nil)), 200)
-}
-
 func TestOmniOAuthRegistrationQuotaAndCleanup(t *testing.T) {
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	a := newOmniTestAPI(t)
 	register := func() *httptest.ResponseRecorder {
 		return a.request("POST", oauthBase+"/register", "", map[string]any{"redirect_uris": []string{claudeCallback}})
@@ -290,9 +274,9 @@ func TestOmniOAuthRegistrationQuotaAndCleanup(t *testing.T) {
 	}
 	complete := func(id string) string {
 		authorize := authorizeURL(id)
-		require.Equal(t, 200, a.request("GET", authorize, "", nil).Code)
-		approved := omniJSON(t, oauthForm(a, authorize, a.token, url.Values{"action": {"approve"}}), 200)
-		callback, err := url.Parse(approved["redirect_uri"].(string))
+		require.Equal(t, 200, a.request("GET", authorize, a.token, nil).Code)
+		approved := oauthRedirect(t, oauthForm(a, authorize, a.token, url.Values{"action": {"approve"}}))
+		callback, err := url.Parse(approved)
 		require.NoError(t, err)
 		grant := url.Values{"grant_type": {"authorization_code"}, "client_id": {id}, "redirect_uri": {claudeCallback},
 			"code": {callback.Query().Get("code")}, "code_verifier": {"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"}}
@@ -319,15 +303,15 @@ func TestOmniOAuthRegistrationQuotaAndCleanup(t *testing.T) {
 	require.NoError(t, err)
 	newClient := omniJSON(t, register(), 201)["client_id"].(string)
 	newToken := complete(newClient)
-	require.Equal(t, 400, a.request("GET", authorizeURL(oldest), "", nil).Code)
-	require.Equal(t, 200, a.request("GET", authorizeURL(expired), "", nil).Code)
+	require.Equal(t, 400, a.request("GET", authorizeURL(oldest), a.token, nil).Code)
+	require.Equal(t, 200, a.request("GET", authorizeURL(expired), a.token, nil).Code)
 	age(expired, 61*time.Minute)
 	runOAuthCleanup(t, a)
-	require.Equal(t, 400, a.request("GET", authorizeURL(expired), "", nil).Code)
+	require.Equal(t, 400, a.request("GET", authorizeURL(expired), a.token, nil).Code)
 	for _, token := range []string{activeToken, newToken} {
 		omniJSON(t, a.request("POST", oauthMCP, token, omniRPCBody("tools/list", nil)), 200)
 	}
-	require.Equal(t, 200, a.request("GET", authorizeURL(active), "", nil).Code)
+	require.Equal(t, 200, a.request("GET", authorizeURL(active), a.token, nil).Code)
 }
 
 func runOAuthCleanup(t *testing.T, a *omniTestAPI) {
@@ -344,7 +328,6 @@ func runOAuthCleanup(t *testing.T, a *omniTestAPI) {
 // The production smoke mints a short-lived OAuth connector token from the
 // server CLI; it works on /mcp like a consented connector and is revocable.
 func TestOmniSmokeOAuthToken(t *testing.T) {
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	a := newOmniTestAPI(t)
 	token, err := megamind.SmokeOAuthTokenForTest(a.app, a.user.Email())
 	require.NoError(t, err)

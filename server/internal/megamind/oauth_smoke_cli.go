@@ -1,7 +1,6 @@
 package megamind
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
@@ -20,10 +19,7 @@ const omniSmokeOAuthTTL = 15 * time.Minute
 // omniSmokeOAuthToken creates an OAuth device for ownerEmail under the smoke
 // client and returns its access token (no refresh).
 func omniSmokeOAuthToken(tx core.App, ownerEmail string) (string, error) {
-	urls, err := omniOAuthEndpoints()
-	if err != nil || urls.resource == "" {
-		return "", errors.New("OAuth is not configured on this hub (PUBLIC_URL)")
-	}
+	urls := omniOAuthEndpoints(tx)
 	user, err := tx.FindAuthRecordByEmail("users", ownerEmail)
 	if err != nil {
 		return "", fmt.Errorf("no user %s", ownerEmail)

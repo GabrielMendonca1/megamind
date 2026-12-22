@@ -32,7 +32,6 @@ func listedSession(t *testing.T, a *omniTestAPI, token, caller, session string) 
 // boolean. (TestOmniIdleCountsAsOnline, TestOmniIdleSessionStatus,
 // TestOmniIdleOldClientUnchanged)
 func TestPortedIdleSessions(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	tokenOne, _ := a.enroll(t)
 	_, _, enzo := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
@@ -205,19 +204,14 @@ func TestPortedMessagesInbox(t *testing.T) {
 	require.Equal(t, "invalid_request", a.sendError(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": "bad\x00byte", "request_id": omniUUIDn(5)}))
 	require.Equal(t, "forbidden", a.sendError(t, tokenTwo, sessionOne, map[string]any{"to": sessionTwo, "body": "spoof", "request_id": omniUUIDn(6)}))
 	require.Equal(t, "not_found", a.toolError(t, tokenOne, "read_inbox", map[string]any{"session_id": omniUUIDn(7)}))
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records", a.token, nil).Code)
-	agents := omniJSON(t, a.request("GET", "/api/collections/mm_agents/records", a.token, nil), 200)
-	require.EqualValues(t, 2, agents["totalItems"])
-	guest := omniJSON(t, a.request("GET", "/api/collections/mm_agents/records", "", nil), 200)
-	require.EqualValues(t, 0, guest["totalItems"])
-	require.Equal(t, 404, a.request("GET", "/api/collections/mm_agents/records/"+agents["items"].([]any)[0].(map[string]any)["id"].(string), "", nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records", a.token, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/mm_agents/records", a.token, nil).Code)
 }
 
 // The owner grant speaks as the owner: its message reaches the owner's
 // session as the person's words, with no agent label.
 // (TestOmniOwnerGrantSpeaksAsOwner)
 func TestPortedOwnerGrantSpeaksAsOwner(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)

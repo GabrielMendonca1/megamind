@@ -15,7 +15,6 @@ import (
 
 func spaceSessionsFixture(t *testing.T) (a *omniTestAPI, owner, member, outsider, sp1, sp2 string) {
 	t.Helper()
-	t.Setenv("MEGAMIND_PROJECTS_V1", "1")
 	a = newOmniTestAPI(t)
 	owner, _ = a.enroll(t)
 	_, _, member = omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo Mac")

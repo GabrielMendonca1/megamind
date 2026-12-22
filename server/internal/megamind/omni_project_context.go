@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -34,7 +33,7 @@ const (
 )
 
 // Overridden by tests; production always talks to the public GitHub API.
-var omniGitHubAPI = "https://api.github.com"
+var GitHubAPI = "https://api.github.com"
 
 // Same posture as the projects.json client: no environment proxy and no
 // redirect following, so the read-only token is never replayed to another host.
@@ -51,10 +50,6 @@ const (
 	omniContextTimedOut = "tempo esgotado na leitura do contexto"
 )
 
-// Only one context pass at a time: the manual sync and the cron share this
-// guard, so a slow GitHub can never pile passes on top of each other.
-var omniContextPassRunning atomic.Bool
-
 // Tests set this so the pass triggered by an import finishes before the
 // assertions; production always answers the request and reads GitHub after.
 var omniContextPassSync bool
@@ -63,18 +58,18 @@ var omniContextPassSync bool
 // request that triggered it: the client never waits for GitHub and a cancelled
 // request does not abort a pass already writing to the collection.
 func omniStartContextPass(app core.App) {
-	if !omniContextPassRunning.CompareAndSwap(false, true) {
+	if !stateOf(app).contextPass.CompareAndSwap(false, true) {
 		return // a pass is already running; its result is the fresher one
 	}
-	run := func() {
-		defer omniContextPassRunning.Store(false)
-		omniSyncProjectsContext(context.Background(), app)
+	run := func(ctx context.Context) {
+		defer stateOf(app).contextPass.Store(false)
+		omniSyncProjectsContext(ctx, app)
 	}
 	if omniContextPassSync {
-		run()
+		run(context.Background())
 		return
 	}
-	go run()
+	background(app, run)
 }
 
 // omniContextRepo returns owner/name of the first github.com repo of a project.
@@ -92,7 +87,7 @@ func omniContextRepo(repos []string) (owner string, name string, key string, ok 
 // omniFetchContextFile reads one file through the GitHub contents API. A 404 is
 // "file not present" (empty content, no error), not a failure.
 func omniFetchContextFile(ctx context.Context, owner, name, path, token string) (string, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/contents/%s", strings.TrimSuffix(omniGitHubAPI, "/"), owner, name, path)
+	url := fmt.Sprintf("%s/repos/%s/%s/contents/%s", strings.TrimSuffix(GitHubAPI, "/"), owner, name, path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("não foi possível consultar %s", path)
@@ -178,7 +173,7 @@ func omniSyncProjectsContext(ctx context.Context, app core.App) {
 	if len(records) == 0 {
 		return
 	}
-	token := strings.TrimSpace(env("GITHUB_TOKEN"))
+	token := strings.TrimSpace(env(app, "GITHUB_TOKEN"))
 	results := make([]omniProjectContext, len(records))
 
 	if token == "" {

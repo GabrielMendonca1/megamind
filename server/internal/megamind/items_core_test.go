@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/pocketbase/pocketbase/tests"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,9 +55,10 @@ func TestItemStateMachine(t *testing.T) {
 }
 
 func TestItemReceiptsAndEvents(t *testing.T) {
-	app, err := tests.NewTestApp()
+	c, err := Open(t.TempDir(), Settings{Slug: "omni", Name: "Omni", URL: "https://mainframe.example"})
 	require.NoError(t, err)
-	t.Cleanup(app.Cleanup)
+	t.Cleanup(func() { _ = c.Close() })
+	app := c.app
 	r, err := itemNew(app, itemMessage)
 	require.NoError(t, err)
 	itemSetAddress(r, "session", "11111111-1111-4111-8111-111111111111", "owner1")
@@ -90,7 +90,7 @@ func TestItemReceiptsAndEvents(t *testing.T) {
 	require.NotEmpty(t, rc.Delivered)
 
 	head, _ := eventsHead(app)
-	changed := eventsChanged()
+	changed := eventsChanged(app)
 	eventAppend(app, itemEvent{Kind: "inbox.message", Item: r.Id, Audience: []string{"p:owner1", "d:dev1", "d:dev1", "d:"}, Hint: "message", Data: map[string]any{"id": r.Id}})
 	select {
 	case <-changed:

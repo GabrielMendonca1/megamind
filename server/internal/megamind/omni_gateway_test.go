@@ -9,7 +9,6 @@ import (
 )
 
 func TestOmniHelloAcceptsGeminiAndAntigravity(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	for i, harness := range []string{"gemini", "antigravity"} {

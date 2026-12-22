@@ -1,5 +1,5 @@
-// Package fake is an in-memory site and hub for mm's unit tests. It follows
-// the wire shapes of control/ and server/ closely enough to exercise the
+// Package fake is an in-memory server for mm's unit tests. It follows the
+// wire shapes of server/ closely enough to exercise the
 // protocol, and records what clients did. Production code never imports it.
 package fake
 
@@ -34,7 +34,7 @@ type Command struct {
 	Result  map[string]any
 }
 
-// Device is an exchanged hub device.
+// Device is a registered computer.
 type Device struct {
 	ID, Slug, Account, Hash string
 	Label                   string
@@ -114,12 +114,10 @@ type Server struct {
 	streams         map[string][]chan string // device hash -> SSE channels
 	nextID          int
 
-	// syncState is the optional sync_state of /api/me/companies per slug
-	// (absent: an older site). hubUnknown lists "account/slug" pairs the
-	// hub does not know yet (exchange answers 403 not_a_member).
-	syncState  map[string]string
+	// hubUnknown lists "account/slug" pairs the company refuses (403
+	// not_a_member).
 	hubUnknown map[string]bool
-	// counts records calls per kind ("assertion", "exchange", "companies").
+	// counts records calls per kind ("register", "companies").
 	counts map[string]int
 }
 
@@ -233,16 +231,6 @@ func (s *Server) bearerAccount(r *http.Request) string {
 		return ""
 	}
 	return g.account
-}
-
-// SetSyncState sets the sync_state the site reports for slug ("" omits it).
-func (s *Server) SetSyncState(slug, state string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.syncState == nil {
-		s.syncState = map[string]string{}
-	}
-	s.syncState[slug] = state
 }
 
 // SetHubUnknown makes the hub of slug refuse account as not a member.
@@ -440,29 +428,32 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 				name = strings.ToUpper(slug)
 			}
 			row := map[string]string{"slug": slug, "name": name, "mcp_url": api + "/mcp", "events_url": api + "/events", "api_prefix": s.prefix(slug), "role": "creator", "state": "active"}
-			if st := s.syncState[slug]; st != "" {
-				row["sync_state"] = st
-			}
 			rows = append(rows, row)
 		}
 		reply(w, 200, rows)
-	case strings.HasPrefix(p, "/api/hubs/") && strings.HasSuffix(p, "/exchange-assertion"):
+	case strings.HasPrefix(p, "/api/me/companies/") && strings.HasSuffix(p, "/devices"):
 		a := s.bearerAccount(r)
-		slug := strings.TrimSuffix(strings.TrimPrefix(p, "/api/hubs/"), "/exchange-assertion")
+		slug := strings.TrimSuffix(strings.TrimPrefix(p, "/api/me/companies/"), "/devices")
 		var in struct {
-			Hash string `json:"credential_hash"`
+			Hash  string `json:"credential_hash"`
+			Label string `json:"label"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		s.count("assertion")
 		if a == "" {
 			failw(w, 401, "unauthenticated")
 			return
 		}
-		if !s.member(a, slug) {
+		s.count("register")
+		if !s.hubMember(a, slug) {
 			failw(w, 403, "not_a_member")
 			return
 		}
-		reply(w, 200, map[string]string{"assertion": s.jwt(map[string]any{"sub": a, "aud": "hub:" + slug, "cnf": map[string]string{"credential_hash": in.Hash}})})
+		d := s.Devices[in.Hash]
+		if d == nil {
+			d = &Device{ID: s.id(), Slug: slug, Account: a, Hash: in.Hash, Label: in.Label}
+			s.Devices[in.Hash] = d
+		}
+		reply(w, 200, map[string]string{"device_id": d.ID, "user": "u" + a[4:12], "role": "creator"})
 	default:
 		for slug := range s.Names {
 			if rest, ok := strings.CutPrefix(p, s.prefix(slug)+"/"); ok {
@@ -515,36 +506,6 @@ func (s *Server) device(r *http.Request, slug string) (*Device, int) {
 }
 
 func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) {
-	if rest == "devices/exchange" {
-		var in struct{ Assertion, Credential_hash, Label string }
-		_ = json.NewDecoder(r.Body).Decode(&in)
-		parts := strings.Split(in.Assertion, ".")
-		var claims struct {
-			Sub string            `json:"sub"`
-			Aud string            `json:"aud"`
-			Cnf map[string]string `json:"cnf"`
-		}
-		if len(parts) == 3 {
-			b, _ := raw64.DecodeString(parts[1])
-			_ = json.Unmarshal(b, &claims)
-		}
-		if claims.Aud != "hub:"+slug || claims.Cnf["credential_hash"] != in.Credential_hash {
-			failw(w, 401, "invalid_assertion")
-			return
-		}
-		s.count("exchange")
-		if !s.hubMember(claims.Sub, slug) {
-			failw(w, 403, "not_a_member")
-			return
-		}
-		d := s.Devices[in.Credential_hash]
-		if d == nil {
-			d = &Device{ID: s.id(), Slug: slug, Account: claims.Sub, Hash: in.Credential_hash, Label: in.Label}
-			s.Devices[in.Credential_hash] = d
-		}
-		reply(w, 200, map[string]string{"device_id": d.ID, "user": "u" + claims.Sub[4:12], "role": "creator"})
-		return
-	}
 	if rest == "devices/self/revoke" {
 		if s.SelfRevokeMissing {
 			// A hub older than the route sends this to /devices/{id}/revoke,

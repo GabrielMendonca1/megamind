@@ -80,7 +80,7 @@ func omniSameProjectSQL(alias, param string) string {
 // first, then the latest human input, then the most recently seen.
 func omniSessionHeir(app core.App, dead *core.Record, now time.Time) (*core.Record, error) {
 	p := dbx.Params{"owner": dead.GetString("owner"), "dead": dead.GetString("session_id"), "project": dead.GetString("project"), "hidden": dead.GetBool("hidden")}
-	omniPersonPresenceParams(p, now)
+	omniPersonPresenceParams(app, p, now)
 	var session string
 	err := app.DB().NewQuery(`SELECT a.session_id FROM mm_agents a WHERE a.owner = {:owner} AND ` + omniPersonLive + `
   AND a.harness IN ('pi','claude-code','codex') AND a.session_id != {:dead} AND a.hidden = {:hidden} AND ` + omniSameProjectSQL("a", "project") + `

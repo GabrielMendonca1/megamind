@@ -109,7 +109,7 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 	// With Space sessions on, a member's agents are only the sessions
 	// explicitly linked to this Space (mm_agents.space), never a guess from
 	// project and branch. The key's second half is then the Space id.
-	exact := spaceSessionsEnabled()
+	exact := spaceSessionsEnabled(e.App)
 	for _, a := range live {
 		if !omniChatIsDesktop(a) && omniSessionStatus(a, now) != "closed" {
 			k := ownerProject{a.GetString("owner"), a.GetString("project")}
@@ -119,7 +119,7 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 			agents[k] = append(agents[k], a)
 		}
 	}
-	handles := omniChatHandleIndex(omniChatDirectoryUsers(s.app))
+	handles := omniChatHandleIndex(e.App, omniChatDirectoryUsers(s.app))
 	lastActive, err := spaceLastActive(s.app, rows)
 	if err != nil {
 		return omniError(e, "upstream_unavailable")
@@ -179,7 +179,7 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 				"agents":     []map[string]any{},
 			})
 		}
-		items = append(items, map[string]any{"id": r.Id, "company": Tenant(), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "last_active_at": omniStamp(lastActive[r.Id]), "members": members})
+		items = append(items, map[string]any{"id": r.Id, "company": Tenant(e.App), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "last_active_at": omniStamp(lastActive[r.Id]), "members": members})
 	}
 	if id != "" {
 		// Members (never guests) also see each linked session's goal and tasks.
@@ -256,7 +256,7 @@ func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, 
 		}
 		id := e.Request.PathValue("id")
 		err := s.app.RunInTransaction(func(tx core.App) error {
-			if f := directoryCheckDeviceWrite(tx, s.user, s.device); f != nil {
+			if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
 				return f
 			}
 			if action == "create" {

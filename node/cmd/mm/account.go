@@ -104,12 +104,8 @@ func readinessPT(r doctorReport) string {
 		return "O mm está parado: abra o app Megamind ou rode mm daemon."
 	case stateConnecting:
 		return name + "conectando."
-	case statePending:
-		return name + "a empresa ainda está confirmando o acesso."
 	case stateNotEnrolled:
 		return name + "este computador ainda não entrou: rode " + orDoctor(r.Command) + "."
-	case stateLinkRequired:
-		return name + "um dono da empresa precisa revisar o vínculo do seu perfil."
 	case stateFailed:
 		return name + "não conectou: rode " + orDoctor(r.Command) + "."
 	}

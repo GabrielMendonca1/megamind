@@ -133,7 +133,6 @@ func TestOmniChatAttachmentsPost(t *testing.T) {
 // other side of a DM may read the file, a partner outside the DM may not, and
 // the expiry sweep removes the stored files with the message.
 func TestOmniChatAttachmentDownload(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	credential, _ := a.enroll(t)
 	a.tool(t, credential, "hello", map[string]any{

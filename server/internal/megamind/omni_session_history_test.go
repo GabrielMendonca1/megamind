@@ -65,7 +65,6 @@ func TestMegamindSessionHistoryTenant(t *testing.T) {
 }
 
 func TestOmniSessionHistoryAttributesRetainedResultToItsAuthor(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	const otherHandler = "a3333333-3333-4333-8333-333333333333"
@@ -95,7 +94,6 @@ func TestOmniSessionHistoryAttributesRetainedResultToItsAuthor(t *testing.T) {
 // An explicit resubmission of identical text is a new authorship (review
 // 2026-12-06); only a status-only update keeps the earlier author.
 func TestOmniSessionHistoryResubmittedResultCreditsSubmitter(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	const otherHandler = "a3333333-3333-4333-8333-333333333333"

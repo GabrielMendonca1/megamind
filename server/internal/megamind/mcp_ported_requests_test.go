@@ -170,12 +170,11 @@ func TestPortedRequestSameDeviceSessions(t *testing.T) {
 func TestPortedSenderProvenance(t *testing.T) {
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	client := omniJSON(t, a.request("POST", oauthBase+"/register", "", map[string]any{"redirect_uris": []string{claudeCallback}}), 201)["client_id"].(string)
 	q := url.Values{"client_id": {client}, "redirect_uri": {claudeCallback}, "response_type": {"code"},
 		"state": {"test"}, "code_challenge_method": {"S256"}, "code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}}
-	approved := omniJSON(t, oauthForm(a, oauthBase+"/authorize?"+q.Encode(), a.token, url.Values{"action": {"approve"}}), 200)
-	callback, err := url.Parse(approved["redirect_uri"].(string))
+	approved := oauthRedirect(t, oauthForm(a, oauthBase+"/authorize?"+q.Encode(), a.token, url.Values{"action": {"approve"}}))
+	callback, err := url.Parse(approved)
 	require.NoError(t, err)
 	oauth := omniJSON(t, oauthForm(a, oauthBase+"/token", "", url.Values{
 		"grant_type": {"authorization_code"}, "client_id": {client}, "redirect_uri": {claudeCallback},
@@ -286,7 +285,6 @@ func TestPortedSenderProvenance(t *testing.T) {
 // cannot claim it; a status-only answer never attests the earlier result.
 // (TestOmniSameOwnerSessionDelivery)
 func TestPortedSameOwnerSessionDelivery(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enrollLabeled(t, "Gabriel device A")
 	receiver, _ := a.enrollLabeled(t, "Gabriel device B")
@@ -390,7 +388,6 @@ func TestPortedRequestByHandle(t *testing.T) {
 // Accepting from the app hands the request to the person's session: it
 // reads it once, and carries it to done. (TestOmniUserRequestAppAcceptDeliversToSession)
 func TestPortedUserRequestAppAcceptDeliversToSession(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "accept-target@example.com", "accept-target", "Recipient Mac")

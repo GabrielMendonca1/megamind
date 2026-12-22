@@ -53,21 +53,14 @@ func omniAdminToken(t *testing.T, a *omniTestAPI) string {
 	return token
 }
 
-// TestOmniProjectsImport covers the projects.json import: repo_key
-// normalisation, whole-file rejection on conflicts and admin-only sync.
-func TestOmniProjectsImport(t *testing.T) {
+// TestOmniProjectsSeed: a company without projects starts from its catalog
+// file: repo_key normalisation, whole-file rejection on conflicts. After that
+// the file is not read again.
+func TestOmniProjectsSeed(t *testing.T) {
+	path := omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
-	path := omniProjectsFile(t, omniProjectsSample)
-	adminToken := omniAdminToken(t, a)
-
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", a.token, nil), 403) // role user is not admin
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", "", nil), 401)
-	synced := omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
-	require.Equal(t, float64(2), synced["projects"])
-
-	list := a.tool(t, token, "list_projects", map[string]any{})
-	items := list["items"].([]any)
+	items := a.tool(t, token, "list_projects", map[string]any{})["items"].([]any)
 	require.Len(t, items, 2)
 	first := items[0].(map[string]any)
 	require.Equal(t, "mainframe", first["id"])
@@ -76,26 +69,23 @@ func TestOmniProjectsImport(t *testing.T) {
 	require.Equal(t, []any{"github.com/omni-tech/infra"}, first["repos"])
 	require.Equal(t, []any{"github.com/omni-tech/pi"}, items[1].(map[string]any)["repos"])
 	require.NotEmpty(t, first["synced_at"])
+	// There is no re-import, by anyone.
+	require.Equal(t, 404, a.request("POST", "/api/omni/projects/sync", omniAdminToken(t, a), nil).Code)
 
-	// A repo claimed by two projects rejects the file; the last import stays.
-	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[
+	for name, content := range map[string]string{
+		"a repo claimed by two projects": `{"version":1,"projects":[
 	  {"id":"mainframe","title":"Mainframe","repos":[{"url":"https://github.com/omni-tech/infra"}]},
-	  {"id":"other","title":"Other","repos":[{"url":"https://github.com/Omni-tech/Infra"}]}]}`), 0o600))
-	failed := omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 502)
-	require.Contains(t, failed["error"].(map[string]any)["detail"], "belongs to projects")
-	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
-
-	// No source configured at all is upstream_unavailable, not a rejected file.
-	t.Setenv("OMNI_PROJECTS_FILE", "")
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 503)
-	t.Setenv("OMNI_PROJECTS_FILE", path)
-
-	// A project removed from the file disappears on the next import.
-	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[{"id":"pi","title":"Assistente Pi","status":"paused","repos":[]}]}`), 0o600))
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
-	list = a.tool(t, token, "list_projects", map[string]any{})
-	require.Len(t, list["items"], 1)
-	require.Equal(t, "paused", list["items"].([]any)[0].(map[string]any)["status"])
+	  {"id":"other","title":"Other","repos":[{"url":"https://github.com/Omni-tech/Infra"}]}]}`,
+		"no projects": `{"version":1,"projects":[]}`,
+		"no version":  `{"projects":[{"id":"mainframe","title":"Mainframe","repos":[]}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			a := newOmniTestAPI(t)
+			token, _ := a.enroll(t)
+			require.Empty(t, a.tool(t, token, "list_projects", map[string]any{})["items"])
+		})
+	}
 }
 
 // syncRecorder is a ResponseWriter safe to read while the SSE handler streams.

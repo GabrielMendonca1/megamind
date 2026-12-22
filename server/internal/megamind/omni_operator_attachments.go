@@ -137,7 +137,7 @@ func omniOperatorUpload(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, omniCommandError(err)
 	}
 	if rejected {
-		return nil, omniFail("secret_detected")
+		return nil, omniFailCommit(omniFail("secret_detected"))
 	}
 	return out, nil
 }

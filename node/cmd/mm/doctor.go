@@ -25,8 +25,6 @@ const (
 	stateDaemonStopped = "daemon_stopped" // signed in, mm not running
 	statePersonal      = "personal"       // signed in, no company: personal use
 	stateNotMember     = "not_member"     // --company names a company the account lacks
-	statePending       = "pending"        // the company is confirming the access
-	stateLinkRequired  = "link_required"  // an owner must review the profile link
 	stateFailed        = "failed"         // connecting failed; see reason
 	stateNotEnrolled   = "not_enrolled"   // member, this computer not connected yet
 	stateConnecting    = "connecting"     // enrolled, live connection not up yet
@@ -71,16 +69,15 @@ type doctorSync struct {
 }
 
 type doctorCompany struct {
-	Slug           string `json:"slug"`
-	Name           string `json:"name"`
-	State          string `json:"state"`
-	Action         string `json:"action"`
-	Message        string `json:"message"`
-	Command        string `json:"command,omitempty"`
-	Enrolled       bool   `json:"enrolled"`
-	DirectoryState string `json:"directory_state,omitempty"`
-	Stream         string `json:"stream,omitempty"`
-	Pass           bool   `json:"pass,omitempty"`
+	Slug     string `json:"slug"`
+	Name     string `json:"name"`
+	State    string `json:"state"`
+	Action   string `json:"action"`
+	Message  string `json:"message"`
+	Command  string `json:"command,omitempty"`
+	Enrolled bool   `json:"enrolled"`
+	Stream   string `json:"stream,omitempty"`
+	Pass     bool   `json:"pass,omitempty"`
 	// Reason is a short code for a failure (e.g. not_a_member); Detail is
 	// mm's technical cause (route, HTTP status, hub code).
 	Reason string `json:"reason,omitempty"`
@@ -273,7 +270,7 @@ func diagnose(in doctorInput) doctorReport {
 
 // severity orders company states for the summary: the one needing a person
 // first, then what mm cannot fix alone, then what only needs time.
-var severity = map[string]int{stateReady: 0, stateConnecting: 1, statePending: 2, stateNotEnrolled: 3, stateDaemonStopped: 4, stateFailed: 5, stateLinkRequired: 6}
+var severity = map[string]int{stateReady: 0, stateConnecting: 1, stateNotEnrolled: 2, stateDaemonStopped: 3, stateFailed: 4}
 
 func plural(n int, one, many string) string {
 	if n == 1 {
@@ -290,7 +287,7 @@ func classify(c engine.CompanyView, daemonUp bool, streams map[string]string) do
 	if stream == "" && streams != nil {
 		stream = streams[c.Slug]
 	}
-	d := doctorCompany{Slug: c.Slug, Name: c.Name, Enrolled: c.Enrolled, DirectoryState: c.DirectoryState, Stream: stream, Pass: c.ExpiresAt != nil, Detail: c.SyncError}
+	d := doctorCompany{Slug: c.Slug, Name: c.Name, Enrolled: c.Enrolled, Stream: stream, Pass: c.ExpiresAt != nil, Detail: c.SyncError}
 	if d.Name == "" {
 		d.Name = c.Slug
 	}
@@ -300,17 +297,12 @@ func classify(c engine.CompanyView, daemonUp bool, streams map[string]string) do
 	set := func(state, action, message, command string) {
 		d.State, d.Action, d.Message, d.Command = state, action, message, command
 	}
-	// A device can be left in the local cache after a directory conflict.
-	// The explicit block takes precedence over even a cached live stream.
-	if c.Enrolled && c.DirectoryState != "link_required" && c.DirectoryState != "failed" {
+	if c.Enrolled {
 		switch {
 		case !daemonUp:
 			set(stateDaemonStopped, actionStartDaemon, "mm is not running, so this computer is not connected. Open the Megamind app or run mm daemon.", "mm daemon")
 		case stream == "sse":
 			set(stateReady, actionNone, "Connected.", "")
-			if c.DirectoryState == "pending" {
-				d.Message = "Connected. The company is still applying a recent membership change."
-			}
 		case stream == "denied":
 			d.Reason = "denied"
 			set(stateFailed, actionSync, "The company refused this computer. mm is checking your membership; run mm sync to check now.", "mm sync")
@@ -319,33 +311,23 @@ func classify(c engine.CompanyView, daemonUp bool, streams map[string]string) do
 		}
 		return d
 	}
-	switch c.DirectoryState {
-	case "pending":
-		set(statePending, actionWait, "Invite accepted. The company is still confirming your access; mm connects on its own when it is done.", "")
-	case "link_required":
-		set(stateLinkRequired, actionAskOwner, "The company already has a profile with your e-mail that must be linked to this account. Ask a company owner to review the link; mm connects after the review (run mm sync to check at once).", "")
-	case "failed":
-		d.Reason = "delivery_failed"
-		set(stateFailed, actionSync, "The company could not confirm your access yet. Run mm sync to try again; if it keeps failing, ask a company owner.", "mm sync")
-	default:
-		switch {
-		case c.SyncError == "":
-			if daemonUp {
-				set(stateNotEnrolled, actionSync, "This computer is not connected to the company yet. mm does it on its own; run mm sync to do it now.", "mm sync")
-			} else {
-				set(stateNotEnrolled, actionStartDaemon, "This computer is not connected to the company, and mm is not running. Open the Megamind app or run mm daemon.", "mm daemon")
-			}
-		case d.Reason == "not_a_member":
-			set(stateFailed, actionAskOwner, "The company has not recognized this account yet. If you just accepted the invite, wait a minute; otherwise ask a company owner to check your access.", "")
-		default:
-			set(stateFailed, actionSync, "Could not connect this computer to the company. mm retries on its own; run mm sync to try now.", "mm sync")
+	switch {
+	case c.SyncError == "":
+		if daemonUp {
+			set(stateNotEnrolled, actionSync, "This computer is not connected to the company yet. mm does it on its own; run mm sync to do it now.", "mm sync")
+		} else {
+			set(stateNotEnrolled, actionStartDaemon, "This computer is not connected to the company, and mm is not running. Open the Megamind app or run mm daemon.", "mm daemon")
 		}
+	case d.Reason == "not_a_member":
+		set(stateFailed, actionAskOwner, "The company does not recognize this account. Ask a company owner to check your access.", "")
+	default:
+		set(stateFailed, actionSync, "Could not connect this computer to the company. mm retries on its own; run mm sync to try now.", "mm sync")
 	}
 	return d
 }
 
 var stateLabel = map[string]string{
-	stateReady: "ready", stateConnecting: "connecting", statePending: "waiting for the company", stateLinkRequired: "link review needed",
+	stateReady: "ready", stateConnecting: "connecting",
 	stateFailed: "failed", stateNotEnrolled: "not connected", stateDaemonStopped: "mm not running",
 }
 

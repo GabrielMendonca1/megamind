@@ -1,0 +1,45 @@
+{{define "missing"}}{{template "page" "Página não encontrada"}}
+{{template "ticket" "missing"}}
+<header class="intro"><h1>Página não encontrada</h1>{{template "print" "choir"}}</header>
+<p>Erro 404. Confira o endereço ou volte ao Megamind.</p>
+<a class="button" href="/">Voltar ao início {{template "icon" "right"}}</a>
+{{template "endTicket"}}{{end}}
+
+{{define "newInvite"}}{{template "page" "Compartilhar convite"}}{{template "ticket" "invitation-page"}}
+<header class="intro"><h1>Convite {{if .Code}}pronto{{else}}ativo{{end}}</h1>{{template "print" "between"}}</header>
+<p>Permissão: {{if eq .Role "owner"}}Administrador{{else}}Membro{{end}}</p><p role="status">{{.Delivery}}</p><p>Válido até {{.Expires}}.{{if .Code}} Compartilhe este link somente com quem deve entrar.{{end}}</p>
+{{if .URL}}<label>Link para copiar <input readonly value="{{.URL}}" size="45"></label>{{end}}
+<p><a href="/companies/{{.Slug}}#convites">Acompanhar convite</a></p>{{template "endTicket"}}{{end}}
+
+{{define "accept"}}{{template "page" "Aceitar convite"}}{{template "ticket" "invitation-page"}}
+<header class="intro"><h1>Convite para {{.Name}}</h1>{{template "print" "between"}}</header>
+<dl class="facts">
+  <div><dt>Conta</dt><dd>{{.Email}}</dd></div>
+  {{if .Role}}<div><dt>Acesso</dt><dd>{{template "role" .}}</dd></div>{{end}}
+  {{if .Expires}}<div><dt>válido até</dt><dd>{{.Expires}}</dd></div>{{end}}
+</dl>
+{{if .Mismatch}}<p>Este convite foi enviado para outro e-mail.</p>
+<p><a href="/login?next={{.Next}}">Trocar de conta e voltar a este convite</a> — só neste navegador.</p>
+{{if .Pending}}<p><a href="/app#convites">Ver convites para {{.Email}}</a></p>{{end}}
+{{else}}<form method="post"><button>Aceitar convite</button></form>
+<a href="/login?next={{.Next}}">Entrar com outro e-mail</a>{{end}}{{template "endTicket"}}{{end}}
+
+{{define "inviteGone"}}{{template "page" "Convite indisponível"}}{{template "ticket" "invitation-page"}}<h1>Este link de convite não está mais disponível</h1>
+<p>Ele pode ter sido usado, revogado, substituído ou ter expirado. Nenhum acesso foi alterado.</p>
+{{if .Pending}}<p><a href="/app#convites">Ver convites pendentes para {{.Email}}</a></p>
+{{else}}<p>Peça um novo convite ao administrador. Quando for enviado para {{.Email}}, ele aparece em <a href="/app#convites">Meu Megamind</a>, mesmo sem o e-mail.</p>{{end}}
+<p><a href="/login?next={{.Next}}">Trocar de conta</a> · <a href="/app">Minhas organizações</a></p>{{template "endTicket"}}{{end}}
+
+{{define "inviteMember"}}{{template "page" "Acesso à equipe"}}{{template "ticket" "invitation-page"}}<h1>Você já participa de {{.Name}}</h1>
+{{if .Valid}}<p>Este link ainda não foi usado e continua válido para quem foi convidado.</p>{{end}}
+<p><a href="/companies/{{.Slug}}">Abrir {{.Name}}</a> · <a href="/app">Minhas organizações</a></p>{{template "endTicket"}}{{end}}
+
+{{define "notice"}}{{template "page" "Aviso"}}{{template "ticket" "invitation-page"}}<h1>{{.}}</h1><p><a href="/app">Minhas organizações</a></p>{{template "endTicket"}}{{end}}
+
+{{define "loginLink"}}{{template "page" "Entrar"}}{{template "ticket" "login"}}
+<header class="intro"><h1>Entrar no Megamind</h1>{{template "print" "between"}}</header>
+<p>Este link entra como <strong>{{.Email}}</strong> neste navegador. Ele vale uma vez.</p>
+<form method="post"><button>Entrar {{template "icon" "right"}}</button></form>{{template "endTicket"}}{{end}}
+
+{{define "connect"}}<p>Instale o <code>mm</code> (<a href="https://github.com/GabrielMendonca1/megamind/releases">versões no GitHub</a>) e rode no terminal:</p>
+<p><code>mm login {{.Issuer}}</code></p>{{end}}

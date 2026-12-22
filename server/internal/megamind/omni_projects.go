@@ -80,11 +80,11 @@ func omniProjectStatus(s string) string {
 
 // omniProjectsSource returns the configured origin, or ("", "") when the
 // import is disabled (no cron, manual sync answers upstream_unavailable).
-func omniProjectsSource() (kind string, value string) {
-	if file := strings.TrimSpace(env("PROJECTS_FILE")); file != "" {
+func omniProjectsSource(app core.App) (kind string, value string) {
+	if file := strings.TrimSpace(env(app, "PROJECTS_FILE")); file != "" {
 		return "file", file
 	}
-	if u := strings.TrimSpace(env("PROJECTS_URL")); u != "" {
+	if u := strings.TrimSpace(env(app, "PROJECTS_URL")); u != "" {
 		return "url", u
 	}
 	return "", ""
@@ -101,8 +101,8 @@ func (e *omniFetchFailure) Error() string {
 }
 func (e *omniFetchFailure) Unwrap() error { return e.err }
 
-func omniFetchProjects(ctx context.Context) ([]byte, error) {
-	kind, value := omniProjectsSource()
+func omniFetchProjects(app core.App, ctx context.Context) ([]byte, error) {
+	kind, value := omniProjectsSource(app)
 	switch kind {
 	case "file":
 		f, err := os.Open(value)
@@ -116,14 +116,14 @@ func omniFetchProjects(ctx context.Context) ([]byte, error) {
 		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
 			return nil, errors.New("invalid OMNI_PROJECTS_URL")
 		}
-		if u.Scheme == "http" && env("ALLOW_LOCAL_HTTP") != "true" {
+		if u.Scheme == "http" && env(app, "ALLOW_LOCAL_HTTP") != "true" {
 			return nil, errors.New("OMNI_PROJECTS_URL must use https")
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, value, nil)
 		if err != nil {
 			return nil, err
 		}
-		if token := strings.TrimSpace(env("PROJECTS_TOKEN")); token != "" {
+		if token := strings.TrimSpace(env(app, "PROJECTS_TOKEN")); token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		req.Header.Set("Accept", "application/vnd.github.raw, application/json")
@@ -196,13 +196,10 @@ func omniParseProjects(raw []byte) ([]omniProjectEntry, map[string][]string, err
 	return file.Projects, repos, nil
 }
 
-// omniSyncProjects replaces mm_projects with the imported file in a single
-// transaction; on any error the previous contents stay untouched.
-func omniSyncProjects(ctx context.Context, app core.App, guards ...func(core.App) error) (int, error) {
-	if projectsLegacyFrozen(app) && len(guards) == 0 {
-		return 0, nil
-	}
-	raw, err := omniFetchProjects(ctx)
+// omniSyncProjects fills an empty mm_projects from the catalog file in a
+// single transaction. After that the company's projects are its own.
+func omniSyncProjects(ctx context.Context, app core.App) (int, error) {
+	raw, err := omniFetchProjects(app, ctx)
 	if err != nil {
 		return 0, &omniFetchFailure{err}
 	}
@@ -212,13 +209,8 @@ func omniSyncProjects(ctx context.Context, app core.App, guards ...func(core.App
 	}
 	now := time.Now()
 	err = app.RunInTransaction(func(tx core.App) error {
-		if projectsLegacyFrozen(tx) && len(guards) == 0 {
-			return nil
-		}
-		for _, guard := range guards {
-			if err := guard(tx); err != nil {
-				return err
-			}
+		if err := projectColdSeed(tx); err != nil {
+			return err
 		}
 		col, err := tx.FindCollectionByNameOrId("mm_projects")
 		if err != nil {
@@ -267,54 +259,4 @@ func omniSyncProjects(ctx context.Context, app core.App, guards ...func(core.App
 	// import and nobody waits for GitHub (single pass at a time).
 	omniStartContextPass(app)
 	return len(entries), nil
-}
-
-// POST /api/omni/projects/sync — admin only, manual re-import.
-func omniProjectsSyncRoute(e *core.RequestEvent) error {
-	if projectsLegacyFrozen(e.App) {
-		return omniError(e, "not_found")
-	}
-	user, f := omniBrowserUser(e)
-	if f != nil {
-		return omniWriteError(e, f)
-	}
-	if !directoryAdmin(e.App, user) {
-		return omniError(e, "forbidden")
-	}
-	// No source configured is a deployment gap, not a bad file: answered
-	// without the detail an unreadable source carries.
-	if kind, _ := omniProjectsSource(); kind == "" {
-		return omniError(e, "upstream_unavailable")
-	}
-	count, err := omniSyncProjects(e.Request.Context(), e.App, func(tx core.App) error {
-		if projectsLegacyFrozen(tx) {
-			return omniFail("not_found")
-		}
-		if f := directoryCheckBrowserWrite(e, tx, user); f != nil {
-			return f
-		}
-		if !directoryAdmin(tx, user) {
-			return omniFail("forbidden")
-		}
-		return nil
-	})
-	if err != nil {
-		if f, ok := err.(*omniFailure); ok {
-			return omniWriteError(e, f)
-		}
-		var unreachable *omniFetchFailure
-		if errors.As(err, &unreachable) {
-			failure := omniFail("upstream_unavailable")
-			failure.Detail = "projects.json source unavailable"
-			return omniWriteError(e, failure)
-		}
-		failure := omniFail("upstream_failure")
-		detail := err.Error()
-		if len(detail) > 300 {
-			detail = detail[:300]
-		}
-		failure.Detail = detail
-		return omniWriteError(e, failure)
-	}
-	return e.JSON(http.StatusOK, map[string]any{"status": "ok", "projects": count, "synced_at": omniStamp(time.Now())})
 }

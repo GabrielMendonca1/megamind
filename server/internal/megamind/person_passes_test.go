@@ -11,7 +11,6 @@ import (
 )
 
 func TestPersonSpacePassLifecycleAndIsolation(t *testing.T) {
-	t.Setenv("MEGAMIND_PROJECTS_V1", "1")
 	a := newOmniTestAPI(t)
 	owner, _ := a.enroll(t)
 	_, _, _ = omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo Mac")

@@ -38,24 +38,6 @@ type Hub struct {
 	HTTP *http.Client
 }
 
-// Device is the §5 exchange answer.
-type Device struct {
-	DeviceID string `json:"device_id"`
-	User     string `json:"user"`
-	Role     string `json:"role"`
-}
-
-// Exchange trades an assertion for a device bound to credentialHash.
-func (h *Hub) Exchange(ctx context.Context, c Company, assertion, credentialHash, label string) (Device, error) {
-	var d Device
-	err := do(ctx, h.HTTP, request{method: http.MethodPost, url: c.API() + "/devices/exchange",
-		json: map[string]string{"assertion": assertion, "credential_hash": credentialHash, "label": label}, out: &d})
-	if err == nil && (d.DeviceID == "" || d.User == "") {
-		err = errors.New("invalid exchange response")
-	}
-	return d, err
-}
-
 // ErrRevokeUnconfirmed means the hub refused self-revoke but the bearer
 // still works (or could not be checked); the revocation stays pending.
 var ErrRevokeUnconfirmed = errors.New("hub did not confirm the device revocation")

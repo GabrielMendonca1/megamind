@@ -2,83 +2,22 @@
 <html lang="pt-BR">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Autorizar conector do hub</title>
-<main>
-  <h1>Autorizar conector do hub</h1>
-  <p>O conector OAuth <b>{{.Client}}</b> (não verificado) solicita acesso às ferramentas MCP com as permissões da sua conta.</p>
+<meta name="robots" content="noindex">
+<title>Autorizar conector · Megamind</title>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<main id="main" class="workspace prose">
+  <h1>Autorizar conector</h1>
+  <p>O conector OAuth <b>{{.Client}}</b> (não verificado) pede acesso às ferramentas MCP de <b>{{.Company}}</b> com as permissões da sua conta.</p>
+  <p>Conta: <b>{{.Account}}</b></p>
   <p>Host de retorno: <b>{{.RedirectHost}}</b><br>Endereço completo: <code>{{.Redirect}}</code></p>
-  <section id="login">
-    <p><a href="/" target="_blank" rel="noopener noreferrer">Entrar no hub</a> em outra aba, depois volte aqui.</p>
-    {{if .LoginURL}}<p><a href="{{.LoginURL}}" target="_blank" rel="noopener noreferrer">Entrar com Megamind</a></p>{{end}}
-    <button id="check" type="button">Verificar login</button>
-  </section>
-  <section id="consent" hidden>
-    <p>Conta: <b id="account"></b></p>
+  <form method="post">
     {{if .OwnerRequested}}<p><b>Agir como você</b> nas suas sessões e no Megamind: abrir, encerrar, ler, enviar mensagens e arquivos. Vale até você desconectar (<code>mm integrations disconnect duet</code>); nada para renovar.</p>
     {{else if .Scopes}}<fieldset>
       <legend>Permissões opcionais de operador</legend>
-      {{range .Scopes}}<p><label><input type="checkbox" name="operator_scope" value="{{.Name}}" autocomplete="off"> <b>{{.Name}}</b>: {{.Risk}}</label></p>{{end}}
+      {{range .Scopes}}<p><label><input type="checkbox" name="scope_{{.Name}}" value="1" autocomplete="off"> <b>{{.Name}}</b>: {{.Risk}}</label></p>{{end}}
     </fieldset>{{end}}
-    <button id="approve" type="button">Autorizar</button>
-    <button id="deny" type="button">Negar</button>
-  </section>
-  <p id="status" role="status"></p>
-  <noscript>Ative o JavaScript para autorizar o conector.</noscript>
+    <button name="action" value="approve">Autorizar</button>
+    <button name="action" value="deny">Negar</button>
+  </form>
 </main>
-<script nonce="{{.Nonce}}">
-  const get = (id) => document.getElementById(id);
-  let token = "";
-  let busy = false;
-  async function send(action) {
-    if (busy) return;
-    busy = true;
-    get("status").textContent = "";
-    try {
-      if (action === "inspect") {
-        get("consent").hidden = true;
-        get("login").hidden = false;
-        // Same-origin PocketBase auth store used by the existing hub login.
-        token = JSON.parse(localStorage.getItem("pocketbase_auth") || "{}").token || "";
-        if (!token) return;
-      }
-      const body = new URLSearchParams({ action });
-      if (action === "approve") {
-        const selected = [...document.querySelectorAll('input[name="operator_scope"]:checked')].map((input) => input.value);
-        if (selected.length) body.set("operator_scopes", selected.join(" "));
-      }
-      const response = await fetch(location.pathname + location.search, {
-        method: "POST", redirect: "error",
-        headers: { Authorization: "Bearer " + token },
-        body,
-      });
-      if (response.status === 401) {
-        get("consent").hidden = true;
-        get("login").hidden = false;
-        get("status").textContent = "Entre no hub para continuar.";
-        return;
-      }
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      if (action === "inspect") {
-        get("account").textContent = data.account;
-        get("consent").hidden = false;
-        get("login").hidden = true;
-      } else {
-        location.replace(data.redirect_uri);
-        return; // don't submit again while the browser navigates
-      }
-    } catch {
-      get("status").textContent = "Não foi possível concluir. Tente novamente ou reinicie a conexão.";
-    } finally {
-      if (action === "inspect" || get("status").textContent) busy = false;
-    }
-  }
-  get("check").onclick = () => send("inspect");
-  get("approve").onclick = () => send("approve");
-  get("deny").onclick = () => send("deny");
-  window.addEventListener("storage", (event) => {
-    if (event.key === "pocketbase_auth") send("inspect");
-  });
-  send("inspect");
-</script>
 </html>

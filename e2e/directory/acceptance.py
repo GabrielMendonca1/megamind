@@ -194,7 +194,7 @@ class Team(g.G):
             require(self.site_api(p.browser, p.token, 'GET', '/me')['id'] == p.account, f'{p.name} lost the account token')
         self.answer(self.ana, self.bob, pending, 'answered after the restart')
         self.message(self.bob, self.ana, 'still here')
-        history = json.dumps(self.ana.ok('read_messages', {'with': '@bob'}, self.ana.session))
+        history = json.dumps(self.ana.ok('read_inbox', {'with': '@bob'}, self.ana.session))
         require('hello from ana' in history and 'hello from bob' in history, f'old messages are gone: {history[:400]}')
 
     def quiet(self):

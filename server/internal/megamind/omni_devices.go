@@ -9,10 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"net"
 	"net/http"
-	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -22,62 +19,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// OMNI_ALLOW_LOCAL_HTTP is only for explicit loopback testing. TLS-terminating
-// proxies must be enumerated in OMNI_TRUSTED_PROXY_CIDRS (comma-separated).
-// Unlike unrestricted forwarded headers, these are checked against the peer IP.
-func omniPeer(e *core.RequestEvent) (string, bool) {
-	host, _, err := net.SplitHostPort(e.Request.RemoteAddr)
-	if err != nil {
-		host = e.Request.RemoteAddr
-	}
-	ip := net.ParseIP(host)
-	if ip != nil {
-		for _, s := range strings.Split(env("TRUSTED_PROXY_CIDRS"), ",") {
-			_, network, err := net.ParseCIDR(strings.TrimSpace(s))
-			if err == nil && network.Contains(ip) {
-				return host, true
-			}
-		}
-	}
-	return host, false
-}
-func omniIP(e *core.RequestEvent) string {
-	host, trusted := omniPeer(e)
-	if trusted { // Nearest forwarded address only; proxies must overwrite/append this header.
-		parts := strings.Split(e.Request.Header.Get("X-Forwarded-For"), ",")
-		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
-			return ip.String()
-		}
-	}
-	return host
-}
-func omniSecure(e *core.RequestEvent) bool {
-	if e.Request.TLS != nil {
-		return true
-	}
-	peer, trusted := omniPeer(e)
-	if trusted && e.Request.Header.Get("X-Forwarded-Proto") == "https" {
-		return true
-	}
-	ip := net.ParseIP(peer)
-	return env("ALLOW_LOCAL_HTTP") == "true" && ip != nil && ip.IsLoopback()
-}
-func omniVerificationURI() (string, error) {
-	u, err := url.Parse(os.Getenv("APP_URL"))
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return "", errors.New("invalid APP_URL origin")
-	}
-	local := u.Hostname() == "localhost"
-	if ip := net.ParseIP(u.Hostname()); ip != nil {
-		local = ip.IsLoopback()
-	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && local && env("ALLOW_LOCAL_HTTP") == "true") {
-		return "", errors.New("invalid APP_URL scheme")
-	}
-	u.Path = "/devices/approve"
-	u.RawPath = ""
-	return u.String(), nil
-}
+func omniIP(e *core.RequestEvent) string { return ClientIP(e.Request) }
 
 const omniRateCapacity = 20000
 
@@ -232,10 +174,7 @@ func (d *omniDevices) start(e *core.RequestEvent) error {
 	if !d.public.rate(e, []string{"start:" + omniIP(e)}, []int{5}) {
 		return omniError(e, "rate_limited")
 	}
-	uri, err := omniVerificationURI()
-	if err != nil {
-		return omniError(e, "upstream_unavailable")
-	}
+	uri := BaseURL(e.App) + "/companies/" + Tenant(e.App) + "/devices"
 	var input struct {
 		Label          string `json:"label"`
 		CredentialHash string `json:"credential_hash"`
@@ -314,7 +253,7 @@ func (d *omniDevices) poll(e *core.RequestEvent) error {
 		if !omniDeviceAllows(device, "") || omniDeviceStatus(device) != "active" {
 			return omniError(e, "unauthenticated")
 		}
-		if f := directoryCheckUser(e.App, device.GetString("owner")); f != nil {
+		if f := memberCheck(e.App, device.GetString("owner")); f != nil {
 			return omniWriteError(e, f)
 		}
 		response["device_id"] = device.Id
@@ -322,87 +261,100 @@ func (d *omniDevices) poll(e *core.RequestEvent) error {
 	}
 	return e.JSON(http.StatusOK, response)
 }
+
+// enrollmentAction is POST /devices/enrollments/{inspect,approve,deny}, by the
+// browser session. The devices page does the same steps without JSON.
 func (d *omniDevices) enrollmentAction(action string) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		user, f := omniBrowserUser(e)
-		if f != nil {
-			return omniWriteError(e, f)
-		}
-		if !d.rate(e, []string{"approval-user:" + user.Id, "approval-ip:" + omniIP(e)}, []int{5, 5}) {
-			return omniError(e, "rate_limited")
-		}
 		var input struct {
 			UserCode string `json:"user_code"`
 			Confirm  *bool  `json:"confirm,omitempty"`
 		}
-		if omniDecode(e, &input) != nil || omniCodeHash(input.UserCode) == "" || (action == "approve" && (input.Confirm == nil || !*input.Confirm)) || (action != "approve" && input.Confirm != nil) {
-			return omniError(e, "invalid_request")
+		user, f := omniBrowserUser(e)
+		if f == nil && !d.approvalRate(e, user) {
+			f = omniFail("rate_limited")
 		}
-		var response map[string]any
-		err := e.App.RunInTransaction(func(tx core.App) error {
-			// Approval/revocation ownership comes only from a freshly validated PB user.
-			if f := directoryCheckBrowserWrite(e, tx, user); f != nil {
-				return f
-			}
-			if _, f := omniCurrentUser(tx, user.Id); f != nil {
-				return f
-			}
-			r, err := tx.FindFirstRecordByFilter("mm_device_enrollments", "code_hash = {:hash}", dbx.Params{"hash": omniCodeHash(input.UserCode)})
-			if err != nil || omniExpired(r, "retain_until") {
-				return omniFail("not_found")
-			}
-			status := omniEnrollmentStatus(r)
-			if action == "inspect" {
-				response = map[string]any{"label": r.GetString("label"), "expires_at": omniStamp(r.GetDateTime("expires_at").Time()), "status": status}
-				return nil
-			}
-			if status != "pending" {
-				return omniFail("conflict")
-			}
-			now := time.Now()
-			if action == "deny" {
-				r.Set("status", "denied")
-				response = map[string]any{"status": "denied"}
-			} else {
-				col, err := tx.FindCollectionByNameOrId("mm_devices")
-				if err != nil {
-					return err
-				}
-				device := core.NewRecord(col)
-				device.Set("owner", user.Id)
-				device.Set("label", r.GetString("label"))
-				device.Set("credential_hash", r.GetString("credential_hash"))
-				device.Set("created_at", now)
-				device.Set("expires_at", now.Add(365*24*time.Hour))
-				if err := tx.Save(device); err != nil {
-					return err
-				}
-				r.Set("status", "approved")
-				r.Set("approving_user", user.Id)
-				r.Set("device", device.Id)
-				response = map[string]any{"device_id": device.Id, "status": "approved"}
-			}
-			r.Set("retain_until", now.Add(24*time.Hour))
-			return tx.Save(r)
-		})
+		if f == nil && (omniDecode(e, &input) != nil || (action == "approve") != (input.Confirm != nil && *input.Confirm) || action != "approve" && input.Confirm != nil) {
+			f = omniFail("invalid_request")
+		}
+		if f != nil {
+			return omniWriteError(e, f)
+		}
+		response, err := enrollmentStep(e, user, action, input.UserCode)
 		if err != nil {
 			return omniDBError(e, err)
 		}
 		return e.JSON(http.StatusOK, response)
 	}
 }
-func (d *omniDevices) list(e *core.RequestEvent) error {
-	user, f := omniBrowserUser(e)
-	if f != nil {
-		return omniWriteError(e, f)
+
+func (d *omniDevices) approvalRate(e *core.RequestEvent, user *core.Record) bool {
+	return d.rate(e, []string{"approval-user:" + user.Id, "approval-ip:" + omniIP(e)}, []int{5, 5})
+}
+
+// enrollmentStep looks at, approves or denies the computer waiting with code.
+func enrollmentStep(e *core.RequestEvent, user *core.Record, action, code string) (response map[string]any, err error) {
+	if omniCodeHash(code) == "" {
+		return nil, omniFail("invalid_request")
 	}
+	err = e.App.RunInTransaction(func(tx core.App) error {
+		// The owner comes only from the browser session, checked again here.
+		if f := checkBrowserWrite(e, tx, user); f != nil {
+			return f
+		}
+		if _, f := omniCurrentUser(tx, user.Id); f != nil {
+			return f
+		}
+		r, err := tx.FindFirstRecordByFilter("mm_device_enrollments", "code_hash = {:hash}", dbx.Params{"hash": omniCodeHash(code)})
+		if err != nil || omniExpired(r, "retain_until") {
+			return omniFail("not_found")
+		}
+		status := omniEnrollmentStatus(r)
+		if action == "inspect" {
+			response = map[string]any{"label": r.GetString("label"), "expires_at": omniStamp(r.GetDateTime("expires_at").Time()), "status": status}
+			return nil
+		}
+		if status != "pending" {
+			return omniFail("conflict")
+		}
+		now := time.Now()
+		if action == "deny" {
+			r.Set("status", "denied")
+			response = map[string]any{"status": "denied"}
+		} else {
+			col, err := tx.FindCollectionByNameOrId("mm_devices")
+			if err != nil {
+				return err
+			}
+			device := core.NewRecord(col)
+			device.Set("owner", user.Id)
+			device.Set("label", r.GetString("label"))
+			device.Set("credential_hash", r.GetString("credential_hash"))
+			device.Set("created_at", now)
+			device.Set("expires_at", now.Add(365*24*time.Hour))
+			if err := tx.Save(device); err != nil {
+				return err
+			}
+			r.Set("status", "approved")
+			r.Set("approving_user", user.Id)
+			r.Set("device", device.Id)
+			response = map[string]any{"device_id": device.Id, "status": "approved"}
+		}
+		r.Set("retain_until", now.Add(24*time.Hour))
+		return tx.Save(r)
+	})
+	return response, err
+}
+
+// devicesOf lists the user's computers; an owner of the company sees all.
+func devicesOf(app core.App, user *core.Record) ([]map[string]any, error) {
 	filter := "owner = {:owner}"
-	if directoryAdmin(e.App, user) {
+	if memberIsOwner(app, user) {
 		filter = ""
 	}
-	records, err := e.App.FindRecordsByFilter("mm_devices", filter, "-created_at", 0, 0, dbx.Params{"owner": user.Id})
+	records, err := app.FindRecordsByFilter("mm_devices", filter, "-created_at", 0, 0, dbx.Params{"owner": user.Id})
 	if err != nil {
-		return omniError(e, "upstream_unavailable")
+		return nil, err
 	}
 	items := make([]map[string]any, 0, len(records))
 	for _, r := range records {
@@ -415,26 +367,46 @@ func (d *omniDevices) list(e *core.RequestEvent) error {
 		}
 		items = append(items, map[string]any{"id": r.Id, "label": r.GetString("label"), "owner_id": r.GetString("owner"), "status": omniDeviceStatus(r), "created_at": omniStamp(r.GetDateTime("created_at").Time()), "expires_at": omniStamp(r.GetDateTime("expires_at").Time()), "revoked_at": revoked, "last_used_at": used})
 	}
+	return items, nil
+}
+
+func (d *omniDevices) list(e *core.RequestEvent) error {
+	user, f := omniBrowserUser(e)
+	if f != nil {
+		return omniWriteError(e, f)
+	}
+	items, err := devicesOf(e.App, user)
+	if err != nil {
+		return omniError(e, "upstream_unavailable")
+	}
 	return e.JSON(http.StatusOK, map[string]any{"items": items})
 }
+
 func (d *omniDevices) revoke(e *core.RequestEvent) error {
 	user, f := omniBrowserUser(e)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
-	err := e.App.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckBrowserWrite(e, tx, user); f != nil {
+	if err := revokeDevice(e, user, e.Request.PathValue("id")); err != nil {
+		return omniDBError(e, err)
+	}
+	return e.JSON(http.StatusOK, map[string]any{"status": "revoked"})
+}
+
+func revokeDevice(e *core.RequestEvent, user *core.Record, id string) error {
+	return e.App.RunInTransaction(func(tx core.App) error {
+		if f := checkBrowserWrite(e, tx, user); f != nil {
 			return f
 		}
 		user, f := omniCurrentUser(tx, user.Id)
 		if f != nil {
 			return f
 		}
-		r, err := tx.FindRecordById("mm_devices", e.Request.PathValue("id"))
+		r, err := tx.FindRecordById("mm_devices", id)
 		if err != nil {
 			return omniFail("not_found")
 		}
-		if r.GetString("owner") != user.Id && !directoryAdmin(tx, user) {
+		if r.GetString("owner") != user.Id && !memberIsOwner(tx, user) {
 			return omniFail("forbidden")
 		}
 		if !r.GetDateTime("revoked_at").IsZero() {
@@ -443,10 +415,6 @@ func (d *omniDevices) revoke(e *core.RequestEvent) error {
 		r.Set("revoked_at", time.Now())
 		return tx.Save(r)
 	})
-	if err != nil {
-		return omniDBError(e, err)
-	}
-	return e.JSON(http.StatusOK, map[string]any{"status": "revoked"})
 }
 
 // omniSelfRevokesPerIPPerMin bounds self-revoke calls per client IP, counted

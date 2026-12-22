@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
 )
@@ -40,21 +39,21 @@ func omniDesktopValidPath(channel, file string) bool {
 
 func registerOmniDesktopRoutes(se *core.ServeEvent) {
 	// Separate from the JSON group: streaming uploads have their own body limit.
-	g := se.Router.Group(companyAPIPrefix() + "/desktop/updates")
+	g := se.Router.Group(APIPrefix(se.App) + "/desktop/updates")
 	bindOmniHTTPErrorEnvelope(g)
 	g.BindFunc(func(e *core.RequestEvent) error {
 		e.Response.Header().Set("Cache-Control", "no-store")
-		if !omniSecure(e) {
+		if !Secure(e.Request) {
 			return omniError(e, "forbidden")
 		}
 		return e.Next()
 	})
 	g.GET("/{channel}/{file}", omniDesktopDownload)
-	g.PUT("/{channel}/{file}", omniDesktopUpload).Unbind(apis.DefaultBodyLimitMiddlewareId)
+	g.PUT("/{channel}/{file}", omniDesktopUpload)
 }
 
-func omniDesktopRoot() (*os.Root, error) {
-	dir := env("DESKTOP_UPDATES_DIR")
+func omniDesktopRoot(app core.App) (*os.Root, error) {
+	dir := env(app, "DESKTOP_UPDATES_DIR")
 	if dir == "" {
 		dir = "/var/lib/omni/desktop-updates"
 	}
@@ -70,7 +69,7 @@ func omniDesktopDownload(e *core.RequestEvent) error {
 	if !omniDesktopValidPath(channel, file) {
 		return omniError(e, "invalid_request")
 	}
-	root, err := omniDesktopRoot()
+	root, err := omniDesktopRoot(e.App)
 	if err != nil {
 		return omniError(e, "upstream_unavailable")
 	}
@@ -99,7 +98,7 @@ func omniDesktopDownload(e *core.RequestEvent) error {
 }
 
 func omniDesktopUpload(e *core.RequestEvent) error {
-	secret := env("DESKTOP_PUBLISH_TOKEN")
+	secret := env(e.App, "DESKTOP_PUBLISH_TOKEN")
 	// Hash both sides so the constant-time comparison always has equal lengths.
 	expected := sha256.Sum256([]byte(secret))
 	supplied := sha256.Sum256([]byte(strings.TrimPrefix(e.Request.Header.Get("Authorization"), "Bearer ")))
@@ -128,7 +127,7 @@ func omniDesktopUpload(e *core.RequestEvent) error {
 	if replay, ok := e.Request.Body.(*router.RereadableReadCloser); ok {
 		e.Request.Body = replay.ReadCloser
 	}
-	root, err := omniDesktopRoot()
+	root, err := omniDesktopRoot(e.App)
 	if err != nil {
 		return omniDesktopTransferError(e, "open_root", err)
 	}

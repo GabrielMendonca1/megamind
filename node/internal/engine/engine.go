@@ -40,7 +40,7 @@ func releaseDefaultSite() string {
 }
 
 // ErrNoSite means no site issuer is configured.
-var ErrNoSite = errors.New("no Megamind site configured: set MEGAMIND_DIRECTORY_URL or pass --site")
+var ErrNoSite = errors.New("which server? use mm login <server address>")
 
 // ErrSignedOut means the active account has no usable session.
 var ErrSignedOut = errors.New("signed out of Megamind: run mm login")
@@ -835,19 +835,7 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 	causes := map[string]string{}
 	for _, c := range companies {
 		e.mu.Lock()
-		dev := a.Devices[c.Slug]
-		enrolled := dev != nil && !dev.Retired
-		now := e.opt.Now()
-		if !enrolled && skipEnrollment(c, force) {
-			// The site says the hub does not know this account yet
-			// (pending, link_required, failed delivery): its directory
-			// state is the cause, shown in directory_state. Enrolling
-			// now would only be refused, so do not try.
-			delete(e.retries[account], c.Slug)
-			e.mu.Unlock()
-			continue
-		}
-		if e.deferCompanyLocked(account, c, force, now) {
+		if e.deferCompanyLocked(account, c, force, e.opt.Now()) {
 			if prev := e.syncErrors[account][c.Slug]; prev != "" {
 				causes[c.Slug] = prev
 			}
@@ -931,25 +919,21 @@ func (e *Engine) ensureDevice(ctx context.Context, site *remote.Site, access, ac
 	return e.pushPrefs(ctx, account, c.Slug)
 }
 
-// enroll is §5: the bearer is saved for revocation before the exchange, so
+// enroll registers this computer: the bearer is saved for revocation first, so
 // even a crash after an accepted request leaves it revocable.
 func (e *Engine) enroll(ctx context.Context, site *remote.Site, access, account string, c remote.Company) (*Device, error) {
 	bearer, hash := remote.NewBearer()
-	assertion, err := site.ExchangeAssertion(ctx, access, c.Slug, hash)
-	if err != nil {
-		return nil, fmt.Errorf("exchange assertion: %w", err)
-	}
 	pending := e.queueRevoke(c, bearer)
 	if pending == "" {
 		return nil, errors.New("could not store the new device bearer")
 	}
 	label := deviceLabel(runtime.GOOS, e.opt.Hostname)
-	info, err := e.hub.Exchange(ctx, c, assertion, hash, label)
+	info, err := site.AddDevice(ctx, access, c.Slug, hash, label)
 	if retryable(err) {
-		info, err = e.hub.Exchange(ctx, c, assertion, hash, label)
+		info, err = site.AddDevice(ctx, access, c.Slug, hash, label)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("device exchange: %w", err)
+		return nil, fmt.Errorf("register this computer: %w", err)
 	}
 	if err := e.opt.Vault.Set(deviceKey(account, c.Slug), bearer); err != nil {
 		return nil, err

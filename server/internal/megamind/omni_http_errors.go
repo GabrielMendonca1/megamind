@@ -39,7 +39,7 @@ func bindOmniHTTPErrorEnvelope(g *router.RouterGroup[*core.RequestEvent]) {
 					code = "upstream_unavailable"
 				}
 			}
-			return directoryError(apiErr.Status, code, apiErr.Message).write(e)
+			return httpError(e, apiErr.Status, code, apiErr.Message)
 		},
 	})
 }

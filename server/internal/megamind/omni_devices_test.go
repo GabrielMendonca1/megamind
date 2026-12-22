@@ -49,7 +49,7 @@ func TestOmniDeviceEnrollmentConcurrencyAndHashOnly(t *testing.T) {
 	secondToken, err := second.NewAuthToken()
 	require.NoError(t, err)
 	token, start := a.startEnrollment(t)
-	require.Equal(t, "https://mainframe.example/devices/approve", start["verification_uri"])
+	require.Equal(t, "https://mainframe.example/companies/omni/devices", start["verification_uri"])
 	require.Len(t, start["user_code"], 12)
 	require.Equal(t, float64(5), start["poll_interval_seconds"])
 	inspected := omniJSON(t, a.request("POST", "/api/omni/devices/enrollments/inspect", a.token, map[string]any{"user_code": start["user_code"]}), 200)
@@ -100,7 +100,7 @@ func TestOmniDeviceEnrollmentConcurrencyAndHashOnly(t *testing.T) {
 		require.Nil(t, col.CreateRule)
 		require.Nil(t, col.UpdateRule)
 		require.Nil(t, col.DeleteRule)
-		omniJSON(t, a.request("GET", "/api/collections/"+name+"/records", a.token, nil), 403)
+		require.Equal(t, 404, a.request("GET", "/api/collections/"+name+"/records", a.token, nil).Code)
 	}
 }
 
@@ -170,8 +170,7 @@ func TestOmniDeviceExpiryDenyRateLimitsAndOwnership(t *testing.T) {
 		device.Set("expires_at", time.Now().Add(-time.Second))
 		require.NoError(t, a.app.Save(device))
 		omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniRPCBody("ping", map[string]any{})), 401)
-		other.Set("role", "admin")
-		require.NoError(t, a.app.Save(other))
+		setMember(t, a, other, "owner", true)
 		list = omniJSON(t, a.request("GET", "/api/omni/devices", otherToken, nil), 200)
 		require.Len(t, list["items"], 1)
 		omniJSON(t, a.request("POST", "/api/omni/devices/"+id+"/revoke", otherToken, nil), 200)
@@ -182,10 +181,6 @@ func TestOmniDeviceExpiryDenyRateLimitsAndOwnership(t *testing.T) {
 
 func TestOmniDeviceTrustedOriginAndTransport(t *testing.T) {
 	a := newOmniTestAPI(t)
-	for _, origin := range []string{"", "http://public.example", "https://example.com/path", "https://user:pass@example.com", "https://example.com?x=1"} {
-		t.Setenv("APP_URL", origin)
-		omniJSON(t, a.request("POST", "/api/omni/devices/enrollments", "", map[string]any{"label": "Workstation label", "credential_hash": omniHashTest(omniSecretTest(t))}), 503)
-	}
 	req := httptest.NewRequest("GET", "http://spoofed.example/api/omni/devices", nil)
 	req.RemoteAddr = "192.0.2.10:1234"
 	req.Header.Set("Authorization", a.token)
@@ -194,7 +189,7 @@ func TestOmniDeviceTrustedOriginAndTransport(t *testing.T) {
 	rec := httptest.NewRecorder()
 	a.mux.ServeHTTP(rec, req)
 	omniJSON(t, rec, 403)
-	t.Setenv("OMNI_TRUSTED_PROXY_CIDRS", "192.0.2.0/24")
+	t.Setenv("MEGAMIND_TRUSTED_PROXY_CIDRS", "192.0.2.0/24")
 	rec = httptest.NewRecorder()
 	a.mux.ServeHTTP(rec, req)
 	omniJSON(t, rec, 200)

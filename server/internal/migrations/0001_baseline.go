@@ -2,7 +2,6 @@ package migrations
 
 import (
 	_ "embed"
-	"os"
 	"strings"
 
 	"github.com/henrygd/beszel/internal/megamind"
@@ -21,10 +20,6 @@ var baselineCollections []byte
 
 //go:embed 0001_baseline.sql
 var baselineSQL string
-
-// TempAdminEmail is the superuser of a fresh hub that was given no
-// USER_EMAIL / USER_PASSWORD.
-const TempAdminEmail = "_@b.b"
 
 func init() {
 	m.Register(baseline, nil, "0001_baseline.go")
@@ -46,43 +41,10 @@ func baseline(app core.App) error {
 		}
 	}
 	settings := app.Settings()
-	settings.Meta.AppName = megamind.Name()
+	settings.Meta.AppName = megamind.Name(app)
 	settings.Meta.HideControls = true
 	settings.Logs.MinLevel = 4
-	if err := app.Save(settings); err != nil {
-		return err
-	}
-	superusers, err := app.FindCollectionByNameOrId(core.CollectionNameSuperusers)
-	if err != nil {
-		return err
-	}
-	superuser := core.NewRecord(superusers)
-	email, _ := GetEnv("USER_EMAIL")
-	password, _ := GetEnv("USER_PASSWORD")
-	given := email != "" && password != ""
-	if email == "" {
-		email = TempAdminEmail
-	}
-	superuser.SetEmail(email)
-	if password != "" {
-		superuser.SetPassword(password)
-	} else {
-		superuser.SetRandomPassword()
-	}
-	if given {
-		users, err := app.FindCollectionByNameOrId("users")
-		if err != nil {
-			return err
-		}
-		user := core.NewRecord(users)
-		user.SetEmail(email)
-		user.SetPassword(password)
-		user.SetVerified(true)
-		if err := app.Save(user); err != nil {
-			return err
-		}
-	}
-	return app.Save(superuser)
+	return app.Save(settings)
 }
 
 func stripComments(statement string) string {
@@ -93,13 +55,4 @@ func stripComments(statement string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-// GetEnv retrieves an environment variable with a "BESZEL_HUB_" prefix, or
-// falls back to the unprefixed key.
-func GetEnv(key string) (value string, exists bool) {
-	if value, exists = os.LookupEnv("BESZEL_HUB_" + key); exists {
-		return value, exists
-	}
-	return os.LookupEnv(key)
 }

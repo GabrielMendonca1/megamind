@@ -342,7 +342,7 @@ func omniReadCommand(s omniScope, id string) (view omniCommandView, kind string,
 		if err != nil {
 			return err
 		}
-		if f := directoryCheckUser(tx, user.Id); f != nil {
+		if f := memberCheck(tx, user.Id); f != nil {
 			if f.Code == "upstream_unavailable" {
 				return f
 			}
@@ -430,13 +430,13 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 	var hasQueued int
 	if err := e.App.DB().NewQuery(`SELECT EXISTS (SELECT 1 FROM ` + omniCommands + ` WHERE actor = {:a} AND device = {:d} AND status = 'queued' AND available_at <= {:now} AND expires_at > {:now})`).
 		Bind(dbx.Params{"a": user.Id, "d": device.Id, "now": omniDate(time.Now())}).Row(&hasQueued); err == nil && hasQueued == 0 {
-		if f := directoryCheckDeviceWrite(e.App, user, device); f != nil {
+		if f := checkDeviceWrite(e.App, user, device); f != nil {
 			return omniWriteError(e, f)
 		}
 		return e.JSON(http.StatusOK, map[string]any{"items": items})
 	}
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckDeviceWrite(tx, user, device); f != nil {
+		if f := checkDeviceWrite(tx, user, device); f != nil {
 			return f
 		}
 		at := time.Now()
@@ -447,7 +447,7 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 		if desktop != nil {
 			features = omniStringList(desktop, "desktop_features")
 		}
-		if directoryInboxOpenEnabled() && desktop != nil && directoryAdvertises(desktop) {
+		if desktop != nil && directoryAdvertises(desktop) {
 			kinds = "(kind = 'open' || kind = 'close' || kind = 'inbox_open')"
 		}
 		rs, err := tx.FindRecordsByFilter(omniCommands, "actor = {:a} && device = {:d} && status = 'queued' && "+kinds+" && available_at <= {:now} && expires_at > {:now}", "created", 50, 0, dbx.Params{"a": user.Id, "d": device.Id, "now": now})
@@ -528,7 +528,7 @@ func omniDeviceCommandResult(e *core.RequestEvent) error {
 
 func omniSaveCommandResult(s omniScope, id, session string, result map[string]any) (any, *omniFailure) {
 	err := s.app.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckDeviceWrite(tx, s.user, s.device); f != nil {
+		if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
 			return f
 		}
 		r, err := tx.FindRecordById(omniCommands, id)

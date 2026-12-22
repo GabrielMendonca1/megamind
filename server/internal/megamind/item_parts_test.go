@@ -25,7 +25,6 @@ func TestOmniV7MixedVersionDeviceLegacyDelivery(t *testing.T) {
 	}
 	first := send(requestIDOne)
 	require.Equal(t, sessionTwo, first["delivery"].(map[string]any)["session_id"])
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	omniHello(t, a, bob, map[string]any{"session_id": chatSessionEnzoNew, "label": "Patched receiver", "agent_protocol": "v7"})
 	// Ensure the unpatched client wins on this device instead of relying on
 	// millisecond timestamps from successive hellos to differ.
@@ -39,7 +38,6 @@ func TestOmniV7MixedVersionDeviceLegacyDelivery(t *testing.T) {
 }
 
 func TestOmniV7AckWaitingForWriterCannotCommitExpiredLease(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, bob := omniChatPartner(t, a, "lease-target@example.com", "lease-target", "Receiver laptop")

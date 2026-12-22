@@ -17,14 +17,14 @@ import (
 const omniPersonLive = `a.closed = 0 AND a.last_seen >= {:person_since}
  AND a.harness NOT IN ('desktop','mcp') AND NOT (a.harness = 'pi' AND a.note = {:person_desktop_note})`
 
-func omniPersonPresenceParams(p dbx.Params, now time.Time) {
+func omniPersonPresenceParams(app core.App, p dbx.Params, now time.Time) {
 	p["person_now"] = omniDate(now)
 	p["person_hold_cutoff"] = omniDate(now.Add(-omniPersonMaxHold))
 	p["person_active"] = omniDate(now.Add(-omniActiveWindow))
 	p["person_since"] = omniDate(now.Add(-omniIdleWindow))
 	p["person_desktop_note"] = omniChatDesktopNote
 	p["person_future"] = omniDate(now.Add(5 * time.Minute))
-	p["person_channel"] = omniChatChannel()
+	p["person_channel"] = Tenant(app)
 }
 
 // Only real user input counts: a pin does not make a session that never had
@@ -49,7 +49,7 @@ func omniOwnerKnowsProjectSQL(row, owner string) string {
 
 func omniPersonOnline(app core.App, owner string, now time.Time) (bool, error) {
 	p := dbx.Params{"person_owner": owner}
-	omniPersonPresenceParams(p, now)
+	omniPersonPresenceParams(app, p, now)
 	var online bool
 	err := app.DB().NewQuery("SELECT EXISTS (SELECT 1 FROM mm_agents a WHERE a.owner = {:person_owner} AND " + omniPersonLive + ")").Bind(p).Row(&online)
 	return online, err
@@ -77,7 +77,7 @@ func omniSavePersonPresence(app core.App, agent *core.Record, now time.Time) err
 		_, err = tx.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
  AND item IN (SELECT m.id FROM items m WHERE m.to_session = '' AND m.to_device = '' AND m.to_person = {:owner} AND (m.place = '' OR m.place != {:channel})
   AND (m.kind = 'message' OR (m.kind = 'ask' AND m.state IN ('open','accepted'))) AND NOT (m.kind = 'message' AND m.place = '' AND (m.reply_to != '' OR m.thread != '')))`).
-			Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": omniChatChannel()}).Execute()
+			Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": Tenant(app)}).Execute()
 		return err
 	})
 }

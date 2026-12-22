@@ -166,7 +166,6 @@ func TestOmniAwaitDirectoryFailureRetries(t *testing.T) {
 	require.NoError(t, err)
 	device, err := a.app.FindRecordById("mm_devices", deviceID)
 	require.NoError(t, err)
-	t.Setenv("MEGAMIND_MEMBER_GATE", "1")
 	_, err = a.app.DB().NewQuery("ALTER TABLE mm_members RENAME TO mm_members_unavailable").Execute()
 	require.NoError(t, err)
 	item, done := megamind.OmniAwaitCommandForTest(a.app, user, device, r.Id)
@@ -209,7 +208,6 @@ func TestOmniAwaitUserReadFailureRetries(t *testing.T) {
 // A failed OAuth grant read while re-reading the caller is retried, not a
 // denial.
 func TestOmniAwaitOAuthGrantReadFailureRetries(t *testing.T) {
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	a := newOmniTestAPI(t)
 	_, err := megamind.SmokeOAuthTokenForTest(a.app, a.user.Email())
 	require.NoError(t, err)

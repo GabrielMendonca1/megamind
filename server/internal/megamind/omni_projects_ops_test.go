@@ -29,17 +29,14 @@ import (
 	"testing"
 
 	"github.com/henrygd/beszel/internal/megamind"
+	beszelTests "github.com/henrygd/beszel/internal/tests"
 
 	"github.com/stretchr/testify/require"
 )
 
 func TestCompanyOpsCreatorManual(t *testing.T) {
-	a, key := directoryTestHub(t)
+	a := newOmniTestAPI(t)
 	t.Setenv("MEGAMIND_OPS_V1", "1")
-	cli := megamind.DirectoryCommand(a.app)
-	cli.SetArgs([]string{"link", directoryTestAccount, a.user.Id})
-	require.NoError(t, cli.Execute())
-	directoryPut(t, a, key, 1, a.user.Email(), "creator", "active")
 	path := "/api/omni/ops"
 	omniJSON(t, a.request("PUT", path+"/manual", a.token, map[string]string{"manual": "# Deploy"}), 200)
 	view := omniJSON(t, a.request("GET", path, a.token, nil), 200)
@@ -78,15 +75,14 @@ func TestCompanyOpsCreatorManual(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, a.request("GET", path+"/activity", a.token, nil).Body.String(), command)
 
-	directoryPut(t, a, key, 2, a.user.Email(), "creator", "removed")
-	omniJSON(t, a.request("GET", path, a.token, nil), 401)
+	setMember(t, a, a.user, "creator", false)
+	omniJSON(t, a.request("GET", path, a.token, nil), 403)
 }
 
 func TestCompanyProjectsSeed(t *testing.T) {
 	for _, tenant := range []string{"arca", "omni"} {
 		t.Run(tenant, func(t *testing.T) {
 			t.Setenv("MEGAMIND_TENANT", tenant)
-			t.Setenv("MEGAMIND_PROJECTS_V1", "1")
 			t.Setenv("MEGAMIND_GITHUB_APP_ID", "")
 			path := filepath.Join(t.TempDir(), "projects.json")
 			require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[{"id":"Original_Key","title":"Original title","status":"paused","repos":[{"url":"https://github.com/`+tenant+`/Repo-A"},{"url":"git@github.com:`+tenant+`/z.git"}]}]}`), 0600))
@@ -105,14 +101,8 @@ func TestCompanyProjectsSeed(t *testing.T) {
 }
 
 func TestCompanyProjectsWebhookAndCreator(t *testing.T) {
-	a, key := directoryTestHub(t)
-	cli := megamind.DirectoryCommand(a.app)
-	cli.SetArgs([]string{"link", directoryTestAccount, a.user.Id})
-	require.NoError(t, cli.Execute())
-	directoryPut(t, a, key, 1, a.user.Email(), "creator", "active")
 	omniProjectsFile(t, `{"version":1,"projects":[{"id":"github","title":"Legacy","repos":[{"url":"https://github.com/acme/legacy"}]},{"id":"github-acme","title":"Second legacy","repos":[]}]}`)
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", omniAdminToken(t, a), nil), 200)
-	t.Setenv("MEGAMIND_PROJECTS_V1", "1")
+	a := newOmniTestAPI(t)
 	t.Setenv("MEGAMIND_GITHUB_APP_ID", "42")
 	t.Setenv("MEGAMIND_GITHUB_INSTALLATION_ID", "99")
 	t.Setenv("MEGAMIND_GITHUB_ORG", "acme")
@@ -224,11 +214,10 @@ func TestCompanyProjectsWebhookAndCreator(t *testing.T) {
 }
 
 func TestCompanyOpsRemovalSSEAndResume(t *testing.T) {
-	a, key := directoryTestHub(t)
+	a := newOmniTestAPI(t)
 	const token = "test-service-token-not-a-real-secret"
 	t.Setenv("MEGAMIND_BROKER_SERVICE_TOKEN", token)
-	directoryPut(t, a, key, 1, "p3@example.com", "creator", "active")
-	member, err := a.app.FindAuthRecordByEmail("users", "p3@example.com")
+	member, err := beszelTests.CreateUser(a.app, "p3@example.com", "")
 	require.NoError(t, err)
 	route := "/api/omni/broker/"
 	omniJSON(t, a.request("POST", route+"check", "wrong", map[string]string{"user": member.Id}), 401)
@@ -253,7 +242,7 @@ func TestCompanyOpsRemovalSSEAndResume(t *testing.T) {
 	scan := bufio.NewScanner(first.Body)
 	require.True(t, scan.Scan())
 	require.Equal(t, "event: ready", scan.Text())
-	directoryPut(t, a, key, 2, "p3@example.com", "creator", "removed")
+	setMember(t, a, member, "creator", false)
 	event := func(scan *bufio.Scanner, rev int) string {
 		var id string
 		for scan.Scan() {
@@ -272,8 +261,8 @@ func TestCompanyOpsRemovalSSEAndResume(t *testing.T) {
 	}
 	last := event(scan, 2)
 	first.Body.Close()
-	directoryPut(t, a, key, 3, "p3@example.com", "creator", "active")
-	directoryPut(t, a, key, 4, "p3@example.com", "creator", "removed")
+	setMember(t, a, member, "creator", true)
+	setMember(t, a, member, "creator", false)
 	next := open(last)
 	defer next.Body.Close()
 	require.NotEqual(t, last, event(bufio.NewScanner(next.Body), 4))
@@ -291,7 +280,6 @@ func TestCompanyProjectsRealCatalogs(t *testing.T) {
 				t.Skip("no local catalog supplied")
 			}
 			t.Setenv("MEGAMIND_TENANT", tenant)
-			t.Setenv("MEGAMIND_PROJECTS_V1", "1")
 			t.Setenv("MEGAMIND_GITHUB_APP_ID", "")
 			t.Setenv("MEGAMIND_PROJECTS_FILE", path)
 			raw, err := os.ReadFile(path)

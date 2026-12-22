@@ -1,7 +1,6 @@
 package megamind
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -67,10 +65,17 @@ type omniFailure struct {
 	Expected   string `json:"expected,omitempty"`
 	Hint       string `json:"hint,omitempty"`
 	Candidates any    `json:"candidates,omitempty"`
+	// commit: the refusal itself changed the records (an ask found expired, an
+	// upload thrown away), and that must stay.
+	commit bool
 }
 
 func (f *omniFailure) Error() string    { return f.Code }
 func omniFail(code string) *omniFailure { return &omniFailure{Code: code, Message: omniMessages[code]} }
+func omniFailCommit(f *omniFailure) *omniFailure {
+	f.commit = true
+	return f
+}
 func omniFailHint(code, hint string) *omniFailure {
 	f := omniFail(code)
 	f.Hint = hint
@@ -90,11 +95,13 @@ var omniInvalidReasons = map[string]string{
 }
 
 func omniError(e *core.RequestEvent, code string) error { return omniWriteError(e, omniFail(code)) }
+
+// httpError answers a code of the contract that omniStatuses does not have.
+func httpError(e *core.RequestEvent, status int, code, message string) error {
+	return e.JSON(status, map[string]any{"error": &omniFailure{Code: code, Message: message}})
+}
+
 func omniWriteError(e *core.RequestEvent, f *omniFailure) error {
-	if f.Code == "not_a_member" && !strings.HasPrefix(e.Request.URL.Path, companyAPIPrefix()+"/") {
-		// Keep existing PocketBase API error behavior outside the company routes.
-		return directorySignedError(403, f.Code, f.Message).write(e)
-	}
 	if f.Code == "rate_limited" && e.Response.Header().Get("Retry-After") == "" {
 		e.Response.Header().Set("Retry-After", "60")
 	}
@@ -102,7 +109,7 @@ func omniWriteError(e *core.RequestEvent, f *omniFailure) error {
 }
 
 // omniLookupMiss describes only the caller's lookup, never the records behind it.
-func omniLookupMiss(lookup, value string) *omniFailure {
+func omniLookupMiss(app core.App, lookup, value string) *omniFailure {
 	value = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp,
 			unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
@@ -131,22 +138,15 @@ func omniLookupMiss(lookup, value string) *omniFailure {
 		message = "No partner matches this actor address in this Mainframe."
 	}
 	return &omniFailure{Code: "not_found", Message: message,
-		Detail: map[string]any{"lookup": lookup, "tenant": Tenant(), "value": value}}
+		Detail: map[string]any{"lookup": lookup, "tenant": Tenant(app), "value": value}}
 }
 
-func omniBearer(e *core.RequestEvent) string {
-	h := e.Request.Header.Get("Authorization")
-	if strings.HasPrefix(h, "Bearer ") {
-		return strings.TrimPrefix(h, "Bearer ")
-	}
-	return h // PB browser tokens also support the bare token form.
-}
 func omniCurrentUser(app core.App, id string) (*core.Record, *omniFailure) {
 	r, err := app.FindRecordById("users", id)
 	if err != nil {
 		return nil, omniFail("unauthenticated")
 	}
-	if f := directoryCheckUser(app, id); f != nil {
+	if f := memberCheck(app, id); f != nil {
 		return nil, f
 	}
 	switch r.GetString("role") {
@@ -155,15 +155,8 @@ func omniCurrentUser(app core.App, id string) (*core.Record, *omniFailure) {
 	}
 	return nil, omniFail("forbidden")
 }
-func omniBrowserUser(e *core.RequestEvent) (*core.Record, *omniFailure) {
-	r, err := e.App.FindAuthRecordByToken(omniBearer(e), core.TokenTypeAuth)
-	if err != nil || r.Collection().Name != "users" {
-		return nil, omniFail("unauthenticated")
-	}
-	return omniCurrentUser(e.App, r.Id)
-}
 
-// omniPrincipal accepts an active device credential or a current PB user token.
+// omniPrincipal accepts an active device credential or the browser session.
 func omniPrincipal(e *core.RequestEvent) (*core.Record, *core.Record, *omniFailure) {
 	if user, device, f := omniDeviceUser(e); f == nil || f.Code != "unauthenticated" {
 		return user, device, f
@@ -383,8 +376,8 @@ var (
 	omniArgBody     = omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL))
 	omniArgResult   = omniAll(omniText(0, omniMessageBodyLimit), omniStringIs(omniNoNUL))
 	// Chat addressing: the group channel, a person handle or an actor address.
-	omniArgChatTo      = omniOneOf(omniEnum(omniChatChannel()), omniMatch(omniChatHandlePattern), omniMatch(omniActorAddress))
-	omniArgChatChannel = omniOneOf(omniEnum(omniChatChannel()), omniMatch(omniChatHandlePattern))
+	omniArgChatTo      = omniOneOf(omniMatch(omniChatHandlePattern), omniMatch(omniActorAddress)) // a slug is a handle too
+	omniArgChatChannel = omniMatch(omniChatHandlePattern)
 	// chat_read cursor: the id of a message already read or an RFC3339 instant.
 	omniArgChatSince = omniOneOf(omniArgRecordID, omniStringIs(func(s string) bool {
 		_, err := time.Parse(time.RFC3339, s)
@@ -561,14 +554,12 @@ type omniRPC struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
-func RegisterRoutes(se *core.ServeEvent) {
-
-	se.Router.BindFunc(directoryDisabledMiddleware)
-	g := se.Router.Group(companyAPIPrefix())
+func (c *Company) registerRoutes(se *core.ServeEvent) {
+	g := se.Router.Group(APIPrefix(se.App))
 	bindOmniHTTPErrorEnvelope(g)
 	g.BindFunc(func(e *core.RequestEvent) error {
 		e.Response.Header().Set("Cache-Control", "no-store")
-		if !omniSecure(e) {
+		if !Secure(e.Request) {
 			return omniError(e, "forbidden")
 		}
 		// Multipart posts carrying files keep
@@ -576,47 +567,38 @@ func RegisterRoutes(se *core.ServeEvent) {
 		limit := int64(omniBodyLimit)
 		if omniChatIsMultipart(e) {
 			limit = omniChatUploadLimit
-			if e.Request.URL.Path == companyAPIPrefix()+"/send" {
+			if e.Request.URL.Path == APIPrefix(se.App)+"/send" {
 				limit = omniDirectAttachmentTotal + (1 << 20)
 			}
+		}
+		if e.Request.ContentLength > max(limit, 32<<20) {
+			return httpError(e, 413, "payload_too_large", "The request is too large.")
 		}
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, limit)
 		return e.Next()
 	})
-	se.App.Cron().MustAdd("omni-enrollment-cleanup", "*/10 * * * *", func() { omniEnrollmentCleanup(se.App) })
+	every(se.App, "omni-enrollment-cleanup", "*/10 * * * *", func() { omniEnrollmentCleanup(se.App) })
 	// Expiry drives the approval/request deadlines and the SSE events that
 	// tell the waiting agent its approval is gone.
-	se.App.Cron().MustAdd("omni-megamind-expire", "*/5 * * * *", func() { omniExpire(se.App) })
-	se.App.Cron().MustAdd("omni-org-access-sync", "*/10 * * * *", func() { omniStartOrgSync(se.App) })
+	every(se.App, "omni-megamind-expire", "*/5 * * * *", func() { omniExpire(se.App) })
+	every(se.App, "omni-org-access-sync", "*/10 * * * *", func() { omniStartOrgSync(se.App) })
 	omniStartOrgSync(se.App)
-	if kind, _ := omniProjectsSource(); kind != "" {
-		se.App.Cron().MustAdd("omni-projects-sync", "*/5 * * * *", func() {
-			if _, err := omniSyncProjects(context.Background(), se.App); err != nil {
-				se.App.Logger().Warn("omni projects.json import failed", "error", err.Error())
-			}
-		})
-		// One import at boot so a cold start does not leave mm_projects empty
-		// (every client would read its repo as out of catalog) until the cron.
-		go func() {
-			if _, err := omniSyncProjects(context.Background(), se.App); err != nil {
-				se.App.Logger().Warn("omni projects.json boot import failed", "error", err.Error())
-			}
-		}()
-	}
-	se.App.Cron().MustAdd("omni-telemetry-retention", "17 3 * * *", func() {
+	every(se.App, "omni-telemetry-retention", "17 3 * * *", func() {
 		if err := omniTelemetryCleanup(se.App); err != nil {
 			se.App.Logger().Warn("omni telemetry: retention failed", "error", err)
 		}
 	})
 	devices := newOmniDevices()
 	events := newOmniEvents()
+	c.events = events
 	events.bind(se.App)
 	omniEventsBind(se.App)
 	omniWakeBind(se.App)
-	directoryRegister(g, events)
-	registerCompanyProjects(se.App, g)
+	g.GET("/health", omniHealth)
+	g.GET("/me/device-prefs", directoryPrefs)
+	g.PUT("/me/device-prefs", directoryPrefs)
+	c.projects = registerCompanyProjects(se.App, g)
 	registerCompanyOps(g)
-	directoryBindPocketBase(se.App)
 	omniChatBindHandleRule(se.App)
 	g.POST("/mcp", devices.mcp)
 	g.GET("/mcp", omniMCPGet)
@@ -625,28 +607,23 @@ func RegisterRoutes(se *core.ServeEvent) {
 	g.GET("/me/operator-audit", omniOperatorList("mm_operator_audit"))
 	g.GET("/device/commands", omniDeviceCommands)
 	g.POST("/device/commands/{id}/result", omniDeviceCommandResult)
-	se.App.Cron().MustAdd("omni-operator-retention", "*/5 * * * *", func() { omniPurgeTranscripts(se.App); omniCleanupUploads(se.App) })
+	every(se.App, "omni-operator-retention", "*/5 * * * *", func() { omniPurgeTranscripts(se.App); omniCleanupUploads(se.App) })
 	omniSpawnBind(se.App)
 	omniDeliveryRulesBind(se.App)
 	registerOmniOAuth(se, g)
-	registerOmniOwnerConsent(se)
 	g.POST("/telemetry", newOmniTelemetry().ingest)
 	registerOmniDesktopRoutes(se)
 	g.GET("/events", events.stream)
 
 	g.GET("/me/requests", omniUserRequestsList)
 	g.POST("/me/requests/{id}/reply", omniUserRequestReply)
-	g.POST("/projects/sync", omniProjectsSyncRoute)
-	// Unbound from the default body limit: the multipart branch streams files
-	// and enforces omniChatUploadLimit itself (the group middleware above).
-
-	g.POST("/chat", omniChatPostRoute).Unbind(apis.DefaultBodyLimitMiddlewareId)
+	g.POST("/chat", omniChatPostRoute)
 	registerPersonRoutes(g.Group("/person"))
 	g.GET("/chat/channels", omniChatChannelsRoute)
 	g.GET("/me/mentions", omniChatMentionsRoute)
 	g.GET("/sessions/{session_id}/history", omniSessionHistoryRoute)
 	g.GET("/chat/{message_id}/attachments/{name}", omniChatAttachmentRoute)
-	g.POST("/send", omniAttachmentSendRoute).Unbind(apis.DefaultBodyLimitMiddlewareId)
+	g.POST("/send", omniAttachmentSendRoute)
 	g.GET("/messages/{id}/attachments/{name}", omniDirectAttachmentRoute(itemMessage))
 	g.GET("/requests/{id}/attachments/{name}", omniDirectAttachmentRoute(itemAsk))
 
@@ -658,12 +635,13 @@ func RegisterRoutes(se *core.ServeEvent) {
 	g.PUT("/devices/ssh-key", omniDeviceSSHKey)
 	g.DELETE("/devices/ssh-key", omniDeviceSSHKey)
 	g.GET("/devices/ssh-profile", omniDeviceSSHProfile)
-	se.App.OnBackupCreate().BindFunc(excludeSSHIssuer)
-	se.App.OnBackupRestore().BindFunc(excludeSSHIssuer)
 	g.GET("/devices/ssh-ca", omniSSHCAPublic)
 	g.POST("/devices/ssh-cert", omniSSHGrant)
 	g.GET("/owners/ssh-keys", omniOwnersSSHKeys)
 	g.GET("/devices", devices.list)
+	page := "/companies/" + Tenant(se.App) + "/devices"
+	se.Router.GET(page, devices.page)
+	se.Router.POST(page, devices.page)
 	// Registered before /devices/{id}/revoke so id=self never reaches it.
 	g.POST("/devices/self/revoke", devices.selfRevoke)
 	g.POST("/devices/{id}/revoke", devices.revoke)

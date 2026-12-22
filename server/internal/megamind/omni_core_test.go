@@ -53,7 +53,6 @@ func omniPersonByHandle(t *testing.T, payload map[string]any, handle string) map
 func TestOmniCoreHello(t *testing.T) {
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", omniAdminToken(t, a), map[string]any{"confirm": true}), 200)
 	token, _ := a.enroll(t)
 
 	hello := omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Gateway rewrite work", "note": "subindo o v6"})
@@ -93,7 +92,6 @@ func TestOmniCoreHello(t *testing.T) {
 func TestOmniCoreHelloClient(t *testing.T) {
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", omniAdminToken(t, a), map[string]any{"confirm": true}), 200)
 	token, _ := a.enroll(t)
 	stored := func() string {
 		t.Helper()

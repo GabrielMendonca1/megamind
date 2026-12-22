@@ -274,7 +274,7 @@ func TestMCPAliasesAreCounted(t *testing.T) {
 	require.Equal(t, "secret_detected", a.toolError(t, owner, "send", human))
 	unknown := a.hubCall(t, owner, "", "tools/call", map[string]any{"name": "local_send", "arguments": map[string]any{}})
 	require.Equal(t, "unknown_tool", unknown["error"].(map[string]any)["data"].(map[string]any)["code"])
-	names := omniJSON(t, a.request("GET", "/api/health", "", nil), 200)["mcp_aliases"].(map[string]any)["names"].(map[string]any)
+	names := omniJSON(t, a.request("GET", "/api/omni/health", "", nil), 200)["mcp_aliases"].(map[string]any)["names"].(map[string]any)
 	for name, hits := range map[string]float64{"who": 1, "send": 3, "read": 3, "acknowledge": 1, "request_create": 1, "reply": 1, "register_agent": 1, "status": 0} {
 		require.Equal(t, hits, names[name].(map[string]any)["hits"], name)
 	}

@@ -388,7 +388,7 @@ func omniRequestCreateFilesTx(s omniScope, args map[string]any, to string, attac
 		if f != nil {
 			return nil, f
 		}
-		to = omniChatAddress(target)
+		to = omniChatAddress(s.app, target)
 	}
 	if agent.GetBool("hidden") {
 		return nil, omniFail("forbidden")
@@ -587,7 +587,7 @@ func omniAdmitPersonItem(app core.App, owner string, item *core.Record) *omniFai
  FROM receipts rc JOIN items m ON m.id = rc.item
  WHERE rc.person = {:owner} AND rc.read_at = '' AND m.from_person != '' AND m.to_session = '' AND m.to_device = '' AND m.created > {:cutoff}
   AND (m.place = '' OR m.place != {:channel}) AND (m.kind = 'message' OR (m.kind = 'ask' AND m.state IN ('open','accepted')))
-  AND json_extract(m.data, '$.update') IS NULL`).Bind(dbx.Params{"owner": owner, "channel": omniChatChannel(), "cutoff": omniDate(time.Now().Add(-omniPersonMaxHold))}).One(&totals)
+  AND json_extract(m.data, '$.update') IS NULL`).Bind(dbx.Params{"owner": owner, "channel": Tenant(app), "cutoff": omniDate(time.Now().Add(-omniPersonMaxHold))}).One(&totals)
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}

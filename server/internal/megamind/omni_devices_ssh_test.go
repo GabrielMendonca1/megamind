@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -290,16 +289,25 @@ func TestOmniOwnersSSHKeys(t *testing.T) {
 	a.user.Set("github_login", "")
 	require.NoError(t, a.app.Save(a.user))
 	require.Empty(t, read()["owners"])
+	// The company's own token replaces the one for all companies.
 	t.Setenv("OMNI_OWNERS_SYNC_TOKEN", "tenant-secret")
-	omniJSON(t, a.request("GET", path, "tenant-secret", nil), 401)
-	t.Setenv("MEGAMIND_OWNERS_SYNC_TOKEN", "")
-	omniJSON(t, a.request("GET", path, "vm-secret", nil), 404)
-	omniJSON(t, a.request("GET", path, "", nil), 404)
-	require.NoError(t, os.Unsetenv("MEGAMIND_OWNERS_SYNC_TOKEN"))
+	omniJSON(t, a.request("GET", path, "vm-secret", nil), 401)
 	omniJSON(t, a.request("GET", path, "tenant-secret", nil), 200)
 	t.Setenv("OMNI_OWNERS_SYNC_TOKEN", "")
-	require.NoError(t, os.Unsetenv("OMNI_OWNERS_SYNC_TOKEN"))
-	omniJSON(t, a.request("GET", path, "", nil), 404)
+	t.Setenv("MEGAMIND_OWNERS_SYNC_TOKEN", "")
+	for _, bearer := range []string{"vm-secret", "tenant-secret", ""} {
+		omniJSON(t, a.request("GET", path, bearer, nil), 404)
+	}
+
+	// With VM_MEMBERS every active member operates the machines, not only the
+	// GitHub organization's owners. A removed one never does.
+	t.Setenv("MEGAMIND_OWNERS_SYNC_TOKEN", "vm-secret")
+	require.Empty(t, read()["owners"])
+	t.Setenv("OMNI_VM_MEMBERS", "1")
+	require.Len(t, read()["owners"], 2)
+	require.Equal(t, true, read()["directory_enforced"])
+	setMember(t, a, a.user, "creator", false)
+	require.Len(t, read()["owners"], 1)
 }
 
 func TestOmniDeviceSSHProfile(t *testing.T) {
@@ -325,19 +333,4 @@ func TestOmniDeviceSSHProfile(t *testing.T) {
 	require.NoError(t, a.app.Save(access))
 	profile = omniJSON(t, a.request("GET", path, token, nil), 200)
 	require.Equal(t, "member", profile["org_role"])
-}
-
-func TestMegamindSSHHost(t *testing.T) {
-	t.Setenv("MEGAMIND_SSH_HOST", "")
-	for _, tenant := range []string{"arca", "omni", "lumen"} {
-		t.Setenv("MEGAMIND_TENANT", tenant)
-		t.Setenv(strings.ToUpper(tenant)+"_SSH_HOST", "tenant.example")
-		require.Empty(t, megamind.SSHHost())
-		t.Setenv("MEGAMIND_SSH_HOST", "override.example")
-		require.Equal(t, "override.example", megamind.SSHHost())
-		t.Setenv("MEGAMIND_SSH_HOST", "")
-		require.NoError(t, os.Unsetenv("MEGAMIND_SSH_HOST"))
-		require.Equal(t, "tenant.example", megamind.SSHHost())
-		t.Setenv("MEGAMIND_SSH_HOST", "")
-	}
 }

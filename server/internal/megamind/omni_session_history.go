@@ -230,7 +230,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 	}
 	for _, source := range sources {
 		filter := source.filter
-		params := dbx.Params{"s": sessionID, "u": user.Id, "group": omniChatChannel(), "dm": ":" + user.Id}
+		params := dbx.Params{"s": sessionID, "u": user.Id, "group": Tenant(app), "dm": ":" + user.Id}
 		if !before.IsZero() {
 			filter += " AND " + source.field + " < {:before}"
 			// PB stores milliseconds. Round the exclusive bound up so a

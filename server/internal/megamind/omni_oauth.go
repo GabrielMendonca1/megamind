@@ -4,13 +4,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
 )
@@ -32,54 +28,26 @@ const (
 	omniOAuthPendingLimit = 200
 )
 
-var omniIssuerPath = regexp.MustCompile(`^(?:/[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*)*$`)
+type omniOAuthURLs struct{ issuer, resource, metadata, endpoints string }
 
-type omniOAuthURLs struct{ issuer, issuerPath, resource, metadata, endpoints string }
-
-func omniOAuthPublicURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimRight(raw, "/"))
-	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#\\\"") ||
-		u.RawPath != "" || !omniIssuerPath.MatchString(u.Path) || len(raw) > 1024 {
-		return nil, errors.New("invalid OAuth public URL")
-	}
-	// HTTP is only for explicitly enabled local testing.
-	ip := net.ParseIP(u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && env("ALLOW_LOCAL_HTTP") == "true" &&
-		(u.Hostname() == "localhost" || ip.IsLoopback())) {
-		return nil, errors.New("invalid OAuth public URL scheme")
-	}
-	return u, nil
-}
-
-func omniOAuthEndpoints() (omniOAuthURLs, error) {
-	u, err := omniOAuthPublicURL(env("PUBLIC_URL"))
-	if err != nil {
-		return omniOAuthURLs{}, err
-	}
-	origin := u.Scheme + "://" + u.Host
-	mcp := companyAPIPrefix() + "/mcp"
-	return omniOAuthURLs{u.String(), u.Path, origin + mcp, origin + omniPRMPath + mcp, origin + companyAPIPrefix() + "/oauth"}, nil
+// The issuer has the company's path: a server has several companies on one
+// address. RFC 8414 and RFC 9728 put the path after /.well-known/….
+func omniOAuthEndpoints(app core.App) omniOAuthURLs {
+	origin, prefix := BaseURL(app), APIPrefix(app)
+	return omniOAuthURLs{issuer: origin + prefix, resource: origin + prefix + "/mcp",
+		metadata: origin + omniPRMPath + prefix + "/mcp", endpoints: origin + prefix + "/oauth"}
 }
 
 func registerOmniOAuth(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEvent]) {
 	o := &omniOAuth{}
-	se.Router.GET(omniPRMPath, omniProtectedResource).Unbind(apis.DefaultActivityLoggerMiddlewareId)
-	se.Router.GET(omniPRMPath+companyAPIPrefix()+"/mcp", omniProtectedResource).Unbind(apis.DefaultActivityLoggerMiddlewareId)
-	se.Router.GET(omniASPath, omniAuthorizationServer).Unbind(apis.DefaultActivityLoggerMiddlewareId)
-	se.Router.GET(omniASPath+"/{issuer...}", omniAuthorizationServer).Unbind(apis.DefaultActivityLoggerMiddlewareId)
-	// PocketBase logs RequestURI (including the query) even on errors.
-	oauth := g.Group("/oauth").Unbind(apis.DefaultActivityLoggerMiddlewareId)
-	oauth.BindFunc(func(e *core.RequestEvent) error {
-		if _, err := omniOAuthEndpoints(); err != nil {
-			return omniOAuthError(e, 503, "temporarily_unavailable")
-		}
-		return e.Next()
-	})
+	se.Router.GET(omniPRMPath+APIPrefix(se.App)+"/mcp", omniProtectedResource)
+	se.Router.GET(omniASPath+APIPrefix(se.App), omniAuthorizationServer)
+	oauth := g.Group("/oauth")
 	oauth.POST("/register", o.register)
 	oauth.GET("/authorize", o.authorizePage)
 	oauth.POST("/authorize", o.authorize)
 	oauth.POST("/token", o.token)
-	se.App.Cron().MustAdd("omni-oauth-cleanup", "*/10 * * * *", func() {
+	every(se.App, "omni-oauth-cleanup", "*/10 * * * *", func() {
 		if err := omniOAuthCleanup(se.App); err != nil {
 			se.App.Logger().Warn("omni OAuth cleanup failed", "error", err)
 		}
@@ -87,10 +55,7 @@ func registerOmniOAuth(se *core.ServeEvent, g *router.RouterGroup[*core.RequestE
 }
 
 func omniProtectedResource(e *core.RequestEvent) error {
-	u, err := omniOAuthEndpoints()
-	if err != nil {
-		return omniOAuthError(e, 503, "temporarily_unavailable")
-	}
+	u := omniOAuthEndpoints(e.App)
 	return e.JSON(200, map[string]any{
 		"resource": u.resource, "authorization_servers": []string{u.issuer},
 		"bearer_methods_supported": []string{"header"}, "scopes_supported": []string{omniOAuthScope},
@@ -98,13 +63,7 @@ func omniProtectedResource(e *core.RequestEvent) error {
 }
 
 func omniAuthorizationServer(e *core.RequestEvent) error {
-	u, err := omniOAuthEndpoints()
-	if err != nil {
-		return omniOAuthError(e, 503, "temporarily_unavailable")
-	}
-	if path := e.Request.URL.Path; path != omniASPath && path != omniASPath+u.issuerPath {
-		return omniOAuthError(e, 404, "not_found")
-	}
+	u := omniOAuthEndpoints(e.App)
 	return e.JSON(200, map[string]any{
 		"issuer": u.issuer, "authorization_endpoint": u.endpoints + "/authorize",
 		"token_endpoint": u.endpoints + "/token", "registration_endpoint": u.endpoints + "/register",
@@ -115,9 +74,7 @@ func omniAuthorizationServer(e *core.RequestEvent) error {
 }
 
 func omniOAuthChallenge(e *core.RequestEvent) {
-	if u, err := omniOAuthEndpoints(); err == nil {
-		e.Response.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+u.metadata+`"`)
-	}
+	e.Response.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+omniOAuthEndpoints(e.App).metadata+`"`)
 }
 
 type omniOAuth struct{ rate omniRateBucket }
@@ -144,7 +101,7 @@ func omniOAuthVisible(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
-func omniOAuthRedirectAllowed(raw string) bool {
+func omniOAuthRedirectAllowed(app core.App, raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "#\\") ||
 		!omniOAuthVisible(raw) || !strings.HasPrefix(raw, u.Scheme+"://") {
@@ -159,7 +116,7 @@ func omniOAuthRedirectAllowed(raw string) bool {
 	if u.Scheme != "https" && !loopback {
 		return false
 	}
-	allowlist := env("OAUTH_REDIRECT_ALLOWLIST")
+	allowlist := env(app, "OAUTH_REDIRECT_ALLOWLIST")
 	if allowlist == "" {
 		allowlist = "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
 	}
@@ -203,7 +160,7 @@ func (o *omniOAuth) register(e *core.RequestEvent) error {
 		(input.Responses != nil && !slices.Equal(input.Responses, []string{"code"})) || len(input.Redirects) > 8 {
 		return omniOAuthError(e, 400, "invalid_client_metadata")
 	}
-	if len(input.Redirects) == 0 || slices.ContainsFunc(input.Redirects, func(uri string) bool { return !omniOAuthRedirectAllowed(uri) }) {
+	if len(input.Redirects) == 0 || slices.ContainsFunc(input.Redirects, func(uri string) bool { return !omniOAuthRedirectAllowed(e.App, uri) }) {
 		return omniOAuthError(e, 400, "invalid_redirect_uri")
 	}
 	if input.Grants == nil {

@@ -29,43 +29,41 @@ import (
 	"github.com/pocketbase/pocketbase/tools/router"
 )
 
-func projectsV1() bool { return os.Getenv("MEGAMIND_PROJECTS_V1") == "1" }
-
-func projectsLegacyFrozen(app core.App) bool { return projectsV1() || directoryEnforced(app) }
-
 // Fetch and apply under one slot: an older inventory must never overwrite a
 // newer snapshot. The lock is per hub and waiting honors request cancellation.
 type companyProjects struct {
-	slot                               chan struct{}
-	webhookMu                          sync.Mutex
-	webhookBusy                        bool
-	webhookSeen                        map[[sha256.Size]byte]time.Time
-	directoryMu                        sync.Mutex
-	directoryRunning, directoryPending bool
+	slot                     chan struct{}
+	webhookMu                sync.Mutex
+	webhookBusy              bool
+	webhookSeen              map[[sha256.Size]byte]time.Time
+	syncMu                   sync.Mutex
+	syncRunning, syncPending bool
 }
 
-func registerCompanyProjects(app core.App, g *router.RouterGroup[*core.RequestEvent]) {
+func registerCompanyProjects(app core.App, g *router.RouterGroup[*core.RequestEvent]) *companyProjects {
 	p := &companyProjects{slot: make(chan struct{}, 1)}
-	p.registerDirectoryGitHub(g)
 	g.POST("/github/webhook", p.webhook)
 	g.GET("/projects", projectList)
 	g.GET("/projects/status", projectStatus)
 	g.POST("/projects", p.add)
 	g.PUT("/projects/{id}/hidden", projectHide)
 	g.DELETE("/projects/{id}", projectDelete)
-	app.Cron().MustAdd("megamind-github-projects", "* * * * *", func() { p.refresh(app) })
-	if projectsLegacyFrozen(app) {
-		// Cold installs have no previously imported projection. Seed before any
-		// GitHub inventory from the same catalog configured for the legacy importer.
-		if kind, _ := omniProjectsSource(); kind != "" && projectColdSeed(app) == nil && directoryGitHubUnconfigured(app) {
-			if _, err := omniSyncProjects(context.Background(), app, projectColdSeed); err != nil && !errors.Is(err, errProjectSeeded) {
-				app.Logger().Warn("could not seed company projects", "error", err)
-			}
-		}
-		if projectsV1() && os.Getenv("MEGAMIND_GITHUB_APP_ID") != "" {
-			go p.refresh(app)
+	every(app, "megamind-github-projects", "* * * * *", func() { p.refresh(app) })
+	// Cold installs have no previously imported projection. Seed before any
+	// GitHub inventory from the catalog file configured for this company.
+	if kind, _ := omniProjectsSource(app); kind != "" && projectColdSeed(app) == nil {
+		if _, err := omniSyncProjects(context.Background(), app); err != nil && !errors.Is(err, errProjectSeeded) {
+			app.Logger().Warn("could not seed company projects", "error", err)
 		}
 	}
+	if _, ok := readProjectsApp(app); ok {
+		background(app, func(context.Context) { p.refresh(app) })
+	}
+	every(app, "omni-projects-context", "*/5 * * * *", func() {
+		if strings.TrimSpace(env(app, "GITHUB_TOKEN")) != "" {
+			omniStartContextPass(app)
+		}
+	})
 	// Keep the inbox workers' routing logic independent of project storage.
 	app.OnRecordCreate("mm_device_commands").BindFunc(func(e *core.RecordEvent) error {
 		if kind := e.Record.GetString("kind"); kind == "open" || kind == directoryInboxOpen {
@@ -80,6 +78,7 @@ func registerCompanyProjects(app core.App, g *router.RouterGroup[*core.RequestEv
 		}
 		return e.Next()
 	})
+	return p
 }
 
 var errProjectSeeded = errors.New("company project catalog already seeded")
@@ -117,6 +116,12 @@ func (p *companyProjects) lock(ctx context.Context) (func(), error) {
 		return nil, ctx.Err()
 	}
 }
+
+const (
+	githubNotConnected = "github_not_connected"
+	githubOrgMismatch  = "github_org_mismatch"
+	githubTokenExpired = "github_token_expired"
+)
 
 var githubPart = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,100}$`)
 var projectSep = regexp.MustCompile(`[^a-z0-9]+`)
@@ -156,20 +161,20 @@ func (r githubRepo) url() string {
 type projectsApp struct {
 	id, installation     int64
 	org, secret, keyFile string
-	directoryRev         int64
-	pushedToken          string
+	rev                  int64  // of the connection made in the browser; 0 for the environment
+	connToken            string // of that connection
 	expires              time.Time
 }
 
-func readProjectsApp() (projectsApp, bool) {
-	id, _ := strconv.ParseInt(os.Getenv("MEGAMIND_GITHUB_APP_ID"), 10, 64)
-	inst, _ := strconv.ParseInt(os.Getenv("MEGAMIND_GITHUB_INSTALLATION_ID"), 10, 64)
-	c := projectsApp{id: id, installation: inst, org: os.Getenv("MEGAMIND_GITHUB_ORG"), secret: os.Getenv("MEGAMIND_GITHUB_WEBHOOK_SECRET"), keyFile: os.Getenv("MEGAMIND_GITHUB_PRIVATE_KEY_FILE")}
+func readProjectsApp(app core.App) (projectsApp, bool) {
+	id, _ := strconv.ParseInt(env(app, "GITHUB_APP_ID"), 10, 64)
+	inst, _ := strconv.ParseInt(env(app, "GITHUB_INSTALLATION_ID"), 10, 64)
+	c := projectsApp{id: id, installation: inst, org: env(app, "GITHUB_ORG"), secret: env(app, "GITHUB_WEBHOOK_SECRET"), keyFile: env(app, "GITHUB_PRIVATE_KEY_FILE")}
 	return c, id > 0 && inst > 0 && githubPart.MatchString(c.org) && c.keyFile != ""
 }
 
 func githubProjectsJSON(ctx context.Context, method, path, token string, body io.Reader, out any) error {
-	req, err := http.NewRequestWithContext(ctx, method, omniGitHubAPI+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, GitHubAPI+path, body)
 	if err != nil {
 		return err
 	}
@@ -198,11 +203,11 @@ func githubProjectsJSON(ctx context.Context, method, path, token string, body io
 }
 
 func (c projectsApp) token(ctx context.Context) (string, error) {
-	if c.directoryRev != 0 {
-		if c.pushedToken == "" || !c.expires.After(time.Now()) {
+	if c.rev != 0 {
+		if c.connToken == "" || !c.expires.After(time.Now()) {
 			return "", omniFail(githubTokenExpired)
 		}
-		return c.pushedToken, nil
+		return c.connToken, nil
 	}
 	pem, err := os.ReadFile(c.keyFile)
 	if err != nil {
@@ -440,8 +445,8 @@ func (p *companyProjects) sync(ctx context.Context, app core.App, source func(co
 		return err
 	}
 	if err := projectColdSeed(app); err == nil {
-		if kind, _ := omniProjectsSource(); kind != "" {
-			if _, err := omniSyncProjects(ctx, app, projectColdSeed, c.checkCurrent); err != nil && !errors.Is(err, errProjectSeeded) {
+		if kind, _ := omniProjectsSource(app); kind != "" {
+			if _, err := omniSyncProjects(ctx, app); err != nil && !errors.Is(err, errProjectSeeded) {
 				return err
 			}
 		}
@@ -479,67 +484,51 @@ func (p *companyProjects) sync(ctx context.Context, app core.App, source func(co
 	})
 }
 
-func directoryGitHubUnconfigured(app core.App) bool {
-	s, err := readDirectoryGitHub(app)
-	return err == nil && s.Org == ""
-}
-
+// activeProjectsApp is the organization connected in the browser, else the
+// GitHub App in the company's environment.
 func activeProjectsApp(app core.App) (projectsApp, error) {
-	c, err := directoryProjectsApp(app)
-	var f *omniFailure
-	if !errors.As(err, &f) || f.Code != githubNotConnected {
-		return c, err
+	if github := stateOf(app).GitHub; github != nil {
+		if at, ok := github.Connection(); ok {
+			c := projectsApp{org: at.Org, installation: at.Installation, rev: at.Rev}
+			ctx, cancel := context.WithTimeout(stateOf(app).ctx, 15*time.Second)
+			defer cancel()
+			var err error
+			if c.connToken, c.expires, err = github.Token(ctx); err != nil {
+				return c, omniFail(githubTokenExpired)
+			}
+			return c, nil
+		}
 	}
-	if env, ok := readProjectsApp(); ok {
-		return env, nil
+	if c, ok := readProjectsApp(app); ok {
+		return c, nil
 	}
-	return c, err
+	return projectsApp{}, omniFail(githubNotConnected)
 }
 
-func directoryProjectsApp(app core.App) (projectsApp, error) {
-	s, err := readDirectoryGitHub(app)
-	if err != nil {
-		return projectsApp{}, err
-	}
-	if s.Org == "" {
-		return projectsApp{}, omniFail(githubNotConnected)
-	}
-	c := projectsApp{org: s.Org, installation: s.Installation, directoryRev: s.Rev, pushedToken: s.token, expires: s.expires}
-	if !s.validToken() {
-		return c, omniFail(githubTokenExpired)
-	}
-	return c, nil
-}
-
-// Config writes do not wait for the network. Fence old inventories at commit
-// so a disconnect or config change cannot apply an in-flight snapshot.
+// checkCurrent: a connect or disconnect while the inventory was read must not
+// apply the older one.
 func (c projectsApp) checkCurrent(tx core.App) error {
-	if disabled, err := directoryDisabled(tx); err != nil {
-		return err
-	} else if disabled {
-		return omniFail(githubNotConnected)
+	var rev int64
+	if github := stateOf(tx).GitHub; github != nil {
+		if at, ok := github.Connection(); ok {
+			rev = at.Rev
+		}
 	}
-	s, err := readDirectoryGitHub(tx)
-	if err != nil {
-		return err
-	}
-	if (s.Org != "" && s.Rev != c.directoryRev) || (s.Org == "" && c.directoryRev != 0) {
+	if rev != c.rev {
 		return omniFail("conflict")
 	}
-	if c.directoryRev != 0 && !c.expires.After(time.Now()) {
+	if c.rev != 0 && !c.expires.After(time.Now()) {
 		return omniFail(githubTokenExpired)
 	}
 	return nil
 }
 
 func (p *companyProjects) refresh(app core.App) {
-	if projectsV1() {
-		p.runInventory(app, activeProjectsApp)
-	}
+	p.runInventory(app, activeProjectsApp)
 }
 
 func (p *companyProjects) runInventory(app core.App, source func(core.App) (projectsApp, error)) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(stateOf(app).ctx, 45*time.Second)
 	defer cancel()
 	if err := p.sync(ctx, app, source); err != nil {
 		var f *omniFailure
@@ -554,39 +543,39 @@ func (p *companyProjects) runInventory(app core.App, source func(core.App) (proj
 	}
 }
 
-func (p *companyProjects) queueDirectorySync(app core.App) {
-	p.directoryMu.Lock()
-	defer p.directoryMu.Unlock()
-	if p.directoryRunning {
-		p.directoryPending = true
+// queueSync reads the inventory in the background, once more if asked meanwhile.
+func (p *companyProjects) queueSync(app core.App) {
+	p.syncMu.Lock()
+	defer p.syncMu.Unlock()
+	if p.syncRunning {
+		p.syncPending = true
 		return
 	}
-	p.directoryRunning = true
-	go func() {
+	p.syncRunning = true
+	background(app, func(context.Context) {
 		for {
-			p.runInventory(app, directoryProjectsApp)
-			p.directoryMu.Lock()
-			if !p.directoryPending {
-				p.directoryRunning = false
-				p.directoryMu.Unlock()
+			p.runInventory(app, activeProjectsApp)
+			p.syncMu.Lock()
+			if !p.syncPending {
+				p.syncRunning = false
+				p.syncMu.Unlock()
 				return
 			}
-			p.directoryPending = false
-			p.directoryMu.Unlock()
+			p.syncPending = false
+			p.syncMu.Unlock()
 		}
-	}()
+	})
 }
 
 func (p *companyProjects) webhook(e *core.RequestEvent) error {
-	c, ok := readProjectsApp()
-	if !projectsV1() {
-		return directoryFeatureDisabled(e, "projects_v1", "MEGAMIND_PROJECTS_V1")
-	}
+	c, ok := readProjectsApp(e.App)
 	if !ok || c.secret == "" {
 		return omniError(e, "not_found")
 	}
-	if state, err := readDirectoryGitHub(e.App); err != nil || state.Org != "" {
-		return omniError(e, "not_found")
+	if github := stateOf(e.App).GitHub; github != nil {
+		if _, connected := github.Connection(); connected {
+			return omniError(e, "not_found") // its events go to the server
+		}
 	}
 	sig, ok := strings.CutPrefix(e.Request.Header.Get("X-Hub-Signature-256"), "sha256=")
 	if !ok || len(sig) != sha256.Size*2 {
@@ -600,7 +589,7 @@ func (p *companyProjects) webhook(e *core.RequestEvent) error {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			return directoryError(413, "payload_too_large", "Webhook request exceeds its body limit.").write(e)
+			return httpError(e, 413, "payload_too_large", "Webhook request exceeds its body limit.")
 		}
 		return omniError(e, "invalid_request")
 	}
@@ -662,9 +651,6 @@ func (p *companyProjects) webhook(e *core.RequestEvent) error {
 }
 
 func (p *companyProjects) add(e *core.RequestEvent) error {
-	if !projectsV1() {
-		return directoryFeatureDisabled(e, "projects_v1", "MEGAMIND_PROJECTS_V1")
-	}
 	user, _, f := companyWritableMember(e)
 	if f != nil {
 		return omniWriteError(e, f)
@@ -766,9 +752,6 @@ func projectCheckRepoKey(app core.App, key string) error {
 }
 
 func projectList(e *core.RequestEvent) error {
-	if !projectsV1() {
-		return directoryFeatureDisabled(e, "projects_v1", "MEGAMIND_PROJECTS_V1")
-	}
 	user, device, f := omniPrincipal(e)
 	if f != nil {
 		return omniWriteError(e, f)
@@ -798,9 +781,6 @@ func projectList(e *core.RequestEvent) error {
 }
 
 func projectStatus(e *core.RequestEvent) error {
-	if !projectsV1() {
-		return directoryFeatureDisabled(e, "projects_v1", "MEGAMIND_PROJECTS_V1")
-	}
 	if _, _, f := omniPrincipal(e); f != nil {
 		return omniWriteError(e, f)
 	}
@@ -811,9 +791,6 @@ func projectStatus(e *core.RequestEvent) error {
 }
 
 func projectDelete(e *core.RequestEvent) error {
-	if !projectsV1() {
-		return directoryFeatureDisabled(e, "projects_v1", "MEGAMIND_PROJECTS_V1")
-	}
 	user, device, f := companyWritableMember(e)
 	if f != nil {
 		return omniWriteError(e, f)
@@ -823,7 +800,7 @@ func projectDelete(e *core.RequestEvent) error {
 		if f := companyWriteGuard(e, tx, user, device); f != nil {
 			return f
 		}
-		if !directoryAdmin(tx, user) {
+		if !memberIsOwner(tx, user) {
 			return omniFail("forbidden")
 		}
 		row, err := tx.FindFirstRecordByFilter("mm_projects", `key={:id} && private_owner=''`, dbx.Params{"id": id})
@@ -845,9 +822,6 @@ func projectDelete(e *core.RequestEvent) error {
 }
 
 func projectHide(e *core.RequestEvent) error {
-	if !projectsV1() {
-		return directoryFeatureDisabled(e, "projects_v1", "MEGAMIND_PROJECTS_V1")
-	}
 	user, device, f := companyWritableMember(e)
 	if f != nil {
 		return omniWriteError(e, f)

@@ -149,7 +149,6 @@ func TestOmniCommsFullWakeQueueRollsBackActionablePost(t *testing.T) {
 	// The aggregate person inbox cap rejects new DMs in legacy mode too.
 	require.Equal(t, "rate_limited", a.toolError(t, sender, "send_message", map[string]any{"session_id": sessionOne, "to": "@queue-receiver", "body": "Legacy cap", "request_id": omniUUIDn(549)}))
 	omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{"channel": "omni", "body": "@queue-receiver Legacy browser cap"}), 200)
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	omniHello(t, a, bob, map[string]any{"session_id": sessionTwo, "label": "Receiving agent", "agent_protocol": "v7"})
 	for i, to := range []string{"@queue-receiver", "#omni"} {
 		args := map[string]any{"session_id": sessionOne, "to": to, "body": "@queue-receiver actionable", "request_id": omniUUIDn(550 + i)}

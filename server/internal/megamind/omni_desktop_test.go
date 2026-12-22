@@ -15,15 +15,13 @@ import (
 	"testing"
 	"time"
 
-	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/stretchr/testify/require"
 )
 
 func TestOmniTimeReport(t *testing.T) {
+	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	token, deviceID := a.enroll(t)
-	omniProjectsFile(t, omniProjectsSample)
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", omniAdminToken(t, a), nil), 200)
 	today := time.Now().UTC().Format("2006-01-02")
 	day := func(seconds float64) map[string]any {
 		return map[string]any{"date": today, "repo_key": "github.com/omni-tech/infra", "seconds": seconds}
@@ -124,16 +122,7 @@ func TestOmniTimeReport(t *testing.T) {
 	d = day(86400)
 	d["date"] = time.Now().UTC().AddDate(0, 0, -89).Format("2006-01-02")
 	a.tool(t, token, "time_report", args(d))
-	// Other human partners see the report, but devices and anonymous callers cannot read collections.
-	other, err := beszelTests.CreateUserWithRole(a.app, "time-partner@example.com", "password123", "user")
-	require.NoError(t, err)
-	otherToken, err := other.NewAuthToken()
-	require.NoError(t, err)
-	path := "/api/collections/mm_time_entries/records"
-	require.Equal(t, float64(4), omniJSON(t, a.request("GET", path, otherToken, nil), 200)["totalItems"])
-	require.Equal(t, float64(0), omniJSON(t, a.request("GET", path, "", nil), 200)["totalItems"])
-	require.Equal(t, float64(0), omniJSON(t, a.request("GET", path, token, nil), 200)["totalItems"])
-	omniJSON(t, a.request("POST", path, a.token, day(60)), 403)
+	require.Equal(t, 404, a.request("GET", "/api/collections/mm_time_entries/records", a.token, nil).Code)
 	a.user.Set("role", "readonly")
 	require.NoError(t, a.app.Save(a.user))
 	require.Equal(t, "forbidden", a.toolError(t, token, "time_report", input))
@@ -305,7 +294,7 @@ func TestOmniDesktopTransferDeadlines(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("OMNI_DESKTOP_UPDATES_DIR", dir)
 	t.Setenv("OMNI_DESKTOP_PUBLISH_TOKEN", "publisher")
-	t.Setenv("OMNI_TRUSTED_PROXY_CIDRS", "127.0.0.0/8,::1/128")
+	t.Setenv("MEGAMIND_TRUSTED_PROXY_CIDRS", "127.0.0.0/8,::1/128")
 	// Short equivalents of PocketBase's five-minute deadlines. Set them at
 	// handler entry so TLS handshakes and test app setup cannot consume them.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

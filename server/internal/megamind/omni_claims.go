@@ -344,7 +344,7 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 			}
 			created = append(created, r)
 		}
-		eventsWake()
+		eventsWake(s.app)
 		text := fmt.Sprintf("%s claims %s (%s)", omniOr(task, "work"), strings.Join(areas, ", "), mode)
 		if len(stale) > 0 {
 			text += fmt.Sprintf("; took over %d stale claim(s)", len(stale))
@@ -471,7 +471,7 @@ func omniReleaseClaims(s omniScope, session, task string, now time.Time) int {
 		_ = s.app.Save(r)
 	}
 	if len(rs) > 0 {
-		eventsWake()
+		eventsWake(s.app)
 	}
 	return len(rs)
 }

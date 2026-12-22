@@ -15,7 +15,6 @@ import (
 func TestOmniOwnerOAuthConnectIsConsent(t *testing.T) {
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)
-	t.Setenv("MEGAMIND_ACCOUNT_LOGIN", "0")
 	client, _, path := operatorConsent(t, a)
 	parsed, err := url.Parse(path)
 	require.NoError(t, err)
@@ -23,19 +22,15 @@ func TestOmniOwnerOAuthConnectIsConsent(t *testing.T) {
 	q.Set("scope", "megamind owner")
 	parsed.RawQuery = q.Encode()
 	path = parsed.String()
-	approve := func(scope string) map[string]any {
-		return omniJSON(t, oauthForm(a, path, a.token, url.Values{"action": {"approve"}, "operator_scopes": {scope}}), 200)
+	approve := func(scope string) string {
+		return oauthRedirect(t, oauthForm(a, path, a.token, url.Values{"action": {"approve"}, "operator_scopes": {scope}}))
 	}
 	grant := func() *core.Record {
 		r, err := a.app.FindFirstRecordByFilter("mm_operator_grants", "actor={:actor} && oauth_client_id={:client}", dbx.Params{"actor": a.user.Id, "client": client})
 		require.NoError(t, err)
 		return r
 	}
-	// Without account login the owner scope is not offered at all.
-	require.NotContains(t, a.request("GET", path, "", nil).Body.String(), "Agir como você")
-	omniJSON(t, oauthForm(a, path, a.token, url.Values{"action": {"approve"}, "operator_scopes": {"owner"}}), 400)
-	t.Setenv("MEGAMIND_ACCOUNT_LOGIN", "1")
-	page := a.request("GET", path, "", nil)
+	page := a.request("GET", path, a.token, nil)
 	require.Equal(t, 200, page.Code)
 	body := page.Body.String()
 	require.Contains(t, body, "Agir como você")
@@ -45,7 +40,7 @@ func TestOmniOwnerOAuthConnectIsConsent(t *testing.T) {
 	// Approving the connection is the consent: the owner grant comes with it,
 	// without a date. An old page that still sends the checkbox gets the same.
 	connected := approve("")
-	require.NotEmpty(t, connected["redirect_uri"])
+	require.NotEmpty(t, connected)
 	g := grant()
 	require.Equal(t, []string{"owner"}, omniStringListTest(g, "scopes"))
 	require.True(t, g.GetDateTime("expires_at").IsZero())
@@ -58,11 +53,6 @@ func TestOmniOwnerOAuthConnectIsConsent(t *testing.T) {
 	approve("owner")
 	require.True(t, grant().GetDateTime("revoked_at").IsZero())
 	require.True(t, grant().GetDateTime("expires_at").IsZero())
-	// The old renewal page only says there is nothing to renew.
-	old := a.request("GET", "/static/owner-consent", "", nil)
-	require.Equal(t, 200, old.Code)
-	require.Contains(t, old.Body.String(), "Não é mais preciso renovar")
-	require.NotContains(t, old.Body.String(), "<script")
 }
 
 func omniStringListTest(r *core.Record, field string) []string {
@@ -75,15 +65,13 @@ func omniStringListTest(r *core.Record, field string) []string {
 // refresh extends it. Without the grant the 90 days from consent still apply.
 func TestOmniOwnerOAuthRefreshSlides(t *testing.T) {
 	a := newOmniTestAPI(t)
-	t.Setenv("MEGAMIND_ACCOUNT_LOGIN", "1")
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	connect := func(scope string) (string, map[string]any) {
 		client := omniJSON(t, a.request("POST", oauthBase+"/register", "", map[string]any{
 			"client_name": "Megamind broker", "redirect_uris": []string{claudeCallback}, "token_endpoint_auth_method": "none",
 			"grant_types": []string{"authorization_code", "refresh_token"},
 		}), 201)["client_id"].(string)
 		q := url.Values{"client_id": {client}, "redirect_uri": {claudeCallback}, "response_type": {"code"}, "state": {"s"}, "code_challenge_method": {"S256"}, "code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}, "scope": {scope}}
-		redirect, err := url.Parse(omniJSON(t, oauthForm(a, oauthBase+"/authorize?"+q.Encode(), a.token, url.Values{"action": {"approve"}}), 200)["redirect_uri"].(string))
+		redirect, err := url.Parse(oauthRedirect(t, oauthForm(a, oauthBase+"/authorize?"+q.Encode(), a.token, url.Values{"action": {"approve"}})))
 		require.NoError(t, err)
 		return client, omniJSON(t, oauthForm(a, oauthBase+"/token", "", url.Values{"grant_type": {"authorization_code"}, "client_id": {client}, "redirect_uri": {claudeCallback}, "code": {redirect.Query().Get("code")}, "code_verifier": {"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"}}), 200)
 	}

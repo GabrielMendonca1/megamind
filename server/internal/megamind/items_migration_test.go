@@ -7,7 +7,6 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +16,6 @@ import (
 	"github.com/henrygd/beszel/internal/migrations"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
@@ -143,9 +141,7 @@ func ns(r dbx.NullStringMap, k string) string { return r[k].String }
 
 func checkItemsMigration(t *testing.T, dir string) {
 	old := readOld(t, dir)
-	app, err := beszelTests.NewTestHub(dir) // runs the migrations: baseline (a no-op here), then 0002_items
-	require.NoError(t, err)
-	t.Cleanup(app.Cleanup)
+	app := beszelTests.Open(t, dir, nil) // runs the migrations: baseline (a no-op here), then 0002_items
 
 	// The row-count report.
 	report := migrations.LastItemsReport
@@ -211,7 +207,7 @@ func checkItemsMigration(t *testing.T, dir string) {
 		if space := ns(r, "space"); space != "" {
 			place = "space:" + space
 		}
-		if ns(r, "room_id") != "" && place == megamind.Tenant() {
+		if ns(r, "room_id") != "" && place == megamind.Tenant(app) {
 			require.True(t, strings.HasPrefix(it.GetString("place"), "private:"), "a private room's post moves to its room")
 		} else {
 			require.Equal(t, place, it.GetString("place"))
@@ -318,25 +314,25 @@ func checkAddress(t *testing.T, it *core.Record, kind, value string) {
 	}
 }
 
-// omniTestAPIOn serves an existing hub app (as newOmniTestAPI does).
-func omniTestAPIOn(t *testing.T, app *beszelTests.TestHub) *omniTestAPI {
+// omniTestAPIOn serves a converted database (as newOmniTestAPI does). Its
+// people get the membership row that moving an old hub adds (docs/one-server.md).
+func omniTestAPIOn(t *testing.T, app *beszelTests.Company) *omniTestAPI {
 	t.Helper()
-	t.Setenv("APP_URL", "https://mainframe.example")
-	_ = app.StartHub()
-	router, err := apis.NewRouter(app)
+	users, err := app.FindAllRecords("users")
 	require.NoError(t, err)
-	event := &core.ServeEvent{App: app, Router: router, Server: &http.Server{}}
-	require.NoError(t, app.OnServe().Trigger(event, func(e *core.ServeEvent) error {
-		mux, err := e.Router.BuildMux()
-		if err != nil {
-			return err
+	members, err := app.FindCollectionByNameOrId("mm_members")
+	require.NoError(t, err)
+	for i, user := range users {
+		if megamind.AccountForTest(app, user.Id) != "" {
+			continue
 		}
-		e.Server.Handler = mux
-		return nil
-	}))
+		member := core.NewRecord(members)
+		member.Load(map[string]any{"account": testAccount[:len(testAccount)-1] + string(rune('a'+i)), "user": user.Id, "rev": "0", "role": "creator", "state": "active"})
+		require.NoError(t, app.Save(member))
+	}
 	user, err := app.FindAuthRecordByEmail("users", "omni-user@example.com")
 	require.NoError(t, err)
 	token, err := user.NewAuthToken()
 	require.NoError(t, err)
-	return &omniTestAPI{app: app, mux: event.Server.Handler, user: user, token: token}
+	return &omniTestAPI{app: app, mux: app.Handler(), user: user, token: token}
 }

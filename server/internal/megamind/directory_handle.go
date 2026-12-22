@@ -31,7 +31,7 @@ func directoryEnsureHandle(app core.App, user *core.Record) error {
 	}
 	// Keep legacy fallback handles, but let the unique index arbitrate explicit handles.
 	users := omniChatDirectoryUsers(app)
-	handles := omniChatHandleIndex(users)
+	handles := omniChatHandleIndex(app, users)
 	fallback := make(map[string]bool)
 	for _, other := range users {
 		if other.Id != user.Id && omniChatExplicitHandle(other) == "" {
@@ -43,7 +43,7 @@ func directoryEnsureHandle(app core.App, user *core.Record) error {
 		if n > 1 {
 			candidate += "-" + strconv.Itoa(n)
 		}
-		if !omniChatHandlePattern.MatchString(candidate) || omniChatHandleReserved(candidate) || fallback[candidate] {
+		if !omniChatHandlePattern.MatchString(candidate) || omniChatHandleReserved(app, candidate) || fallback[candidate] {
 			continue
 		}
 		_, err := app.DB().NewQuery(`UPDATE users SET handle = {:h} WHERE id = {:id} AND COALESCE(handle,'') = ''

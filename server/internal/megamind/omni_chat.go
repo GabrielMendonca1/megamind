@@ -64,8 +64,8 @@ var omniChatDMPattern = regexp.MustCompile(`^dm:[a-z0-9]+:[a-z0-9]+$`)
 // omniChatHandleReserved: `omni` is the group channel, `dm` the DM prefix and
 // the `-pi` / `-agente` suffixes address the agent of a person. None of them
 // can be a person handle without making an address ambiguous.
-func omniChatHandleReserved(handle string) bool {
-	if handle == omniChatChannel() || handle == "dm" {
+func omniChatHandleReserved(app core.App, handle string) bool {
+	if handle == Tenant(app) || handle == "dm" {
 		return true
 	}
 	return strings.HasSuffix(handle, "-pi") || strings.HasSuffix(handle, "-agente")
@@ -81,9 +81,9 @@ func omniChatExplicitHandle(user *core.Record) string {
 // users.handle: the lowercased email local-part, only when it is a valid and
 // non-reserved handle. It is still a candidate: it only becomes the handle of
 // the person when nobody else derives or owns it (omniChatHandleIndex).
-func omniChatDerivedHandle(user *core.Record) string {
+func omniChatDerivedHandle(app core.App, user *core.Record) string {
 	candidate := strings.ToLower(strings.TrimSpace(omniOwnerFallback(user)))
-	if !omniChatHandlePattern.MatchString(candidate) || omniChatHandleReserved(candidate) {
+	if !omniChatHandlePattern.MatchString(candidate) || omniChatHandleReserved(app, candidate) {
 		return ""
 	}
 	return candidate
@@ -93,7 +93,7 @@ func omniChatDerivedHandle(user *core.Record) string {
 // directory: users.handle when set, else the email local-part *only* if
 // exactly one person derives it and nobody owns it explicitly. Everyone else
 // has no addressable handle (empty) until the admin sets users.handle.
-func omniChatHandleIndex(users []*core.Record) map[string]string {
+func omniChatHandleIndex(app core.App, users []*core.Record) map[string]string {
 	out := map[string]string{}
 	explicit := map[string]struct{}{}
 	derived := map[string][]string{}
@@ -103,7 +103,7 @@ func omniChatHandleIndex(users []*core.Record) map[string]string {
 			out[u.Id] = h
 			continue
 		}
-		if h := omniChatDerivedHandle(u); h != "" {
+		if h := omniChatDerivedHandle(app, u); h != "" {
 			derived[h] = append(derived[h], u.Id)
 		}
 	}
@@ -128,7 +128,7 @@ func omniChatHandleOf(app core.App, user *core.Record) string {
 	if h := omniChatExplicitHandle(user); h != "" {
 		return h
 	}
-	return omniChatHandleIndex(omniChatDirectoryUsers(app))[user.Id]
+	return omniChatHandleIndex(app, omniChatDirectoryUsers(app))[user.Id]
 }
 
 // omniChatBindHandleRule refuses a reserved users.handle on create and update:
@@ -137,9 +137,9 @@ func omniChatHandleOf(app core.App, user *core.Record) string {
 func omniChatBindHandleRule(app core.App) {
 	app.OnRecordValidate("users").BindFunc(func(e *core.RecordEvent) error {
 		handle := omniChatExplicitHandle(e.Record)
-		if handle != "" && (!omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(handle)) {
+		if handle != "" && (!omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(app, handle)) {
 			return validation.Errors{"handle": validation.NewError("validation_reserved_handle",
-				`Reserved handle: "`+omniChatChannel()+`", "dm" and the -pi/-agente suffixes address channels and agents.`)}
+				`Reserved handle: "`+Tenant(app)+`", "dm" and the -pi/-agente suffixes address channels and agents.`)}
 		}
 		return e.Next()
 	})
@@ -167,18 +167,18 @@ func omniChatDirectoryUsers(app core.App) []*core.Record {
 // shared by two people addresses nobody (conflict).
 func omniChatUserByHandle(app core.App, input string) (*core.Record, *omniFailure) {
 	handle := strings.ToLower(strings.TrimPrefix(input, "@"))
-	if omniChatHandleReserved(handle) {
-		return nil, omniLookupMiss("handle", input)
+	if omniChatHandleReserved(app, handle) {
+		return nil, omniLookupMiss(app, "handle", input)
 	}
 	if user, err := app.FindFirstRecordByFilter("users", "handle = {:h}", dbx.Params{"h": handle}); err == nil {
 		if _, f := omniCurrentUser(app, user.Id); f == nil {
 			return user, nil
 		}
-		return nil, omniLookupMiss("handle", input)
+		return nil, omniLookupMiss(app, "handle", input)
 	}
 	matches := []*core.Record{}
 	for _, u := range omniChatDirectoryUsers(app) {
-		if omniChatExplicitHandle(u) == "" && omniChatDerivedHandle(u) == handle {
+		if omniChatExplicitHandle(u) == "" && omniChatDerivedHandle(app, u) == handle {
 			matches = append(matches, u)
 		}
 	}
@@ -189,7 +189,7 @@ func omniChatUserByHandle(app core.App, input string) (*core.Record, *omniFailur
 	if len(matches) == 1 {
 		return matches[0], nil
 	}
-	return nil, omniLookupMiss("handle", input)
+	return nil, omniLookupMiss(app, "handle", input)
 }
 
 // omniChatPair sorts the two PB ids of a DM, so both sides compute the same
@@ -273,18 +273,18 @@ type omniChatAuthor struct {
 // for a DM, the partner on the other side. input is the original address if
 // to was already resolved by the caller.
 func omniChatTarget(app core.App, self *core.Record, to, input string, allowSelf bool) (string, *core.Record, *omniFailure) {
-	if to == "" || to == omniChatChannel() {
-		return omniChatChannel(), nil, nil
+	if to == "" || to == Tenant(app) {
+		return Tenant(app), nil, nil
 	}
 	var partner *core.Record
 	switch {
 	case omniActorAddress.MatchString(to):
 		user, err := app.FindRecordById("users", strings.TrimPrefix(to, "actor:pb:"))
 		if err != nil {
-			return "", nil, omniLookupMiss("actor", input)
+			return "", nil, omniLookupMiss(app, "actor", input)
 		}
 		if _, f := omniCurrentUser(app, user.Id); f != nil {
-			return "", nil, omniLookupMiss("actor", input)
+			return "", nil, omniLookupMiss(app, "actor", input)
 		}
 		partner = user
 	case omniChatHandlePattern.MatchString(to):
@@ -354,13 +354,13 @@ func omniChatPostRoute(e *core.RequestEvent) error {
 	if (len(body) < 1 && len(attachments) == 0) || len(body) > omniMessageBodyLimit || !omniNoNUL(body) {
 		return omniError(e, "invalid_request")
 	}
-	if channel != omniChatChannel() && !omniChatHandlePattern.MatchString(channel) {
+	if channel != Tenant(e.App) && !omniChatHandlePattern.MatchString(channel) {
 		return omniError(e, "invalid_request")
 	}
 	if replyTo != "" && !omniRecordID.MatchString(replyTo) {
 		return omniError(e, "invalid_request")
 	}
-	payload, f := omniChatPostFiles(e.App, omniChatAuthor{user: user, kind: "human"}, channel, channel, body, "", replyTo, toSession, attachments, func(tx core.App) *omniFailure { return directoryCheckBrowserWrite(e, tx, user) })
+	payload, f := omniChatPostFiles(e.App, omniChatAuthor{user: user, kind: "human"}, channel, channel, body, "", replyTo, toSession, attachments, func(tx core.App) *omniFailure { return checkBrowserWrite(e, tx, user) })
 	if f != nil {
 		return omniWriteError(e, f)
 	}
@@ -438,7 +438,7 @@ func omniChatChannelsRoute(e *core.RequestEvent) error {
 
 func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]map[string]any, error) {
 	directory := omniChatDirectoryUsers(app)
-	channels := []string{omniChatChannel()}
+	channels := []string{Tenant(app)}
 	for _, partner := range directory {
 		channels = append(channels, omniChatDM(user.Id, partner.Id))
 	}
@@ -478,11 +478,11 @@ func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]m
 			"author_session": r.GetString("from_session"), "body": string(body),
 			"body_placeholder": omniChatBodyIsPlaceholder(r), "created_at": at}
 	}
-	groupAt, groupLast := last(omniChatChannel())
-	items := []map[string]any{{"channel": omniChatChannel(), "kind": "group", "handle": "", "name": companyName(),
+	groupAt, groupLast := last(Tenant(app))
+	items := []map[string]any{{"channel": Tenant(app), "kind": "group", "handle": "", "name": Name(app),
 		"last_message_at": groupAt, "last_message": groupLast}}
 	dms := []map[string]any{}
-	handles := omniChatHandleIndex(directory)
+	handles := omniChatHandleIndex(app, directory)
 	for _, partner := range directory {
 		channel := omniChatDM(user.Id, partner.Id)
 		at, message := last(channel)
@@ -553,7 +553,7 @@ func omniChatMentionsRoute(e *core.RequestEvent) error {
 	// The writer strips -pi/-agente. Also accept the canonical agent token
 	// in stored mentions, always scoped to the current user.
 	filter := "(place = {:group} || place ~ {:dm}) && (data.mentions ~ {:person} || data.mentions ~ {:agent})"
-	params := dbx.Params{"group": omniChatChannel(), "u": user.Id, "dm": ":" + user.Id,
+	params := dbx.Params{"group": Tenant(e.App), "u": user.Id, "dm": ":" + user.Id,
 		"person": `"` + handle + `"`, "agent": `"` + handle + `-pi"`}
 	// Messages of another user's private room are not in the feed.
 	filter += omniHiddenRoomsFilter(e.App, user.Id, params)

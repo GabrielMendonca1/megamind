@@ -3,55 +3,35 @@
 package megamind_test
 
 import (
-	"os"
 	"testing"
 
 	"github.com/henrygd/beszel/internal/megamind"
+	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/stretchr/testify/require"
 )
 
-func TestMegamindConfig(t *testing.T) {
-	t.Setenv("MEGAMIND_TENANT", "")
-	t.Setenv("APP_URL", "")
-	for _, key := range []string{"MEGAMIND_DOMAIN", "OMNI_DOMAIN", "ARCA_DOMAIN"} {
-		t.Setenv(key, "")
-		require.NoError(t, os.Unsetenv(key))
-	}
-	require.Equal(t, "omni", megamind.Tenant())
-	require.Equal(t, "Omni", megamind.Name())
-	require.Equal(t, "/api/omni", megamind.APIPrefix())
-	require.Equal(t, "omni-megamind", megamind.MCPServerName())
-	require.Empty(t, megamind.BaseURL())
-	t.Setenv("MEGAMIND_TENANT", "arca")
-	require.Equal(t, "ARCA", megamind.Name())
-	require.Equal(t, "/api/arca", megamind.APIPrefix())
-	require.Equal(t, "arca-megamind", megamind.MCPServerName())
-	require.Empty(t, megamind.BaseURL())
-	for _, key := range []string{"NAME", "API_PREFIX", "DOMAIN", "MCP_SERVER_NAME", "EMAIL_CODE_LOGIN", "TRUSTED_PROXY_CIDRS", "DESKTOP_UPDATES_DIR", "DESKTOP_PUBLISH_TOKEN", "PROJECTS_FILE", "PROJECTS_URL", "PROJECTS_TOKEN", "GITHUB_TOKEN", "ALLOW_LOCAL_HTTP"} {
-		t.Run(key, func(t *testing.T) {
-			t.Setenv("OMNI_"+key, "wrong-tenant")
-			t.Setenv("ARCA_"+key, "legacy")
-			require.Equal(t, "legacy", megamind.Env(key))
-			t.Setenv("MEGAMIND_"+key, "shared")
-			require.Equal(t, "shared", megamind.Env(key))
-			t.Setenv("MEGAMIND_"+key, "")
-			require.Empty(t, megamind.Env(key))
-		})
-	}
-	t.Setenv("APP_URL", "https://arca.example/root/")
-	require.Equal(t, "https://arca.example/root", megamind.BaseURL())
-	t.Setenv("MEGAMIND_DOMAIN", "custom.example")
-	require.Equal(t, "https://custom.example", megamind.BaseURL())
-	t.Setenv("MEGAMIND_NAME", "Custom")
-	t.Setenv("MEGAMIND_API_PREFIX", "/api/custom/")
-	t.Setenv("MEGAMIND_MCP_SERVER_NAME", "custom-mcp")
-	require.Equal(t, "Custom", megamind.Name())
-	require.Equal(t, "/api/custom", megamind.APIPrefix())
-	require.Equal(t, "custom-mcp", megamind.MCPServerName())
+func TestCompanySettings(t *testing.T) {
+	t.Setenv("MEGAMIND_TENANT", "arca-test")
+	t.Setenv("MEGAMIND_NAME", "ARCA")
+	t.Setenv("APP_URL", "https://megamind.example")
+	app := beszelTests.Open(t, t.TempDir(), nil).App
+	require.Equal(t, "arca-test", megamind.Tenant(app))
+	require.Equal(t, "ARCA", megamind.Name(app))
+	require.Equal(t, "/api/arca-test", megamind.APIPrefix(app))
+	require.Equal(t, "arca-test-megamind", megamind.MCPServerName(app))
+	require.Equal(t, "https://megamind.example", megamind.BaseURL(app))
+	// A company's own setting wins over the one for all; other companies' are not read.
+	t.Setenv("OMNI_SSH_HOST", "omni.example")
+	require.Empty(t, megamind.SSHHost(app))
+	t.Setenv("MEGAMIND_SSH_HOST", "all.example")
+	require.Equal(t, "all.example", megamind.SSHHost(app))
+	t.Setenv("ARCA_TEST_SSH_HOST", "arca.example")
+	require.Equal(t, "arca.example", megamind.SSHHost(app))
 }
 
 func TestMegamindArcaIdentity(t *testing.T) {
 	t.Setenv("MEGAMIND_TENANT", "arca")
+	t.Setenv("MEGAMIND_NAME", "ARCA")
 	a := newOmniTestAPI(t)
 	credential := omniSecretTest(t)
 	start := omniJSON(t, a.request("POST", "/api/arca/devices/enrollments", "", map[string]any{
@@ -80,9 +60,6 @@ func TestMegamindArcaIdentity(t *testing.T) {
 	a.user.Set("handle", "arca")
 	require.Error(t, a.app.Save(a.user))
 	require.Equal(t, 404, a.request("POST", "/api/omni/mcp", credential, omniRPCBody("initialize", nil)).Code)
-	page := a.request("GET", "/", "", nil).Body.String()
-	require.Contains(t, page, "<title>ARCA</title>")
-	require.Contains(t, page, `data-api="/api/arca"`)
 }
 
 func TestMegamindPresenceCapability(t *testing.T) {

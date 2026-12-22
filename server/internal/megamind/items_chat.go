@@ -26,12 +26,12 @@ func omniChatMembers(place string) (string, string, bool) {
 	return a, b, ok
 }
 
-func omniChatChannelMember(message *core.Record, owner string) bool {
+func omniChatChannelMember(app core.App, message *core.Record, owner string) bool {
 	place := message.GetString("place")
 	if privOwner, ok := omniPrivateRoomOwner(place); ok {
 		return owner != "" && owner == privOwner
 	}
-	if place == omniChatChannel() {
+	if place == Tenant(app) {
 		return true
 	}
 	a, b, ok := omniChatMembers(place)
@@ -39,7 +39,7 @@ func omniChatChannelMember(message *core.Record, owner string) bool {
 }
 
 func omniChatMessageVisible(app core.App, message *core.Record, userID string) bool {
-	if message == nil || !omniChatChannelMember(message, userID) {
+	if message == nil || !omniChatChannelMember(app, message, userID) {
 		return false
 	}
 	if room := itemDataString(message, "room_id"); room != "" {
@@ -110,11 +110,11 @@ func omniChatPostFiles(app core.App, author omniChatAuthor, to, input, body, req
 }
 
 func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, requestID, replyTo, toSession string, attachments []*omniChatAttachment) (map[string]any, *omniFailure) {
-	if f := directoryCheckUser(app, author.user.Id); f != nil {
+	if f := memberCheck(app, author.user.Id); f != nil {
 		return nil, f
 	}
 	if author.device != nil {
-		if f := directoryCheckDeviceWrite(app, author.user, author.device); f != nil {
+		if f := checkDeviceWrite(app, author.user, author.device); f != nil {
 			return nil, f
 		}
 	}
@@ -137,7 +137,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, f
 		}
 	}
-	if room := author.stamp.chatRoom(); channel == omniChatChannel() && room != "" {
+	if room := author.stamp.chatRoom(); channel == Tenant(app) && room != "" {
 		roomRec, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": room})
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -161,7 +161,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		var err error
 		direct, err = app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": toSession})
 		if err != nil {
-			return nil, omniLookupMiss("session", toSession)
+			return nil, omniLookupMiss(app, "session", toSession)
 		}
 		if direct.GetBool("hidden") {
 			return nil, omniFail("not_found")
@@ -297,7 +297,7 @@ func omniChatResponse(app core.App, message *core.Record, woken []map[string]any
 		woken = omniChatWokenOf(app, message)
 	}
 	delivery := omniChatDelivery(app, woken)
-	if message.GetString("place") != omniChatChannel() && message.GetString("to_person") != "" && message.GetString("to_person") != message.GetString("from_person") {
+	if message.GetString("place") != Tenant(app) && message.GetString("to_person") != "" && message.GetString("to_person") != message.GetString("from_person") {
 		now := time.Now()
 		if message.GetString("to_session") == "" {
 			a, _ := itemPersonSession(app, message, message.GetString("to_person"), now)
@@ -363,7 +363,7 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 	targets := []target{}
 	seen := map[string]bool{}
 	add := func(user, session *core.Record) {
-		if user == nil || seen[user.Id] || !omniChatChannelMember(message, user.Id) {
+		if user == nil || seen[user.Id] || !omniChatChannelMember(app, message, user.Id) {
 			return
 		}
 		seen[user.Id] = true
@@ -395,7 +395,7 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 			var err error
 			// A mention in the company channel without a project is a notice
 			// in the app: no session of any project takes it.
-			if !(partner == nil && message.GetString("place") == omniChatChannel() && omniUnscopedProject(message.GetString("project"))) {
+			if !(partner == nil && message.GetString("place") == Tenant(app) && omniUnscopedProject(message.GetString("project"))) {
 				a, err = itemPersonSession(app, message, t.user.Id, now)
 				if err != nil {
 					return nil, err
@@ -476,7 +476,7 @@ func omniChatEvents(app core.App, message *core.Record, recipients []*core.Recor
 		for _, m := range members {
 			audience = append(audience, "c:"+m)
 		}
-	} else if place == omniChatChannel() {
+	} else if place == Tenant(app) {
 		audience = append(audience, "c:*")
 	}
 	eventAppend(app, itemEvent{Item: message.Id, Audience: audience, Hint: "person_chat"})
@@ -550,7 +550,7 @@ func omniReadChatRecords(app core.App, channel, since string, limit int, viewer 
 		}
 		page = bound
 	}
-	if channel == omniChatChannel() {
+	if channel == Tenant(app) {
 		hidePrivate := dbx.NewExp("(COALESCE(json_extract(items.data, '$.room_id'), '') = '' OR json_extract(items.data, '$.room_id') NOT IN (SELECT key FROM mm_projects WHERE private_owner != ''))")
 		if page != nil {
 			page = dbx.And(page, hidePrivate)
@@ -575,7 +575,7 @@ func omniEnsureWakeSession(app core.App, message *core.Record, recipient string,
 		return nil
 	}
 	project := message.GetString("project")
-	if message.GetString("place") == omniChatChannel() && omniUnscopedProject(project) {
+	if message.GetString("place") == Tenant(app) && omniUnscopedProject(project) {
 		return nil
 	}
 	if taker, err := itemPersonSession(app, message, recipient, now); err != nil || taker != nil {
@@ -622,10 +622,10 @@ func omniChatReplyTarget(s omniScope, r *core.Record) (string, *omniFailure) {
 		return "", omniFail("not_found")
 	}
 	ch := r.GetString("place")
-	if ch == omniChatChannel() {
-		return "#" + omniChatChannel(), nil
+	if ch == Tenant(s.app) {
+		return "#" + Tenant(s.app), nil
 	} else if _, ok := omniPrivateRoomOwner(ch); ok {
-		return "#" + omniChatChannel(), nil
+		return "#" + Tenant(s.app), nil
 	}
 	a, b, ok := omniChatMembers(ch)
 	other := a

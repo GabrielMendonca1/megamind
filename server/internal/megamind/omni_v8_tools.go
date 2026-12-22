@@ -129,7 +129,7 @@ func omniV8Status(s omniScope, a map[string]any) (any, *omniFailure) {
 	if failure != nil {
 		return nil, failure
 	}
-	out["company"] = Name()
+	out["company"] = Name(s.app)
 	return out, nil
 }
 
@@ -139,7 +139,7 @@ func omniV8StatusSession(s omniScope, id string, now time.Time) (string, *omniFa
 	if id != "" {
 		r, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", omniLookupMiss("caller_session", id)
+			return "", omniLookupMiss(s.app, "caller_session", id)
 		}
 		if err != nil {
 			return "", omniFail("upstream_unavailable")
@@ -260,7 +260,7 @@ func omniV8StatusProject(s omniScope, project string, detailed bool) (map[string
 		info["priority"] = priority
 	}
 	byHandle := map[string][]map[string]any{}
-	handles := omniChatHandleIndex(omniChatDirectoryUsers(s.app))
+	handles := omniChatHandleIndex(s.app, omniChatDirectoryUsers(s.app))
 	agents, err := s.app.FindRecordsByFilter("mm_agents", "project = {:p} && closed = false && last_seen >= {:since} && harness != 'mcp' && harness != 'desktop'", "-last_seen", omniListLimit, 0,
 		dbx.Params{"p": project, "since": omniDate(now.Add(-omniRecentWindow))})
 	if err != nil {
@@ -294,7 +294,7 @@ func omniV8StatusCompany(s omniScope, detailed bool) (map[string]any, *omniFailu
 	now := time.Now()
 	people := []map[string]any{}
 	directory := omniChatDirectoryUsers(s.app)
-	handles := omniChatHandleIndex(directory)
+	handles := omniChatHandleIndex(s.app, directory)
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
 	for _, user := range directory {
 		sessions := []map[string]any{}
@@ -525,7 +525,7 @@ func omniV8AddressMiss(s omniScope, field, value string, f *omniFailure) *omniFa
 		}
 		return out
 	}
-	options := []string{"#" + omniChatChannel()}
+	options := []string{"#" + Tenant(s.app)}
 	for handle := range omniChatHandleSet(s.app) {
 		options = append(options, "@"+handle)
 	}
@@ -546,7 +546,7 @@ func omniV8AddressMiss(s omniScope, field, value string, f *omniFailure) *omniFa
 
 func omniChatHandleSet(app core.App) map[string]bool {
 	out := map[string]bool{}
-	for _, handle := range omniChatHandleIndex(omniChatDirectoryUsers(app)) {
+	for _, handle := range omniChatHandleIndex(app, omniChatDirectoryUsers(app)) {
 		if handle != "" {
 			out[handle] = true
 		}
@@ -1269,7 +1269,7 @@ func omniV8Search(s omniScope, a map[string]any) (any, *omniFailure) {
 	me := s.user.Id
 	hidePrivateRooms := omniHiddenPrivateRoomsSQL("u")
 	if in == "all" || in == "messages" {
-		params := dbx.Params{"u": me, "group": omniChatChannel(), "dm": ":" + me}
+		params := dbx.Params{"u": me, "group": Tenant(s.app), "dm": ":" + me}
 		list := ids("items", []string{"body"}, "kind = 'message' AND place != '' AND (place = {:group} OR instr(place, {:dm}) > 0) AND (COALESCE(json_extract(data, '$.room_id'), '') = '' OR json_extract(data, '$.room_id') NOT IN ("+hidePrivateRooms+"))", params)
 		p2 := dbx.Params{}
 		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {

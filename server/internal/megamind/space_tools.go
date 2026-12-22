@@ -48,7 +48,7 @@ func omniPersonCall(s omniScope, method, path string, values map[string]string, 
 	} else {
 		reader = bytes.NewReader(nil)
 	}
-	target := companyAPIPrefix() + "/person" + path
+	target := APIPrefix(s.app) + "/person" + path
 	if len(q) > 0 {
 		target += "?" + q.Encode()
 	}

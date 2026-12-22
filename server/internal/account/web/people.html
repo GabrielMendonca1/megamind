@@ -1,0 +1,29 @@
+{{define "people"}}{{template "head" "Pessoas"}}<meta name="robots" content="noindex"><meta name="description" content="Acompanhe o acesso das pessoas e os convites da equipe no Megamind."></head><body>{{template "nav" "Pessoas"}}
+<main id="main" class="workspace people">
+<header class="mast">
+  <a href="/app">{{template "icon" "right"}}Minhas organizações</a>
+  <h1>{{.Name}} {{template "print" "persistence"}} <span class="step">Pessoas</span></h1>
+</header>
+<div class="prose">
+{{if .Joined}}<p role="status">Você entrou em {{.Name}}.</p>{{template "connect" .}}{{end}}
+<p><a href="/companies/{{.Slug}}/devices">Computadores e conectores</a></p>
+{{if .GitHubEnabled}}<section><h2>GitHub</h2>
+{{if .GitHub}}<p>Organização conectada: {{.GitHub.Org}} (<time datetime="{{.GitHub.ConnectedAt}}">{{.GitHub.ConnectedAt}}</time>)</p>
+{{if .Owner}}<form method="post" action="/companies/{{.Slug}}/github/disconnect"><button>Desconectar</button></form>{{end}}
+{{else}}{{if .Owner}}<form method="post" action="/companies/{{.Slug}}/github/connect"><button>Conectar GitHub</button></form>{{end}}{{end}}</section>{{end}}
+<ul class="members">{{range .People}}<li><span class="person"><strong>{{.Email}}</strong> {{template "role" .}}</span>
+<div class="member-actions">
+{{if $.Owner}}<form method="post" action="/companies/{{$.Slug}}/members/{{.Account}}/role"><select name="role" aria-label="Função de {{.Email}}"><option value="creator" {{if eq .Role "creator"}}selected{{end}}>Membro</option><option value="owner" {{if eq .Role "owner"}}selected{{end}}>Administrador</option></select><button>Mudar função</button></form>{{end}}
+{{if or $.Owner (eq .Account $.Actor)}}<form method="post" action="/companies/{{$.Slug}}/members/{{.Account}}/remove"><button>{{if eq .Account $.Actor}}Sair da empresa{{else}}Remover{{end}}</button></form>{{end}}
+</div></li>{{end}}</ul>
+{{if .Owner}}<h2>Convidar pessoa</h2>
+<p id="invite-help">Para convidar um administrador, informe o e-mail. Para gerar um link de membro, deixe o e-mail em branco.</p>
+<form class="invite-form" method="post" action="/companies/{{.Slug}}/invites"><label>E-mail <input type="email" name="email" aria-describedby="invite-help"></label><label>Permissão <select name="role"><option value="creator">Membro</option><option value="owner">Administrador</option></select></label><button>Convidar</button></form>
+{{if .Recent}}<h2 id="convites">Últimos convites</h2>
+<ul>{{range .Recent}}<li>{{if .Email}}{{.Email}}{{else}}Por link{{end}} · {{if eq .Role "owner"}}Administrador{{else}}Membro{{end}} — {{.State}}{{if .Pending}} · válido até <time datetime="{{.Expires}}">{{.Expires}}</time>{{end}}
+{{if .CanRevoke}}<form method="post" action="/companies/{{$.Slug}}/invites/{{.ID}}/revoke"><button>Revogar</button></form>{{end}}
+{{if .CanReissue}}<form method="post" action="/companies/{{$.Slug}}/invites/{{.ID}}/reissue"><button>Reemitir{{if .Email}} para {{.Email}}{{else}} link{{end}}</button></form>{{end}}</li>{{end}}</ul>
+<p>Reemitir invalida o link anterior e cria um novo com o mesmo e-mail e permissão; se já houver outro convite ativo com a mesma permissão, ele é mantido. Permissões diferentes exigem revisão. Para corrigir o destinatário, revogue e crie outro convite. Quem foi convidado por e-mail também encontra o convite em Meu Megamind ao entrar com esse endereço.</p>
+<a href="/companies/{{.Slug}}#convites">Atualizar status</a>{{end}}
+{{end}}
+</div></main>{{template "footer"}}</body></html>{{end}}

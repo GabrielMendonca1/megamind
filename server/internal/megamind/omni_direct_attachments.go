@@ -62,7 +62,7 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 	if !omniValidateArgs("send", args) {
 		return omniError(e, "invalid_request")
 	}
-	out, f := directoryDeviceWork(omniScope{app: e.App, user: user, device: device}, func(work omniScope) (any, *omniFailure) { return omniToolSendFiles(work, args, attachments) })
+	out, f := deviceWork(omniScope{app: e.App, user: user, device: device}, func(work omniScope) (any, *omniFailure) { return omniToolSendFiles(work, args, attachments) })
 	if f != nil {
 		return omniWriteError(e, f)
 	}

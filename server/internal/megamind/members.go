@@ -1,0 +1,285 @@
+package megamind
+
+import (
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"regexp"
+	"strconv"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/security"
+)
+
+// mm_members joins an account of the server to its user in this company. The
+// server decides who is a member; the row is what the company needs to act on
+// it: messages and computers belong to the user.
+
+// Member is one membership as the server knows it.
+type Member struct {
+	Account, Email, Name string
+	Role                 string // owner or creator
+	Active               bool
+	// SignedOut is when the person last signed out everywhere (zero: never).
+	SignedOut time.Time
+}
+
+// ErrUserExists: the company has a user with that e-mail and another account.
+// Joining them would hand over that user's messages, so a person must decide.
+var ErrUserExists = errors.New("another user of this company has this e-mail")
+
+func memberFind(app core.App, field, value string) (*core.Record, error) {
+	return app.FindFirstRecordByFilter("mm_members", field+" = {:value}", dbx.Params{"value": value})
+}
+
+// memberCheck: only active members get in.
+func memberCheck(app core.App, user string) *omniFailure {
+	member, err := memberFind(app, "user", user)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && member.GetString("state") != "active" {
+		return omniFail("not_a_member")
+	}
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	return nil
+}
+
+func memberIsOwner(app core.App, user *core.Record) bool {
+	member, err := memberFind(app, "user", user.Id)
+	return err == nil && member.GetString("state") == "active" && member.GetString("role") == "owner"
+}
+
+// SetMember makes the company agree with m. Repeating it changes nothing.
+func (c *Company) SetMember(m Member) error {
+	closed := ""
+	err := c.app.RunInTransaction(func(tx core.App) (err error) {
+		closed, err = memberSet(tx, m)
+		return err
+	})
+	if err == nil && closed != "" {
+		c.events.closeOwner(closed)
+	}
+	return err
+}
+
+// memberSet returns the user whose access ended, if any.
+func memberSet(tx core.App, m Member) (string, error) {
+	member, err := memberFind(tx, "account", m.Account)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	state := "removed"
+	if m.Active {
+		state = "active"
+	}
+	var user *core.Record
+	if member == nil {
+		if !m.Active {
+			return "", nil
+		}
+		if user, err = memberCreateUser(tx, m); err != nil {
+			return "", err
+		}
+		members, err := tx.FindCollectionByNameOrId("mm_members")
+		if err != nil {
+			return "", err
+		}
+		member = core.NewRecord(members)
+		member.Set("account", m.Account)
+		member.Set("user", user.Id)
+		member.Set("rev", "0")
+	} else if user, err = tx.FindRecordById("users", member.GetString("user")); err != nil {
+		return "", err
+	}
+	if user.GetString("name") != m.Name {
+		user.Set("name", m.Name)
+		if err := tx.Save(user); err != nil {
+			return "", err
+		}
+	}
+	if member.GetString("state") != state || member.GetString("role") != m.Role {
+		rev, _ := strconv.ParseInt(member.GetString("rev"), 10, 64)
+		member.Set("rev", strconv.FormatInt(rev+1, 10))
+		member.Set("state", state)
+		member.Set("role", m.Role)
+		if err := tx.Save(member); err != nil {
+			return "", err
+		}
+		if !m.Active {
+			return user.Id, memberRemove(tx, user.Id, m.Account, rev+1)
+		}
+		if err := directoryEnsureHandle(tx, user); err != nil {
+			return "", err
+		}
+	}
+	return memberSignOut(tx, user.Id, m.SignedOut)
+}
+
+func memberCreateUser(tx core.App, m Member) (*core.Record, error) {
+	_, err := tx.FindFirstRecordByFilter("users", "email:lower = {:email}", dbx.Params{"email": m.Email})
+	if err == nil {
+		return nil, ErrUserExists
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	users, err := tx.FindCollectionByNameOrId("users")
+	if err != nil {
+		return nil, err
+	}
+	user := core.NewRecord(users)
+	user.SetEmail(m.Email)
+	user.SetPassword(security.RandomString(48)) // required by the collection; nothing accepts it
+	user.SetVerified(true)
+	user.Set("name", m.Name)
+	user.Set("role", "user")
+	return user, tx.Save(user)
+}
+
+// memberSignOut revokes the computers and connectors registered up to at.
+func memberSignOut(tx core.App, user string, at time.Time) (string, error) {
+	if at.IsZero() {
+		return "", nil
+	}
+	done, err := tx.DB().NewQuery(`UPDATE mm_devices SET revoked_at={:now} WHERE owner={:user} AND revoked_at='' AND created_at<={:at}`).
+		Bind(dbx.Params{"user": user, "now": omniDate(time.Now()), "at": omniDate(at)}).Execute()
+	if err != nil {
+		return "", err
+	}
+	if n, err := done.RowsAffected(); err != nil || n == 0 {
+		return "", err
+	}
+	return user, nil
+}
+
+func memberRemove(tx core.App, user, account string, rev int64) error {
+	now := time.Now()
+	if _, err := memberSignOut(tx, user, now); err != nil {
+		return err
+	}
+	p := dbx.Params{"user": user, "now": omniDate(now), "slug": Tenant(tx), "account": account, "rev": rev}
+	for _, q := range []string{
+		`DELETE FROM mm_oauth_codes WHERE owner={:user}`,
+		`DELETE FROM mm_device_enrollments WHERE approving_user={:user} AND device=''`,
+		`UPDATE mm_device_commands SET status='cancelled',acked_at={:now} WHERE status IN ('queued','running') AND (actor={:user} OR device IN (SELECT id FROM mm_devices WHERE owner={:user}))`,
+		`UPDATE mm_operator_grants SET revoked_at={:now} WHERE actor={:user} AND revoked_at=''`,
+		`UPDATE mm_agents SET closed=1,work=NULL WHERE owner={:user}`,
+		`INSERT INTO mm_directory_outbox(kind,slug,user,account,rev,created_at) VALUES ('member_removed',{:slug},{:user},{:account},{:rev},{:now})`,
+	} {
+		if _, err := tx.DB().NewQuery(q).Bind(p).Execute(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Device is a registered computer.
+type Device struct {
+	ID   string `json:"device_id"`
+	User string `json:"user"`
+	Role string `json:"role"`
+}
+
+var credentialHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// CredentialHash checks the SHA-256 (lowercase hex) of a device credential.
+func CredentialHash(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 32 && credentialHash.MatchString(s)
+}
+
+const devicesPerHour = 10
+
+// AddDevice registers a computer of an active member. The computer keeps the
+// credential; the company stores its hash. Repeating the call returns the same
+// device, so a lost answer is safe.
+func (c *Company) AddDevice(account, hash, label string) (Device, error) {
+	var out Device
+	err := c.app.RunInTransaction(func(tx core.App) error {
+		member, err := memberFind(tx, "account", account)
+		if err != nil || member.GetString("state") != "active" {
+			return omniFail("not_a_member")
+		}
+		out.User, out.Role = member.GetString("user"), member.GetString("role")
+		p := dbx.Params{"hash": hash, "owner": out.User, "cutoff": omniDate(time.Now().Add(-time.Hour))}
+		first, err := tx.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", p)
+		if err == nil && first.GetString("owner") == out.User && first.GetString("source") == "exchange" && omniDeviceStatus(first) == "active" {
+			out.ID = first.Id
+			return nil
+		}
+		if !CredentialHash(hash) || !omniLabel(label) {
+			return omniFail("invalid_request")
+		}
+		var used, recent int
+		if err := tx.DB().NewQuery(`SELECT (SELECT count(*) FROM mm_devices WHERE credential_hash={:hash} OR previous_credential_hash={:hash})
+			+ (SELECT count(*) FROM mm_device_enrollments WHERE credential_hash={:hash}),
+			(SELECT count(*) FROM mm_devices WHERE owner={:owner} AND source='exchange' AND created_at>{:cutoff})`).Bind(p).Row(&used, &recent); err != nil {
+			return err
+		}
+		if used > 0 {
+			return omniFail("conflict")
+		}
+		if recent >= devicesPerHour {
+			return omniFail("rate_limited")
+		}
+		devices, err := tx.FindCollectionByNameOrId("mm_devices")
+		if err != nil {
+			return err
+		}
+		device := core.NewRecord(devices)
+		device.Set("owner", out.User)
+		device.Set("label", label)
+		device.Set("credential_hash", hash)
+		device.Set("source", "exchange")
+		device.Set("created_at", time.Now())
+		device.Set("expires_at", time.Now().Add(365*24*time.Hour))
+		if err := tx.Save(device); err != nil {
+			return err
+		}
+		out.ID = device.Id
+		return nil
+	})
+	return out, err
+}
+
+// deviceWork runs work in the same writer as a removal, after checking the
+// member and the computer again: a removal followed at once by a rejoin must
+// not let an old credential finish.
+func deviceWork(s omniScope, work func(omniScope) (any, *omniFailure)) (any, *omniFailure) {
+	var result any
+	var refused *omniFailure
+	err := s.app.RunInTransaction(func(tx core.App) error {
+		if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
+			return f
+		}
+		s.app = tx
+		if result, refused = work(s); refused != nil && !refused.commit {
+			return refused
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, omniCommandError(err)
+	}
+	return result, refused
+}
+
+func checkDeviceWrite(tx core.App, user, device *core.Record) *omniFailure {
+	if f := memberCheck(tx, user.Id); f != nil {
+		return f
+	}
+	if !deviceCurrent(tx, device) {
+		return omniFail("unauthenticated")
+	}
+	return nil
+}
+
+func deviceCurrent(tx core.App, device *core.Record) bool {
+	if device == nil {
+		return false
+	}
+	fresh, err := tx.FindRecordById("mm_devices", device.Id)
+	return err == nil && omniDeviceStatus(fresh) == "active" && fresh.GetString("owner") == device.GetString("owner") && fresh.GetString("credential_hash") == device.GetString("credential_hash")
+}

@@ -16,9 +16,6 @@ import (
 // item reaches, and that no other session gets it.
 
 func strictAddressing(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
-	t.Setenv("MEGAMIND_INBOX_OPEN_V2", "1")
 }
 
 func matrixInput(minutesAgo int) string {
@@ -220,7 +217,6 @@ func TestAddressingAmbiguousAndProjectRequired(t *testing.T) {
 // in the post's project; a mention without project is a notice in the app.
 func TestAddressingChannelAndMentions(t *testing.T) {
 	strictAddressing(t)
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	gabriel, _ := a.enroll(t)
 	_, _, enzo := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
@@ -254,7 +250,6 @@ func TestAddressingChannelAndMentions(t *testing.T) {
 // what it never reads expires in a day and does not count as unread.
 func TestAddressingDuetReadsCountAndExpire(t *testing.T) {
 	strictAddressing(t)
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)
 	client, approve, _ := operatorConsent(t, a)

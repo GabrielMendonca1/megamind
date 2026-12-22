@@ -59,9 +59,9 @@ func omniDeviceSession(app core.App, deviceID, project string, now time.Time, li
 // omniChatAddress is how a resolved channel/person target is handed to the v5
 // chat: the group channel by name, a person by actor address, so a partner
 // without an addressable handle is still reachable.
-func omniChatAddress(target *omniTarget) string {
+func omniChatAddress(app core.App, target *omniTarget) string {
 	if target.kind == "channel" {
-		return omniChatChannel()
+		return Tenant(app)
 	}
 	return "actor:pb:" + target.user.Id
 }
@@ -156,7 +156,7 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 		if hours, ok := ask["ttl_hours"].(float64); ok {
 			create["ttl_hours"] = hours
 		}
-		address := omniTargetAddress(target)
+		address := omniTargetAddress(s.app, target)
 		request, f := omniRequestCreateFiles(s, create, address, attachments)
 		if f != nil {
 			return nil, f
@@ -168,7 +168,7 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 	case "channel", "person":
 		author := omniChatAuthor{user: s.user, device: s.device, kind: "agent", session: session,
 			label: agent.GetString("label"), project: project, stamp: s.stamp, requireOpenDM: !hold && s.stamp == nil}
-		posted, f := omniChatPostFiles(s.app, author, omniChatAddress(target), to, body, requestID, omniArgString(args, "reply_to"), omniArgString(args, "to_session"), attachments)
+		posted, f := omniChatPostFiles(s.app, author, omniChatAddress(s.app, target), to, body, requestID, omniArgString(args, "reply_to"), omniArgString(args, "to_session"), attachments)
 		if f != nil {
 			return nil, f
 		}
@@ -183,7 +183,7 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 	if reply := omniArgString(args, "reply_to"); reply != "" {
 		message["reply_to"] = reply
 	}
-	address := omniTargetAddress(target)
+	address := omniTargetAddress(s.app, target)
 	sent, f := omniSendMessageFiles(s, message, address, attachments)
 	if f != nil {
 		return nil, f
@@ -192,9 +192,9 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 }
 
 // omniTargetAddress is the v5 address of a session/device target.
-func omniTargetAddress(target *omniTarget) string {
+func omniTargetAddress(app core.App, target *omniTarget) string {
 	if target.kind == "person" {
-		return omniChatAddress(target)
+		return omniChatAddress(app, target)
 	}
 	if target.kind == "device" {
 		return "device:" + target.deviceID
@@ -296,9 +296,9 @@ func omniHandleOfSession(app core.App, sessionID string) string {
 }
 
 // omniChatItem converts a chat message (inbox wake or conversation) to a v6 item.
-func omniChatItem(item map[string]any, recipient string) map[string]any {
-	to := "#" + omniChatChannel()
-	if channel, _ := item["channel"].(string); channel != omniChatChannel() {
+func omniChatItem(app core.App, item map[string]any, recipient string) map[string]any {
+	to := "#" + Tenant(app)
+	if channel, _ := item["channel"].(string); channel != Tenant(app) {
 		to = recipient
 	}
 	id := item["id"]
@@ -333,11 +333,11 @@ func omniReadConversation(s omniScope, agent *core.Record, with string, args map
 	session := agent.GetString("session_id")
 	limit := omniArgInt(args, "limit", omniChatReadDefault)
 	if target.kind == "channel" || target.kind == "person" {
-		channel := omniChatChannel()
+		channel := Tenant(s.app)
 		self, other := "", ""
 		if target.kind == "person" {
 			channel = omniChatDM(s.user.Id, target.user.Id)
-			directory := omniChatHandleIndex(omniChatDirectoryUsers(s.app))
+			directory := omniChatHandleIndex(s.app, omniChatDirectoryUsers(s.app))
 			address := func(id string) string {
 				if handle := directory[id]; handle != "" {
 					return "@" + handle
@@ -360,7 +360,7 @@ func omniReadConversation(s omniScope, agent *core.Record, with string, args map
 			if record.GetString("from_person") == s.user.Id {
 				recipient = other
 			}
-			items = append(items, omniChatItem(chatItems[i], recipient))
+			items = append(items, omniChatItem(s.app, chatItems[i], recipient))
 		}
 		return map[string]any{"items": items}, nil
 	}
