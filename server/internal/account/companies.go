@@ -1,13 +1,13 @@
 package account
 
 import (
-	"github.com/henrygd/beszel/internal/megamind"
-	"log"
-
 	"database/sql"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
+
+	"github.com/henrygd/beszel/internal/megamind"
 )
 
 type company struct {

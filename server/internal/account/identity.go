@@ -1,8 +1,6 @@
 package account
 
 import (
-	"github.com/henrygd/beszel/internal/megamind"
-
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -18,6 +16,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/henrygd/beszel/internal/megamind"
 )
 
 const loginCookie = "__Host-mm_login"

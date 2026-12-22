@@ -3,9 +3,10 @@
 package megamind
 
 import (
-	"github.com/pocketbase/pocketbase/core"
 	"testing"
 	"time"
+
+	"github.com/pocketbase/pocketbase/core"
 )
 
 // TestPerfAwaitWakeLatency verifies P2: waking an awaiter completes within

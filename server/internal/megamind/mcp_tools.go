@@ -1,8 +1,6 @@
 package megamind
 
 import (
-	"github.com/pocketbase/pocketbase/core"
-
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -13,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/pocketbase/pocketbase/core"
 )
 
 // The MCP tools of a hub: the company subset of the one Megamind catalog

@@ -1,15 +1,14 @@
 package account
 
 import (
-	"regexp"
-	"time"
-
 	"database/sql"
 	"embed"
 	"html/template"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
 )
 
 type loginData struct {

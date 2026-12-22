@@ -3,12 +3,12 @@
 package megamind
 
 import (
-	"github.com/pocketbase/pocketbase/core"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 

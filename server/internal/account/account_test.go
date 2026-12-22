@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-
 	"path/filepath"
 	"reflect"
 	"regexp"

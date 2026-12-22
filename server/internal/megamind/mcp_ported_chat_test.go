@@ -577,6 +577,16 @@ func TestPortedChatBinaryAttachments(t *testing.T) {
 	got := a.request("GET", "/api/omni/messages/"+sent["id"].(string)+"/attachments/fixture.png", bob, nil)
 	require.Equal(t, 200, got.Code)
 	require.Equal(t, opaque, got.Body.Bytes())
+	// The same on a question, which has a route of its own.
+	raw, err = json.Marshal(map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDTwo, "body": "What is this?",
+		"ask": map[string]any{"title": "Look at the image", "action": "other"}})
+	require.NoError(t, err)
+	asked := omniJSON(t, a.multipart(t, "/api/omni/send", sender, map[string]string{"args": string(raw)}, []omniUploadFile{{"attachments", "question.png", "image/png", opaque}}), 200)
+	got = a.request("GET", "/api/omni/requests/"+asked["id"].(string)+"/attachments/question.png", bob, nil)
+	require.Equal(t, 200, got.Code, got.Body.String())
+	require.Equal(t, opaque, got.Body.Bytes())
+	_, _, stranger := omniChatPartner(t, a, "stranger@example.com", "stranger", "Stranger laptop")
+	require.NotEqual(t, 200, a.request("GET", "/api/omni/requests/"+asked["id"].(string)+"/attachments/question.png", stranger, nil).Code)
 }
 
 // A session's history (REST): every kind it took part in, newest first, a

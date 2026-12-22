@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/henrygd/beszel/internal/megamind"
 	"io"
 	"log"
 	"net/http"
@@ -23,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/henrygd/beszel/internal/megamind"
 	_ "modernc.org/sqlite"
 )
 

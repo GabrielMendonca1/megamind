@@ -21,16 +21,13 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/pocketbase/pocketbase/core"
-
-	"testing"
-
 	"github.com/henrygd/beszel/internal/megamind"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
-
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
