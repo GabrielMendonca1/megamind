@@ -1,9 +1,9 @@
 name: mm desktop smoke
 on:
   push:
-    paths: ['node/**', 'control/**', '.github/workflows/mm.yml']
+    paths: ['node/**', 'server/internal/account/mm-install/**', 'website/mm-install/**', '.github/workflows/mm.yml']
   pull_request:
-    paths: ['node/**', 'control/**', '.github/workflows/mm.yml']
+    paths: ['node/**', 'server/internal/account/mm-install/**', 'website/mm-install/**', '.github/workflows/mm.yml']
   workflow_dispatch:
     inputs:
       version:
@@ -50,8 +50,10 @@ jobs:
       - name: Check embedded installers and release guards
         shell: bash
         run: |
-          cmp node/install/install.sh control/mm-install/install.sh
-          cmp node/install/install.ps1 control/mm-install/install.ps1
+          for copy in server/internal/account/mm-install website/mm-install; do
+            cmp node/install/install.sh "$copy/install.sh"
+            cmp node/install/install.ps1 "$copy/install.ps1"
+          done
           sh node/install/review-test.sh
       - name: Native tests
         working-directory: node

@@ -3,6 +3,7 @@ package megamind
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
@@ -54,7 +55,8 @@ func Admin(ctx context.Context, dir string, settings Settings, listen string, re
 		if err := e.Next(); err != nil {
 			return err
 		}
-		ready("http://"+listen+"/_/", adminEmail, password)
+		// In a container it listens on every address; the port is the host's.
+		ready("http://"+strings.Replace(listen, "0.0.0.0", "127.0.0.1", 1)+"/_/", adminEmail, password)
 		return nil
 	})
 	defer context.AfterFunc(ctx, func() {

@@ -34,8 +34,13 @@ jobs:
           go build ./...
           go vet -tags=testing ./...
           go test -tags=testing -p 2 -timeout 40m ./...
-      - name: Contract tests (real hub binary)
-        # Builds the hub and runs contract/tests (bun) offline.
+      - name: Race detector on accounts and sign-in
+        working-directory: server
+        run: go test -race -tags=testing -timeout 20m ./internal/account
+      - name: A team on its own (one server, two people, no request outside)
+        run: bash e2e/directory/acceptance.sh
+      - name: Contract tests (real server)
+        # Builds the server and runs contract/tests (bun) offline.
         run: bash contract/run.sh
       - name: Check shell scripts
         shell: bash
@@ -67,7 +72,7 @@ jobs:
           # case-insensitive file system; they also take over 10 minutes under
           # the race detector.
           - {module: node, os: macos-latest, race: ''}
-          - {module: control, os: ubuntu-24.04, race: '-race'}
+          - {module: website, os: ubuntu-24.04, race: '-race'}
           - {module: installer, os: ubuntu-24.04, race: '-race'}
           - {module: broker, os: ubuntu-24.04, race: '-race'}
     name: go (${{ matrix.module }})
