@@ -357,7 +357,12 @@ func (s *Server) Handler() http.Handler {
 			}
 		}()
 		if r.URL.Path != "/api/health" && !megamind.Secure(r) {
-			fail(403, "https_required", "Use the server's https address. Behind a proxy, set MEGAMIND_TRUSTED_PROXY_CIDRS")
+			const message = "Use the server's https address. Behind a proxy, set MEGAMIND_TRUSTED_PROXY_CIDRS"
+			if companyPath(r.URL.Path) != "" { // the error shape of the company routes
+				respond(w, 403, map[string]any{"error": map[string]string{"code": "forbidden", "message": message}})
+				return
+			}
+			fail(403, "https_required", message)
 		}
 		// A bearer never comes from another site by itself; a cookie does.
 		if r.Header.Get("Authorization") == "" && cop.Check(r) != nil {

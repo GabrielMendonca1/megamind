@@ -1,7 +1,9 @@
-// Starts the real hub binary in a temporary directory and provisions it the
-// way an operator does (docs/INSTALAR.md): superuser by CLI, users by the
-// PocketBase REST API, devices by the enrollment code flow. No mocks.
+// Starts the real server in a temporary directory and provisions it the way a
+// team does: the operator creates the company, its owner invites people, and
+// each person signs in with a one-time link and approves their computers in the
+// browser. No mocks.
 
+import { Database } from "bun:sqlite";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, openSync } from "node:fs";
@@ -12,7 +14,11 @@ export const TENANT = "omni";
 
 export type Reply = { status: number; json: any; text: string; headers: Headers };
 
-export type User = { id: string; email: string; handle: string; role: string; password: string; token: string };
+// token is the browser session of the person ("name=value" of its cookie).
+export type User = { id: string; email: string; handle: string; role: string; token: string };
+
+const site = "https://mainframe.contract.test";
+const sessionCookie = "__Host-mm_session=";
 
 let forwardedCounter = 10;
 
@@ -22,79 +28,89 @@ export class Hub {
     readonly dir: string,
     readonly tenant: string,
     private proc: ChildProcess,
-    private superToken: string,
+    private env: Record<string, string>,
+    private owner: string,
   ) {}
 
-  static async start(tenant = TENANT, eligible = false, collaboration = false): Promise<Hub> {
+  static async start(tenant = TENANT): Promise<Hub> {
     const bin = process.env.MEGAMIND_CONTRACT_BIN;
     if (!bin) throw new Error("MEGAMIND_CONTRACT_BIN is not set; run contract/run.sh");
     const dir = mkdtempSync(join(tmpdir(), "megamind-contract-"));
-    const data = join(dir, "data");
     const projects = join(dir, "projects.json");
     writeFileSync(projects, JSON.stringify({
       version: 1,
       projects: [{ id: "contract", title: "Contract project", status: "active", repos: [{ url: "https://github.com/example/contract" }] }],
     }));
-    // A clean environment: nothing from the developer shell (GitHub tokens,
-    // tenant overrides) may reach the hub. No variable points outside loopback.
+    // A clean environment: nothing from the developer shell (GitHub tokens)
+    // may reach the server. No variable points outside loopback.
     const env: Record<string, string> = {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: dir,
       TMPDIR: dir,
-      MEGAMIND_TENANT: tenant,
-      MEGAMIND_DOMAIN: "mainframe.contract.test",
-      APP_URL: "https://mainframe.contract.test",
+      MEGAMIND_URL: site,
+      MEGAMIND_DATA: join(dir, "server"),
       MEGAMIND_SSH_HOST: "ssh.contract.test",
       MEGAMIND_GITHUB_ORG: "contract-org",
-      [`${tenant.toUpperCase()}_TRUSTED_PROXY_CIDRS`]: "127.0.0.1/32",
-      OMNI_PROJECTS_FILE: projects,
-      OMNI_PUBLIC_URL: "https://mainframe.contract.test",
+      MEGAMIND_TRUSTED_PROXY_CIDRS: "127.0.0.1/32",
+      MEGAMIND_PROJECTS_FILE: projects,
     };
-    if (eligible) env.MEGAMIND_INBOX_ELIGIBLE_ONLY = "1";
-    if (collaboration) {
-      env.MEGAMIND_COLLAB_V7 = "1";
-      env.MEGAMIND_HUMAN_COMPOSER = "1";
-      env.MEGAMIND_DESKTOP_HUMAN_INGRESS = "1";
-    }
-    const superEmail = "root@contract.test";
-    // This password is a CLI argument. A leading '-' in base64url can be
-    // parsed as a flag, leaving the hub without its test superuser.
-    const superPassword = randomBytes(18).toString("hex");
-    const upsert = spawnSync(bin, ["superuser", "upsert", superEmail, superPassword, "--dir", data], { env, encoding: "utf8" });
-    if (upsert.status !== 0) throw new Error(`superuser upsert failed: ${upsert.stderr || upsert.stdout}`);
-
-    // freePort releases the port before the hub binds it, so a concurrent
-    // test file can win the race and answer /api/health itself. The
-    // superuser login proves we reached our own hub; otherwise retry on a
-    // fresh port (CI run 47661793664).
+    // freePort releases the port before the server binds it, so a concurrent
+    // test file can win the race. The sign-in link below only works on our own
+    // server; otherwise retry on a fresh port (CI run 47661793664).
     for (let attempt = 1; ; attempt++) {
       const port = await freePort();
       const log = openSync(join(dir, "hub.log"), "a");
-      const proc = spawn(bin, ["serve", "--http", `127.0.0.1:${port}`, "--dir", data], { env, stdio: ["ignore", log, log] });
+      const proc = spawn(bin, ["serve"], { env: { ...env, MEGAMIND_LISTEN: `127.0.0.1:${port}` }, stdio: ["ignore", log, log] });
       const base = `http://127.0.0.1:${port}`;
       const deadline = Date.now() + 30_000;
-      for (;;) {
-        if (proc.exitCode !== null) {
-          if (attempt < 3) break;
-          throw new Error(`hub exited with ${proc.exitCode}:\n${readFileSync(join(dir, "hub.log"), "utf8")}`);
-        }
+      while (proc.exitCode === null) {
         try {
           if ((await fetch(`${base}/api/health`)).ok) break;
         } catch {}
-        if (Date.now() > deadline) throw new Error("hub did not become healthy in 30s");
+        if (Date.now() > deadline) throw new Error("server did not become healthy in 30s");
         await Bun.sleep(100);
       }
       if (proc.exitCode === null) {
-        const auth = await raw("POST", `${base}/api/collections/_superusers/auth-with-password`, { body: { identity: superEmail, password: superPassword } });
-        if (auth.status === 200) return new Hub(base, dir, tenant, proc, auth.json.token);
-        if (attempt >= 3) throw new Error(`superuser login failed: ${auth.text}`);
-      }
-      if (proc.exitCode === null) {
+        const hub = new Hub(base, dir, tenant, proc, env, "");
+        const out = attempt === 1 ? hub.megamind("company", "add", tenant, "--name", "Contract", "--owner", "root@contract.test") : hub.megamind("login-link", "root@contract.test");
+        try {
+          hub.owner = await hub.signIn(out);
+          return hub;
+        } catch (error) {
+          if (attempt >= 3) throw error;
+        }
         const exited = new Promise((r) => proc.once("exit", r));
         proc.kill();
         await exited;
+      } else if (attempt >= 3) {
+        throw new Error(`server exited with ${proc.exitCode}:\n${readFileSync(join(dir, "hub.log"), "utf8")}`);
       }
     }
+  }
+
+  // The company's own folder.
+  get data(): string {
+    return join(this.dir, "server", "companies", this.tenant);
+  }
+
+  // The operator's command line, next to the running server.
+  private megamind(...args: string[]): string {
+    const out = spawnSync(process.env.MEGAMIND_CONTRACT_BIN!, args, { env: this.env, encoding: "utf8" });
+    if (out.status !== 0) throw new Error(`megamind ${args[0]} failed: ${out.stderr || out.stdout}`);
+    return out.stdout;
+  }
+
+  // Follows a printed sign-in link, as the person's browser does.
+  private async signIn(printed: string): Promise<string> {
+    const path = printed.match(/https:\/\/\S+?(\/login\/link\/\S+)/)![1];
+    const reply = await this.page("POST", path, "");
+    const cookie = reply.headers.get("set-cookie")?.match(/__Host-mm_session=[^;]+/)?.[0];
+    if (reply.status !== 303 || !cookie) throw new Error(`sign-in link: ${reply.status} ${reply.text}`);
+    return cookie;
+  }
+
+  private page(method: string, path: string, cookie: string, form: Record<string, string> = {}): Promise<Reply> {
+    return raw(method, this.base + path, { bearer: cookie, body: method === "GET" ? undefined : new URLSearchParams(form), headers: { "X-Forwarded-Proto": "https", "Sec-Fetch-Site": "same-origin" } });
   }
 
   async stop() {
@@ -115,31 +131,42 @@ export class Hub {
     const headers: Record<string, string> = { ...opts.headers };
     if (opts.secure !== false) headers["X-Forwarded-Proto"] = "https";
     if (opts.forwardedFor) headers["X-Forwarded-For"] = opts.forwardedFor;
+    if (opts.bearer?.startsWith(sessionCookie)) headers["Sec-Fetch-Site"] = "same-origin";
     return raw(method, `${this.base}/api/${this.tenant}${path}`, { bearer: opts.bearer, body: opts.body, headers });
   }
 
+  // What an operator does on the admin page (megamind admin), written directly.
+  private admin(sql: string, ...values: string[]) {
+    const db = new Database(join(this.data, "data.db"));
+    try {
+      db.run("PRAGMA busy_timeout = 5000");
+      if (db.query(sql).run(...values).changes !== 1) throw new Error(`no row changed: ${sql}`);
+    } finally {
+      db.close();
+    }
+  }
+
   async expireOperatorGrant(id: string) {
-    const saved = await raw("PATCH", `${this.base}/api/collections/mm_operator_grants/records/${id}`, {
-      bearer: this.superToken, body: { expires_at: "2000-01-01T00:00:00Z" },
-    });
-    if (saved.status !== 200) throw new Error(`expire operator grant: ${saved.status} ${saved.text}`);
+    this.admin("UPDATE mm_operator_grants SET expires_at = '2000-01-01 00:00:00.000Z' WHERE id = ?", id);
   }
 
-  async createUser(handle: string, role: "admin" | "user" | "readonly"): Promise<User> {
+  async createUser(handle: string, role: "user" | "readonly"): Promise<User> {
     const email = `${handle}@contract.test`;
-    const password = randomBytes(18).toString("base64url");
-    const created = await raw("POST", `${this.base}/api/collections/users/records`, {
-      bearer: this.superToken,
-      body: { email, password, passwordConfirm: password, username: handle, handle, role, verified: true },
-    });
-    if (created.status !== 200) throw new Error(`create user ${handle}: ${created.status} ${created.text}`);
-    const login = await raw("POST", `${this.base}/api/collections/users/auth-with-password`, { body: { identity: email, password } });
-    if (login.status !== 200) throw new Error(`login ${handle}: ${login.status} ${login.text}`);
-    return { id: created.json.id, email, handle, role, password, token: login.json.token };
+    const invited = await this.page("POST", `/companies/${this.tenant}/invites`, this.owner, { email: "", role: "creator" });
+    const path = invited.text.match(/\/invites\/[\w-]{22}(?=")/)?.[0];
+    if (invited.status !== 200 || !path) throw new Error(`invite ${handle}: ${invited.status} ${invited.text}`);
+    const token = await this.signIn(this.megamind("login-link", email));
+    const accepted = await this.page("POST", path, token);
+    if (accepted.status !== 303) throw new Error(`accept ${handle}: ${accepted.status} ${accepted.text}`);
+    const db = new Database(join(this.data, "data.db"), { readonly: true });
+    const { id } = db.query("SELECT id FROM users WHERE email = ?").get(email) as { id: string };
+    db.close();
+    if (role !== "user") this.admin("UPDATE users SET role = ? WHERE id = ?", role, id);
+    return { id, email, handle, role, token };
   }
 
-  // The device chooses its bearer and sends only the hash; the owner approves
-  // the user code with their own PocketBase token; the device polls.
+  // The device chooses its bearer and sends only the hash; the person approves
+  // the user code in their browser; the device polls.
   async enroll(user: User, label: string): Promise<{ device: Device; start: any; approve: any; poll: any }> {
     const bearer = randomBytes(32).toString("base64url");
     const forwardedFor = `198.51.100.${forwardedCounter++}`;
@@ -192,8 +219,9 @@ export class Device {
 async function raw(method: string, url: string, opts: { bearer?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<Reply> {
   const headers: Record<string, string> = { ...(opts.headers ?? {}) };
   if (opts.body !== undefined && !(opts.body instanceof FormData) && !(opts.body instanceof URLSearchParams)) headers["Content-Type"] = "application/json";
-  if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
-  const res = await fetch(url, { method, headers, body: opts.body === undefined || opts.body instanceof FormData || opts.body instanceof URLSearchParams ? opts.body : JSON.stringify(opts.body) });
+  if (opts.bearer?.startsWith(sessionCookie)) headers.Cookie = opts.bearer;
+  else if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
+  const res = await fetch(url, { method, headers, redirect: "manual", body: opts.body === undefined || opts.body instanceof FormData || opts.body instanceof URLSearchParams ? opts.body : JSON.stringify(opts.body) });
   const text = await res.text();
   let json: any = undefined;
   try {

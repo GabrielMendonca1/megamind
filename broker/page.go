@@ -11,10 +11,10 @@ import (
 	"time"
 )
 
-// The broker's browser pages (connector link, errors) use the site's look.
-// web/site holds verbatim copies of control/web files (web/sync.sh refreshes
+// The broker's browser pages (connector link, errors) use the server's look.
+// web/site holds verbatim copies of server/internal/account/web files (web/sync.sh refreshes
 // them; TestWebMatchesSite fails when they drift): the broker is its own Go
-// module and go:embed cannot reach ../control.
+// module and go:embed cannot reach ../server.
 //
 //go:embed web/site/layout.html web/site/assets/* web/vinculo.html web/vinculo.css
 var webFiles embed.FS

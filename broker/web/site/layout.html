@@ -15,50 +15,19 @@
 <meta name="description" content="{{if eq . "Entrar"}}Entre no Megamind com o código de acesso enviado ao seu e-mail.{{else}}Gerencie sua conta e o acesso às equipes no Megamind.{{end}}">
 </head><body>{{template "nav" .}}{{end}}
 
-{{define "public"}}{{template "head" .Title}}
-<meta name="description" content="{{.Description}}">
-<link rel="canonical" href="{{.Issuer}}{{.Path}}">
-<meta property="og:type" content="website">
-<meta property="og:title" content="{{.Title}} · Megamind">
-<meta property="og:description" content="{{.Description}}">
-<meta property="og:url" content="{{.Issuer}}{{.Path}}">
-<meta property="og:image" content="{{.Issuer}}/assets/spectrum.png">
-<meta name="twitter:card" content="summary_large_image">
-{{if eq .Path "/"}}<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Megamind","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows","url":{{.Issuer}}}</script>{{end}}
-</head>
-{{if eq .Path "/"}}<body class="poster">{{template "nav" "home"}}
-{{else}}<body>{{template "nav" .Title}}{{end}}{{end}}
-
 {{define "nav"}}
 <a href="#main" class="skip">Ir para o conteúdo</a>
 <header class="bar">
   <nav aria-label="Principal">
-    <a class="brand" href="/" {{if eq . "home"}}aria-current="page"{{end}}>
+    <a class="brand" href="/app">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="/assets/fila-branca.svg">
         <img src="/assets/fila.svg?v=2" alt="" width="32" height="32">
       </picture>Megamind
     </a>
-    {{if eq . "home"}}
-      <button class="about" popovertarget="about">Sobre {{template "icon" "plus"}}</button>
-      <a href="/docs" class="manual"><span>Documentação</span><span>Guia</span> {{template "icon" "arrow"}}</a>
-    {{else}}
-      <div class="tools">
-        <a href="/docs" aria-label="Documentação" {{if eq . "Primeiros passos"}}aria-current="page"{{end}}>{{template "icon" "book"}}<span>Documentação</span></a>
-        {{if ne . "Entrar"}}<a href="/baixar" aria-label="Baixar" {{if eq . "Baixar"}}aria-current="page"{{end}}>{{template "icon" "download"}}<span>Baixar</span></a>{{end}}
-      </div>
-      {{if eq . "Meu Megamind"}}<button class="account" popovertarget="account" aria-label="Minha conta">{{template "icon" "user"}}<span>Conta</span> {{template "icon" "down"}}</button>
-      {{else if eq . "Entrar"}}<a class="nav-app" href="/baixar">Baixar {{template "icon" "download"}}</a>
-      {{else}}<a class="nav-app" href="/app">{{if eq . "Pessoas"}}Conta{{else}}Entrar{{end}} {{template "icon" "right"}}</a>{{end}}
-    {{end}}
+    {{if eq . "Meu Megamind"}}<button class="account" popovertarget="account" aria-label="Minha conta">{{template "icon" "user"}}<span>Conta</span> {{template "icon" "down"}}</button>
+    {{else if ne . "Entrar"}}<a class="nav-app" href="/app">Conta {{template "icon" "right"}}</a>{{end}}
   </nav>
-  {{if eq . "home"}}
-  <div id="about" popover>
-    {{template "print" "sundial"}}
-    <p>No Megamind, você pode delegar uma tarefa a um colega ou a um agente de IA. A conversa e a resposta ficam no mesmo espaço.</p>
-    <button popovertarget="about" popovertargetaction="hide" aria-label="Fechar">{{template "icon" "plus"}}</button>
-  </div>
-  {{end}}
 </header>
 {{end}}
 
@@ -77,8 +46,6 @@
 {{define "footer"}}
 <footer>
   <a href="https://github.com/GabrielMendonca1/megamind">GitHub {{template "icon" "arrow"}}</a>
-  <a href="/docs#agente">Conectar agente</a>
-  <a href="/docs#hospedar">Hospedar o Megamind</a>
 </footer>
 {{end}}
 

@@ -38,8 +38,8 @@ beforeAll(async () => {
   clientId = reg.json.client_id;
   authorize = "/oauth/authorize?" + new URLSearchParams({ client_id: clientId, redirect_uri: callback, response_type: "code", state: "operator-contract", code_challenge_method: "S256", code_challenge: createHash("sha256").update(verifier).digest("base64url"), scope:"megamind open close speak read attach" });
   const ordinary = await approve(owner.token, "");
-  expect(ordinary.status).toBe(200);
-  const code = new URL(ordinary.json.redirect_uri).searchParams.get("code")!;
+  expect(ordinary.status).toBe(303);
+  const code = new URL(ordinary.headers.get("location")!).searchParams.get("code")!;
   const tokens = await hub.api("POST","/oauth/token",{body:form({grant_type:"authorization_code",client_id:clientId,redirect_uri:callback,code,code_verifier:verifier})});
   expect(tokens.status).toBe(200);
   duet = new Device(hub,owner,"oauth",tokens.json.access_token);
@@ -52,14 +52,14 @@ afterAll(async () => { await hub?.stop(); });
 
 test("operator grants are unchecked by default and only human consent creates them; Pi can revoke", async () => {
   expect((await hub.api("GET",grantPath,{bearer:pi.bearer})).json.items).toEqual([]);
-  expect((await hub.api("GET",authorize)).text.match(/type="checkbox"/g)).toHaveLength(5);
+  expect((await hub.api("GET",authorize,{bearer:owner.token})).text.match(/type="checkbox"/g)).toHaveLength(5);
   expect((await approve(pi.bearer,"open")).status).toBe(401);
   expect((await approve(duet.bearer,"open")).status).toBe(401);
   expect([404,405]).toContain((await hub.api("POST",grantPath,{bearer:pi.bearer,body:{oauth_client_id:clientId,scopes:["open"]}})).status);
   await failure(duet,"start_session",open,"scope_missing",connector);
   const tools = async () => (await duet.rpc("tools/list")).json.result.tools.map((t:any) => t.name);
   expect(await tools()).not.toContain("start_session");
-  expect((await approve(owner.token,"open")).status).toBe(200);
+  expect((await approve(owner.token,"open")).status).toBe(303);
   expect(await tools()).toContain("start_session");
   expect(await tools()).not.toContain("stop_session");
   const [grant] = (await hub.api("GET",grantPath,{bearer:pi.bearer})).json.items;
@@ -67,10 +67,10 @@ test("operator grants are unchecked by default and only human consent creates th
   expect((await hub.api("DELETE",`${grantPath}/${grant.id}`,{bearer:other.bearer})).status).toBe(404);
   expect((await hub.api("DELETE",`${grantPath}/${grant.id}`,{bearer:pi.bearer})).status).toBe(204);
   await failure(duet,"start_session",open,"scope_missing",connector);
-  expect((await approve(owner.token,"open")).status).toBe(200);
+  expect((await approve(owner.token,"open")).status).toBe(303);
   await hub.expireOperatorGrant(grant.id);
   await failure(duet,"start_session",open,"scope_missing",connector);
-  expect((await approve(owner.token,"open close speak read attach")).status).toBe(200);
+  expect((await approve(owner.token,"open close speak read attach")).status).toBe(303);
   expect(await tools()).toEqual(expect.arrayContaining(["start_session","steer_session","stop_session"]));
 });
 
