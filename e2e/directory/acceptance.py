@@ -127,6 +127,35 @@ class Team(g.G):
         rows = self.site_api(self.ana.browser, self.ana.token, 'GET', '/me/companies')
         require([(r['slug'], r['name'], r['role']) for r in rows] == [(CO, 'Acme', 'owner')], f'owner companies {rows}')
 
+    def comes_back(self):
+        """Without e-mail: the owner sets a password and signs in with it elsewhere."""
+        origin = {'Origin': self.site}
+        password = secrets.token_urlsafe(12)
+        self.ana.browser.request('POST', self.site + '/app/password', 303, form={'password': password}, headers=origin)
+        phone = self.client()
+        phone.request('POST', self.site + '/login/password', 400, form={'email': ANA, 'password': password + 'x'}, headers=origin)
+        phone.request('POST', self.site + '/login/password', 303, form={'email': ANA, 'password': password}, headers=origin)
+        require('Acme' in phone.request('GET', self.site + '/app')[2], 'the password signs in to another account')
+        require(not self.smtp.mails, 'coming back needed an e-mail')
+
+    def offers_mm(self):
+        """The operator puts a release in the data folder; anybody installs from this address."""
+        release = self.data / 'mm' / '0.5.0'
+        release.mkdir(parents=True)
+        (self.data / 'mm' / 'latest').write_text('0.5.0\n')
+        files = {name: secrets.token_bytes(1 << 20) for name in ('SHA256SUMS', 'SHA256SUMS.sig', 'mm-darwin-arm64')}
+        for name, body in files.items():
+            (release / name).write_bytes(body)
+        visitor = self.client()
+        for name in ('install.sh', 'install.ps1'):
+            script = visitor.request('GET', f'{self.site}/{name}')[2]
+            require(self.site in script and not re.search(r'https?://[\w.-]*(ogtecnologia|github)', script), f'{name} names another server')
+        require(visitor.request('GET', self.site + '/mm/latest')[2] == '0.5.0\n', 'latest version')
+        for name, body in files.items():
+            with visitor.request('GET', f'{self.site}/mm/0.5.0/{name}', stream=True, timeout=20) as reply:
+                require(reply.read() == body, f'{name} is not the published file')
+        require('install.sh | sh' in visitor.request('GET', self.site + '/login')[2], 'the login page does not say how to install mm')
+
     def invite_bob(self):
         page = self.ana.browser.request('POST', f'{self.site}/companies/{CO}/invites', form={'email': BOB, 'role': 'creator'},
                                         headers={'Origin': self.site})[2]
@@ -213,6 +242,8 @@ class Team(g.G):
 
 STEPS = [
     ('one server, empty data; one command makes the company and its owner, who signs in without e-mail', Team.boot_team),
+    ('the owner sets a password and signs in with it on another device', Team.comes_back),
+    ('mm is installed from the server itself', Team.offers_mm),
     ('the owner invites a second person by e-mail', Team.invite_bob),
     ('two mm daemons sign in by the server address', Team.sign_in_computers),
     ('a message and a question, each way', Team.talk),

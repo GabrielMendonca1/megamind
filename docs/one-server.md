@@ -9,11 +9,13 @@ Three things stay separate:
    sessions, projects, the MCP endpoints.
 2. **`mm`** (`node/`): the program on each computer. It signs in to a server by
    its address: `mm login https://megamind.acme.com`.
-3. **Our website** (`website/`): marketing, guide, downloads. Static files. The
-   product never needs it.
+3. **Our website** (`website/`): marketing, guide, Desktop downloads. Static
+   files. The product never needs it.
 
-Not done yet, on purpose: folding `broker/` in, moving mm updates off our
-domain, simplifying `mm`, Space roles.
+Not done yet, on purpose: folding `broker/` in; mm updating from the server it
+is signed in to (it still asks our domain, `node/internal/update/manifest.go`);
+one computer signed in to several servers at once (mm keeps one address);
+simplifying `mm`; Space roles.
 
 ## Shape
 
@@ -29,7 +31,8 @@ domain, simplifying `mm`, Space roles.
                └──────────────────────────────────────────────┘
 ```
 
-- `/api/<company>/…` goes to that company. Everything else is the server.
+- `/api/<company>/…` and `/companies/<company>/devices` go to that company.
+  Everything else is the server.
 - `data/server.key` is a random secret made at the first start. Sign-in code
   hashes, invite links and the ID token key are derived from it. Nobody
   generates keys by hand. Back up the whole `data/` directory together.
@@ -91,8 +94,11 @@ the same request.
   and opening a company revokes devices older than it.
 - Lock order is always `server.db`, then the company. A company only ever reads
   `server.db`.
+- The operator's page (`megamind admin`) writes to a company's file from another
+  process. Transactions take the write lock when they begin, so both wait for
+  their turn.
 
-## First owner, with or without e-mail
+## Signing in, with or without e-mail
 
 ```
 megamind company add acme --name "Acme" --owner ana@acme.com
@@ -101,10 +107,26 @@ megamind company add acme --name "Acme" --owner ana@acme.com
 creates the company and the owner's account, and prints a one-time sign-in link
 (15 minutes, one use, opened with a button so a link scanner cannot spend it).
 It works while the server runs. `megamind login-link <email>` prints another
-one for any person, which is how a server without SMTP signs people in. With
-SMTP or Resend configured, people sign in with a code sent by e-mail.
+one for any person.
+
+After that a person signs in with:
+
+- **a code by e-mail**, when SMTP or Resend is configured;
+- **a password**, if they set one on their account page. It is optional and is
+  how people come back to a server without e-mail. There is no reset page:
+  whoever forgot it signs in with a code or a link and sets another;
+- **a link** from the operator.
 
 Only someone with a shell on the server can create a company.
+
+## Installing `mm`
+
+A server offers `/install.sh`, `/install.ps1`, `/mm/latest` and
+`/mm/<version>/<file>` to its team, signed out, at its own address. The release
+files come from a folder the operator fills (`docs/mm-releases.md`). With files
+there, the installers name only that server: they download from it and leave mm
+pointed at it. Without files, they are the official ones. The installers check
+our signature either way.
 
 ## What each part of `control/` became
 
@@ -119,7 +141,7 @@ Only someone with a shell on the server can create a company.
 | `GET /api/me`, `GET /api/me/companies` | moved | `sync_state` is gone: there is nothing to wait for. |
 | `POST /api/hubs/{slug}/exchange-assertion` | replaced by `POST /api/me/companies/{slug}/devices` | One call registers a computer. The old pair is in `compat.go`. |
 | `/api/companies/{slug}/members…`, `/invites…`, `/api/invites/{code}/accept` | moved | |
-| `POST /api/companies/{slug}/external`, `GET …/jobs/{id}` | deleted | They registered a second service. `megamind company add` creates a company. |
+| `POST /api/companies/{slug}/external`, `GET …/jobs/{id}` | replaced by `megamind company add` | They registered a second service. |
 | `DELETE /api/companies/{slug}` | moved, answers at once | No remote hub to wait for. Files stay on disk for the operator. |
 | `/companies/{slug}` and its member and invite forms, `/invites/{code}`, `/app/invites/{id}`, `/app` | moved | |
 | `POST /companies/{slug}/members/{account}/sync` | deleted | Retried a push that no longer exists. |
@@ -128,9 +150,9 @@ Only someone with a shell on the server can create a company.
 | `/companies/{slug}/github/…`, `/github/oauth/callback`, `/github/setup`, `/github/webhook` | moved | The company asks the server for a token when it needs one, instead of receiving pushes. |
 | `POST /webhooks/resend` | moved | Delivery status of invite e-mails. |
 | `GET /` when signed out | redirects to `/login` | The poster is marketing. |
+| `/install.sh`, `/install.ps1`, `/mm/latest`, `/mm/{version}/{file}` | moved | A team installs mm from its own server. |
 | `GET /docs`, `/baixar`, `/robots.txt`, `/sitemap.xml` | website | |
 | `/baixar/{mode}/megamind.{sh,ps1}`, `/baixar/instalador/…` | website | |
-| `/install.sh`, `/install.ps1`, `/mm/latest`, `/mm/{version}/{file}` | website | |
 | `/app-releases/…` | website | |
 
 ### Tables
@@ -148,38 +170,45 @@ Only someone with a shell on the server can create a company.
 | `github_refresh` | deleted: tokens are fetched when needed |
 | `jobs`, `deliveries`, `logout_clock`, `hub_replacements`, `account_sessions` | deleted: queues and clocks of the push protocol |
 | `legacy_link_reviews`, `legacy_link_audit` | deleted |
-| `onboarding_events` | deleted, see below |
-| new `login_links` | one-time sign-in links |
+| `onboarding_events` | `server.db`, same columns |
+| new `login_links`, `passwords` | one-time sign-in links; optional passwords (bcrypt) |
+| new `old_mm_assertions` | belongs to `compat.go`, goes with it |
 
 ### Features
 
 | Feature | Now | Why |
 |---|---|---|
 | Accounts, e-mail codes, attempt and rate limits | moved | |
-| Two signing keys, retired keys directory | deleted | One generated `server.key`. ID tokens are checked once, seconds after they are issued. |
-| `CONTROL_FOUNDERS`, limit of three companies | deleted | Only the operator creates companies. |
+| Two signing keys, retired keys directory, rotation by hand | one generated `server.key`; `megamind rotate-key` | The second key signed pushes to hubs. The old public key stays published for 7 days, as before. |
+| `CONTROL_FOUNDERS`, limit of three companies | replaced by `megamind company add` | Only the operator creates companies. |
 | Invite e-mail queue with bounded retries | moved | |
 | SMTP and Resend transports, refusal of capture servers on a public address | moved | |
 | `CONTROL_REQUIRE_PRODUCTION_SMTP` | deleted | The default already refuses capture servers on a public address. |
-| Outbound onboarding webhook (`ONBOARDING_HOOK_*`) | deleted | Optional, one company per instance, and not set in our production. |
+| Outbound onboarding webhook (`ONBOARDING_HOOK_*`) | moved | Same settings, events and signature. |
 | Member push, reconcile, clock-skew retry, registration, replacement, deregistration | deleted | One process. |
-| SSRF guard for hub addresses | deleted with the only code that called user-given addresses | |
+| SSRF guard for hub addresses | kept for the webhook | Nobody gives the server an address any more, except the operator. |
 | Personal area | moved | |
 | GitHub connection | moved | |
-| Setup scripts, native installers, mm and desktop downloads | website | |
+| mm installers and releases | moved | |
+| Setup scripts, native installers, Desktop downloads | website | They install the Desktop and the Agent too, which are not part of the server. |
 
 ## What the server's own login became
 
 | Before (hub) | Now | Why |
 |---|---|---|
-| Password login, forgot and reset password pages | deleted | People have one login. |
-| Hub e-mail code login (`auth_email_code.go`) | deleted | `control/`'s was stricter (10 tries per code, limits per e-mail and per address). |
+| Password login | moved to the account | One login for every company. |
+| Forgot and reset password pages | replaced: sign in with a code or a link, then set another | Both proved the same thing, control of the mailbox. |
+| Hub e-mail code login (`auth_email_code.go`) | merged with `control/`'s | `control/`'s was stricter (10 tries per code, limits per e-mail and per address). |
 | Hub as a client of the site (`auth_oidc.go`) | deleted | Same process. |
 | Browser session as a token in `localStorage` | the `__Host-mm_session` cookie | One session for every page. |
-| PocketBase's own API (`/api/collections`, `/api/realtime`, `/_/` admin) | not served | It was a second way in, guarded by a separate set of hooks. Users come from memberships, settings from the environment. |
+| Pages `/devices` and `/devices/approve` | `/companies/<slug>/devices` | Same content: computers, their sessions, codes. A link may carry `?code=`. |
+| PocketBase's admin page (`/_/`) | `megamind admin <slug>`, on the server's own computer | It was already blocked on the public proxy. Here the operator edits records (a read-only member, a GitHub login), reads logs and makes backups. The password lasts as long as the command. |
+| PocketBase's API for members (`/api/collections`, `/api/realtime`) | not served | Only the hub's own pages used it. It was a second way in, guarded by a separate set of hooks. |
+| Re-import of a project catalog (`POST /projects/sync`) | a catalog fills a new company once | It replaced the whole list, and was off wherever companies own their projects (`PROJECTS_V1`: both pilots and self-hosting). |
 | Device code enrollment | kept | Used by clients without a browser. Approval page: `/companies/<slug>/devices`. |
 | MCP OAuth for connectors | kept, per company | |
 | `MEGAMIND_ACCOUNT_LOGIN`, `MEMBER_GATE`, `DIRECTORY_*`, `REGISTRATION_*`, `DEVICE_PREFS`, `INBOX_OPEN_V2`, `PROJECTS_V1` | deleted | Each was a step of the move to the site, or implied by it. All are on. |
+| The latch that made every member an operator of the company's machines | `VM_MEMBERS=1` | The latch also turned on the member check, which is now always on. This part widens who can log in to a machine, so the operator chooses. Off in both pilots. |
 | `MEGAMIND_TENANT`, `API_PREFIX`, `DOMAIN`, `PUBLIC_URL`, `APP_URL` | deleted | The slug and name come from `server.db`, the address from `MEGAMIND_URL`. |
 
 A setting can still differ per company: `<COMPANY>_GITHUB_TOKEN` wins over
@@ -202,24 +231,30 @@ a second company, needs these before it has updated itself.
 The new mm registers only through the new route. It must not be published to
 partners before the pilots run this server.
 
+What an old client cannot do here: open a hub's own web pages by their old
+address (`/`, `/devices`, `/devices/approve` of the hub), or read PocketBase
+collections with a person's token. mm 0.5.0 and the current Desktop do neither;
+the first Desktop (Electron) did both.
+
 ## The website
 
 `website/` is a small Go program that writes a folder of static files:
 
 ```
-go run . -site https://megamind.example -mm /srv/mm -app /srv/app -out dist
+go run . -site https://megamind.example -app /srv/app -out dist
 ```
 
-It renders the pages and setup scripts, checks every download against its
-manifest, and links the release files into place. `website/Caddyfile` serves
-the folder and holds the headers and the one redirect. Publishing a release is:
-copy the files, run the command, done. A download that fails its check is left
-out, as before.
+It renders the pages and setup scripts, checks every Desktop download against
+its manifest, and copies the release files into place. `website/Caddyfile`
+serves the folder and holds the headers and the one redirect. Publishing a
+Desktop release is: copy the files, run the command, done. A download that
+fails its check is left out, as before.
 
 On our domain the website and the cloud server share one address, because
-released mm and desktop apps already look there. Caddy sends the website's
-paths to the folder and everything else to the server. Self-hosted servers have
-no website.
+released mm and Desktop apps already look there. Caddy sends the website's
+paths to the folder and everything else, with mm's installers and releases, to
+the server. A self-hosted server has no website; a team that wants the setup
+scripts and Desktop downloads at its own address can publish one with `-site`.
 
 ## Moving the pilots (design only)
 
@@ -227,7 +262,9 @@ Today: one site database and two hub databases (`arca`, `omni`).
 
 1. Stop the three services. Copy the databases.
 2. Site → `server.db`: copy the tables marked "same columns", and `accounts`,
-   `companies` (the active ones) and `memberships`. Refresh tokens keep working,
+   `companies` (the active ones) and `memberships`. Where a person signed in to
+   a hub with a password, copy its bcrypt hash from the hub's `users` to
+   `passwords`. Refresh tokens keep working,
    so nobody signs in again. Unsent invite e-mails must be reissued, because
    their links came from the old key; links already sent keep working.
 3. Each hub's data directory → `data/companies/<slug>/`. The new migrations run

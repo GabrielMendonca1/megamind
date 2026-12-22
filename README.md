@@ -9,7 +9,7 @@ Created and architected by **Gabriel Mendonça**.
 
 - **One server (`server/`):** one Go program with accounts and companies, each company in its own SQLite file. Self-hosting is running that program; our cloud runs the same one.
 - **One local daemon per machine (`mm`):** OS keychain vault, project-to-folder routing, local MCP server (with `list_spaces`, `space_read`, `list_sessions`), Amendment 10 live deliveries, and loopback API for desktop apps.
-- **One account per server:** `mm login <address>` is the only place to sign in, and `mm switch` changes between accounts, also of different servers; companies, devices, the personal area and integrations come from it, and `mm` shows it in one line with the next step. See [docs/conta.md](docs/conta.md).
+- **One account per server:** `mm login <address>` is the only place to sign in; companies, devices, the personal area and integrations come from it, and `mm` shows it in one line with the next step. See [docs/conta.md](docs/conta.md).
 - **Interoperable with any AI:** works with **Agent** (recommended), Claude Code, Claude Desktop, Codex, and MCP/OAuth clients.
 - **Safe by default:** AI API keys never leave your machine, server-side secret scanning blocks credential leaks, cross-company writes require confirmation, and SSH grants are temporary and audited.
 

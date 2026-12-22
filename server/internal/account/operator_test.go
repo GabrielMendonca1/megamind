@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,6 +95,12 @@ func TestOperatorAdminPage(t *testing.T) {
 		path := "/api/collections/users/records/" + items(out)[0].(map[string]any)["id"].(string)
 		if code, out := call("PATCH", path, auth, `{"handle":"acme"}`); code != 400 {
 			t.Fatalf("a reserved handle was accepted: %d %v", code, out)
+		}
+		if code, out := call("POST", "/api/backups", auth, `{"name":"before.zip"}`); code != 204 {
+			t.Fatalf("backup: %d %v", code, out)
+		}
+		if _, err := os.Stat(filepath.Join(f.s.companyDir("acme"), "backups", "before.zip")); err != nil {
+			t.Fatal(err)
 		}
 		if code, out := call("PATCH", path, auth, `{"role":"readonly","github_login":"ana-gh"}`); code != 200 || out["github_login"] != "ana-gh" {
 			t.Fatalf("update: %d %v", code, out)
