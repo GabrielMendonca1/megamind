@@ -795,25 +795,49 @@ func TestLoginSyncReportsCausePerCompany(t *testing.T) {
 	}
 }
 
-func TestReleaseDefaultSite(t *testing.T) {
-	layout := paths.New(t.TempDir())
-	e, err := New(Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), Hostname: "fixture"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := os.Getenv("MM_EXPECT_TEST_SITE") // set only by the production-ldflag test invocation
-	oidc, _, err := e.issuer()
-	if want == "" {
-		if !errors.Is(err, ErrNoSite) || e.Status().Site != "" {
-			t.Fatalf("dev/testing default site: %+v, %v", oidc, err)
+// mm knows no server by itself, released or not.
+func TestNoDefaultServer(t *testing.T) {
+	defer func(c string) { ReleaseChannel = c }(ReleaseChannel)
+	for _, ReleaseChannel = range []string{"", "testing", "production"} {
+		layout := paths.New(t.TempDir())
+		e, err := New(Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), Hostname: "fixture"})
+		if err != nil {
+			t.Fatal(err)
 		}
-	} else if err != nil || oidc.Issuer != want || e.Status().Site != want {
-		t.Fatalf("production default site: %+v, %v", oidc, err)
+		if _, _, err := e.StartLogin(context.Background(), false); !errors.Is(err, ErrNoSite) || !strings.Contains(err.Error(), "mm login <server address>") || e.Status().Site != "" {
+			t.Fatalf("%q build without a server: %v, site %q", ReleaseChannel, err, e.Status().Site)
+		}
+		if err := e.SetSite("https://override.example"); err != nil {
+			t.Fatal(err)
+		}
+		if o, _, err := e.issuer(); err != nil || o.Issuer != "https://override.example" {
+			t.Fatalf("configured override: %+v, %v", o, err)
+		}
 	}
-	if err := e.SetSite("https://override.example"); err != nil {
-		t.Fatal(err)
-	}
-	if o, _, err := e.issuer(); err != nil || o.Issuer != "https://override.example" {
-		t.Fatalf("configured override: %+v, %v", o, err)
+}
+
+// The server a person signed in to is in mm's state. A later start needs no
+// address, and another configured one does not take the account away.
+// e2e/directory/upgrade.sh does this with the state a real mm 0.5.0 wrote.
+func TestSignedInStaysOnItsServer(t *testing.T) {
+	site := newSite(t)
+	site.Members[accA] = []string{"lumen"}
+	h := newHarness(t, site, accA)
+	h.login()
+	layout := paths.New(h.root)
+	for _, configured := range []string{"", "https://other.example"} {
+		e, err := New(Options{Layout: layout, Vault: h.vault, HTTP: site.Client(), Site: configured, Hostname: "test-host", Logf: t.Logf})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st := e.Status(); st.Site != site.URL || !st.SignedIn {
+			t.Fatalf("configured %q: %+v", configured, st)
+		}
+		if _, err := e.accessToken(context.Background(), accA); err != nil {
+			t.Fatalf("configured %q: %v", configured, err)
+		}
+		if err := e.SetSite("https://third.example"); err == nil || !strings.Contains(err.Error(), "run mm logout before") {
+			t.Fatalf("moved a signed-in account to another server: %v", err)
+		}
 	}
 }

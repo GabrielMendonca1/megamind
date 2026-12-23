@@ -1,6 +1,6 @@
 # Our domain: the website's folder and the server behind one address. Released
-# Desktop versions already look for their updates here. mm's installers and
-# releases (/install.*, /mm/*) come from the server.
+# Desktop versions already look for their updates here. /install.* and /mm/*
+# come from the server (docs/mm-releases.md).
 #
 #   MEGAMIND_DOMAIN   the domain
 #   WEBSITE_DIR       the folder written by this program
@@ -24,7 +24,7 @@
 	@version path_regexp ^/app-releases/app/v?[0-9]+\.[^/]*/[^/]+$
 	header @version Cache-Control "public, max-age=31536000, immutable"
 
-	@text path /baixar/*/megamind.sh /baixar/*/megamind.ps1 /app-releases/app/install.ps1
+	@text path /baixar/*/megamind.sh /baixar/*/megamind.ps1 /baixar/mm/* /app-releases/app/install.ps1
 	header @text Content-Type "text/plain; charset=utf-8"
 	header /app-releases/app/install.sh Content-Type "text/x-shellscript; charset=utf-8"
 	@markdown path_regexp ^/app-releases/app/.*\.md$

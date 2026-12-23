@@ -16,7 +16,7 @@ import (
 // What node/release.sh produces is what mm's updater accepts. CI runs it
 // (MM_TEST_RELEASE_SCRIPT=1, it builds four binaries); with
 // MM_VERIFY_RELEASE_DIR and MM_VERIFY_RELEASE_KEY it checks a real release
-// directory against its public key instead (the release job of mm.yml).
+// directory against its public key instead (release.yml).
 func TestReleaseScriptOutputVerifies(t *testing.T) {
 	dir, keyPath := os.Getenv("MM_VERIFY_RELEASE_DIR"), os.Getenv("MM_VERIFY_RELEASE_KEY")
 	var key *rsa.PublicKey
@@ -67,7 +67,7 @@ func TestReleaseScriptOutputVerifies(t *testing.T) {
 		t.Fatalf("manifest %s %s in %s", m.Version, m.Channel, dir)
 	}
 	for _, target := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"windows", "amd64"}, {"windows", "arm64"}} {
-		r, err := m.Offer("https://site.test", m.Version, channel, "0.0.1", Asset(target[0], target[1]))
+		r, err := m.Offer(m.Version, channel, "0.0.1", Asset(target[0], target[1]))
 		if err != nil {
 			t.Fatalf("%v: %v", target, err)
 		}

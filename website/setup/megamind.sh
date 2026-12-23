@@ -14,6 +14,7 @@ site='@SITE@'
 mode='@MODE@'
 mm_min='@MM_MIN@'
 mm_sha='@MM_SHA@'
+mm_releases='@MM_RELEASES@'
 agent_tag='@AGENT_TAG@'
 agent_sha='@AGENT_SHA@'
 agent_repo='GabrielMendonca1/agent'
@@ -475,12 +476,12 @@ if [[ -z $check ]]; then
     # Resolva latest uma vez. O bootstrap exige manifesto assinado para
     # a versão escolhida; nem rollback do feed nem MM_VERSION herdada
     # podem rebaixar uma instalação (inclusive de outra arquitetura).
-    if ! curl -qfsS --proto '=https' --retry 2 --max-time 120 --max-filesize 128 "$site/mm/latest" -o "$work/latest.txt"; then
+    if ! curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 128 "$mm_releases/latest/download/latest" -o "$work/latest.txt"; then
       finish error download_failed retry true 'Não foi possível consultar a versão do mm.'
     fi
     candidate=$(<"$work/latest.txt")
     ver_ge "$candidate" "$mm_min" || finish error mm_outdated retry true "A versão publicada do mm não atende ao mínimo $mm_min."
-    fetch mm "$site/install.sh" "$mm_sha" sh
+    fetch mm "$site/baixar/mm/install.sh" "$mm_sha" sh
     inspect_mm
     if [[ $mm_state != "$was" ]] || { [[ $was == outdated ]] && ! ver_ge "$candidate" "$mm_version"; }; then
       finish error verify_failed retry true 'O mm mudou ou é mais recente que o pacote disponível. A instalação foi preservada.'

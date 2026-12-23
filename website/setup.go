@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Pin both bootstrap files of the same Agent release. Each bootstrap in turn
 // verifies the signed manifest and payload. Never execute a moving latest URL.
@@ -17,7 +20,7 @@ var bootstrapHash = map[string]string{
 }
 
 // First mm with the sync and doctor commands the assistant uses. The mm
-// bootstrap installs the site's current release; anything older is updated.
+// bootstrap installs the current release; anything older is updated.
 const mmMinimum = "0.3.7"
 
 // Desktop platform per assistant: only Apple Silicon and Windows x64.
@@ -25,9 +28,17 @@ var platforms = map[string]string{"sh": "macos-aarch64", "ps1": "windows-x86_64"
 
 var modes = []string{"completo", "terminal", "agente"}
 
-// setup writes /baixar/<mode>/megamind.<ext> and the native installers.
+// setup writes /baixar/<mode>/megamind.<ext>, the mm installer they run and the
+// native installers.
 func (s site) setup(desktops map[string]desktop) error {
 	for ext := range platforms {
+		mm, err := s.mmInstaller(ext)
+		if err != nil {
+			return err
+		}
+		if err := s.write("baixar/mm/install."+ext, mm); err != nil {
+			return err
+		}
 		for _, mode := range modes {
 			body, err := s.assistant(mode, ext, desktops)
 			if err != nil {
@@ -44,15 +55,15 @@ func (s site) setup(desktops map[string]desktop) error {
 	return nil
 }
 
-// officialSite is what the mm installers name. A server that offers mm releases
-// serves them with its own address instead.
-const officialSite = "https://megamind.ogtecnologia.com.br"
+// mmReleases is the line of the mm installers that names the project's releases.
+var mmReleases = regexp.MustCompile(`'(https://[^'\n]*)' # MM_RELEASES`)
 
-// mmInstaller is /install.<ext> as the server of this site serves it. The setup
-// scripts run it only if it has this digest.
+// mmInstaller is mm's installer for this site's server: it downloads from the
+// project's releases, whatever the server offers itself. The setup scripts run
+// it only if it has this digest.
 func (s site) mmInstaller(ext string) (string, error) {
 	b, err := files.ReadFile("mm-install/install." + ext)
-	return strings.ReplaceAll(string(b), officialSite, s.origin), err
+	return strings.Replace(string(b), "'' # MM_SERVER", "'"+s.origin+"' # MM_SERVER", 1), err
 }
 
 // assistant is the setup script of a mode; "" when its Desktop is missing.
@@ -75,7 +86,7 @@ func (s site) assistant(mode, ext string, desktops map[string]desktop) (string, 
 	}
 	return strings.NewReplacer(
 		"@SITE@", s.origin, "@MODE@", mode,
-		"@MM_SHA@", hash(mm), "@MM_MIN@", mmMinimum,
+		"@MM_SHA@", hash(mm), "@MM_MIN@", mmMinimum, "@MM_RELEASES@", mmReleases.FindStringSubmatch(mm)[1],
 		"@AGENT_TAG@", agentRelease, "@AGENT_SHA@", bootstrapHash[ext],
 		"@DESKTOP_URL@", d.URL, "@DESKTOP_SHA@", d.SHA, "@DESKTOP_VERSION@", d.Version,
 	).Replace(string(script)), nil

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,7 +58,7 @@ func buildMM(t *testing.T, dir, version string) []byte {
 	return data
 }
 
-// A running daemon finds a newer signed release on the (fake) site, waits
+// A running daemon finds a newer signed release on the (fake) release page, waits
 // while a delivery is in flight, swaps the binary, restarts into the new
 // version and loses no message. Then a release that fails its health check
 // is rolled back and never installed again.
@@ -93,6 +94,10 @@ func TestSelfUpdateEndToEnd(t *testing.T) {
 	if err := os.WriteFile(key, rel.PublicKeyPEM(), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	ca := filepath.Join(work, "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rel.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	bin := filepath.Join(work, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -108,7 +113,7 @@ func TestSelfUpdateEndToEnd(t *testing.T) {
 	layout := paths.New(home)
 	env := append(os.Environ(),
 		"MEGAMIND_HOME="+home, "MEGAMIND_VAULT=file", "MEGAMIND_DIRECTORY_URL=",
-		"MEGAMIND_TEST_UPDATE_URL="+rel.URL, "MM_TEST_PUBLIC_KEY="+key, "MEGAMIND_TEST_UPDATE_EVERY=300ms",
+		"MEGAMIND_TEST_UPDATE_URL="+rel.Origin(), "MEGAMIND_TEST_CA="+ca, "MM_TEST_PUBLIC_KEY="+key, "MEGAMIND_TEST_UPDATE_EVERY=300ms",
 		"MEGAMIND_TEST_UPDATE_UNHEALTHY=1.0.2", "MEGAMIND_AUTO_UPDATE=")
 	logs := &syncBuffer{}
 	daemon := exec.Command(exe, "daemon")
@@ -235,10 +240,10 @@ func TestSelfUpdateEndToEnd(t *testing.T) {
 	if out, err := exec.Command(exe, "version").Output(); err != nil || strings.TrimSpace(string(out)) != "1.0.1" {
 		t.Fatalf("binary after rollback: %q %v", out, err)
 	}
-	downloads := rel.Gets("/mm/1.0.2/" + asset)
+	downloads := rel.Gets("1.0.2/" + asset)
 	time.Sleep(2 * time.Second)
-	if rel.Gets("/mm/1.0.2/"+asset) != downloads || downloads != 1 {
-		t.Fatalf("a version that failed was downloaded again: %d then %d", downloads, rel.Gets("/mm/1.0.2/"+asset))
+	if rel.Gets("1.0.2/"+asset) != downloads || downloads != 1 {
+		t.Fatalf("a version that failed was downloaded again: %d then %d", downloads, rel.Gets("1.0.2/"+asset))
 	}
 	if c, err := api.Dial(layout); err != nil || c.Endpoint.Version != "1.0.1" {
 		t.Fatalf("daemon after rollback: %+v %v", c, err)

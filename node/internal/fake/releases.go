@@ -16,20 +16,18 @@ import (
 	"sync"
 )
 
-// Releases is the site's mm release files (server/internal/account/releases.go):
-// /mm/latest and /mm/<version>/<file>, signed like node/release.sh does, with
-// a key made for the test. It is plain HTTP on 127.0.0.1, the only test
-// origin a testing build of mm accepts.
+// Releases answers like the releases of a GitHub repository: "latest" redirects
+// to the version, and every file to a second host. The files are signed like
+// node/release.sh does, with a key made for the test.
 type Releases struct {
 	*httptest.Server
-	Key *rsa.PrivateKey
+	Key  *rsa.PrivateKey
+	host *httptest.Server // where the files are
 
 	mu     sync.Mutex
 	latest string
 	files  map[string][]byte // "<version>/<name>"
 	gets   map[string]int
-	// MinMM is sent as Megamind-Min-Mm on every answer when set.
-	MinMM string
 }
 
 // NewReleases starts an empty release server.
@@ -39,22 +37,39 @@ func NewReleases() *Releases {
 		panic(err)
 	}
 	r := &Releases{Key: key, files: map[string][]byte{}, gets: map[string]int{}}
-	r.Server = httptest.NewServer(http.HandlerFunc(r.serve))
+	r.host = httptest.NewTLSServer(http.HandlerFunc(r.serve))
+	r.Server = httptest.NewTLSServer(http.HandlerFunc(r.redirect))
 	return r
+}
+
+// Origin is the releases address mm is given.
+func (r *Releases) Origin() string { return r.URL + "/releases" }
+
+// Close stops both hosts.
+func (r *Releases) Close() {
+	r.Server.Close()
+	r.host.Close()
+}
+
+func (r *Releases) redirect(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	latest := r.latest
+	r.mu.Unlock()
+	if name, ok := strings.CutPrefix(req.URL.Path, "/releases/latest/download/"); ok && latest != "" {
+		http.Redirect(w, req, r.Origin()+"/download/v"+latest+"/"+name, http.StatusFound)
+	} else if file, ok := strings.CutPrefix(req.URL.Path, "/releases/download/v"); ok {
+		http.Redirect(w, req, r.host.URL+"/"+file+"?sig=fixture", http.StatusFound)
+	} else {
+		http.NotFound(w, req)
+	}
 }
 
 func (r *Releases) serve(w http.ResponseWriter, req *http.Request) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.gets[req.URL.Path]++
-	if r.MinMM != "" {
-		w.Header().Set("Megamind-Min-Mm", r.MinMM)
-	}
-	if req.URL.Path == "/mm/latest" && r.latest != "" {
-		fmt.Fprintln(w, r.latest)
-		return
-	}
-	if data, ok := r.files[strings.TrimPrefix(req.URL.Path, "/mm/")]; ok && strings.HasPrefix(req.URL.Path, "/mm/") {
+	name := strings.TrimPrefix(req.URL.Path, "/")
+	r.gets[name]++
+	if data, ok := r.files[name]; ok {
 		_, _ = w.Write(data)
 		return
 	}
@@ -93,7 +108,7 @@ func Sign(key *rsa.PrivateKey, sums []byte) []byte {
 	return sig
 }
 
-// Publish stores a signed release and points /mm/latest at it.
+// Publish stores a signed release and makes it the latest.
 func (r *Releases) Publish(version, channel string, bins map[string][]byte) {
 	sums := Sums(version, channel, bins)
 	r.mu.Lock()
@@ -103,6 +118,7 @@ func (r *Releases) Publish(version, channel string, bins map[string][]byte) {
 	}
 	r.files[version+"/SHA256SUMS"] = sums
 	r.files[version+"/SHA256SUMS.sig"] = Sign(r.Key, sums)
+	r.files[version+"/latest"] = []byte(version + "\n")
 	r.latest = version
 }
 
@@ -113,14 +129,27 @@ func (r *Releases) Put(version, name string, data []byte) {
 	r.files[version+"/"+name] = data
 }
 
-// SetLatest points /mm/latest at version.
+// Alias publishes the files of an old release as version, the latest.
+func (r *Releases) Alias(version, old string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for name, data := range r.files {
+		if file, ok := strings.CutPrefix(name, old+"/"); ok {
+			r.files[version+"/"+file] = data
+		}
+	}
+	r.files[version+"/latest"] = []byte(version + "\n")
+	r.latest = version
+}
+
+// SetLatest makes version the latest.
 func (r *Releases) SetLatest(version string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.latest = version
 }
 
-// Gets counts requests for a path.
+// Gets counts downloads of "<version>/<name>".
 func (r *Releases) Gets(path string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

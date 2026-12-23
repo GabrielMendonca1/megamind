@@ -5,21 +5,29 @@ set -eu
 fail() { printf '%s\n' "mm: $*" >&2; exit 1; }
 [ "$(uname -s)" = Darwin ] || fail 'Instalador disponível apenas para macOS.'
 case $(uname -m) in arm64) arch=arm64;; x86_64) arch=amd64;; *) fail 'Arquitetura não suportada.';; esac
-site=https://megamind.ogtecnologia.com.br
-base=${MM_BASE_URL:-$site}
-base=${base%/}
-case "$base" in "$site") test_mode=0;; *)
-    printf '%s\n' "$base" | grep -Eq '^http://127\.0\.0\.1:[0-9]{1,5}$' || fail 'MM_BASE_URL deve ser o site oficial ou HTTP em 127.0.0.1.'
-    test_mode=1;;
-esac
+releases='https://github.com/GabrielMendonca1/megamind/releases' # MM_RELEASES
+# A Megamind server writes its address here in the copy it offers, and points
+# releases at itself when it has the files.
+server='' # MM_SERVER
+test_mode=0
+if [ -n "${MM_BASE_URL:-}" ]; then
+    printf '%s\n' "$MM_BASE_URL" | grep -Eq '^http://127\.0\.0\.1:[0-9]{1,5}$' || fail 'MM_BASE_URL serve só para testes: HTTP em 127.0.0.1.'
+    test_mode=1 releases=$MM_BASE_URL/mm
+fi
 work=$(mktemp -d)
 install_tmp= plist_tmp=
 trap 'rm -rf "$work"; [ -z "$install_tmp" ] || rm -f "$install_tmp"; [ -z "$plist_tmp" ] || rm -f "$plist_tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-fetch() { # Do not follow redirects, including when using a fixture key.
-    proto='=https'
-    [ "$test_mode" = 0 ] || proto='=http'
-    status=$(curl -q -fsS --noproxy '127.0.0.1' --proto "$proto" --tlsv1.2 --max-time 120 -o "$2" -w '%{http_code}' "$1") || fail 'Falha no download.'
+case "$releases" in
+    # GitHub answers with redirects to its file host. A Megamind server does not.
+    */releases) latest=$releases/latest/download/latest; files=$releases/download/v; redirects=3;;
+    *) latest=$releases/latest; files=$releases/; redirects=0;;
+esac
+fetch() {
+    set -- "$1" "$2" --proto '=https' --proto-redir '=https' --max-redirs "$redirects" --location
+    [ "$test_mode" = 0 ] || set -- "$1" "$2" --proto '=http' --noproxy 127.0.0.1
+    url=$1 out=$2; shift 2
+    status=$(curl -q -fsS "$@" --tlsv1.2 --max-time 120 --max-filesize 268435456 -o "$out" -w '%{http_code}' "$url") || fail 'Falha no download.'
     [ "$status" = 200 ] || fail 'Resposta inesperada no download.'
 }
 if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
@@ -39,11 +47,11 @@ kQ6pxEqkeBkWQle/rvm2uwqszb1LF+KcvqpohoTUw6prZN1XCSmSJoxZu1fPsG5O
 -----END PUBLIC KEY-----
 MM_PINNED_KEY
 fi
-if [ -n "${MM_VERSION:-}" ]; then version=$MM_VERSION; else fetch "$base/mm/latest" "$work/latest"; version=$(cat "$work/latest"); fi
+if [ -n "${MM_VERSION:-}" ]; then version=$MM_VERSION; else fetch "$latest" "$work/latest"; version=$(cat "$work/latest"); fi
 printf '%s\n' "$version" | grep -Eq '^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$' || fail 'Versão inválida.'
 case "$version" in *[!A-Za-z0-9.-]*) fail 'Versão inválida.';; esac
 name=mm-darwin-$arch
-for file in SHA256SUMS SHA256SUMS.sig "$name"; do fetch "$base/mm/$version/$file" "$work/$file"; done
+for file in SHA256SUMS SHA256SUMS.sig "$name"; do fetch "$files$version/$file" "$work/$file"; done
 openssl dgst -sha256 -verify "$work/key.pem" -signature "$work/SHA256SUMS.sig" "$work/SHA256SUMS" >/dev/null || fail 'Assinatura inválida ou chave pública não provisionada.'
 {
     IFS= read -r manifest_version && IFS= read -r channel
@@ -83,12 +91,12 @@ if [ "${MM_NO_AUTOSTART:-}" != 1 ]; then
     plist="$agents/$label.plist"
     plist_tmp=$(mktemp "$agents/.mm.XXXXXX")
     xml() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-    directory=$site
+    directory=$server
     if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
-        directory=${MEGAMIND_DIRECTORY_URL:-$site}
+        directory=${MEGAMIND_DIRECTORY_URL:-$server}
     fi
     plist_env() {
-        printf '<key>MEGAMIND_DIRECTORY_URL</key><string>%s</string>\n' "$(xml "$directory")"
+        [ -z "$directory" ] || printf '<key>MEGAMIND_DIRECTORY_URL</key><string>%s</string>\n' "$(xml "$directory")"
         # launchd starts with a bare PATH; headless Agents need the user's tools.
         printf '<key>PATH</key><string>%s</string>\n' "$(xml "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")"
         if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
@@ -151,7 +159,7 @@ PLIST
         tries=$((tries+1)); [ "$tries" -lt 20 ] || fail 'Daemon indisponível; confira o log.'; sleep 1
     done
 fi
-printf '%s\n' 'Instalado. Abra um novo terminal e execute:' '  mm login' '  mm setup' '  mm onboard'
+printf '%s\n' 'Instalado. Abra um novo terminal e execute:' "  mm login ${server:-<endereço do servidor>}" '  mm setup' '  mm onboard'
 }
 main "$@"
 }

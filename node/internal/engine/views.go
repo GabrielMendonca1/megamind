@@ -44,9 +44,6 @@ func (e *Engine) Status() StatusView {
 		e.imu.Lock()
 		v.Site = e.opt.Site
 		e.imu.Unlock()
-		if v.Site == "" {
-			v.Site = releaseDefaultSite()
-		}
 	}
 	if v.Login.State == "" {
 		v.Login.State = "idle"

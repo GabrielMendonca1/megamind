@@ -7,12 +7,15 @@ import (
 	"crypto/rsa"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"megamind/node/internal/fake"
+	"megamind/node/release"
 )
 
 func TestCompareVersions(t *testing.T) {
@@ -48,14 +51,17 @@ func TestAsset(t *testing.T) {
 	}
 }
 
-// The key compiled into mm is the one the installers pin.
-func TestReleaseKeyIsTheInstallerPin(t *testing.T) {
-	pin, err := os.ReadFile(filepath.Join("..", "..", "install", "mm-release.pub.pem"))
-	if err != nil {
-		t.Fatal(err)
+// A production build reads only the origin in node/release, under its key.
+func TestProductionSource(t *testing.T) {
+	c, ok := Configured("production")
+	if Asset(runtime.GOOS, runtime.GOARCH) == "" {
+		if ok {
+			t.Fatal("updates where there is no release")
+		}
+		return
 	}
-	if !bytes.Equal(pin, releaseKeyPEM) {
-		t.Fatal("internal/update/mm-release.pub.pem differs from node/install/mm-release.pub.pem; run node/install/embed-key.sh")
+	if !ok || c.Source.Origin != release.Origin() || !c.Source.Key.Equal(ReleaseKey()) || c.Source.Channel != "production" {
+		t.Fatalf("production source %+v", c.Source)
 	}
 	if ReleaseKey().N.BitLen() != 3072 {
 		t.Fatal("not RSA-3072")
@@ -118,9 +124,8 @@ func TestVerifyManifest(t *testing.T) {
 
 func TestOfferRules(t *testing.T) {
 	m, _, _, _ := signed(t, "0.4.0", "production")
-	base := "https://site.test"
-	r, err := m.Offer(base, "0.4.0", "production", "0.3.7", "mm-darwin-arm64")
-	if err != nil || r.URL != base+"/mm/0.4.0/mm-darwin-arm64" || r.SHA256 != m.Files["mm-darwin-arm64"] {
+	r, err := m.Offer("0.4.0", "production", "0.3.7", "mm-darwin-arm64")
+	if err != nil || r.Version != "0.4.0" || r.Asset != "mm-darwin-arm64" || r.SHA256 != m.Files["mm-darwin-arm64"] {
 		t.Fatalf("offer %+v %v", r, err)
 	}
 	for name, c := range map[string]struct{ named, channel, current, asset string }{
@@ -132,7 +137,7 @@ func TestOfferRules(t *testing.T) {
 		"other channel":    {"0.4.0", "testing", "0.3.7", "mm-darwin-arm64"},
 		"latest disagrees": {"0.4.1", "production", "0.3.7", "mm-darwin-arm64"},
 	} {
-		if _, err := m.Offer(base, c.named, c.channel, c.current, c.asset); err == nil {
+		if _, err := m.Offer(c.named, c.channel, c.current, c.asset); err == nil {
 			t.Errorf("%s: offered", name)
 		}
 	}
@@ -140,7 +145,7 @@ func TestOfferRules(t *testing.T) {
 
 func source(rel *fake.Releases, goos, goarch string) Source {
 	key := rel.Key.PublicKey
-	return Source{Base: rel.URL, Key: &key, Channel: "testing", HTTP: http.DefaultClient, GOOS: goos, GOARCH: goarch}
+	return Source{Origin: rel.Origin(), Key: &key, Channel: "testing", HTTP: rel.Client(), GOOS: goos, GOARCH: goarch}
 }
 
 func TestCheckAndDownload(t *testing.T) {
@@ -189,6 +194,12 @@ func TestCheckAndDownload(t *testing.T) {
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Fatalf("a refused download stayed on disk: %v", left)
 	}
+	// An older signed release under a newer name is refused too.
+	rel.Alias("9.9.9", "0.3.7")
+	if _, err := src.Check(ctx, "0.4.0"); err == nil || !strings.Contains(err.Error(), "does not match latest") {
+		t.Fatalf("an old release served as a new one: %v", err)
+	}
+	rel.SetLatest("0.4.0")
 	// A bad signature is refused at the check.
 	rel.Put("0.4.0", "SHA256SUMS.sig", fake.Sign(rel.Key, []byte("other")))
 	if _, err := src.Check(ctx, "0.3.7"); err == nil || !strings.Contains(err.Error(), "signature") {
@@ -196,21 +207,41 @@ func TestCheckAndDownload(t *testing.T) {
 	}
 }
 
-func TestDownloadRefusesRedirect(t *testing.T) {
+// GitHub redirects "latest" to the version and every file to another host. mm
+// follows that and nothing more.
+func TestRedirects(t *testing.T) {
 	rel := fake.NewReleases()
 	defer rel.Close()
+	rel.Publish("0.4.0", "testing", bins)
 	src := source(rel, "darwin", "arm64")
-	_, err := src.Download(context.Background(), Release{Version: "0.4.0", Asset: "mm-darwin-arm64", URL: rel.URL + "/elsewhere"}, t.TempDir())
-	if err == nil {
-		t.Fatal("downloaded a missing file")
+	if _, err := src.Check(context.Background(), "0.3.7"); err != nil {
+		t.Fatalf("GitHub's own redirects: %v", err)
 	}
-	redirect := Source{Base: rel.URL, HTTP: &http.Client{}}
+	plain := 0
+	insecure := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { plain++ }))
+	defer insecure.Close()
+	hops := 0
 	mux := http.NewServeMux()
-	mux.Handle("/", http.RedirectHandler(rel.URL+"/mm/latest", http.StatusFound))
-	ts := newServer(mux)
+	mux.Handle("/http", http.RedirectHandler(insecure.URL, http.StatusFound))
+	mux.Handle("/user", http.RedirectHandler("https://user@127.0.0.1/", http.StatusFound))
+	mux.HandleFunc("/loop", func(w http.ResponseWriter, r *http.Request) {
+		hops++
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	})
+	mux.HandleFunc("/large", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(make([]byte, 200)) })
+	mux.Handle("/to-large", http.RedirectHandler("/large", http.StatusFound))
+	ts := httptest.NewTLSServer(mux)
 	defer ts.Close()
-	redirect.Base = ts.URL
-	if _, err := redirect.get(context.Background(), ts.URL+"/mm/latest", 128); err == nil || !strings.Contains(err.Error(), "302") {
-		t.Fatalf("followed a redirect: %v", err)
+	src.HTTP = ts.Client()
+	for path, want := range map[string]string{"/http": "https only", "/user": "https only", "/loop": "more than 3 redirects", "/to-large": "too large", "/missing": "404"} {
+		if _, err := src.get(context.Background(), ts.URL+path, 128); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", path, err, want)
+		}
+	}
+	if _, err := src.get(context.Background(), insecure.URL, 128); err == nil || plain != 0 {
+		t.Errorf("a request without https: %v, %d answered", err, plain)
+	}
+	if hops != maxRedirects+1 {
+		t.Errorf("%d requests in a redirect loop", hops)
 	}
 }
