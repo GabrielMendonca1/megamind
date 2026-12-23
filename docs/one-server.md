@@ -14,8 +14,8 @@ Three things stay separate:
 
 mm updates from the project's GitHub releases (`docs/mm-releases.md`).
 
-Not done yet, on purpose: folding `broker/` in; one computer signed in to several servers at once (mm keeps one address);
-simplifying `mm`; Space roles.
+Not done yet, on purpose: folding `broker/` in; one computer signed in to
+several servers at once (mm keeps one address); simplifying `mm`; Space roles.
 
 ## Shape
 

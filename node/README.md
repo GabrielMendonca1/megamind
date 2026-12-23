@@ -181,7 +181,7 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 | `GET /v1/accounts` | Accounts known on this computer: `id, email, name, active, signed_in, companies` |
 | `POST /v1/account/switch` `{"account"}` | Makes another signed-in account active. The old account keeps its session, companies, prefs and folder map; its devices are self-revoked (§6). |
 | `POST /v1/shutdown` | Deletes `api.json`, answers `202` and stops the daemon (the clean stop on Windows) |
-| `POST /v1/update` | Checks the site now and installs a newer signed mm: `{"state": "up_to_date"\|"installed"\|"skipped"\|"disabled", "current", "latest"?, "waiting"?, "message"?}`. After `installed` the daemon restarts into it once nothing is in flight. |
+| `POST /v1/update` | Checks the releases now and installs a newer signed mm: `{"state": "up_to_date"\|"installed"\|"skipped"\|"disabled", "current", "latest"?, "waiting"?, "message"?}`. After `installed` the daemon restarts into it once nothing is in flight. |
 | `POST /v1/sync` | Syncs now. Companies waiting on a retry schedule are retried (at most every 10 s). |
 | `GET /v1/companies` | Companies with `origin`, `api_prefix`, `mcp_url`, `events_url`, enrollment, `auto_open`, the base folder and the project map. `sync_error` is mm's last failure. |
 | `PUT /v1/companies/{slug}/prefs` `{"auto_open"?, "base_folder"?}` | Changes the local prefs and pushes §7 prefs (no paths) |

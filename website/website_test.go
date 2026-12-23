@@ -187,8 +187,9 @@ func TestSetupScripts(t *testing.T) {
 			body := s.file(t, "baixar/"+mode+"/megamind."+ext)
 			contains(t, body, address, mode, bootstrapHash[ext], agentRelease)
 			mm := s.file(t, "baixar/mm/install."+ext)
-			contains(t, body, "$site/baixar/mm/install."+ext, hash(mm), "'https://github.com/GabrielMendonca1/megamind/releases'")
-			contains(t, mm, "'"+address+"' # MM_SERVER", "'https://github.com/GabrielMendonca1/megamind/releases' # MM_RELEASES")
+			releases := mmReleases.FindStringSubmatch(mm)[1]
+			contains(t, body, "$site/baixar/mm/install."+ext, hash(mm), "'"+releases+"'")
+			contains(t, mm, "'"+address+"' # MM_SERVER", "'"+releases+"' # MM_RELEASES")
 			lacks(t, body, "@SITE@", "@MM_", "elsewhere.example")
 			if strings.Contains(body, hash(pkg)) != (mode == "completo") || strings.Contains(body, "1.2.3/herdr-app-") != (mode == "completo") {
 				t.Error("wrong desktop mode", mode, ext)
