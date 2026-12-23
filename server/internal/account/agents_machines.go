@@ -142,7 +142,7 @@ func (s *Server) runMachineTool(ctx context.Context, g agent, name string, args 
 	var user string
 	// Registered first, checked after: a removal at any moment is seen.
 	actor.Admit = func(ctx context.Context) (context.Context, func(), error) {
-		ctx, done := s.running.start(ctx, memberKey(vm.Company, g.account.ID))
+		ctx, done := s.running.start(ctx, memberKey(vm.Company, g.account.ID), companyKey(vm.Company))
 		now, ok := s.liveAgent(g.ID)
 		ok = ok && slices.ContainsFunc(s.agentVMs(now), func(v remote.VM) bool { return v.Ref() == ref })
 		var err error

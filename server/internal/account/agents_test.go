@@ -358,7 +358,7 @@ func TestAgentRedirectAddresses(t *testing.T) {
 // credit, and shows who really gets the access.
 func TestAgentConsentPage(t *testing.T) {
 	f, ana, _ := team(t)
-	name := "Claude \u202e(oficial)\u200b\x07 <b>verificado</b>\n\npor Anthropic " + strings.Repeat("x", 200)
+	name := "Claude” é “ \u202e(oficial)\u200b\x07 <b>verificado</b>\n\npor Anthropic " + strings.Repeat("x", 200)
 	const redirect = "https://claude.ai.login-check.evil-agent.example/cb"
 	client := f.registerAgent(t, "", name, redirect)
 	page, consent := f.asks(t, ana, "", agentQuery(client, redirect))
@@ -369,7 +369,7 @@ func TestAgentConsentPage(t *testing.T) {
 		}
 	}
 	text := html.UnescapeString(page)
-	if strings.ContainsAny(text, "\u202e\u200b\x07") || strings.Contains(page, "<b>") || strings.Contains(text, strings.Repeat("x", 60)) || !strings.Contains(text, "“Claude (oficial) <b>verificado</b> por Anthropic") {
+	if strings.ContainsAny(text, "\u202e\u200b\x07") || strings.Contains(page, "<b>") || strings.Contains(text, strings.Repeat("x", 60)) || !strings.Contains(text, "“Claude' é ' (oficial) <b>verificado</b> por Anthropic") {
 		t.Error("the name is shown as it came")
 	}
 	if strings.Contains(page, "máquinas:") {

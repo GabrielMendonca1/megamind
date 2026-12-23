@@ -321,6 +321,7 @@ func (r *running) end(key string) {
 	}
 }
 
+func companyKey(slug string) string         { return "company\x00" + slug }
 func memberKey(slug, account string) string { return slug + "\x00" + account }
 
 // --- the person's list ---

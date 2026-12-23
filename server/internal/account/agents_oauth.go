@@ -93,12 +93,15 @@ func mediaType(r *http.Request) string {
 }
 
 // agentName is what the page and the lists show: one short line, without the
-// invisible characters that could make it read as something else.
+// invisible characters that could make it read as something else, nor quotes
+// that would end the ones it is shown in.
 func agentName(raw string) string {
 	name := strings.Map(func(r rune) rune {
 		switch {
 		case unicode.IsSpace(r):
 			return ' '
+		case strings.ContainsRune("\"“”„«»", r): // the page puts the name in quotes
+			return '\''
 		case !unicode.IsPrint(r):
 			return -1
 		}

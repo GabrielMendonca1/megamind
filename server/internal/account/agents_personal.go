@@ -162,6 +162,10 @@ func (s *Server) personalTool(ctx context.Context, g agent, name string, input m
 	}
 	account := g.account.ID
 	if strings.HasPrefix(name, "pessoal_space") {
+		// A shared Space is the company's: only of one this agent reaches.
+		if slug, _ := input["empresa"].(string); slug != "" && findCompany(s.reach(g), slug) == nil {
+			return fail("Este agente não alcança essa empresa.")
+		}
 		return s.spaceTool(ctx, account, name, input)
 	}
 	var a struct {

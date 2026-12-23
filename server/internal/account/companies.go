@@ -186,6 +186,7 @@ func (s *Server) closeCompany(slug, actor string) {
 		exec(tx, `UPDATE invites SET revoked=1 WHERE company=?`, slug)
 		exec(tx, `DELETE FROM company_github WHERE company=?`, slug)
 	})
+	s.running.end(companyKey(slug)) // commands on its machines
 	s.companiesMu.Lock()
 	c := s.open[slug]
 	delete(s.open, slug)

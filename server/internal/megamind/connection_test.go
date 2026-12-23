@@ -258,3 +258,29 @@ func TestOpenedByTheOwnerIsAttested(t *testing.T) {
 	require.Empty(t, queued())
 	<-done
 }
+
+// A read-only member's agent reads and nothing else; Spaces appear when they
+// are on.
+func TestConnectionFollowsTheRole(t *testing.T) {
+	a := newOmniTestAPI(t)
+	conn := megamind.Connection{ID: "role", Account: megamind.AccountForTest(a.app, a.user.Id), Client: "Muse"}
+	names := func() (out []string) {
+		tools, err := a.app.Tools(t.Context(), conn)
+		require.NoError(t, err)
+		for _, tool := range tools {
+			out = append(out, tool["name"].(string))
+		}
+		return
+	}
+	require.Contains(t, names(), "send_message")
+	require.NotContains(t, names(), "list_spaces")
+	t.Setenv("MEGAMIND_SPACE_SESSIONS", "1")
+	require.Contains(t, names(), "list_spaces")
+	a.user.Set("role", "readonly")
+	require.NoError(t, a.app.Save(a.user))
+	require.Contains(t, names(), "read_inbox")
+	require.NotContains(t, names(), "send_message")
+	require.NotContains(t, names(), "stop_session")
+	_, err := a.app.Call(t.Context(), conn, "stop_session", map[string]any{"session": sessionOne})
+	failureCode(t, err, "forbidden")
+}

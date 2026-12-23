@@ -301,7 +301,7 @@ func TestAgentPersonalTools(t *testing.T) {
 	f, ana, bob := team(t)
 	mm := access(f.authenticate(t, ana, appClient, loopback))
 	f.mac(t, mm, personalAt(sessionA, false))
-	token, _ := f.connects(t, ana, "Muse", museCallback, url.Values{"personal": {"1"}})
+	token, _ := f.connects(t, ana, "Muse", museCallback, url.Values{"company": {"acme"}, "personal": {"1"}})
 	bobs, _ := f.connects(t, bob, "Muse", museCallback, url.Values{"personal": {"1"}})
 	if out := f.tool(t, token, "pessoal_sessoes", nil); !strings.Contains(out, "Projects/agent") || !strings.Contains(out, "Mac da Ana") {
 		t.Fatal(out)
@@ -368,6 +368,8 @@ func TestAgentPersonalTools(t *testing.T) {
 	if a := last("space"); a["op"] != "create" || a["visibility"] != "company" || a["company"] != "acme" || a["project"] != "site" {
 		t.Fatalf("%v", a)
 	}
+	// Not in a company it was not given.
+	f.refused(t, token, "pessoal_space_visibilidade", map[string]any{"space": "s9", "visibilidade": "empresa", "empresa": "beta", "projeto": "site"}, "não alcança")
 	f.refused(t, token, "pessoal_space_apagar", map[string]any{"space": "s9"}, "Desktop")
 	if a := last("space"); a["op"] != "delete" {
 		t.Fatalf("%v", a)
@@ -637,6 +639,7 @@ func TestAgentEventsStreamAndWait(t *testing.T) {
 	}()
 	time.Sleep(200 * time.Millisecond)
 	began = time.Now()
+	last := count(f.s.readDB, `SELECT max(seq) FROM personal_events`)
 	status(t, f.api("DELETE", "/me/agents/"+f.myAgents(t, mm)[0].ID, mm, ""), 204)
 	finish(sessionA)
 	select {
@@ -648,7 +651,12 @@ func TestAgentEventsStreamAndWait(t *testing.T) {
 		t.Fatal("the wait goes on")
 	}
 	for m := range frames {
-		if m["method"] == "notifications/events/event" && m["params"].(map[string]any)["data"].(map[string]any)["session_id"] == sessionA && time.Since(began) > time.Second {
+		if m["method"] != "notifications/events/event" {
+			continue
+		}
+		var seq int
+		_, _ = fmt.Sscanf(m["params"].(map[string]any)["eventId"].(string), "pessoal:%d", &seq)
+		if seq > last {
 			t.Fatalf("an event after the end: %v", m)
 		}
 	}
@@ -1153,6 +1161,21 @@ func TestAgentMachines(t *testing.T) {
 	case cmd := <-commands:
 		t.Fatalf("a refused command ran: %s", cmd)
 	default:
+	}
+	// So does closing the company.
+	t.Setenv("BETA_VM_MEMBERS", "1")
+	token, _ = f.connects(t, ana, "Muse", museCallback, url.Values{"company": {"beta"}, "machines": {"1"}})
+	done := make(chan string, 1)
+	go func() { out, _ := run("beta:app", "sleep fake"); done <- out }()
+	<-others
+	f.s.closeCompany("beta", f.accountOf(ana).ID)
+	select {
+	case out := <-done:
+		if !strings.Contains(out, "cancelada") && !strings.Contains(out, "auditoria") {
+			t.Fatal(out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command goes on")
 	}
 }
 
