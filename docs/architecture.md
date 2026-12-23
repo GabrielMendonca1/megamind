@@ -14,7 +14,7 @@ Kubernetes, Postgres clusters and multi-region are out on purpose. At this size 
 |---|---|---|---|
 | Site (control plane) | 1, on megamind-cloud | SQLite `control.db` | New logins and directory changes wait. Hubs keep working on the credentials they already issued. |
 | Company hub (kit) | 1 per company, on the company VM | SQLite `data.db` plus uploads | Only that company is affected. |
-| Broker | 1, on garime | SQLite | Duet and vm_exec wait. Hubs keep working. |
+| Broker | 1, on the Omni VM | SQLite | Duet and vm_exec wait. Hubs keep working. |
 | App + Agent | 1 per computer | local files | Only that person is affected. |
 
 **Rule: no synchronous cross-service dependency on the hot path.**

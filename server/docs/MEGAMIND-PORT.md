@@ -124,10 +124,10 @@ devolve 404 para `/_`, `/_/*` e `/api/collections/_superusers/*` e os headers de
 segurança continuam iguais. `/api/devices/*` deixa de existir no proxy: o cliente usa
 `/api/omni/devices/...`.
 
-## Deploy na VM garime
+## Deploy na VM Omni
 
 ```sh
-ssh garime
+ssh omni
 cd /opt/omni-mainframe
 # backup do volume do hub e do Caddyfile antes de tudo (ver CUTOVER-megamind-go.md)
 git fetch && git checkout feat/megamind-port
@@ -137,7 +137,7 @@ docker compose up -d --no-build hub          # migrações omni_* rodam no boot
 docker compose logs --tail 50 hub
 python3 verify.py                            # login, cadastro fechado, board vazio, rota de remoção 404
 # feed de atualização: copiar os instaladores para o volume omni-mainframe_desktop_updates
-# SMTP e usuários (sócios) pela UI admin via Tailscale: https://garime.tail091418.ts.net:8443/_/
+# SMTP e usuários (sócios) pela UI admin, por túnel: ssh -L 8090:127.0.0.1:8090 omni e http://127.0.0.1:8090/_/
 sudo install -m 0644 ingress/Caddyfile /opt/omni-ingress/Caddyfile
 cd /opt/omni-ingress && docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile \
   && docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile

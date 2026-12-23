@@ -6,7 +6,7 @@ Servidor Go único (PocketBase) que serve o Megamind de uma empresa: MCP, chat, 
 
 ## Instalação (Omni)
 
-- VM: `ssh garime` (ARM64). Diretório `/opt/omni-mainframe`, projeto Compose `omni-mainframe`.
+- VM: `ssh omni` (ARM64). Diretório `/opt/omni-mainframe`, projeto Compose `omni-mainframe`.
 - Hub: `127.0.0.1:8090`; público em https://mainframe.ogtecnologia.com.br pelo proxy isolado em `/opt/omni-ingress`.
 - Volumes: `omni-mainframe_hub_data` (banco em `/beszel_data`) e `omni-mainframe_desktop_updates`.
 - Segredos só no `.env` (0600) da VM; nunca versionar.
@@ -27,4 +27,4 @@ Para atualizar, preservar `.env` e volumes; não usar `down -v`. Usuários são 
 
 `scripts/verify-production.py` (também via `verify.py`) confere health, métodos de login, páginas, marca e APIs anônimas; com `USER_EMAIL`/`USER_PASSWORD` no ambiente, confere também o login de administrador.
 
-Administração PocketBase (`/_` e autenticação `_superusers`) fica bloqueada no proxy público, disponível pelo acesso privado.
+Administração PocketBase (`/_` e autenticação `_superusers`) fica bloqueada no proxy público, disponível por túnel (`ssh -L 8090:127.0.0.1:8090 omni`).
