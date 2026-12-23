@@ -42,6 +42,9 @@ func LoadConfig() (Config, error) {
 	if err := checkAddress(c.URL); err != nil {
 		return c, fmt.Errorf("MEGAMIND_URL: %w", err)
 	}
+	if os.Getenv("MEGAMIND_SKILLS_DIR") != "" {
+		return c, fmt.Errorf("MEGAMIND_SKILLS_DIR would give every company the same skills: use <COMPANY>_SKILLS_DIR, or the folder skills in the data of each company")
+	}
 	var err error
 	if c.Mail, err = LoadMailer(c.URL); err != nil {
 		return c, err

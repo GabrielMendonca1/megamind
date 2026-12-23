@@ -21,11 +21,15 @@ func BaseURL(app core.App) string { return stateOf(app).URL }
 
 // env reads a setting: <COMPANY>_<KEY> for this company, else MEGAMIND_<KEY>.
 func env(app core.App, key string) string {
-	own := strings.ToUpper(strings.ReplaceAll(Tenant(app), "-", "_")) + "_" + key
-	if value := os.Getenv(own); value != "" {
+	if value := os.Getenv(ownKey(app, key)); value != "" {
 		return value
 	}
 	return os.Getenv("MEGAMIND_" + key)
+}
+
+// ownKey is the name of a setting for this company alone.
+func ownKey(app core.App, key string) string {
+	return strings.ToUpper(strings.ReplaceAll(Tenant(app), "-", "_")) + "_" + key
 }
 
 func SSHHost(app core.App) string   { return strings.TrimSpace(env(app, "SSH_HOST")) }

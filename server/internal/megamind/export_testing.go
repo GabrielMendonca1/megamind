@@ -394,3 +394,10 @@ func EventFeedForTest(app core.App, credential string, q EventQuery) (EventPage,
 	}
 	return page, nil
 }
+
+// QueryForTest reads one row of the company's database.
+func (c *Company) QueryForTest(q string, out ...any) {
+	if err := c.app.DB().NewQuery(q).Row(out...); err != nil {
+		panic(err)
+	}
+}

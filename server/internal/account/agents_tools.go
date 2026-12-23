@@ -152,7 +152,8 @@ func (s *Server) agentCatalog(ctx context.Context, g agent, c connector) []map[s
 		}
 		tools = append(tools, tool)
 	}
-	return append(tools, awaitToolSchema(ids, g.personal)) // events for agents without MCP Events
+	// For agents without the skills extension, and without MCP Events.
+	return append(tools, skillsToolSchema(), awaitToolSchema(ids, g.personal))
 }
 
 type companyProfile struct {
@@ -209,6 +210,9 @@ func (s *Server) agentCall(ctx context.Context, g agent, name string, input map[
 		}
 		raw, _ := json.Marshal(map[string]any{"empresas": s.profiles(ctx, g)})
 		return textResult(string(raw), false)
+	}
+	if name == skillsTool {
+		return s.readSkills(ctx, g, input)
 	}
 	companies := s.reach(g)
 	var tool map[string]any

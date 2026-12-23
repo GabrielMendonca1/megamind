@@ -78,8 +78,7 @@ one company.
 | `DESKTOP_UPDATES_DIR`, `DESKTOP_PUBLISH_TOKEN` | The update feed of the older desktop app. |
 | `MCP_SERVER_NAME` | The MCP name, if not `<slug>-megamind`. |
 
-`MEGAMIND_SKILLS_DIR` is one folder of skills for every company; without it each
-has its own `skills/`. `MEGAMIND_SECRET_VALUES` adds values that messages may
+`<COMPANY>_SKILLS_DIR` moves the folder of a company's skills, `skills/` in its data. `MEGAMIND_SECRET_VALUES` adds values that messages may
 never contain.
 
 ### Onboarding webhook

@@ -187,7 +187,7 @@ func omniMCPAnswer(s omniScope, rpc omniRPC, protocol, requested string, hold fu
 			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(app)},
 		}), nil
 	case "skills/list", "skills/get", "resources/list", "resources/read":
-		result, err := skillRequest(skillDir(app.DataDir()), rpc.Method, rpc.Params)
+		result, err := skillRequest(skillDir(app), rpc.Method, rpc.Params)
 		if errors.Is(err, errSkill) || errors.Is(err, os.ErrNotExist) {
 			return omniRPCError(rpc.ID, -32602, "Invalid params"), nil
 		}

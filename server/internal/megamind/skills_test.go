@@ -19,7 +19,7 @@ func TestSkillsAuthenticatedCatalog(t *testing.T) {
 	other := newOmniTestAPI(t)
 	foreign, _ := other.enroll(t)
 	dir := t.TempDir()
-	t.Setenv("MEGAMIND_SKILLS_DIR", dir)
+	t.Setenv("OMNI_SKILLS_DIR", dir)
 	skill := filepath.Join(dir, "sample")
 	require.NoError(t, os.MkdirAll(filepath.Join(skill, "references"), 0755))
 	write := func(name, data string) {

@@ -32,6 +32,7 @@ import (
 //	agents_oauth.go    how one is made: registration, consent, tokens
 //	agents_mcp.go      the MCP endpoint
 //	agents_tools.go    company tools; agents_personal.go: personal sessions
+//	agents_skills.go   the companies' skills
 //	agents_events.go   MCP Events; agents_webhook.go: their webhooks
 //	agents_machines.go the optional tools: VMs, Mac, WhatsApp
 
@@ -80,6 +81,7 @@ func (s *Server) agentRoutes(m *http.ServeMux) {
 		p := s.bearer(r)
 		respond(w, 200, map[string]any{"address": s.MCPURL, "agents": s.agents(p.ID)})
 	})
+	m.HandleFunc("POST /api/me/skills", s.mySkills)
 	m.HandleFunc("DELETE /api/me/agents/{agent}", func(w http.ResponseWriter, r *http.Request) {
 		s.disconnectAgent(s.bearer(r).ID, r.PathValue("agent"))
 		w.WriteHeader(204)

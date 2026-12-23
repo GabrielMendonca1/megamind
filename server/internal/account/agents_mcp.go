@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -184,7 +185,7 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 			if p.Version != mcpFirst {
 				p.Version = mcpSecond
 			}
-			capabilities := map[string]any{"tools": map[string]any{}}
+			capabilities := agentCapabilities(c)
 			result := map[string]any{"protocolVersion": p.Version, "capabilities": capabilities, "serverInfo": serverInfo(c)}
 			if !c.personal() {
 				companies := map[string]any{}
@@ -207,9 +208,27 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 			}
 			rpcResult(w, rpc.ID, result)
 		default:
+			if skillsMethod(rpc.Method) && !c.personal() {
+				result, fault := s.agentSkills(ctx, g, rpc.Method, rpc.Params)
+				if fault != nil {
+					rpcFail(w, 200, rpc.ID, fault)
+					return
+				}
+				rpcResult(w, rpc.ID, result)
+				return
+			}
 			rpcFail(w, 200, rpc.ID, rpcError{-32601, "Method not found", nil})
 		}
 	}
+}
+
+// agentCapabilities is what both eras announce; the second adds MCP Events.
+func agentCapabilities(c connector) map[string]any {
+	out := map[string]any{"tools": map[string]any{}}
+	if !c.personal() {
+		out["resources"], out["extensions"] = map[string]any{}, map[string]any{skillsExtension: map[string]any{}}
+	}
+	return out
 }
 
 func serverInfo(c connector) map[string]string {
@@ -232,6 +251,23 @@ func rpcVersion(rpc rpcRequest) string {
 		return v
 	}
 	return ""
+}
+
+// knowsSkills: the client declared the skills extension. Only the 2026-07-28
+// protocol says so in every request.
+func knowsSkills(rpc rpcRequest) bool {
+	var p struct {
+		Meta struct {
+			Client struct {
+				Extensions map[string]any `json:"extensions"`
+			} `json:"io.modelcontextprotocol/clientCapabilities"`
+		} `json:"_meta"`
+	}
+	if len(rpc.Params) == 0 || json.Unmarshal(rpc.Params, &p) != nil {
+		return false
+	}
+	_, ok := p.Meta.Client.Extensions[skillsExtension]
+	return ok
 }
 
 func headerValue(v string) (string, bool) {
@@ -302,10 +338,10 @@ func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 	}
 	switch rpc.Method {
 	case "server/discover":
-		capabilities := map[string]any{"tools": map[string]any{}}
+		capabilities := agentCapabilities(c)
 		result := map[string]any{"supportedVersions": mcpVersions, "capabilities": capabilities, "ttlMs": 300000, "cacheScope": "private"}
 		if !c.personal() {
-			capabilities["extensions"] = map[string]any{eventsExtension: map[string]any{"listChanged": true}}
+			capabilities["extensions"].(map[string]any)[eventsExtension] = map[string]any{"listChanged": true}
 			result["instructions"] = s.agentInstructions(r.Context(), g)
 		}
 		answer(result)
@@ -322,6 +358,17 @@ func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 			out["ttlMs"], out["cacheScope"] = 60000, "private"
 		}
 		rpcResult(w, rpc.ID, out)
+	case "skills/list", "skills/get", "resources/list", "resources/read":
+		if c.personal() {
+			refuse(404, -32601, "Method not found", nil)
+			return
+		}
+		result, fault := s.agentSkills(r.Context(), g, rpc.Method, rpc.Params)
+		if fault != nil {
+			rpcFail(w, 200, rpc.ID, fault)
+			return
+		}
+		answer(result)
 	case "subscriptions/listen":
 		s.listen(w, r, rpc, g, c)
 	case "events/list":
@@ -425,7 +472,11 @@ func (s *Server) agentTools(w http.ResponseWriter, r *http.Request, rpc rpcReque
 	ctx, cancel := context.WithTimeout(ctx, agentCallTime)
 	defer cancel()
 	if call.Name == "" {
-		return map[string]any{"tools": s.agentCatalog(ctx, g, c)}, nil
+		tools := s.agentCatalog(ctx, g, c)
+		if knowsSkills(rpc) { // it reads them with the extension
+			tools = slices.DeleteFunc(tools, func(t map[string]any) bool { return t["name"] == skillsTool })
+		}
+		return map[string]any{"tools": tools}, nil
 	}
 	return s.agentCall(ctx, g, call.Name, call.Arguments), nil
 }
