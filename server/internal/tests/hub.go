@@ -24,7 +24,7 @@ type Company struct {
 // MEGAMIND_NAME and APP_URL.
 func Open(t testing.TB, dir string, github megamind.GitHub) *Company {
 	t.Helper()
-	settings := megamind.Settings{Slug: "omni", Name: "Omni", URL: "https://mainframe.example", GitHub: github}
+	settings := megamind.Settings{Slug: "omni", Name: "Omni", URL: "https://mainframe.example", Address: "https://mainframe.example", GitHub: github}
 	if v := os.Getenv("MEGAMIND_TENANT"); v != "" {
 		settings.Slug = v
 	}

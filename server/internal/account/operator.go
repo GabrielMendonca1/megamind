@@ -37,7 +37,7 @@ func (s *Server) settings(slug string) (megamind.Settings, error) {
 	if !slugOK(slug) || !scan(s.readDB.QueryRow(`SELECT name FROM companies WHERE slug=?`, slug), &name) {
 		return megamind.Settings{}, fmt.Errorf("no company %q", slug)
 	}
-	return megamind.Settings{Slug: slug, Name: name, URL: s.URL}, nil
+	return megamind.Settings{Slug: slug, Name: name, URL: s.URL, Address: s.companyAddress(slug)}, nil
 }
 
 // retiredKeyAge is how long other programs may still check an ID token signed
