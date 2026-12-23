@@ -101,7 +101,7 @@ func omniDeviceOperatorRoute(e *core.RequestEvent) error {
 	}
 	var out map[string]any
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckBrowserWrite(e, tx, user); f != nil {
+		if f := checkBrowserWrite(e, tx, user); f != nil {
 			return f
 		}
 		r, err := tx.FindRecordById("mm_devices", e.Request.PathValue("id"))

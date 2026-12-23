@@ -27,7 +27,7 @@ const out = join(import.meta.dir, 'out');
 mkdirSync(out, { recursive: true });
 const bin = process.env.MEGAMIND_E2E_HUB_BIN ?? join(dir, 'hub');
 if (!process.env.MEGAMIND_E2E_HUB_BIN) {
-  const build = Bun.spawnSync(['go', 'build', '-o', bin, './internal/cmd/hub'], { cwd: join(root, 'server'), env: { ...process.env, GOTOOLCHAIN: 'go1.26.3' }, stdout: 'inherit', stderr: 'inherit' });
+  const build = Bun.spawnSync(['go', 'build', '-o', bin, './cmd/megamind'], { cwd: join(root, 'server'), env: { ...process.env, GOTOOLCHAIN: 'go1.26.3' }, stdout: 'inherit', stderr: 'inherit' });
   assert.equal(build.exitCode, 0, 'hub build failed');
 }
 const hub = await new Hub(bin, join(dir, 'arca'), 'arca').start({ MEGAMIND_INBOX_ELIGIBLE_ONLY: '1', MEGAMIND_COLLAB_V7: '1', MEGAMIND_HIDDEN_SESSIONS: '1' });
@@ -74,7 +74,7 @@ try {
 
   // 1. Claude Code declares v7 while its turn runs and is the elected session.
   const session = await until('Claude Code declares v7', async () => {
-    const rows = (await hub.rows('mm_agents', `harness = "claude-code" && agent_protocol = "v7"`)).items;
+    const rows = (await hub.rows('mm_agents', `harness = 'claude-code' AND agent_protocol = 'v7'`)).items;
     return rows[0];
   }, 60_000);
   assert.equal(session.repo_key, 'github.com/arca-tech-ltda/alpha');
@@ -95,7 +95,7 @@ try {
   assert(reply, 'Claude Code did not answer with send {v7:{reply_to}}');
   assert.deepEqual(reply.arguments.v7.turn_origin, { kind: 'member', tenant: 'arca', reply_ref: asked.message.id });
   const [kind, id] = String(asked.message.id).split(':');
-  const replies = (await hub.rows('mm_chat_messages', `reply_to = "${id}" && author = "${gabriel.id}"`)).items;
+  const replies = (await hub.rows('mm_chat_messages', `reply_to = '${id}' AND author = '${gabriel.id}'`)).items;
   assert.equal(kind, 'chat');
   assert.equal(replies.length, 1, 'expected exactly one reply row');
   assert(JSON.stringify(replies[0].parts).includes('member_agent'), 'reply not stamped member_agent');

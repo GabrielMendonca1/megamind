@@ -184,12 +184,12 @@ var omniDefaultHints = map[string]string{
 
 // Waiters wait for any new row of the events table (events.go) and re-check
 // on a short tick, so a missed wake only costs latency.
-func omniWakeChan() <-chan struct{} { return eventsChanged() }
+func omniWakeChan(app core.App) <-chan struct{} { return eventsChanged(app) }
 
 func omniWakeBind(app core.App) {
 	// Commands still live in their own collection; their writes wake the
 	// waiters like an events row would.
-	wake := func(e *core.RecordEvent) error { eventsWake(); return e.Next() }
+	wake := func(e *core.RecordEvent) error { eventsWake(app); return e.Next() }
 	app.OnRecordAfterUpdateSuccess(omniCommands).BindFunc(wake)
 	app.OnRecordAfterCreateSuccess(omniCommands).BindFunc(func(e *core.RecordEvent) error {
 		// The desktop app polls its commands on any event; a session control is a "control".
@@ -248,7 +248,7 @@ func (s omniScope) waitUntil(seconds int, check func() bool) bool {
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	// Take the wake channel before probing: a write that lands after the probe
 	// read its rows still closes this channel.
-	wake := omniWakeChan()
+	wake := omniWakeChan(s.app)
 	// The immediate probe is needed for every call, even if the hold is refused.
 	if check() {
 		return true
@@ -261,19 +261,19 @@ func (s omniScope) waitUntil(seconds int, check func() bool) bool {
 		return false
 	}
 	defer release()
-	return omniWaitWake(wake, time.Now().Add(omniIdlePollStep), deadline, s.done, check)
+	return omniWaitWake(s.app, wake, time.Now().Add(omniIdlePollStep), deadline, s.done, check)
 }
 
 // omniWaitBetweenProbes waits for check to pass, probing after wakes and at
 // next (then every omniIdlePollStep) until the deadline.
-func omniWaitBetweenProbes(next, deadline time.Time, done <-chan struct{}, check func() bool) bool {
-	return omniWaitWake(omniWakeChan(), next, deadline, done, check)
+func omniWaitBetweenProbes(app core.App, next, deadline time.Time, done <-chan struct{}, check func() bool) bool {
+	return omniWaitWake(app, omniWakeChan(app), next, deadline, done, check)
 }
 
 // omniWaitWake probes soon after a wake (omniWakeDebounce) instead of on a
 // fixed one-second tick. Under a steady stream of writes one waiter probes at
 // most once per omniWakeMinGap; wakes that arrive meanwhile are kept, not lost.
-func omniWaitWake(wake <-chan struct{}, next, deadline time.Time, done <-chan struct{}, check func() bool) bool {
+func omniWaitWake(app core.App, wake <-chan struct{}, next, deadline time.Time, done <-chan struct{}, check func() bool) bool {
 	var lastWakeProbe time.Time
 	for {
 		if !time.Now().Before(deadline) {
@@ -300,7 +300,7 @@ func omniWaitWake(wake <-chan struct{}, next, deadline time.Time, done <-chan st
 			timer.Stop()
 			return false
 		}
-		wake = omniWakeChan()
+		wake = omniWakeChan(app)
 		if check() {
 			return true
 		}

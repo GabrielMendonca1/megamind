@@ -8,10 +8,10 @@ name: Installer
 # process (installer/README.md) and is intentionally absent from this workflow.
 on:
   pull_request:
-    paths: ['installer/**', 'control/web/setup/**', 'control/setup.go', 'control/native_*.go', '.github/workflows/installer.yml']
+    paths: ['installer/**', 'website/**', '.github/workflows/installer.yml']
   push:
     branches: [main]
-    paths: ['installer/**', 'control/web/setup/**', 'control/setup.go', 'control/native_*.go', '.github/workflows/installer.yml']
+    paths: ['installer/**', 'website/**', '.github/workflows/installer.yml']
   workflow_dispatch:
 
 permissions:
@@ -45,11 +45,11 @@ jobs:
         env:
           MEGAMIND_INSTALLER_ARTIFACTS: ${{ runner.temp }}/artifacts
         run: installer/tests/run.sh
-      - name: Control contract (packaging accepts what /baixar serves)
-        working-directory: control
+      - name: Website contract (packaging accepts what /baixar serves)
+        working-directory: website
         env:
           MM_TEST_NATIVE_CONTRACT: '1'
-        run: go test -count=1 -run 'TestNativeInstallerConsumesPublicAssistants|TestNativeSetupPublication' .
+        run: go test -count=1 -run 'TestNativeInstallerConsumesPublicAssistants|TestNativeInstallers' .
       - uses: actions/upload-artifact@v4
         with:
           name: installer-dev-macos-arm64

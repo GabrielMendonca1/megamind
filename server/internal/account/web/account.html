@@ -1,0 +1,88 @@
+{{define "companies"}}{{template "head" "Meu Megamind"}}
+<meta name="robots" content="noindex">
+<meta name="description" content="Minhas organizações, convites e computadores no Megamind.">
+</head><body>{{template "nav" "Meu Megamind"}}{{template "accountMenu" .}}
+<main id="main" class="workspace dashboard">
+  <header class="mast">
+    <h1>Meu {{template "print" "persistence"}} <span class="step">Megamind</span></h1>
+    <p>{{.Email}}</p>
+  </header>
+  <div class="directory">
+    <section>
+      <div class="heading">
+        <h2>Minhas organizações</h2>
+        <a href="/app" aria-label="Atualizar status" title="Atualizar status">{{template "icon" "refresh"}}Atualizar</a>
+      </div>
+      {{if .Companies}}
+      <ul class="panel">
+        {{range .Companies}}
+        <li>
+          <a class="organization" href="/companies/{{.Slug}}">
+            {{template "emblem" .}}
+            <span class="identity"><strong>{{.Name}}</strong>{{template "role" .}}</span>
+            {{template "icon" "right"}}
+          </a>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <div class="panel empty">
+        <strong>Você ainda não participa de nenhuma organização.</strong>
+        <p>Para trabalhar em equipe, <a href="#convites">veja seus convites</a> ou peça que um administrador convide {{.Email}}.</p>
+      </div>
+      {{end}}
+    </section>
+    <details aria-label="Convites para {{.Email}}" id="convites" {{if .Invites}}open{{end}}>
+      <summary>{{template "icon" "mail"}}Convites
+        <span>{{if .Invites}}{{len .Invites}} {{if eq (len .Invites) 1}}pendente{{else}}pendentes{{end}}{{else}}Nenhum convite pendente{{end}}</span>
+      </summary>
+      {{if .Invites}}
+      <ul class="panel">
+        {{range .Invites}}
+        <li class="invitation">
+          {{template "emblem" .}}
+          <span class="identity"><strong>{{.Name}}</strong>{{template "role" .}} · válido até <time datetime="{{.Expires}}">{{.Expires}}</time></span>
+          <form method="post" action="/app/invites/{{.ID}}"><button aria-label="Aceitar convite para {{.Name}}">Aceitar convite</button></form>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <p>Se recebeu um link, abra-o para aceitar o convite. Se o convite foi para outro e-mail, <a href="/login?next=/app">troque de conta</a>.</p>
+      {{end}}
+    </details>
+    <details aria-label="Sessões pessoais de {{.Email}}" id="pessoal" {{if .Personal}}open{{end}}>
+      <summary>{{template "icon" "computer"}}Pessoal
+        <span>{{if .Personal}}{{len .Personal}} {{if eq (len .Personal) 1}}sessão{{else}}sessões{{end}}{{else}}Nenhuma sessão pessoal{{end}}{{if .Duet}} · Duet conectado{{end}}</span>
+      </summary>
+      <p>Sessões dos seus computadores fora de projetos de empresa. Só você (e os conectores que você autorizou) vê e controla.</p>
+      {{if .Personal}}
+      <ul class="panel">
+        {{range .Personal}}
+        <li><span class="identity"><strong>{{.Label}}</strong><code>{{.Cwd}}</code></span><span class="status">{{.Harness}} · {{.State}}</span></li>
+        {{end}}
+      </ul>
+      {{end}}
+    </details>
+    {{if .Password}}<details id="senha" {{if .PasswordSet}}open{{end}}>
+      <summary>{{template "icon" "user"}}Senha<span>{{if .HasPassword}}Definida{{else}}Opcional{{end}}</span></summary>
+      {{if .PasswordSet}}<p role="status">Senha salva. Seus outros navegadores saíram da conta.</p>{{end}}
+      <p>Com uma senha, você entra sem esperar um código. Por segurança, só dá para mudar logo depois de entrar.</p>
+      <form method="post" action="/app/password"><input type="hidden" name="username" autocomplete="username" value="{{.Email}}">
+        <label>Nova senha <input name="password" type="password" required minlength="8" maxlength="72" autocomplete="new-password"></label><button>Salvar senha</button></form>
+    </details>{{end}}
+    <details class="device" {{if not .Authorized}}open{{end}}>
+      <summary>{{template "icon" "computer"}}Computador<span>{{if .Authorized}}cliente autorizado{{else}}Conectar{{end}}</span></summary>
+      {{if .Authorized}}<p>A autorização não indica se este computador está online agora.</p>{{end}}
+      {{template "connect" .}}
+    </details>
+  </div>
+</main>{{template "footer"}}
+</body></html>{{end}}
+
+{{define "role"}}{{if eq .Role "owner"}}Administrador{{else}}Membro{{end}}{{end}}
+
+{{define "emblem"}}
+  {{if eq .Slug "arca"}}<img class="emblem arca" width="36" height="36" src="/assets/arca.svg" alt="">
+  {{else if eq .Slug "omni"}}<img class="emblem" width="36" height="36" src="/assets/omni.svg" alt="">
+  {{else}}<span class="emblem" aria-hidden="true">{{printf "%.1s" .Name}}</span>{{end}}
+{{end}}

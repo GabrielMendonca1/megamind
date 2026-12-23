@@ -122,7 +122,7 @@ func omniCloseUndeliverable(app core.App, now time.Time) {
 }
 
 func omniDeliveryRulesBind(app core.App) {
-	app.Cron().MustAdd("omni-delivery-rehome", "* * * * *", func() {
+	every(app, "omni-delivery-rehome", "* * * * *", func() {
 		now := time.Now()
 		omniRehome(app, "", now)
 		omniCloseUndeliverable(app, now)
@@ -185,7 +185,7 @@ func omniExpire(app core.App) {
 		Bind(dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-sessionTTL))}).Execute(); err != nil {
 		app.Logger().Warn("omni session expiry failed", "error", err)
 	}
-	p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold)), "stale": omniDate(now.Add(-30 * 24 * time.Hour)), "channel": omniChatChannel()}
+	p := dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold)), "stale": omniDate(now.Add(-30 * 24 * time.Hour)), "channel": Tenant(app)}
 	// A person's unread post gives up at the hold cutoff; the post itself keeps its TTL.
 	if _, err := app.DB().NewQuery(`DELETE FROM receipts WHERE read_at = '' AND item IN (SELECT id FROM items WHERE kind = 'message' AND place != '' AND place != {:channel} AND created <= {:cutoff})`).Bind(p).Execute(); err != nil {
 		app.Logger().Warn("omni expiry delete failed", "collection", "receipts", "error", err)

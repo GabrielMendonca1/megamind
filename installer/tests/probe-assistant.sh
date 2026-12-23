@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Contract probe against a real assistant template, read-only:
-#   installer/tests/probe-assistant.sh path/to/control/web/setup/megamind.sh [mode]
+#   installer/tests/probe-assistant.sh website/setup/megamind.sh [mode]
 # Renders placeholders with dummy values, runs it with MEGAMIND_SETUP_CHECK=1
 # in a throwaway HOME with a minimal PATH and prints the screen the app would
 # show. Exit 1 when the result would be "não confirmado" (contract mismatch).

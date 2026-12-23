@@ -140,8 +140,6 @@ func TestOmniV8DelegateAwaitAndStatus(t *testing.T) {
 }
 
 func TestOmniV8StatusCallerSession(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	a := newOmniTestAPI(t)
 	personal, _ := a.enrollLabeled(t, "Gabriel personal")
 	other, _ := a.enrollLabeled(t, "Gabriel other device")
@@ -265,7 +263,6 @@ func TestOmniV8AcceptsForwardedCaller(t *testing.T) {
 }
 
 func TestOmniV8StatusFromUnscopedHello(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	hello := a.guardedTool(t, token, "hello", map[string]any{"session_id": sessionOne, "harness": "codex", "label": "Unmapped caller", "agent_protocol": "v7"})
@@ -280,7 +277,7 @@ func TestOmniHelloOverlapsExcludeUnscopedSessions(t *testing.T) {
 	token, _ := a.enroll(t)
 	// Check the no-query guarantee as well as the response; an empty project
 	// may be stored as NULL, which can mask the unsafe lookup in a fixture.
-	db := a.app.ConcurrentDB().(*dbx.DB)
+	db := a.app.NonconcurrentDB().(*dbx.DB) // a tool call reads in the writer's transaction
 	original := db.QueryLogFunc
 	var overlapQueries atomic.Int32
 	db.QueryLogFunc = func(ctx context.Context, elapsed time.Duration, query string, rows *sql.Rows, err error) {

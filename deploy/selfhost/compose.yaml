@@ -1,102 +1,59 @@
-# Megamind Self-Host Kit — single-node Control Plane + Company Hub + Caddy.
-# Exact same components and protocol parity as Megamind Cloud (~100 MB RAM).
+# Megamind for your team: one container, and Caddy for https.
 #
-# Quickstart:
 #   cp .env.example .env && $EDITOR .env
-#   ./bootstrap.sh
-#
-# Local smoke test (no external SMTP needed):
-#   ./bootstrap.sh --dev
+#   docker compose up -d --build
+#   docker compose exec megamind /megamind company add acme --name "Acme" --owner you@acme.com
 
 services:
-  control:
-    image: ${CONTROL_IMAGE:-megamind-control:local}
-    build:
-      context: ../../control
-      dockerfile: Dockerfile
-    environment:
-      CONTROL_ISSUER: ${CONTROL_ISSUER:-https://megamind.localhost}
-      CONTROL_FOUNDERS: ${CONTROL_FOUNDERS:-founder@example.com}
-      CONTROL_DB: /data/control.db
-      CONTROL_SOCKET: /run/control/control.sock
-      CONTROL_OIDC_KEY: /keys/oidc.pem
-      CONTROL_OIDC_RETIRED_DIR: /keys/retired
-      CONTROL_SYNC_KEY: /keys/sync.pem
-      MAIL_TRANSPORT: ${MAIL_TRANSPORT:-smtp}
-      CONTROL_MAIL_CAPTURE: ${CONTROL_MAIL_CAPTURE:-}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_FROM: ${SMTP_FROM:-}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      RESEND_API_KEY_FILE: ${RESEND_API_KEY_FILE:-}
-      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
-      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
-      GITHUB_APP_PRIVATE_KEY_FILE: ${GITHUB_APP_PRIVATE_KEY_FILE:-}
-      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
-      GITHUB_APP_CLIENT_SECRET_FILE: ${GITHUB_APP_CLIENT_SECRET_FILE:-}
-      GITHUB_WEBHOOK_SECRET_FILE: ${GITHUB_WEBHOOK_SECRET_FILE:-}
-    volumes:
-      - control_data:/data
-      - control_socket:/run/control
-      - ./keys:/keys:ro
-    restart: unless-stopped
-
-  hub:
-    image: ${HUB_IMAGE:-megamind-hub:local}
+  megamind:
+    image: megamind:local
     build:
       context: ../../server
-      dockerfile: Dockerfile
-      target: hub
       args:
         MEGAMIND_COMMIT: ${MEGAMIND_COMMIT:-selfhost}
-        MEGAMIND_BUILT_AT: ${MEGAMIND_BUILT_AT:-selfhost}
+    env_file: .env
     environment:
-      APP_URL: ${HUB_ORIGIN:-https://hub.localhost}
-      MEGAMIND_TENANT: ${COMPANY_SLUG:-company}
-      MEGAMIND_DIRECTORY_URL: ${CONTROL_ISSUER:-https://megamind.localhost}
-      MEGAMIND_SITE_ISSUER: ${CONTROL_ISSUER:-https://megamind.localhost}
-      MEGAMIND_DIRECTORY_KEY: ${MEGAMIND_DIRECTORY_KEY:-}
-      MEGAMIND_REGISTRATION_SECRET_FILE: /run/secrets/registration-secret
-      MEGAMIND_ACCOUNT_LOGIN: "1"
-      MEGAMIND_MEMBER_GATE: ${MEGAMIND_MEMBER_GATE:-0}
-      MEGAMIND_DEVICE_PREFS: "1"
-      MEGAMIND_INBOX_OPEN_V2: "1"
-      MEGAMIND_PROJECTS_V1: "1"
-      MEGAMIND_GITHUB_ORG: ${MEGAMIND_GITHUB_ORG:-}
+      MEGAMIND_URL: https://${DOMAIN}
+      MEGAMIND_TRUSTED_PROXY_CIDRS: 172.29.95.2/32 # caddy, below
+    ports:
+      - "127.0.0.1:8091:8091" # only answers while `megamind admin` runs
     volumes:
-      - hub_data:/beszel_data
-      - ./secrets:/run/secrets:ro
+      - megamind_data:/data
+      - ./mm:/data/mm:ro # mm releases, optional (README.md)
+    networks:
+      default:
+      edge:
+        ipv4_address: 172.29.95.3
     restart: unless-stopped
 
   caddy:
     image: caddy:2.11-alpine
     environment:
-      CONTROL_DOMAIN: ${CONTROL_DOMAIN:-megamind.localhost}
-      HUB_DOMAIN: ${HUB_DOMAIN:-hub.localhost}
+      DOMAIN: ${DOMAIN}
     ports:
       - "${HTTP_PORT:-80}:80"
-      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:${HTTPS_PORT:-443}"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - control_socket:/run/control:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      default:
+      edge:
+        ipv4_address: 172.29.95.2
     depends_on:
-      - control
-      - hub
+      - megamind
     restart: unless-stopped
 
-  mailpit:
-    image: axllent/mailpit:v1.24
-    profiles: ["dev"]
-    ports:
-      - "127.0.0.1:8025:8025"
-    restart: unless-stopped
+networks:
+  # Fixed addresses: Megamind believes the forwarded address of Caddy only.
+  edge:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.95.0/29
 
 volumes:
-  control_data:
-  control_socket:
-  hub_data:
+  megamind_data:
   caddy_data:
   caddy_config:

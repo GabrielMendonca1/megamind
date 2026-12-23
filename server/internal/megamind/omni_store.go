@@ -236,7 +236,7 @@ func omniTargetDevices(app core.App, kind, value string) []string {
 func omniSession(s omniScope, sessionID string) (*core.Record, *omniFailure) {
 	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
 	if err != nil {
-		return nil, omniLookupMiss("caller_session", sessionID)
+		return nil, omniLookupMiss(s.app, "caller_session", sessionID)
 	}
 	if agent.GetString("device") != s.device.Id || agent.GetString("owner") != s.user.Id {
 		return nil, omniFail("forbidden")
@@ -260,16 +260,16 @@ func omniDestination(app core.App, kind, value, input string) *omniFailure {
 			return omniFail("upstream_unavailable")
 		}
 		if err != nil || agent.GetBool("hidden") {
-			return omniLookupMiss(kind, input)
+			return omniLookupMiss(app, kind, input)
 		}
 	case "device":
 		device, err := app.FindRecordById("mm_devices", value)
 		if err != nil || omniDeviceStatus(device) != "active" {
-			return omniLookupMiss(kind, input)
+			return omniLookupMiss(app, kind, input)
 		}
 	case "actor":
 		if _, f := omniCurrentUser(app, value); f != nil {
-			return omniLookupMiss(kind, input)
+			return omniLookupMiss(app, kind, input)
 		}
 	}
 	return nil
@@ -558,7 +558,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	}
 	if spaceID != "" {
 		agent.Set("space", spaceID)
-	} else if spaceSessionsEnabled() && !isNew {
+	} else if spaceSessionsEnabled(s.app) && !isNew {
 		// Membership is re-checked on every hello; a revoked member's work goes.
 		spaceRevalidate(s, agent)
 	}
@@ -571,7 +571,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	agent.Set("last_seen", now)
 	// A heartbeat may have loaded this row before a concurrent Space join
 	// or work update. Do not write back a stale link or snapshot.
-	if !isNew && spaceSessionsEnabled() {
+	if !isNew && spaceSessionsEnabled(s.app) {
 		agent.IgnoreUnchangedFields(true)
 	}
 	if err := omniSavePersonPresence(s.app, agent, now); err != nil {
@@ -618,7 +618,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 		}
 	}
 	item["overlaps"] = overlaps
-	if spaceSessionsEnabled() {
+	if spaceSessionsEnabled(s.app) {
 		if space := agent.GetString("space"); space != "" {
 			item["space_id"] = space
 			if spaceWarning != "" {
@@ -639,7 +639,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 //     for this device and owner only, labelled "Personal agent" for everyone;
 //     its folder name (cwd) is shown to the owner alone.
 //
-// Neither has presence: hello, register_agent, handoff and space_work are
+// Neither has presence: hello, register_agent and space_work are
 // refused. bye closes a session identity (replies then follow the ended
 // session rule). A non-nil result is the whole answer.
 func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omniMCPMeta) (any, *omniFailure) {

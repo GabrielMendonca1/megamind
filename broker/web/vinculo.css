@@ -1,5 +1,5 @@
 /* Broker pages: the connector link (vínculo). Everything else comes from
-   control/web/assets/site.css (copied verbatim to web/site/assets). */
+   server/internal/account/web/assets/site.css (copied verbatim to web/site/assets). */
 .ticket.vinculo { --measure: 560px }
 main .sheet form.vinculo { display: block; margin: 18px 0 0 }
 .vinculo .links { margin-block: 0 }

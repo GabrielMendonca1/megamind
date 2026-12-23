@@ -255,7 +255,7 @@ func (b *omniEvents) stream(e *core.RequestEvent) error {
 		person = user.Id
 	}
 	for {
-		changed := eventsChanged()
+		changed := eventsChanged(e.App)
 		hints, err := eventHints(e.App, seq, device.Id, person, omniEventBuffer)
 		if err == nil && len(hints) > 0 {
 			select {

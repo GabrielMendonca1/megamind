@@ -23,7 +23,7 @@ var (
 	packageExt    = map[string]string{"macos-arm64": "dmg", "windows-x64": "exe"}
 	hexSHA        = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	semver        = regexp.MustCompile(`^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$`)
-	siteOrigin    = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`) // same rule as control/setup.go
+	siteOrigin    = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`) // same rule as website/main.go
 	placeholder   = regexp.MustCompile(`@[A-Z][A-Z_]*@`)
 	teamID        = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 	thumbprint    = regexp.MustCompile(`^[A-F0-9]{40}$`)

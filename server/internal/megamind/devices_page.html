@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Computadores · {{.Name}} · Megamind</title>
+<link rel="stylesheet" href="/assets/site.css?v=5">
+<main id="main" class="workspace prose">
+  <p><a href="/companies/{{.Slug}}">{{.Name}}</a> · {{.Account}}</p>
+  <h1>Computadores</h1>
+  {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+  <h2>Autorizar um computador</h2>
+  {{with .Waiting}}
+  <p>Computador: <b>{{.label}}</b>. O pedido expira em <time datetime="{{.expires_at}}">{{.expires_at}}</time>. Autorize só se reconhecer este computador: ele entra como {{$.Account}}.</p>
+  {{if eq .status "pending"}}<form method="post"><input type="hidden" name="code" value="{{$.Code}}">
+    <button name="action" value="approve">Autorizar</button> <button name="action" value="deny">Negar</button>
+  </form>{{else}}<p>Este pedido já foi respondido ou expirou.</p>{{end}}
+  {{else}}
+  <p>Digite o código que o computador mostra. Nunca cole uma credencial aqui.</p>
+  <form method="post"><label>Código de 12 caracteres <input name="code" required autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="24"></label>
+    <button name="action" value="inspect">Conferir</button></form>
+  {{end}}
+  <h2>Computadores e conectores</h2>
+  {{if .Owner}}<p>Como administrador, você vê os de todas as pessoas.</p>{{end}}
+  <ul class="members">
+    {{range .Devices}}<li><span class="person"><strong>{{.label}}</strong>{{if .owner}} · {{.owner}}{{end}} · {{if eq .status "active"}}ativo{{else if eq .status "revoked"}}revogado{{else}}expirado{{end}} · desde <time datetime="{{.created_at}}">{{.created_at}}</time> · expira <time datetime="{{.expires_at}}">{{.expires_at}}</time>{{if .revoked_at}} · revogado <time datetime="{{.revoked_at}}">{{.revoked_at}}</time>{{end}}{{if .last_used_at}} · último uso <time datetime="{{.last_used_at}}">{{.last_used_at}}</time>{{end}}
+      {{range .sessions}}<br>{{if .Active}}●{{else}}○{{end}} {{.Label}} · {{.Harness}}{{end}}</span>
+      {{if eq .status "active"}}<form method="post"><input type="hidden" name="device" value="{{.id}}"><button name="action" value="revoke">Revogar</button></form>{{end}}</li>
+    {{else}}<li>Nenhum computador ainda.</li>{{end}}
+  </ul>
+</main>
+</html>

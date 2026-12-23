@@ -1,7 +1,7 @@
-"""mm against the real site and hubs of the directory harness.
+"""mm against the real server of the directory harness.
 
 Covers: browser PKCE login through `mm login`, /me/companies, device
-exchange, Agent company files (read back by the Agent's own profile.ts when
+registration, Agent company files (read back by the Agent's own profile.ts when
 the Agent checkout is present), device prefs without paths, inbox_open v2 to
 a headless Agent and to an App subscriber of the local API, operator
 `open` through the hub (session_open) to an App subscriber and headless,
@@ -12,6 +12,7 @@ mm is built with the `testing` tag and trusts the harness CA through
 MEGAMIND_TEST_CA; release builds ignore that variable.
 """
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
 import json
@@ -46,11 +47,11 @@ exec cat >/dev/null
 
 
 class MM(base.Harness):
-    # Space sessions v1 is behind a hub flag; this harness turns it on.
-    hub_extra_env = {'MEGAMIND_SPACE_SESSIONS': '1'}
+    # Space sessions v1 is behind a flag; this harness turns it on.
+    server_extra_env = {'MEGAMIND_SPACE_SESSIONS': '1'}
 
-    def build_mm(self):
-        self.run('go', 'build', '-tags', 'testing', '-o', self.work / 'mm', './cmd/mm', cwd=ROOT / 'node')
+    def build_mm(self, *flags):
+        self.go_build('mm', ROOT / 'node', 'cmd/mm', *flags)
         self.agent_out = self.work / 'agent-out'
         self.agent_out.mkdir()
         agent = self.work / 'fake-agent.sh'
@@ -78,13 +79,10 @@ class MM(base.Harness):
         return {row['slug']: row for row in self.mm_json('companies')}
 
     def boot(self):
+        for slug in SLUGS:
+            self.add_company(slug)
         self.owner = self.client()
         self.owner_token, self.acc_founder = self.login(self.owner, FOUNDER)
-        self.hub_launch = {}
-        jobs = {slug: self.register(self.owner, self.owner_token, slug, projects_v1=True) for slug in SLUGS}
-        for slug, job in jobs.items():
-            until(lambda: self.site_api(self.owner, self.owner_token, 'GET', job)['state'] == 'done',
-                  f'{slug} external verification', 25)
         self.p3 = self.client()
         token3, self.acc3 = self.login(self.p3, P3)
         for slug in SLUGS:
@@ -149,7 +147,7 @@ class MM(base.Harness):
     def person_chat(self):
         # Provision only the catalog entry at the hub. Everything below it is
         # the Herdr contract, using the temporary daemon's loopback token.
-        slug = 'arca-test'  # non-default hub API prefix
+        slug = 'arca-test'
         project = self.hub(self.client(), slug, 'POST', '/projects', token=self.bearers[slug],
                            body={'repo_url': 'https://github.com/local-fixture/chat-test'})[2]['id']
         host, auth = self.local_api()
@@ -237,10 +235,10 @@ class MM(base.Harness):
         require(err and out['error']['code'] == 'space_required', f'unlinked space_work {out}')
 
         def listed(sid, space=None):
-            args = {'session_id': sid} | ({'space_id': space} if space else {})
-            err, out = mcp('space_work_list', args)
+            # The old name, with and without a Space; its answer is read_space's.
+            err, out = mcp('space_work_list', {'session_id': sid} | ({'space_id': space} if space else {}))
             require(not err, f'space_work_list {out}')
-            return {item['session_id']: item for item in out['sessions']}
+            return {item['session_id']: item for item in out['space'].get('sessions', [])}
 
         one, two = listed(sessions[0]), listed(sessions[1])
         require(set(one) == {sessions[0]} and one[sessions[0]]['goal'] == 'Ship space sessions', f'space one list {one}')
@@ -257,7 +255,7 @@ class MM(base.Harness):
         require(listed(sessions[0])[sessions[0]]['tasks'] == [{'title': 'only', 'state': 'done'}], 'replace kept old tasks')
         err, out = mcp('space_work', {'session_id': sessions[0], 'goal': '', 'tasks': []})
         item = listed(sessions[0])[sessions[0]]
-        require(not err and item['goal'] == '' and item['tasks'] == [], f'clear {item}')
+        require(not err and not item.get('goal') and not item.get('tasks'), f'clear {item}')
 
         # mm mcp (stdio) acts only for its own session.
         proc = subprocess.Popen([str(self.work / 'mm'), 'mcp', '--harness', 'codex'], cwd=folder, env=base.ENV | self.mm_env | {'MEGAMIND_SPACE': f'{slug}:{spaces[1]}'},
@@ -276,7 +274,7 @@ class MM(base.Harness):
         finally:
             proc.stdin.close()
             proc.wait(timeout=15)
-        require(listed(sessions[0])[sessions[0]]['goal'] == '', 'stdio wrote into another session')
+        require(not listed(sessions[0])[sessions[0]].get('goal'), 'stdio wrote into another session')
 
         if os.environ.get('MM_E2E_SPACE_HOLD') == '1':
             print(json.dumps({'MEGAMIND_HOME': str(self.root), 'company': slug, 'project': project, 'cwd': str(folder),
@@ -320,7 +318,7 @@ class MM(base.Harness):
 
     def command_result(self, slug, inbox_item):
         def done():
-            db = sqlite3.connect(f'file:{self.work / (slug + "-db") / "data.db"}?mode=ro', uri=True)
+            db = sqlite3.connect(f'file:{self.data / "companies" / slug / "data.db"}?mode=ro', uri=True)
             try:
                 row = db.execute("SELECT status, result FROM mm_device_commands WHERE kind='inbox_open' "
                                  "AND json_extract(args,'$.inbox_item')=?", (inbox_item,)).fetchone()
@@ -429,7 +427,6 @@ class MM(base.Harness):
     def operator_token(self, slug):
         """P3 consents to an operator client with open and close, like Duet (contract O2)."""
         c = self.client()
-        browser = self.oidc(self.p3, slug, self.users[slug])
         redirect = f'http://127.0.0.1:{port()}/callback'
         client_id = self.hub(c, slug, 'POST', '/oauth/register', 201, body={
             'client_name': 'mm e2e operator', 'redirect_uris': [redirect],
@@ -440,59 +437,75 @@ class MM(base.Harness):
         q = dict(base_q, redirect_uri=redirect, state=state, response_type='code', scope='megamind open close',
                  code_challenge_method='S256', code_challenge=b64(hashlib.sha256(verifier.encode()).digest()))
         path = '/oauth/authorize?' + urlencode(q)
-        approved = self.hub(c, slug, 'POST', path, token=browser, form={'action': 'approve', 'operator_scopes': 'open close'})[2]
-        location, query = split_callback(approved['redirect_uri'])
+        location, query = split_callback(self.p3.request(
+            'POST', self.hubs[slug] + base.PREFIXES[slug] + path, 303, headers={'Origin': self.site},
+            form={'action': 'approve', 'operator_scopes': 'open close'})[1]['Location'])
         require(location == redirect and query['state'] == state, 'operator OAuth callback')
         return self.hub(c, slug, 'POST', '/oauth/token', form=dict(
             base_q, grant_type='authorization_code', code=query['code'], redirect_uri=redirect,
             code_verifier=verifier))[2]['access_token']
 
-    def operator_status(self, slug, token, command_id):
+    def operator_status(self, slug, command_id):
+        """The company's record of the command. wait_for reports an open as
+        ready only once its session said hello, which the fake Agent never does."""
         def done():
-            row = self.tool(self.client(), slug, token, 'operator_command_status', {'command_id': command_id})
-            return row if row.get('status') in ('done', 'failed') else None
+            db = sqlite3.connect(f'file:{self.data / "companies" / slug / "data.db"}?mode=ro', uri=True)
+            try:
+                row = db.execute('SELECT status, result FROM mm_device_commands WHERE id=?', (command_id,)).fetchone()
+            finally:
+                db.close()
+            return {'status': row[0], 'result': json.loads(row[1] or '{}') or {}} if row and row[0] in ('done', 'failed') else None
         return until(done, f'{slug} operator command {command_id} settled', 30)
 
     def operator_open(self):
         slug = 'lumen'
         folder = (self.work / 'lumen-checkout').resolve()
         token = self.operator_token(slug)
+
+        def open_session(**args):
+            return self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi'} | args, timeout=60)['command_id']
         # With an App subscribed as operator handler, mm forwards the open.
         conn, frames = self.subscribe('inbox_open,operator', 'device_command')
         launched = len(list(self.agent_out.glob('*.json')))
-        command = self.tool(self.client(), slug, token, 'session_open',
-                            {'harness': 'pi', 'cwd': str(folder), 'title': 'mm operator'})['command_id']
-        until(lambda: frames, 'device_command on the local API', 30)
-        ev = frames[0]
+        # The call answers once the open is settled, so the App must act meanwhile.
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            opening = worker.submit(open_session, cwd=str(folder), title='mm operator')
+            until(lambda: frames, 'device_command on the local API', 30)
+            ev = frames[0]
+            command = ev['id']
+            code, _ = self.local_post(f'/v1/device-commands/{command}/result', {'ok': True, 'terminal_handle': 'app-operator-pane'})
+            require(code == 204, f'App operator result refused ({code})')
+            require(opening.result() == command, 'the call answered another command')
         require(ev['id'] == command and ev['kind'] == 'open' and ev['company'] == slug and ev['account'] == self.acc3
                 and ev['args'].get('cwd') == str(folder) and ev['env'].get('MEGAMIND_OPEN_COMMAND_ID') == command
                 and ev['env'].get('MEGAMIND_CONFIG') == ev['config_path'], f'device_command event {ev}')
-        code, _ = self.local_post(f'/v1/device-commands/{command}/result', {'ok': True, 'terminal_handle': 'app-operator-pane'})
-        require(code == 204, f'App operator result refused ({code})')
         conn.close()
-        row = self.operator_status(slug, token, command)
+        row = self.operator_status(slug, command)
         require(row['status'] == 'done' and row.get('result', {}).get('terminal_handle') == 'app-operator-pane',
                 f'hub operator status {row}')
         require(len(list(self.agent_out.glob('*.json'))) == launched, 'mm launched an Agent although the App took the open')
         # Without a subscriber, mm opens Pi headless in the company folder.
         until(lambda: json.loads(self.mm('status', '--json'))['status']['app_subscribers'] == 0, 'App gone', 5)
-        command = self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi', 'cwd': str(folder)})['command_id']
+        command = open_session(cwd=str(folder))
         record = until(lambda: next(iter(self.agent_out.glob(f'{command}.json')), None), 'headless operator open', 30)
         seen = json.loads(record.read_text())
         require(seen['cwd'] == str(folder) and seen['open'] == command and not seen['spawn'], f'headless open {seen}')
-        row = self.operator_status(slug, token, command)
+        row = self.operator_status(slug, command)
         require(row['status'] == 'done' and row.get('result', {}).get('terminal_handle', '').startswith('headless:'),
                 f'hub headless open status {row}')
         # Open by project: the hub sees project ids only; mm resolves its own folder.
-        command = self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi', 'project_id': 'directory-e2e'})['command_id']
+        project = self.hub(self.client(), slug, 'POST', '/projects', token=self.bearers[slug],
+                           body={'repo_url': 'https://github.com/local-fixture/directory-e2e'})[2]['id']
+        require(project == 'directory-e2e', f'project id {project}')
+        command = open_session(project_id='directory-e2e')
         record = until(lambda: next(iter(self.agent_out.glob(f'{command}.json')), None), 'headless open by project', 30)
         seen = json.loads(record.read_text())
         require(seen['cwd'] == str(folder) and seen['open'] == command, f'headless open by project {seen}')
-        row = self.operator_status(slug, token, command)
+        row = self.operator_status(slug, command)
         require(row['status'] == 'done', f'hub open by project status {row}')
         # An unregistered folder is refused, not opened.
-        command = self.tool(self.client(), slug, token, 'session_open', {'harness': 'pi', 'cwd': str(self.work)})['command_id']
-        row = self.operator_status(slug, token, command)
+        command = open_session(cwd=str(self.work))
+        row = self.operator_status(slug, command)
         require(row['status'] == 'failed' and row.get('result', {}).get('error_code') == 'cwd_not_registered',
                 f'unregistered cwd status {row}')
 
@@ -571,8 +584,9 @@ def main():
         stack.callback(lambda: None if keep or failed else shutil.rmtree(temp, True))
         h = MM(Path(temp), stack)
         try:
-            h.case('Build control, hub and mm with the local TLS root', lambda: (h.build(('control', 'hub'), False), h.build_mm()))
-            h.case('Control plane, two hubs, P3 invited to both', lambda: (h.boot_control(), h.boot_ops_fixtures(), h.boot()))
+            h.case('Build the server and mm with the local TLS root', lambda: (h.build(('megamind',), False), h.build_mm()))
+            h.case('One server, two companies, P3 invited to both',
+                   lambda: (h.boot_ops_fixtures(), h.boot_server(**h.server_settings()), h.boot()))
             h.case('mm login: browser PKCE through the loopback', h.mm_login)
             h.case('mm exchanges and writes byte-exact Agent files; prefs carry no paths', h.companies_written)
             h.case('Shared space, human post, preview, cursor and local SSE', h.person_chat)

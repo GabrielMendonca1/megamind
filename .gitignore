@@ -7,7 +7,6 @@
 
 # Self-host local secrets & env (see deploy/selfhost/README.md).
 /deploy/selfhost/.env
-/deploy/selfhost/keys/
 /deploy/selfhost/secrets/
 
 # Local planning notes (archived in private megamind-ops/archive).

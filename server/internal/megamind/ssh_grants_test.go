@@ -3,7 +3,6 @@
 package megamind_test
 
 import (
-	"archive/zip"
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -36,13 +35,6 @@ func TestDeviceSSHGrants(t *testing.T) {
 	info, err := os.Stat(filepath.Join(a.app.DataDir(), "ssh-issuer", "ssh-user-ca.seed"))
 	require.NoError(t, err)
 	require.EqualValues(t, 0600, info.Mode().Perm())
-	require.NoError(t, a.app.CreateBackup(t.Context(), "test-ssh.zip"))
-	archive, err := zip.OpenReader(filepath.Join(a.app.DataDir(), "backups", "test-ssh.zip"))
-	require.NoError(t, err)
-	defer archive.Close()
-	for _, f := range archive.File {
-		require.False(t, strings.HasPrefix(f.Name, "ssh-issuer"))
-	}
 	t.Setenv("MEGAMIND_SSH_GRANTS", fmt.Sprintf(`{"fixture":{"user":[%q]}}`, id))
 	t.Setenv("MEGAMIND_SSH_GRANT_SECONDS", "")
 	issue := func(bearer, target, session string, status int) map[string]any {

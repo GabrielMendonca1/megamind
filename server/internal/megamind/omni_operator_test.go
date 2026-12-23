@@ -21,7 +21,6 @@ const operatorCommands = "/api/omni/device/commands"
 
 func operatorConsent(t *testing.T, a *omniTestAPI) (string, func(string, string) *httptest.ResponseRecorder, string) {
 	t.Helper()
-	t.Setenv("OMNI_PUBLIC_URL", "https://mainframe.example")
 	client := omniJSON(t, a.request("POST", oauthBase+"/register", "", map[string]any{"client_name": "Duet", "redirect_uris": []string{claudeCallback}}), 201)["client_id"].(string)
 	q := url.Values{"client_id": {client}, "redirect_uri": {claudeCallback}, "response_type": {"code"}, "state": {"test"}, "code_challenge_method": {"S256"}, "code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}, "scope": {"megamind open close read speak attach"}}
 	path := oauthBase + "/authorize?" + q.Encode()
@@ -32,7 +31,7 @@ func operatorConsent(t *testing.T, a *omniTestAPI) (string, func(string, string)
 
 func operatorRedeem(t *testing.T, a *omniTestAPI, client string, r *httptest.ResponseRecorder) string {
 	t.Helper()
-	redirect, err := url.Parse(omniJSON(t, r, 200)["redirect_uri"].(string))
+	redirect, err := url.Parse(oauthRedirect(t, r))
 	require.NoError(t, err)
 	token := omniJSON(t, oauthForm(a, oauthBase+"/token", "", url.Values{"grant_type": {"authorization_code"}, "client_id": {client}, "redirect_uri": {claudeCallback}, "code": {redirect.Query().Get("code")}, "code_verifier": {"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"}}), 200)
 	return token["access_token"].(string)
@@ -50,12 +49,11 @@ func TestOmniOperatorDeviceRevokesOwnGrantWithDirectory(t *testing.T) {
 	// An OAuth connector is not a management principal: it may never revoke
 	// grants, not even its own account's (review 2026-12-06).
 	require.Equal(t, 403, a.request("DELETE", path, connector, nil).Code)
-	t.Setenv("MEGAMIND_ACCOUNT_LOGIN", "1")
-	t.Setenv("MEGAMIND_MEMBER_GATE", "1")
 	require.Equal(t, 404, a.request("DELETE", path, peer, nil).Code)
 	require.Equal(t, 204, a.request("DELETE", path, owner, nil).Code)
-	t.Setenv("MEGAMIND_DIRECTORY_CUTOVER", "2026-01-01T00:00:00Z")
-	require.Equal(t, 403, a.request("DELETE", path, owner, nil).Code)
+	setMember(t, a, a.user, "creator", false)
+	require.Equal(t, 401, a.request("DELETE", path, owner, nil).Code)
+	require.Equal(t, 403, a.request("DELETE", path, a.token, nil).Code)
 }
 
 func (a *omniTestAPI) appRecordDeviceForOperator(t *testing.T, id string) string {

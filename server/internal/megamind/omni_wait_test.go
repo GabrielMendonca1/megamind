@@ -8,12 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
 // A burst of writes must not turn into one probe per write: after the prompt
 // debounced probe, wake-driven probes keep omniWakeMinGap between them.
 func TestOmniWaitCoalescesWrites(t *testing.T) {
+	app := StateForTest(core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()}), "omni")
 	var probes atomic.Int32
 	first := make(chan struct{})
 	done := make(chan struct{})
@@ -29,11 +31,11 @@ func TestOmniWaitCoalescesWrites(t *testing.T) {
 		}
 		probe()
 		// The idle poll is past the deadline, so only wakes and the deadline probe.
-		omniWaitBetweenProbes(start.Add(time.Minute), start.Add(window), nil, probe)
+		omniWaitBetweenProbes(app, start.Add(time.Minute), start.Add(window), nil, probe)
 	}()
 	<-first
 	for range 20 {
-		eventsWake()
+		eventsWake(app)
 		time.Sleep(10 * time.Millisecond)
 	}
 	<-done
@@ -47,16 +49,17 @@ func TestOmniWaitCoalescesWrites(t *testing.T) {
 // A write that lands right after a probe read its rows must still wake the
 // waiter promptly instead of waiting for the idle poll.
 func TestOmniWaitKeepsWakeDuringProbe(t *testing.T) {
+	app := StateForTest(core.NewBaseApp(core.BaseAppConfig{DataDir: t.TempDir()}), "omni")
 	var ready atomic.Bool
 	start := time.Now()
 	probes := 0
-	ok := omniWaitBetweenProbes(start.Add(50*time.Millisecond), start.Add(4*time.Second), nil, func() bool {
+	ok := omniWaitBetweenProbes(app, start.Add(50*time.Millisecond), start.Add(4*time.Second), nil, func() bool {
 		probes++
 		was := ready.Load()
 		if probes == 1 {
 			// The write commits after this probe looked.
 			ready.Store(true)
-			eventsWake()
+			eventsWake(app)
 		}
 		return was
 	})

@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-// fakeSite is the Megamind site (control) side of the account link.
+// fakeSite is the Megamind server side of the account link.
 type fakeSite struct {
 	mu       sync.Mutex
 	nonce    string

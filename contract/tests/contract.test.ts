@@ -113,7 +113,7 @@ describe("transport", () => {
   });
 
   test("skills served from this hub volume: direct lookup, manifest and verified read", async () => {
-    const dir = join(hub.dir, "data", "skills", "sample");
+    const dir = join(hub.data, "skills", "sample");
     mkdirSync(dir, { recursive: true });
     const text = "---\nname: sample\ndescription: Test\n---\nHello!\n";
     writeFileSync(join(dir, "SKILL.md"), text);

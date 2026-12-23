@@ -119,7 +119,6 @@ func TestMCPOldExtensionReplay(t *testing.T) {
 		{"await", map[string]any{"session_id": sessionA, "ids": []string{"abcdefghijklmno"}, "timeout_s": 0}, "wait_for"},
 		{"session_read", map[string]any{"session_id": sessionA, "session": "abcdefghijklmno", "view": "summary", "limit": 5}, "read_session"},
 		{"projects", map[string]any{"session_id": sessionA}, "list_projects"},
-		{"handoff", map[string]any{"session_id": sessionA, "summary": "handing over", "task": "login"}, "post_note"},
 	}
 	for _, shape := range hubShapes {
 		before := len(hubCalls(shape.want))
@@ -137,6 +136,17 @@ func TestMCPOldExtensionReplay(t *testing.T) {
 		if last["session_id"] != nil || last["_meta"].(map[string]any)[mcp.SessionMeta] != sessionA {
 			t.Errorf("%s as %s lost its caller: %+v", shape.old, shape.want, last)
 		}
+	}
+	// An old delegate waits for the answer only when it asks to (wait_s).
+	waits := len(hubCalls("wait_for"))
+	if text, isError := unbound("delegate", map[string]any{"session_id": sessionA, "to": "@danilo", "title": "Fix", "body": "Please"}); isError || !strings.Contains(text, `"sent"`) || len(hubCalls("wait_for")) != waits {
+		t.Fatalf("delegate without wait_s: %s", text)
+	}
+	if text, isError := unbound("delegate", map[string]any{"session_id": sessionA, "to": "@danilo", "title": "Fix", "body": "Please", "wait_s": 30}); isError || !strings.Contains(text, "fixture answer") {
+		t.Fatalf("delegate with wait_s: %s", text)
+	}
+	if last := hubCalls("wait_for")[waits]; last["timeout_s"] != float64(30) {
+		t.Fatalf("delegate waited %+v", last)
 	}
 	for _, removed := range hubCalls("claim_area") {
 		if removed["mode"] != "exclusive" || removed["project"] != "site" {

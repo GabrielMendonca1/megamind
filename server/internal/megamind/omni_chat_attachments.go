@@ -55,7 +55,7 @@ type omniChatAttachmentMeta struct {
 // omniChatIsMultipart reports a POST /api/omni/chat carrying files.
 func omniChatIsMultipart(e *core.RequestEvent) bool {
 	path := strings.TrimSuffix(e.Request.URL.Path, "/")
-	if e.Request.Method != http.MethodPost || (path != companyAPIPrefix()+"/chat" && path != companyAPIPrefix()+"/send") {
+	if e.Request.Method != http.MethodPost || (path != APIPrefix(e.App)+"/chat" && path != APIPrefix(e.App)+"/send") {
 		return false
 	}
 	kind, _, err := mime.ParseMediaType(e.Request.Header.Get("Content-Type"))
@@ -219,7 +219,7 @@ func omniChatAttachmentRoute(e *core.RequestEvent) error {
 		if err != nil {
 			return omniError(e, "upstream_unavailable")
 		}
-		if message.GetString("place") == omniChatChannel() || !pending || !message.GetDateTime("created").Time().After(time.Now().Add(-omniPersonMaxHold)) {
+		if message.GetString("place") == Tenant(e.App) || !pending || !message.GetDateTime("created").Time().After(time.Now().Add(-omniPersonMaxHold)) {
 			return omniError(e, "not_found")
 		}
 	}

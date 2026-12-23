@@ -32,7 +32,7 @@ func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, sessio
 	if err := app.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	eventsWake()
+	eventsWake(s.app)
 	return r, nil
 }
 

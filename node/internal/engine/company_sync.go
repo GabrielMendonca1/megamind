@@ -30,32 +30,14 @@ type companyRetry struct {
 	attempts int
 	last     time.Time
 	next     time.Time
-	// directory is the directory state seen at the failure. A change (for
-	// example link_required → ready after an owner's review) retries at once.
-	directory string
 }
 
 // SyncNow is an explicit sync request (POST /v1/sync, mm sync): companies
-// waiting on a retry schedule are tried again, at most every
-// forcedRetryGap, and a company whose directory delivery failed is tried
-// once more.
+// waiting on a retry schedule are tried again, at most every forcedRetryGap.
 func (e *Engine) SyncNow(ctx context.Context) error {
 	e.op.Lock()
 	defer e.op.Unlock()
 	return e.syncCompanies(ctx, false, true)
-}
-
-// skipEnrollment reports a company the hub cannot know yet according to the
-// site: enrolling now would only be refused. A company whose delivery
-// failed is tried again only on an explicit sync.
-func skipEnrollment(c remote.Company, force bool) bool {
-	switch c.DirectoryState() {
-	case remote.SyncPending, remote.SyncLinkRequired:
-		return true
-	case remote.SyncFailed:
-		return !force
-	}
-	return false
 }
 
 // deferCompany reports whether the company is still waiting for its retry.
@@ -63,10 +45,6 @@ func skipEnrollment(c remote.Company, force bool) bool {
 func (e *Engine) deferCompanyLocked(account string, c remote.Company, force bool, now time.Time) bool {
 	r := e.retries[account][c.Slug]
 	if r == nil {
-		return false
-	}
-	if r.directory != c.DirectoryState() {
-		delete(e.retries[account], c.Slug)
 		return false
 	}
 	if force {
@@ -84,8 +62,8 @@ func (e *Engine) noteCompanyFailureLocked(account string, c remote.Company, err 
 		e.retries[account] = map[string]*companyRetry{}
 	}
 	r := e.retries[account][c.Slug]
-	if r == nil || r.directory != c.DirectoryState() {
-		r = &companyRetry{directory: c.DirectoryState()}
+	if r == nil {
+		r = &companyRetry{}
 		e.retries[account][c.Slug] = r
 	}
 	r.attempts++

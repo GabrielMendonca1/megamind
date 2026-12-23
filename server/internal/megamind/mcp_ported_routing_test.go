@@ -24,8 +24,6 @@ import (
 // to its owner's other sessions; a session that is not part of the
 // conversation cannot claim it. (TestOmniV7DirectReplyReturnsToOriginalSession)
 func TestPortedDirectReplyReturnsToOriginalSession(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	device, _ := a.enroll(t)
 	for _, id := range []string{sessionOne, sessionTwo, chatSessionEnzoNew} {
@@ -56,8 +54,6 @@ func TestPortedDirectReplyReturnsToOriginalSession(t *testing.T) {
 // answerer. (TestOmniV7RequestReplyReturnsToAskingSession,
 // TestOmniV7RequestReferenceWithoutCollaboration)
 func TestPortedRequestReplyReturnsToAskingSession(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	alice, _ := a.enroll(t)
 	_, _, bob := omniChatPartner(t, a, "asked@example.com", "asked", "Receiver laptop")
@@ -111,8 +107,6 @@ func TestPortedRequestReplyReturnsToAskingSession(t *testing.T) {
 // A threaded message from a session that was not asked does not answer the
 // request. (TestOmniV7ReplyFromOtherSessionDoesNotAnswer)
 func TestPortedReplyFromOtherSessionDoesNotAnswer(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)
 	client, approve, _ := operatorConsent(t, a)
@@ -136,7 +130,6 @@ func TestPortedReplyFromOtherSessionDoesNotAnswer(t *testing.T) {
 // An unthreaded person item still goes to the pinned session.
 // (TestOmniV7DirectReplyHoldsForClosedOrigin)
 func TestPortedDirectReplyHoldsForClosedOrigin(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	origin, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "direct-target@example.com", "direct-target", "Receiver")
@@ -167,8 +160,6 @@ func TestPortedDirectReplyHoldsForClosedOrigin(t *testing.T) {
 // nothing wakes, wait_for has it. The asker cannot answer its own ask.
 // (TestOmniLegacyRequestReplyWithoutOriginWaitsOnThread)
 func TestPortedRequestReplyWithoutOriginWaitsOnThread(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	origin, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "legacy-target@example.com", "legacy-target", "Receiver")
@@ -194,8 +185,6 @@ func TestPortedRequestReplyWithoutOriginWaitsOnThread(t *testing.T) {
 // owner is woken, wait_for and its own inbox have it.
 // (TestOmniV7ClosedOAuthRequesterKeepsReply)
 func TestPortedClosedOAuthRequesterKeepsReply(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)
 	client, approve, _ := operatorConsent(t, a)
@@ -243,8 +232,6 @@ func TestPortedClosedOAuthRequesterKeepsReply(t *testing.T) {
 // (TestPersonalSessionIdentityReplies); a hidden session sent only through
 // the deleted v7 envelope. (TestOmniV7HiddenOriginReturnsReplyWithoutSharingSession)
 func TestPortedHiddenSessionIsNoAddress(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	a := newOmniTestAPI(t)
 	alice, _ := a.enroll(t)
 	_, _, bob := omniChatPartner(t, a, "hidden-target@example.com", "hidden-target", "Receiver laptop")
@@ -264,7 +251,6 @@ func TestPortedHiddenSessionIsNoAddress(t *testing.T) {
 // Where an item lands is spelled the same way whatever the address:
 // to_kind and to of the read item. (TestOmniV7IntakeCanonicalDestinations)
 func TestPortedIntakeCanonicalDestinations(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	owner, _, recipient := omniChatPartner(t, a, "destination-target@example.com", "destination-target", "Receiver laptop")
@@ -292,8 +278,6 @@ func TestPortedIntakeCanonicalDestinations(t *testing.T) {
 // A conversation reads only for its two sides: the outsider gets nothing of
 // it. (TestOmniV7DirectThreadPagesOnlyForParticipants)
 func TestPortedConversationOnlyForParticipants(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, bob := omniChatPartner(t, a, "thread-reader@example.com", "thread-reader", "Receiver laptop")
@@ -323,8 +307,6 @@ func TestPortedConversationOnlyForParticipants(t *testing.T) {
 // consume, a cursor marks exactly its page, nothing is skipped or repeated.
 // (TestOmniV7InboxPagesPastFiftyWithoutConsuming)
 func TestPortedInboxPagesPastFiftyWithoutConsuming(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, bob := omniChatPartner(t, a, "paged-inbox-target@example.com", "paged-inbox-target", "Receiver laptop")
@@ -374,8 +356,6 @@ func TestPortedInboxPagesPastFiftyWithoutConsuming(t *testing.T) {
 // A claimed area is exclusive until released; the board shows the claim
 // and its end. (TestOmniV7TaskClaimAndRollback, on claim_area/release_area)
 func TestPortedClaimAndRelease(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	alice, _ := a.enroll(t)
@@ -403,7 +383,6 @@ func TestPortedClaimAndRelease(t *testing.T) {
 // get_status; never a session of another project, and not while the ended
 // session may still resume.
 func TestAnswerToEndedAskerReachesHeir(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	alice, _ := a.enroll(t)
 	_, _, bob := omniChatPartner(t, a, "answerer@example.com", "answerer", "Bob laptop")
@@ -544,7 +523,6 @@ func TestPortedReceiptAcknowledgesEveryPage(t *testing.T) {
 // second cancel conflicts; a refused transition lists what is allowed.
 // (TestOmniRequestSenderCancels)
 func TestPortedRequestSenderCancels(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	owner, _ := a.enroll(t)
 	_, _, partner := omniChatPartner(t, a, "cancel-partner@example.com", "partner", "Partner laptop")

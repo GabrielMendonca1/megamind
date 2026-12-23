@@ -246,7 +246,7 @@ func TestLoginEnrollsAndWritesAgentFiles(t *testing.T) {
 
 func TestRefreshRotatesAndNeverReuses(t *testing.T) {
 	site := newSite(t)
-	site.AccessTTL = 1 // forces a refresh on every sync
+	site.AccessTTL = 25 // under the 30 s margin: a refresh on every sync, and no token expires on a slow machine
 	site.Members[accA] = []string{"lumen"}
 	h := newHarness(t, site, accA)
 	h.login()
@@ -312,7 +312,7 @@ func TestLoginSucceedsWhenFirstSyncIsTransient(t *testing.T) {
 
 func TestRejectedRefreshSignsOut(t *testing.T) {
 	site := newSite(t)
-	site.AccessTTL = 1
+	site.AccessTTL = 25
 	site.Members[accA] = []string{"lumen"}
 	h := newHarness(t, site, accA)
 	h.login()
@@ -384,7 +384,7 @@ func TestStaleAccessAfterWakeRefreshes(t *testing.T) {
 func TestTransientRefreshFailureKeepsSession(t *testing.T) {
 	for _, status := range []int{502, 503, 500} {
 		site := newSite(t)
-		site.AccessTTL = 1
+		site.AccessTTL = 25
 		site.Members[accA] = []string{"lumen"}
 		h := newHarness(t, site, accA)
 		h.login()

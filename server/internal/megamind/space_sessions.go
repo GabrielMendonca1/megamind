@@ -3,7 +3,6 @@ package megamind
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -27,14 +26,7 @@ const (
 	spaceWorkMaxTasks  = 10
 )
 
-// spaceSessionsEnabled reads MEGAMIND_SPACE_SESSIONS[_<TENANT>]=1.
-func spaceSessionsEnabled() bool {
-	v := os.Getenv("MEGAMIND_SPACE_SESSIONS_" + strings.ToUpper(Tenant()))
-	if v == "" {
-		v = os.Getenv("MEGAMIND_SPACE_SESSIONS")
-	}
-	return v == "1"
-}
+func spaceSessionsEnabled(app core.App) bool { return env(app, "SPACE_SESSIONS") == "1" }
 
 // A Space id is a PocketBase record id, optionally prefixed by the company.
 var spaceSessionID = regexp.MustCompile(`^(?:[a-z0-9-]{1,40}:)?[a-z0-9]{15}$`)
@@ -87,9 +79,9 @@ func spaceFailure(code, reason string) *omniFailure {
 
 // spaceSessionTarget strips the optional "<company>:" prefix; another
 // company's Space never resolves in this tenant's database.
-func spaceSessionTarget(raw string) (string, *omniFailure) {
+func spaceSessionTarget(app core.App, raw string) (string, *omniFailure) {
 	if company, id, ok := strings.Cut(raw, ":"); ok {
-		if company != Tenant() {
+		if company != Tenant(app) {
 			return "", spaceFailure("space_forbidden", "not_member")
 		}
 		return id, nil
@@ -138,12 +130,12 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 	if !set {
 		return "", "", nil
 	}
-	if !spaceSessionsEnabled() {
+	if !spaceSessionsEnabled(s.app) {
 		f := omniFail("invalid_request")
 		f.Field, f.Hint = "space_id", "Remove space_id; Space sessions are not enabled on this hub."
 		return "", "", f
 	}
-	id, f := spaceSessionTarget(raw.(string))
+	id, f := spaceSessionTarget(s.app, raw.(string))
 	if f != nil {
 		return "", "", f
 	}
@@ -261,7 +253,7 @@ func spaceWorkAgent(s omniScope, sid string) (*core.Record, *omniFailure) {
 // omniToolSpaceWork replaces the whole goal/task snapshot of the caller's
 // own session. {goal:"", tasks:[]} (or neither) clears it.
 func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
-	if !spaceSessionsEnabled() {
+	if !spaceSessionsEnabled(s.app) {
 		return nil, omniFail("unknown_tool")
 	}
 	if f := omniSecretScan(args, nil); f != nil {

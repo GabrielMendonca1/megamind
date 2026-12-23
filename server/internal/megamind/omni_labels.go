@@ -18,7 +18,7 @@ func omniWithLabelFields(app core.App, item, entry map[string]any, reader string
 	if item == nil || item["kind"] == "control" {
 		return item
 	}
-	item["company"] = Tenant()
+	item["company"] = Tenant(app)
 	from, _ := item["from"].(map[string]any)
 	kind := omniArgString(from, "kind")
 	session := omniArgString(from, "session_id")

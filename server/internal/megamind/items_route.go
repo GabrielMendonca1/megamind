@@ -66,7 +66,7 @@ func itemWinnerSQL(row, owner string) string {
 // itemPersonSession is rule 3 for one item and person.
 func itemPersonSession(app core.App, item *core.Record, owner string, now time.Time) (*core.Record, error) {
 	p := dbx.Params{"id": item.Id, "person_owner": owner}
-	omniPersonPresenceParams(p, now)
+	omniPersonPresenceParams(app, p, now)
 	var session string
 	err := app.DB().NewQuery("SELECT COALESCE(" + itemWinnerSQL("m", "{:person_owner}") + ", '') FROM items m WHERE m.id = {:id}").Bind(p).Row(&session)
 	if err != nil || session == "" {
@@ -185,7 +185,7 @@ func omniDeviceIntakeBranch(s omniScope, agent *core.Record, now time.Time, inta
 // any of their sessions.
 func itemPersonPick(app core.App, owner, project string, now time.Time) *core.Record {
 	p := dbx.Params{"person_owner": owner, "project": project}
-	omniPersonPresenceParams(p, now)
+	omniPersonPresenceParams(app, p, now)
 	scope := "1 = 1"
 	if project != "" {
 		scope = omniSameProjectSQL("a", "project")

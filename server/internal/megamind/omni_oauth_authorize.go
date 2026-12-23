@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"html/template"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -25,8 +26,8 @@ type omniOAuthAuthorization struct {
 
 func omniOAuthAuthorizationRequest(e *core.RequestEvent) (a omniOAuthAuthorization, failure string) {
 	q, err := url.ParseQuery(e.Request.URL.RawQuery)
-	u, urlErr := omniOAuthEndpoints()
-	if err != nil || urlErr != nil || len(e.Request.URL.RawQuery) > 8192 || !omniOAuthParams(q) ||
+	u := omniOAuthEndpoints(e.App)
+	if err != nil || len(e.Request.URL.RawQuery) > 8192 || !omniOAuthParams(q) ||
 		q.Get("response_type") != "code" || q.Get("state") == "" || len(q.Get("state")) > 1024 ||
 		q.Get("code_challenge_method") != "S256" || !omniOAuthValidSecret(q.Get("code_challenge")) {
 		return a, "invalid_request"
@@ -35,7 +36,7 @@ func omniOAuthAuthorizationRequest(e *core.RequestEvent) (a omniOAuthAuthorizati
 		return a, "invalid_target"
 	}
 	redirect := q.Get("redirect_uri")
-	if !omniOAuthRedirectAllowed(redirect) {
+	if !omniOAuthRedirectAllowed(e.App, redirect) {
 		return a, "invalid_request"
 	}
 	client, err := omniOAuthClient(e.App, q.Get("client_id"))
@@ -43,9 +44,11 @@ func omniOAuthAuthorizationRequest(e *core.RequestEvent) (a omniOAuthAuthorizati
 	if err != nil || client.UnmarshalJSONField("redirect_uris", &redirects) != nil || !slices.Contains(redirects, redirect) {
 		return a, "invalid_request"
 	}
-	return omniOAuthAuthorization{client, redirect, q.Get("state"), q.Get("code_challenge"), u.resource, omniOperatorRequested(q.Get("scope"), directoryAccountLogin())}, ""
+	return omniOAuthAuthorization{client, redirect, q.Get("state"), q.Get("code_challenge"), u.resource, omniOperatorRequested(q.Get("scope"))}, ""
 }
 
+// authorizePage asks the signed-in person. Without a session it sends the
+// browser to the server's login and back here.
 func (o *omniOAuth) authorizePage(e *core.RequestEvent) error {
 	if !o.rate.rate(e, []string{"authorize-page:" + omniIP(e)}, []int{60}) {
 		return omniOAuthError(e, 429, "temporarily_unavailable")
@@ -54,12 +57,19 @@ func (o *omniOAuth) authorizePage(e *core.RequestEvent) error {
 	if failure != "" {
 		return omniOAuthError(e, 400, failure)
 	}
-	nonce := omniOAuthSecret()
+	user, f := omniBrowserUser(e)
+	if f != nil && f.Code == "unauthenticated" {
+		return e.Redirect(http.StatusSeeOther, "/login?next="+url.QueryEscape(e.Request.URL.RequestURI()))
+	}
+	if f != nil {
+		return omniWriteError(e, f)
+	}
+	callback, _ := url.Parse(a.redirect) // already validated
 	h := e.Response.Header()
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-	callback, _ := url.Parse(a.redirect) // already validated
+	// The browser follows the form's answer to the connector's callback.
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self' "+callback.Scheme+"://"+callback.Host+"; frame-ancestors 'none'; base-uri 'none'")
 	var out bytes.Buffer
 	scopes := []struct{ Name, Risk string }{}
 	for _, scope := range omniOperatorScopes {
@@ -68,8 +78,8 @@ func (o *omniOAuth) authorizePage(e *core.RequestEvent) error {
 		}
 	}
 	err := omniOAuthConsent.Execute(&out, map[string]any{
-		"LoginURL": directoryLoginURL(), "Scopes": scopes, "OwnerRequested": a.requested[omniOwnerScope],
-		"Nonce": nonce, "Client": a.client.GetString("client_name"), "Redirect": a.redirect, "RedirectHost": callback.Host,
+		"Company": Name(e.App), "Account": user.Email(), "Scopes": scopes, "OwnerRequested": a.requested[omniOwnerScope],
+		"Client": a.client.GetString("client_name"), "Redirect": a.redirect, "RedirectHost": callback.Host,
 	})
 	if err != nil {
 		return omniOAuthError(e, 500, "server_error")
@@ -97,14 +107,17 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 	response := callback.Query()
 	response.Set("state", a.state)
 	switch form.Get("action") {
-	case "inspect":
-		return e.JSON(200, map[string]string{"account": user.Email()})
 	case "deny":
 		response.Set("error", "access_denied")
 	case "approve":
-		raw := form.Get("operator_scopes")
 		selected := []string{}
-		for _, scope := range strings.Fields(raw) {
+		chosen := strings.Fields(form.Get("operator_scopes"))
+		for scope := range a.requested { // the page has one box per scope
+			if form.Has("scope_" + scope) {
+				chosen = append(chosen, scope)
+			}
+		}
+		for _, scope := range chosen {
 			if !a.requested[scope] || slices.Contains(selected, scope) {
 				return omniOAuthError(e, 400, "invalid_request")
 			}
@@ -139,7 +152,7 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 		now := time.Now()
 		code.Set("expires_at", now.Add(time.Minute))
 		if err := e.App.RunInTransaction(func(tx core.App) error {
-			if f := directoryCheckBrowserWrite(e, tx, user); f != nil {
+			if f := checkBrowserWrite(e, tx, user); f != nil {
 				return f
 			}
 			// Save validates the client relation inside the transaction. The
@@ -163,7 +176,5 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 		return omniOAuthError(e, 400, "invalid_request")
 	}
 	callback.RawQuery = response.Encode()
-	// Return the validated redirect to the page. A fetch redirect would try
-	// to read the cross-origin callback rather than navigate the browser.
-	return e.JSON(200, map[string]string{"redirect_uri": callback.String()})
+	return e.Redirect(http.StatusSeeOther, callback.String())
 }

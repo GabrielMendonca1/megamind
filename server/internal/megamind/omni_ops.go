@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -24,7 +23,7 @@ import (
 
 const opsLimits = "\n\nDirect SSH access is reconciled at the next owners-sync until managed keys are removed. Existing direct SSH sessions and processes already detached on a VM (for example with `nohup`) are outside the broker removal guarantee."
 
-func opsV1() bool { return os.Getenv("MEGAMIND_OPS_V1") == "1" }
+func opsV1(app core.App) bool { return env(app, "OPS_V1") == "1" }
 func registerCompanyOps(g *router.RouterGroup[*core.RequestEvent]) {
 	g.GET("/ops", opsRead)
 	g.PUT("/ops/manual", opsManual)
@@ -36,7 +35,7 @@ func registerCompanyOps(g *router.RouterGroup[*core.RequestEvent]) {
 }
 
 func companyMemberActive(app core.App, id string) *omniFailure {
-	member, err := directoryFind(app, "user", id)
+	member, err := memberFind(app, "user", id)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && member.GetString("state") != "active") {
 		return omniFail("not_a_member")
 	}
@@ -67,11 +66,11 @@ func companyWritableMember(e *core.RequestEvent) (*core.Record, *core.Record, *o
 }
 func companyWriteGuard(e *core.RequestEvent, tx core.App, user, device *core.Record) *omniFailure {
 	if device != nil {
-		if f := directoryCheckDeviceWrite(tx, user, device); f != nil {
+		if f := checkDeviceWrite(tx, user, device); f != nil {
 			return f
 		}
 	} else {
-		if f := directoryCheckBrowserWrite(e, tx, user); f != nil {
+		if f := checkBrowserWrite(e, tx, user); f != nil {
 			return f
 		}
 	}
@@ -87,7 +86,7 @@ func companyWriteFailure(e *core.RequestEvent, err error) error {
 
 func opsService(handler func(*core.RequestEvent) error) func(*core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		token := os.Getenv("MEGAMIND_BROKER_SERVICE_TOKEN")
+		token := env(e.App, "BROKER_SERVICE_TOKEN")
 		if token == "" {
 			return omniError(e, "not_found")
 		}
@@ -108,6 +107,13 @@ type opsMember struct {
 
 var opsUserID = regexp.MustCompile(`^[a-zA-Z0-9]{15}$`)
 
+// opsDisabled names the switch; mm shows it.
+func opsDisabled(e *core.RequestEvent) error {
+	const flag = "MEGAMIND_OPS_V1"
+	return e.JSON(http.StatusNotImplemented, map[string]any{"error": &omniFailure{Code: "feature_disabled",
+		Message: "This company has ops_v1 turned off (" + flag + "=1 enables it).", Detail: map[string]string{"feature": "ops_v1", "flag": flag}}})
+}
+
 func opsMembers(e *core.RequestEvent) error {
 	rows := []opsMember{}
 	if err := e.App.DB().NewQuery(`SELECT user,state,CAST(rev AS INTEGER) AS rev FROM mm_members ORDER BY user`).All(&rows); err != nil {
@@ -123,18 +129,14 @@ func opsCheck(e *core.RequestEvent) error {
 		return omniError(e, "invalid_request")
 	}
 	var view struct {
-		Active   bool  `db:"active" json:"active"`
-		Rev      int64 `db:"rev" json:"rev"`
-		Enforced bool  `db:"enforced" json:"-"`
+		Active bool  `db:"active" json:"active"`
+		Rev    int64 `db:"rev" json:"rev"`
 	}
-	// Single snapshot for cutover and membership. A missing settings row is
-	// an availability failure, not authorization to fall back to legacy.
-	err := e.App.DB().NewQuery(`SELECT enforced,COALESCE(m.state='active',0) AS active,COALESCE(CAST(m.rev AS INTEGER),0) AS rev
-    FROM mm_directory_settings s LEFT JOIN mm_members m ON m.user={:user} WHERE s.id=1`).Bind(dbx.Params{"user": in.User}).One(&view)
-	if err != nil {
+	err := e.App.DB().NewQuery(`SELECT state='active' AS active,CAST(rev AS INTEGER) AS rev FROM mm_members WHERE user={:user}`).Bind(dbx.Params{"user": in.User}).One(&view)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return omniError(e, "upstream_unavailable")
 	}
-	e.Response.Header().Set("X-Megamind-Directory-Enforced", strconv.FormatBool(view.Enforced))
+	e.Response.Header().Set("X-Megamind-Directory-Enforced", strconv.FormatBool(vmMembers(e.App)))
 	return e.JSON(200, view)
 }
 
@@ -170,7 +172,7 @@ func opsEvents(e *core.RequestEvent) error {
 			User string `db:"user" json:"user"`
 			Rev  int64  `db:"rev" json:"rev"`
 		}
-		if err := e.App.DB().NewQuery(`SELECT id,user,rev FROM mm_directory_outbox WHERE kind='member_removed' AND slug={:slug} AND id>{:id} ORDER BY id LIMIT 100`).Bind(dbx.Params{"slug": Tenant(), "id": cursor}).WithContext(e.Request.Context()).All(&rows); err != nil {
+		if err := e.App.DB().NewQuery(`SELECT id,user,rev FROM mm_directory_outbox WHERE kind='member_removed' AND slug={:slug} AND id>{:id} ORDER BY id LIMIT 100`).Bind(dbx.Params{"slug": Tenant(e.App), "id": cursor}).WithContext(e.Request.Context()).All(&rows); err != nil {
 			return nil
 		}
 		for _, row := range rows {
@@ -211,7 +213,7 @@ type opsVM struct {
 
 func opsVMs(e *core.RequestEvent) ([]opsVM, error) {
 	out := []opsVM{}
-	raw := os.Getenv("MEGAMIND_BROKER_OPS_URL")
+	raw := env(e.App, "BROKER_OPS_URL")
 	if raw == "" {
 		return out, nil
 	}
@@ -223,11 +225,11 @@ func opsVMs(e *core.RequestEvent) ([]opsVM, error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && ip.IsLoopback()) {
 		return nil, errors.New("broker service requires HTTPS")
 	}
-	token := os.Getenv("MEGAMIND_BROKER_SERVICE_TOKEN")
+	token := env(e.App, "BROKER_SERVICE_TOKEN")
 	if token == "" {
 		return nil, errors.New("broker service token missing")
 	}
-	req, err := http.NewRequestWithContext(e.Request.Context(), http.MethodGet, strings.TrimRight(u.String(), "/")+"/service/"+url.PathEscape(Tenant())+"/vms", nil)
+	req, err := http.NewRequestWithContext(e.Request.Context(), http.MethodGet, strings.TrimRight(u.String(), "/")+"/service/"+url.PathEscape(Tenant(e.App))+"/vms", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -248,8 +250,8 @@ func opsVMs(e *core.RequestEvent) ([]opsVM, error) {
 	return out, nil
 }
 func opsRead(e *core.RequestEvent) error {
-	if !opsV1() {
-		return directoryFeatureDisabled(e, "ops_v1", "MEGAMIND_OPS_V1")
+	if !opsV1(e.App) {
+		return opsDisabled(e)
 	}
 	if _, f := companyActiveMember(e); f != nil {
 		return omniWriteError(e, f)
@@ -265,8 +267,8 @@ func opsRead(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]any{"vms": vms, "manual": manual + opsLimits})
 }
 func opsManual(e *core.RequestEvent) error {
-	if !opsV1() {
-		return directoryFeatureDisabled(e, "ops_v1", "MEGAMIND_OPS_V1")
+	if !opsV1(e.App) {
+		return opsDisabled(e)
 	}
 	user, device, f := companyWritableMember(e)
 	if f != nil {
@@ -316,7 +318,7 @@ func opsActivityWrite(e *core.RequestEvent) error {
 	if omniDecode(e, &in) != nil || !opsEventID.MatchString(in.ID) || !opsUserID.MatchString(in.User) || !opsHex.MatchString(in.HMAC) || len(in.Preview) > 1024 {
 		return omniError(e, "invalid_request")
 	}
-	id, ok := strings.CutPrefix(in.VM, Tenant()+":")
+	id, ok := strings.CutPrefix(in.VM, Tenant(e.App)+":")
 	if !ok || !opsVMID.MatchString(id) {
 		return omniError(e, "invalid_request")
 	}
@@ -329,7 +331,7 @@ func opsActivityWrite(e *core.RequestEvent) error {
 		return omniError(e, "invalid_request")
 	}
 	if in.Phase != "" {
-		if !opsEventID.MatchString(in.Execution) || in.Company != Tenant() || len(in.Command) == 0 || len(in.Command) > 64<<10 || strings.ContainsRune(in.Command, 0) {
+		if !opsEventID.MatchString(in.Execution) || in.Company != Tenant(e.App) || len(in.Command) == 0 || len(in.Command) > 64<<10 || strings.ContainsRune(in.Command, 0) {
 			return omniError(e, "invalid_request")
 		}
 		switch in.Phase {
@@ -361,8 +363,8 @@ func opsActivityWrite(e *core.RequestEvent) error {
 	return e.JSON(200, map[string]bool{"ok": true})
 }
 func opsActivityRead(e *core.RequestEvent) error {
-	if !opsV1() {
-		return directoryFeatureDisabled(e, "ops_v1", "MEGAMIND_OPS_V1")
+	if !opsV1(e.App) {
+		return opsDisabled(e)
 	}
 	if _, f := companyActiveMember(e); f != nil {
 		return omniWriteError(e, f)

@@ -8,42 +8,30 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
-var omniOrgSyncRunning atomic.Bool
 var omniOrgSyncSync bool
 
 func omniStartOrgSync(app core.App) {
-	if strings.TrimSpace(env("GITHUB_TOKEN")) == "" {
+	if strings.TrimSpace(env(app, "GITHUB_TOKEN")) == "" {
 		return
 	}
-	if !omniOrgSyncRunning.CompareAndSwap(false, true) {
+	if !stateOf(app).orgSync.CompareAndSwap(false, true) {
 		return
 	}
-	run := func() {
-		defer omniOrgSyncRunning.Store(false)
-		omniSyncOrgAccess(context.Background(), app)
+	run := func(ctx context.Context) {
+		defer stateOf(app).orgSync.Store(false)
+		omniSyncOrgAccess(ctx, app)
 	}
 	if omniOrgSyncSync {
-		run()
+		run(context.Background())
 	} else {
-		go run()
+		background(app, run)
 	}
-}
-
-func omniProtectGitHubLogin(e *core.RecordRequestEvent) error {
-	if e.HasSuperuserAuth() || (e.Auth != nil && e.Auth.Collection().Name == "users" && directoryAdmin(e.App, e.Auth)) {
-		return e.Next()
-	}
-	if e.Record.GetString("github_login") != e.Record.Original().GetString("github_login") {
-		return e.BadRequestError("github_login só pode ser definido por um administrador", nil)
-	}
-	return e.Next()
 }
 
 type omniGitHubCollaborator struct {
@@ -52,8 +40,8 @@ type omniGitHubCollaborator struct {
 }
 
 func omniOrgGitHubList(ctx context.Context, path, token string) ([]omniGitHubCollaborator, error) {
-	next := strings.TrimRight(omniGitHubAPI, "/") + path
-	base, _ := url.Parse(omniGitHubAPI)
+	next := strings.TrimRight(GitHubAPI, "/") + path
+	base, _ := url.Parse(GitHubAPI)
 	result := []omniGitHubCollaborator{}
 	seen := map[string]bool{}
 	for next != "" {
@@ -99,9 +87,9 @@ func omniOrgGitHubList(ctx context.Context, path, token string) ([]omniGitHubCol
 	return result, nil
 }
 
-func omniOrgRepo(key string) bool {
+func omniOrgRepo(app core.App, key string) bool {
 	parts := strings.Split(key, "/")
-	return len(parts) == 3 && parts[0] == "github.com" && strings.EqualFold(parts[1], githubOrg()) && parts[2] != "" && parts[2] != "." && parts[2] != ".."
+	return len(parts) == 3 && parts[0] == "github.com" && strings.EqualFold(parts[1], GitHubOrg(app)) && parts[2] != "" && parts[2] != "." && parts[2] != ".."
 }
 
 func omniOrgAccess(app core.App, user string) *core.Record {
@@ -109,8 +97,8 @@ func omniOrgAccess(app core.App, user string) *core.Record {
 	return r
 }
 
-func omniOrgAccessSSHTTL() (time.Duration, error) {
-	value := strings.TrimSpace(env("OWNERS_SYNC_SNAPSHOT_TTL"))
+func omniOrgAccessSSHTTL(app core.App) (time.Duration, error) {
+	value := strings.TrimSpace(env(app, "OWNERS_SYNC_SNAPSHOT_TTL"))
 	if value == "" {
 		return 2 * time.Hour, nil
 	}
@@ -142,7 +130,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	// roleFailure covers the org role (owners/members); failure also covers
 	// projects and repo collaborators.
 	roleFailure := ""
-	token := strings.TrimSpace(env("GITHUB_TOKEN"))
+	token := strings.TrimSpace(env(app, "GITHUB_TOKEN"))
 	if token == "" {
 		roleFailure = omniContextNoToken
 	}
@@ -150,7 +138,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	members := map[string]bool{}
 	permissions := map[string]map[string]string{}
 	if roleFailure == "" {
-		admins, fetchErr := omniOrgGitHubList(ctx, "/orgs/"+url.PathEscape(githubOrg())+"/members?role=admin&per_page=100", token)
+		admins, fetchErr := omniOrgGitHubList(ctx, "/orgs/"+url.PathEscape(GitHubOrg(app))+"/members?role=admin&per_page=100", token)
 		if fetchErr != nil {
 			roleFailure = fetchErr.Error()
 		} else {
@@ -160,7 +148,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 		}
 	}
 	if roleFailure == "" {
-		orgMembers, fetchErr := omniOrgGitHubList(ctx, "/orgs/"+url.PathEscape(githubOrg())+"/members?per_page=100", token)
+		orgMembers, fetchErr := omniOrgGitHubList(ctx, "/orgs/"+url.PathEscape(GitHubOrg(app))+"/members?per_page=100", token)
 		if fetchErr != nil {
 			roleFailure = fetchErr.Error()
 		} else {
@@ -177,7 +165,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 		keys := map[string]bool{}
 		for _, project := range projects {
 			for _, key := range omniRecordRepos(project) {
-				if omniOrgRepo(key) {
+				if omniOrgRepo(app, key) {
 					keys[strings.ToLower(key)] = true
 				}
 			}
@@ -279,7 +267,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 }
 
 func omniOrgMaintainers(app core.App, repoKeys []string, exclude string) []string {
-	handles := omniChatHandleIndex(omniChatDirectoryUsers(app))
+	handles := omniChatHandleIndex(app, omniChatDirectoryUsers(app))
 	result := []string{}
 	records, _ := app.FindAllRecords("mm_org_access")
 	for _, record := range records {
@@ -328,7 +316,7 @@ func omniAuthority(app core.App, user *core.Record, repoKeys []string, action st
 		return "required", "esta ação exige aprovação", approvers, false
 	}
 	unknown := func(why string) (string, string, []string, bool) { return "unknown", why, approvers, false }
-	if strings.TrimSpace(env("GITHUB_TOKEN")) == "" {
+	if strings.TrimSpace(env(app, "GITHUB_TOKEN")) == "" {
 		return unknown(omniContextNoToken)
 	}
 	if user == nil || user.GetString("github_login") == "" {
@@ -351,8 +339,8 @@ func omniAuthority(app core.App, user *core.Record, repoKeys []string, action st
 		return unknown("repositório-alvo não identificado")
 	}
 	for _, key := range repoKeys {
-		if !omniOrgRepo(key) {
-			return unknown("repositório fora da org " + githubOrg())
+		if !omniOrgRepo(app, key) {
+			return unknown("repositório fora da org " + GitHubOrg(app))
 		}
 	}
 	if record.GetString("org_role") == "unknown" {
@@ -363,7 +351,7 @@ func omniAuthority(app core.App, user *core.Record, repoKeys []string, action st
 	if record.GetString("org_role") == "owner" {
 		for _, allowed := range []string{"push", "pr", "merge", "deploy", "production", "destructive"} {
 			if action == allowed {
-				return "self", "owner da org " + githubOrg(), approvers, stale
+				return "self", "owner da org " + GitHubOrg(app), approvers, stale
 			}
 		}
 	}

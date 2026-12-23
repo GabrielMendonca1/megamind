@@ -30,9 +30,8 @@ func omniContextProject(t *testing.T, a *omniTestAPI, key string) *core.Record {
 // missing file (404), a successful read, a failure that preserves the last
 // valid content and the size limit.
 func TestOmniProjectContext(t *testing.T) {
-	a := newOmniTestAPI(t)
 	omniProjectsFile(t, omniProjectsSample)
-	adminToken := omniAdminToken(t, a)
+	a := newOmniTestAPI(t)
 
 	var calls atomic.Int32
 	var authorization atomic.Value
@@ -52,7 +51,7 @@ func TestOmniProjectContext(t *testing.T) {
 
 	// 1. No token configured: nothing is fetched and the reason is explicit.
 	t.Setenv("OMNI_GITHUB_TOKEN", "")
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	require.Equal(t, int32(0), calls.Load())
 	mainframe := omniContextProject(t, a, "mainframe")
 	require.Equal(t, "token de leitura do GitHub não configurado", mainframe.GetString("context_error"))
@@ -69,7 +68,7 @@ func TestOmniProjectContext(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNotFound)
 	})
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	require.Equal(t, "Bearer "+omniContextToken, authorization.Load())
 	require.Contains(t, server.URL, "127.0.0.1")
 	mainframe = omniContextProject(t, a, "mainframe")
@@ -80,7 +79,7 @@ func TestOmniProjectContext(t *testing.T) {
 
 	// 3. Upstream failure: the last valid content survives, only the reason changes.
 	handler.Store(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	mainframe = omniContextProject(t, a, "mainframe")
 	require.Equal(t, "# Status\n\n- [ ] tarefa aberta\n", mainframe.GetString("status_md"))
 	require.Contains(t, mainframe.GetString("context_error"), "500")
@@ -90,7 +89,7 @@ func TestOmniProjectContext(t *testing.T) {
 	handler.Store(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(strings.Repeat("a", (256<<10)+10)))
 	})
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	mainframe = omniContextProject(t, a, "mainframe")
 	require.Equal(t, "# Status\n\n- [ ] tarefa aberta\n", mainframe.GetString("status_md"))
 	require.Contains(t, mainframe.GetString("context_error"), "256 KiB")
@@ -103,7 +102,7 @@ func TestOmniProjectContext(t *testing.T) {
 		}
 		_, _ = w.Write([]byte("# Status 2\n"))
 	})
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	mainframe = omniContextProject(t, a, "mainframe")
 	require.Equal(t, "# Status 2\n", mainframe.GetString("status_md"))
 	require.Equal(t, "# Agentes\n", mainframe.GetString("agents_md"))
@@ -111,7 +110,7 @@ func TestOmniProjectContext(t *testing.T) {
 
 	// 6. An identical pass reads GitHub again but writes nothing: neither the
 	// freshness stamp nor the record's updated timestamp move. (The pass runs on
-	// its own here: every import refreshes synced_at by contract.)
+	// its own here: the cron does the same.)
 	syncedAt := mainframe.GetString("context_synced_at")
 	updated := mainframe.GetString("updated")
 	before := calls.Load()
@@ -149,9 +148,8 @@ func TestOmniProjectContextTimeout(t *testing.T) {
 // TestOmniProjectContextSingleFlight: the sync route answers without waiting
 // for GitHub and, while a pass is running, an import does not start a second.
 func TestOmniProjectContextSingleFlight(t *testing.T) {
-	a := newOmniTestAPI(t)
 	omniProjectsFile(t, omniProjectsSample)
-	adminToken := omniAdminToken(t, a)
+	a := newOmniTestAPI(t)
 	t.Setenv("OMNI_GITHUB_TOKEN", omniContextToken)
 	// This test is about the detached pass, so it opts out of the inline mode.
 	defer megamind.OmniSetContextPassSyncForTest(false)()
@@ -171,24 +169,23 @@ func TestOmniProjectContextSingleFlight(t *testing.T) {
 	// First sync answers immediately and leaves the pass hanging on the server;
 	// the sample has two projects, so exactly two STATUS.md reads block there.
 	const inflight = 2
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	for range inflight {
 		<-started
 	}
 	// Second sync must not open another pass while the first one is in flight.
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	require.Equal(t, int32(inflight), calls.Load())
 	// Let the running pass finish before the test app is torn down.
 	close(release)
-	require.Eventually(t, func() bool { return !megamind.OmniContextPassRunningForTest() }, 10*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return !megamind.OmniContextPassRunningForTest(a.app) }, 10*time.Second, 10*time.Millisecond)
 }
 
 // TestOmniProjectContextWithoutRepo: a project without a github.com repo is not
 // fetched and says so, without breaking the import.
 func TestOmniProjectContextWithoutRepo(t *testing.T) {
-	a := newOmniTestAPI(t)
 	omniProjectsFile(t, `{"version":1,"projects":[{"id":"solo","title":"Solo","repos":[]}]}`)
-	adminToken := omniAdminToken(t, a)
+	a := newOmniTestAPI(t)
 	t.Setenv("OMNI_GITHUB_TOKEN", omniContextToken)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -198,7 +195,7 @@ func TestOmniProjectContextWithoutRepo(t *testing.T) {
 	defer server.Close()
 	defer megamind.OmniSetGitHubAPIForTest(server.URL)()
 
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
+	megamind.OmniStartContextPassForTest(a.app)
 	solo := omniContextProject(t, a, "solo")
 	require.Equal(t, "projeto sem repositório do GitHub em projects.json", solo.GetString("context_error"))
 	require.Empty(t, solo.GetString("context_repo"))

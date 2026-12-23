@@ -221,7 +221,7 @@ func omniRequestTransition(tx core.App, r *core.Record, status, result string, b
 				return f
 			}
 		}
-		return omniRequestConflict(r, by, "expired", "Request expired at "+omniStamp(r.GetDateTime("expires_at").Time())+".")
+		return omniFailCommit(omniRequestConflict(r, by, "expired", "Request expired at "+omniStamp(r.GetDateTime("expires_at").Time())+"."))
 	}
 	ok, reason := itemMayTransition(itemAsk, current, next, roleRecipient, result)
 	if !ok && reason == "result_required" {
@@ -284,7 +284,7 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 		id := omniArgString(args, "id")
 		r, err := itemFindKind(tx, id, itemAsk)
 		if err != nil {
-			failure = omniLookupMiss("request", id)
+			failure = omniLookupMiss(s.app, "request", id)
 			return nil
 		}
 		addressed := omniItemAddressed(r, agent.GetString("session_id"), s.device.Id, s.user.Id, agent.GetString("project"))
@@ -502,9 +502,9 @@ func omniUserRequestReply(e *core.RequestEvent) error {
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		var f *omniFailure
 		if device == nil {
-			f = directoryCheckBrowserWrite(e, tx, user)
+			f = checkBrowserWrite(e, tx, user)
 		} else {
-			f = directoryCheckDeviceWrite(tx, user, device)
+			f = checkDeviceWrite(tx, user, device)
 		}
 		if f != nil {
 			return f
@@ -512,7 +512,7 @@ func omniUserRequestReply(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")
 		r, err := itemFindKind(tx, id, itemAsk)
 		if err != nil {
-			failure = omniLookupMiss("request", id)
+			failure = omniLookupMiss(e.App, "request", id)
 			return nil
 		}
 		failure = omniUserRequestTransition(tx, r, input.Status, input.Result, user, device)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,17 +21,12 @@ import (
 // search, and the room cannot be hidden by them.
 // (TestSecurityS0PrivateRoomIsolation)
 func TestPortedSecurityS0PrivateRoomIsolation(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_COLLAB_V7_OMNI", "1")
-	t.Setenv("MEGAMIND_PROJECTS_V1", "1")
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	owner, _ := a.enroll(t)
 	member, _, other := omniChatPartner(t, a, "teammate-s0@example.com", "teammates0", "Teammate S0 laptop")
 
-	cli := megamind.DirectoryCommand(a.app)
-	cli.SetArgs([]string{"smoke-room", a.user.Email()})
-	require.NoError(t, cli.Execute())
+	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
 
 	omniHello(t, a, owner, map[string]any{"session_id": sessionOne, "label": "Owner S0", "agent_protocol": "v7"})
 	omniHello(t, a, other, map[string]any{"session_id": sessionTwo, "label": "Other S0", "agent_protocol": "v7"})
@@ -59,11 +53,11 @@ func TestPortedSecurityS0PrivateRoomIsolation(t *testing.T) {
 	require.Equal(t, "not_found", a.sendError(t, other, sessionTwo, map[string]any{"to": "@omni-user", "reply_to": id, "body": "hijack", "request_id": omniUUIDn(9002)}))
 	// 3. ... nor read the room.
 	require.Equal(t, "not_found", a.toolError(t, other, "read_inbox", map[string]any{"session_id": sessionTwo, "with": "#" + megamind.SmokeRoom}))
-	// 4. The raw collection API serves items to nobody.
+	// 4. There is no raw collection API.
 	otherUser, err := member.NewAuthToken()
 	require.NoError(t, err)
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records", otherUser, nil).Code)
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+id, otherUser, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records", otherUser, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records/"+id, otherUser, nil).Code)
 	// 5. list_projects never shows the room to the other member.
 	require.Equal(t, "not_found", a.toolError(t, other, "list_projects", map[string]any{"session_id": sessionTwo, "project": megamind.SmokeRoom}))
 	listed, err := json.Marshal(a.tool(t, other, "list_projects", map[string]any{"session_id": sessionTwo}))
@@ -74,16 +68,6 @@ func TestPortedSecurityS0PrivateRoomIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(searched), secret)
 	// 7. Another active member cannot hide the owner's private room.
-	memCol, err := a.app.FindCollectionByNameOrId("mm_members")
-	require.NoError(t, err)
-	memRec := core.NewRecord(memCol)
-	memRec.Set("account", "acc_s0member000000000001")
-	memRec.Set("user", member.Id)
-	memRec.Set("email", member.Email())
-	memRec.Set("role", "creator")
-	memRec.Set("state", "active")
-	memRec.Set("rev", 1)
-	require.NoError(t, a.app.Save(memRec))
 	rec := a.request(http.MethodPut, "/api/omni/projects/"+megamind.SmokeRoom+"/hidden", otherUser, map[string]any{"hidden": false})
 	require.Equal(t, http.StatusNotFound, rec.Code)
 }
@@ -93,7 +77,6 @@ func TestPortedSecurityS0PrivateRoomIsolation(t *testing.T) {
 // company-channel mention does reach the outsider.
 // (TestOmniChatDMRejectsOutsiderWakes)
 func TestPortedChatDMRejectsOutsiderWakes(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	_, _, leo := omniChatPartner(t, a, "leo@example.com", "leo", "Leo laptop")
@@ -146,7 +129,6 @@ func TestPortedChatInboxWakeAcrossProjects(t *testing.T) {
 		{name: "implicit_without_project", projectless: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 			a := newOmniTestAPI(t)
 			token, _ := a.enroll(t)
 			_, _, leo := omniChatPartner(t, a, "leo@example.com", "leo", "Leo laptop")
@@ -209,7 +191,6 @@ func TestPortedAddressProjectIsolation(t *testing.T) {
 				name = kind + "/request"
 			}
 			t.Run(name, func(t *testing.T) {
-				t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 				a := newOmniTestAPI(t)
 				token, _ := a.enroll(t)
 				leoUser, _, leo := omniChatPartner(t, a, "leo@example.com", "leo", "Leo laptop")

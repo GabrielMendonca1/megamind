@@ -20,7 +20,6 @@ func TestOmniPersonInboxReplyElection(t *testing.T) {
 			name = "closed origin: the person's session of the reply's project"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 			a := newOmniTestAPI(t)
 			danilo, _ := a.enroll(t)
 			_, _, gabriel := omniChatPartner(t, a, "gabriel@example.com", "gabriel", "Gabriel laptop")
@@ -63,7 +62,6 @@ func TestOmniPersonInboxReplyElection(t *testing.T) {
 
 // A pin does not make a session that never had input win a person DM.
 func TestOmniPersonInboxPinWithoutInputDoesNotWin(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "pinned@example.com", "pinned", "Recipient laptop")
@@ -75,11 +73,9 @@ func TestOmniPersonInboxPinWithoutInputDoesNotWin(t *testing.T) {
 }
 
 func TestOmniPersonInboxVirginHomeDoesNotWin(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
-	owner, _, receiver := omniChatPartner(t, a, "virgin@example.com", "virgin", "Recipient")
-	t.Setenv("MEGAMIND_INBOX_HOME_OMNI", fmt.Sprintf(`{%q:"/Users/biel/Biel"}`, owner.Id))
+	_, _, receiver := omniChatPartner(t, a, "virgin@example.com", "virgin", "Recipient")
 	omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender pane"})
 	read := func(id string) []any {
 		return a.tool(t, receiver, "read_inbox", map[string]any{"session_id": id})["items"].([]any)
@@ -98,7 +94,6 @@ func TestOmniPersonInboxVirginHomeDoesNotWin(t *testing.T) {
 // With no other live session, a session without input yet still receives
 // the person's items (§4 protects only against capture while another is active).
 func TestOmniPersonInboxLoneFreshSessionReceives(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "lone@example.com", "lone", "Recipient")
@@ -112,7 +107,6 @@ func TestOmniPersonInboxLoneFreshSessionReceives(t *testing.T) {
 func TestOmniPersonInboxReassignsUncommittedOffer(t *testing.T) {
 	for _, scenario := range []string{"closed", "expired", "pre-migration"} {
 		t.Run(scenario, func(t *testing.T) {
-			t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 			a := newOmniTestAPI(t)
 			sender, _ := a.enroll(t)
 			_, _, receiver := omniChatPartner(t, a, "lease@example.com", "lease", "Recipient laptop")
@@ -155,8 +149,6 @@ func TestOmniPersonInboxReassignsUncommittedOffer(t *testing.T) {
 }
 
 func TestOmniPersonInboxHiddenRequestReplyStaysPrivate(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "private@example.com", "private", "Recipient laptop")
@@ -176,7 +168,6 @@ func TestOmniPersonInboxHiddenRequestReplyStaysPrivate(t *testing.T) {
 }
 
 func TestOmniPersonInboxRenewedRequestDeadlineIsFixedAndProjected(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "ttl@example.com", "ttl", "Recipient laptop")

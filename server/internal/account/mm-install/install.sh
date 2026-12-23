@@ -1,0 +1,157 @@
+#!/bin/sh
+{
+main() {
+set -eu
+fail() { printf '%s\n' "mm: $*" >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] || fail 'Instalador disponível apenas para macOS.'
+case $(uname -m) in arm64) arch=arm64;; x86_64) arch=amd64;; *) fail 'Arquitetura não suportada.';; esac
+site=https://megamind.ogtecnologia.com.br
+base=${MM_BASE_URL:-$site}
+base=${base%/}
+case "$base" in "$site") test_mode=0;; *)
+    printf '%s\n' "$base" | grep -Eq '^http://127\.0\.0\.1:[0-9]{1,5}$' || fail 'MM_BASE_URL deve ser o site oficial ou HTTP em 127.0.0.1.'
+    test_mode=1;;
+esac
+work=$(mktemp -d)
+install_tmp= plist_tmp=
+trap 'rm -rf "$work"; [ -z "$install_tmp" ] || rm -f "$install_tmp"; [ -z "$plist_tmp" ] || rm -f "$plist_tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+fetch() { # Do not follow redirects, including when using a fixture key.
+    proto='=https'
+    [ "$test_mode" = 0 ] || proto='=http'
+    status=$(curl -q -fsS --noproxy '127.0.0.1' --proto "$proto" --tlsv1.2 --max-time 120 -o "$2" -w '%{http_code}' "$1") || fail 'Falha no download.'
+    [ "$status" = 200 ] || fail 'Resposta inesperada no download.'
+}
+if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
+    cp "$MM_TEST_PUBLIC_KEY" "$work/key.pem"
+else
+    cat >"$work/key.pem" <<'MM_PINNED_KEY'
+-----BEGIN PUBLIC KEY-----
+MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoz6A/SYe2cax02AuBjUr
+h6JtV7bQmTZBV9mpWUw7e53+De5cFnSitOln2NjCS7UT3g0lCYY/YoK69tQAuOB3
+5HCEtu8AtlMb7oFlz2dnyIJCocSxKWbLHQ/+p0ekb0HktgmBaKOAhP+jAGozTcH0
+yXI15r46YsNvynx+Lts6XxAPH5IGN0oxIGjAwefiazHCEYveNMycEtpfhruupAo+
+auA0gaEJi6ULcmf3OJ7zBF81gwHQq5uYrw2epw3wot0BWAX6rd8qsKjmOupmtrBC
+9YvhJ6lUHSNg6pffcc42W/O/658i1IENNT0T28ww5oFgT4Y+d5bSYByY0wxdyVXM
+UNFUhzI1qla0eLtHOxFsdDZvA/TOWrZRBNu0cb8mXaFAcsZ307uc0qqt4RW/9bf/
+kQ6pxEqkeBkWQle/rvm2uwqszb1LF+KcvqpohoTUw6prZN1XCSmSJoxZu1fPsG5O
+3fXzwxQqzJMA0FglH+puPBx5cQ1wdBXlZJ5sp4OpeMTTAgMBAAE=
+-----END PUBLIC KEY-----
+MM_PINNED_KEY
+fi
+if [ -n "${MM_VERSION:-}" ]; then version=$MM_VERSION; else fetch "$base/mm/latest" "$work/latest"; version=$(cat "$work/latest"); fi
+printf '%s\n' "$version" | grep -Eq '^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$' || fail 'Versão inválida.'
+case "$version" in *[!A-Za-z0-9.-]*) fail 'Versão inválida.';; esac
+name=mm-darwin-$arch
+for file in SHA256SUMS SHA256SUMS.sig "$name"; do fetch "$base/mm/$version/$file" "$work/$file"; done
+openssl dgst -sha256 -verify "$work/key.pem" -signature "$work/SHA256SUMS.sig" "$work/SHA256SUMS" >/dev/null || fail 'Assinatura inválida ou chave pública não provisionada.'
+{
+    IFS= read -r manifest_version && IFS= read -r channel
+} < "$work/SHA256SUMS" || fail 'Manifesto incompleto.'
+[ "$manifest_version" = "version $version" ] || fail 'Versão assinada não corresponde à versão solicitada.'
+case "$channel" in
+    'channel production') ;;
+    'channel testing') [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ] || fail 'Release de teste não permitido.' ;;
+    *) fail 'Canal inválido no manifesto.' ;;
+esac
+expected=$(awk -v name="$name" 'NR > 2 && $2 == name {
+    count++; if (length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " name) digest=$1
+} END { if (count != 1 || digest == "") exit 1; print digest }' "$work/SHA256SUMS") || fail 'Checksum ausente ou inválido no manifesto.'
+check_digest() {
+    result=$(shasum -a 256 "$1") || fail 'Falha ao calcular checksum.'
+    actual=${result%% *}
+    [ -n "$actual" ] && [ "$actual" = "$expected" ] || fail 'Checksum inválido.'
+}
+check_digest "$work/$name"
+mkdir -p "$HOME/.local/bin"
+mm="$HOME/.local/bin/mm"
+if ! cmp -s "$work/$name" "$mm"; then
+    install_tmp=$(mktemp "$HOME/.local/bin/.mm.XXXXXX")
+    install -m 755 "$work/$name" "$install_tmp"
+    if [ -f "$mm" ]; then cp -p "$mm" "$install_tmp.previous"; mv -f "$install_tmp.previous" "$mm.previous"; fi
+    check_digest "$install_tmp"
+    mv -f "$install_tmp" "$mm"
+fi
+if ! grep -Eq '^# Megamind mm PATH$|\.local/bin.*PATH|PATH.*\.local/bin' "$HOME/.zprofile" 2>/dev/null; then
+    printf '\n# Megamind mm PATH\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$HOME/.zprofile"
+fi
+if [ "${MM_NO_AUTOSTART:-}" != 1 ]; then
+    label=br.com.ogtecnologia.megamind.mm
+    logs="$HOME/Library/Logs/megamind"
+    agents="$HOME/Library/LaunchAgents"
+    mkdir -p "$logs" "$agents"
+    plist="$agents/$label.plist"
+    plist_tmp=$(mktemp "$agents/.mm.XXXXXX")
+    xml() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+    directory=$site
+    if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
+        directory=${MEGAMIND_DIRECTORY_URL:-$site}
+    fi
+    plist_env() {
+        printf '<key>MEGAMIND_DIRECTORY_URL</key><string>%s</string>\n' "$(xml "$directory")"
+        # launchd starts with a bare PATH; headless Agents need the user's tools.
+        printf '<key>PATH</key><string>%s</string>\n' "$(xml "$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")"
+        if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
+            printf '<key>MEGAMIND_HOME</key><string>%s</string>\n' "$(xml "$MEGAMIND_HOME")"
+            printf '<key>MEGAMIND_VAULT</key><string>file</string>\n'
+            printf '<key>MEGAMIND_TEST_CA</key><string>%s</string>\n' "$(xml "$MEGAMIND_TEST_CA")"
+        fi
+    }
+    cat >"$plist_tmp" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$label</string>
+<key>ProgramArguments</key><array><string>$(xml "$mm")</string><string>daemon</string></array>
+<key>EnvironmentVariables</key><dict>
+<key>HOME</key><string>$(xml "$HOME")</string>
+$(plist_env)
+</dict>
+<key>RunAtLoad</key><true/>
+<key>ProcessType</key><string>Background</string>
+<key>StandardOutPath</key><string>$(xml "$logs/mm.log")</string>
+<key>StandardErrorPath</key><string>$(xml "$logs/mm.log")</string>
+<key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>10</integer>
+</dict></plist>
+PLIST
+    domain=gui/$(id -u)
+    if ! cmp -s "$plist" "$plist_tmp"; then
+        # Unload the old definition BEFORE promoting the new plist: if the
+        # unload fails, the old plist stays and a retry sees the difference
+        # again (never a kickstart of an old loaded job).
+        if launchctl print "$domain/$label" >/dev/null 2>&1; then
+            launchctl bootout "$domain/$label" || true
+            # bootout is asynchronous: bootstrapping before it finishes fails
+            # with 37 "Operation already in progress" (seen on a real upgrade).
+            waited=0
+            while launchctl print "$domain/$label" >/dev/null 2>&1 && [ "$waited" -lt 20 ]; do sleep 0.5; waited=$((waited+1)); done
+            if launchctl print "$domain/$label" >/dev/null 2>&1; then
+                rm -f "$plist_tmp"
+                fail 'Não foi possível recarregar o LaunchAgent; rode o instalador de novo.'
+            fi
+        fi
+        if [ -f "$plist" ]; then cp -p "$plist" "$plist.megamind-bak-$(date -u +%Y%m%dT%H%M%SZ)-$$"; fi
+        mv -f "$plist_tmp" "$plist"
+    else
+        rm -f "$plist_tmp"
+    fi
+    if launchctl print "$domain/$label" >/dev/null 2>&1; then launchctl kickstart -k "$domain/$label"; else
+        booted=0
+        for _ in 1 2 3 4 5; do
+            if launchctl bootstrap "$domain" "$plist" 2>/dev/null; then booted=1; break; fi
+            sleep 1
+        done
+        if [ "$booted" != 1 ]; then
+            if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then exit 75; fi
+            fail 'Não foi possível registrar o LaunchAgent.'
+        fi
+    fi
+    tries=0
+    until "$mm" status --json 2>/dev/null | grep -q '"hub_proxy_v1"'; do
+        tries=$((tries+1)); [ "$tries" -lt 20 ] || fail 'Daemon indisponível; confira o log.'; sleep 1
+    done
+fi
+printf '%s\n' 'Instalado. Abra um novo terminal e execute:' '  mm login' '  mm setup' '  mm onboard'
+}
+main "$@"
+}

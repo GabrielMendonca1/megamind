@@ -1,7 +1,7 @@
 # Contrato Megamind MCP/HTTP
 
-O contrato entre o hub (`server/`), o `mm` (`node/`) e o broker (`broker/`):
-um catálogo único de tools MCP e os testes que sobem o binário real do hub num
+O contrato entre o servidor (`server/`), o `mm` (`node/`) e o broker (`broker/`):
+um catálogo único de tools MCP e os testes que sobem o servidor real num
 diretório temporário, sem mocks.
 
 | Item | Valor |
@@ -10,7 +10,7 @@ diretório temporário, sem mocks.
 | Catálogo de tools | `mcp-tools.json`: nomes, descrições, schemas planos e estritos, anotações, quem serve cada tool (`local`, `company`), toolsets e a flag de Spaces |
 | Cópias do catálogo | `node/internal/mcp/catalog.json` e `server/internal/megamind/mcp_catalog.json`, gravadas por `sync.sh`; os testes de cada módulo falham se a cópia diferir |
 | Protocolo MCP | JSON-RPC por `POST /api/<tenant>/mcp`, sem estado; a sessão do chamador vai em `_meta["megamind/session_id"]` |
-| Nomes antigos | só em `tools/call`, pela tabela de aliases do hub; contagem em `/api/health` (`mcp_aliases`) |
+| Nomes antigos | só em `tools/call`, pela tabela de aliases do hub; contagem em `/api/<slug>/health` (`mcp_aliases`) |
 
 Depois de editar `mcp-tools.json`, rode `contract/sync.sh`.
 
@@ -29,30 +29,31 @@ contract/
     tools/projects_list.output.schema.json  resposta da rota HTTP /projects
   tests/
     validator.ts           validador JSON Schema (subconjunto 2020-12), sem dependências
-    hub.ts                 sobe o hub e provisiona superuser, usuários e aparelhos
+    hub.ts                 sobe o servidor e provisiona empresa, pessoas e aparelhos
     schemas.test.ts        checagem estática dos schemas
     contract.test.ts       cenários contra o servidor real
-  run.sh                   build do hub (e do site, se faltar) + bun test
+  run.sh                   build do servidor + bun test
 ```
 
 ## Rodar
 
 ```bash
 bash contract/run.sh                                  # compila server/ e testa
-MEGAMIND_CONTRACT_BIN=/caminho/hub bash contract/run.sh   # reusa um binário
+MEGAMIND_CONTRACT_BIN=/caminho/megamind bash contract/run.sh   # reusa um binário
 CONTRACT_KEEP_DIR=1 bash contract/run.sh              # mantém dados e hub.log
 ```
 
 Requer Go (`GOTOOLCHAIN` padrão `go1.26.3`) e bun (só como executor dos
-testes). Os testes não acessam a rede: o hub recebe um ambiente limpo (sem token GitHub,
+testes). Os testes não acessam a rede: o servidor recebe um ambiente limpo (sem token GitHub,
 catálogo `projects.json` local) e escuta só em `127.0.0.1`.
 
-O provisionamento segue `docs/INSTALAR.md`, sem passo humano: `superuser upsert`
-pela CLI; usuários por `POST /api/collections/users/records` com o token do
-superuser; cada aparelho escolhe o bearer, inicia a matrícula com o hash, o dono
-aprova o código com o próprio token PocketBase e o aparelho faz poll. As rotas
-`/api/omni/*` exigem TLS: o hub roda com `OMNI_TRUSTED_PROXY_CIDRS=127.0.0.1/32`
-e os testes enviam `X-Forwarded-Proto: https`, como o proxy faz.
+O provisionamento é o de uma equipe: o operador cria a empresa e imprime links
+de entrada pela linha de comando; o dono convida; cada pessoa entra, aceita e
+aprova seus aparelhos no navegador; cada aparelho escolhe o bearer, inicia a
+matrícula com o hash e faz poll. O servidor exige TLS: roda com
+`MEGAMIND_TRUSTED_PROXY_CIDRS=127.0.0.1/32` e os testes enviam
+`X-Forwarded-Proto: https`, como o proxy faz. O papel somente leitura e a
+expiração de uma concessão são escritos no banco, como `megamind admin` faria.
 
 ## Tools
 
@@ -79,7 +80,7 @@ inteiro (o `mm` e os runtimes usam).
 
 `manifest.json` (`aliases`) lista os nomes de superfícies anteriores (v6, v8 e
 os legados) que o hub ainda aceita em `tools/call`, levados às tools novas.
-Nunca aparecem em `tools/list`. Cada chamada conta em `/api/health`
+Nunca aparecem em `tools/list`. Cada chamada conta em `/api/<slug>/health`
 (`mcp_aliases.names.<nome>.hits`, com `since` e `last`); um nome com zero
 chamadas por 7 dias sai da tabela.
 

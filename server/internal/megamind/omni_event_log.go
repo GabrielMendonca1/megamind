@@ -3,7 +3,6 @@ package megamind
 import (
 	"encoding/json"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -36,13 +35,6 @@ const (
 	omniEventsMethod      = "megamind/events"
 )
 
-// omniSessionEvents remembers the sessions the sweep marked stalled or lost;
-// their next heartbeat resumes them.
-var omniSessionEvents = struct {
-	sync.Mutex
-	down map[string]string
-}{down: map[string]string{}}
-
 func omniEventSessionVisible(agent *core.Record) bool {
 	return agent.GetString("harness") != "mcp" && !omniChatIsDesktop(agent)
 }
@@ -70,11 +62,13 @@ func omniSessionEvent(app core.App, agent *core.Record, kind, state string, extr
 	eventAppend(app, itemEvent{Kind: kind, Session: agent.GetString("session_id"), Place: place, Audience: audience, Data: data})
 }
 
-func omniSessionForget(session string) string {
-	omniSessionEvents.Lock()
-	defer omniSessionEvents.Unlock()
-	state := omniSessionEvents.down[session]
-	delete(omniSessionEvents.down, session)
+// omniSessionForget: a session the sweep marked stalled or lost is back.
+func omniSessionForget(app core.App, session string) string {
+	s := stateOf(app)
+	s.downMu.Lock()
+	defer s.downMu.Unlock()
+	state := s.down[session]
+	delete(s.down, session)
 	return state
 }
 
@@ -91,13 +85,13 @@ func omniSessionChanged(app core.App, agent *core.Record) {
 	}
 	switch {
 	case !before.GetBool("closed") && agent.GetBool("closed"):
-		omniSessionForget(id)
+		omniSessionForget(app, id)
 		omniSessionEvent(app, agent, "session.status", "closed", nil)
 		return
 	case before.GetBool("closed") && !agent.GetBool("closed"):
-		omniSessionForget(id)
+		omniSessionForget(app, id)
 		omniSessionEvent(app, agent, "session.status", "opened", nil)
-	case agent.GetDateTime("last_seen").Time().After(before.GetDateTime("last_seen").Time()) && omniSessionForget(id) != "":
+	case agent.GetDateTime("last_seen").Time().After(before.GetDateTime("last_seen").Time()) && omniSessionForget(app, id) != "":
 		omniSessionEvent(app, agent, "session.status", "resumed", nil)
 	}
 	if !agent.GetBool("closed") && !before.GetBool("idle") && agent.GetBool("idle") {
@@ -133,12 +127,13 @@ func omniSessionSweep(app core.App) {
 		var last string
 		_ = app.DB().NewQuery(`SELECT json_extract(data,'$.state') FROM events WHERE session = {:s} AND kind = 'session.status' ORDER BY seq DESC LIMIT 1`).
 			Bind(dbx.Params{"s": id}).Row(&last)
-		omniSessionEvents.Lock()
-		omniSessionEvents.down[id] = state
-		if len(omniSessionEvents.down) > 4096 {
-			omniSessionEvents.down = map[string]string{id: state}
+		s := stateOf(app)
+		s.downMu.Lock()
+		s.down[id] = state
+		if len(s.down) > 4096 {
+			s.down = map[string]string{id: state}
 		}
-		omniSessionEvents.Unlock()
+		s.downMu.Unlock()
 		if last == state || (last == "lost" && state == "stalled") {
 			continue
 		}
@@ -176,8 +171,8 @@ func omniEventsBind(app core.App) {
 		omniSessionChanged(e.App, e.Record)
 		return e.Next()
 	})
-	app.Cron().MustAdd("omni-event-log", "* * * * *", func() { omniSessionSweep(app) })
-	app.Cron().MustAdd("omni-event-log-prune", "23 * * * *", func() { eventsPrune(app) })
+	every(app, "omni-event-log", "* * * * *", func() { omniSessionSweep(app) })
+	every(app, "omni-event-log-prune", "23 * * * *", func() { eventsPrune(app) })
 }
 
 // --- reader ---

@@ -16,7 +16,7 @@ import (
 	"sync"
 )
 
-// Releases is the site's mm release files (control/mm_releases.go):
+// Releases is the site's mm release files (server/internal/account/releases.go):
 // /mm/latest and /mm/<version>/<file>, signed like node/release.sh does, with
 // a key made for the test. It is plain HTTP on 127.0.0.1, the only test
 // origin a testing build of mm accepts.

@@ -32,7 +32,7 @@ function build(source: string, bin: string, tag = '') {
     cpSync(join(process.env.MEGAMIND_E2E_SITE_DIST ?? '/private/tmp/megamind-owner-control/server/internal/site/dist'), join(copy, dist), { recursive: true });
     source = copy;
   }
-  execFileSync('go', ['build', ...(tag ? ['-tags', tag] : []), '-o', bin, './internal/cmd/hub'], {
+  execFileSync('go', ['build', ...(tag ? ['-tags', tag] : []), '-o', bin, './cmd/megamind'], {
     cwd: source, env: { ...process.env, GOTOOLCHAIN: 'go1.26.3' }, stdio: 'inherit', timeout: 180_000,
   });
   return bin;

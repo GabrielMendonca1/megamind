@@ -3,7 +3,6 @@ package megamind
 import (
 	"database/sql"
 	"errors"
-	"os"
 	"regexp"
 	"slices"
 	"time"
@@ -17,11 +16,6 @@ const directoryInboxOpen = "inbox_open"
 const directoryInboxOpenFeature = "inbox_open_v2"
 
 var directoryProjectID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
-// Implied by account login; see directoryDevicePrefsEnabled.
-func directoryInboxOpenEnabled() bool {
-	return os.Getenv("MEGAMIND_INBOX_OPEN_V2") == "1" || directoryAccountLogin()
-}
 
 func directoryDesktopFeatures(value any) bool {
 	list, ok := value.([]any)
@@ -84,9 +78,6 @@ func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id 
 // project (home when unscoped) for the item itemID. Only a desktop that maps
 // the project is asked: the session opens where the project is.
 func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID string, now time.Time) (id string, handled bool, err error) {
-	if !directoryInboxOpenEnabled() {
-		return "", false, nil
-	}
 	target := "home"
 	if !omniUnscopedProject(project) {
 		if !directoryProjectID.MatchString(project) {
@@ -120,15 +111,12 @@ func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID strin
 			continue
 		}
 		handled = true
-		if directoryCheckUser(tx, owner) != nil {
+		if memberCheck(tx, owner) != nil {
 			return "", true, nil
 		}
-		prefs := directoryDevicePrefs{AutoOpen: "projects"}
-		if directoryDevicePrefsEnabled() {
-			prefs, _, err = directoryLoadDevicePrefs(tx, deviceID)
-			if err != nil {
-				return "", true, err
-			}
+		prefs, _, err := directoryLoadDevicePrefs(tx, deviceID)
+		if err != nil {
+			return "", true, err
 		}
 		if !prefs.allows(target) {
 			continue

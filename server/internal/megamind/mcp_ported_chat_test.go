@@ -36,7 +36,6 @@ func chatPeople(t *testing.T, a *omniTestAPI, token, session string) map[string]
 
 // (TestOmniChatChannelsAndWakes)
 func TestPortedChatChannelsAndWakes(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	tokenOne, _ := a.enroll(t)
 	enzo, enzoToken, enzoCredential := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
@@ -107,14 +106,13 @@ func TestPortedChatChannelsAndWakes(t *testing.T) {
 	// Items are never served by the raw collection API: posts are read
 	// through the conversation tools and the person routes, which check
 	// membership.
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records", enzoToken, nil).Code)
-	require.Equal(t, 403, a.request("GET", "/api/collections/items/records/"+dm["id"].(string), enzoToken, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records", enzoToken, nil).Code)
+	require.Equal(t, 404, a.request("GET", "/api/collections/items/records/"+dm["id"].(string), enzoToken, nil).Code)
 }
 
 // The desktop app is the person, never an agent: only its presence, no
 // wake; an agent session of the person is the wake target. (TestOmniChatDesktopPresence)
 func TestPortedChatDesktopPresence(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	tokenOne, _ := a.enroll(t)
 	_, _, enzoCredential := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
@@ -157,7 +155,6 @@ func TestPortedChatDesktopPresence(t *testing.T) {
 // travel with the web post and are readable by the DM's sides only.
 // (TestOmniChatDirectDelivery, TestOmniChatDirectDeliveryAttachmentsAndSelfDM)
 func TestPortedChatDirectDelivery(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	_, leoToken, leo := omniChatPartner(t, a, "leo@example.com", "leo", "Leo laptop")
@@ -248,7 +245,6 @@ func TestPortedChatDMMembersAndRerun(t *testing.T) {
 // A handled DM expires on its date with its wakes; an unread one outlives
 // its wake. (TestOmniChatExpiry, TestOmniChatPendingWakeExpiryKeepsMessage)
 func TestPortedChatExpiry(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	_, _, enzoCredential := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
@@ -289,7 +285,6 @@ func TestPortedChatExpiry(t *testing.T) {
 // with the label fields; it comes back until its page's cursor is handed
 // back; another session's receipt never takes it. (TestOmniChatInboxAndAcknowledge)
 func TestPortedChatInboxAndReceipt(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	tokenOne, _ := a.enroll(t)
 	_, _, enzoCredential := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
@@ -416,7 +411,6 @@ func TestPortedChatChannelLastMessage(t *testing.T) {
 // with: a channel (oldest first), a person (the DM) or a session (what the
 // two exchanged). (TestOmniCoreRead; its approval decision went with approvals)
 func TestPortedCoreRead(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	_, _, enzo := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
@@ -466,7 +460,6 @@ func TestPortedCoreRead(t *testing.T) {
 // line; a channel takes no ask. (TestOmniCoreSend; the approval shape of an
 // ask to a person is gone)
 func TestPortedCoreSend(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	enzoUser, _, enzo := omniChatPartner(t, a, "enzo-raw@example.com", "enzo", "Enzo laptop")
@@ -584,6 +577,16 @@ func TestPortedChatBinaryAttachments(t *testing.T) {
 	got := a.request("GET", "/api/omni/messages/"+sent["id"].(string)+"/attachments/fixture.png", bob, nil)
 	require.Equal(t, 200, got.Code)
 	require.Equal(t, opaque, got.Body.Bytes())
+	// The same on a question, which has a route of its own.
+	raw, err = json.Marshal(map[string]any{"session_id": sessionOne, "to": sessionTwo, "request_id": requestIDTwo, "body": "What is this?",
+		"ask": map[string]any{"title": "Look at the image", "action": "other"}})
+	require.NoError(t, err)
+	asked := omniJSON(t, a.multipart(t, "/api/omni/send", sender, map[string]string{"args": string(raw)}, []omniUploadFile{{"attachments", "question.png", "image/png", opaque}}), 200)
+	got = a.request("GET", "/api/omni/requests/"+asked["id"].(string)+"/attachments/question.png", bob, nil)
+	require.Equal(t, 200, got.Code, got.Body.String())
+	require.Equal(t, opaque, got.Body.Bytes())
+	_, _, stranger := omniChatPartner(t, a, "stranger@example.com", "stranger", "Stranger laptop")
+	require.NotEqual(t, 200, a.request("GET", "/api/omni/requests/"+asked["id"].(string)+"/attachments/question.png", stranger, nil).Code)
 }
 
 // A session's history (REST): every kind it took part in, newest first, a

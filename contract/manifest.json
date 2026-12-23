@@ -31,7 +31,6 @@
     "session_steer",
     "session_stop",
     "session_close",
-    "handoff",
     "search",
     "projects",
     "projects_list",
@@ -48,5 +47,5 @@
     "space_work_list",
     "register_agent"
   ],
-  "about": "The hub serves the company subset of mcp-tools.json (one catalog with mm). Old names are served on tools/call only, through the hub's alias table, and counted in /api/health (mcp_aliases); an alias with zero hits for 7 days is deleted."
+  "about": "The hub serves the company subset of mcp-tools.json (one catalog with mm). Old names are served on tools/call only, through the hub's alias table, and counted in /api/health (mcp_aliases); an alias with zero hits for 30 days is deleted."
 }

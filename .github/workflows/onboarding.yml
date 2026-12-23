@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['control/**', 'installer/**', '.github/workflows/onboarding.yml']
+    paths: ['website/**', 'installer/**', '.github/workflows/onboarding.yml']
   pull_request:
-    paths: ['control/**', 'installer/**', '.github/workflows/onboarding.yml']
+    paths: ['website/**', 'installer/**', '.github/workflows/onboarding.yml']
 permissions:
   contents: read
 jobs:
@@ -33,11 +33,12 @@ jobs:
           go-version: 1.26.3
           cache: false
       - name: Offline clean profile, resume, session preservation and integrity
-        working-directory: control
+        working-directory: website
         env:
           MM_SETUP_SHELL: ${{ matrix.interpreter }}
-        run: go test -timeout=30m -count=1 -v -run '^(TestSetupAssistant|TestDownloadBundles)$' .
-  control:
+        run: go test -timeout=30m -count=1 -v -run '^(TestSetupAssistant|TestSetupScripts)$' .
+  website:
+    name: website (pages, installers, Caddy)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -48,11 +49,11 @@ jobs:
         with:
           go-version: 1.26.3
           cache: false
-      - name: Control, login, invitations and signed delivery events
-        working-directory: control
-        shell: bash
+      - name: The address released clients use, answered by the real Caddy
+        working-directory: website
+        env:
+          MM_TEST_CADDY: '1'
+          MM_TEST_NATIVE_CONTRACT: '1' # needs the sibling installer/ tree
         run: |
-          go vet ./...
-          # The native installer contract needs the sibling installer/ tree.
-          if [[ -d ../installer ]]; then export MM_TEST_NATIVE_CONTRACT=1; fi
-          go test -race -count=1 ./...
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.0
+          PATH="$RUNNER_TEMP/bin:$PATH" go test -race -count=1 ./...

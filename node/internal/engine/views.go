@@ -83,11 +83,6 @@ type CompanyView struct {
 	// SyncError is the last sync failure for this company: route, HTTP
 	// status and hub code. Empty after a good sync.
 	SyncError string `json:"sync_error,omitempty"`
-	// DirectoryState is the site's delivery state of this membership to
-	// the hub (sync_state of GET /api/me/companies): ready, pending,
-	// link_required or failed. Omitted when the site does not report it
-	// (older sites). Enrolled stays the device fact.
-	DirectoryState string `json:"directory_state,omitempty"`
 	// Features is what this company's hub announced in its last hello
 	// (for example space_sessions_v1). Empty until a hello succeeded.
 	Features []string `json:"features"`
@@ -103,7 +98,7 @@ func (e *Engine) Companies() []CompanyView {
 		for _, c := range a.Companies {
 			v := CompanyView{Slug: c.Slug, Name: c.DisplayName(), Role: c.Role, Origin: c.Origin(), APIPrefix: c.APIPrefix, MCPURL: c.MCPURL,
 				EventsURL: c.EventsURL, AutoOpen: "projects", Projects: map[string]string{}, Stream: streams[c.Slug], SyncError: e.syncErrors[e.st.Active][c.Slug],
-				DirectoryState: c.DirectoryState(), Features: e.hubFeatureList(e.st.Active, c.Slug)}
+				Features: e.hubFeatureList(e.st.Active, c.Slug)}
 			if d := a.Devices[c.Slug]; d != nil && !d.Retired {
 				v.Enrolled, v.User, v.DeviceID = true, d.User, d.DeviceID
 				v.ConfigPath = e.files.ConfigPath(e.st.Active, c.Slug)

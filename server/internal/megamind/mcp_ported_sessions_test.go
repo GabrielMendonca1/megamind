@@ -198,11 +198,11 @@ func TestPortedHeldCallsOverDeviceCapReturnPending(t *testing.T) {
 
 // get_status names the company, whatever the scope. (TestOmniV8StatusNamesCompany)
 func TestPortedStatusNamesCompany(t *testing.T) {
+	t.Setenv("MEGAMIND_NAME", "ARCA")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	session := uuid.NewString()
 	omniHello(t, a, token, map[string]any{"session_id": session, "label": "Status pane"})
-	t.Setenv("MEGAMIND_NAME", "ARCA")
 	for _, scope := range []string{"me", "company"} {
 		out := a.tool(t, token, "get_status", map[string]any{"session_id": session, "scope": scope})
 		require.Equal(t, "ARCA", out["company"])
@@ -326,8 +326,6 @@ func TestPortedSteerBusySessionFromOwnedPane(t *testing.T) {
 		hidden bool
 	}{{"visible", false}, {"hidden", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-			t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 			a := newOmniTestAPI(t)
 			sender, _ := a.enrollLabeled(t, "Gabriel device A")
 			receiver, _ := a.enrollLabeled(t, "Gabriel device B")
@@ -382,8 +380,6 @@ func TestPortedSteerBusySessionFromOwnedPane(t *testing.T) {
 // hello with the command, and reports the child and its origin.
 // (TestOmniV8SessionStartWaitsForChildOfHiddenCaller)
 func TestPortedStartSessionWaitsForChildOfHiddenCaller(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)

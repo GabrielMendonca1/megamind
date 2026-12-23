@@ -3,7 +3,6 @@ package megamind
 import (
 	"encoding/json"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -32,24 +31,21 @@ type itemEvent struct {
 	Data     map[string]any
 }
 
-// eventsNotify is closed and replaced on every append. A waiter that missed
+// companyState.wake is closed and replaced on every append. A waiter that missed
 // a wake (the row was not committed yet) re-checks on its own short tick.
-var eventsNotify = struct {
-	sync.Mutex
-	ch chan struct{}
-}{ch: make(chan struct{})}
-
-func eventsWake() {
-	eventsNotify.Lock()
-	close(eventsNotify.ch)
-	eventsNotify.ch = make(chan struct{})
-	eventsNotify.Unlock()
+func eventsWake(app core.App) {
+	s := stateOf(app)
+	s.wakeMu.Lock()
+	close(s.wake)
+	s.wake = make(chan struct{})
+	s.wakeMu.Unlock()
 }
 
-func eventsChanged() <-chan struct{} {
-	eventsNotify.Lock()
-	defer eventsNotify.Unlock()
-	return eventsNotify.ch
+func eventsChanged(app core.App) <-chan struct{} {
+	s := stateOf(app)
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+	return s.wake
 }
 
 // eventAudience joins tokens in the stored form (" a b ").
@@ -93,7 +89,7 @@ func eventAppend(app core.App, ev itemEvent) {
 		app.Logger().Warn("event write failed", "kind", kind, "error", err)
 		return
 	}
-	eventsWake()
+	eventsWake(app)
 }
 
 // eventsHead is the last written seq, and the last pruned one.
@@ -121,7 +117,7 @@ func eventsWait(app core.App, seq int64, deadline time.Time, done <-chan struct{
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		changed := eventsChanged()
+		changed := eventsChanged(app)
 		if head, _ := eventsHead(app); head > seq {
 			return true
 		}

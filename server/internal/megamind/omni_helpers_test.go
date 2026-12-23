@@ -18,23 +18,24 @@ import (
 	"github.com/henrygd/beszel/internal/megamind"
 	_ "github.com/henrygd/beszel/internal/migrations"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
-	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
 type omniTestAPI struct {
-	app   *beszelTests.TestHub
+	app   *beszelTests.Company
 	mux   http.Handler
 	user  *core.Record
 	token string
 }
 
-func newOmniTestAPI(t *testing.T) *omniTestAPI {
+func newOmniTestAPI(t *testing.T) *omniTestAPI { return newOmniTestAPIWith(t, nil) }
+
+func newOmniTestAPIWith(t *testing.T, github megamind.GitHub) *omniTestAPI {
 	t.Helper()
 	t.Setenv("APP_URL", "https://mainframe.example")
-	t.Setenv("OMNI_ALLOW_LOCAL_HTTP", "")
-	t.Setenv("OMNI_TRUSTED_PROXY_CIDRS", "")
+	t.Setenv("MEGAMIND_ALLOW_LOCAL_HTTP", "")
+	t.Setenv("MEGAMIND_TRUSTED_PROXY_CIDRS", "")
 	// No GitHub read token by default: a token in the developer's environment
 	// must never make the project-context pass talk to the real GitHub.
 	t.Setenv("OMNI_GITHUB_TOKEN", "")
@@ -42,22 +43,8 @@ func newOmniTestAPI(t *testing.T) *omniTestAPI {
 	// goroutine writes to the test app after it is torn down.
 	t.Cleanup(megamind.OmniSetContextPassSyncForTest(true))
 	t.Cleanup(megamind.OmniSetOrgSyncSyncForTest(true))
-	app, err := beszelTests.NewTestHub(t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(app.Cleanup)
-	_ = app.StartHub() // TestApp registers hooks but deliberately cannot start a live server.
-	router, err := apis.NewRouter(app)
-	require.NoError(t, err)
-	event := &core.ServeEvent{App: app, Router: router, Server: &http.Server{}}
-	require.NoError(t, app.OnServe().Trigger(event, func(e *core.ServeEvent) error {
-		mux, err := e.Router.BuildMux()
-		if err != nil {
-			return err
-		}
-		e.Server.Handler = mux
-		return nil
-	}))
-	mux := event.Server.Handler
+	app := beszelTests.Open(t, t.TempDir(), github)
+	mux := app.Handler()
 	user, err := beszelTests.CreateUserWithRole(app, "omni-user@example.com", "password123", "user")
 	require.NoError(t, err)
 	token, err := user.NewAuthToken()

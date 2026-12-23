@@ -14,7 +14,6 @@ import (
 // session of the same project; with none, it keeps the address and waits
 // (never a dead end, never another project).
 func TestOmniReplyToEndedSessionGoesToHeir(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	gabriel, _ := a.enroll(t)
 	_, _, danilo := omniChatPartner(t, a, "voice-partner@example.com", "voicepartner", "Partner laptop")

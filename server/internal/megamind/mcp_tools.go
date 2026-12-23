@@ -4,12 +4,15 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/pocketbase/pocketbase/core"
 )
 
 // The MCP tools of a hub: the company subset of the one Megamind catalog
@@ -126,7 +129,7 @@ func init() {
 		"read_board":       {in: omniMCPTaskOp("board"), run: omniV8Task},
 		"send_message":     {in: omniMCPSendArgs, run: omniV8Send},
 		"reply_request":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8Reply},
-		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate},
+		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate, follow: omniV8DelegateFollow, waits: "wait_s"},
 		"start_session":    {in: omniMCPStartArgs, run: omniV8SessionStart, follow: omniV8SessionStartFollow, waits: "wait_s", scope: "open"},
 		"steer_session":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionSteer, scope: "speak"},
 		"stop_session":     {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionStop, scope: "close"},
@@ -337,7 +340,7 @@ func omniMCPCallable(s omniScope, def *omniMCPDef) bool {
 	if s.toolsets != nil && !slices.ContainsFunc(def.Toolsets, func(t string) bool { return slices.Contains(s.toolsets, t) }) {
 		return false
 	}
-	if def.Feature == "spaces" && !spaceSessionsEnabled() {
+	if def.Feature == "spaces" && !spaceSessionsEnabled(s.app) {
 		return false
 	}
 	if def.Feature == "attach" && !omniMCPAttach(s) {
@@ -396,11 +399,11 @@ func omniMCPInstructions(s omniScope) string {
 			listed[def.Name] = true
 		}
 	}
-	return omniMCPInstructionText(listed)
+	return omniMCPInstructionText(s.app, listed)
 }
 
-func omniMCPInstructionText(listed map[string]bool) string {
-	parts := []string{"Megamind connects you with your colleagues and their agent sessions in " + companyName() + ". Your session comes from this connection: never pass session ids."}
+func omniMCPInstructionText(app core.App, listed map[string]bool) string {
+	parts := []string{"Megamind connects you with your colleagues and their agent sessions in " + Name(app) + ". Your session comes from this connection: never pass session ids."}
 	if listed["get_status"] {
 		parts = append(parts, "Start with get_status.")
 	}
@@ -770,7 +773,7 @@ func omniMCPCutStrings(v any, keep int) any {
 // arguments, checked like any call. The old refinements a client in the field
 // still sends (attachments, limit, kinds, ...) ride along as extras, checked
 // by omniMCPExtraChecks; anything else is dropped.
-type omniMCPAlias func(a map[string]any) (name string, args map[string]any)
+type omniMCPAlias func(app core.App, a map[string]any) (name string, args map[string]any)
 
 // omniMCPAliasExtras names, per old name, the old arguments that keep their
 // meaning on the current tool.
@@ -779,7 +782,7 @@ var omniMCPAliasExtras = map[string][]string{
 	"read":           {"limit", "kinds", "since"},
 	"inbox":          {"limit", "kinds", "since"},
 	"chat_read":      {"limit", "since"},
-	"delegate":       {"project_id", "ttl_hours"},
+	"delegate":       {"project_id", "ttl_hours", "wait_s"},
 	"request_create": {"project_id", "ttl_hours"},
 	"session_start":  {"device", "title", "origin_session_id", "origin_session", "wait_s"},
 	"session_open":   {"device", "title"},
@@ -823,30 +826,30 @@ func omniMCPPick(a map[string]any, pairs ...string) map[string]any {
 }
 
 func omniMCPTo(name string, pairs ...string) omniMCPAlias {
-	return func(a map[string]any) (string, map[string]any) { return name, omniMCPPick(a, pairs...) }
+	return func(_ core.App, a map[string]any) (string, map[string]any) { return name, omniMCPPick(a, pairs...) }
 }
 
-// omniMCPAliases is the ONE table of old names (alias=zero7: delete an entry
-// after 7 days with zero hits in /api/health). tools/call only, never listed.
+// omniMCPAliases is the ONE table of old names (alias=zero30: delete an entry
+// after 30 days with zero hits in /api/health). tools/call only, never listed.
 var omniMCPAliases = map[string]omniMCPAlias{
 	// v8 names (mm before this catalog)
 	"status": omniMCPTo("get_status", "scope", "scope", "project_id", "project"),
 	"inbox":  omniMCPTo("read_inbox", "with", "with", "cursor", "cursor"),
 	"read":   omniMCPTo("read_inbox", "with", "with", "cursor", "cursor"),
-	"chat_read": func(a map[string]any) (string, map[string]any) {
+	"chat_read": func(app core.App, a map[string]any) (string, map[string]any) {
 		out := omniMCPPick(a, "channel", "with")
 		with, _ := out["with"].(string)
 		if with == "" {
-			with = omniChatChannel()
+			with = Tenant(app)
 		}
-		out["with"] = omniMCPChannel(with)
+		out["with"] = omniMCPChannel(app, with)
 		return "read_inbox", out
 	},
 	"acknowledge": omniMCPTo("read_inbox", "cursor", "cursor"),
 	"send":        omniMCPAliasSend,
-	"chat_post": func(a map[string]any) (string, map[string]any) {
+	"chat_post": func(app core.App, a map[string]any) (string, map[string]any) {
 		out := omniMCPPick(a, "to", "to", "body", "body", "reply_to", "reply_to")
-		out["to"] = omniMCPChannel(omniArgString(a, "to"))
+		out["to"] = omniMCPChannel(app, omniArgString(a, "to"))
 		if to := omniArgString(a, "to_session"); to != "" {
 			out["to"] = to
 		}
@@ -856,41 +859,38 @@ var omniMCPAliases = map[string]omniMCPAlias{
 	"request_update": omniMCPTo("reply_request", "id", "id", "status", "status", "result", "result"),
 	"delegate":       omniMCPTo("delegate_task", "to", "to", "title", "title", "body", "body"),
 	"request_create": omniMCPTo("delegate_task", "to", "to", "title", "title", "body", "body"),
-	"await": func(a map[string]any) (string, map[string]any) {
+	"await": func(app core.App, a map[string]any) (string, map[string]any) {
 		if a["ids"] == nil {
 			return "read_inbox", omniMCPPick(a, "timeout_s", "wait_s")
 		}
 		return "wait_for", omniMCPPick(a, "ids", "ids", "timeout_s", "timeout_s")
 	},
-	"operator_command_status": func(a map[string]any) (string, map[string]any) {
+	"operator_command_status": func(app core.App, a map[string]any) (string, map[string]any) {
 		return "wait_for", map[string]any{"ids": []any{a["command_id"]}, "timeout_s": float64(0)}
 	},
 	"session_read": omniMCPTo("read_session", "session", "session", "view", "view"),
-	"session_transcript": func(a map[string]any) (string, map[string]any) {
+	"session_transcript": func(app core.App, a map[string]any) (string, map[string]any) {
 		return "read_session", map[string]any{"session": a["session_id"], "view": "transcript"}
 	},
 	"session_start": omniMCPAliasStart,
 	"session_open":  omniMCPAliasStart,
 	"session_steer": omniMCPTo("steer_session", "session", "session", "input", "input", "mode", "mode"),
 	"session_stop":  omniMCPTo("stop_session", "session", "session", "summary", "summary"),
-	"session_close": func(a map[string]any) (string, map[string]any) {
+	"session_close": func(app core.App, a map[string]any) (string, map[string]any) {
 		return "stop_session", map[string]any{"session": a["session_id"]}
-	},
-	"handoff": func(a map[string]any) (string, map[string]any) {
-		out := omniMCPPick(a, "summary", "text", "task", "task")
-		out["kind"] = "note"
-		return "post_note", out
 	},
 	"search":          omniMCPTo("search_workspace", "query", "query", "in", "in", "project_id", "project"),
 	"projects":        omniMCPTo("list_projects", "project_id", "project"),
 	"projects_list":   omniMCPTo("list_projects"),
 	"priorities_list": omniMCPTo("list_projects"),
-	"requests_list":   func(map[string]any) (string, map[string]any) { return "get_status", map[string]any{"scope": "me"} },
-	"who":             omniMCPTo("list_sessions", "project_id", "project"),
-	"list_agents":     omniMCPTo("list_sessions", "project_id", "project"),
-	"chat_members":    omniMCPTo("list_sessions"),
-	"board":           omniMCPTo("read_board", "project_id", "project"),
-	"task": func(a map[string]any) (string, map[string]any) {
+	"requests_list": func(core.App, map[string]any) (string, map[string]any) {
+		return "get_status", map[string]any{"scope": "me"}
+	},
+	"who":          omniMCPTo("list_sessions", "project_id", "project"),
+	"list_agents":  omniMCPTo("list_sessions", "project_id", "project"),
+	"chat_members": omniMCPTo("list_sessions"),
+	"board":        omniMCPTo("read_board", "project_id", "project"),
+	"task": func(app core.App, a map[string]any) (string, map[string]any) {
 		switch omniArgString(a, "op") {
 		case "claim":
 			return "claim_area", omniMCPPick(a, "task", "task", "areas", "areas", "mode", "mode", "takeover", "takeover", "project_id", "project")
@@ -905,31 +905,37 @@ var omniMCPAliases = map[string]omniMCPAlias{
 		}
 		return "read_board", omniMCPPick(a, "project_id", "project")
 	},
-	"spaces": func(a map[string]any) (string, map[string]any) {
+	"spaces": func(app core.App, a map[string]any) (string, map[string]any) {
 		if a["space_id"] != nil {
 			return "read_space", omniMCPPick(a, "space_id", "space")
 		}
 		return "list_spaces", omniMCPPick(a, "project_id", "project")
 	},
-	"space_read":      omniMCPTo("read_space", "space_id", "space", "since", "since"),
-	"space_work":      omniMCPTo("set_space_work", "goal", "goal", "tasks", "tasks"),
+	"space_read": omniMCPTo("read_space", "space_id", "space", "since", "since"),
+	// The old name takes either field alone and clears the other
+	// (docs/space-sessions.md); the new one asks for both.
+	"space_work": func(_ core.App, a map[string]any) (string, map[string]any) {
+		out := map[string]any{"goal": "", "tasks": []any{}}
+		maps.Copy(out, omniMCPPick(a, "goal", "goal", "tasks", "tasks"))
+		return "set_space_work", out
+	},
 	"space_work_list": omniMCPTo("read_space", "space_id", "space"),
-	"register_agent":  func(a map[string]any) (string, map[string]any) { return "hello", a },
+	"register_agent":  func(app core.App, a map[string]any) (string, map[string]any) { return "hello", a },
 }
 
 // omniMCPChannel spells a bare chat address (chat_post, chat_read: the
 // company channel's name or a person's handle) as #channel or @handle.
-func omniMCPChannel(to string) string {
+func omniMCPChannel(app core.App, to string) string {
 	if to == "" || strings.HasPrefix(to, "#") || strings.HasPrefix(to, "@") || strings.Contains(to, ":") || omniUUID.MatchString(to) {
 		return to
 	}
-	if to == omniChatChannel() {
+	if to == Tenant(app) {
 		return "#" + to
 	}
 	return "@" + to
 }
 
-func omniMCPAliasSend(a map[string]any) (string, map[string]any) {
+func omniMCPAliasSend(app core.App, a map[string]any) (string, map[string]any) {
 	out := omniMCPPick(a, "to", "to", "body", "body", "reply_to", "reply_to")
 	if _, ok := a["ask"].(map[string]any); ok {
 		out["ask"] = true
@@ -940,7 +946,7 @@ func omniMCPAliasSend(a map[string]any) (string, map[string]any) {
 	return "send_message", out
 }
 
-func omniMCPAliasStart(a map[string]any) (string, map[string]any) {
+func omniMCPAliasStart(app core.App, a map[string]any) (string, map[string]any) {
 	out := omniMCPPick(a, "cwd", "cwd", "project_id", "project", "prompt", "prompt", "harness", "harness")
 	switch w := a["worktree"].(type) {
 	case bool:

@@ -5,6 +5,7 @@ package megamind_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/stretchr/testify/require"
@@ -20,12 +21,12 @@ import (
 // (TestOmniCommsInboxRequiresReportedCapability; its desktop half is gone
 // with the desktop's MCP inbox)
 func TestPortedIntakeEligibilityAndFencing(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "target@example.com", "target", "Recipient device")
 	require.Contains(t, omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender session", "agent_protocol": "v7"})["features"], "inbox_eligible_only")
 	presence := func(id string, extra map[string]any) {
+		time.Sleep(2 * time.Millisecond) // the election ends on last_seen, in milliseconds
 		args := map[string]any{"session_id": id, "label": "Recipient session"}
 		for key, value := range extra {
 			args[key] = value
@@ -60,7 +61,6 @@ func TestPortedIntakeEligibilityAndFencing(t *testing.T) {
 // (TestOmniV7IntakeSkipsRemovedAuthorAndOldDeviceSession; stamped parts,
 // which kept a pre-v7 session of the device out, were the v7 envelope's)
 func TestPortedIntakeSkipsRemovedAuthorAndOldSession(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	removed, _, removedDevice := omniChatPartner(t, a, "removed-author@example.com", "removed-author", "Removed laptop")
@@ -93,8 +93,6 @@ func TestPortedIntakeSkipsRemovedAuthorAndOldSession(t *testing.T) {
 // a person item, and a later hello without the declaration falls back to
 // the legacy election instead of holding. (TestOmniV7GuardedClaudeCodeIsEligible)
 func TestPortedGuardedClaudeCodeIsEligible(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "cc-target@example.com", "cc-target", "Recipient device")

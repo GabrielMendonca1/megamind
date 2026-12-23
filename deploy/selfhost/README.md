@@ -1,53 +1,72 @@
-# Megamind Self-Host Kit (5-Minute Setup)
+# Host Megamind for your team
 
-Run your own complete Megamind instance (**Control Plane + Company Hub + Caddy automatic HTTPS**) on a single small VPS (~100 MB RAM, SQLite WAL) with 100% parity with Megamind Cloud.
+One program, one container, plus Caddy for https. It needs about 100 MB of
+memory. Nothing here talks to us.
 
-## Prerequisites
-- A Linux VPS with Docker + Docker Compose v2 and `openssl`.
-- Two DNS `A`/`AAAA` records pointing to the server:
-  - `megamind.yourcompany.com` (Control Plane / login / OIDC)
-  - `hub.yourcompany.com` (Company Hub / Spaces / Chat / MCP)
-- An SMTP server or Resend API key for 6-digit login codes.
-
-## Production Setup
+You need a Linux server with Docker, and a DNS record (`megamind.acme.com`)
+that points to it.
 
 ```sh
 cd deploy/selfhost
 cp .env.example .env
-# Edit CONTROL_DOMAIN, CONTROL_ISSUER, HUB_DOMAIN, HUB_ORIGIN, COMPANY_SLUG, CONTROL_FOUNDERS, SMTP_*
-$EDITOR .env
-
-chmod +x bootstrap.sh
-./bootstrap.sh
+$EDITOR .env                      # DOMAIN; e-mail if you have it
+docker compose up -d --build
+docker compose exec megamind /megamind company add acme --name "Acme" --owner ana@acme.com
 ```
 
-`bootstrap.sh` automatically:
-1. Generates separate Ed25519 keys (`keys/oidc.pem` and `keys/sync.pem`).
-2. Derives `MEGAMIND_DIRECTORY_KEY` and fills it into `.env`.
-3. Builds and starts `control`, `hub`, and `caddy` (automatic Let's Encrypt TLS).
+The last command prints a sign-in link for the first owner. It works once, for
+15 minutes. Open it, and you are in.
 
-Then complete the 2-step hub binding printed at the end of `bootstrap.sh`:
-1. Sign in once at `https://megamind.yourcompany.com/login` with your founder email.
-2. Run the printed `docker compose exec control control company add ...` command, write the returned `MEGAMIND_REGISTRATION_SECRET` into `secrets/registration-secret`, and run `docker compose restart hub`.
+**Invite people** on the company page. With e-mail configured they get the
+invitation and sign in with a code. Without it, copy the invitation link to
+them, and print a sign-in link for each: `docker compose exec megamind
+/megamind login-link bob@acme.com`. After that they can set a password in
+"Meu Megamind".
 
-Connect your machine:
-```sh
-mm login --site https://megamind.yourcompany.com
-```
-
-> Self-hosted sites automatically show their own `/install.sh` and `mm login --site <issuer>` command on `/login`, using official signed `mm` binaries — no custom release signing key needed.
-
-## Local Smoke Test (No Domain / No SMTP Required)
+**Connect a computer** (the server shows these commands too):
 
 ```sh
-cd deploy/selfhost
-./bootstrap.sh --dev
+curl -fsS https://megamind.acme.com/install.sh | sh     # Mac; Windows: irm …/install.ps1 | iex
+mm login https://megamind.acme.com
 ```
 
-This starts `control`, `hub`, `caddy` (on `8080`/`8443` with Caddy's local CA), and `mailpit` (web inbox on `http://127.0.0.1:8025`).
+`mm` is signed by the Megamind project. To install it from your server and not
+from the project's site, put a release in `./mm`: a `latest` file with the
+version, and a folder with that version's files (`docs/mm-releases.md`). The
+installer then uses your address only.
 
-## Backups & Upgrades
+## Look after it
 
-- **Data lives in two Docker volumes:** `control_data` (`/data/control.db`) and `hub_data` (`/beszel_data/data.db`).
-- Always back up SQLite databases using `sqlite3 <db> ".backup <dest>"` (never raw `cp` while running) or replicate continuously with Litestream (see `deploy/cloud/replication/`).
-- To upgrade, pull the latest release and run `docker compose up -d --build`.
+- **Backup.** Everything is in the `megamind_data` volume: `server.key`,
+  `server.db`, and one folder per company. Stop the container and copy the
+  whole volume, or copy each database while it runs with
+  `server/scripts/backup-hub.sh`.
+- **Update.** Get the new version and run `docker compose up -d --build`. The
+  databases update themselves at the start. Back up first.
+- **Database page.** `docker compose exec megamind /megamind admin acme
+  --listen 0.0.0.0:8091` opens it at `http://127.0.0.1:8091/_/` on the server
+  until you stop the command. From your computer:
+  `ssh -L 8091:127.0.0.1:8091 your-server`.
+- **All settings and commands:** [`server/README.md`](../../server/README.md),
+  or `docker compose exec megamind /megamind help`.
+
+## Without Docker
+
+Build it (`cd server && go build -o megamind ./cmd/megamind`, Go 1.26) and run:
+
+```sh
+MEGAMIND_URL=https://megamind.acme.com MEGAMIND_DATA=/var/lib/megamind MEGAMIND_LISTEN=https ./megamind serve
+```
+
+`MEGAMIND_LISTEN=https` listens on ports 443 and 80 and gets its own
+certificate. Behind your own proxy, leave it out: the server listens on
+127.0.0.1:8090.
+
+## Try it on your computer
+
+```sh
+printf 'DOMAIN=localhost:8443\n' > .env
+HTTP_PORT=8080 HTTPS_PORT=8443 docker compose up -d --build
+```
+
+Caddy uses a certificate of its own, so the browser warns about it.

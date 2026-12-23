@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "http.schema.json",
   "title": "Megamind HTTP v6: routes the MCP contract depends on",
-  "description": "Routes under /api/<tenant>. Every route requires a TLS connection, or a peer inside OMNI_TRUSTED_PROXY_CIDRS sending X-Forwarded-Proto: https; otherwise 403 forbidden. Errors use error.schema.json.",
+  "description": "Routes under /api/<tenant>. Every route requires a TLS connection, or a peer inside MEGAMIND_TRUSTED_PROXY_CIDRS sending X-Forwarded-Proto: https; otherwise 403 forbidden. Errors use error.schema.json.",
   "$defs": {
     "sshIssuerPublic": {
       "description": "GET /devices/ssh-ca (public over TLS). Pin out of band before trusting.",
@@ -22,29 +22,8 @@
       }
     },
     "projectsList": {
-      "description": "GET /projects?limit=&cursor= with Projects V1 enabled and a browser or device credential.",
+      "description": "GET /projects?limit=&cursor= with a browser or device credential.",
       "$ref": "tools/projects_list.output.schema.json"
-    },
-    "directoryGitHubConfig": {
-      "description": "Signed PUT /directory/github request.",
-      "type": "object",
-      "required": ["rev", "org", "org_id", "installation_id"],
-      "properties": {
-        "rev": { "type": "integer", "minimum": 1 },
-        "org": { "type": "string", "minLength": 1 },
-        "org_id": { "type": "integer", "minimum": 1 },
-        "installation_id": { "type": "integer", "minimum": 1 }
-      }
-    },
-    "directoryGitHubToken": {
-      "description": "Signed PUT /directory/github/token request. The token is never returned.",
-      "type": "object",
-      "required": ["rev", "token", "expires_at"],
-      "properties": {
-        "rev": { "type": "integer", "minimum": 1 },
-        "token": { "type": "string", "minLength": 1, "description": "Write-only installation token." },
-        "expires_at": { "type": "string", "format": "date-time" }
-      }
     },
     "initializeResult": {
       "description": "POST /mcp method initialize. Stateless: no session is created.",
@@ -149,7 +128,7 @@
       "properties": {
         "enrollment_id": { "type": "string" },
         "user_code": { "type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{12}$" },
-        "verification_uri": { "type": "string", "pattern": "^https?://[^/]+/devices/approve$" },
+        "verification_uri": { "type": "string", "pattern": "^https?://[^/]+/companies/[a-z][a-z0-9-]+/devices$" },
         "expires_at": { "$ref": "common.schema.json#/$defs/timestamp" },
         "poll_interval_seconds": { "type": "integer", "minimum": 1 }
       },

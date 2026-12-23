@@ -205,10 +205,10 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 	switch {
 	case strings.HasPrefix(address, "#"):
 		channel := strings.ToLower(strings.TrimPrefix(address, "#"))
-		if channel != omniChatChannel() {
-			return nil, omniLookupMiss("group", address) // the group channel is the only one
+		if channel != Tenant(s.app) {
+			return nil, omniLookupMiss(s.app, "group", address) // the group channel is the only one
 		}
-		return &omniTarget{kind: "channel", channel: omniChatChannel()}, nil
+		return &omniTarget{kind: "channel", channel: Tenant(s.app)}, nil
 	case strings.HasPrefix(address, "@"):
 		user, f := omniChatUserByHandle(s.app, address)
 		if f != nil {
@@ -218,17 +218,17 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 	case omniActorAddress.MatchString(address):
 		user, err := s.app.FindRecordById("users", strings.TrimPrefix(address, "actor:pb:"))
 		if err != nil {
-			return nil, omniLookupMiss("actor", address)
+			return nil, omniLookupMiss(s.app, "actor", address)
 		}
 		if _, f := omniCurrentUser(s.app, user.Id); f != nil {
-			return nil, omniLookupMiss("actor", address)
+			return nil, omniLookupMiss(s.app, "actor", address)
 		}
 		return &omniTarget{kind: "person", user: user}, nil
 	case omniDeviceAddress.MatchString(address):
 		id := strings.TrimPrefix(address, "device:")
 		device, err := s.app.FindRecordById("mm_devices", id)
 		if err != nil || omniDeviceStatus(device) != "active" {
-			return nil, omniLookupMiss("device", address)
+			return nil, omniLookupMiss(s.app, "device", address)
 		}
 		return &omniTarget{kind: "device", deviceID: id}, nil
 	case omniUUID.MatchString(strings.ToLower(address)):
@@ -237,7 +237,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 		// mcp rows are no address, except a personal session identity for
 		// its own owner (a reply from another of the owner's sessions).
 		if err != nil || agent.GetBool("hidden") || omniImplicit(agent) && !(omniPersonalSessionRow(agent) && agent.GetString("owner") == s.user.Id) {
-			return nil, omniLookupMiss("session", address)
+			return nil, omniLookupMiss(s.app, "session", address)
 		}
 		return &omniTarget{kind: "session", agent: agent}, nil
 	}
@@ -255,7 +255,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 		if len(matches) == 1 {
 			return &omniTarget{kind: "session", agent: matches[0]}, nil
 		}
-		return nil, omniLookupMiss("session", address)
+		return nil, omniLookupMiss(s.app, "session", address)
 	}
 	matches := []*core.Record{}
 	for _, r := range candidates {
@@ -269,7 +269,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 	if len(matches) == 1 {
 		return &omniTarget{kind: "session", agent: matches[0]}, nil
 	}
-	return nil, omniLookupMiss("session", address)
+	return nil, omniLookupMiss(s.app, "session", address)
 }
 
 // Only a known, addressable closed session can fall back. An unknown or
@@ -277,7 +277,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 func omniClosedSessionOwner(s omniScope, session string) (string, *omniFailure) {
 	a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
 	if err != nil {
-		return "", omniLookupMiss("session", session)
+		return "", omniLookupMiss(s.app, "session", session)
 	}
 	if !a.GetBool("closed") {
 		return "", nil

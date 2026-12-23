@@ -25,10 +25,10 @@ var omniOperatorScopes = []struct{ Name, Risk string }{
 	{"attach", "Enviar arquivos às suas sessões."},
 }
 
-func omniOperatorRequested(raw string, ownerConsent bool) map[string]bool {
+func omniOperatorRequested(raw string) map[string]bool {
 	out := map[string]bool{}
 	for _, word := range strings.Fields(raw) {
-		if ownerConsent && word == omniOwnerScope {
+		if word == omniOwnerScope {
 			out[word] = true
 		}
 		for _, scope := range omniOperatorScopes {
@@ -161,7 +161,7 @@ func omniOperatorGrantedFor(s omniScope, id, scope string) (bool, error) {
 }
 
 func omniOperatorPrincipal(e *core.RequestEvent) (*core.Record, *core.Record, *omniFailure) {
-	urls, _ := omniOAuthEndpoints()
+	urls := omniOAuthEndpoints(e.App)
 	if user, device, f := omniDeviceUserForAudience(e, urls.resource); f == nil || f.Code != "unauthenticated" {
 		return user, device, f
 	}
@@ -210,9 +210,9 @@ func omniOperatorRevoke(e *core.RequestEvent) error {
 	err := e.App.RunInTransaction(func(tx core.App) error {
 		var f *omniFailure
 		if device != nil {
-			f = directoryCheckDeviceWrite(tx, user, device)
+			f = checkDeviceWrite(tx, user, device)
 		} else {
-			f = directoryCheckBrowserWrite(e, tx, user)
+			f = checkBrowserWrite(e, tx, user)
 		}
 		if f != nil {
 			return f

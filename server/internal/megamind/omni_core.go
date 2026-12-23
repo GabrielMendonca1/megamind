@@ -56,7 +56,7 @@ func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
 		return nil, omniFail("invalid_request")
 	}
 	if spawn := omniArgString(args, "spawn_command"); spawn != "" {
-		if !directoryInboxOpenEnabled() || args["open_command_id"] != nil || args["harness"] != "pi" || args["agent_protocol"] != "v7" || args["hidden"] == true {
+		if args["open_command_id"] != nil || args["harness"] != "pi" || args["agent_protocol"] != "v7" || args["hidden"] == true {
 			return nil, omniFail("invalid_request")
 		}
 		err := s.app.RunInTransaction(func(tx core.App) error {
@@ -122,7 +122,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	now := time.Now()
 	project := omniArgString(args, "project_id")
 	directory := omniChatDirectoryUsers(s.app)
-	handles := omniChatHandleIndex(directory)
+	handles := omniChatHandleIndex(s.app, directory)
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
 	deviceLabels := omniPreloadDeviceLabels(s.app, sessionsByOwner)
 	orgAccess := omniOrgAccessMap(s.app)
@@ -171,7 +171,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	sort.SliceStable(people, func(i, j int) bool { return people[i]["handle"].(string) < people[j]["handle"].(string) })
 	result := map[string]any{"people": people}
 	if project != "" {
-		result["org"] = githubOrg()
+		result["org"] = GitHubOrg(s.app)
 		result["maintainers"] = omniOrgMaintainers(s.app, omniAuthorityRepos(s.app, args, nil), "")
 		if access := orgAccess[s.user.Id]; access != nil && access.GetString("error") != "" {
 			result["org_sync_error"] = access.GetString("error")

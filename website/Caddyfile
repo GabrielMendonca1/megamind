@@ -1,0 +1,103 @@
+# Our domain: the website's folder and the server behind one address. Released
+# Desktop versions already look for their updates here. mm's installers and
+# releases (/install.*, /mm/*) come from the server.
+#
+#   MEGAMIND_DOMAIN   the domain
+#   WEBSITE_DIR       the folder written by this program
+#   MEGAMIND_SERVER   host:port of the server
+
+(page) {
+	header {args[0]} Content-Security-Policy "default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'"
+	header {args[0]} Referrer-Policy no-referrer
+}
+
+(files) {
+	root * {$WEBSITE_DIR}
+	# Installers and updaters follow no redirect and expect a body: a file is
+	# never answered with 304 or with a corrected address.
+	request_header -If-Modified-Since
+	request_header -If-None-Match
+
+	header X-Content-Type-Options nosniff
+	header Cache-Control no-cache
+	header /baixar* Cache-Control no-store
+	@version path_regexp ^/app-releases/app/v?[0-9]+\.[^/]*/[^/]+$
+	header @version Cache-Control "public, max-age=31536000, immutable"
+
+	@text path /baixar/*/megamind.sh /baixar/*/megamind.ps1 /app-releases/app/install.ps1
+	header @text Content-Type "text/plain; charset=utf-8"
+	header /app-releases/app/install.sh Content-Type "text/x-shellscript; charset=utf-8"
+	@markdown path_regexp ^/app-releases/app/.*\.md$
+	header @markdown Content-Type "text/markdown; charset=utf-8"
+	@attachment path /baixar/*/megamind.sh /baixar/*/megamind.ps1 /baixar/instalador/*
+	header @attachment Content-Disposition attachment
+
+	@page path *.html
+	import page @page
+	file_server {
+		disable_canonical_uris
+	}
+}
+
+{$MEGAMIND_DOMAIN} {
+	# Signed out, the front page is the poster. Signed in, it is the server's.
+	@home {
+		method GET HEAD
+		path /
+		not header Cookie *__Host-mm_session=*
+	}
+	handle @home {
+		route {
+			rewrite * /home.html
+			import files
+		}
+	}
+
+	@website {
+		method GET HEAD
+		path /docs /baixar /baixar/* /site/* /robots.txt /sitemap.xml /app-releases/*
+	}
+	handle @website {
+		route {
+			# The upstream feed of the Desktop app.
+			@core path_regexp core ^/app-releases/core/([A-Za-z0-9][A-Za-z0-9._~-]*(?:/[A-Za-z0-9][A-Za-z0-9._~-]*)*)$
+			@query expression {query} != ""
+			route @core {
+				redir @query https://releases.herdr.dev/core/{re.core.1}?{query} 302
+				redir https://releases.herdr.dev/core/{re.core.1} 302
+			}
+
+			rewrite /docs /docs.html
+			route /baixar {
+				header +Vary User-Agent
+				@mobile header_regexp User-Agent (?i)mobile|android|ipad|iphone
+				rewrite @mobile /baixar-mobile.html
+				@mac header_regexp User-Agent (?i)macintosh
+				rewrite @mac /baixar-mac.html
+				@windows {
+					header_regexp User-Agent (?i)windows\snt
+					not header_regexp User-Agent (?i)arm|win32;\sx86
+				}
+				rewrite @windows /baixar-windows.html
+				rewrite /baixar /baixar.html
+			}
+			import files
+		}
+	}
+
+	handle {
+		reverse_proxy {$MEGAMIND_SERVER} {
+			flush_interval -1
+		}
+	}
+
+	# Only for files missing from the website; the server answers its own.
+	handle_errors 404 {
+		route {
+			root * {$WEBSITE_DIR}
+			rewrite * /404.html
+			import page *
+			file_server
+		}
+	}
+}

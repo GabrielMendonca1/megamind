@@ -20,7 +20,7 @@ func personRoute(fn func(*core.RequestEvent, omniScope) error) func(*core.Reques
 	return func(e *core.RequestEvent) error {
 		e.Response.Header().Set("Megamind-Person-API", "1")
 		features := personFeaturesHeader
-		if spaceSessionsEnabled() {
+		if spaceSessionsEnabled(e.App) {
 			features += "," + spaceSessionsFeature
 		}
 		e.Response.Header().Set("Megamind-Person-Features", features)
@@ -47,7 +47,7 @@ func registerPersonRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 func personPeople(e *core.RequestEvent, s omniScope) error {
 	now := time.Now()
 	users := omniChatDirectoryUsers(s.app)
-	handles := omniChatHandleIndex(users)
+	handles := omniChatHandleIndex(e.App, users)
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
 	items := make([]map[string]any, 0, len(users))
 	for _, u := range users {
@@ -97,9 +97,9 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 	return e.JSON(200, map[string]any{"items": items})
 }
 
-func personGroupTarget(raw string) bool {
+func personGroupTarget(app core.App, raw string) bool {
 	lower := strings.ToLower(strings.TrimSpace(raw))
-	ch := strings.ToLower(omniChatChannel())
+	ch := strings.ToLower(Tenant(app))
 	return lower == ch || lower == "#"+ch || lower == "#geral" || lower == "#general"
 }
 
@@ -124,12 +124,12 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 				return omniFail("not_found")
 			}
 			isDM = true
-		case personGroupTarget(with):
-			channel = omniChatChannel()
+		case personGroupTarget(e.App, with):
+			channel = Tenant(e.App)
 		default:
 			var f *omniFailure
 			channel, _, f = omniChatTarget(tx, s.user, strings.TrimPrefix(with, "@"), with, true)
-			if f != nil || channel == omniChatChannel() {
+			if f != nil || channel == Tenant(e.App) {
 				return omniFail("not_found")
 			}
 			isDM = omniChatDMPattern.MatchString(channel)
@@ -220,9 +220,9 @@ func personSend(e *core.RequestEvent, s omniScope) error {
 	var to, input string
 	author := omniChatAuthor{user: s.user, device: s.device, kind: "human"}
 	switch {
-	case personGroupTarget(in.To):
-		to = omniChatChannel()
-		input = omniChatChannel()
+	case personGroupTarget(e.App, in.To):
+		to = Tenant(e.App)
+		input = Tenant(e.App)
 	case strings.HasPrefix(in.To, "space:"):
 		id := strings.TrimPrefix(in.To, "space:")
 		if !omniRecordID.MatchString(id) {
@@ -232,7 +232,7 @@ func personSend(e *core.RequestEvent, s omniScope) error {
 		input = in.To
 	case strings.HasPrefix(in.To, "@"):
 		handle := strings.TrimPrefix(in.To, "@")
-		if !omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(handle) {
+		if !omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(e.App, handle) {
 			return omniError(e, "invalid_request")
 		}
 		to = handle
@@ -265,7 +265,7 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		return omniError(e, "invalid_request")
 	}
 	handle := strings.TrimPrefix(in.To, "@")
-	if !omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(handle) {
+	if !omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(e.App, handle) {
 		return omniError(e, "invalid_request")
 	}
 	if f := omniSecretScan([]any{in.Title, in.Body}, nil); f != nil {
@@ -281,10 +281,10 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 	}
 	// Deterministic synthetic origin UUID per user (same pattern as omni_v7_composer.go),
 	// keeping idx_mm_requests_idem scoped per user and schema-valid without requiring a live session.
-	originSession := uuid.NewSHA1(uuid.NameSpaceURL, []byte("megamind:"+Tenant()+":person:"+s.user.Id)).String()
+	originSession := uuid.NewSHA1(uuid.NameSpaceURL, []byte("megamind:"+Tenant(e.App)+":person:"+s.user.Id)).String()
 	var item map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckDeviceWrite(tx, s.user, s.device); f != nil {
+		if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
 			return f
 		}
 		txScope := omniScope{app: tx, user: s.user, device: s.device}

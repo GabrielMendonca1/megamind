@@ -1,4 +1,5 @@
 import { strict as assert } from 'node:assert';
+import { Database } from 'bun:sqlite';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync, openSync, closeSync } from 'node:fs';
@@ -9,7 +10,6 @@ export type Tenant = 'arca' | 'omni';
 export const org = { arca: 'arca-tech-ltda', omni: 'omni-ogtech' };
 export const repos = (tenant: Tenant) => ['alpha', 'beta', 'multi-a', 'multi-b'].map(x => `github.com/${org[tenant]}/${x}`);
 export const cleanEnv = (home: string) => ({ PATH: process.env.PATH!, HOME: home, TMPDIR: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ALLOW_PROTOCOL: 'file' });
-const nonce = () => `fixture-${randomBytes(24).toString('base64url')}`;
 
 export async function until<T>(label: string, f: () => T | Promise<T>, ms = 12_000): Promise<NonNullable<T>> {
   const end = Date.now() + ms;
@@ -30,16 +30,21 @@ export async function stop(proc?: ChildProcess) {
   });
 }
 
+const cookie = '__Host-mm_session=';
+
+// One server with one company, provisioned as an operator does: the command
+// line makes the company and sign-in links; each person accepts an invitation.
 export class Hub {
   readonly base: string;
   readonly data: string;
   private proc?: ChildProcess;
-  private superToken = '';
+  private env: Record<string, string>;
+  private owner = '';
   private forwarded = 10;
-  private rootPassword = nonce();
   constructor(readonly bin: string, readonly dir: string, readonly tenant: Tenant) {
     mkdirSync(dir, { recursive: true });
-    this.data = join(dir, 'data');
+    const server = join(dir, 'data');
+    this.data = join(server, 'companies', tenant);
     const address = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
     this.base = address.url.origin;
     address.stop(true);
@@ -49,30 +54,39 @@ export class Hub {
       { id: 'beta', title: 'Beta', status: 'active', repos: [{ url: `https://${beta}` }] },
       { id: 'multi', title: 'Multi', status: 'active', repos: [{ url: `https://${a}` }, { url: `https://${b}` }] },
     ] }));
+    this.env = { ...cleanEnv(dir), MEGAMIND_URL: `https://${tenant}.e2e.test`, MEGAMIND_DATA: server, MEGAMIND_LISTEN: new URL(this.base).host,
+      MEGAMIND_TRUSTED_PROXY_CIDRS: '127.0.0.1/32', MEGAMIND_SSH_HOST: '127.0.0.1', MEGAMIND_GITHUB_ORG: org[tenant],
+      MEGAMIND_PROJECTS_FILE: join(dir, 'projects.json') };
   }
   async start(flags: Record<string, string> = {}) {
-    const env = { ...cleanEnv(this.dir), MEGAMIND_TENANT: this.tenant, MEGAMIND_DOMAIN: `${this.tenant}.e2e.test`,
-      APP_URL: `https://${this.tenant}.e2e.test`, MEGAMIND_SSH_HOST: '127.0.0.1', MEGAMIND_GITHUB_ORG: org[this.tenant],
-      [`${this.tenant.toUpperCase()}_TRUSTED_PROXY_CIDRS`]: '127.0.0.1/32',
-      [`${this.tenant.toUpperCase()}_PROJECTS_FILE`]: join(this.dir, 'projects.json'), ...flags };
-    const root = 'root@e2e.test';
-    const cmd = spawnSync(this.bin, ['superuser', 'upsert', root, this.rootPassword, '--dir', this.data], { env });
-    assert.equal(cmd.status, 0, `superuser CLI failed (${this.tenant})`);
     const log = openSync(join(this.dir, 'hub.log'), 'a', 0o600);
-    this.proc = spawn(this.bin, ['serve', '--http', new URL(this.base).host, '--dir', this.data], { env, stdio: ['ignore', log, log] });
+    this.proc = spawn(this.bin, ['serve'], { env: { ...this.env, ...flags }, stdio: ['ignore', log, log] });
     closeSync(log);
-    await until(`${this.tenant} hub health`, async () => {
-      assert.equal(this.proc?.exitCode, null, `hub exited; see ${this.dir}/hub.log`);
+    await until(`${this.tenant} health`, async () => {
+      assert.equal(this.proc?.exitCode, null, `server exited; see ${this.dir}/hub.log`);
       try { return (await fetch(`${this.base}/api/health`, { signal: AbortSignal.timeout(500) })).ok; } catch { return false; }
     }, 25_000);
-    this.superToken = (await this.json('/api/collections/_superusers/auth-with-password', { identity: root, password: this.rootPassword })).token;
+    if (!this.owner) this.owner = await this.signIn('company', 'add', this.tenant, '--owner', 'root@e2e.test');
     return this;
   }
   async stop() { await stop(this.proc); }
+  // Runs a command that prints a sign-in link, and opens it.
+  private async signIn(...args: string[]) {
+    const out = spawnSync(this.bin, args, { env: this.env, encoding: 'utf8' });
+    assert.equal(out.status, 0, `megamind ${args[0]} failed (${this.tenant})`);
+    const reply = await this.form(new URL(out.stdout.match(/https:\S+\/login\/link\/\S+/)![0]).pathname, {});
+    return reply.headers.get('set-cookie')!.match(/__Host-mm_session=[^;]+/)![0];
+  }
+  private form(path: string, form: Record<string, string>, session = '') {
+    return fetch(this.base + path, { method: 'POST', redirect: 'manual', body: new URLSearchParams(form),
+      headers: { 'X-Forwarded-Proto': 'https', 'Sec-Fetch-Site': 'same-origin', Cookie: session } });
+  }
+  // bearer is a device credential, or the browser session of a person.
   async json(path: string, body?: unknown, bearer?: string, headers: Record<string, string> = {}, method?: string) {
+    const auth = !bearer ? {} : bearer.startsWith(cookie) ? { Cookie: bearer, 'Sec-Fetch-Site': 'same-origin' } : { Authorization: `Bearer ${bearer}` };
     const res = await fetch(this.base + path, {
       method: method ?? (body === undefined ? 'GET' : 'POST'), redirect: 'error', signal: AbortSignal.timeout(8_000),
-      headers: { 'X-Forwarded-Proto': 'https', ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+      headers: { 'X-Forwarded-Proto': 'https', ...auth, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     assert(res.ok, `${this.tenant} ${path.split('?')[0]}: HTTP ${res.status}`);
@@ -81,18 +95,27 @@ export class Hub {
   api(path: string, body?: unknown, bearer?: string, headers?: Record<string, string>, method?: string) {
     return this.json(`/api/${this.tenant}${path}`, body, bearer, headers, method);
   }
-  rows(collection: string, filter = '') {
-    return this.json(`/api/collections/${collection}/records?perPage=200&filter=${encodeURIComponent(filter)}`, undefined, this.superToken);
+  private db<T>(fn: (db: Database) => T): T {
+    const db = new Database(join(this.data, 'data.db'));
+    try { db.run('PRAGMA busy_timeout = 5000'); return fn(db); } finally { db.close(); }
+  }
+  // The company's own records; where is SQL.
+  async rows(table: string, where = '1 = 1') {
+    return { items: this.db(db => db.query(`SELECT * FROM ${table} WHERE ${where}`).all()) as any[] };
   }
   async user(handle: string) {
-    const email = `${handle}@e2e.test`, password = nonce();
-    const { id } = await this.json('/api/collections/users/records', {
-      email, password, passwordConfirm: password, username: handle, handle, github_login: handle, role: 'user', verified: true,
-    }, this.superToken);
-    // Seed the synthetic org roster instead of calling the real GitHub API.
-    await this.json('/api/collections/mm_org_access/records', { user: id, github_login: handle, org_role: 'member', repos: {} }, this.superToken);
-    const { token } = await this.json('/api/collections/users/auth-with-password', { identity: email, password });
-    return { id, email, password, token };
+    const email = `${handle}@e2e.test`;
+    const page = await (await this.form(`/companies/${this.tenant}/invites`, { email: '', role: 'creator' }, this.owner)).text();
+    const token = await this.signIn('login-link', email);
+    assert.equal((await this.form(page.match(/\/invites\/[\w-]{22}(?=")/)![0], {}, token)).status, 303, 'invitation refused');
+    const id = this.db(db => {
+      const { id } = db.query('SELECT id FROM users WHERE email = ?').get(email) as { id: string };
+      // Seed the synthetic org roster instead of calling the real GitHub API.
+      db.query('UPDATE users SET github_login = ? WHERE id = ?').run(handle, id);
+      db.query("INSERT INTO mm_org_access (id, user, github_login, org_role, repos) VALUES (?, ?, ?, 'member', '{}')").run(`org${id}`.slice(0, 15), id, handle);
+      return id;
+    });
+    return { id, email, token };
   }
   async device(user: { token: string }, label: string) {
     const token = randomBytes(32).toString("base64url"), headers = { 'X-Forwarded-For': `198.51.100.${this.forwarded++}` };

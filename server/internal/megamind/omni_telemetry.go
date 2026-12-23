@@ -185,7 +185,7 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 	}
 	accepted := 0
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		if f := directoryCheckDeviceWrite(tx, user, device); f != nil {
+		if f := checkDeviceWrite(tx, user, device); f != nil {
 			return f
 		}
 		accepted = 0

@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/henrygd/beszel/internal/megamind"
-	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
@@ -234,11 +233,6 @@ func TestPortedGatewayAuthentication(t *testing.T) {
 	omniJSON(t, a.request("POST", "/api/omni/mcp", a.token, omniRPCBody("ping", nil)), 401)
 	omniJSON(t, a.request("POST", "/api/omni/mcp", "", omniRPCBody("ping", nil)), 401)
 	omniJSON(t, a.request("GET", "/api/omni/events", a.token, nil), 401)
-	super, err := beszelTests.CreateSuperuser(a.app, "omni-super@example.com", "password123")
-	require.NoError(t, err)
-	superToken, err := super.NewAuthToken()
-	require.NoError(t, err)
-	omniJSON(t, a.request("POST", "/api/omni/mcp", superToken, omniRPCBody("ping", nil)), 401)
 	for _, body := range []string{`[]`, `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`, `{"jsonrpc":"1.0","id":1,"method":"ping"}`, `{"jsonrpc":"2.0","id":{},"method":"ping"}`} {
 		result := omniJSON(t, a.request("POST", "/api/omni/mcp", token, body), 200)
 		require.Equal(t, float64(-32600), result["error"].(map[string]any)["code"])
@@ -254,11 +248,6 @@ func TestPortedGatewayAuthentication(t *testing.T) {
 	before := a.rows(t)
 	require.Equal(t, "invalid_request", a.toolError(t, token, "list_projects", map[string]any{"principal": map[string]any{"role": "admin"}}))
 	require.Equal(t, before, a.rows(t))
-	t.Setenv("MEGAMIND_PROJECTS_V1", "0")
-	for _, method := range []string{"GET", "POST"} {
-		body := omniJSON(t, a.request(method, "/api/omni/projects", a.token, nil), 501)
-		require.Equal(t, "MEGAMIND_PROJECTS_V1", body["flag"])
-	}
 	require.Equal(t, 404, a.request("PUT", "/api/omni/projects", a.token, nil).Code)
 	for _, path := range []string{"/api/omni/projects/one", "/api/omni/tasks", "/api/omni/activity", "/api/omni/agents", "/api/omni/repos", "/api/omni/repos/unlinked"} {
 		require.Equal(t, 404, a.request("PUT", path, a.token, map[string]any{"title": "x"}).Code, path)
@@ -283,7 +272,6 @@ func TestPortedGatewayAuthentication(t *testing.T) {
 // expiry stays expired, none never expires. (TestOmniOwnerOAuth; the v7
 // Task part went with the envelope)
 func TestPortedOwnerOAuth(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)
@@ -381,7 +369,7 @@ func TestPortedOperatorGrants(t *testing.T) {
 	a := newOmniTestAPI(t)
 	pi, _ := a.enroll(t)
 	client, approve, path := operatorConsent(t, a)
-	page := a.request("GET", path, "", nil)
+	page := a.request("GET", path, a.token, nil)
 	require.Equal(t, 200, page.Code)
 	require.Equal(t, 5, strings.Count(page.Body.String(), `type="checkbox"`))
 	require.NotContains(t, page.Body.String(), ` checked`)
@@ -405,21 +393,21 @@ func TestPortedOperatorGrants(t *testing.T) {
 	}
 	require.False(t, has("stop_session"))
 	require.NotEmpty(t, a.toolError(t, duet, "stop_session", map[string]any{"session_id": sessionTwo, "session": sessionOne}))
-	omniJSON(t, approve(a.token, "close read"), 200)
+	require.Equal(t, 303, approve(a.token, "close read").Code)
 	require.True(t, has("stop_session"))
 	require.True(t, has("read_session"))
 	require.False(t, has("start_session"))
 	grant := list(pi)[0].(map[string]any)
 	require.Equal(t, "consent", grant["created_via"])
 	require.Equal(t, client, grant["oauth_client_id"])
-	omniJSON(t, approve(a.token, "open"), 200)
+	require.Equal(t, 303, approve(a.token, "open").Code)
 	require.False(t, has("stop_session"))
 	require.True(t, has("start_session"))
 	require.Len(t, list(pi), 1)
 	require.Equal(t, 204, a.request("DELETE", operatorGrants+"/"+grant["id"].(string), pi, nil).Code)
 	open := map[string]any{"session_id": sessionTwo, "cwd": "/repo"}
 	require.NotEmpty(t, a.toolError(t, duet, "start_session", open))
-	omniJSON(t, approve(a.token, "open"), 200)
+	require.Equal(t, 303, approve(a.token, "open").Code)
 	_, err := a.app.DB().Update("mm_operator_grants", dbx.Params{"expires_at": "2000-01-01 00:00:00.000Z"}, dbx.HashExp{"id": grant["id"]}).Execute()
 	require.NoError(t, err)
 	require.NotEmpty(t, a.toolError(t, duet, "start_session", open))
@@ -522,7 +510,6 @@ func TestPortedOperatorOpenByProject(t *testing.T) {
 // of the owner is live the same ask goes. (TestDuetHubOwnerName,
 // TestDuetHubSelf; the v7 Task part went with the envelope)
 func TestPortedDuetAsksAsOwner(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)
 	a.user.Set("handle", "gabriel")

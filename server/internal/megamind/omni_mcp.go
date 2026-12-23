@@ -55,22 +55,20 @@ func (m omniMCPMeta) protocol() string {
 	return v
 }
 
-func omniServerInfo() map[string]any {
-	return map[string]any{"name": companyMCPServerName(), "version": "6"}
+func omniServerInfo(app core.App) map[string]any {
+	return map[string]any{"name": MCPServerName(app), "version": "6"}
 }
 
 func omniMCPCapabilities(s omniScope) map[string]any {
 	// core tells a client which call set is served; an older client ignores
 	// the rest.
-	return map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "extensions": map[string]any{skillExtension: map[string]any{}}, omniChatChannel(): map[string]any{
+	return map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "extensions": map[string]any{skillExtension: map[string]any{}}, Tenant(s.app): map[string]any{
 		"core": 6, "inbox_cursor": true, "attachments": true, "agent_last_prompt": true, "user_requests": true, "agent_cwd": true, "chat_last_message": true, "user_mentions": true, "session_history": true, "telemetry": true, "direct_delivery": true, "session_device": true, "features": omniFeatures(s.app)}}
 }
 
 func (d *omniDevices) mcp(e *core.RequestEvent) error {
-	// Authentication is deliberately independent of PB browser authorization and
-	// is repeated for every POST, not cached by an initialize/session response.
-	urls, _ := omniOAuthEndpoints() // no configured audience means ordinary devices only
-	user, device, f := omniDeviceUserForAudience(e, urls.resource)
+	// Authentication is independent of the browser session and is repeated for every POST, not cached by an initialize/session response.
+	user, device, f := omniDeviceUserForAudience(e, omniOAuthEndpoints(e.App).resource)
 	if f != nil {
 		if f.Code == "unauthenticated" {
 			omniOAuthChallenge(e)
@@ -148,7 +146,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	finish := func(result map[string]any) map[string]any {
 		if protocol == omniProtocolStateless {
 			result["resultType"] = "complete"
-			result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo()}
+			result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(e.App)}
 		}
 		return result
 	}
@@ -162,7 +160,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		}
 		return omniRPCResult(e, rpc.ID, map[string]any{
 			"protocolVersion": version,
-			"serverInfo":      omniServerInfo(),
+			"serverInfo":      omniServerInfo(e.App),
 			"capabilities":    omniMCPCapabilities(s),
 			"instructions":    omniMCPInstructions(s),
 		})
@@ -170,7 +168,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		return omniRPCResult(e, rpc.ID, map[string]any{
 			"resultType": "complete", "supportedVersions": omniProtocolVersions, "capabilities": omniMCPCapabilities(s),
 			"ttlMs": 300000, "cacheScope": "private",
-			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo()},
+			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(e.App)},
 		})
 	case "skills/list", "skills/get", "resources/list", "resources/read":
 		result, err := skillRequest(skillDir(e.App.DataDir()), rpc.Method, rpc.Params)
@@ -237,7 +235,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		if extras, f = omniMCPExtras(name, args); f != nil {
 			return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
 		}
-		name, args = alias(args)
+		name, args = alias(e.App, args)
 		// An old client parses the whole payload, as it always did.
 		s.full = true
 	}
@@ -333,7 +331,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	}
 	var after []func(core.App)
 	s.after = &after
-	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
+	payload, f := deviceWork(s, func(work omniScope) (any, *omniFailure) {
 		if out, f := omniPersonalCaller(work, name, internal, params.Meta); out != nil || f != nil {
 			return out, f
 		}
@@ -396,7 +394,7 @@ func omniRuntimeCall(e *core.RequestEvent, rpc omniRPC, s omniScope, name string
 	if name != "attachment_upload" && omniSecretValue(args) {
 		return answer(nil, omniFailHint("secret_detected", "Remove the credential from the text."))
 	}
-	payload, f := directoryDeviceWork(s, func(work omniScope) (any, *omniFailure) {
+	payload, f := deviceWork(s, func(work omniScope) (any, *omniFailure) {
 		if out, f := omniPersonalCaller(work, name, args, meta); out != nil || f != nil {
 			return out, f
 		}

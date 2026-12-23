@@ -37,7 +37,7 @@ type config struct {
 	remote                                          remoteConfig
 	trustedProxy                                    *net.IPNet
 	serviceTokens, ownersSync                       map[string]string
-	// siteIssuer is the Megamind site (control) of the account link; empty
+	// siteIssuer is the Megamind server of the account link; empty
 	// turns the personal-area tools off.
 	siteIssuer string
 }

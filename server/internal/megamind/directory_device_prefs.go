@@ -4,19 +4,12 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
-
-// Account login needs device prefs and inbox_open v2 as one set (contract
-// §5/§8): mm syncs prefs right after login, so account login implies both.
-func directoryDevicePrefsEnabled() bool {
-	return os.Getenv("MEGAMIND_DEVICE_PREFS") == "1" || directoryAccountLogin()
-}
 
 type directoryDevicePrefs struct {
 	AutoOpen string `json:"auto_open" db:"auto_open"`
@@ -45,9 +38,6 @@ func (prefs directoryDevicePrefs) allows(target string) bool {
 }
 
 func directoryPrefs(e *core.RequestEvent) error {
-	if !directoryDevicePrefsEnabled() {
-		return directoryFeatureDisabled(e, "device_prefs", "MEGAMIND_DEVICE_PREFS")
-	}
 	user, device, f := omniDeviceUser(e)
 	if f != nil {
 		return omniWriteError(e, f)
@@ -69,13 +59,13 @@ func directoryPrefs(e *core.RequestEvent) error {
 		Label    *string `json:"label"`
 	}
 	if omniDecode(e, &input) != nil || input.HomeSet == nil || (input.Label != nil && !omniLabel(*input.Label)) || !omniEnum("projects", "all", "off")(input.AutoOpen) || !omniEnum("darwin", "win32", "linux")(input.OS) {
-		return directoryError(400, "invalid_request", "Invalid device preferences.").write(e)
+		return httpError(e, 400, "invalid_request", "Invalid device preferences.")
 	}
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		if !directoryDeviceCurrent(tx, device) {
+		if !deviceCurrent(tx, device) {
 			return omniFail("unauthenticated")
 		}
-		if f := directoryCheckUser(tx, user.Id); f != nil {
+		if f := memberCheck(tx, user.Id); f != nil {
 			return f
 		}
 		if input.Label != nil && device.GetString("label") != *input.Label {

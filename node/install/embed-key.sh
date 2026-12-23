@@ -14,5 +14,6 @@ cp "$pub" mm-release.pub.pem
 cp "$pub" ../internal/update/mm-release.pub.pem # compiled into mm for self-update
 cat "$pub.sh" > install.sh
 cat "$pub.ps1" > install.ps1
-cp install.sh install.ps1 ../../control/mm-install/
+cp install.sh install.ps1 ../../server/internal/account/mm-install/
+cp install.sh install.ps1 ../../website/mm-install/
 openssl pkey -pubin -in "$pub" -outform DER | openssl dgst -sha256

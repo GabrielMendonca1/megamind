@@ -26,28 +26,6 @@ type Company struct {
 	APIPrefix string `json:"api_prefix"`
 	Role      string `json:"role"`
 	State     string `json:"state"`
-	// SyncState is the optional, additive delivery state of this membership
-	// to the company hub: ready, pending, link_required or failed. Older
-	// sites omit it; unknown values are kept but read as absent.
-	SyncState string `json:"sync_state,omitempty"`
-}
-
-// Directory sync states of GET /api/me/companies.
-const (
-	SyncReady        = "ready"
-	SyncPending      = "pending"
-	SyncLinkRequired = "link_required"
-	SyncFailed       = "failed"
-)
-
-// DirectoryState is SyncState when it is one of the known values, or ""
-// (unknown: an older site, or a value this client does not understand).
-func (c Company) DirectoryState() string {
-	switch c.SyncState {
-	case SyncReady, SyncPending, SyncLinkRequired, SyncFailed:
-		return c.SyncState
-	}
-	return ""
 }
 
 func (c Company) DisplayName() string {
@@ -141,15 +119,21 @@ func (s *Site) Companies(ctx context.Context, access string) ([]Company, error) 
 	return rows, nil
 }
 
-// ExchangeAssertion asks the site for a §2.5 assertion bound to hash.
-func (s *Site) ExchangeAssertion(ctx context.Context, access, slug, credentialHash string) (string, error) {
-	var out struct {
-		Assertion string `json:"assertion"`
+// Device is this computer as a company knows it.
+type Device struct {
+	DeviceID string `json:"device_id"`
+	User     string `json:"user"`
+	Role     string `json:"role"`
+}
+
+// AddDevice registers this computer in a company. The bearer stays here; the
+// server gets its hash. Repeating the call returns the same device.
+func (s *Site) AddDevice(ctx context.Context, access, slug, credentialHash, label string) (Device, error) {
+	var d Device
+	err := do(ctx, s.HTTP, request{method: http.MethodPost, url: s.Issuer + "/api/me/companies/" + slug + "/devices", bearer: access,
+		json: map[string]string{"credential_hash": credentialHash, "label": label}, out: &d})
+	if err == nil && (d.DeviceID == "" || d.User == "") {
+		err = errors.New("invalid device response")
 	}
-	err := do(ctx, s.HTTP, request{method: http.MethodPost, url: s.Issuer + "/api/hubs/" + slug + "/exchange-assertion", bearer: access,
-		json: map[string]string{"credential_hash": credentialHash}, out: &out})
-	if err == nil && out.Assertion == "" {
-		err = errors.New("empty assertion")
-	}
-	return out.Assertion, err
+	return d, err
 }

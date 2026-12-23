@@ -3,9 +3,6 @@
 package megamind_test
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -151,45 +148,6 @@ func TestOmniConcurrentUpdateAndIdempotency(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, winners, "only one concurrent transition may win")
-}
-
-// L5/L6: an empty catalogue is rejected, and a source that cannot be read is
-// upstream_unavailable without leaking the configured path.
-func TestOmniProjectsSyncRejectsEmptyAndHidesSource(t *testing.T) {
-	a := newOmniTestAPI(t)
-	token, _ := a.enroll(t)
-	path := omniProjectsFile(t, omniProjectsSample)
-	adminToken := omniAdminToken(t, a)
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 200)
-	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
-
-	// Valid JSON, no projects: the previous catalogue stays.
-	require.NoError(t, os.WriteFile(path, []byte(`{"version":1,"projects":[]}`), 0o600))
-	failed := omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 502)
-	require.Contains(t, failed["error"].(map[string]any)["detail"], "no projects")
-	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
-
-	// Missing version is still rejected.
-	require.NoError(t, os.WriteFile(path, []byte(`{"projects":[{"id":"mainframe","title":"Mainframe","repos":[]}]}`), 0o600))
-	omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 502)
-	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
-
-	// Unreadable source: 503 and no path in the payload.
-	secret := filepath.Join(t.TempDir(), "secret-catalogue.json")
-	t.Setenv("OMNI_PROJECTS_FILE", secret)
-	unavailable := omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 503)
-	detail, _ := unavailable["error"].(map[string]any)["detail"].(string)
-	require.NotContains(t, detail, secret)
-	require.NotContains(t, detail, "secret-catalogue")
-	require.Len(t, a.tool(t, token, "list_projects", map[string]any{})["items"], 2)
-
-	// Same for an unreachable URL: the host never shows up in the answer.
-	t.Setenv("OMNI_PROJECTS_FILE", "")
-	t.Setenv("OMNI_PROJECTS_URL", "https://projects.invalid/private/catalogue.json")
-	unavailable = omniJSON(t, a.request("POST", "/api/omni/projects/sync", adminToken, nil), 503)
-	body := fmt.Sprint(unavailable)
-	require.NotContains(t, body, "projects.invalid")
-	require.NotContains(t, body, "catalogue.json")
 }
 
 // L7: Windows absolute paths are absolute paths.

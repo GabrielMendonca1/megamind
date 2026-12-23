@@ -29,7 +29,6 @@ func refsOf(items []map[string]any) []any {
 // session of their project that takes them; a session of another project
 // never does. (TestOmniPersonInboxHeldPastExpiryGoesToFirstHello)
 func TestPortedPersonInboxHeldPastExpiry(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	owner, _, receiver := omniChatPartner(t, a, "offline@example.com", "offline", "Recipient laptop")
@@ -62,8 +61,6 @@ func TestPortedPersonInboxHeldPastExpiry(t *testing.T) {
 // (TestOmniPersonInboxHiddenHandlerStaysOutOfHistory,
 // TestOmniPersonInboxSameOwnerReportDoesNotWake)
 func TestPortedPersonInboxOwnReports(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Child pane", "agent_protocol": "v7", "last_input_at": nil})
@@ -99,8 +96,6 @@ func TestPortedPersonInboxOwnReports(t *testing.T) {
 // item goes to that device's session; the hidden pane is never listed.
 // (TestOmniPersonInboxHiddenWinsWithoutBecomingPublic, under strict addressing)
 func TestPortedPersonInboxHiddenNeverTakesPartnerItems(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
-	t.Setenv("MEGAMIND_HIDDEN_SESSIONS_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	_, _, receiver := omniChatPartner(t, a, "personal@example.com", "personal", "Recipient laptop")
@@ -154,7 +149,6 @@ func TestPortedPersonInboxHoldAgeReleasesSlots(t *testing.T) {
 // happens to the other sessions' pins and input; another session never gets
 // it. (TestOmniPersonInboxOfferDoesNotMoveWhenInputChanges)
 func TestPortedPersonInboxOfferDoesNotMove(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	sender, _ := a.enroll(t)
 	owner, _, receiver := omniChatPartner(t, a, "once@example.com", "once", "Recipient laptop")
@@ -179,7 +173,6 @@ func TestPortedPersonInboxOfferDoesNotMove(t *testing.T) {
 // they go to its heir in the same project, from the owner's own session.
 // (TestOmniPersonInboxSendFallsBackFromClosedSession, under strict addressing)
 func TestPortedReportsToEndedOwnSessionGoToHeir(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	token, _ := a.enroll(t)
 	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Child pane", "agent_protocol": "v7", "last_input_at": nil})
@@ -204,7 +197,6 @@ func TestPortedReportsToEndedOwnSessionGoToHeir(t *testing.T) {
 // without a project; a pin elsewhere takes neither.
 // (TestOmniPersonInboxFirstKeepsOthersDMsOutOfUnrelatedSessions)
 func TestPortedOthersDMsStayOutOfUnrelatedSessions(t *testing.T) {
-	t.Setenv("MEGAMIND_INBOX_ELIGIBLE_ONLY_OMNI", "1")
 	a := newOmniTestAPI(t)
 	danilo, _ := a.enroll(t)
 	_, _, gabriel := omniChatPartner(t, a, "gabriel@example.com", "gabriel", "Gabriel laptop")

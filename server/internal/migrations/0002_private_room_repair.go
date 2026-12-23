@@ -89,7 +89,7 @@ const omniPrivateRoomMoves = `WITH RECURSIVE hidden(id, author, created, top) AS
 // once, on the old tables, before the items conversion (0002_items.go).
 func repairPrivateRoomChannels(app core.App) error {
 	return app.RunInTransaction(func(tx core.App) error {
-		params := dbx.Params{"group": megamind.Tenant(), "quarantine": omniPrivateRoomQuarantineChannel}
+		params := dbx.Params{"group": megamind.Tenant(tx), "quarantine": omniPrivateRoomQuarantineChannel}
 		// A wake belongs to its recipient person, or (without one) to the
 		// owner of the session it wakes.
 		if _, err := tx.DB().NewQuery(omniPrivateRoomMoves + `DELETE FROM mm_chat_wakes AS w WHERE EXISTS (

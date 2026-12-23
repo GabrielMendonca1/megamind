@@ -1,12 +1,13 @@
 package megamind
 
 import (
+	"time"
+
 	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -109,7 +110,7 @@ func omniDeviceSSHProfile(e *core.RequestEvent) error {
 		role = access.GetString("org_role")
 	}
 	return e.JSON(http.StatusOK, map[string]any{
-		"org": githubOrg(), "ssh_host": SSHHost(),
+		"org": GitHubOrg(e.App), "ssh_host": SSHHost(e.App),
 		"user": strings.ToLower(user.GetString("github_login")), "org_role": role,
 		"ssh_key_put": "non_destructive",
 	})
@@ -129,8 +130,13 @@ type omniSSHOwner struct {
 	Keys   []omniSSHDeviceKey `json:"keys"`
 }
 
+// vmMembers: every active member operates the company's VMs. Off, only the
+// owners of its GitHub organization do (SSH keys) and the people listed in
+// broker/. It widens who can log in to a machine, so an operator turns it on.
+func vmMembers(app core.App) bool { return env(app, "VM_MEMBERS") == "1" }
+
 func omniOwnersSSHKeys(e *core.RequestEvent) error {
-	token := env("OWNERS_SYNC_TOKEN")
+	token := env(e.App, "OWNERS_SYNC_TOKEN")
 	if token == "" {
 		return omniError(e, "not_found")
 	}
@@ -140,17 +146,17 @@ func omniOwnersSSHKeys(e *core.RequestEvent) error {
 	if subtle.ConstantTimeCompare(expected[:], candidate[:]) != 1 || !strings.HasPrefix(header, "Bearer ") {
 		return omniError(e, "unauthenticated")
 	}
-	enforced := directoryEnforced(e.App)
+	everyone := vmMembers(e.App)
 	table, filter := "mm_org_access", "org_role = 'owner'"
-	if enforced {
+	if everyone {
 		table, filter = "mm_members", "state = 'active'"
 	}
 	access, err := e.App.FindRecordsByFilter(table, filter, "user", 0, 0)
 	if err != nil {
 		return omniError(e, "upstream_unavailable")
 	}
-	if !enforced {
-		ttl, err := omniOrgAccessSSHTTL()
+	if !everyone {
+		ttl, err := omniOrgAccessSSHTTL(e.App)
 		if err != nil {
 			return omniError(e, "upstream_unavailable")
 		}
@@ -161,18 +167,21 @@ func omniOwnersSSHKeys(e *core.RequestEvent) error {
 			}
 		}
 	}
-	handles := omniChatHandleIndex(omniChatDirectoryUsers(e.App))
+	handles := omniChatHandleIndex(e.App, omniChatDirectoryUsers(e.App))
 	owners := []omniSSHOwner{}
 	for _, record := range access {
 		user, err := e.App.FindRecordById("users", record.GetString("user"))
 		if err != nil {
 			return omniError(e, "upstream_unavailable")
 		}
-		login := user.GetString("github_login")
-		if !enforced && (login == "" || !strings.EqualFold(login, record.GetString("github_login"))) {
+		if memberCheck(e.App, user.Id) != nil {
 			continue
 		}
-		if enforced && login == "" {
+		login := user.GetString("github_login")
+		if !everyone && (login == "" || !strings.EqualFold(login, record.GetString("github_login"))) {
+			continue
+		}
+		if everyone && login == "" {
 			login = "mm-" + strings.ToLower(user.Id)
 		}
 		devices, err := e.App.FindRecordsByFilter("mm_devices", "owner = {:owner}", "id", 0, 0, dbx.Params{"owner": user.Id})
@@ -191,5 +200,5 @@ func omniOwnersSSHKeys(e *core.RequestEvent) error {
 		}
 		owners = append(owners, owner)
 	}
-	return e.JSON(http.StatusOK, map[string]any{"org": githubOrg(), "hosts": map[string]string{"ssh_host": SSHHost()}, "owners": owners, "directory_enforced": enforced})
+	return e.JSON(http.StatusOK, map[string]any{"org": GitHubOrg(e.App), "hosts": map[string]string{"ssh_host": SSHHost(e.App)}, "owners": owners, "directory_enforced": everyone})
 }

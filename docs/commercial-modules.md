@@ -11,7 +11,7 @@ This document defines the public contract that allows any paid module (RSI and f
 ## 1. Non-Negotiable Boundary Rules
 
 1. **Out-of-repo & out-of-process:** Commercial modules run as separate services/processes. The Apache 2.0 core never imports proprietary packages or carries license checks inside open-source features.
-2. **Public APIs only:** Modules interact with the Hub (`server/`), Control Plane (`control/`), and `mm` (`node/`) exclusively through documented HTTP/SSE/MCP contracts.
+2. **Public APIs only:** Modules interact with the server (`server/`) and `mm` (`node/`) exclusively through documented HTTP/SSE/MCP contracts.
 3. **Graceful degradation (`501 unsupported_feature`):** Any client requesting a capability not enabled on a given Hub or `mm` daemon receives a structured `501` error (`{"error":{"code":"unsupported_feature","message":"..."}}`), never an opaque crash or hidden paywall inside a core route.
 4. **Security invariants preserved:** Commercial modules never bypass:
    - OS-vault credential storage in `mm`;
@@ -41,7 +41,7 @@ Rules for module feature flags:
 On a managed or self-hosted deployment that licenses a commercial module (e.g., RSI):
 
 1. **Ingress routing (Caddy / reverse proxy):** Routes `/api/<slug>/ext/<module>/*` (or a dedicated module subdomain) to the out-of-process commercial module container.
-2. **Identity & scope verification:** The module validates user/device tokens against the Control Plane OIDC JWKS (`/.well-known/jwks.json`) and/or Hub introspection — never reading the Hub's internal SQLite database directly.
+2. **Identity & scope verification:** The module validates user/device tokens against the server's OIDC JWKS (`/.well-known/jwks.json`) or its API, never reading its SQLite files directly.
 3. **Event consumption:** The module subscribes to public SSE streams or webhooks using least-privilege service tokens, and posts results back through standard Hub APIs with explicit provenance.
 4. **Uninstalled behavior:** When a module is not deployed, clients omit its UI panels based on capability discovery, and direct calls return `501 unsupported_feature`.
 
@@ -50,5 +50,5 @@ On a managed or self-hosted deployment that licenses a commercial module (e.g., 
 ## 4. Commercial Offerings Built on This Contract
 
 - **Managed Megamind Cloud (`megamind.ogtecnologia.com.br`):** Turnkey deployment, monitoring, backups, and maintenance for **companies, schools, and universities**.
-- **Priority Updates:** Dedicated rollout channel and SLA-backed upgrades across Hub, Control Plane, and Desktop/CLI clients.
+- **Priority Updates:** Dedicated rollout channel and SLA-backed upgrades across the server and the Desktop/CLI clients.
 - **RSI (first commercial module):** Separate paid module plugging into Megamind through this contract; additional commercial modules follow the exact same `mod_<name>_v<N>` capability interface.

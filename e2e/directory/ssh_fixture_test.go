@@ -38,20 +38,20 @@ func TestDirectorySSHTarget(t *testing.T) {
 		sendExit := func(code uint32) {
 			_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{code}))
 		}
-		var payload string
+		var payload, seconds string
 		switch command {
-		case shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", fixtureShort):
-			payload = fixtureShort
-		case shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", fixtureLong):
+		case shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", fixtureShort, "60"):
+			payload, seconds = fixtureShort, "60"
+		case shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", fixtureLong, "35"):
 			// The marker is written by the foreground process itself.
-			payload = `: > "$MM_E2E_WORK/vm-started"; ` + fixtureLong
+			payload, seconds = `: > "$MM_E2E_WORK/vm-started"; `+fixtureLong, "35"
 		default:
 			sendExit(126)
 			return
 		}
 		limit, cancel := context.WithTimeout(ctx, 35*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(limit, "bash", "-c", vmLeaseScript, "megamind-vm", payload)
+		cmd := exec.CommandContext(limit, "bash", "-c", vmLeaseScript, "megamind-vm", payload, seconds)
 		// Don't let cmd.Wait block on a read from an SSH session that
 		// is waiting for us to send its exit status.
 		input, lease, err := os.Pipe()

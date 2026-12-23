@@ -39,30 +39,22 @@ func TestDiagnoseStates(t *testing.T) {
 		{"personal", doctorInput{daemonUp: true, status: signedIn()}, statePersonal, actionAcceptInvite, nil},
 		{"daemon stopped is never connected", doctorInput{status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", Enrolled: true}}},
 			stateDaemonStopped, actionStartDaemon, []string{stateDaemonStopped}},
-		{"ready", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", Enrolled: true, Stream: "sse", DirectoryState: "ready"}}},
+		{"ready", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", Enrolled: true, Stream: "sse"}}},
 			stateReady, actionNone, []string{stateReady}},
 		{"enrolled but stream not up", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", Enrolled: true, Stream: "polling"}}},
 			stateConnecting, actionWait, []string{stateConnecting}},
 		{"hub refused device", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", Enrolled: true, Stream: "denied"}}},
 			stateFailed, actionSync, []string{stateFailed}},
-		{"pending", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", DirectoryState: "pending"}}},
-			statePending, actionWait, []string{statePending}},
-		{"link required", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", DirectoryState: "link_required"}}},
-			stateLinkRequired, actionAskOwner, []string{stateLinkRequired}},
-		{"stale device while blocked", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", Enrolled: true, Stream: "sse", DirectoryState: "link_required"}}},
-			stateLinkRequired, actionAskOwner, []string{stateLinkRequired}},
-		{"directory failed", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme", DirectoryState: "failed"}}},
-			stateFailed, actionSync, []string{stateFailed}},
-		{"old site, hub refused", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme",
-			SyncError: "device exchange: Megamind request failed: POST /api/acme/devices/exchange (403 not_a_member)"}}},
+		{"company refused", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme",
+			SyncError: "register this computer: Megamind request failed: POST /api/me/companies/acme/devices (403 not_a_member)"}}},
 			stateFailed, actionAskOwner, []string{stateFailed}},
 		{"not enrolled yet", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{{Slug: "acme"}}},
 			stateNotEnrolled, actionSync, []string{stateNotEnrolled}},
 		{"two companies: blocked one leads, ready one unaffected", doctorInput{daemonUp: true, status: signedIn(), companies: []engine.CompanyView{
-			{Slug: "acme", Enrolled: true, Stream: "sse"}, {Slug: "beta", DirectoryState: "link_required"}}},
-			stateLinkRequired, actionAskOwner, []string{stateReady, stateLinkRequired}},
+			{Slug: "acme", Enrolled: true, Stream: "sse"}, {Slug: "beta", SyncError: "register this computer: Megamind request failed: POST /api/me/companies/beta/devices (403 not_a_member)"}}},
+			stateFailed, actionAskOwner, []string{stateReady, stateFailed}},
 		{"--company picks one", doctorInput{daemonUp: true, status: signedIn(), company: "acme", companies: []engine.CompanyView{
-			{Slug: "acme", Enrolled: true, Stream: "sse"}, {Slug: "beta", DirectoryState: "link_required"}}},
+			{Slug: "acme", Enrolled: true, Stream: "sse"}, {Slug: "beta", SyncError: "register this computer: Megamind request failed: POST /api/me/companies/beta/devices (403 not_a_member)"}}},
 			stateReady, actionNone, []string{stateReady}},
 		{"--company absent is not connected", doctorInput{daemonUp: true, status: signedIn(), company: "gamma", companies: []engine.CompanyView{
 			{Slug: "acme", Enrolled: true, Stream: "sse"}}}, stateNotMember, actionAcceptInvite, nil},
@@ -127,16 +119,14 @@ func doctorJSON(t *testing.T, args ...string) (doctorReport, error, string) {
 	return r, err, out.String()
 }
 
-// The CLI against a running mm: one company connects, the other waits on a
-// reviewed link; doctor says so without secrets, sync does not insist, and
-// after the review mm sync connects it without a new sign-in.
+// The CLI against a running mm: one company connects, the other refuses the
+// account; doctor says so without secrets, sync does not insist, and once the
+// access is fixed mm sync connects it without a new sign-in.
 func TestDoctorAndSyncAgainstDaemon(t *testing.T) {
 	site := fake.New()
 	t.Cleanup(site.Close)
 	site.Names["lumen"], site.Names["arca-test"] = "Lumen", "ARCA"
 	site.Members[docAcc] = []string{"arca-test", "lumen"}
-	site.SetSyncState("lumen", "ready")
-	site.SetSyncState("arca-test", "link_required")
 	site.SetHubUnknown(docAcc, "arca-test", true)
 	e, layout := startDaemon(t, site)
 
@@ -149,8 +139,9 @@ func TestDoctorAndSyncAgainstDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
-		t.Fatalf("a link_required company must not fail the sign-in: %v", err)
+	var incomplete *engine.SyncIncompleteError
+	if err := <-done; !errors.As(err, &incomplete) {
+		t.Fatalf("a refused company is a warning, not a failed sign-in: %v", err)
 	}
 	e.Kick()
 	go e.Run(t.Context())
@@ -165,7 +156,7 @@ func TestDoctorAndSyncAgainstDaemon(t *testing.T) {
 	eventually("lumen stream", func() bool { return e.Status().Streams["lumen"] == "sse" })
 
 	r, err, raw := doctorJSON(t, "doctor")
-	if r.State != stateLinkRequired || r.Action != actionAskOwner || !strings.Contains(r.Message, "mm sync") || !errors.Is(err, errNotReady) {
+	if r.State != stateFailed || r.Action != actionAskOwner || !errors.Is(err, errNotReady) {
 		t.Fatalf("doctor with a blocked company: %+v %v", r, err)
 	}
 	for _, secret := range []string{"@example.test", docAcc, "Bearer", "device_id", "config_path", "access_token", layout.Root} {
@@ -186,37 +177,36 @@ func TestDoctorAndSyncAgainstDaemon(t *testing.T) {
 	if err := run([]string{"companies"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	if s := out.String(); !strings.Contains(s, "arca-test  ARCA  (creator, not enrolled") || !strings.Contains(s, "Ask a company owner to review the link") {
+	if s := out.String(); !strings.Contains(s, "arca-test  ARCA  (creator, not enrolled") || !strings.Contains(s, "Ask a company owner to check your access") {
 		t.Fatalf("mm companies: %q", s)
 	}
 	out.Reset()
-	if err := run([]string{"companies", "--json"}, &out); err != nil || !strings.Contains(out.String(), `"directory_state": "link_required"`) {
+	if err := run([]string{"companies", "--json"}, &out); err != nil || !strings.Contains(out.String(), `not_a_member`) {
 		t.Fatalf("mm companies --json: %v %s", err, out.String())
 	}
 
-	exchanges := site.Count("exchange")
+	tries := site.Count("register")
 	for range 3 {
 		r, _, _ = doctorJSON(t, "sync")
-		if r.Sync == nil || !r.Sync.OK || r.State != stateLinkRequired {
+		if r.Sync == nil || !r.Sync.OK || r.State != stateFailed {
 			t.Fatalf("mm sync while blocked: %+v", r)
 		}
 	}
-	if site.Count("exchange") != exchanges {
-		t.Fatal("mm sync must not try to enroll a link_required company")
+	if site.Count("register") != tries {
+		t.Fatal("mm sync must not insist right after a refusal")
 	}
 	out.Reset()
 	err = run([]string{"doctor"}, &out)
-	if s := out.String(); !errors.Is(err, errNotReady) || !strings.Contains(s, "ARCA: The company already has a profile") || strings.Contains(s, "Next:") || strings.Contains(s, "409") {
+	if s := out.String(); !errors.Is(err, errNotReady) || !strings.Contains(s, "ARCA: The company does not recognize this account") || strings.Contains(s, "Next:") || strings.Contains(s, "409") {
 		t.Fatalf("human doctor: %v %q", err, s)
 	}
 
-	// The owner reviews the link; the site delivers it.
+	// The owner fixes the access. mm tries again when asked, not right away.
 	site.SetHubUnknown(docAcc, "arca-test", false)
-	site.SetSyncState("arca-test", "ready")
-	r, _, _ = doctorJSON(t, "sync")
-	if c := r.Companies[0]; c.Slug != "arca-test" || !c.Enrolled || c.DirectoryState != "ready" {
-		t.Fatalf("after review mm sync must connect: %+v", r)
-	}
+	eventually("mm sync connects arca-test", func() bool {
+		r, _, _ := doctorJSON(t, "sync")
+		return r.Companies[0].Slug == "arca-test" && r.Companies[0].Enrolled
+	})
 	eventually("arca stream", func() bool { return e.Status().Streams["arca-test"] == "sse" })
 	r, err, _ = doctorJSON(t, "doctor")
 	if r.State != stateReady || err != nil || len(r.Companies) != 2 {
@@ -252,15 +242,15 @@ func TestDoctorWithoutDaemon(t *testing.T) {
 	}
 }
 
-// An older daemon answers without directory_state: doctor still works.
-func TestDoctorOlderDaemonRow(t *testing.T) {
+// The refusal in a company row, as the daemon sends it.
+func TestDoctorRefusedRow(t *testing.T) {
 	var list []engine.CompanyView
-	if err := json.Unmarshal([]byte(`[{"slug":"acme","name":"Acme","enrolled":false,"sync_error":"device exchange: Megamind request failed: POST /api/acme/devices/exchange (403 not_a_member)"}]`), &list); err != nil {
+	if err := json.Unmarshal([]byte(`[{"slug":"acme","name":"Acme","enrolled":false,"sync_error":"register this computer: Megamind request failed: POST /api/me/companies/acme/devices (403 not_a_member)"}]`), &list); err != nil {
 		t.Fatal(err)
 	}
 	r := diagnose(doctorInput{daemonUp: true, status: signedIn(), companies: list})
 	if r.State != stateFailed || r.Companies[0].Reason != "not_a_member" || strings.Contains(r.Message, "403") {
-		t.Fatalf("older daemon: %+v", r)
+		t.Fatalf("refused row: %+v", r)
 	}
 }
 
@@ -282,19 +272,9 @@ func TestSyncOutcome(t *testing.T) {
 	}
 }
 
-// After sign-in the terminal names the companies that cannot connect yet.
-func TestPrintWaiting(t *testing.T) {
-	var out bytes.Buffer
-	printWaiting(&out, []engine.CompanyView{{Slug: "acme", Name: "Acme", Enrolled: true, DirectoryState: "pending"}, {Slug: "beta", Name: "Beta", DirectoryState: "pending"}, {Slug: "old", Name: "Old"}})
-	if s := out.String(); !strings.Contains(s, "! Beta: Invite accepted") || strings.Contains(s, "Acme") || strings.Contains(s, "Old") {
-		t.Fatalf("printWaiting: %q", s)
-	}
-}
-
-// An older Control has neither an invitation dashboard nor sync_state. The
-// user opens the direct invitation link in their own browser. The local CLI
-// must not send them to /app, require a second login or invent a hub state.
-func TestOldSiteInviteLinkThenSync(t *testing.T) {
+// The user opens the invitation link in their own browser. The local CLI must
+// not send them to /app or require a second login.
+func TestInviteLinkThenSync(t *testing.T) {
 	site := fake.New()
 	t.Cleanup(site.Close)
 	site.Names["arca-test"] = "ARCA"
@@ -321,7 +301,7 @@ func TestOldSiteInviteLinkThenSync(t *testing.T) {
 	}
 	site.Lock(func() { site.Members[docAcc] = []string{"arca-test"} })
 	r, err, raw := doctorJSON(t, "sync", "--company", "arca-test")
-	if (err != nil && !errors.Is(err, errNotReady)) || !r.SignedIn || r.Sync == nil || !r.Sync.OK || len(r.Companies) != 1 || !r.Companies[0].Enrolled || strings.Contains(raw, "directory_state") || strings.Contains(raw, "/app") || site.Count("exchange") != 1 {
-		t.Fatalf("same login, old site: %v, %+v", err, r)
+	if (err != nil && !errors.Is(err, errNotReady)) || !r.SignedIn || r.Sync == nil || !r.Sync.OK || len(r.Companies) != 1 || !r.Companies[0].Enrolled || strings.Contains(raw, "/app") || site.Count("register") != 1 {
+		t.Fatalf("same login: %v, %+v", err, r)
 	}
 }

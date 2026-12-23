@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,7 +24,7 @@ import (
 // each maps an old call onto the current tool and its public arguments, which
 // then run exactly like a call by the new name. tools/call only; an alias is
 // never listed. Hits per old name are counted (mm status --json, mcp_aliases):
-// delete an entry after 7 days with zero hits, and the whole file with the
+// delete an entry after 30 days with zero hits, and the whole file with the
 // last one.
 //
 // An unbound connection (HTTP /mcp without ?session=) is how the old Agent
@@ -189,11 +190,6 @@ var aliases = map[string]alias{
 		}
 		return c, Reply{}
 	}},
-	"handoff": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		out := pick(a, "summary", "text", "task", "task", "project_id", "project")
-		out["kind"] = raw("note")
-		return legacyCall{name: "post_note", args: out, company: arg(a, "company")}, Reply{}
-	}},
 	"inbox": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
 		return legacyCall{name: "read_inbox", args: pick(a, "cursor", "cursor"), company: arg(a, "company"), cursor: "hub"}, Reply{}
 	}},
@@ -206,11 +202,15 @@ var aliases = map[string]alias{
 		}
 		return legacyCall{name: "read_inbox", args: pick(a, "cursor", "cursor"), company: arg(a, "company"), cursor: "hub"}, Reply{}
 	}},
-	"space_work": renamed("set_space_work", "goal", "goal", "tasks", "tasks"),
-	"space_work_list": {to: func(map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{name: "read_space", args: map[string]json.RawMessage{}}, Reply{}
+	// The old name took either field alone and cleared the other
+	// (docs/space-sessions.md); the current tool asks for both.
+	"space_work": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
+		args := map[string]json.RawMessage{"goal": json.RawMessage(`""`), "tasks": json.RawMessage(`[]`)}
+		maps.Copy(args, pick(a, "goal", "goal", "tasks", "tasks"))
+		return legacyCall{name: "set_space_work", args: args, company: arg(a, "company")}, Reply{}
 	}},
-	"fetch": removed("Attachments arrive with their message; read it with read_inbox."),
+	"space_work_list": renamed("read_space", "space_id", "space"),
+	"fetch":           removed("Attachments arrive with their message; read it with read_inbox."),
 }
 
 func (a alias) sessionKey() string {
@@ -249,8 +249,8 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 		t := &turn{s: s, me: me, v: v, limit: outputCap}
 		return t.local(ctx, method, path, body)
 	}
-	if old == "space_work_list" {
-		// The old call listed the work of this session's Space.
+	if old == "space_work_list" && arg(lc.args, "space") == "" {
+		// Without a Space the old call listed the session's own.
 		b, err := s.Local.do(ctx, http.MethodGet, sessionPath(me.ID)+"/space", nil, "")
 		var linked struct {
 			Space struct {
@@ -284,7 +284,36 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 	if cursor := arg(lc.args, "cursor"); cursor != "" && lc.cursor != "" {
 		lc.args["cursor"] = raw(t.legacyCursor(cursor, lc.cursor))
 	}
-	return t.run(ctx)
+	reply := t.run(ctx)
+	if wait, err := jsonInt(args["wait_s"]); old == "delegate" && err == nil && wait > 0 {
+		return t.waitDelegated(ctx, reply, min(wait, 50))
+	}
+	return reply
+}
+
+// waitDelegated holds an old delegate call (wait_s) until its task is
+// finished: delegate_task, then wait_for. Without an answer in time it
+// returns what delegate_task said.
+func (t *turn) waitDelegated(ctx context.Context, sent Reply, seconds int) Reply {
+	var result struct {
+		IsError bool `json:"isError"`
+		Content []struct{ Text string }
+	}
+	var task struct{ ID string }
+	if json.Unmarshal(sent.Result, &result) != nil || result.IsError || len(result.Content) == 0 ||
+		json.Unmarshal([]byte(result.Content[0].Text), &task) != nil || task.ID == "" {
+		return sent
+	}
+	waited, r := t.firstHub(ctx, "wait_for", object{"ids": []string{task.ID}, "timeout_s": seconds})
+	if r.Result != nil {
+		return sent
+	}
+	if out, ok := waited.(map[string]any); ok {
+		if ready, _ := out["ready"].([]any); len(ready) > 0 {
+			return t.answer(ready[0])
+		}
+	}
+	return sent
 }
 
 func jsonInt(b json.RawMessage) (int, error) {
@@ -409,7 +438,7 @@ func AliasNames() []string {
 }
 
 // AliasReport is mcp_aliases in mm status --json: hits per old name since
-// the first count (zero for the unused ones). An entry with zero hits for 7
+// the first count (zero for the unused ones). An entry with zero hits for 30
 // days is deleted from the table.
 func (s *Server) AliasReport() object {
 	h := &s.hits
@@ -436,5 +465,5 @@ func (h *aliasHits) report() object {
 		}
 		names[name] = entry
 	}
-	return object{"since": h.Since, "names": names, "rule": "delete an old name after 7 days with zero hits"}
+	return object{"since": h.Since, "names": names, "rule": "delete an old name after 30 days with zero hits"}
 }

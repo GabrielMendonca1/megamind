@@ -14,12 +14,12 @@ import (
 	"time"
 )
 
-// web/site is a copy of control/web; a change on the site must reach the
+// web/site is a copy of the server's pages; a change there must reach the
 // broker too (web/sync.sh).
 func TestWebMatchesSite(t *testing.T) {
-	site := filepath.Join("..", "control", "web")
+	site := filepath.Join("..", "server", "internal", "account", "web")
 	if _, err := os.Stat(site); err != nil {
-		t.Skip("control/web not present")
+		t.Skip("server/ not present")
 	}
 	err := filepath.Walk(filepath.Join("web", "site"), func(path string, info os.FileInfo, err error) error {
 		if err != nil || info.IsDir() {
@@ -29,7 +29,7 @@ func TestWebMatchesSite(t *testing.T) {
 		mine, _ := os.ReadFile(path)
 		theirs, err := os.ReadFile(filepath.Join(site, rel))
 		if err != nil || !bytes.Equal(mine, theirs) {
-			t.Errorf("broker/web/site/%s differs from control/web/%s: run broker/web/sync.sh", rel, rel)
+			t.Errorf("broker/web/site/%s differs from the server's %s: run broker/web/sync.sh", rel, rel)
 		}
 		return nil
 	})

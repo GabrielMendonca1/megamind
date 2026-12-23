@@ -1,9 +1,8 @@
 """Owner guarantees G1-G6, black box, offline, one machine.
 
-Real control plane (site), real hubs, real broker and two real `mm` daemons
-(Alice and Bob, separate MEGAMIND_HOME and HOME), driven only through mm's
-local API and MCP (`POST {mm}/mcp`, `/v1/...`), the broker's MCP and the hub's
-HTTP surface. Reuses the directory harness (run.py, mm.py) for TLS, login,
+The real server with two companies, the real broker and three real `mm` daemons
+(separate MEGAMIND_HOME and HOME), driven only through mm's local API and MCP
+(`POST {mm}/mcp`, `/v1/...`), the broker's MCP and the server's HTTP surface. Reuses the directory harness (run.py, mm.py) for TLS, login,
 invitations and the broker OAuth link.
 
     e2e/directory/guarantees.sh            all guarantees
@@ -16,8 +15,8 @@ that guarantee still runs and must pass. When the product is fixed the gap
 disappears and the guarantee reports PASS by itself. FAIL (exit 1) means a
 hard check broke: a regression or a harness problem.
 
-MM_G_FLAGS=default runs the hubs without the production flags
-(PRODUCTION_HUB_FLAGS below): routing must be the same, as strict
+MM_G_FLAGS=default runs the server without the production flags
+(PRODUCTION_FLAGS below): routing must be the same, as strict
 addressing is the only routing.
 
 Owner (Gabriel), verbatim:
@@ -38,6 +37,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -70,15 +70,18 @@ class Person:
     def __init__(self, h, name, email):
         self.h, self.name, self.email = h, name, email
         self.browser = h.client()
-        self.token, self.account = h.login(self.browser, email)
+        self.token, self.account = self.sign_in()
         self.home = h.work / f'home-{name}'
         self.root = self.home / '.config' / 'megamind'
         self.home.mkdir()
         self.env = {
-            'HOME': str(self.home), 'MEGAMIND_HOME': str(self.root), 'MEGAMIND_DIRECTORY_URL': h.site,
+            'HOME': str(self.home), 'MEGAMIND_HOME': str(self.root),
             'MEGAMIND_VAULT': 'file', 'MEGAMIND_AGENT_COMMAND': str(h.agent), 'MEGAMIND_DESK': 'off',
             'MM_E2E_AGENT_OUT': str(h.agent_out), 'MEGAMIND_TEST_CA': str(h.cert),
         }
+
+    def sign_in(self):
+        return self.h.login(self.browser, self.email)
 
     # -- mm process and login
     def start_mm(self):
@@ -89,7 +92,7 @@ class Person:
         return self.h.run(self.h.work / 'mm', *args, cfg=self.env).decode()
 
     def login_mm(self):
-        proc = subprocess.Popen([str(self.h.work / 'mm'), 'login', '--no-browser'], env=base.ENV | self.env,
+        proc = subprocess.Popen([str(self.h.work / 'mm'), 'login', '--no-browser', self.h.site], env=base.ENV | self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             url = ''
@@ -194,55 +197,12 @@ def mentions(items, marker):
     return [i for i in items if marker in json.dumps(i)]
 
 
-# The hub flags production runs with (megamind-ops deploy/hubs/{arca,omni}.env.example
-# and docs/infra/hub-*.md: they live in the VM's .env). run.py already sets
-# MEGAMIND_INBOX_OPEN_V2, MEGAMIND_PROJECTS_V1 and MEGAMIND_INBOX_ELIGIBLE_ONLY.
-# Strict addressing is no longer a flag: it is the only routing
-# (MEGAMIND_STRICT_ADDRESSING and MEGAMIND_PERSON_INBOX_FIRST are gone).
-PRODUCTION_HUB_FLAGS = {
-    'MEGAMIND_SPACE_SESSIONS': '1', 'MEGAMIND_COLLAB_V7': '1', 'MEGAMIND_HIDDEN_SESSIONS': '1',
-}
+# The flags production runs with. Strict addressing is not a flag: it is the only routing.
+PRODUCTION_FLAGS = {'MEGAMIND_SPACE_SESSIONS': '1'}
 
 
 class G(mmh.MM):
-    hub_extra_env = PRODUCTION_HUB_FLAGS if os.environ.get('MM_G_FLAGS', 'production') == 'production' else {}
-
-    def boot_control(self):
-        # As run.py, plus the broker as an OAuth client of the site (personal area).
-        import ssl
-        import socketserver
-        import threading
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(self.cert, self.key)
-        self.smtp = self.stack.enter_context(socketserver.ThreadingTCPServer(('127.0.0.1', 0), base.SMTP))
-        self.smtp.ctx, self.smtp.codes = ctx, {}
-        threading.Thread(target=self.smtp.serve_forever, daemon=True).start()
-        self.stack.callback(self.smtp.shutdown)
-        self.site, addr = self.proxy('control')
-        self.broker, self.broker_addr = self.proxy('broker')
-        self.start('control', 'control', ('serve',), {
-            'CONTROL_ISSUER': self.site, 'CONTROL_LISTEN': addr, 'CONTROL_FOUNDERS': FOUNDER,
-            'CONTROL_DB': str(self.work / 'control.db'), 'SMTP_FROM': 'login@example.test',
-            'SMTP_HOST': '127.0.0.1', 'SMTP_PORT': str(self.smtp.server_address[1]),
-            'CONTROL_BROKER_REDIRECTS': self.broker + '/oauth/site-callback',
-        })
-        self.ready('control', self.site + '/health')
-
-    def boot_ops_fixtures(self):
-        # run.py's version without a second broker ingress (boot_control made it).
-        import ssl
-        import threading
-        self.broker_redirect = f'http://127.0.0.1:{port()}/callback'
-        self.service_tokens = {slug: secrets.token_urlsafe(32) for slug in base.SLUGS}
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(self.cert, self.key)
-        self.github = self.stack.enter_context(base.ThreadingHTTPServer(('127.0.0.1', 0), base.GitHub))
-        self.github.created = False
-        self.github.socket = ctx.wrap_socket(self.github.socket, server_side=True)
-        threading.Thread(target=self.github.serve_forever, daemon=True).start()
-        self.stack.callback(self.github.shutdown)
-        self.github_url = f'https://127.0.0.1:{self.github.server_port}'
-        self.webhook_secret = secrets.token_urlsafe(32)
+    server_extra_env = PRODUCTION_FLAGS if os.environ.get('MM_G_FLAGS', 'production') == 'production' else {}
 
     def boot_broker_g(self):
         companies = [dict(id=s, label=s, issuer=self.hubs[s], prefix=base.PREFIXES[s],
@@ -258,12 +218,9 @@ class G(mmh.MM):
         self.ready('broker', self.broker + '/healthz')
 
     def boot_g(self):
-        self.hub_launch = {}
+        for slug in SLUGS:
+            self.add_company(slug)
         self.alice = Person(self, 'alice', FOUNDER)
-        jobs = {slug: self.register(self.alice.browser, self.alice.token, slug, projects_v1=True) for slug in SLUGS}
-        for slug, job in jobs.items():
-            until(lambda: self.site_api(self.alice.browser, self.alice.token, 'GET', job)['state'] == 'done',
-                  f'{slug} external verification', 25)
         self.bob = Person(self, 'bob', P3)
         self.carol = Person(self, 'carol', P4)
         self.dana = Person(self, 'dana', P2)
@@ -297,30 +254,19 @@ class G(mmh.MM):
         self.carol.local('PUT', f'/v1/companies/{OTHER}/projects/{carol_lumen}/folder', {'folder': str(folder)})
         self.folders['carol', 'gamma'] = folder
 
-    # -- hub operator access (fixture only): a superuser made with the hub's own CLI
-    def superuser(self, slug):
-        if not hasattr(self, '_su'):
-            self._su = {}
-        if slug not in self._su:
-            password = secrets.token_hex(16)
-            self.run(self.work / 'hub', 'superuser', 'upsert', 'root@guarantees.test', password,
-                     '--dir', self.work / f'{slug}-db', cfg={'MM_E2E_CA': str(self.cert)})
-            self._su[slug] = self.client().request('POST', self.hubs[slug] + '/api/collections/_superusers/auth-with-password',
-                                                   body={'identity': 'root@guarantees.test', 'password': password})[2]['token']
-        return self._su[slug]
-
-    def superuser_rows(self, slug, collection, filter_):
-        return self.client().request('GET', self.hubs[slug] + f'/api/collections/{collection}/records?perPage=200&filter='
-                                     + base.urlencode({'f': filter_})[2:], token=self.superuser(slug))[2]['items']
-
-    def superuser_patch(self, slug, collection, record, body):
-        return self.client().request('PATCH', self.hubs[slug] + f'/api/collections/{collection}/records/{record}',
-                                     token=self.superuser(slug), body=body)[2]
+    # -- fixture only: change one row of a company's file, for states no route can set
+    def set_row(self, slug, table, key, value, **fields):
+        db = sqlite3.connect(self.data / 'companies' / slug / 'data.db', timeout=10)
+        try:
+            done = db.execute(f"UPDATE {table} SET {', '.join(f + '=?' for f in fields)} WHERE {key}=?", (*fields.values(), value)).rowcount
+            db.commit()
+        finally:
+            db.close()
+        require(done == 1, f'{table}: no row with {key}={value}')
 
     # -- the Duet: the real broker, linked to one company and to the person's site account
     def duet_login(self, person, slug):
         c = person.browser
-        browser = self.oidc(c, slug, person.companies()[slug]['user'])
         redirect = self.broker_redirect
         client = c.request('POST', self.broker + '/oauth/register', 201, body={
             'client_name': 'Guarantees Duet', 'redirect_uris': [redirect], 'token_endpoint_auth_method': 'none'})[2]['client_id']
@@ -334,9 +280,7 @@ class G(mmh.MM):
         require(set(fields) == {'flow', 'csrf'}, 'broker company selection form')
         # Link the company hub (the person's own hub login approves).
         _, headers, _ = c.request('POST', self.broker + '/oauth/companies', 303, form=dict(fields, company=slug))
-        prefix = self.hubs[slug] + base.PREFIXES[slug]
-        approval = self.hub(c, slug, 'POST', headers['Location'][len(prefix):], token=browser, form={'action': 'approve'})[2]
-        _, headers, _ = c.request('GET', approval['redirect_uri'], 303)
+        _, headers, _ = c.request('GET', self.approve_oauth(c, headers['Location']), 303)
         c.request('GET', headers['Location'])
         # Link the site account ("Conta Megamind": the personal area).
         _, headers, _ = c.request('POST', self.broker + '/oauth/companies', 303, form=dict(fields, company='__conta'))
@@ -394,8 +338,9 @@ def main():
         stack.callback(lambda: subprocess.run(['pkill', '-f', str(Path(temp).resolve()) + '/mm agent-host'], check=False))
         stack.callback(lambda: subprocess.run(['pkill', '-f', temp + '/mm agent-host'], check=False))
         try:
-            h.case('build control, hub, broker and mm', lambda: (h.build(('control', 'hub', 'broker'), False), h.build_mm()))
-            h.case('boot site, two hubs, broker; Alice, Bob and Carol on their own mm', lambda: (h.boot_control(), h.boot_ops_fixtures(), h.boot_g()))
+            h.case('build the server, the broker and mm', lambda: (h.build(ssh_fixture=False), h.build_mm()))
+            h.case('boot one server with two companies, and the broker; Alice, Bob and Carol on their own mm',
+                   lambda: (h.boot_ops_fixtures(), h.boot_server(**h.server_settings()), h.boot_g()))
         except Exception:  # noqa: BLE001
             traceback.print_exc()
             print(f'Workspace: {temp}', flush=True)
@@ -573,8 +518,7 @@ def g3_dead_target(h):
     # per-minute cron "omni-delivery-rehome" does the rest).
     launched_before = set(os.listdir(h.agent_out))
     for sid in (doomed, lonely):
-        agents = h.superuser_rows(CO, 'mm_agents', f'session_id="{sid}"')
-        h.superuser_patch(CO, 'mm_agents', agents[0]['id'], {'last_seen': time.strftime('%Y-%m-%d %H:%M:%S.000Z', time.gmtime(time.time() - 7200))})
+        h.set_row(CO, 'mm_agents', 'session_id', sid, last_seen=time.strftime('%Y-%m-%d %H:%M:%S.000Z', time.gmtime(time.time() - 7200)))
     started = time.monotonic()
     moved = h.alice.wait_item(heir, 'G3c to an ended session', 80)
     require(len(mentions(moved, 'G3c to an ended session')) == 1, f'(c) never reached the heir after the window: {moved}')
@@ -593,8 +537,7 @@ def g3_dead_target(h):
     h.alice.close(fresh_beta)
 
     # (b) result: the answer to the ended asker.
-    asked = h.superuser_rows(CO, 'mm_agents', f'session_id="{asker}"')
-    h.superuser_patch(CO, 'mm_agents', asked[0]['id'], {'last_seen': time.strftime('%Y-%m-%d %H:%M:%S.000Z', time.gmtime(time.time() - 7200))})
+    h.set_row(CO, 'mm_agents', 'session_id', asker, last_seen=time.strftime('%Y-%m-%d %H:%M:%S.000Z', time.gmtime(time.time() - 7200)))
     late = h.alice.wait_item(heir, 'G3b answer', 70)
     fresh = h.alice.open(h.folders['alice', 'alpha'], 'G3 Alice fresh')[0]
     late += h.alice.wait_item(fresh, 'G3b answer', 5)
@@ -643,9 +586,9 @@ def g4_isolation(h):
         require(err and out['error']['code'] == 'not_found', f'Carol could address {to}: {out}')
     err, out = h.carol.mcp('send_message', {'to': alice_co, 'body': 'G4 Carol leak', 'company': CO}, carol)
     require(err, f'Carol could pick {CO}: {out}')
-    # (c) A readonly member (role set on the hub: the site only has owner and creator, control/directory.go:63).
+    # (c) A readonly member (role set in the company's file: memberships only have owner and creator).
     dana_device, dana_user = h.exchange(h.dana.browser, h.dana.token, CO, 'creator')
-    h.superuser_patch(CO, 'users', dana_user, {'role': 'readonly'})
+    h.set_row(CO, 'users', 'id', dana_user, role='readonly')
     tool = lambda name, args: h.client().request('POST', h.hubs[CO] + base.PREFIXES[CO] + '/mcp', None, token=dana_device, body={
         'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}})
     st, _, who = tool('list_sessions', {})

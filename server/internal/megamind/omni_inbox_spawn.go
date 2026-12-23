@@ -113,5 +113,5 @@ func omniSpawnSweep(app core.App) {
 }
 
 func omniSpawnBind(app core.App) {
-	app.Cron().MustAdd("omni-inbox-spawn", "* * * * *", func() { omniSpawnSweep(app) })
+	every(app, "omni-inbox-spawn", "* * * * *", func() { omniSpawnSweep(app) })
 }
