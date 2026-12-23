@@ -12,10 +12,10 @@ Three things stay separate:
 3. **Our website** (`website/`): marketing, guide, Desktop downloads. Static
    files. The product never needs it.
 
-Not done yet, on purpose: folding `broker/` in; mm updating from the server it
-is signed in to (it still asks our domain, `node/internal/update/manifest.go`);
-one computer signed in to several servers at once (mm keeps one address);
-simplifying `mm`; Space roles.
+Not done yet, on purpose: mm updating from the server it is signed in to (it
+still asks our domain, `node/internal/update/manifest.go`); one computer signed
+in to several servers at once (mm keeps one address); simplifying `mm`; Space
+roles.
 
 ## Shape
 
@@ -73,9 +73,7 @@ Rejected:
 
 **The Duet's one connection.** The server holds the accounts and every company
 in the same process. One token for an account can list that person's companies
-and call each `Company` directly, next to the personal sessions. No hub links,
-no fan-out over HTTP. That is the next step; until then `broker/` keeps
-working through the same public routes it uses today.
+and call each `Company` directly, next to the personal sessions. See "The Duet".
 
 ### Keeping the two files in step
 
@@ -258,6 +256,172 @@ paths to the folder and everything else, with mm's installers and releases, to
 the server. A self-hosted server has no website; a team that wants the setup
 scripts and Desktop downloads at its own address can publish one with `-site`.
 
+## The Duet
+
+Claude's Duet (and any other MCP client) reaches everything a person has on a
+server through one address: `https://megamind.acme.com/mcp`. Nothing extra runs.
+
+### Connecting
+
+1. The client registers itself (`POST /register`) and opens the server's
+   `/authorize`. The person signs in as always.
+2. The page says which client asks, where it goes back to, and what it gets:
+   one box per company, and one for the personal sessions. All are checked.
+   Nothing exists before the person approves.
+3. The client exchanges the code at `/token`. The token covers what was checked.
+   With every box checked it also covers companies the person joins later;
+   otherwise only the ones chosen.
+
+What a message through it is: the owner speaking. In the owner's own sessions it
+arrives as if they had typed it. To other people it is marked as sent by the
+owner's agent. It controls the owner's own sessions and Spaces, never anybody
+else's.
+
+Every call asks again: is the connection alive, does it include this company, is
+the person an active member now. Removal, sign-out everywhere and disconnecting
+stop it at once, including a wait in progress and a command on a machine.
+
+The person sees and ends it on the account page (`/app`), with
+`mm integrations disconnect duet`, or for one company on that company's
+computers page. A connection ended in one company stays out of it until the
+person connects again. One left out of use for 90 days ends by itself.
+
+### Inside
+
+- **A connection is a row of `families`**, like the sign-in of an mm, with the
+  companies it may reach. Same `/authorize`, `/token`, code, refresh and access
+  tables. A client is bound to one connector when it registers.
+- **A company call is a Go call into the company's own MCP code.** On its first
+  use in a company the connection gets a device row there (`source=oauth`) and an
+  operator grant with the scope `owner`: the same two rows a connector signing in
+  to that company alone gets. Everything after that (who may do what, labels,
+  audit, limits, the author of a message) is the code every client goes through.
+  There is no second set of permissions.
+- **Personal sessions and events** are read by direct calls to the same functions
+  behind `/api/me/personal`.
+- **Machines, Mac and WhatsApp** (`server/internal/remote`) are optional. Without
+  their settings there is no tool, no page and no address.
+
+### The other connector: Mac and WhatsApp
+
+It stays separate from the Duet's, at `https://megamind.acme.com/pessoal/mcp`,
+and exists only when the operator configures a Mac or a WhatsApp. It has its own
+OAuth issuer (`/pessoal/authorize`, `/token`, `/register`), so a token of one
+connector is refused by the other. Only the accounts listed as owners of a
+target can connect it. Ending one does not end the other.
+
+### What each part of `broker/` became
+
+| File | Now | Why |
+|---|---|---|
+| `main.go` | routes in `account/connector.go` and `account/duet.go`; the rest deleted | One process already listens, limits, logs and shuts down. |
+| `config.go` | `account/config.go`, `remote/config.go` | See the settings below. |
+| `store.go` | tables in `account/schema.sql`; sealing deleted, except webhook secrets | No second service's tokens to keep. Schema upgrades of the old file are not needed: its data does not move. |
+| `oauth.go` | `account/connector.go` (registration), `account/identity.go` (`/token`) | The server already issued codes and rotated refresh tokens. |
+| `flow.go`, `page.go`, `web/` | the consent page of `/authorize` (`account/web/connector.html`) | No companies to sign in to one by one. |
+| `hub.go`, `hub_limits.go` | `megamind/connection.go`; limits in `account/duet.go` | HTTP client, discovery, client registration, token refresh and cool-down served a second service. |
+| `features.go` | the answer of the company call | |
+| `mcp.go`, `modern.go` | `account/duet.go` | |
+| `tools.go` | `account/duet_tools.go` | |
+| `account.go`, `account_spaces.go` | `account/duet_personal.go`; the link, its refresh, lease and rotation deleted | The person signs in once. |
+| `events.go` | `account/duet_events.go` | |
+| `webhook.go` | `account/duet_webhook.go`; its safe HTTP client merged with the one of the onboarding webhook | |
+| `company_ops.go` | `account/duet_remote.go`; the event stream, outbox and service calls deleted | A removal cancels commands with a function call. |
+| `remote_config.go`, `remote_tools.go`, `remote_audit.go`, `ssh_run.go`, `whatsapp*.go` | `remote/` | Same code. |
+| `remote_security.go` | `account/duet_remote.go` | The live identity check is a query. |
+| `Dockerfile`, `deploy/` | deleted | Nothing extra runs. |
+
+| Tool | Now |
+|---|---|
+| The tools of the company catalog, with `empresa`, merged reads and one cursor | same names, arguments and descriptions |
+| `claim_area`, `release_area`, `set_space_work` | still not offered: they belong to a session with a folder |
+| `empresas`, `aguardar_evento` | same |
+| `pessoal_sessoes`, `_ler`, `_enviar`, `_abrir`, `_fechar`, `pessoal_spaces`, `pessoal_space_criar`, `_renomear`, `_apagar`, `_visibilidade` | same |
+| `vms`, `vm_status`, `vm_logs`, `vm_exec` | same |
+| `mac_*`, `whatsapp_*` | same, on the separate connector |
+
+| Route of the broker | Now |
+|---|---|
+| `/mcp`, `/pessoal/mcp` | same paths on the server |
+| `/oauth/register`, `/oauth/authorize`, `/oauth/token` | `/register`, `/authorize`, `/token` (and under `/pessoal`). Clients find them by discovery. |
+| `/.well-known/oauth-protected-resource…`, `/oauth-authorization-server…`, `/openid-configuration…` | same documents, for the new addresses |
+| `/oauth/companies` | boxes on `/authorize` |
+| `/oauth/hub-callback`, `/oauth/site-callback` | deleted: nobody signs in to a second service |
+| `/healthz` | `/api/health` |
+| `/service/{tenant}/vms` | direct call |
+| `X-Megamind-Route` header | deleted: the path says which connector it is |
+
+| Route or setting kept only for it | Now |
+|---|---|
+| `/api/<slug>/broker/members`, `check`, `events`, `activity` | deleted, direct calls |
+| MCP method `megamind/events` of a company | deleted, direct call to the same reader |
+| `GET /api/me/personal/events` | deleted, same |
+| table `mm_directory_outbox` | dropped: it fed `broker/events` |
+| OAuth client `megamind-broker`, `MEGAMIND_BROKER_REDIRECTS` | deleted |
+
+| Table | Now |
+|---|---|
+| `clients`, `client_pending` | `connector_clients` |
+| `grants`, `refreshed_grants` | `families` (scope, created) and `refresh_tokens.spent_at` |
+| `codes`, `tokens` | `auth_codes`, `refresh_tokens`, `access_tokens`, hashed as before |
+| `links`, `hub_clients`, `hub_refresh_backoff`, `account_links`, `account_refresh_lease` | deleted: tokens for other services |
+| `webhook_subs`, `webhook_verified` | same |
+| `ssh_audit`, `whatsapp_send_audit`, `whatsapp_destination_rate` | same |
+| `vm_exec_audit`, `vm_activity_outbox` | the company's own append-only `mm_ops_exec_audit`, written before the command runs |
+| `vm_event_cursor`, `vm_members_removed` | deleted: cursors of the stream |
+| `vm_owners_sync` | `owners_sync` |
+| `whatsapp_audit` | deleted: nothing wrote to it any more |
+
+| Setting | Now |
+|---|---|
+| `BROKER_PUBLIC_URL` | `MEGAMIND_MCP_URL`, only if the address must not be `<MEGAMIND_URL>/mcp` |
+| `BROKER_PERSONAL_PUBLIC_URL` | `MEGAMIND_PERSONAL_MCP_URL`, only if not `<MEGAMIND_URL>/pessoal/mcp` |
+| `BROKER_REDIRECT_ALLOWLIST`, `BROKER_LOOPBACK_REDIRECTS=1` | `MEGAMIND_OAUTH_REDIRECT_ALLOWLIST`, which the companies' connectors already use; `http://localhost:*` for Claude Code |
+| `BROKER_TRUSTED_PROXY_CIDR` | `MEGAMIND_TRUSTED_PROXY_CIDRS` |
+| `BROKER_VMS_JSON`, `BROKER_VM_OPERATORS_JSON`, `BROKER_MAC_JSON`, `BROKER_WHATSAPP_JSON` (or `_FILE`) | the same names with `MEGAMIND_`. People are listed by the e-mail of their account: `owners` instead of `owner_ids` |
+| `BROKER_OWNERS_SYNC_HOOKS_JSON` | `MEGAMIND_OWNERS_SYNC_HOOKS_JSON` |
+| `BROKER_SITE_ISSUER`, `BROKER_PERSONAL_HUB`, `BROKER_COMPANIES_*`, `BROKER_HUB_SERVICE_TOKENS_JSON`, `BROKER_OPS_URL`, `BROKER_SERVICE_TOKEN` | deleted: addresses and passwords between services |
+| `BROKER_ENCRYPTION_KEY`, `BROKER_DB`, `BROKER_LISTEN` | `server.key`, `server.db`, `MEGAMIND_LISTEN` |
+| `BROKER_EVENTS_ONLY_TURN` | deleted: went back to the first version of the event list |
+| `BROKER_WEBHOOK_ALLOW_PRIVATE` | deleted: tests inject the network |
+| `BROKER_SSH_KEY_FILE` | deleted: it only produced an error |
+
+| Limit | Now |
+|---|---|
+| Registration: 20 per address a minute; 200 (personal connector 20) waiting, oldest leaves, one hour | same |
+| Consent: 15 minutes; 20 open per client; 900 (124) open in total | same |
+| Consent: 30 open per address | 30 per signed-in browser: the page needs a sign-in now |
+| Consent in the personal connector: 10 a minute per address and per client | same |
+| Code: 2 minutes, one use, PKCE S256 | same |
+| Access token 1 hour, refresh 90 days from the last use, one renewal every 10 s, reuse ends the connection | same |
+| 4 calls at once per connection, 32 in total | same; a merged read counts once |
+| Waits for upstream sign-in, identity and refresh slots, 8 s per company request, 4 MB per answer | deleted with the HTTP between services |
+| A merged read answers without a company that takes more than 50 s | same |
+| Answers of 16,000 characters | same |
+| 8 event streams per connection, 200 events per read, 7 days | same |
+| Webhooks: 20 per connection, 5 attempts, 24 h, 1 h of failures suspends | same |
+| Commands: 2 per target, 4 per person, 20 a minute, 60 to 600 s, 64 KiB (file 256 KiB) | same |
+| WhatsApp: 10 a minute and 100 an hour per destination, 40 s | same |
+| Request of 256 KiB | 512 KiB, as in a company: an upload piece of 256 KiB did not fit |
+
+### The connectors people already have
+
+They point at `https://mainframe.ogtecnologia.com.br/megamind/mcp` and
+`/pessoal/mcp`. Those addresses stay.
+
+- The proxy of that host sends `/megamind/mcp`, `/pessoal/mcp` and
+  `/.well-known/oauth-protected-resource/…` to the server, unchanged.
+- The server gets `MEGAMIND_MCP_URL` and `MEGAMIND_PERSONAL_MCP_URL` with those
+  two addresses. It answers at their paths and announces them. Sign-in happens at
+  the server's own address, which the discovery document names.
+- **Each person reconnects once.** An old connection could be moved only by
+  opening its sealed tokens, guessing the account behind each company link, and
+  serving the old token address for good. And it would skip the question: an old
+  connection covered the companies linked one by one, the new one also covers the
+  personal sessions. The page has to ask. The client says it must reconnect; if
+  the page says the registration is gone, remove the connector and add the same
+  address again.
+
 ## Moving the pilots (design only)
 
 Today: one site database and two hub databases (`arca`, `omni`).
@@ -283,7 +447,8 @@ Today: one site database and two hub databases (`arca`, `omni`).
    new address from `/api/me/companies` and keeps its credential.
 6. Addresses. The old hub names point at the new server. Paths stay the same
    (`/api/arca`, `/api/omni`).
-7. The Duet. Its hub links name the old hub address, so each person reconnects
-   once, or the move rewrites the address in `mm_oauth_*` and `mm_devices`.
+7. The Duet. Same addresses, and each person reconnects once: see "The
+   connectors people already have". Machines, Mac and WhatsApp: copy the settings
+   and write e-mails in place of the ids.
 
 Going back: start the old services on the untouched originals.
