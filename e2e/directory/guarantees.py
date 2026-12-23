@@ -74,6 +74,7 @@ class Person:
         self.home = h.work / f'home-{name}'
         self.root = self.home / '.config' / 'megamind'
         self.home.mkdir()
+        self.bin = h.work / 'mm'
         self.env = {
             'HOME': str(self.home), 'MEGAMIND_HOME': str(self.root),
             'MEGAMIND_VAULT': 'file', 'MEGAMIND_AGENT_COMMAND': str(h.agent), 'MEGAMIND_DESK': 'off',
@@ -85,14 +86,15 @@ class Person:
 
     # -- mm process and login
     def start_mm(self):
-        self.h.start('mm-' + self.name, 'mm', ('daemon',), self.env)
+        self.h.start('mm-' + self.name, self.bin, ('daemon',), self.env)
         until(lambda: (self.root / 'mm' / 'api.json').exists(), f'{self.name} mm local API', 15)
 
     def mm(self, *args):
-        return self.h.run(self.h.work / 'mm', *args, cfg=self.env).decode()
+        return self.h.run(self.bin, *args, cfg=self.env).decode()
 
-    def login_mm(self):
-        proc = subprocess.Popen([str(self.h.work / 'mm'), 'login', '--no-browser', self.h.site], env=base.ENV | self.env,
+    def login_mm(self, address=None):
+        address = [self.h.site] if address is None else [address] if address else []
+        proc = subprocess.Popen([str(self.bin), 'login', '--no-browser', *address], env=base.ENV | self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             url = ''
