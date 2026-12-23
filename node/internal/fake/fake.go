@@ -32,6 +32,7 @@ type Command struct {
 	Expires time.Time
 	Status  string
 	Result  map[string]any
+	Owner   map[string]any // owner_input: the server's attestation
 }
 
 // Device is a registered computer.
@@ -651,7 +652,11 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		for _, c := range s.Commands[d.Hash] {
 			if c.Status == "queued" {
 				c.Status = "running"
-				items = append(items, map[string]any{"id": c.ID, "kind": c.Kind, "args": c.Args, "status": "running", "expires_at": c.Expires.UTC().Format("2006-01-02 15:04:05.000Z")})
+				item := map[string]any{"id": c.ID, "kind": c.Kind, "args": c.Args, "status": "running", "expires_at": c.Expires.UTC().Format("2006-01-02 15:04:05.000Z")}
+				if c.Owner != nil {
+					item["owner_input"] = c.Owner
+				}
+				items = append(items, item)
 			}
 		}
 		reply(w, 200, map[string]any{"items": items})
@@ -716,6 +721,11 @@ func (s *Server) Queue(account, slug string, args map[string]any) (*Command, err
 
 // QueueKind adds a device command of kind (inbox_open, open, close…).
 func (s *Server) QueueKind(account, slug, kind string, args map[string]any) (*Command, error) {
+	return s.QueueOwned(account, slug, kind, args, nil)
+}
+
+// QueueOwned is QueueKind with the server's word that the owner made it.
+func (s *Server) QueueOwned(account, slug, kind string, args, owner map[string]any) (*Command, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	event := "command"
@@ -724,7 +734,7 @@ func (s *Server) QueueKind(account, slug, kind string, args map[string]any) (*Co
 	}
 	for hash, d := range s.Devices {
 		if d.Account == account && d.Slug == slug && !d.Revoked {
-			c := &Command{ID: s.id(), Kind: kind, Args: args, Expires: time.Now().Add(5 * time.Minute), Status: "queued"}
+			c := &Command{ID: s.id(), Kind: kind, Args: args, Owner: owner, Expires: time.Now().Add(5 * time.Minute), Status: "queued"}
 			s.Commands[hash] = append(s.Commands[hash], c)
 			for _, ch := range s.streams[hash] {
 				select {

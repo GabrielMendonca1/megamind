@@ -26,6 +26,9 @@ type Launch struct {
 	Input string
 	// OwnerInput is set only by the personal area, never a hub or another session.
 	OwnerInput bool
+	// OwnerName is set only from the server's attestation that the owner opened
+	// this company session through their own agent (remote.Command.OwnerInput).
+	OwnerName string
 	// Title names the session for the Desktop (optional).
 	Title string
 }

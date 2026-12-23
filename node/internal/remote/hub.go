@@ -238,6 +238,15 @@ type Command struct {
 	Args      json.RawMessage `json:"args"`
 	Status    string          `json:"status"`
 	ExpiresAt string          `json:"expires_at"`
+	// OwnerInput: the server attests that the owner themselves opened this
+	// session, through their own signed-in agent. An older server never does.
+	OwnerInput *OwnerInput `json:"owner_input"`
+}
+
+// OwnerInput is the account that spoke, and its name in the company.
+type OwnerInput struct {
+	Account string `json:"account"`
+	Name    string `json:"name"`
 }
 
 // Commands claims the queued commands of this device (they become running).

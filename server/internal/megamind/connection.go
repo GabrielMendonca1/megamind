@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -267,8 +268,21 @@ func (c *Company) session(ctx context.Context, conn Connection) (string, *omniFa
 	sum := omniHash(conn.ID + "\x00" + Tenant(c.app))
 	id := fmt.Sprintf("%s-%s-4%s-a%s-%s", sum[:8], sum[8:12], sum[13:16], sum[17:20], sum[20:32])
 	_, f := c.request(ctx, conn, "tools/call", map[string]any{"name": "hello", "arguments": map[string]any{
-		"session_id": id, "harness": "desktop", "label": "Megamind connector", "idle": true}})
+		"session_id": id, "harness": "desktop", "label": conn.label(), "idle": true}})
 	return id, f
+}
+
+// label is what other people see a message comes through: the agent's name for
+// itself, without the marks that delimit a delivery label.
+func (c Connection) label() string {
+	name := strings.Map(func(r rune) rune {
+		if strings.ContainsRune("[]()·", r) {
+			return -1
+		}
+		return r
+	}, c.Client)
+	runes := []rune(strings.Join(strings.Fields(name), " "))
+	return string(runes[:min(len(runes), 60)]) + " (personal agent)"
 }
 
 // Call runs a tool of the catalog and returns its answer for the model. A

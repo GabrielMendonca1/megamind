@@ -166,9 +166,9 @@ func (f *fixture) refused(t *testing.T, token, name string, args any, want strin
 // computer registers a computer of b in a company; its bearer answers there.
 func (f *fixture) computer(t *testing.T, b *browserTest, slug string) (bearer string) {
 	t.Helper()
-	bearer = strings.Repeat("0", 11) + secret(24)
+	bearer = secret(32)
 	mm := access(f.authenticate(t, b, appClient, loopback))
-	status(t, f.api("POST", "/me/companies/"+slug+"/devices", mm, jsonText(map[string]string{"credential_hash": hash(bearer), "label": "laptop"})), 200)
+	status(t, f.api("POST", "/me/companies/"+slug+"/devices", mm, jsonText(map[string]string{"credential_hash": hash(bearer), "label": "Work laptop"})), 200)
 	return bearer
 }
 
@@ -189,7 +189,7 @@ func (f *fixture) at(t *testing.T, slug, bearer, tool string, args map[string]an
 
 func (f *fixture) session(t *testing.T, slug, bearer, id string, busy bool) {
 	t.Helper()
-	f.at(t, slug, bearer, "hello", map[string]any{"session_id": id, "harness": "pi", "label": "work", "idle": !busy}, "")
+	f.at(t, slug, bearer, "hello", map[string]any{"session_id": id, "harness": "pi", "label": "Work session", "idle": !busy}, "")
 }
 
 // team is a person with two companies, and a colleague in the first.
@@ -564,8 +564,10 @@ func TestAgentCodesAndTokensBelongToOneClient(t *testing.T) {
 
 func TestAgentRegistrationLimits(t *testing.T) {
 	f, ana, _ := team(t)
-	f.s.Machines = macOf(t, "ana@example.com")
-	f.handler = f.s.Handler()
+	f.s.Close()
+	c := f.s.Config
+	c.Machines = macOf(t, "ana@example.com")
+	f.open(t, c)
 	for _, bad := range []string{`{}`, `{"redirect_uris":[]}`, `[]`, `{"redirect_uris":["` + claudeCallback + `"],"token_endpoint_auth_method":"client_secret_post"}`,
 		`{"redirect_uris":["` + claudeCallback + `"],"response_types":["token"]}`, `{"redirect_uris":["` + claudeCallback + `"],"grant_types":["client_credentials"]}`,
 		registration("x", slices.Repeat([]string{claudeCallback}, 9)...), registration("x", claudeCallback) + "{}"} {

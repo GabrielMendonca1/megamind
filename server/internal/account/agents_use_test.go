@@ -178,7 +178,7 @@ func TestAgentCompanyCalls(t *testing.T) {
 		t.Fatalf("it did not arrive as the owner: %s", inbox)
 	}
 	theirs := f.at(t, "acme", bobs, "read_inbox", map[string]any{}, sessionC)
-	if !strings.Contains(theirs, "to a colleague") || strings.Contains(theirs, `"author_kind":"person"`) || !strings.Contains(theirs, "Dots") {
+	if !strings.Contains(theirs, "to a colleague") || !strings.Contains(theirs, `"kind":"agent","label":"Dots (personal agent)"`) {
 		t.Fatalf("a colleague is not told that an agent wrote it: %s", theirs)
 	}
 	// The owner's sessions, never a colleague's.
@@ -189,7 +189,9 @@ func TestAgentCompanyCalls(t *testing.T) {
 	f.refused(t, token, "stop_session", map[string]any{"session": sessionA, "empresa": "beta"}, "unknown_session")
 
 	// The merged inbox: one cursor for every company.
-	f.at(t, "acme", bobs, "send_message", map[string]any{"to": "@ana", "body": "for ana"}, sessionC)
+	var asked struct{ ID string }
+	_ = json.Unmarshal([]byte(f.tool(t, token, "send_message", map[string]any{"to": sessionC, "body": "a question", "ask": true, "empresa": "acme"})), &asked)
+	f.at(t, "acme", bobs, "reply_request", map[string]any{"id": asked.ID, "status": "done", "result": "for ana"}, sessionC)
 	first := f.all(t, token, "read_inbox", nil)
 	if !strings.Contains(string(first.Empresas["acme"]), "for ana") || strings.Contains(string(first.Empresas["acme"]), `"cursor"`) || first.Cursor == "" {
 		t.Fatalf("%s %q", first.Empresas, first.Cursor)
@@ -250,11 +252,11 @@ func TestAgentFollowsTheMembership(t *testing.T) {
 	}
 	g, _ := f.s.liveAgent(muse)
 	must(f.s.company("acme").Disconnect(g.in()))
-	f.refused(t, some, "send_message", map[string]any{"to": "@ana", "body": "x"}, "")
+	f.refused(t, some, "send_message", map[string]any{"to": "@ana", "body": "x"}, "desconhecida")
 	if got := reaches(some); got != nil {
 		t.Fatalf("%v", got)
 	}
-	f.tool(t, later, "send_message", map[string]any{"to": "@ana", "body": "still here", "empresa": "acme"})
+	f.tool(t, later, "send_message", map[string]any{"to": "@ana", "project": "home", "body": "still here", "empresa": "acme"})
 	for _, v := range f.myAgents(t, mm) {
 		if v.Name == "Muse" && len(v.Companies) != 0 {
 			t.Fatalf("the list still says acme: %+v", v)
@@ -1254,11 +1256,11 @@ func TestCompanyConnectorsAreListed(t *testing.T) {
 	for _, m := range hiddenField.FindAllStringSubmatch(page.Body.String(), -1) {
 		form.Set(m[1], m[2])
 	}
-	form.Set("decision", "approve")
+	form.Set("action", "approve")
 	for _, m := range checkedBox.FindAllStringSubmatch(page.Body.String(), -1) {
 		form.Add(m[1], m[2])
 	}
-	back := f.request(ana, "POST", at+"/authorize", "", "application/x-www-form-urlencoded", form.Encode())
+	back := f.request(ana, "POST", at+"/authorize?"+q.Encode(), "", "application/x-www-form-urlencoded", form.Encode())
 	to, _ := url.Parse(back.Header().Get("Location"))
 	if to == nil || to.Query().Get("code") == "" {
 		t.Fatalf("%d %s\n%s", back.Code, back.Header(), page.Body)

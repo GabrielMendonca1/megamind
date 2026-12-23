@@ -154,6 +154,15 @@ func memberSignOut(tx core.App, user string, at time.Time) (string, error) {
 	return user, nil
 }
 
+// memberAccount is the account of a user of the company, or "".
+func memberAccount(app core.App, user string) string {
+	member, err := memberFind(app, "user", user)
+	if err != nil {
+		return ""
+	}
+	return member.GetString("account")
+}
+
 func memberRemove(tx core.App, user string) error {
 	now := time.Now()
 	if _, err := memberSignOut(tx, user, now); err != nil {

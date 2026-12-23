@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/pocketbase/dbx"
 	"github.com/stretchr/testify/require"
 )
 
@@ -187,4 +188,73 @@ func TestCompanyMachines(t *testing.T) {
 	failureCode(t, err, "not_a_member")
 	_, err = a.app.MachineUser("acc_nobody", true)
 	failureCode(t, err, "not_a_member")
+}
+
+// A session the owner opens through their own agent gets the server's word for
+// it, worked out from the connection. Nothing a caller writes, and no other
+// way to open a session, gets it.
+func TestOpenedByTheOwnerIsAttested(t *testing.T) {
+	omniProjectsFile(t, omniProjectsSample)
+	a := newOmniTestAPI(t)
+	pi, _ := a.enroll(t)
+	account := megamind.AccountForTest(a.app, a.user.Id)
+	omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "My session"})
+	omniHello(t, a, pi, map[string]any{"session_id": sessionTwo, "harness": "desktop", "label": "My desktop", "features": []any{"operator_open_project", "operator_open_origin"}, "mapped_projects": []any{"mainframe"}})
+	conn := megamind.Connection{ID: "owner-agent", Account: account, Client: "Muse"}
+	// A start waits for the computer: the command is read while it does.
+	start := func(prompt string, extra ...any) chan error {
+		args := map[string]any{"project": "mainframe", "prompt": prompt}
+		for i := 0; i < len(extra); i += 2 {
+			args[extra[i].(string)] = extra[i+1]
+		}
+		done := make(chan error, 1)
+		who := conn
+		go func() { _, err := a.app.Call(context.Background(), who, "start_session", args); done <- err }()
+		return done
+	}
+	queued := func() (items []any) {
+		return omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"].([]any)
+	}
+	opened := func(prompt string) map[string]any {
+		t.Helper()
+		var items []any
+		require.Eventually(t, func() bool { items = queued(); return len(items) == 1 }, 5*time.Second, 20*time.Millisecond)
+		item := items[0].(map[string]any)
+		require.Equal(t, prompt, item["args"].(map[string]any)["prompt"])
+		require.NotContains(t, item["args"], "owner_input")
+		require.Equal(t, 204, a.request("POST", operatorCommands+"/"+item["id"].(string)+"/result", pi, map[string]any{"ok": false, "error_code": "execution_failed"}).Code)
+		return item
+	}
+	done := start("review the site")
+	require.Equal(t, map[string]any{"account": account, "name": "omni-user"}, opened("review the site")["owner_input"])
+	require.NoError(t, <-done)
+
+	// Its field cannot be written by anybody.
+	forged := map[string]any{"account": account, "name": "omni-user"}
+	failureCode(t, <-start("forged", "owner_input", forged), "invalid_request")
+	// Nor can it speak for another session of the owner.
+	failureCode(t, <-start("for another session", "origin_session", sessionOne), "invalid_request")
+	require.Empty(t, queued())
+	// A session on a computer opens another: that is its own task.
+	out, wait := a.heldCall(t, pi, sessionOne, "start_session", map[string]any{"project": "mainframe", "prompt": "from my session"})
+	require.NotContains(t, opened("from my session"), "owner_input")
+	<-out
+	wait()
+	require.Equal(t, "invalid_request", a.v8Error(t, pi, "start_session", map[string]any{"project": "mainframe", "prompt": "x", "owner_input": forged})["code"])
+	// The agent was disconnected before the computer asked.
+	done = start("too late")
+	require.Eventually(t, func() bool {
+		n, _ := a.app.CountRecords("mm_device_commands", dbx.HashExp{"status": "queued"})
+		return n == 1
+	}, 5*time.Second, 20*time.Millisecond)
+	require.NoError(t, a.app.Disconnect(conn))
+	for _, item := range queued() {
+		require.NotContains(t, item, "owner_input")
+	}
+	// Another person's agent cannot reach this computer at all.
+	mate, _, _ := omniChatPartner(t, a, "mate@example.com", "mate", "Mate laptop")
+	conn = megamind.Connection{ID: "mates-agent", Account: megamind.AccountForTest(a.app, mate.Id), Client: "Muse"}
+	require.Error(t, <-start("from a colleague"))
+	require.Empty(t, queued())
+	<-done
 }
