@@ -316,7 +316,17 @@ func (t *turn) listSessions(ctx context.Context) Reply {
 		if project := t.arg("project"); project != "" {
 			list = slices.DeleteFunc(list, func(it object) bool { return it["project_id"] != project })
 		}
-		out["local"] = list
+		// Two lists: the person's Desktop shows only the first, and one
+		// total would count sessions they do not see.
+		inDesk, outside := []object{}, []object{}
+		for _, it := range list {
+			if it["visibility"] == "desktop" {
+				inDesk = append(inDesk, it)
+			} else {
+				outside = append(outside, it)
+			}
+		}
+		out["local_desktop"], out["local_outside_desktop"] = inDesk, outside
 	}
 	if where != "local" && t.v.hub["list_sessions"] {
 		args := object{}

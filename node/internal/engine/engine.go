@@ -125,6 +125,10 @@ type Engine struct {
 	refreshMu sync.Mutex
 	// deskAnyRoot lets tests use the Desk from a temporary root.
 	deskAnyRoot bool
+	// startedProcess and tmuxAttached replace the process table and tmux in
+	// tests (session_opener.go); set both.
+	startedProcess func(ctx context.Context, pid int) (startedProcess, error)
+	tmuxAttached   func(ctx context.Context, socket, tty string) (bool, error)
 	// bg tracks goroutines that touch state, so Run returns only after them.
 	bg sync.WaitGroup
 	// commands counts hub device commands executing (InFlight).

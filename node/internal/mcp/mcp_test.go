@@ -177,6 +177,33 @@ func TestUnboundConnection(t *testing.T) {
 	}
 }
 
+// The sessions the Desktop shows come apart from the others, under both the
+// current and the old tool name.
+func TestSessionsSplitByDesktop(t *testing.T) {
+	items := `{"session_id":"a","visibility":"desktop"},{"session_id":"b","visibility":"other","opened_by":"session"},{"session_id":"c","visibility":"background"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/local/sessions" {
+			io.WriteString(w, `{"items":[`+items+`]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"session_id":%q}`, mine)
+	}))
+	defer srv.Close()
+	f := &fixture{s: &Server{Local: Endpoint{URL: srv.URL, Token: "api"}, Companies: func() []string { return nil }}}
+	for _, name := range []string{"list_sessions", "local_list"} {
+		text, isError := f.call(t, caller{session: mine}, name, nil)
+		var out map[string][]struct {
+			ID string `json:"session_id"`
+		}
+		if isError || json.Unmarshal([]byte(text), &out) != nil || len(out) != 2 {
+			t.Fatalf("%s: %s", name, text)
+		}
+		if d, o := out["local_desktop"], out["local_outside_desktop"]; len(d) != 1 || d[0].ID != "a" || len(o) != 2 || o[0].ID != "b" || o[1].ID != "c" {
+			t.Fatalf("%s: %s", name, text)
+		}
+	}
+}
+
 // Answers are stripped of empties and internal fields and capped with a note.
 func TestAnswersAreStrippedAndCapped(t *testing.T) {
 	f := newFixture(t, []string{"blue"}, []string{"search_workspace", "read_board"})

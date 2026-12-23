@@ -144,6 +144,9 @@ type localSessionState struct {
 	background, kept          bool
 	everBusy, orphan, closing bool
 	idleSince, deskChecked    time.Time
+	// Who opened it, for a session that names no opener (session_opener.go).
+	openerChecked bool
+	opener        shellOpener
 }
 
 func (s *localSessionState) knownBirth() time.Time {
@@ -234,6 +237,12 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 			lease.Close()
 		}
 	}
+	e.sessions.mu.Lock()
+	inherited := e.inheritedLaunchLocked(in, birth)
+	e.sessions.mu.Unlock()
+	if inherited {
+		in.Command, in.Origin = "", ""
+	}
 	s := &localSessionState{credentials: credentials, birth: birth, opening: e.opt.Now(), account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{})}
 	s.space = e.sessionSpaceFor(in.Space, account, company)
 	s.idleSince = s.opening
@@ -295,9 +304,9 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	e.sessions.mu.Unlock()
 	e.refreshSessionHubs(ctx, s, false)
 	s.syncOpenedSpace()
-	if s.terminal == "" && (e.opt.Desk != nil || s.in.Command != "") {
-		// Not tracked in e.bg: it only reads the Desk and host records, and
-		// must not hold up a daemon shutdown.
+	if s.terminal == "" {
+		// Not tracked in e.bg: it only reads the Desk, host records and the
+		// process table, and must not hold up a daemon shutdown.
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()

@@ -109,13 +109,14 @@ func TestMCPStdioAndHTTPExchangeLocalMessages(t *testing.T) {
 	var stdioID string
 	for _, stdio := range []bool{true, false} {
 		var list struct {
-			Local []struct {
+			Desktop []struct{} `json:"local_desktop"`
+			Local   []struct {
 				ID      string `json:"session_id"`
 				Harness string
-			}
+			} `json:"local_outside_desktop"`
 		}
 		call(stdio, "list_sessions", nil, &list)
-		if len(list.Local) != 2 {
+		if len(list.Local) != 2 || list.Desktop == nil || len(list.Desktop) != 0 {
 			t.Fatalf("list_sessions: %+v", list)
 		}
 		for _, s := range list.Local {
