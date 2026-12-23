@@ -20,6 +20,8 @@ type Server struct {
 	Local     Endpoint
 	Companies func() []string
 	Hub       func(context.Context, string, string, any) (Reply, error)
+	// Skills asks the server for a method of the skills extension.
+	Skills func(ctx context.Context, method, uri string, companies []string) (Reply, error)
 	// Audit records security-relevant calls (no message content).
 	Audit func(event string, fields map[string]any)
 	// AliasFile keeps the hits per old tool name (aliases.go).

@@ -336,6 +336,7 @@ type agentView struct {
 	Companies []string `json:"companies"`
 	Personal  bool     `json:"personal"` // the personal sessions
 	Machines  []string `json:"machines"` // optional tools it may use: vms, mac, whatsapp
+	Alias     string   `json:"alias,omitempty"`
 }
 
 // Day is for the page.
@@ -378,6 +379,11 @@ func (s *Server) agents(account string) []agentView {
 		}
 		out = append(out, v)
 	}
+	defer func() {
+		for i := range out {
+			out[i].Alias = aliasOf(out[i].Domain)
+		}
+	}()
 	for _, c := range s.companies(account) {
 		_ = s.inCompany(c.Slug, func(in *megamind.Company) error {
 			list, err := in.Connectors(account)
@@ -394,11 +400,18 @@ func (s *Server) agents(account string) []agentView {
 	return out
 }
 
-// isDuet: `mm integrations disconnect duet`, and an mm from before there was a
+// aliasOf: `mm integrations disconnect duet`, and an mm from before there was a
 // list, name one agent: Claude's. It is the one that receives its access at
 // Claude's own domains. Its name proves nothing. (The one place that knows a
 // particular agent.)
-func isDuet(v agentView) bool { return v.Domain == "claude.ai" || v.Domain == "claude.com" }
+func aliasOf(domain string) string {
+	if domain == "claude.ai" || domain == "claude.com" {
+		return "duet"
+	}
+	return ""
+}
+
+func isDuet(v agentView) bool { return v.Alias == "duet" }
 
 // disconnectAgent ends one connection of the account by its ID ("duet": all of
 // Claude's). The others stay.

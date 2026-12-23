@@ -54,7 +54,7 @@ func writeKey(t *testing.T, key ed25519.PrivateKey) string {
 // TestMachine starts an SSH server and answers its target, as an operator
 // writes it in a setting, and the commands it gets. "sleep fake" never ends,
 // "large fake" writes 70 KiB and "exit 7" fails.
-func TestMachine(t *testing.T, handler ...func(ssh.Channel)) (map[string]any, chan string) {
+func TestMachine(t *testing.T, handler ...func(string, ssh.Channel)) (map[string]any, chan string) {
 	t.Helper()
 	key, signer := testKey(t)
 	_, host := testKey(t)
@@ -67,7 +67,7 @@ func TestMachine(t *testing.T, handler ...func(ssh.Channel)) (map[string]any, ch
 }
 
 // The first host key is the one pinned by the client.
-func serveSSH(t *testing.T, user ssh.Signer, hostKeys []ssh.Signer, handler ...func(ssh.Channel)) (sshTarget, chan string) {
+func serveSSH(t *testing.T, user ssh.Signer, hostKeys []ssh.Signer, handler ...func(string, ssh.Channel)) (sshTarget, chan string) {
 	t.Helper()
 	cfg := &ssh.ServerConfig{PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 		if meta.User() != "testuser" || !bytes.Equal(key.Marshal(), user.PublicKey().Marshal()) {
@@ -102,7 +102,7 @@ func serveSSH(t *testing.T, user ssh.Signer, hostKeys []ssh.Signer, handler ...f
 	return sshTarget{Host: host, Port: port, User: "testuser", KnownHostsEntry: knownhosts.Line([]string{ln.Addr().String()}, hostKeys[0].PublicKey())}, commands
 }
 
-func serveSSHConn(conn net.Conn, cfg *ssh.ServerConfig, commands chan string, handler []func(ssh.Channel)) {
+func serveSSHConn(conn net.Conn, cfg *ssh.ServerConfig, commands chan string, handler []func(string, ssh.Channel)) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 	wire, channels, requests, err := ssh.NewServerConn(conn, cfg)
@@ -129,7 +129,7 @@ func serveSSHConn(conn net.Conn, cfg *ssh.ServerConfig, commands chan string, ha
 			}
 			_ = req.Reply(true, nil)
 			if len(handler) > 0 {
-				handler[0](channel)
+				handler[0](exec.Command, channel)
 				return
 			}
 			commands <- exec.Command
@@ -170,7 +170,7 @@ func waJSON(v any, failed bool) map[string]any {
 
 func TestWhatsApp(t *testing.T) *WhatsAppFixture {
 	f := &WhatsAppFixture{}
-	f.Target, _ = TestMachine(t, func(channel ssh.Channel) {
+	f.Target, _ = TestMachine(t, func(_ string, channel ssh.Channel) {
 		scanner := bufio.NewScanner(channel)
 		enc := json.NewEncoder(channel)
 		stage := 0

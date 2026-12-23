@@ -102,9 +102,10 @@ type Server struct {
 	PersonalReports map[string]map[string]any
 	PersonalQueue   []map[string]any
 	PersonalResults map[string]map[string]any
-	// PersonalDuet is the Duet link of each account; nil answers 404 (a
-	// site without the route).
-	PersonalDuet map[string]bool
+	// Agents are the personal agents of each account; nil answers 404 (a
+	// server without the route). Skills answers /api/me/skills.
+	Agents map[string][]map[string]any
+	Skills func(account, method, uri string, companies []string) map[string]any
 	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
 	CompaniesStatus int
 	Projects        map[string][]map[string]any
@@ -362,6 +363,27 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			out["id_token"] = s.jwt(map[string]any{"iss": issuer, "sub": account, "aud": "megamind-app", "azp": "megamind-app", "iat": now, "exp": now + 900, "nonce": nonce})
 		}
 		reply(w, 200, out)
+	case p == "/api/me/skills" && s.Skills != nil:
+		var in struct {
+			Method, URI string
+			Companies   []string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		reply(w, 200, s.Skills(s.bearerAccount(r), in.Method, in.URI, in.Companies))
+	case strings.HasPrefix(p, "/api/me/agents") && s.Agents != nil:
+		a, id := s.bearerAccount(r), strings.TrimPrefix(strings.TrimPrefix(p, "/api/me/agents"), "/")
+		i := slices.IndexFunc(s.Agents[a], func(v map[string]any) bool { return v["id"] == id })
+		switch {
+		case a == "":
+			failw(w, 401, "unauthenticated")
+		case r.Method == http.MethodGet:
+			reply(w, 200, map[string]any{"address": s.URL + "/mcp", "agents": append([]map[string]any{}, s.Agents[a]...)})
+		case i < 0:
+			failw(w, 404, "not_found")
+		default:
+			s.Agents[a] = slices.Delete(s.Agents[a], i, i+1)
+			w.WriteHeader(204)
+		}
 	case strings.HasPrefix(p, "/api/me/personal/"):
 		a := s.bearerAccount(r)
 		if a == "" {
@@ -370,13 +392,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		rest := strings.TrimPrefix(p, "/api/me/personal/")
 		switch {
-		case rest == "duet" && s.PersonalDuet == nil:
-			failw(w, 404, "not_found")
-		case rest == "duet" && r.Method == http.MethodGet:
-			reply(w, 200, map[string]any{"connected": s.PersonalDuet[a]})
-		case rest == "duet" && r.Method == http.MethodDelete:
-			delete(s.PersonalDuet, a)
-			w.WriteHeader(204)
 		case r.Method == http.MethodPut && strings.HasPrefix(rest, "devices/"):
 			var in map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&in)

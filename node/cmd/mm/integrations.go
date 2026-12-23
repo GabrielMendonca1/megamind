@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,8 +21,8 @@ import (
 	"unicode/utf8"
 
 	"megamind/node/internal/api"
-	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/remote"
 	"megamind/node/internal/setup"
 )
 
@@ -33,7 +34,7 @@ import (
 //	mm integrations [--json]
 //	mm integrations connect <name> [--json] [--no-wait]
 //	mm integrations disconnect <name> [--json]
-const integrationsUsage = "usage: mm integrations [connect|disconnect NAME] [--json] [--no-wait]\n  NAME: duet, claude-code, codex, gemini, antigravity, muse, pi"
+const integrationsUsage = "usage: mm integrations [connect|disconnect NAME] [--json] [--no-wait]\n  NAME: agents (or duet, or the name of a connected agent), claude-code, codex, gemini, antigravity, muse, pi"
 
 const integrationsVersion = 1
 
@@ -68,7 +69,7 @@ type integrationResult struct {
 // and disconnect it.
 type integration struct {
 	name, title string
-	status      func(*integrationEnv) integrationItem
+	status      func(*integrationEnv) []integrationItem
 	connect     func(*integrationEnv, connectOptions) (integrationItem, string, error)
 	disconnect  func(*integrationEnv) (integrationItem, string, error)
 }
@@ -86,20 +87,55 @@ type integrationEnv struct {
 }
 
 func integrationTable() []integration {
-	table := []integration{{name: "duet", title: "Duet", status: duetItem, connect: duetConnect, disconnect: duetDisconnect}}
-	for _, c := range mcpClients {
-		table = append(table, integration{name: c.name, title: c.title, status: c.status, connect: c.connect, disconnect: c.disconnect})
+	table := []integration{{name: "agents", title: "Agentes pessoais", connect: agentsConnect("agents"), disconnect: agentsDisconnect("agents"),
+		status: func(env *integrationEnv) []integrationItem { return agentItems(agentList(env)) }}}
+	one := func(status func(*integrationEnv) integrationItem) func(*integrationEnv) []integrationItem {
+		return func(env *integrationEnv) []integrationItem { return []integrationItem{status(env)} }
 	}
-	return append(table, integration{name: "pi", title: "Pi (Agent)", status: piItem})
+	for _, c := range mcpClients {
+		table = append(table, integration{name: c.name, title: c.title, status: one(c.status), connect: c.connect, disconnect: c.disconnect})
+	}
+	return append(table, integration{name: "pi", title: "Pi (Agent)", status: one(piItem)})
 }
 
-func findIntegration(name string) (integration, bool) {
+func agentsConnect(name string) func(*integrationEnv, connectOptions) (integrationItem, string, error) {
+	return func(env *integrationEnv, opt connectOptions) (integrationItem, string, error) {
+		return agentConnect(env, name, opt)
+	}
+}
+
+func agentsDisconnect(name string) func(*integrationEnv) (integrationItem, string, error) {
+	return func(env *integrationEnv) (integrationItem, string, error) { return agentDisconnect(env, name) }
+}
+
+// findIntegration: a name that is not in the table may be a connected agent.
+func findIntegration(env *integrationEnv, name string) (integration, bool) {
 	for _, it := range integrationTable() {
 		if it.name == name {
 			return it, true
 		}
 	}
-	return integration{}, false
+	it := integration{name: name, title: name, disconnect: agentsDisconnect(name)}
+	if name == "duet" {
+		it.title, it.connect = "Duet", agentsConnect(name)
+	}
+	list, err := agentList(env)
+	found, _ := agentsNamed(list.Agents, name)
+	it.status = func(*integrationEnv) (items []integrationItem) {
+		for _, a := range found {
+			items = append(items, agentItem(a))
+		}
+		if len(items) == 0 {
+			item := agentItems(list, err)[0]
+			item.Name, item.Title = name, it.title
+			if err == nil {
+				item.State, item.Summary = "not_connected", "Não conectado."
+			}
+			items = []integrationItem{item}
+		}
+		return
+	}
+	return it, name == "duet" || strings.HasPrefix(name, agentPrefix) || len(found) > 0
 }
 
 func integrations(layout paths.Layout, args []string, out io.Writer) error {
@@ -119,7 +155,7 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("integrations", flag.ContinueOnError)
 	fs.SetOutput(out)
 	asJSON := fs.Bool("json", false, "machine-readable output (contract v1)")
-	noWait := fs.Bool("no-wait", false, "connect duet: do not wait for the link")
+	noWait := fs.Bool("no-wait", false, "connect agents: do not wait for the connection")
 	install := fs.Bool("install", false, "same as connect (older form)")
 	renew := fs.Bool("renew", false, "same as connect duet (older form)")
 	if err := fs.Parse(args); err != nil {
@@ -132,7 +168,7 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		return errors.New(integrationsUsage)
 	}
 	if *install || *renew {
-		if verb != "list" || name == "" || *renew && name != "duet" || *install && name == "duet" {
+		if verb != "list" || name == "" || *renew && name != "duet" || *install && (name == "duet" || name == "agents") {
 			return errors.New(integrationsUsage)
 		}
 		verb = "connect"
@@ -146,7 +182,7 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		var table []integration
 		if name == "" {
 			table = integrationTable()
-		} else if it, ok := findIntegration(name); ok {
+		} else if it, ok := findIntegration(env, name); ok {
 			table = []integration{it}
 		} else {
 			return fmt.Errorf("unknown integration %q\n%s", name, integrationsUsage)
@@ -166,7 +202,7 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		printIntegrations(out, items, name == "")
 		return nil
 	}
-	it, ok := findIntegration(name)
+	it, ok := findIntegration(env, name)
 	if !ok {
 		return fmt.Errorf("unknown integration %q\n%s", name, integrationsUsage)
 	}
@@ -183,7 +219,7 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 	case verb == "disconnect" && it.disconnect != nil:
 		item, msg, err = it.disconnect(env)
 	default:
-		item = it.status(env)
+		item = it.status(env)[0]
 		msg = "Nada a fazer: " + lowerFirst(item.Summary)
 	}
 	state := item.State
@@ -209,15 +245,15 @@ func newIntegrationEnv(layout paths.Layout, account *accountBlock) *integrationE
 	return env
 }
 
-// listIntegrations reads every state at once: the Duet asks the hubs.
+// listIntegrations reads every state at once: the agents ask the server.
 func listIntegrations(env *integrationEnv, table []integration) []integrationItem {
-	items := make([]integrationItem, len(table))
+	items := make([][]integrationItem, len(table))
 	var wg sync.WaitGroup
 	for i, it := range table {
 		wg.Go(func() { items[i] = it.status(env) })
 	}
 	wg.Wait()
-	return items
+	return slices.Concat(items...)
 }
 
 var stateWords = map[string]string{
@@ -231,11 +267,17 @@ func printIntegrations(out io.Writer, items []integrationItem, all bool) {
 		fmt.Fprintln(out)
 	}
 	for _, it := range items {
-		fmt.Fprintf(out, "  %-12s %-14s %s\n", it.Name, stateWords[it.State], it.Summary)
+		name := it.Name
+		if strings.HasPrefix(name, agentPrefix) {
+			fmt.Fprintf(out, "  %-12s %-14s %s: %s\n", "", stateWords[it.State], it.Title, lowerFirst(it.Summary))
+			it.Details = append(it.Details, "desconectar: mm integrations disconnect "+name)
+		} else {
+			fmt.Fprintf(out, "  %-12s %-14s %s\n", name, stateWords[it.State], it.Summary)
+		}
 		for _, d := range it.Details {
 			fmt.Fprintf(out, "  %-12s %-14s   %s\n", "", "", d)
 		}
-		if it.URL != "" && it.State != "connected" {
+		if it.URL != "" {
 			fmt.Fprintf(out, "  %-12s %-14s   endereço do conector: %s\n", "", "", it.URL)
 		}
 	}
@@ -421,90 +463,90 @@ func piItem(env *integrationEnv) integrationItem {
 	return it
 }
 
-// ---- Duet (Claude Duet's Megamind connector, through the broker) ----
+// ---- Personal agents: assistants that use Megamind as the person ----
 
-const duetWait = 10 * time.Minute
-
-func duetStatus(layout paths.Layout) (engine.DuetStatus, error) {
-	c, err := api.Dial(layout)
-	if err != nil {
-		return engine.DuetStatus{}, errDaemonOff
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	var st engine.DuetStatus
-	if err := c.Do(ctx, http.MethodGet, "/v1/integrations/duet", nil, &st); err != nil {
-		if apiErr := (*api.Error)(nil); errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			return engine.DuetStatus{}, errDaemonOld
-		}
-		return engine.DuetStatus{}, err
-	}
-	if st.Companies == nil { // a daemon older than this mm
-		return engine.DuetStatus{}, errDaemonOld
-	}
-	return st, nil
-}
+const agentWait = 10 * time.Minute
 
 var (
 	errDaemonOff = errors.New("o mm está parado (mm doctor mostra o que fazer)")
 	errDaemonOld = errors.New("o serviço do mm ainda roda a versão anterior: rode mm stop (ele volta sozinho, atualizado)")
+	// errSignedOut: agents belong to the account; without it mm cannot ask.
+	errSignedOut = errors.New("entre na conta Megamind: rode mm login")
 )
 
-// errSignedOut: the Duet comes from the account; without it mm cannot ask.
-var errSignedOut = errors.New("entre na conta Megamind: rode mm login")
-
-func duetItem(env *integrationEnv) integrationItem {
+func agentCall(env *integrationEnv, method, path string, out any) error {
 	if !accountSignedIn(env.account) {
-		return duetItemFrom(engine.DuetStatus{}, errSignedOut)
+		return errSignedOut
 	}
-	st, err := duetStatus(env.layout)
-	return duetItemFrom(st, err)
+	c, err := api.Dial(env.layout)
+	if err != nil {
+		return errDaemonOff
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	err = c.Do(ctx, method, "/v1/integrations/agents"+path, nil, out)
+	if apiErr := (*api.Error)(nil); path == "" && errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		return errDaemonOld
+	}
+	return err
 }
 
-func duetItemFrom(st engine.DuetStatus, err error) integrationItem {
-	it := integrationItem{Name: "duet", Title: "Duet", Details: []string{}, URL: st.Connector}
-	if it.URL == "" {
-		it.URL = engine.DuetConnector
-	}
-	switch {
-	case errors.Is(err, errSignedOut):
-		it.State, it.Summary, it.Actions = "unavailable", "Entre na conta Megamind para ver e conectar o Duet: rode mm login.", []string{}
-		return it
-	case err != nil:
-		it.State, it.Summary, it.Actions = "unavailable", "Não foi possível consultar: "+err.Error()+".", []string{}
-		return it
-	}
-	var on, off []string
-	for _, c := range st.Companies {
-		switch c.State {
-		case "connected":
-			on = append(on, c.Name)
-			it.Details = append(it.Details, c.Name+": conectado")
-		case "not_connected":
-			off = append(off, c.Name)
-			it.Details = append(it.Details, c.Name+": não conectado")
-		default:
-			it.Details = append(it.Details, c.Name+": não foi possível consultar")
+func agentList(env *integrationEnv) (list remote.AgentList, err error) {
+	err = agentCall(env, http.MethodGet, "", &list)
+	return
+}
+
+const agentPrefix = "agent-" // an ID may begin with a dash
+
+// agentItems is the row to connect an agent, and one for each connected one.
+func agentItems(list remote.AgentList, err error) []integrationItem {
+	head := integrationItem{Name: "agents", Title: "Agentes pessoais", Details: []string{}, URL: list.Address, State: "not_connected",
+		Summary: "Nenhum conectado. Seus assistentes (como o Duet do Claude) usam o Megamind como você.", Actions: []string{"connect"}}
+	if err != nil {
+		head.State, head.Actions, head.Summary = "unavailable", []string{}, "Não foi possível consultar: "+err.Error()+"."
+		if errors.Is(err, errSignedOut) {
+			head.Summary = "Entre na conta Megamind para ver e conectar seus agentes: rode mm login."
 		}
+		return []integrationItem{head}
 	}
-	switch st.Account {
-	case "connected":
-		on = append(on, "sessões pessoais")
-		it.Details = append(it.Details, "Sessões pessoais (Conta Megamind): conectado")
-	case "not_connected":
-		off = append(off, "sessões pessoais")
-		it.Details = append(it.Details, "Sessões pessoais: não vinculadas. Reconecte o conector Megamind no Duet e marque Conta Megamind.")
+	items := []integrationItem{head}
+	names := []string{}
+	for _, a := range list.Agents {
+		names = append(names, a.Name)
+		items = append(items, agentItem(a))
 	}
-	switch {
-	case len(on) == 0:
-		it.State, it.Summary = "not_connected", "Não conectado."
-	case len(off) == 0:
-		it.State, it.Summary = "connected", "Conectado: o Duet age como você em "+joinPT(on)+"."
-	default:
-		it.State, it.Summary = "partial", "Conectado em "+joinPT(on)+"; falta "+joinPT(off)+"."
+	if len(names) > 0 {
+		items[0].State, items[0].Summary = "connected", fmt.Sprintf("%d conectado(s): %s.", len(names), joinPT(names))
 	}
-	it.Actions = actionsFor(it.State)
+	return items
+}
+
+func agentItem(a remote.Agent) integrationItem {
+	where := "um programa em um computador seu"
+	if a.Domain != "" {
+		where = a.Domain
+	}
+	reach := slices.Clone(a.Companies)
+	if a.Personal {
+		reach = append(reach, "suas sessões pessoais")
+	}
+	for _, m := range a.Machines {
+		reach = append(reach, map[string]string{"vms": "máquinas das empresas", "mac": "seu Mac", "whatsapp": "seu WhatsApp"}[m])
+	}
+	it := integrationItem{Name: agentPrefix + a.ID, Title: a.Name, State: "connected", Summary: "Age como você em " + joinPT(reach) + ".", Actions: []string{"disconnect"},
+		Details: []string{"Quem recebe o acesso: " + where + " (o nome é o que o agente informou)", "Conectado em " + localDay(a.Connected) + " · usado por último: " + localDay(a.Used)}}
+	if len(reach) == 0 {
+		it.State, it.Summary = "partial", "Conectado, mas não alcança nada agora."
+	}
 	return it
+}
+
+func localDay(v string) string {
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return "nunca"
+	}
+	return t.Local().Format("02/01/2006 15:04")
 }
 
 func joinPT(list []string) string {
@@ -514,97 +556,111 @@ func joinPT(list []string) string {
 	return strings.Join(list[:len(list)-1], ", ") + " e " + list[len(list)-1]
 }
 
-func duetConnect(env *integrationEnv, opt connectOptions) (integrationItem, string, error) {
-	if !accountSignedIn(env.account) {
-		return duetItemFrom(engine.DuetStatus{}, errSignedOut), "", errSignedOut
+// agentsNamed finds what a person means by name: the row's name or ID, another
+// name the server knows (duet), or the agent's own name when only one has it.
+func agentsNamed(list []remote.Agent, name string) ([]remote.Agent, error) {
+	id := strings.TrimPrefix(name, agentPrefix)
+	var known, named []remote.Agent
+	for _, a := range list {
+		switch {
+		case a.ID == id:
+			return []remote.Agent{a}, nil
+		case a.Alias != "" && strings.EqualFold(a.Alias, name):
+			known = append(known, a)
+		case strings.EqualFold(a.Name, name):
+			named = append(named, a)
+		}
 	}
-	st, err := duetStatus(env.layout)
-	item := duetItemFrom(st, err)
+	if len(known) > 0 {
+		return known, nil
+	}
+	if len(named) > 1 {
+		rows := []string{}
+		for _, a := range named {
+			rows = append(rows, agentPrefix+a.ID)
+		}
+		return nil, fmt.Errorf("mais de um agente se chama %q; use um destes: %s", name, strings.Join(rows, ", "))
+	}
+	return named, nil
+}
+
+func agentDisconnect(env *integrationEnv, name string) (integrationItem, string, error) {
+	none := integrationItem{Name: name, Title: name, State: "not_connected", Summary: "Não conectado.", Details: []string{}, Actions: []string{}}
+	list, err := agentList(env)
+	if err != nil {
+		return none, "", err
+	}
+	found, err := agentsNamed(list.Agents, name)
+	if err != nil {
+		return none, "", err
+	}
+	if len(found) == 0 {
+		return none, "Já estava desconectado.", nil
+	}
+	names := []string{}
+	for _, a := range found {
+		if err := agentCall(env, http.MethodDelete, "/"+url.PathEscape(a.ID), nil); err != nil {
+			return none, "", fmt.Errorf("não foi possível desconectar %s: %w", a.Name, err)
+		}
+		names = append(names, a.Name)
+	}
+	return none, "Desconectado: " + joinPT(names) + " não age mais como você. Os outros agentes continuam.", nil
+}
+
+// agentConnect helps to add the address to an agent. The Duet is an app on this
+// computer that mm can open; any other is opened by the person.
+func agentConnect(env *integrationEnv, name string, opt connectOptions) (integrationItem, string, error) {
+	list, err := agentList(env)
+	item := agentItems(list, err)[0]
 	if err != nil {
 		return item, "", err
 	}
-	if item.State == "connected" {
-		return item, "Já conectado: " + lowerFirst(item.Summary), nil
+	if name == "duet" {
+		if found, _ := agentsNamed(list.Agents, name); len(found) > 0 {
+			item = agentItem(found[0])
+			return item, "Já conectado: " + lowerFirst(item.Summary), nil
+		}
 	}
-	copied := copyToClipboard(item.URL) == nil
-	opened := openDuet() == nil
 	var steps strings.Builder
-	if copied {
+	if copyToClipboard(item.URL) == nil {
 		steps.WriteString("Endereço do conector copiado. ")
 	}
-	if !opened {
+	if name == "duet" && openDuet() != nil {
 		steps.WriteString("Abra o Claude Duet. ")
 	}
-	steps.WriteString("No Duet: Settings > Connectors > Add custom connector, nome Megamind, endereço " + item.URL + ". ")
-	steps.WriteString("Se o Megamind já está lá, reconecte-o. Em Vincular empresas, marque cada empresa e a Conta Megamind (sessões pessoais), entre com sua conta Megamind e confirme.")
+	steps.WriteString("No agente, adicione um conector MCP (no Claude: Settings > Connectors > Add custom connector) com o nome Megamind e o endereço " + item.URL + ". ")
+	steps.WriteString("O navegador abre o Megamind: confira quem pede, escolha o que ele alcança e conecte.")
 	if !opt.wait {
 		item.State = "pending"
 		return item, steps.String(), nil
 	}
 	fmt.Fprintln(opt.out, steps.String())
-	fmt.Fprintln(opt.out, "Esperando o vínculo aparecer (Ctrl-C para parar de esperar)...")
+	fmt.Fprintln(opt.out, "Esperando a conexão aparecer (Ctrl-C para parar de esperar)...")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, duetWait)
+	ctx, cancel := context.WithTimeout(ctx, agentWait)
 	defer cancel()
 	seen := map[string]bool{}
-	for _, d := range item.Details {
-		seen[d] = true
+	for _, a := range list.Agents {
+		seen[a.ID] = true
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			if item.State == "partial" {
-				return item, item.Summary, nil
-			}
-			return item, "Ainda não conectado. Termine no Duet e confira com mm integrations.", nil
+			return item, "Nenhum agente novo ainda. Termine no agente e confira com mm integrations.", nil
 		case <-time.After(3 * time.Second):
 		}
-		st, err := duetStatus(env.layout)
+		list, err := agentList(env)
 		if err != nil {
 			continue
 		}
-		item = duetItemFrom(st, nil)
-		for _, d := range item.Details {
-			if !seen[d] && strings.HasSuffix(d, ": conectado") {
-				fmt.Fprintln(opt.out, "  "+d)
+		for _, a := range list.Agents {
+			if !seen[a.ID] {
+				item = agentItem(a)
+				return item, "Conectado: " + a.Name + ". " + item.Summary, nil
 			}
-			seen[d] = true
-		}
-		if item.State == "connected" {
-			return item, "Conectado: " + lowerFirst(strings.TrimPrefix(item.Summary, "Conectado: ")), nil
 		}
 	}
-}
-
-func duetDisconnect(env *integrationEnv) (integrationItem, string, error) {
-	if !accountSignedIn(env.account) {
-		return duetItemFrom(engine.DuetStatus{}, errSignedOut), "", errSignedOut
-	}
-	c, err := api.Dial(env.layout)
-	if err != nil {
-		return duetItemFrom(engine.DuetStatus{}, errDaemonOff), "", errDaemonOff
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	var res struct {
-		Status engine.DuetStatus `json:"status"`
-		Error  string            `json:"error"`
-	}
-	if err := c.Do(ctx, http.MethodDelete, "/v1/integrations/duet", nil, &res); err != nil {
-		if apiErr := (*api.Error)(nil); errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusMethodNotAllowed) {
-			err = errDaemonOld
-		}
-		return duetItem(env), "", err
-	}
-	item := duetItemFrom(res.Status, nil)
-	if res.Error != "" {
-		return item, "", errors.New("não foi possível desconectar tudo: " + res.Error)
-	}
-	if item.State == "connected" || item.State == "partial" {
-		return item, "", errors.New("o vínculo continua ativo: " + lowerFirst(item.Summary))
-	}
-	return item, "Desconectado: o Duet não age mais como você. Para voltar: mm integrations connect duet.", nil
 }
 
 func copyToClipboard(text string) error {

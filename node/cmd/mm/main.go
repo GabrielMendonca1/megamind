@@ -57,7 +57,7 @@ Usage:
   mm logout                              revoke devices and remove Agent files
   mm daemon                              run the daemon and the local API
   mm mcp [--harness CLIENT] [--read-only] [--toolsets LIST]  serve MCP over stdio
-  mm integrations [--json]               Duet, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
+  mm integrations [--json]               personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
   mm integrations connect|disconnect NAME connect or disconnect one of them
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root

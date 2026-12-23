@@ -1,9 +1,9 @@
 """Owner guarantees G1-G6, black box, offline, one machine.
 
-The real server with two companies, the real broker and three real `mm` daemons
+The real server with two companies and three real `mm` daemons
 (separate MEGAMIND_HOME and HOME), driven only through mm's local API and MCP
-(`POST {mm}/mcp`, `/v1/...`), the broker's MCP and the server's HTTP surface. Reuses the directory harness (run.py, mm.py) for TLS, login,
-invitations and the broker OAuth link.
+(`POST {mm}/mcp`, `/v1/...`), the server's MCP address for personal agents and its HTTP surface. Reuses the directory harness (run.py, mm.py) for TLS, login,
+invitations and the OAuth of a personal agent.
 
     e2e/directory/guarantees.sh            all guarantees
     MM_G_ONLY=G1,G2 e2e/directory/guarantees.sh
@@ -204,19 +204,6 @@ PRODUCTION_FLAGS = {'MEGAMIND_SPACE_SESSIONS': '1'}
 class G(mmh.MM):
     server_extra_env = PRODUCTION_FLAGS if os.environ.get('MM_G_FLAGS', 'production') == 'production' else {}
 
-    def boot_broker_g(self):
-        companies = [dict(id=s, label=s, issuer=self.hubs[s], prefix=base.PREFIXES[s],
-                          mcp_url=self.hubs[s] + base.PREFIXES[s] + '/mcp') for s in SLUGS]
-        self.start('broker', 'broker', cfg={
-            'BROKER_PUBLIC_URL': self.broker, 'BROKER_LISTEN': self.broker_addr,
-            'BROKER_DB': str(self.work / 'broker.db'), 'BROKER_REDIRECT_ALLOWLIST': self.broker_redirect,
-            'BROKER_ENCRYPTION_KEY': base64.b64encode(secrets.token_bytes(32)).decode(),
-            'BROKER_COMPANIES_JSON': json.dumps(companies), 'BROKER_VMS_JSON': '[]',
-            'BROKER_HUB_SERVICE_TOKENS_JSON': json.dumps({s: self.service_tokens[s] for s in SLUGS}),
-            'BROKER_SITE_ISSUER': self.site,
-        })
-        self.ready('broker', self.broker + '/healthz')
-
     def boot_g(self):
         for slug in SLUGS:
             self.add_company(slug)
@@ -227,7 +214,6 @@ class G(mmh.MM):
         self.invite(self.alice.browser, self.alice.token, self.bob.browser, self.bob.token, CO, P3)
         self.invite(self.alice.browser, self.alice.token, self.dana.browser, self.dana.token, CO, P2)
         self.invite(self.alice.browser, self.alice.token, self.carol.browser, self.carol.token, OTHER, P4)
-        self.boot_broker_g()
         for p, slugs in ((self.alice, SLUGS), (self.bob, (CO,)), (self.carol, (OTHER,))):
             p.start_mm()
             p.login_mm()
@@ -264,60 +250,13 @@ class G(mmh.MM):
             db.close()
         require(done == 1, f'{table}: no row with {key}={value}')
 
-    # -- the Duet: the real broker, linked to one company and to the person's site account
-    def duet_login(self, person, slug):
-        c = person.browser
-        redirect = self.broker_redirect
-        client = c.request('POST', self.broker + '/oauth/register', 201, body={
-            'client_name': 'Guarantees Duet', 'redirect_uris': [redirect], 'token_endpoint_auth_method': 'none'})[2]['client_id']
-        verifier, state = (secrets.token_urlsafe(32) for _ in range(2))
-        q = dict(client_id=client, redirect_uri=redirect, response_type='code', state=state, resource=self.broker + '/mcp',
-                 code_challenge_method='S256', code_challenge=b64(hashlib.sha256(verifier.encode()).digest()))
-        _, headers, _ = c.request('GET', self.broker + '/oauth/authorize?' + urlencode(q), 303)
-        companies_page = headers['Location']
-        page = c.request('GET', companies_page)[2]
-        fields = dict(re.findall(r'name="(flow|csrf)" value="([A-Za-z0-9_-]+)"', page))
-        require(set(fields) == {'flow', 'csrf'}, 'broker company selection form')
-        # Link the company hub (the person's own hub login approves).
-        _, headers, _ = c.request('POST', self.broker + '/oauth/companies', 303, form=dict(fields, company=slug))
-        _, headers, _ = c.request('GET', self.approve_oauth(c, headers['Location']), 303)
-        c.request('GET', headers['Location'])
-        # Link the site account ("Conta Megamind": the personal area).
-        _, headers, _ = c.request('POST', self.broker + '/oauth/companies', 303, form=dict(fields, company='__conta'))
-        require(headers['Location'].startswith(self.site + '/authorize?'), 'broker did not send the account link to the site')
-        _, headers, _ = self.desktop_consent(c, headers['Location'])
-        require(headers['Location'].startswith(self.broker + '/oauth/site-callback?'), 'site did not return to the broker')
-        _, headers, _ = c.request('GET', headers['Location'], 303)
-        c.request('GET', headers['Location'])
-        _, headers, _ = c.request('POST', self.broker + '/oauth/companies', 303, form=dict(fields, action='confirm'))
-        location, query = split_callback(headers['Location'])
-        require(location == redirect and query['state'] == state, 'wrong broker OAuth callback')
-        token = c.request('POST', self.broker + '/oauth/token', form=dict(
-            grant_type='authorization_code', client_id=client, redirect_uri=redirect,
-            code=query['code'], code_verifier=verifier))[2]['access_token']
-        self._duet = token
-        return token
-
-    def broker_rpc(self, token, method, params=None):
-        body = {'jsonrpc': '2.0', 'id': 1, 'method': method}
-        if params is not None:
-            body['params'] = params
-        return self.client().request('POST', self.broker + '/mcp', token=token, timeout=40, body=body)[2]
-
-    def broker_tools(self, token):
-        names = [t['name'] for t in self.broker_rpc(token, 'tools/list', {})['result']['tools']]
-        print('  Duet tools:', ', '.join(sorted(names)), flush=True)
-        return names
-
-    def broker_call(self, token, name, args):
-        reply = self.broker_rpc(token, 'tools/call', {'name': name, 'arguments': args})
-        if 'result' not in reply:
-            return True, json.dumps(reply)
-        result = reply['result']
-        return bool(result.get('isError')), result['content'][0]['text'] if result.get('content') else ''
+    # -- a personal agent of person, in one company and in the personal sessions
+    def agent_login(self, person, slug):
+        self._agent = self.connect_agent(person.browser, 'Guarantees agent', f'http://127.0.0.1:{base.port()}/callback', (slug,), personal=True)
+        return self._agent
 
     def fixture(self):
-        return {'work': str(self.work), 'site': self.site, 'broker': self.broker, 'hubs': self.hubs,
+        return {'work': str(self.work), 'site': self.site, 'hubs': self.hubs,
                 'prefixes': base.PREFIXES, 'cert': str(self.cert), 'projects': self.projects,
                 'folders': {f'{k[0]}/{k[1]}': str(v) for k, v in self.folders.items()},
                 'people': {p.name: {'root': str(p.root), 'home': str(p.home), 'account': p.account,
@@ -338,8 +277,8 @@ def main():
         stack.callback(lambda: subprocess.run(['pkill', '-f', str(Path(temp).resolve()) + '/mm agent-host'], check=False))
         stack.callback(lambda: subprocess.run(['pkill', '-f', temp + '/mm agent-host'], check=False))
         try:
-            h.case('build the server, the broker and mm', lambda: (h.build(ssh_fixture=False), h.build_mm()))
-            h.case('boot one server with two companies, and the broker; Alice, Bob and Carol on their own mm',
+            h.case('build the server and mm', lambda: (h.build(ssh_fixture=False), h.build_mm()))
+            h.case('boot one server with two companies; Alice, Bob and Carol on their own mm',
                    lambda: (h.boot_ops_fixtures(), h.boot_server(**h.server_settings()), h.boot_g()))
         except Exception:  # noqa: BLE001
             traceback.print_exc()
@@ -608,7 +547,7 @@ def g4_isolation(h):
 
 
 def g5_acting_as_me(h):
-    """Alice's Duet credential (broker): sees Alice's company and personal sessions, speaks as Alice, can't touch Bob's."""
+    """Alice's personal agent: sees Alice's company and personal sessions, speaks as Alice, can't touch Bob's."""
     gaps = Gaps()
     personal = h.alice.open(h.folders['alice', 'personal'], 'G5 Alice personal')[0]
     alice_co = h.alice.open(h.folders['alice', 'alpha'], 'G5 Alice company')[0]
@@ -616,30 +555,30 @@ def g5_acting_as_me(h):
     bob_personal = h.bob.open(h.folders['bob', 'personal'], 'G5 Bob personal')[0]
     for p, sid in ((h.alice, personal), (h.alice, alice_co), (h.bob, bob), (h.bob, bob_personal)):
         p.drain(sid)
-    token = h.duet_login(h.alice, CO)
-    names = h.broker_tools(token)
-    call = lambda name, **args: h.broker_call(token, name, args)
+    token = h.agent_login(h.alice, CO)
+    names = [t['name'] for t in h.agent_rpc(token, 'tools/list')['result']['tools']]
+    call = lambda name, **args: h.agent_call(token, name, args)
     # Sees all of Alice's sessions.
     err, who = call('list_sessions')
-    require(not err and alice_co in who, f'Duet who misses Alice\'s company session: {who[:400]}')
-    until(lambda: personal in call('pessoal_sessoes')[1], 'Duet sees Alice\'s personal session', 30)
+    require(not err and alice_co in who, f'The agent misses Alice\'s company session: {who[:400]}')
+    until(lambda: personal in call('pessoal_sessoes')[1], 'The agent sees Alice\'s personal session', 30)
     err, mine = call('pessoal_sessoes')
-    require(not err and bob_personal not in mine, f'Duet lists Bob\'s personal session: {mine[:300]}')
+    require(not err and bob_personal not in mine, f'The agent lists Bob\'s personal session: {mine[:300]}')
     # Speaks as Alice, into her company session ...
-    err, out = call('send_message', to=alice_co, body='G5 from my Duet (company)', empresa=CO)
-    require(not err, f'Duet send to own company session: {out}')
-    got = mentions(h.alice.wait_item(alice_co, 'G5 from my Duet (company)'), 'G5 from my Duet (company)')
+    err, out = call('send_message', to=alice_co, body='G5 from my agent (company)', empresa=CO)
+    require(not err, f'The agent: send to own company session: {out}')
+    got = mentions(h.alice.wait_item(alice_co, 'G5 from my agent (company)'), 'G5 from my agent (company)')
     require(len(got) == 1, f'company session got {len(got)} copies')
     raw = got[0]['raw']
     require(raw.get('from_owner_id') == h.alice.companies()[CO]['user'] and raw.get('from_via') == 'oauth',
             f'not attested as Alice via the connector: {raw.get("from_owner_id")} {raw.get("from_via")}')
     gaps.check(raw.get('author_kind') == 'person' and 'agent' not in got[0]['label'].split('·')[0],
-               f'Duet message to my own session is labelled "{got[0]["label"]}" (author_kind={raw.get("author_kind")}), '
+               f'An agent message to my own session is labelled "{got[0]["label"]}" (author_kind={raw.get("author_kind")}), '
                'not as me (the owner) speaking')
     # ... and into her personal session, as her own input.
-    err, out = call('pessoal_enviar', session_id=personal, text='G5 from my Duet (personal)')
-    require(not err, f'Duet pessoal_enviar: {out}')
-    got_p = mentions(h.alice.wait_item(personal, 'G5 from my Duet (personal)', 30), 'G5 from my Duet (personal)')
+    err, out = call('pessoal_enviar', session_id=personal, text='G5 from my agent (personal)')
+    require(not err, f'The agent: pessoal_enviar: {out}')
+    got_p = mentions(h.alice.wait_item(personal, 'G5 from my agent (personal)', 30), 'G5 from my agent (personal)')
     require(len(got_p) == 1, f'personal session got {len(got_p)} copies')
     # Cannot touch Bob.
     touched = {}
@@ -654,9 +593,9 @@ def g5_acting_as_me(h):
             continue
         err, out = call(name, **args)
         touched[name] = out[:100]
-        require(err, f'Duet {name} on Bob\'s session was accepted: {out[:300]}')
-    require(not mentions(h.bob.deliveries(bob, 3)[0] + h.bob.deliveries(bob_personal, 0)[0], 'G5'), 'something from Alice\'s Duet reached Bob\'s session')
-    require(any(x['session_id'] == bob for x in h.bob.local('GET', '/v1/local/sessions')['items']), 'Bob\'s session was closed by Alice\'s Duet')
+        require(err, f'The agent: {name} on Bob\'s session was accepted: {out[:300]}')
+    require(not mentions(h.bob.deliveries(bob, 3)[0] + h.bob.deliveries(bob_personal, 0)[0], 'G5'), 'something from Alice\'s agent reached Bob\'s session')
+    require(any(x['session_id'] == bob for x in h.bob.local('GET', '/v1/local/sessions')['items']), 'Bob\'s session was closed by Alice\'s agent')
     for p, sid in ((h.alice, personal), (h.alice, alice_co), (h.bob, bob), (h.bob, bob_personal)):
         p.close(sid)
     return gaps.done(f'own company item label: "{got[0]["label"]}"; personal: "{got_p[0]["label"]}"; refusals on Bob: {touched}')
@@ -681,14 +620,14 @@ def g6_one_call_answer(h):
     gaps.check('partner' in got[0]['label'],
                f'the answer from Bob is labelled "{got[0]["label"]}": likely cause: author_name is taken from the request\'s '
                'from_owner_name (the asker), server/internal/megamind/omni_labels.go:35')
-    # (b) Alice answers a question for her with her Duet (the hub directly): one reply call.
+    # (b) Alice answers a question for her with her agent (the server directly): one reply call.
     a_any = h.alice.open(h.folders['alice', 'alpha'], 'G6 Alice receiver')[0]
     h.alice.drain(a_any)
-    q = h.bob.ok('send_message', {'to': '@founder', 'body': 'G6 Duet question', 'ask': True}, b)
+    q = h.bob.ok('send_message', {'to': '@founder', 'body': 'G6 agent question', 'ask': True}, b)
     q_id = q['id']
-    token = h.duet_login(h.alice, CO) if not hasattr(h, '_duet') else h._duet
-    err, out = h.broker_call(token, 'reply_request', {'id': q_id, 'status': 'done', 'result': 'G6 answered by Duet', 'empresa': CO})
-    gaps.check(not err, f'the Duet (hub, no mm outbox) needs two calls: reply done on a "sent" ask -> {out[:200]}; '
+    token = h.agent_login(h.alice, CO) if not hasattr(h, '_agent') else h._agent
+    err, out = h.agent_call(token, 'reply_request', {'id': q_id, 'status': 'done', 'result': 'G6 answered by the agent', 'empresa': CO})
+    gaps.check(not err, f'an agent (no mm outbox) needs two calls: reply done on a "sent" ask -> {out[:200]}; '
                         'transitions sent -> accepted|declined only (server/internal/megamind/omni_store.go:1204, enforced in '
                         'omni_user_requests.go:125). mm hides it by sending accepted then done (node/internal/engine/outbox.go:613-643)')
     for p, sid in ((h.alice, a), (h.alice, a_any), (h.bob, b)):
@@ -701,7 +640,7 @@ GUARANTEES = [
     ('G2 cross-person: @bob in project, one right session, once; reply to the asker', g2_cross_person),
     ('G3 dead target: items for an ended session (current behaviour)', g3_dead_target),
     ('G4 isolation: personal, other company, readonly', g4_isolation),
-    ('G5 acting as me: Duet sees mine, speaks as me, cannot touch Bob', g5_acting_as_me),
+    ('G5 acting as me: my agent sees mine, speaks as me, cannot touch Bob', g5_acting_as_me),
     ('G6 answering takes one call', g6_one_call_answer),
 ]
 

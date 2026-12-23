@@ -62,7 +62,7 @@ func TestCompanyOpsCreatorManual(t *testing.T) {
 	require.Equal(t, 7, exit)
 	_, err := a.app.DB().NewQuery(`UPDATE mm_ops_exec_audit SET command='changed'`).Execute()
 	require.Error(t, err)
-	require.NotContains(t, a.request("GET", path+"/activity", a.token, nil).Body.String(), "fixture")
+	require.NotContains(t, a.request("GET", path+"/activity", a.token, nil).Body.String(), command)
 
 	setMember(t, a, a.user, "creator", false)
 	omniJSON(t, a.request("GET", path, a.token, nil), 403)

@@ -9,7 +9,7 @@ import (
 )
 
 // One account (docs/conta.md): the Megamind account, the same as the site.
-// mm login is the only place to sign in; companies, the Duet and the
+// mm login is the only place to sign in; companies, the personal agents and the
 // personal area come from it. accountBlock is that account as mm sees it,
 // with the exact next step; mm, mm status and mm integrations --json (the
 // Desktop) all show the same thing.
@@ -151,7 +151,7 @@ func accountLine(a accountBlock, items []integrationItem) string {
 	parts = append(parts, "empresas: "+strings.Join(names, ", "))
 	var on []string
 	for _, it := range items {
-		if it.State == "connected" {
+		if it.State == "connected" && it.Name != "agents" { // each agent has its row
 			on = append(on, it.Title)
 		}
 	}
@@ -192,5 +192,5 @@ func overview(layout paths.Layout, out io.Writer) error {
 	return nil
 }
 
-// accountSignedIn is whether the Duet and the hubs can be asked at all.
+// accountSignedIn is whether the personal agents and the companies can be asked at all.
 func accountSignedIn(a *accountBlock) bool { return a == nil || a.State == "connected" }

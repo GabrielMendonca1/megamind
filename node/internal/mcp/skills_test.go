@@ -2,78 +2,57 @@ package mcp
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestSkillsCompanyRouting(t *testing.T) {
-	const root = "skill://sample/SKILL.md"
-	const ref = "skill://sample/references/note%20one.md"
-	calls := 0
-	s := Server{Companies: func() []string { return []string{"red", "blue"} }, Hub: func(ctx context.Context, c, m string, p any) (Reply, error) {
-		calls++
-		files := []object{}
-		for _, u := range []string{root, ref} {
-			text := c + u
-			files = append(files, object{"uri": u, "digest": fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(text))), "size": len(text)})
+// mm asks the server, naming the companies this computer is registered in, and
+// passes the answer on. The joining and the refusals are tested there
+// (server/internal/account, TestAgentSkills).
+func TestSkillsComeFromTheServer(t *testing.T) {
+	var asked []string
+	answer, failure := Reply{}, error(nil)
+	s := Server{Companies: func() []string { return []string{"red", "blue"} }, Skills: func(_ context.Context, method, uri string, companies []string) (Reply, error) {
+		if !slices.Equal(companies, []string{"blue", "red"}) {
+			t.Errorf("companies %v", companies)
 		}
-		entry := object{"uri": root, "frontmatter": object{"name": "sample", "description": "Test"}, "resources": files}
-		switch m {
-		case "initialize":
-			return success(object{"capabilities": mcpCapabilities()}), nil
-		case "skills/list":
-			return skillEnvelope("skills", []object{entry}), nil
-		case "skills/get":
-			if p.(object)["uri"] != root {
-				t.Fatal(p)
-			}
-			return skillEnvelope("skill", entry), nil
-		case "resources/read":
-			u := p.(object)["uri"].(string)
-			if u != root && u != ref {
-				t.Fatal(u)
-			}
-			return skillEnvelope("contents", []object{{"uri": u, "text": c + u}}), nil
-		}
-		t.Fatal(m)
-		return Reply{}, nil
+		asked = append(asked, method+" "+uri)
+		return answer, failure
 	}}
-	call := func(m, u string) Reply {
-		return s.dispatch(t.Context(), caller{}, request{Method: m, Params: raw(object{"uri": u})})
+	call := func(method, params string) Reply {
+		return s.dispatch(t.Context(), caller{}, request{Method: method, Params: json.RawMessage(params)})
 	}
-	var page struct{ Skills []routedSkill }
-	if err := json.Unmarshal(call("skills/list", "").Result, &page); err != nil || len(page.Skills) != 2 {
-		t.Fatal(err, page)
-	}
-	for _, e := range page.Skills {
-		if e.URI != "skill://"+e.Company+"/sample/SKILL.md" {
-			t.Fatal(e.URI)
-		}
-		var v struct{ Skill routedSkill }
-		if json.Unmarshal(call("skills/get", e.URI).Result, &v) != nil || string(raw(v.Skill)) != string(raw(e)) {
-			t.Fatal(v)
-		}
-		for _, f := range e.Resources {
-			var v struct{ Contents []struct{ URI, Text string } }
-			if err := json.Unmarshal(call("resources/read", f.URI).Result, &v); err != nil {
-				t.Fatal(err)
-			}
-			item := v.Contents[0]
-			if item.URI != f.URI || len(item.Text) != f.Size || fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(item.Text))) != f.Digest {
-				t.Fatal(f)
-			}
+	const uri = "skill://red/sample/SKILL.md"
+	answer = success(object{"resultType": "complete", "contents": []object{{"uri": uri, "text": "x"}}})
+	got := call("resources/read", `{"uri":"`+uri+`"}`)
+	for _, want := range []string{uri, `"text":"x"`, `"name":"mm"`} {
+		if !strings.Contains(string(got.Result), want) {
+			t.Fatalf("%s", got.Result)
 		}
 	}
-	prev := calls
-	for _, bad := range []string{"absent/sample/SKILL.md", "red/../sample/SKILL.md", "red/sample/%2e%2e/other/SKILL.md", "red/sample/references%2fabc"} {
-		if !strings.Contains(string(call("resources/read", "skill://"+bad).Error), "-32602") || calls != prev {
-			t.Fatal(bad)
-		}
+	for _, method := range []string{"skills/list", "resources/list", "skills/get"} {
+		call(method, `{}`)
+	}
+	if !slices.Equal(asked, []string{"resources/read " + uri, "skills/list ", "resources/list ", "skills/get "}) {
+		t.Fatalf("%v", asked)
+	}
+	answer = rpcError(-32602, "Invalid params")
+	if got := call("resources/read", `{"uri":"skill://absent/sample/SKILL.md"}`); !strings.Contains(string(got.Error), "-32602") {
+		t.Fatalf("%s", got.Error)
+	}
+	failure = errors.New("offline")
+	if got := call("skills/list", `{}`); !strings.Contains(string(got.Error), "-32603") || strings.Contains(string(got.Error), "offline") {
+		t.Fatalf("%s", got.Error)
+	}
+	n := len(asked)
+	if got := call("skills/list", `{"cursor":"x"}`); !strings.Contains(string(got.Error), "-32602") || len(asked) != n {
+		t.Fatalf("%s", got.Error)
 	}
 }
 
