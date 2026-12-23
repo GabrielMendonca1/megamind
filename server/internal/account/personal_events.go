@@ -1,36 +1,27 @@
 package account
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
-	"net/http"
-	"strconv"
 	"time"
+
+	"github.com/henrygd/beszel/internal/megamind"
 )
 
 // Personal events: what happened to the account's personal sessions, in
-// order, for MCP Events (the broker serves io.modelcontextprotocol/events and
-// reads this log with the account's broker token). Rows are derived from the
+// order, for MCP Events (agents_events.go). Rows are derived from the
 // computers' reports: a busy session that reports idle finished its turn, a
 // session that appears opened, one that disappears closed, and the sessions
 // of a computer that stopped reporting are lost until it reports again.
 //
 // The payload is minimal (ids, label, state); the conversation stays behind
-// pessoal_ler. Only the account itself (mm or the broker it authorized) reads
-// it, like the rest of the personal area.
+// pessoal_ler. Only the agents the account gave its personal sessions read it.
 
 const (
 	personalEventRetention = 7 * 24 * time.Hour
-	personalEventScan      = 500
 	personalEventLimit     = 200
 )
-
-type personalEventItem struct {
-	Seq  int64          `json:"seq"`
-	Kind string         `json:"kind"`
-	At   string         `json:"at"`
-	Data map[string]any `json:"data"`
-}
 
 func eventsKey(account string) string { return "events\x00" + account }
 
@@ -146,96 +137,61 @@ func (s *Server) personalPruneEvents(tx *sql.Tx) {
 	}
 }
 
-// GET /api/me/personal/events?after=<seq>&limit=&wait=&min_at=<unix ms>
-// after absent or -1: start from now (no events, the current position).
-func (s *Server) personalEvents(w http.ResponseWriter, r *http.Request) {
-	p := func() principal { defer admit(s.requestSlots)(); return s.personalBearer(r, true) }()
-	q := r.URL.Query()
-	after := int64(-1)
-	if v := q.Get("after"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n < -1 {
-			fail(400, "invalid_request", "Invalid cursor")
-		}
-		after = n
+// personalFeed reads the account's log like Company.Events reads a company's.
+func (s *Server) personalFeed(ctx context.Context, account string, q megamind.EventQuery) megamind.EventPage {
+	if q.Limit <= 0 || q.Limit > personalEventLimit {
+		q.Limit = personalEventLimit
 	}
-	limit, _ := strconv.Atoi(q.Get("limit"))
-	if limit <= 0 || limit > personalEventLimit {
-		limit = personalEventLimit
-	}
-	minAt, _ := strconv.ParseInt(q.Get("min_at"), 10, 64)
-	s.personalMarkLost(p.ID)
+	s.personalMarkLost(account)
 	var head, pruned int64
-	s.read(func(tx *sql.Tx) {
-		scan(tx.QueryRow(`SELECT COALESCE((SELECT MAX(seq) FROM personal_events),0), COALESCE((SELECT pruned_through FROM personal_events_meta WHERE id=1),0)`), &head, &pruned)
-	})
-	if pruned > head {
-		head = pruned
+	scan(s.readDB.QueryRow(`SELECT COALESCE((SELECT MAX(seq) FROM personal_events),0), COALESCE((SELECT pruned_through FROM personal_events_meta WHERE id=1),0)`), &head, &pruned)
+	head = max(head, pruned)
+	page := megamind.EventPage{Events: []megamind.Event{}, Cursor: head}
+	if q.After == nil || *q.After < 0 {
+		return page
 	}
-	out := map[string]any{"events": []personalEventItem{}, "truncated": false, "more": false, "retention_ms": personalEventRetention.Milliseconds(), "pruned_through": pruned}
-	if after < 0 {
-		out["cursor"] = head
-		respond(w, 200, out)
-		return
-	}
-	truncated := false
+	after := *q.After
 	if after > head {
-		after, truncated = head, true
+		after, page.Truncated = head, true
 	}
 	if after < pruned {
-		after, truncated = pruned, true
+		after, page.Truncated = pruned, true
 	}
-	if minAt > 0 {
+	if q.MinAt > 0 {
 		var skipped int64
-		s.read(func(tx *sql.Tx) {
-			scan(tx.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM personal_events WHERE account=? AND seq>? AND at<?`, p.ID, after, minAt), &skipped)
-		})
+		scan(s.readDB.QueryRow(`SELECT COALESCE(MAX(seq),0) FROM personal_events WHERE account=? AND seq>? AND at<?`, account, after, q.MinAt), &skipped)
 		if skipped > after {
-			after, truncated = skipped, true
+			after, page.Truncated = skipped, true
 		}
 	}
-	var events []personalEventItem
-	var more bool
-	var checked int64
 	load := func() bool {
-		events, more, checked = nil, false, after
+		page.Events, page.More, page.Cursor = []megamind.Event{}, false, after
 		s.read(func(tx *sql.Tx) {
-			n := 0
 			rows(tx, func(rs *sql.Rows) {
-				n++
-				var e personalEventItem
+				var e megamind.Event
 				var at int64
 				var data string
 				must(rs.Scan(&e.Seq, &e.Kind, &at, &data))
-				if len(events) >= limit {
-					more = true
+				if len(page.Events) >= q.Limit {
+					page.More = true
 					return
 				}
-				checked = e.Seq
-				e.At = time.UnixMilli(at).UTC().Format("2006-01-02T15:04:05.000Z")
+				page.Cursor = e.Seq
+				e.At = time.UnixMilli(at).UTC().Format(timestamp)
 				if json.Unmarshal([]byte(data), &e.Data) == nil {
-					events = append(events, e)
+					page.Events = append(page.Events, e)
 				}
-			}, `SELECT seq,kind,at,data FROM personal_events WHERE account=? AND seq>? ORDER BY seq LIMIT ?`, p.ID, after, limit+1)
-			if len(events) == 0 {
+			}, `SELECT seq,kind,at,data FROM personal_events WHERE account=? AND seq>? ORDER BY seq LIMIT ?`, account, after, q.Limit+1)
+			if len(page.Events) == 0 {
 				// Nothing for this account: the position advances to the head
 				// all the same, so a quiet cursor never falls behind retention.
-				scan(tx.QueryRow(`SELECT COALESCE(MAX(seq),?) FROM personal_events`, after), &checked)
+				scan(tx.QueryRow(`SELECT MAX(COALESCE(MAX(seq),0),?) FROM personal_events`, after), &page.Cursor)
 			}
-			_ = n
 		})
-		return len(events) > 0
+		return len(page.Events) > 0
 	}
-	await(r.Context(), eventsKey(p.ID), waitParam(r), load)
-	if events == nil {
-		load()
+	if !load() {
+		await(ctx, eventsKey(account), min(q.Wait, personalWaitMax), load)
 	}
-	if events == nil {
-		events = []personalEventItem{}
-	}
-	if checked < after {
-		checked = after
-	}
-	out["events"], out["cursor"], out["more"], out["truncated"] = events, checked, more, truncated
-	respond(w, 200, out)
+	return page
 }

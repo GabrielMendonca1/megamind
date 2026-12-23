@@ -208,23 +208,22 @@ class Harness:
                  '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
                  '-keyout', self.key, '-out', self.cert, '-batch')
 
-    def build(self, binaries=('megamind', 'broker'), ssh_fixture=True):
+    def build(self, binaries=('megamind',), ssh_fixture=True):
         if not hasattr(self, 'cert'):
             self.make_cert()
         self.run('openssl', 'genpkey', '-algorithm', 'RSA', '-out', self.work / 'github.pem')
-        for name, module, pkg in (('megamind', ROOT / 'server', 'cmd/megamind'), ('broker', ROOT / 'broker', '.')):
-            if name in binaries:
-                self.go_build(name, module, pkg)
-        self.run('go', 'build', '-o', self.work / 'proxy', HERE / 'proxy.go', cwd=ROOT / 'broker')
+        if 'megamind' in binaries:
+            self.go_build('megamind', ROOT / 'server', 'cmd/megamind')
+        self.run('go', 'build', '-o', self.work / 'proxy', HERE / 'proxy.go', cwd=ROOT / 'server')
         self.ssl = ssl.create_default_context(cafile=str(self.cert))
         if not ssh_fixture:
             return
         fixture_overlay = self.work / 'ssh-overlay.json'
         fixture_overlay.write_text(json.dumps({'Replace': {
-            str(ROOT / 'broker/zz_directory_e2e_test.go'): str(HERE / 'ssh_fixture_test.go'),
+            str(ROOT / 'server/internal/remote/zz_directory_e2e_test.go'): str(HERE / 'ssh_fixture_test.go'),
         }}))
-        self.run('go', 'test', '-c', '-tags', 'directory_e2e', '-overlay', fixture_overlay,
-                 '-o', self.work / 'ssh-fixture', cwd=ROOT / 'broker')
+        self.run('go', 'test', '-c', '-tags', 'testing,directory_e2e', '-overlay', fixture_overlay,
+                 '-o', self.work / 'ssh-fixture', './internal/remote', cwd=ROOT / 'server')
 
     def go_build(self, name, module, pkg, *flags):
         """Build a real binary. A build-only overlay adds local.go: the fixture's
@@ -319,8 +318,6 @@ func init() {
         c.request('POST', link, 303, form={}, headers={'Origin': self.site})
 
     def boot_ops_fixtures(self):
-        self.broker_redirect = f'http://127.0.0.1:{port()}/callback'
-        self.service_tokens = {slug: secrets.token_urlsafe(32) for slug in SLUGS}
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(self.cert, self.key)
         self.github = self.stack.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), GitHub))
@@ -331,21 +328,51 @@ func init() {
         self.github_url = f'https://127.0.0.1:{self.github.server_port}'
         self.webhook_secret = secrets.token_urlsafe(32)
 
-    def boot_broker(self):
+    def boot_machines(self):
+        """Two SSH targets on this machine, one of each company."""
         fixture = self.start('ssh-fixture', 'ssh-fixture', ('-test.run=^TestDirectorySSHTarget$',),
                              {'MM_E2E_WORK': str(self.work)}, pipe=True)
         line = fixture.stdout.readline()
         require(line.startswith('['), 'SSH fixture did not publish VM targets')
-        companies = [dict(id=s, label=s, issuer=self.hubs[s], prefix=PREFIXES[s],
-                          mcp_url=self.hubs[s] + PREFIXES[s] + '/mcp') for s in SLUGS]
-        self.start('broker', 'broker', cfg={
-            'BROKER_PUBLIC_URL': self.broker, 'BROKER_LISTEN': self.broker_addr,
-            'BROKER_DB': str(self.work / 'broker.db'), 'BROKER_REDIRECT_ALLOWLIST': self.broker_redirect,
-            'BROKER_ENCRYPTION_KEY': base64.b64encode(secrets.token_bytes(32)).decode(),
-            'BROKER_COMPANIES_JSON': json.dumps(companies), 'BROKER_VMS_JSON': line.strip(),
-            'BROKER_HUB_SERVICE_TOKENS_JSON': json.dumps(self.service_tokens),
-        })
-        self.ready('broker', self.broker + '/healthz')
+        self.server_extra_env = {'MEGAMIND_VMS_JSON': line.strip()}
+
+    # -- a personal agent of c: a client of the server's MCP address, as Claude's Duet, Muse or Dots
+    def connect_agent(self, c, name, redirect, companies=(), personal=False, machines=False, later=False):
+        """Registers, asks, is approved on the page and gets its tokens. The redirect address is never contacted."""
+        challenge = self.client().request('POST', self.site + '/mcp', 401, body={})[1]['WWW-Authenticate']
+        meta = c.request('GET', re.search(r'resource_metadata="([^"]+)"', challenge)[1])[2]
+        require(meta['resource'] == self.site + '/mcp', f'resource metadata {meta}')
+        issuer = meta['authorization_servers'][0]
+        oauth = c.request('GET', issuer + '/.well-known/oauth-authorization-server')[2]
+        client = c.request('POST', oauth['registration_endpoint'], 201, body={
+            'client_name': name, 'redirect_uris': [redirect], 'token_endpoint_auth_method': 'none',
+            'grant_types': ['authorization_code', 'refresh_token']})[2]['client_id']
+        verifier, state = (secrets.token_urlsafe(32) for _ in range(2))
+        q = dict(client_id=client, redirect_uri=redirect, response_type='code', state=state, resource=meta['resource'],
+                 code_challenge_method='S256', code_challenge=b64(hashlib.sha256(verifier.encode()).digest()))
+        page = c.request('GET', oauth['authorization_endpoint'] + '?' + urlencode(q))[2]
+        require(name in page and 'não verificado' in page and redirect in page, 'the consent page does not say who asks')
+        form = [('consent', re.search(r'name="consent" value="([^"]+)"', page)[1]), ('decision', 'connect')]
+        form += [('company', slug) for slug in companies]
+        form += [(box, '1') for box, on in (('personal', personal), ('machines', machines), ('later', later)) if on]
+        _, headers, _ = c.request('POST', self.site + '/authorize', 303, form=form, headers={'Origin': self.site})
+        location, query = split_callback(headers['Location'])
+        require(location == redirect and query['state'] == state and query['iss'] == issuer, 'wrong answer to the agent')
+        tokens = self.client().request('POST', oauth['token_endpoint'], form=dict(
+            grant_type='authorization_code', client_id=client, redirect_uri=redirect, code=query['code'],
+            code_verifier=verifier, resource=meta['resource']))[2]
+        return tokens['access_token']
+
+    def agent_rpc(self, token, method, params=None, expected=200, timeout=60):
+        return self.client().request('POST', self.site + '/mcp', expected, token=token, timeout=timeout, body={
+            'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params or {}})[2]
+
+    def agent_call(self, token, name, args):
+        """(refused, text) of one tool."""
+        reply = self.agent_rpc(token, 'tools/call', {'name': name, 'arguments': args})
+        if 'result' not in reply:
+            return True, json.dumps(reply)
+        return bool(reply['result'].get('isError')), reply['result']['content'][0]['text']
 
     def ready(self, name, url):
         def healthy():
@@ -396,18 +423,14 @@ func init() {
 
     def server_settings(self):
         """What an operator sets for the fixtures. <COMPANY>_KEY is for one company."""
-        self.broker, self.broker_addr = self.proxy('broker')
         env = {
-            'MEGAMIND_OAUTH_REDIRECT_ALLOWLIST': 'http://127.0.0.1:*,' + self.broker + '/oauth/hub-callback',
-            'MEGAMIND_BROKER_REDIRECTS': self.broker + '/oauth/site-callback',
-            'MEGAMIND_VM_MEMBERS': '1', 'MEGAMIND_OPS_V1': '1', 'MEGAMIND_BROKER_OPS_URL': self.broker,
+            'MEGAMIND_OAUTH_REDIRECT_ALLOWLIST': 'http://127.0.0.1:*',
+            'MEGAMIND_VM_MEMBERS': '1', 'MEGAMIND_OPS_V1': '1',
             'OMNI_TEST_GITHUB_APP_ID': '42', 'OMNI_TEST_GITHUB_INSTALLATION_ID': '7',
             'OMNI_TEST_GITHUB_ORG': 'directory-fixture', 'OMNI_TEST_GITHUB_WEBHOOK_SECRET': self.webhook_secret,
             'OMNI_TEST_GITHUB_PRIVATE_KEY_FILE': str(self.work / 'github.pem'),
             'MM_E2E_GITHUB_API': self.github_url,
         }
-        for slug, token in self.service_tokens.items():
-            env[slug.upper().replace('-', '_') + '_BROKER_SERVICE_TOKEN'] = token
         return env | getattr(self, 'server_extra_env', {})
 
     def companies(self, c, token, slugs, role):
@@ -557,59 +580,20 @@ func init() {
         require(not self.hub(c, slug, 'GET', '/device/commands', token=recipient)[2]['items'],
                 'hidden project sent an auto-open command')
 
-    def broker_login(self, c):
-        slug = 'arca-test'
-        redirect = self.broker_redirect
-        client = c.request('POST', self.broker + '/oauth/register', 201, body={
-            'client_name': 'Directory E2E', 'redirect_uris': [redirect],
-            'token_endpoint_auth_method': 'none',
-        })[2]['client_id']
-        verifier, state = (secrets.token_urlsafe(32) for _ in range(2))
-        q = dict(client_id=client, redirect_uri=redirect, response_type='code', state=state,
-                 resource=self.broker + '/mcp', code_challenge_method='S256',
-                 code_challenge=b64(hashlib.sha256(verifier.encode()).digest()))
-        _, headers, _ = c.request('GET', self.broker + '/oauth/authorize?' + urlencode(q), 303)
-        page = c.request('GET', headers['Location'])[2]
-        fields = dict(re.findall(r'name="(flow|csrf)" value="([A-Za-z0-9_-]+)"', page))
-        require(set(fields) == {'flow', 'csrf'}, 'broker OAuth company selection form')
-        _, headers, _ = c.request('POST', self.broker + '/oauth/companies', 303,
-                                  form=dict(fields, company=slug))
-        hub_url = headers['Location']
-        prefix = self.hubs[slug] + PREFIXES[slug]
-        require(hub_url.startswith(prefix + '/oauth/authorize?'), 'broker selected wrong hub')
-        cb = self.approve_oauth(c, hub_url)
-        require(cb.startswith(self.broker + '/oauth/hub-callback?'), 'hub redirected outside broker')
-        _, headers, _ = c.request('GET', cb, 303)
-        c.request('GET', headers['Location'])
-        _, headers, _ = c.request('POST', self.broker + '/oauth/companies', 303,
-                                  form=dict(fields, action='confirm'))
-        location, query = split_callback(headers['Location'])
-        require(location == redirect and query['state'] == state, 'wrong broker OAuth callback')
-        return c.request('POST', self.broker + '/oauth/token', form=dict(
-            grant_type='authorization_code', client_id=client, redirect_uri=redirect,
-            code=query['code'], code_verifier=verifier))[2]['access_token']
-
-    def broker_tool(self, c, token, name, **args):
-        reply = c.request('POST', self.broker + '/mcp', token=token, timeout=40, body={
-            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
-            'params': {'name': name, 'arguments': args},
-        })[2]['result']
-        return bool(reply.get('isError')), reply['content'][0]['text']
-
     def vm_access(self, c, token):
-        error, payload = self.broker_tool(c, token, 'vms')
+        error, payload = self.agent_call(token, 'vms', {})
         require(not error and [vm['id'] for vm in json.loads(payload)['vms']] == ['arca-test:app'],
                 f'P3 did not see exactly the ARCA VM: {payload}')
-        error, _ = self.broker_tool(c, token, 'vm_exec', vm='omni-test:app', comando='printf directory-vm-ok')
+        error, _ = self.agent_call(token, 'vm_exec', {'vm': 'omni-test:app', 'comando': 'printf directory-vm-ok'})
         require(error, 'P3 could execute on the Omni VM')
-        error, payload = self.broker_tool(c, token, 'vm_exec', vm='arca-test:app', comando='printf directory-vm-ok')
+        error, payload = self.agent_call(token, 'vm_exec', {'vm': 'arca-test:app', 'comando': 'printf directory-vm-ok'})
         require(not error, 'P3 ARCA vm_exec refused: ' + payload)
         result = json.loads(payload)
         require(result['exit_code'] == 0 and result['stdout'] == 'directory-vm-ok', 'short SSH exec did not succeed')
 
     def vm_revoked(self, c, token, running, started):
         error, payload = running.result(timeout=max(.01, 10 - (time.monotonic() - started)))
-        require(error and 'cancelada' in payload, 'broker did not cancel running vm_exec')
+        require(error and 'cancelada' in payload, 'the server did not cancel the running vm_exec')
         ended = self.work / 'vm-ended'
         # The fixture can create the file and then be descheduled before it
         # writes the outcome. Empty is not a published exit status.
@@ -620,8 +604,8 @@ func init() {
                 return ''
         outcome = until(exit_outcome, 'foreground process exit', max(.01, 10 - (time.monotonic() - started)))
         require(outcome == 'killed', f'foreground process did not die from the SSH lease: {outcome!r}')
-        error, _ = self.broker_tool(c, token, 'vm_exec', vm='arca-test:app', comando='printf directory-vm-ok')
-        require(error and time.monotonic() - started < 10, 'broker admitted P3 after removal or missed the deadline')
+        error, _ = self.agent_call(token, 'vm_exec', {'vm': 'arca-test:app', 'comando': 'printf directory-vm-ok'})
+        require(error and time.monotonic() - started < 10, 'the server admitted P3 after removal or missed the deadline')
 
     def remove_and_rejoin(self, owner, owner_token, c, token, account, device, user, after_removal):
         slug = 'arca-test'
@@ -671,7 +655,6 @@ func init() {
         for slug in SLUGS:
             self.case(f'Company {slug}: one command, running server', lambda: self.add_company(slug))
         owner_token, _ = self.case('P1 email code + desktop PKCE', lambda: self.login(owner, FOUNDER))
-        self.case('Boot real broker and loopback SSH targets', self.boot_broker)
 
         def enroll_owner():
             self.companies(owner, owner_token, SLUGS, 'owner')
@@ -718,14 +701,15 @@ func init() {
             return guest_device
         guest_device = self.case('P4 joins Lumen without re-login; P1 gets Lumen item', invite_guest)
         self.case('P4 signs out everywhere', lambda: self.sign_out_everywhere(guest, guest_device, 'lumen'))
-        broker_token = self.case('P3 links ARCA to broker over OAuth', lambda: self.broker_login(partner))
-        self.case('P3 executes on ARCA; Omni VMs invisible and inaccessible', lambda: self.vm_access(partner, broker_token))
+        agent = self.case('P3 connects a personal agent over OAuth', lambda: self.connect_agent(
+            partner, 'Directory E2E', f'http://127.0.0.1:{port()}/callback', ('arca-test',), machines=True))
+        self.case('P3 executes on ARCA; Omni VMs invisible and inaccessible', lambda: self.vm_access(partner, agent))
         with ThreadPoolExecutor(max_workers=1) as worker:
-            running = worker.submit(self.broker_tool, self.client(), broker_token, 'vm_exec',
-                                    vm='arca-test:app', comando='exec sleep 30', timeout_segundos=35)
+            running = worker.submit(self.agent_call, agent, 'vm_exec',
+                                    {'vm': 'arca-test:app', 'comando': 'exec sleep 30', 'timeout_segundos': 35})
             def check_vm_removal(started):
-                self.case('P3 broker revocation (<10 s): cancel foreground exec and refuse new exec',
-                          lambda: self.vm_revoked(partner, broker_token, running, started))
+                self.case('P3 removal at the machines (<10 s): cancel foreground exec and refuse new exec',
+                          lambda: self.vm_revoked(partner, agent, running, started))
             self.case('P3 long ARCA SSH command starts',
                       lambda: until((self.work / 'vm-started').exists, 'foreground command start', 5))
             self.case('P3 removal: bearer and SSE refused at once, refresh 400 invalid_grant, rejoin keeps the user',
@@ -745,6 +729,7 @@ def main():
         try:
             h.case('Build real binaries and generate a local TLS certificate', h.build)
             h.boot_ops_fixtures()
+            h.boot_machines()
             h.case('One server and an SMTP sink', lambda: h.boot_server(**h.server_settings()))
             h.personas()
         except (AssertionError, OSError, ValueError, KeyError, FutureTimeout, subprocess.SubprocessError) as error:

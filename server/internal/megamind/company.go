@@ -23,6 +23,14 @@ type Settings struct {
 	URL string
 	// GitHub is the company's connected GitHub organization; nil for none.
 	GitHub GitHub
+	// Machines are the ones members operate through the server's connector.
+	Machines []Machine
+}
+
+// Machine is a machine of the company; its ID is <company>:<name>.
+type Machine struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
 }
 
 // Company is one open company. Its routes are under /api/<slug>.
@@ -31,6 +39,7 @@ type Company struct {
 	handler  http.Handler
 	use      sync.RWMutex // held for reading by each request
 	events   *omniEvents
+	devices  *omniDevices
 	projects *companyProjects
 }
 
@@ -142,17 +151,27 @@ func (c *Company) start() error {
 	return nil
 }
 
-func (c *Company) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+// enter admits a request or a direct call; Close ends its context and waits for
+// leave.
+func (c *Company) enter(ctx context.Context) (_ context.Context, leave func(), ok bool) {
 	c.use.RLock()
-	defer c.use.RUnlock()
 	open := stateOf(c.app).ctx
 	if open.Err() != nil {
+		c.use.RUnlock()
+		return nil, nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(open, cancel)
+	return ctx, func() { stop(); cancel(); c.use.RUnlock() }, true
+}
+
+func (c *Company) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx, leave, ok := c.enter(r.Context())
+	if !ok {
 		http.Error(w, "company closed", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	defer context.AfterFunc(open, cancel)()
+	defer leave()
 	c.handler.ServeHTTP(w, r.WithContext(ctx))
 }
 

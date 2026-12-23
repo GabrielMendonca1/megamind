@@ -61,7 +61,8 @@ type omniScope struct {
 	tool string
 	// full: the caller (mm, a runtime, an old client) gets whole payloads,
 	// not the stripped and capped answer for a model.
-	full bool
+	full   bool
+	sizing bool // read_inbox is measuring a page: nothing counts as read yet
 	// readOnly and toolsets narrow the tool list of an MCP connection.
 	readOnly bool
 	toolsets []string
@@ -695,7 +696,7 @@ func omniPersonalSessionRow(a *core.Record) bool {
 }
 
 // omniOwnPersonalThread: the owner answers, from another session or the
-// Duet, a thread one of their personal sessions opened. The reply returns to
+// personal agent, a thread one of their personal sessions opened. The reply returns to
 // that personal session (omniReplyDestination) without a receipt: the owner
 // is its author.
 func omniOwnPersonalThread(s omniScope, parent *core.Record) bool {

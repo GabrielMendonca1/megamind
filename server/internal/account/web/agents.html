@@ -1,0 +1,36 @@
+{{define "agentConsent"}}{{template "page" "Conectar um agente"}}{{template "ticket" "authorization"}}
+<header class="intro"><h1>Conectar um agente à sua conta?</h1>{{template "print" "between"}}</header>
+<p>Um programa que diz se chamar <strong>“{{.Name}}”</strong> pede para usar o Megamind como você. Ninguém verificou esse nome: qualquer programa pode usar qualquer nome.</p>
+<dl class="facts">
+  <div><dt>Quem recebe o acesso</dt><dd>{{if .Domain}}<strong class="domain">{{.Domain}}</strong>{{else}}<strong class="domain">um programa neste computador</strong>{{end}}</dd></div>
+  <div><dt>Endereço completo</dt><dd><code>{{.Redirect}}</code></dd></div>
+  <div><dt>Nome informado</dt><dd>{{.Name}} (não verificado)</dd></div>
+  <div><dt>Sua conta</dt><dd>{{.Email}}</dd></div>
+  <div><dt>Validade</dt><dd>até você desconectar ou 90 dias sem uso</dd></div>
+</dl>
+<p role="note"><strong>Só continue se foi você que começou esta conexão agora, no próprio agente{{if .Domain}}, e se {{.Domain}} é o site dele{{end}}.</strong> Se recebeu este link de alguém, cancele.</p>
+<form class="consent" method="post" action="{{.Action}}">
+  <input type="hidden" name="consent" value="{{.Consent}}">
+  {{if .Remote}}
+  <p>Ele vai poder usar:</p>
+  <ul>{{range .Remote}}<li>{{.}}</li>{{end}}</ul>
+  {{else}}
+  <fieldset><legend>O que ele alcança</legend>
+    {{range .Companies}}<label><input type="checkbox" name="company" value="{{.ID}}" checked> {{.Label}}</label>
+    {{end}}{{if .Companies}}<label><input type="checkbox" name="later" value="1" checked> As empresas em que eu entrar depois</label>
+    {{end}}<label><input type="checkbox" name="personal" value="1" checked> Minhas sessões pessoais, nos meus computadores</label>
+    {{if .Machines}}<label><input type="checkbox" name="machines" value="1"> Comandos de administrador nas máquinas: {{range $i, $v := .Machines}}{{if $i}}, {{end}}{{$v}}{{end}}</label>{{end}}
+  </fieldset>
+  <p>Nas suas sessões, o que ele envia chega como se você tivesse digitado, e ele pode abrir e encerrar sessões suas. Para outras pessoas, aparece como enviado pelo seu agente. Ele nunca controla as sessões dos outros.</p>
+  {{end}}
+  <p>Este pedido vale até {{.Until}}. Depois, você vê e desconecta cada agente em Meu Megamind.</p>
+  <button name="decision" value="connect">Conectar</button>
+  <button name="decision" value="cancel" class="quiet">Cancelar</button>
+</form>{{template "endTicket"}}{{end}}
+
+{{define "agentProblem"}}{{template "page" "Conexão não concluída"}}{{template "ticket" "authorization"}}
+<h1>{{.Heading}}</h1>
+<p role="alert">{{.State}}</p>
+<p>{{.Next}}</p>
+<p>Código: <code>{{.Code}}</code></p>
+<p><a href="/app">Meu Megamind</a></p>{{template "endTicket"}}{{end}}

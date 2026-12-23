@@ -176,6 +176,14 @@ summary::after { content: ""; flex: none; width: 12px; height: 12px; background:
 .facts dd { margin: 0; color: var(--ink) }
 .sheet:has(.facts) form { display: inline-flex; margin: 0 20px 0 0 }
 .sheet:has(.facts) form + a { display: inline-block; font-size: 13px; padding-block: 12px }
+/* A program asks to act as the person: the receiving domain is what to read. */
+.sheet .domain { font-size: 18px; overflow-wrap: anywhere }
+.sheet .facts code { overflow-wrap: anywhere }
+.sheet:has(.facts) form.consent { display: block; margin: 18px 0 0 }
+.consent fieldset { border: 1px dashed var(--line); padding: 12px 16px; margin: 0 }
+.consent fieldset label { display: flex; align-items: baseline; gap: 10px; padding-block: 6px }
+.consent fieldset input { width: auto; margin: 0 }
+.consent .quiet { border-color: transparent; text-decoration: underline; text-underline-offset: .25em }
 
 /* Reading, installation, access and membership management. */
 .prose {

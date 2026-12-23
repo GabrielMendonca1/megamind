@@ -10,10 +10,11 @@ mm integrations connect <name> [--json] [--no-wait]
 mm integrations disconnect <name> [--json]
 ```
 
-Names, in display order: `duet`, `claude-code`, `codex`, `gemini`,
-`antigravity`, `muse`, `pi`. `mm setup` keeps working and does the same as
-`connect` for the MCP clients. Old forms still accepted: `mm integrations duet`
-(shows Duet), `mm integrations codex --install` (= `connect codex`).
+Names, in display order: `agents` (personal agents: how to connect one), one
+`agent-<id>` for each connected agent, `claude-code`, `codex`, `gemini`,
+`antigravity`, `muse`, `pi`. `disconnect` also takes an agent's own name when only
+one has it. `duet` means the agent at Claude's address. `mm setup` keeps working and does the same as
+`connect` for the MCP clients. Old forms still accepted: `mm integrations duet`, `mm integrations codex --install` (= `connect codex`).
 
 ## List (`mm integrations --json`)
 
@@ -22,13 +23,21 @@ Names, in display order: `duet`, `claude-code`, `codex`, `gemini`,
   "version": 1,
   "integrations": [
     {
-      "name": "duet",
-      "title": "Duet",
+      "name": "agents",
+      "title": "Agentes pessoais",
       "state": "connected",
-      "summary": "Conectado: o Duet age como você em Omni e ARCA.",
-      "details": ["Omni: conectado", "ARCA: conectado"],
-      "actions": ["disconnect"],
-      "url": "https://mainframe.ogtecnologia.com.br/megamind/mcp"
+      "summary": "2 conectado(s): Claude e Muse.",
+      "details": [],
+      "actions": ["connect"],
+      "url": "https://megamind.acme.com/mcp"
+    },
+    {
+      "name": "agent-4mR0q2vJxw8m1cVYw0bN3A",
+      "title": "Muse",
+      "state": "connected",
+      "summary": "Age como você em Acme e suas sessões pessoais.",
+      "details": ["Quem recebe o acesso: muse.example (o nome é o que o agente informou)", "Conectado em 23/12/2026 09:12 · usado por último: 23/12/2026 11:40"],
+      "actions": ["disconnect"]
     },
     {
       "name": "codex",
@@ -48,7 +57,7 @@ The list also carries `account` (the Megamind account, see
 command), `next` (exact command, e.g. `mm login`), `actions` (`["login"]` when the person must sign
 in: the Desktop's Entrar runs `mm login`), `companies` (`slug`, `name`,
 `state`), `readiness` (the `mm doctor` state) and `daemon`. While the account
-is not `connected`, `duet` is `unavailable` with no actions.
+is not `connected`, `agents` is `unavailable` with no actions.
 
 | field | meaning |
 |---|---|
@@ -59,28 +68,27 @@ is not `connected`, `duet` is `unavailable` with no actions.
 | `summary` | one short line, pt-BR, ready to show. |
 | `details` | optional extra lines, pt-BR (per company, files). |
 | `actions` | buttons to offer, subset of `connect`, `disconnect`. Empty: nothing to do. |
-| `url` | optional, text to show as copyable (Duet connector address). |
+| `url` | optional, text to show as copyable (the address to connect an agent). |
 
 ## connect / disconnect (`--json`)
 
 ```json
-{"version": 1, "name": "duet", "state": "pending", "message": "Endereço copiado. No Duet: Settings > Connectors > Add custom connector, cole e entre com sua conta."}
+{"version": 1, "name": "agents", "state": "pending", "message": "Endereço do conector copiado. No agente, adicione um conector MCP com o nome Megamind e o endereço https://megamind.acme.com/mcp. O navegador abre o Megamind: confira quem pede, escolha o que ele alcança e conecte."}
 ```
 
 Exit 0 when the action was done (or nothing was needed). On failure: exit
 code ≠ 0, a short line on stderr and the same JSON with `state: "error"` on
 stdout.
 
-Duet:
-- `connect duet` already connected: confirms the state and does nothing else.
-- Otherwise it copies the connector address, opens Claude Duet and, in a
-  terminal, waits (up to 10 min, Ctrl-C to stop) until the link appears,
-  then prints "conectado". With `--json` or `--no-wait` it does not wait:
-  it answers `pending`; the app re-reads `mm integrations --json` every few
-  seconds until `duet` is `connected` (or gives up after ~3 min).
-- Connecting the Duet (OAuth with the owner's own login) is the consent: no
-  separate permission page, no expiry, nothing to renew.
-- `disconnect duet` revokes the owner grant and the link in every company.
+Personal agents (Claude's Duet, Muse, Dots, any client that speaks MCP with OAuth):
+- `connect agents` copies the address and, in a terminal, waits (up to 10 min,
+  Ctrl-C to stop) until a new agent appears, then prints its name. With `--json`
+  or `--no-wait` it answers `pending`; the app re-reads
+  `mm integrations --json` every few seconds until there is a new `agent-…` row
+  (or gives up after ~3 min). `connect duet` also opens Claude Duet, and does
+  nothing when it is already connected.
+- Approving on the server's page is the consent: nothing to renew.
+- `disconnect <agent>` ends that one agent. The others stay.
 
 MCP clients (`claude-code`, `codex`, `gemini`, `antigravity`, `muse`):
 `connect` writes the `megamind` MCP entry and the delivery hooks (with a
@@ -91,7 +99,6 @@ The configuration points at the mm that ran `connect` (symlinks resolved).
 Callers (the Desktop) must run the mm on the person's PATH
 (`~/.local/bin/mm`), not a private copy, or every client turns `partial`.
 
-The daemon side: `GET /v1/integrations/duet` (companies, account) and
-`DELETE /v1/integrations/duet` (revoke) on the local API; they read and
-revoke `/me/operator-grants` on each hub and `/api/me/personal/duet` on the
-site.
+The daemon side: `GET /v1/integrations/agents` (address, agents) and
+`DELETE /v1/integrations/agents/{id}` on the local API; they are the server's
+`/api/me/agents`.

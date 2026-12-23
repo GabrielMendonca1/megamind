@@ -241,15 +241,27 @@ func omniMCPReadInbox(s omniScope, a map[string]any) (any, *omniFailure) {
 	if a["limit"] != nil {
 		return page(omniV8Inbox(s, read))
 	}
+	// A page too long for the caller is read again, shorter. What an OAuth
+	// client is given counts as read, so only the page it gets may count.
+	sizing := s
+	sizing.sizing = true
 	limit := 20
 	for {
 		read["limit"] = float64(limit)
-		out, f := omniV8Inbox(s, read)
-		if f != nil || s.full || limit == 1 {
+		out, f := omniV8Inbox(sizing, read)
+		if f != nil {
 			return page(out, f)
 		}
-		n := omniMCPItems(out.(map[string]any)["items"])
-		if b, _ := json.Marshal(omniMCPStrip(out)); len(b) <= omniMCPOutputCap || n <= 1 {
+		got := out.(map[string]any)
+		n := omniMCPItems(got["items"])
+		if b, _ := json.Marshal(omniMCPStrip(out)); s.full || limit == 1 || len(b) <= omniMCPOutputCap || n <= 1 {
+			if cursor := omniArgString(got, "cursor"); cursor != "" && a["with"] == nil && s.device.GetString("source") == "oauth" {
+				if session, f := omniCallerSession(s, a); f == nil {
+					if _, f := omniToolAcknowledge(s, map[string]any{"session_id": session, "cursor": cursor}); f != nil {
+						s.app.Logger().Warn("omni oauth read ack failed", "session_id", session, "error", f.Code)
+					}
+				}
+			}
 			return page(out, nil)
 		}
 		limit = max(1, n/2)
@@ -353,7 +365,7 @@ func omniMCPCallable(s omniScope, def *omniMCPDef) bool {
 }
 
 // omniMCPAttach reports a client that may send files to its owner's own
-// sessions: an OAuth client granted attach (the Duet). Only it lists
+// sessions: an OAuth client granted attach (a personal agent). Only it lists
 // attachment_upload and send_message's attachment_ids.
 func omniMCPAttach(s omniScope) bool {
 	return s.device != nil && s.device.GetString("source") == "oauth" && omniCan(s, "attach", nil) == nil

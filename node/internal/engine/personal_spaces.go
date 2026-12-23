@@ -11,7 +11,7 @@ import (
 	"megamind/node/internal/remote"
 )
 
-// The owner's spaces on this computer, for the personal area (the Duet,
+// The owner's spaces on this computer, for the personal area (a personal agent,
 // among others): list, create, rename, delete and change who sees them.
 // Spaces live in the Megamind Desktop (its spaces and the "mm.spaces"
 // bindings to company Spaces), so mm hands each command to the Desktop on

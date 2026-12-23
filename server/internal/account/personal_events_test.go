@@ -1,21 +1,15 @@
 package account
 
 import (
-	"strconv"
 	"testing"
 	"time"
+
+	"github.com/henrygd/beszel/internal/megamind"
 )
 
 const sessionB = "01a27f30-61e9-739e-b2aa-0f82665c296c"
 
-type eventPage struct {
-	Events    []personalEventItem `json:"events"`
-	Cursor    int64               `json:"cursor"`
-	Truncated bool                `json:"truncated"`
-	More      bool                `json:"more"`
-}
-
-func eventLabels(p eventPage) []string {
+func eventLabels(p megamind.EventPage) []string {
 	out := []string{}
 	for _, e := range p.Events {
 		out = append(out, e.Kind+":"+e.Data["state"].(string)+":"+e.Data["session_id"].(string)[34:])
@@ -37,19 +31,14 @@ func sameLabels(t *testing.T, got []string, want ...string) {
 
 func TestPersonalEventsFollowReports(t *testing.T) {
 	f := newFixture(t)
-	withBroker(t, f)
 	owner := f.signIn(t, "gabriel@example.com")
 	other := f.signIn(t, "partner@example.com")
 	mm := access(f.authenticate(t, owner, appClient, loopback))
-	partner := access(f.authenticate(t, other, appClient, loopback))
-	duet := access(f.authenticate(t, owner, brokerClient, brokerCallback))
-	read := func(token, query string) eventPage {
-		t.Helper()
-		w := f.api("GET", "/me/personal/events"+query, token, "")
-		status(t, w, 200)
-		return parse[eventPage](t, w)
+	me, partner := f.accountOf(owner).ID, f.accountOf(other).ID
+	read := func(account string, after int64, limit int) megamind.EventPage {
+		return f.s.personalFeed(t.Context(), account, megamind.EventQuery{After: &after, Limit: limit})
 	}
-	start := read(duet, "")
+	start := f.s.personalFeed(t.Context(), me, megamind.EventQuery{})
 	if len(start.Events) != 0 {
 		t.Fatalf("%+v", start)
 	}
@@ -65,7 +54,7 @@ func TestPersonalEventsFollowReports(t *testing.T) {
 	put(a(true), b)
 	put(a(false), b) // turn finished
 	put(a(false))    // b closed
-	page := read(duet, "?after="+strconv.FormatInt(start.Cursor, 10))
+	page := read(me, start.Cursor, 0)
 	sameLabels(t, eventLabels(page), "session.status:opened:6b", "session.status:opened:6c", "session.turn_finished:idle:6b", "session.status:closed:6c")
 	for _, e := range page.Events {
 		if _, ok := e.Data["cwd"]; ok {
@@ -73,31 +62,30 @@ func TestPersonalEventsFollowReports(t *testing.T) {
 		}
 	}
 	// Another account reads nothing, and its cursor still advances.
-	theirs := read(partner, "?after="+strconv.FormatInt(start.Cursor, 10))
+	theirs := read(partner, start.Cursor, 0)
 	if len(theirs.Events) != 0 || theirs.Cursor < page.Cursor {
 		t.Fatalf("%+v", theirs)
 	}
 	// Limit pages in order.
-	first := read(duet, "?limit=1&after="+strconv.FormatInt(start.Cursor, 10))
+	first := read(me, start.Cursor, 1)
 	if len(first.Events) != 1 || !first.More || first.Events[0].Seq != page.Events[0].Seq {
 		t.Fatalf("%+v", first)
 	}
 	// A computer that stops reporting: its sessions are lost, then resumed.
 	f.clock.Add(personalOnline + 5)
-	lost := read(duet, "?after="+strconv.FormatInt(page.Cursor, 10))
+	lost := read(me, page.Cursor, 0)
 	sameLabels(t, eventLabels(lost), "session.status:lost:6b")
-	if again := read(duet, "?after="+strconv.FormatInt(lost.Cursor, 10)); len(again.Events) != 0 {
+	if again := read(me, lost.Cursor, 0); len(again.Events) != 0 {
 		t.Fatalf("lost twice: %+v", again)
 	}
 	put(a(false))
-	sameLabels(t, eventLabels(read(duet, "?after="+strconv.FormatInt(lost.Cursor, 10))), "session.status:resumed:6b")
+	sameLabels(t, eventLabels(read(me, lost.Cursor, 0)), "session.status:resumed:6b")
 
 	// A held read returns when the report lands.
-	cur := read(duet, "").Cursor
-	done := make(chan eventPage)
+	cur := f.s.personalFeed(t.Context(), me, megamind.EventQuery{}).Cursor
+	done := make(chan megamind.EventPage)
 	go func() {
-		w := f.api("GET", "/me/personal/events?wait=10&after="+strconv.FormatInt(cur, 10), duet, "")
-		done <- parse[eventPage](t, w)
+		done <- f.s.personalFeed(t.Context(), me, megamind.EventQuery{After: &cur, Wait: 10 * time.Second})
 	}()
 	time.Sleep(100 * time.Millisecond)
 	put(a(true))
@@ -112,7 +100,7 @@ func TestPersonalEventsFollowReports(t *testing.T) {
 	}
 	// A cursor behind pruned rows is truncated.
 	exec(f.s.db, `UPDATE personal_events_meta SET pruned_through=?`, cur+1)
-	if p := read(duet, "?after="+strconv.FormatInt(start.Cursor, 10)); !p.Truncated {
+	if p := read(me, start.Cursor, 0); !p.Truncated {
 		t.Fatalf("%+v", p)
 	}
 }

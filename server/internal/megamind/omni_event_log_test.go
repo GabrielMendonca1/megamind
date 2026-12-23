@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -13,9 +14,29 @@ import (
 
 func eventFeed(t *testing.T, a *omniTestAPI, token string, params map[string]any) map[string]any {
 	t.Helper()
-	res := omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniRPCBody("megamind/events", params)), 200)
-	require.NotContains(t, res, "error", res)
-	return res["result"].(map[string]any)
+	number := func(k string) (n int64) {
+		switch v := params[k].(type) {
+		case float64:
+			return int64(v)
+		case int:
+			return int64(v)
+		case int64:
+			return v
+		}
+		return 0
+	}
+	q := megamind.EventQuery{Limit: int(number("limit")), Wait: time.Duration(number("wait")) * time.Second, MinAt: number("min_at")}
+	if params["after"] != nil {
+		after := number("after")
+		q.After = &after
+	}
+	page, err := megamind.EventFeedForTest(a.app, token, q)
+	require.NoError(t, err)
+	raw, err := json.Marshal(page)
+	require.NoError(t, err)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
 }
 
 func eventKinds(result map[string]any) []string {

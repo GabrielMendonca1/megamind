@@ -1,7 +1,7 @@
 //go:build directory_e2e
 
-// Included in the broker's test binary by the local runner's Go overlay.
-package main
+// Included in the test binary of server/internal/remote by the runner's Go overlay.
+package remote
 
 import (
 	"bytes"
@@ -30,9 +30,9 @@ func TestDirectorySSHTarget(t *testing.T) {
 	}
 	ctx, stop := signal.NotifyContext(t.Context(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	key, signer := testSSHKey(t)
-	_, host := testSSHKey(t)
-	arca, _ := serveTestSSH(t, signer, []ssh.Signer{host}, func(command string, channel ssh.Channel) {
+	key, signer := testKey(t)
+	_, host := testKey(t)
+	arca, _ := serveSSH(t, signer, []ssh.Signer{host}, func(command string, channel ssh.Channel) {
 		// Never execute SSH input. Accept only these exact supervised commands,
 		// and run their fixed payload without sudo on the local fixture.
 		sendExit := func(code uint32) {
@@ -90,11 +90,11 @@ func TestDirectorySSHTarget(t *testing.T) {
 		}
 		sendExit(0)
 	})
-	arca.KeyFile = writeTestKey(t, key)
-	otherKey, otherSigner := testSSHKey(t)
-	omni, _ := fakeSSH(t, otherSigner)
-	omni.KeyFile = writeTestKey(t, otherKey)
-	vms, err := json.Marshal([]vmConfig{
+	arca.KeyFile = writeKey(t, key)
+	otherKey, otherSigner := testKey(t)
+	omni, _ := serveSSH(t, otherSigner, []ssh.Signer{host})
+	omni.KeyFile = writeKey(t, otherKey)
+	vms, err := json.Marshal([]VM{
 		{sshTarget: arca, ID: "app", Company: "arca-test", Label: "ARCA fixture"},
 		{sshTarget: omni, ID: "app", Company: "omni-test", Label: "Omni fixture"},
 	})

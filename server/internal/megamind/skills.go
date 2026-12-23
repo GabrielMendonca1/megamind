@@ -2,7 +2,9 @@ package megamind
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -16,8 +18,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"github.com/pocketbase/pocketbase/core"
 	"gopkg.in/yaml.v3"
 )
 
@@ -32,20 +36,112 @@ type skillFile struct {
 	Digest string `json:"digest"`
 }
 type skillEntry struct {
-	URI   string         `json:"uri"`
-	Front map[string]any `json:"frontmatter"`
-	Files []skillFile    `json:"resources"`
+	Company string         `json:"company,omitempty"`
+	URI     string         `json:"uri"`
+	Front   map[string]any `json:"frontmatter"`
+	Files   []skillFile    `json:"resources"`
 }
 
 func skillResult(key string, v any) map[string]any {
 	return map[string]any{"resultType": "complete", "ttlMs": 0, "cacheScope": "private", key: v}
 }
-func skillDir(data string) string {
-	if dir := os.Getenv("MEGAMIND_SKILLS_DIR"); dir != "" {
+
+// skillDir is the company's skills folder: <COMPANY>_SKILLS_DIR, or skills/ in
+// its data. No setting is shared: the skills of a company are for its members,
+// so MEGAMIND_SKILLS_DIR, one folder for everybody, is refused by the server.
+func skillDir(app core.App) string {
+	if dir := os.Getenv(ownKey(app, "SKILLS_DIR")); dir != "" {
 		return dir
 	}
-	return filepath.Join(data, "skills")
+	return filepath.Join(app.DataDir(), "skills")
 }
+
+// ErrNoSkill is the answer for a skill or file that does not exist, and for one
+// the caller may not see.
+var ErrNoSkill = errSkill
+
+// Skills runs a method of the skills extension as an account, with every
+// address under the company: skill://<company>/<skill>/<file>. It is the one
+// place that joins a company to a skill; the personal agents and mm use it.
+// conn is the agent asking, nil for the person's own mm. The membership is
+// checked on every read.
+func (c *Company) Skills(ctx context.Context, account string, conn *Connection, method, uri string) (map[string]any, error) {
+	_, leave, ok := c.enter(ctx)
+	if !ok {
+		return nil, omniFail("upstream_unavailable")
+	}
+	defer leave()
+	if conn != nil {
+		_, device, f := c.connected(*conn)
+		if f != nil {
+			return nil, f
+		}
+		if !c.devices.authenticated.allow(time.Now(), []string{"mcp:" + device.Id}, []int{omniMCPRequestsPerMin}) {
+			return nil, omniFail("rate_limited")
+		}
+		omniTouchDevice(c.app, device)
+	} else {
+		member, err := memberFind(c.app, "account", account)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, omniFail("not_a_member")
+		}
+		if err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		if _, f := omniCurrentUser(c.app, member.GetString("user")); f != nil {
+			return nil, f
+		}
+	}
+	prefix := "skill://" + Tenant(c.app) + "/"
+	label := func(uri string) string { return prefix + strings.TrimPrefix(uri, "skill://") }
+	if uri != "" {
+		rest, ok := strings.CutPrefix(uri, prefix)
+		if !ok {
+			return nil, ErrNoSkill
+		}
+		uri = "skill://" + rest
+	}
+	params, _ := json.Marshal(map[string]string{"uri": uri})
+	result, err := skillRequest(skillDir(c.app), method, params)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = ErrNoSkill
+	}
+	if err != nil {
+		return nil, err
+	}
+	entry := func(e skillEntry) skillEntry {
+		e.Company, e.URI = Tenant(c.app), label(e.URI)
+		for i := range e.Files {
+			e.Files[i].URI = label(e.Files[i].URI)
+		}
+		return e
+	}
+	switch v := result; method {
+	case "skills/get":
+		v["skill"] = entry(v["skill"].(skillEntry))
+	case "skills/list":
+		list := []any{}
+		for _, e := range v["skills"].([]skillEntry) {
+			list = append(list, entry(e))
+		}
+		v["skills"] = list
+	case "resources/list":
+		list := []any{}
+		for _, r := range v["resources"].([]map[string]any) {
+			r["uri"] = label(r["uri"].(string))
+			list = append(list, r)
+		}
+		v["resources"] = list
+	case "resources/read":
+		content := v["contents"].([]any)[0].(map[string]any)
+		content["uri"] = label(content["uri"].(string))
+	}
+	return result, nil
+}
+
+// SkillList is the answer of a list with the entries of several companies.
+func SkillList(key string, entries []any) map[string]any { return skillResult(key, entries) }
+
 func skillRequest(dir, method string, params json.RawMessage) (map[string]any, error) {
 	var p struct{ URI, Cursor string }
 	if len(params) > 0 && json.Unmarshal(params, &p) != nil || p.Cursor != "" {

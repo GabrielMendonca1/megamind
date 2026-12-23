@@ -1,8 +1,0 @@
-**
-!*.go
-!go.mod
-!go.sum
-!Dockerfile
-!web/vinculo.html
-!web/vinculo.css
-!web/site

@@ -1,6 +1,6 @@
 # Wire contract: accounts, companies and computers
 
-What `mm`, the Desktop, the Agent and the Duet's broker can count on. The
+What `mm`, the Desktop, the Agent and personal agents can count on. The
 server holds the accounts and the companies in one process
 ([one-server.md](one-server.md)); a company's routes are under `/api/<slug>`.
 Section numbers are kept because the code cites them.
@@ -8,7 +8,7 @@ Section numbers are kept because the code cites them.
 | Party | What it is |
 |---|---|
 | **server** | `server/`: accounts, companies, memberships, invites, sign-in, and each company's messages, sessions, projects and ops manual. |
-| **broker** | `broker/`. It holds the SSH keys and the VM policy, and it runs `vm_exec`. |
+| **personal agent** | An assistant of a person (Claude's Duet, Muse, Dots…) connected to the server's MCP address. |
 | **mm** | `node/`, on each computer. |
 | **Agent** | The Pi runtime with `extensions/megamind`. |
 
@@ -28,7 +28,7 @@ Section numbers are kept because the code cites them.
 | Name | Format | Notes |
 |---|---|---|
 | `account` | `acc_` + 20 base32 | The server creates it. It is immutable and never reused. |
-| `slug` | `^[a-z][a-z0-9-]{1,30}$` | Immutable, never reused. Reserved: `www api app id personal none custom me health companies invites hubs`. |
+| `slug` | `^[a-z][a-z0-9-]{1,30}$` | Immutable, never reused. Reserved: `www api app id personal none custom me health companies invites hubs pessoal session direct request chat actor device dm`. |
 | `user` | PocketBase id | One per (company, account). |
 | `project_id` | `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` | Legacy ARCA and Omni keys stay valid. New ids are lowercase. |
 | `vm` | `^[a-z0-9][a-z0-9-]{0,31}$` | The ref is `<slug>:<vm>`. |
@@ -66,18 +66,18 @@ A device bearer is 32 random bytes, encoded as unpadded base64url. `credential_h
 - The issuer is the server's address. Discovery and JWKS are at the standard paths.
 - Keys are Ed25519 and the algorithm is `EdDSA`. `megamind rotate-key` keeps the old public key in the JWKS for 7 days.
 - Verifiers pin `iss` and `alg`, cache JWKS for 10 min, and refresh once on an unknown `kid`.
-- Only the authorization code flow with PKCE S256 is allowed. Every request needs `state` and `nonce`.
+- Only the authorization code flow with PKCE S256 is allowed. Every request of `mm` needs `state` and `nonce`.
 
 | client_id | Who | Redirect |
 |---|---|---|
 | `megamind-app` | desktop | `http://127.0.0.1:<port>/callback` (RFC 8252) and `megamind://auth/callback` |
-| `megamind-broker` | the Duet's broker | one of `MEGAMIND_BROKER_REDIRECTS`. Its tokens reach only the personal area. |
+| registered at `/register` | personal agents | exactly one the client registered: https, or this computer ([one-server.md](one-server.md#personal-agents)). No `openid` or `nonce`; the token opens only the MCP address. |
 
 ### 2.2 Browser
 
 One cookie, `__Host-mm_session` (90 days, `HttpOnly`, `Secure`, `SameSite=Lax`),
 signs a browser in to every page of the server: the account, each company, the
-approval of a computer and the consent of a connector (Duet, Claude). A request
+approval of a computer and the consent of a personal agent. A request
 with an `Authorization` header never falls back to the cookie, and a
 cross-origin request without one is refused.
 
@@ -140,7 +140,7 @@ called inside the same transaction ([one-server.md](one-server.md)).
 4. Cancel the queued or running `mm_device_commands` of the user.
 5. Revoke the `mm_operator_grants` of the user.
 6. Set `closed=1` on the `mm_agents` rows and release the task claims.
-7. Insert an outbox row `member_removed {slug, user, account, rev}`, which the broker reads (§9.2).
+7. End what the person's agents are running on the company's machines (§9.2), after the commit.
 
 **After the commit** the company closes the user's live SSE and MCP streams.
 
@@ -278,7 +278,7 @@ If nobody is live, the hub holds an accepted person item for the first eligible 
 
 ### 8.1 One capability model for every client (additive, 2026-12-03)
 
-The App, the Agent and an OAuth connector (Claude Duet) use the same tools. Nothing is client-specific.
+The App, the Agent and an OAuth connector use the same tools. Nothing is client-specific.
 
 **Owner grant.** An operator grant with `scopes: ["owner"]` carries every operator scope (`open`, `close`, `speak`, `read_inbox`, `attach`): the owner's own permissions. `start_session` with a `prompt` is allowed under it. An OAuth client without a grant from the session's owner is still refused (`forbidden`), and a grant never reaches another person's sessions or devices.
 
@@ -306,7 +306,7 @@ This applies to session inbox deliveries (including v7 intake, v8 inbox and mess
 > The section below is history; tool names in it were updated to the current
 > ones where they map one to one.
 
-Everything here is additive. A client pinned to protocol `2025-03-26` (App 2.0.114, Agent <= 0.6.12, the broker) sees the same `tools/list`, the same response shapes for every legacy name (frozen by `server/internal/megamind/testdata/mcp_legacy`) and the same error codes.
+Everything here is additive. A client pinned to protocol `2025-03-26` (App 2.0.114, Agent <= 0.6.12, an older connector) sees the same `tools/list`, the same response shapes for every legacy name (frozen by `server/internal/megamind/testdata/mcp_legacy`) and the same error codes.
 
 **Protocol.** The gateway serves `2026-07-28`, `2025-11-25`, `2025-06-18` and `2025-03-26`.
 - `MCP-Protocol-Version` may carry any of them; another value is HTTP 400 `invalid_request`, as before.
@@ -395,27 +395,16 @@ mm_project_repos(project, github_repo_id UNIQUE NULL, repo_url, PRIMARY KEY(proj
 
 ### 9.2 Ops
 
-**Broker.** The broker owns the trust policy for each tenant: targets, host keys and signer files. It reads them from the broker host only, through `BROKER_VMS_JSON` today and a per-tenant file later. The hub can never add or change a target.
+**Machines.** The operator of the server lists the machines of each company, with their host keys and signer files, in `MEGAMIND_VMS_JSON`. No company can add or change one. The commands run in the server's process (`server/internal/remote`), asked for by a personal agent.
 
 **`GET /api/<slug>/ops`** (members) returns `{ vms: [{id, label}], manual: "<markdown>" }`.
-- `vms` lists the broker targets of this tenant, read from the broker.
+- `vms` lists the machines of this company.
 - `PUT /api/<slug>/ops/manual` is open to any creator.
 
-**Company ↔ broker service interface.** The broker uses a service credential with a tenant scope.
-
-| Call | Purpose |
-|---|---|
-| `GET /api/<slug>/broker/members` | Returns `[{user, state, rev}]`. |
-| `POST /api/<slug>/broker/check {user}` | The live check before **each** `vm_exec`. It fails closed. Its answer is never cached for authorization. |
-| `GET /api/<slug>/broker/events` (SSE) | The broker keeps this stream open with its service credential. The hub sends each outbox `member_removed {user, rev}` within 2 s of the commit. On reconnect the broker reads all events after its last id. |
-| `POST /api/<slug>/broker/activity` | Durable, idempotent start and finish records keyed by event and execution ID. The broker and hub append who, company, target, full command, start/end time and exit code (null when SSH did not report one). The company-facing activity feed still exposes only the redacted preview and HMAC. A failed delivery never reruns the command. Events are queued durably until the company service endpoint is configured and acknowledges them. |
-
-- **Admission.** `broker/check` returns `{active, rev}`.
-  - For each (tenant, user), the broker runs admission and removal in series.
-  - It keeps the highest removal `rev`, and refuses any admission with a `rev` at or below it.
-  - A removal cancels both the pending executions and the active executions of that user.
-- **Operators.** With `VM_MEMBERS=1` on the company, all active members are operators of its VM targets (D5). Without it, `BROKER_VM_OPERATORS_JSON` is the allowlist. It is never read as a denylist. The broker target policy applies to everyone.
-- **Residual risk (D5).** A member can run arbitrary commands through `sudo`, including persistent changes, reading any secret on the company VM, and disabling local controls. Cancellation does not reverse changes. Do not share a root-accessible VM or its credentials across tenants or run broker/hub audit stores on those targets. Append-only SQLite triggers prevent ordinary application edits, not tampering by an administrator of the audit host. Full commands can contain secrets; restrict database and backup access, and keep secrets out of command arguments. An unmatched start indicates an unknown outcome, not success or failure.
+- **Audit.** Each `vm_exec` writes a start record before it runs and a finish record after, in the company's append-only audit: who, company, target, full command, start and end time and exit code (null when SSH did not report one). If the start cannot be written, nothing runs. The company-facing activity feed exposes only the redacted preview and HMAC.
+- **Admission.** Each command registers itself, and only then checks that the connection is alive, reaches the company and has the machines box, and that the person is an active operator. A removal, or the end of the connection, cancels what is registered. So nothing slips between the two.
+- **Operators.** With `VM_MEMBERS=1` on the company, all active members are operators of its machines (D5). Without it, `MEGAMIND_VM_OPERATORS_JSON` is the allowlist, by e-mail. It is never read as a denylist.
+- **Residual risk (D5).** A member can run arbitrary commands through `sudo`, including persistent changes, reading any secret on the company VM, and disabling local controls. Cancellation does not reverse changes. Do not share a root-accessible VM or its credentials across tenants or run the server on those targets. Append-only SQLite triggers prevent ordinary application edits, not tampering by an administrator of the audit host. Full commands can contain secrets; restrict database and backup access, and keep secrets out of command arguments. An unmatched start indicates an unknown outcome, not success or failure.
 - **Ops skill.** The Agent builds `<slug>-ops` from `GET /ops`. It uses `vm_exec` only.
 - **Direct SSH migration** (it must finish before §11 can claim the removal time for VMs):
   1. Make a list of the direct SSH paths: `ssh-provision.ts:126-169` and `megamind-owners-sync.sh:264-271`.
@@ -440,7 +429,7 @@ A route whose feature is off answers `501 {"error":{"code":"feature_disabled","m
 |---|---|---|
 | P1 Gabriel | arca, omni, lumen | He has a switcher with 3 companies, and items reach him in each one. |
 | P2 | omni | He has no switcher. A Windows base folder works. He can deploy on Omni VMs. |
-| P3 | arca | He can deploy on ARCA VMs. Omni is invisible to him. Removal ends hub, broker and live-stream access in under 10 s, and direct SSH as §9.2 says. |
+| P3 | arca | He can deploy on ARCA VMs. Omni is invisible to him. Removal ends company, agent and live-stream access in under 10 s, and direct SSH as §9.2 says. |
 | P4 | none | `/me/companies` returns `[]`. The Agent is personal-only and makes no hub call. |
 
 **Cross cases:**

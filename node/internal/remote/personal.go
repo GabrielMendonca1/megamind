@@ -12,7 +12,7 @@ import (
 
 // Personal area of the account on the server (server/internal/account/personal.go): the
 // sessions of this computer outside company projects, and the commands the
-// owner's clients (the Duet connector, among others) queue for them.
+// owner's clients (their personal agents, among others) queue for them.
 
 // PersonalSession is one session in a personal report.
 type PersonalSession struct {
@@ -101,16 +101,44 @@ func PersonalSessionID(device string) string {
 	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
 
-// PersonalDuet reports whether the account is linked to the Duet connector.
-func (s *Site) PersonalDuet(ctx context.Context, access string) (bool, error) {
-	var out struct {
-		Connected bool `json:"connected"`
-	}
-	err := do(ctx, s.HTTP, request{url: s.Issuer + "/api/me/personal/duet", bearer: access, out: &out})
-	return out.Connected, err
+// Agent is a personal agent of the account: an assistant (Claude's Duet, Muse,
+// Dots...) the person connected to the server's MCP address.
+type Agent struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`   // as it calls itself
+	Domain    string   `json:"domain"` // who receives the access; "" is a program on a computer
+	Connected string   `json:"connected_at"`
+	Used      string   `json:"last_used_at,omitempty"`
+	Companies []string `json:"companies"`
+	Personal  bool     `json:"personal"`
+	Machines  []string `json:"machines"`
+	Alias     string   `json:"alias,omitempty"` // another name the server knows it by
 }
 
-// PersonalDuetForget revokes the Duet connector's link with the account.
-func (s *Site) PersonalDuetForget(ctx context.Context, access string) error {
-	return do(ctx, s.HTTP, request{method: http.MethodDelete, url: s.Issuer + "/api/me/personal/duet", bearer: access})
+// AgentList is the address agents connect to and the ones connected.
+type AgentList struct {
+	Address string  `json:"address"`
+	Agents  []Agent `json:"agents"`
+}
+
+func (s *Site) Agents(ctx context.Context, access string) (out AgentList, err error) {
+	err = do(ctx, s.HTTP, request{url: s.Issuer + "/api/me/agents", bearer: access, out: &out})
+	return
+}
+
+// AgentDisconnect ends one of them; the others stay.
+func (s *Site) AgentDisconnect(ctx context.Context, access, id string) error {
+	return do(ctx, s.HTTP, request{method: http.MethodDelete, url: s.Issuer + "/api/me/agents/" + url.PathEscape(id), bearer: access})
+}
+
+// Skills runs a method of the skills extension for these companies. The server
+// joins them and checks the membership; the answer is a JSON-RPC result or error.
+func (s *Site) Skills(ctx context.Context, access, method, uri string, companies []string) (result, failure json.RawMessage, err error) {
+	var out struct {
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	err = do(ctx, s.HTTP, request{method: http.MethodPost, url: s.Issuer + "/api/me/skills", bearer: access, out: &out,
+		json: map[string]any{"method": method, "uri": uri, "companies": companies}})
+	return out.Result, out.Error, err
 }

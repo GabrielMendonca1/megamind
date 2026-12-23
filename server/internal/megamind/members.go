@@ -108,7 +108,7 @@ func memberSet(tx core.App, m Member) (string, error) {
 			return "", err
 		}
 		if !m.Active {
-			return user.Id, memberRemove(tx, user.Id, m.Account, rev+1)
+			return user.Id, memberRemove(tx, user.Id)
 		}
 		if err := directoryEnsureHandle(tx, user); err != nil {
 			return "", err
@@ -154,19 +154,27 @@ func memberSignOut(tx core.App, user string, at time.Time) (string, error) {
 	return user, nil
 }
 
-func memberRemove(tx core.App, user, account string, rev int64) error {
+// memberAccount is the account of a user of the company, or "".
+func memberAccount(app core.App, user string) string {
+	member, err := memberFind(app, "user", user)
+	if err != nil {
+		return ""
+	}
+	return member.GetString("account")
+}
+
+func memberRemove(tx core.App, user string) error {
 	now := time.Now()
 	if _, err := memberSignOut(tx, user, now); err != nil {
 		return err
 	}
-	p := dbx.Params{"user": user, "now": omniDate(now), "slug": Tenant(tx), "account": account, "rev": rev}
+	p := dbx.Params{"user": user, "now": omniDate(now)}
 	for _, q := range []string{
 		`DELETE FROM mm_oauth_codes WHERE owner={:user}`,
 		`DELETE FROM mm_device_enrollments WHERE approving_user={:user} AND device=''`,
 		`UPDATE mm_device_commands SET status='cancelled',acked_at={:now} WHERE status IN ('queued','running') AND (actor={:user} OR device IN (SELECT id FROM mm_devices WHERE owner={:user}))`,
 		`UPDATE mm_operator_grants SET revoked_at={:now} WHERE actor={:user} AND revoked_at=''`,
 		`UPDATE mm_agents SET closed=1,work=NULL WHERE owner={:user}`,
-		`INSERT INTO mm_directory_outbox(kind,slug,user,account,rev,created_at) VALUES ('member_removed',{:slug},{:user},{:account},{:rev},{:now})`,
 	} {
 		if _, err := tx.DB().NewQuery(q).Bind(p).Execute(); err != nil {
 			return err

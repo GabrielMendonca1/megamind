@@ -54,8 +54,16 @@ func (s *Server) cleanup() {
 		}
 		// Spent refresh tokens remain recognizable for the lifetime of the family.
 		exec(tx, `DELETE FROM refresh_tokens WHERE family IN (SELECT id FROM families WHERE revoked=1) OR family IN (SELECT family FROM refresh_tokens WHERE spent=0 AND expires_at<=?)`, now)
-		exec(tx, `DELETE FROM families WHERE NOT EXISTS (SELECT 1 FROM refresh_tokens WHERE family=families.id) AND NOT EXISTS (SELECT 1 FROM access_tokens WHERE family=families.id)`)
+		exec(tx, `DELETE FROM families WHERE NOT EXISTS (SELECT 1 FROM refresh_tokens WHERE family=families.id) AND NOT EXISTS (SELECT 1 FROM access_tokens WHERE family=families.id) AND id NOT IN (SELECT family FROM agent_connections)`)
+		for _, table := range []string{"webhook_subs", "webhook_verified"} {
+			exec(tx, `DELETE FROM `+table+` WHERE expires_at<=?`, now)
+		}
 	})
+	s.forgetAgents()
+	if err := s.Machines.Expire(s.now()); err != nil {
+		s.auditPurgeErrors.Add(1)
+		log.Printf("the audit of the machines was not cleaned: %v", err)
+	}
 }
 
 func workerSafe(fn func()) {
@@ -101,12 +109,16 @@ func (s *Server) dueWork(ctx context.Context) (out []work) {
 	for _, id := range s.dueInvites() {
 		out = append(out, work{"invite:" + id, func() { s.deliverInvite(id) }})
 	}
+	out = append(out, s.dueOwnersSync(ctx)...)
 	return append(out, s.dueEvents(ctx)...)
 }
 
 // Work runs until ctx ends, and returns after the work in progress.
 func (s *Server) Work(ctx context.Context) {
 	workerSafe(s.recoverMail)
+	hooks := make(chan struct{})
+	go func() { defer close(hooks); s.runWebhooks(ctx) }()
+	defer func() { <-hooks }()
 	timer := time.NewTimer(s.nextWakeDelay())
 	defer timer.Stop()
 	clean := time.NewTicker(cleanupEvery)

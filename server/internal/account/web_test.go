@@ -33,7 +33,7 @@ func TestWebAssets(t *testing.T) {
 		return w
 	}
 	w := get("/login")
-	pageContains(t, w, `name="color-scheme" content="light dark"`, `href="/assets/site.css?v=5"`, `href="/assets/fila.svg?v=2"`, `srcset="/assets/fila-branca.svg"`)
+	pageContains(t, w, `name="color-scheme" content="light dark"`, `href="/assets/site.css?v=6"`, `href="/assets/fila.svg?v=2"`, `srcset="/assets/fila-branca.svg"`)
 	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") || !strings.Contains(csp, "img-src 'self'") || !strings.Contains(csp, "default-src 'none'") {
 		t.Errorf("unexpected page policy: %s", csp)
 	}

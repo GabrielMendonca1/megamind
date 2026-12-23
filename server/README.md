@@ -55,7 +55,9 @@ From the environment. Nothing but `MEGAMIND_URL` is needed.
 | `DISABLE_PASSWORD_AUTH=true` | No passwords: only codes and links. |
 | `MEGAMIND_MM_RELEASES` | Folder with the mm releases, if not `$MEGAMIND_DATA/mm`. |
 | `MEGAMIND_MM_MIN_VERSION` | Older mm updates itself at once. |
-| `MEGAMIND_BROKER_REDIRECTS` | Callback addresses of the Duet's broker. |
+| `MEGAMIND_OAUTH_REDIRECT_ALLOWLIST` | Personal agents (`/mcp`) connect from any https address or local program, after the person approves on a page that names the domain. Set this to allow only these addresses, separated by commas (`http://localhost:*` for local programs). It is also the default of the companies' own connectors, below. |
+| `MEGAMIND_MCP_URL`, `MEGAMIND_PERSONAL_MCP_URL` | The address of the personal agents and the one of the Mac and WhatsApp, if not `/mcp` and `/pessoal/mcp` here. |
+| `MEGAMIND_VMS_JSON`, `MEGAMIND_VM_OPERATORS_JSON`, `MEGAMIND_OWNERS_SYNC_HOOKS_JSON`, `MEGAMIND_MAC_JSON`, `MEGAMIND_WHATSAPP_JSON` | Optional tools of the personal agents, each also as `…_FILE` (`docs/MACHINES.md`). |
 | `GITHUB_APP_ID`, `_SLUG`, `_CLIENT_ID`, `_PRIVATE_KEY_FILE`, `_CLIENT_SECRET_FILE`, `GITHUB_WEBHOOK_SECRET_FILE` | The GitHub App behind "Conectar GitHub". All six, or the button is hidden. |
 | `ONBOARDING_HOOK_COMPANY`, `_URL`, `_SECRET_FILE` | Tells another system about the invitations of one company, below. |
 
@@ -70,16 +72,15 @@ one company.
 | `PROJECTS_FILE`, `PROJECTS_URL`, `PROJECTS_TOKEN` | A `projects.json` to fill a new company with. An owner can read it again (`POST /api/<slug>/projects/sync`) while the company has no project of its own. |
 | `GITHUB_ORG`, `GITHUB_TOKEN` | Roles in the GitHub organization, maintainers and `STATUS.md` of the projects. |
 | `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_FILE`, `GITHUB_WEBHOOK_SECRET` | A GitHub App of the company's own, without "Conectar GitHub". |
-| `OAUTH_REDIRECT_ALLOWLIST` | Callback addresses of connectors. Default: Claude's. |
+| `OAUTH_REDIRECT_ALLOWLIST` | Callback addresses of connectors that sign in to one company at `/api/<slug>/mcp`. Default: Claude's. |
 | `SPACE_SESSIONS=1` | Space sessions (`docs/space-sessions.md`). |
-| `OPS_V1=1`, `BROKER_OPS_URL`, `BROKER_SERVICE_TOKEN` | The company's machines (`docs/PROJECTS-OPS.md`). |
-| `VM_MEMBERS=1` | Every active member may operate those machines. Without it, only the owners of the GitHub organization and the people listed in the broker. |
+| `OPS_V1=1` | The page of the company's machines (`docs/PROJECTS-OPS.md`). |
+| `VM_MEMBERS=1` | Every active member may operate those machines. Without it, only the owners of the GitHub organization and the people of `MEGAMIND_VM_OPERATORS_JSON`. |
 | `SSH_HOST`, `SSH_GRANTS`, `SSH_GRANT_SECONDS`, `OWNERS_SYNC_TOKEN`, `OWNERS_SYNC_SNAPSHOT_TTL` | SSH access (`docs/access-grants.md`, MAP.md). |
 | `DESKTOP_UPDATES_DIR`, `DESKTOP_PUBLISH_TOKEN` | The update feed of the older desktop app. |
 | `MCP_SERVER_NAME` | The MCP name, if not `<slug>-megamind`. |
 
-`MEGAMIND_SKILLS_DIR` is one folder of skills for every company; without it each
-has its own `skills/`. `MEGAMIND_SECRET_VALUES` adds values that messages may
+`<COMPANY>_SKILLS_DIR` moves the folder of a company's skills, `skills/` in its data; there is none for all of them. `MEGAMIND_SECRET_VALUES` adds values that messages may
 never contain.
 
 ### Onboarding webhook

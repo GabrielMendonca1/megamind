@@ -90,7 +90,7 @@ func toolView(c caller, companies []string, hubListed map[string]bool) view {
 	v := view{schemas: map[string]object{}, companies: companies, hub: map[string]bool{}}
 	for _, d := range catalog {
 		if d.Feature == "attach" {
-			continue // the Duet's file upload: mm never offers it
+			continue // the personal agents' file upload: mm never offers it
 		}
 		company := d.company() && len(companies) > 0 && hubListed[d.Name]
 		if !d.local() && !company {
@@ -173,7 +173,7 @@ func CompanyTools() []object {
 	out := []object{}
 	for _, d := range catalog {
 		if !d.company() || d.Feature == "attach" {
-			continue // a device is never offered the Duet's file upload
+			continue // a device is never offered the personal agents' file upload
 		}
 		schema := cloneObject(d.InputSchema)
 		props, _ := schema["properties"].(map[string]any)

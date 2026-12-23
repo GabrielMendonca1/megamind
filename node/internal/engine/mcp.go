@@ -50,7 +50,7 @@ func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (m
 
 func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) (*HubProxy, error) {
 	switch method {
-	case "initialize", "tools/list", "skills/list", "skills/get", "resources/read":
+	case "initialize", "tools/list":
 		e.mu.Lock()
 		account := e.st.Active
 		e.mu.Unlock()

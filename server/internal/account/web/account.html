@@ -52,15 +52,35 @@
     </details>
     <details aria-label="Sessões pessoais de {{.Email}}" id="pessoal" {{if .Personal}}open{{end}}>
       <summary>{{template "icon" "computer"}}Pessoal
-        <span>{{if .Personal}}{{len .Personal}} {{if eq (len .Personal) 1}}sessão{{else}}sessões{{end}}{{else}}Nenhuma sessão pessoal{{end}}{{if .Duet}} · Duet conectado{{end}}</span>
+        <span>{{if .Personal}}{{len .Personal}} {{if eq (len .Personal) 1}}sessão{{else}}sessões{{end}}{{else}}Nenhuma sessão pessoal{{end}}</span>
       </summary>
-      <p>Sessões dos seus computadores fora de projetos de empresa. Só você (e os conectores que você autorizou) vê e controla.</p>
+      <p>Sessões dos seus computadores fora de projetos de empresa. Só você (e os agentes pessoais que você autorizou) vê e controla.</p>
       {{if .Personal}}
       <ul class="panel">
         {{range .Personal}}
         <li><span class="identity"><strong>{{.Label}}</strong><code>{{.Cwd}}</code></span><span class="status">{{.Harness}} · {{.State}}</span></li>
         {{end}}
       </ul>
+      {{end}}
+    </details>
+    <details aria-label="Agentes pessoais de {{.Email}}" id="agentes" {{if .Agents}}open{{end}}>
+      <summary>{{template "icon" "user"}}Agentes pessoais
+        <span>{{if .Agents}}{{len .Agents}} {{if eq (len .Agents) 1}}conectado{{else}}conectados{{end}}{{else}}Nenhum conectado{{end}}</span>
+      </summary>
+      <p>Seus assistentes (como o Duet do Claude) usam o Megamind como você, por este endereço de conector MCP: <code>{{.MCP}}</code></p>
+      {{if .Agents}}
+      <ul class="panel agents">
+        {{range .Agents}}
+        <li class="invitation">
+          <span class="identity"><strong>{{.Name}}</strong>
+            {{if .Domain}}recebe o acesso em <code>{{.Domain}}</code>{{else}}um programa em um computador seu{{end}}<br>
+            Alcança: {{range $i, $c := .Companies}}{{if $i}}, {{end}}{{$c}}{{end}}{{if .Personal}}{{if .Companies}}, {{end}}suas sessões pessoais{{end}}{{range .Machines}} · {{if eq . "vms"}}máquinas das empresas{{else if eq . "mac"}}seu Mac{{else}}seu WhatsApp{{end}}{{end}}{{if not (or .Companies .Personal .Machines)}}nada agora{{end}}<br>
+            Conectado em {{.Day .Connected}} · usado por último: {{.Day .Used}}</span>
+          <form method="post" action="/app/agents/{{.ID}}/disconnect"><button aria-label="Desconectar {{.Name}}">Desconectar</button></form>
+        </li>
+        {{end}}
+      </ul>
+      <p>O nome é o que o próprio agente informou. Desconecte o que você não reconhece: os outros continuam.</p>
       {{end}}
     </details>
     {{if .Password}}<details id="senha" {{if .PasswordSet}}open{{end}}>

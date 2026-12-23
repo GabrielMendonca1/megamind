@@ -40,8 +40,9 @@ SLUGS = ('arca-test', 'lumen')
 AGENT_DIR = Path(os.environ.get('MEGAMIND_E2E_AGENT_DIR', '/Users/biel/Projects/agent'))
 FAKE_AGENT = '''#!/bin/sh
 out="$MM_E2E_AGENT_OUT/$MEGAMIND_SPAWN_COMMAND$MEGAMIND_OPEN_COMMAND_ID.json"
-printf '{"cwd":"%s","config":"%s","spawn":"%s","open":"%s","home":"%s"}' "$(pwd -P)" "$MEGAMIND_CONFIG" "$MEGAMIND_SPAWN_COMMAND" "$MEGAMIND_OPEN_COMMAND_ID" "$HOME" > "$out.tmp"
+printf '{"cwd":"%s","config":"%s","spawn":"%s","open":"%s","origin":"%s","home":"%s"}' "$(pwd -P)" "$MEGAMIND_CONFIG" "$MEGAMIND_SPAWN_COMMAND" "$MEGAMIND_OPEN_COMMAND_ID" "$MEGAMIND_ORIGIN_SESSION" "$HOME" > "$out.tmp"
 mv "$out.tmp" "$out"
+IFS= read -r prompt && printf '%s' "$prompt" > "$out.prompt"
 exec cat >/dev/null
 '''
 

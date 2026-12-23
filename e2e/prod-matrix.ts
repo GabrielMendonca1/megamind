@@ -1,8 +1,8 @@
 // Production client matrix: every Megamind client against both live hubs.
 //
-//   MEGAMIND_PROD_SMOKE=1 MEGAMIND_BROKER_TOKEN=<OAuth access token> bash e2e/prod-matrix.sh
+//   MEGAMIND_PROD_SMOKE=1 MEGAMIND_AGENT_TOKEN=<OAuth access token> bash e2e/prod-matrix.sh
 //
-// Clients: Duet (OAuth broker), Pi in a project, Pi in a company pane outside
+// Clients: a personal agent (OAuth), Pi in a project, Pi in a company pane outside
 // any project, Pi personal pane, Claude Code (megamind MCP with the v7 hook
 // state), Megamind Desktop accept route. Every message goes to @gabriel or to
 // a synthetic session of the token owner; the script refuses another identity.
@@ -27,8 +27,8 @@ assert(process.env.MEGAMIND_PROD_SMOKE === '1', 'matrix is disabled');
 const only = (process.env.MATRIX_COMPANIES ?? 'arca,omni').split(',') as Tenant[];
 const agentDir = process.env.MEGAMIND_E2E_AGENT_DIR ?? '/Users/biel/Projects/agent';
 const arcaDir = process.env.MEGAMIND_E2E_ARCA_DIR ?? '/Users/biel/ARCA/arca';
-const brokerURL = process.env.MEGAMIND_BROKER_URL ?? 'https://mainframe.ogtecnologia.com.br/megamind/mcp';
-const brokerToken = process.env.MEGAMIND_BROKER_TOKEN ?? '';
+const agentURL = process.env.MEGAMIND_AGENT_URL ?? 'https://mainframe.ogtecnologia.com.br/megamind/mcp';
+const agentToken = process.env.MEGAMIND_AGENT_TOKEN ?? '';
 const run = `mx-${uuid().slice(0, 6)}`;
 const root = mkdtempSync(join(tmpdir(), 'megamind-matrix-'));
 let serial = 0;
@@ -222,7 +222,7 @@ class ClaudeCode {
   }
 }
 
-// Duet: the claude.ai connector calls the broker with its OAuth token. The
+// Duet: the claude.ai connector calls the server with its OAuth token. The
 // hub limits each device to 120 MCP calls a minute; wait out that limit.
 async function duet(name: string, args: object): Promise<string> {
   for (let attempt = 0; ; attempt++) {
@@ -232,7 +232,7 @@ async function duet(name: string, args: object): Promise<string> {
   }
 }
 async function duetOnce(name: string, args: object) {
-  const r = await fetch(brokerURL, { method: 'POST', signal: AbortSignal.timeout(30_000), headers: { Authorization: `Bearer ${brokerToken}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+  const r = await fetch(agentURL, { method: 'POST', signal: AbortSignal.timeout(30_000), headers: { Authorization: `Bearer ${agentToken}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
   const j = json(await r.text());
   if (!r.ok || !j?.result) return `Error: HTTP ${r.status} ${JSON.stringify(j?.error ?? '')}`;
@@ -321,10 +321,10 @@ try {
       ok(await R.tool('megamind_task', { op: 'done', id: row.id, revision: row.revision, result: `${run} done` }), 'done');
     });
 
-    // Duet over the OAuth broker.
+    // Duet as a personal agent.
     const duetSession = uuid();
     const D = 'duet';
-    if (!brokerToken) rows.push({ client: D, op: '*', company: tenant, result: 'fail', detail: 'MEGAMIND_BROKER_TOKEN not set' });
+    if (!agentToken) rows.push({ client: D, op: '*', company: tenant, result: 'fail', detail: 'MEGAMIND_AGENT_TOKEN not set' });
     else {
       const e = { empresas: [tenant] };
       // Duet registers its own session first and sends from it.
@@ -404,7 +404,7 @@ try {
     for (const view of ['inbox', 'rooms'] as const) await cell(S_, `read ${view}`, tenant, async () => { ok(await S.tool('megamind_read', { ...c, view }), view); });
     await cell(S_, 'read board (room)', tenant, async () => { ok(await S.tool('megamind_read', { ...c, view: 'board', id: C.room }), 'board'); });
     await cell(S_, 'send to person', tenant, () => { const key = mark('personal-person'); R.model.plan(key); return personSend(() => S.tool('megamind_send', { ...c, to: PERSON, body: key }), () => delivered(key)); });
-    if (brokerToken) {
+    if (agentToken) {
       // Issue: a personal pane answering a request by the id shown in the app.
       const key = mark('personal-reply');
       R.model.plan(key);

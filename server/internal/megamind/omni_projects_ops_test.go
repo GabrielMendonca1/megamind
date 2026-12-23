@@ -3,8 +3,6 @@
 package megamind_test
 
 import (
-	"bufio"
-	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
@@ -13,7 +11,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,7 +23,6 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/henrygd/beszel/internal/megamind"
-	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
@@ -39,34 +35,30 @@ func TestCompanyOpsCreatorManual(t *testing.T) {
 	view := omniJSON(t, a.request("GET", path, a.token, nil), 200)
 	require.Contains(t, view["manual"], "# Deploy")
 	require.Contains(t, view["manual"], "detached")
-	t.Setenv("MEGAMIND_BROKER_SERVICE_TOKEN", "fake-broker-service-credential")
-	event := map[string]string{"event_id": "fake-durable-event-id", "user": a.user.Id, "vm": "omni:app", "preview": "deploy", "hmac": strings.Repeat("a", 64), "created": "2026-12-02T00:00:00Z"}
+	at := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	start := megamind.MachineCommand{ID: "fixture-start-event", Execution: "fixture-start-event", User: a.user.Id, Machine: "omni:app",
+		Command: "printf '%s' fixture", Preview: "printf", HMAC: strings.Repeat("a", 64), Started: at}
 	for range 2 {
-		omniJSON(t, a.request("POST", "/api/omni/broker/activity", "fake-broker-service-credential", event), 200)
+		require.NoError(t, a.app.RecordCommand(start))
 	}
 	history := a.request("GET", path+"/activity", a.token, nil)
 	require.Equal(t, 200, history.Code)
 	var entries []map[string]string
 	require.NoError(t, json.Unmarshal(history.Body.Bytes(), &entries))
 	require.Len(t, entries, 1)
-	require.Equal(t, "deploy", entries[0]["preview"])
-	start := map[string]any{"event_id": "fixture-start-event", "execution_id": "fixture-start-event", "company": "omni", "phase": "start", "user": a.user.Id, "vm": "omni:app", "command": "printf '%s' fixture", "preview": "printf", "hmac": strings.Repeat("a", 64), "created": "2026-12-02T00:00:00Z"}
-	const activity = "/api/omni/broker/activity"
-	const service = "fake-broker-service-credential"
+	require.Equal(t, "printf", entries[0]["preview"])
+	code := 7
+	finish := start
+	finish.ID, finish.Ended, finish.ExitCode = "fixture-finish-event", at.Add(time.Second), &code
 	for range 2 {
-		omniJSON(t, a.request("POST", activity, service, start), 200)
-	}
-	finish := maps.Clone(start)
-	finish["event_id"], finish["phase"], finish["ended"], finish["exit_code"] = "fixture-finish-event", "finish", "2026-12-02T00:00:01Z", 7
-	for range 2 {
-		omniJSON(t, a.request("POST", activity, service, finish), 200)
+		require.NoError(t, a.app.RecordCommand(finish))
 	}
 	var count, exit int
 	var command string
 	require.NoError(t, a.app.DB().NewQuery(`SELECT count(*) FROM mm_ops_exec_audit`).Row(&count))
 	require.Equal(t, 2, count)
 	require.NoError(t, a.app.DB().NewQuery(`SELECT command,exit_code FROM mm_ops_exec_audit WHERE phase='finish'`).Row(&command, &exit))
-	require.Equal(t, start["command"], command)
+	require.Equal(t, start.Command, command)
 	require.Equal(t, 7, exit)
 	_, err := a.app.DB().NewQuery(`UPDATE mm_ops_exec_audit SET command='changed'`).Execute()
 	require.Error(t, err)
@@ -208,63 +200,6 @@ func TestCompanyProjectsWebhookAndCreator(t *testing.T) {
 	phase.Store(3)
 	omniJSON(t, hook("acme", true), 200)
 	require.True(t, get("github-acme-2").GetBool("hidden"))
-}
-
-func TestCompanyOpsRemovalSSEAndResume(t *testing.T) {
-	a := newOmniTestAPI(t)
-	const token = "test-service-token-not-a-real-secret"
-	t.Setenv("MEGAMIND_BROKER_SERVICE_TOKEN", token)
-	member, err := beszelTests.CreateUser(a.app, "p3@example.com", "")
-	require.NoError(t, err)
-	route := "/api/omni/broker/"
-	omniJSON(t, a.request("POST", route+"check", "wrong", map[string]string{"user": member.Id}), 401)
-	view := omniJSON(t, a.request("POST", route+"check", token, map[string]string{"user": member.Id}), 200)
-	require.Equal(t, map[string]any{"active": true, "rev": float64(1)}, view)
-	srv := httptest.NewTLSServer(a.mux)
-	defer srv.Close()
-	open := func(last string) *http.Response {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		t.Cleanup(cancel)
-		req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+route+"events", nil)
-		require.NoError(t, err)
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Last-Event-ID", last)
-		resp, err := srv.Client().Do(req)
-		require.NoError(t, err)
-		require.Equal(t, 200, resp.StatusCode)
-		return resp
-	}
-	first := open("")
-	defer first.Body.Close()
-	scan := bufio.NewScanner(first.Body)
-	require.True(t, scan.Scan())
-	require.Equal(t, "event: ready", scan.Text())
-	setMember(t, a, member, "creator", false)
-	event := func(scan *bufio.Scanner, rev int) string {
-		var id string
-		for scan.Scan() {
-			if s, ok := strings.CutPrefix(scan.Text(), "id: "); ok {
-				id = s
-				continue
-			}
-			if strings.HasPrefix(scan.Text(), "data: {") && strings.Contains(scan.Text(), "rev") {
-				require.JSONEq(t, fmt.Sprintf(`{"user":%q,"rev":%d}`, member.Id, rev), strings.TrimPrefix(scan.Text(), "data: "))
-				require.NotEmpty(t, id)
-				return id
-			}
-		}
-		t.Fatalf("member_removed missing: %v", scan.Err())
-		return ""
-	}
-	last := event(scan, 2)
-	first.Body.Close()
-	setMember(t, a, member, "creator", true)
-	setMember(t, a, member, "creator", false)
-	next := open(last)
-	defer next.Body.Close()
-	require.NotEqual(t, last, event(bufio.NewScanner(next.Body), 4))
-	view = omniJSON(t, a.request("POST", route+"check", token, map[string]string{"user": member.Id}), 200)
-	require.Equal(t, map[string]any{"active": false, "rev": float64(4)}, view)
 }
 
 // Optional comparison against the operator's real, local catalogs. The

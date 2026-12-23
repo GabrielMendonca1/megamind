@@ -77,7 +77,6 @@ mm login https://megamind.acme.com
 | `server/` | The server (Go + PocketBase/SQLite): accounts, sign-in, invites, and each company's messages, sessions, Spaces, projects, MCP and SSE. See [`server/README.md`](server/README.md) and the design, [`docs/one-server.md`](docs/one-server.md). |
 | `node/` | `mm` local daemon & CLI (Go): OS keychain, live connections to each company, loopback API (`/v1/*`), local MCP server (`list_spaces`, `space_read`, `list_sessions`), Amendment 10 live deliveries. See [`node/README.md`](node/README.md). |
 | `contract/` | Executable HTTP/MCP contract, JSON Schemas, deprecation policy, and contract tests against the real server (`bash contract/run.sh`). |
-| `broker/` | Optional audited remote execution broker (`vm_exec`). |
 | `deploy/selfhost/` | Docker Compose for one server: Megamind and Caddy. |
 | `website/` | Our public website, not part of the product: pages, installers, Desktop downloads. |
 | `docs/` | Open-Core charter ([`docs/open-core.md`](docs/open-core.md)), commercial module interface ([`docs/commercial-modules.md`](docs/commercial-modules.md)), architecture, and protocol specs. |

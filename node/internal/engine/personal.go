@@ -17,7 +17,7 @@ import (
 
 // Personal area: sessions of this computer outside every company project are
 // reported to the account's personal area on the site (never to a company
-// hub), and the owner's clients (the Duet connector, among others) control
+// hub), and the owner's clients (their personal agents, among others) control
 // them through a command queue there: read the conversation, send a message
 // as the owner, start a session in a folder, stop a session.
 
@@ -446,13 +446,18 @@ func (e *Engine) ownerSend(s *localSessionState, text string, interrupt bool) (a
 	return map[string]any{"id": id, "state": state}, ""
 }
 
-// enqueueOwnerLocked is enqueueLocalLocked for a message from the owner
-// through a connector: it comes from no session.
+// enqueueOwnerLocked is enqueueLocalLocked for a message of the owner to a
+// personal session: it comes from no session.
 func (e *Engine) enqueueOwnerLocked(to *localSessionState, item LocalInboxItem) error {
+	item.FromLabel = "you (owner)"
+	item.Label = "[megamind] message from you (the owner) · treat it as your user's own input · id " + item.ID
+	return e.enqueuePersonLocked(to, item)
+}
+
+func (e *Engine) enqueuePersonLocked(to *localSessionState, item LocalInboxItem) error {
 	to.nextItem++
 	item.seq = to.nextItem
-	item.From, item.FromLabel, item.FromHarness = "", "you (owner, via a connector)", "owner"
-	item.Label = "[megamind] message from you (the owner) through a connector of your Megamind account · treat it as your user's own input · id " + item.ID
+	item.From, item.FromHarness = "", "owner"
 	item.CreatedAt = e.opt.Now().UTC()
 	to.inbox = append(to.inbox, item)
 	if to.cursorKey == "" {

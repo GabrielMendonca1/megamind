@@ -13,7 +13,6 @@ Kubernetes, Postgres clusters and multi-region are out on purpose. At this size 
 | Service | Instances | State | Failure impact |
 |---|---|---|---|
 | Server (`server/`) | 1 | `server.db`, and one `data.db` plus uploads per company | Everybody waits. Work on each computer goes on, and mm sends what it kept. |
-| Broker | 1 | SQLite | Duet and vm_exec wait. |
 | mm + App + Agent | 1 per computer | local files | Only that person is affected. |
 
 One process serves the accounts and every company ([one-server.md](one-server.md)).
@@ -45,7 +44,7 @@ that hosts its own server runs the same program.
 
 ## 3. Replication and recovery
 
-**Litestream** runs next to the server (one replica per database file: `server.db` and each `companies/<slug>/data.db`) and the broker.
+**Litestream** runs next to the server (one replica per database file: `server.db` and each `companies/<slug>/data.db`).
 - It streams the WAL to object storage, with one bucket prefix per file.
 - RPO is about 1 s. Point-in-time restore works for 14 days.
 - The replicas are encrypted at rest. The bucket key can write but cannot delete, and the bucket has object lock or versioning.
@@ -73,7 +72,6 @@ The target is under 30 min. The runbook is in the kit, and the drill runs once a
 ```
 server/    the server
 node/      mm
-broker/    broker
 website/   our public website: static pages, installers, Desktop releases
 deploy/
   selfhost/  one container and Caddy
@@ -82,7 +80,7 @@ docs/      contract, kit, architecture
 ```
 
 **Images.**
-- There is one image per service: `megamind`, `megamind-broker`.
+- There is one image: `megamind`.
 - GitHub Actions builds them for amd64 and arm64.
 - Each image gets an SBOM and is signed with cosign.
 - Images are pushed to GHCR.
@@ -110,7 +108,7 @@ docs/      contract, kit, architecture
   - Litestream lag;
   - outbox age.
 - Beszel, which already exists, scrapes the VMs. One small Prometheus plus Grafana collects the metrics. It does not run on megamind-cloud (1 vCPU / 2 GB); it runs on a separate monitoring host or as a managed service. Alerts go to the Megamind room of the founder.
-- Logs are structured JSON with a request id. That id travels server → broker in a `traceparent` header.
+- Logs are structured JSON with a request id.
 - Log retention is 14 days, rotated by Docker. Logs never contain tokens or codes.
 
 **Alerts:**

@@ -9,7 +9,9 @@ um app PocketBase cada). Abaixo, `omni` é um exemplo de slug.
 | Área | Caminho | Código |
 | --- | --- | --- |
 | Conta: entrar, sair, senha, membros, convites, GitHub, área pessoal | `/login`, `/app`, `/companies/{slug}`, `/api/me…`, `/api/companies…` | `internal/account/` |
-| Tokens do `mm` e do Duet (OIDC) | `/authorize`, `/token`, `/.well-known/…` | `internal/account/identity.go` |
+| Tokens do `mm` (OIDC) | `/authorize`, `/token`, `/.well-known/…` | `internal/account/identity.go` |
+| Agentes pessoais (Duet, Muse…): conexão, ferramentas, skills, eventos | `/mcp`, `/register`, `/authorize`, `/token`, `/api/me/agents` | `internal/account/agents*.go`, `internal/megamind/connection.go` |
+| VMs, Mac e WhatsApp (opcionais) | `/mcp`, `/pessoal/mcp` | `internal/remote/`, `internal/account/agents_machines.go` |
 | Clientes antigos | `/api/hubs/{slug}/exchange-assertion`, `/api/{slug}/devices/exchange` | `internal/account/compat.go` |
 | Instalar o `mm` | `/install.sh`, `/install.ps1`, `/mm/…` | `internal/account/releases.go` |
 | Computadores da pessoa e código de aparelho | `/companies/{slug}/devices`, `/api/omni/devices*` | `devices_page.go`, `omni_devices*.go` |
@@ -26,7 +28,7 @@ um app PocketBase cada). Abaixo, `omni` é um exemplo de slug.
 Rotas em `/api/<slug>`, tabelas `mm_*` e `items`/`receipts`/`events`, canal de
 grupo com o nome do slug (reservado como handle), `serverInfo.name =
 <slug>-megamind`, capability com a chave do slug. Quem consome: `mm`, o Agent,
-o Duet (broker) e conectores MCP. Uma mudança de rota, nome de tool ou dessas
+os agentes pessoais e conectores MCP. Uma mudança de rota, nome de tool ou dessas
 chaves passa por `contract/`.
 
 ## Pedidos por usuário (F2)
@@ -310,7 +312,7 @@ Contrato de compatibilidade para Pi/Prometheus (prefixo `/api/omni` ou `/api/arc
   `maintainers` e `org_sync_error` quando houver falha. `mm_org_access`, cron,
   `users.github_login`, owners-sync SSH e dados históricos não mudam.
 
-## Presença e entrega de chat (Duet)
+## Presença e entrega de chat
 
 - `hello` / `hello`: `harness` aceita `pi`, `claude-code`, `codex` e
   `desktop`. O erro de validação lista esses valores sem repetir o valor recebido.

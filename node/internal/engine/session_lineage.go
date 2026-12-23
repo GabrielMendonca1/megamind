@@ -56,6 +56,7 @@ type ClosedSession struct {
 type pendingTask struct {
 	account, company, origin, text, title string
 	ownerInput                            bool
+	ownerName                             string
 	until                                 time.Time
 }
 
@@ -203,7 +204,7 @@ func (e *Engine) rememberTask(l Launch) {
 	if len(e.sessions.tasks) < maxLocalSessions {
 		e.sessions.tasks[l.CommandID] = pendingTask{
 			account: l.Account, company: l.Company, origin: l.OriginSession,
-			text: text, title: oneLine(l.Title, 80), ownerInput: l.OwnerInput, until: now.Add(30 * time.Minute),
+			text: text, title: oneLine(l.Title, 80), ownerInput: l.OwnerInput, ownerName: l.OwnerName, until: now.Add(30 * time.Minute),
 		}
 	}
 }
@@ -234,6 +235,16 @@ func (e *Engine) takeTaskLocked(s *localSessionState) {
 	if t.ownerInput && t.company == "" && t.origin == "" && s.company == "" {
 		if err := e.enqueueOwnerLocked(s, LocalInboxItem{ID: rand.Text(), Body: t.text}); err != nil {
 			e.logf("mm: session %s personal prompt: %v", s.in.ID, err)
+		}
+		return
+	}
+	// The owner opened this company session through their own agent, and the
+	// server says so: it reads like any message they send to it.
+	if t.ownerName != "" && t.company != "" && t.company == s.company {
+		item := LocalInboxItem{ID: rand.Text(), Body: t.text, FromLabel: t.ownerName}
+		item.Label, _, _ = labels.Hub(map[string]any{"kind": "message", "id": item.ID, "author_kind": "person", "author_name": t.ownerName, "project_id": s.project}, s.company)
+		if err := e.enqueuePersonLocked(s, item); err != nil {
+			e.logf("mm: session %s owner prompt: %v", s.in.ID, err)
 		}
 		return
 	}

@@ -589,6 +589,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 		}
 	})
 	devices := newOmniDevices()
+	c.devices = devices
 	events := newOmniEvents()
 	c.events = events
 	events.bind(se.App)

@@ -48,16 +48,16 @@ func TestAccountStates(t *testing.T) {
 	}
 }
 
-// Signed out, the Duet is not asked: it waits for the account.
-func TestDuetWaitsForTheAccount(t *testing.T) {
+// Signed out, the agents are not asked for: they wait for the account.
+func TestAgentsWaitForTheAccount(t *testing.T) {
 	integrationHome(t)
 	a := accountBlock{State: "signed_out"}
 	env := newIntegrationEnv(mustLayout(t), &a)
-	it := duetItem(env)
+	it := agentItems(agentList(env))[0]
 	if it.State != "unavailable" || len(it.Actions) != 0 || !strings.Contains(it.Summary, "mm login") {
 		t.Fatalf("%+v", it)
 	}
-	if _, _, err := duetConnect(env, connectOptions{}); err == nil {
+	if _, _, err := agentConnect(env, "duet", connectOptions{}); err == nil {
 		t.Fatal("connect without account")
 	}
 }

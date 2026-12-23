@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Owner close: the session's owner (the Desktop's close, the Duet through a
+// Owner close: the session's owner (the Desktop's close, a personal agent through a
 // company hub or the personal area) asks mm to end one of their sessions.
 // It closes for real, whoever opened the session and wherever it runs:
 //

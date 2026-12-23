@@ -6,7 +6,7 @@ services, real accounts, or credentials are required. Expect a pass/fail table
 and a nonzero exit if an assertion fails.
 
 The runner builds and launches one real server with three companies
-(`arca-test`, `omni-test`, `lumen`) and the real broker, each on a random
+(`arca-test`, `omni-test`, `lumen`) on a random
 loopback port behind a small TLS proxy, with temporary storage that it removes
 at the end. It runs the server's real mailer against a local STARTTLS sink,
 makes companies with the operator's command line, signs people in with codes
@@ -24,8 +24,10 @@ DNS. No source file, system trust setting or production check changes.
 empty data folder, one command that makes the company and its owner, who signs
 in without e-mail; a second person invited; mm installed on both computers by
 the real installer; both signed in by the server's address; a message and a
-question each way; a restart that loses nothing; an update of both. Every request
-to another machine is refused and written down, and one fails the test.
+question each way; two different personal agents of the owner, which speak as her,
+read a skill, receive an event, and are disconnected one by one; a restart that
+loses nothing; an update of both; a member who leaves. Every request to another
+machine is refused and written down, and one fails the test.
 
 The team is of a fork: `github.py` changes `node/release/` in a copy, with a new
 key, and answers as GitHub does for releases: `latest` redirects to the version,
@@ -54,9 +56,8 @@ test "$first_status" -eq 0 && test "$second_status" -eq 0
   routing, spawn binding, and member revocation. P4 first sees no company,
   then gets Lumen on the same login. No app UI, real Windows filesystem,
   external VM, direct SSH, or Claude client is launched.
-- P3 links ARCA to the real broker through OAuth. The broker uses the real
-  membership checks and removal event stream. The loopback SSH fixture reuses
-  the broker's test SSH helper with pinned keys and runs only fixed test
+- P3 connects a personal agent through OAuth, with the machines. The loopback SSH
+  fixture reuses the test SSH helper of `server/internal/remote` with pinned keys and runs only fixed test
   payloads, without sudo. It drains the shell output locally before forwarding
   it: closing the SSH lease must not also give the fixture's Bash a broken pipe
   while it reports the killed child. The runner waits for a nonempty exit
@@ -70,7 +71,7 @@ test "$first_status" -eq 0 && test "$second_status" -eq 0
 
 ## mm client daemon
 
-`e2e/directory/mm.sh` reuses this harness. It runs the server with `arca-test` and `lumen` (no broker), and drives the real `node/` binary `mm`. It builds `mm` with the same temporary TLS root overlay, and `MEGAMIND_VAULT=file` keeps the OS keychain untouched.
+`e2e/directory/mm.sh` reuses this harness. It runs the server with `arca-test` and `lumen`, and drives the real `node/` binary `mm`. It builds `mm` with the same temporary TLS root overlay, and `MEGAMIND_VAULT=file` keeps the OS keychain untouched.
 
 It covers the following:
 
@@ -90,9 +91,9 @@ Logout revokes the device through `devices/self/revoke` (contract §6): the bear
 
 `e2e/directory/guarantees.sh` reuses this harness to pin what the owner needs
 from Megamind, black box, offline: the real server with two companies
-(`arca-test`, `lumen`), the real broker (Duet) and three real `mm` daemons, one per person
+(`arca-test`, `lumen`) and three real `mm` daemons, one per person
 (Alice, Bob, Carol; separate `HOME` and `MEGAMIND_HOME`), driven only through
-`mm`'s local API and MCP, the broker's MCP and the company's HTTP.
+`mm`'s local API and MCP, the MCP address of the personal agents and the company's HTTP.
 `MM_G_ONLY=G1,G3` selects guarantees.
 
 | Id | Guarantee |
@@ -101,7 +102,7 @@ from Megamind, black box, offline: the real server with two companies
 | G2 | Cross-person: `@bob` with a project reaches one live Bob session of that project, once; the reply reaches the asking session. |
 | G3 | Dead target: where items for an ended session go (thread reply, ask answer, session UUID with and without heir). |
 | G4 | Isolation: Alice's personal sessions, another company's member, a readonly member. |
-| G5 | Acting as me: Alice's Duet sees her company and personal sessions, speaks as her, cannot touch Bob's. |
+| G5 | Acting as me: Alice's agent sees her company and personal sessions, speaks as her, cannot touch Bob's. |
 | G6 | Answering a question with a result takes one call. |
 
 A product gap is reported as `XFAIL` with its file:line and does not fail

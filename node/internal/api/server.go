@@ -212,20 +212,31 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, e.Status())
 	})
-	m.HandleFunc("GET /v1/integrations/duet", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("GET /v1/integrations/agents", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
-		writeJSON(w, 200, e.DuetStatus(ctx))
-	})
-	m.HandleFunc("DELETE /v1/integrations/duet", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		st, err := e.DuetDisconnect(ctx)
-		out := map[string]any{"status": st}
+		out, err := e.Agents(ctx)
 		if err != nil {
-			out["error"] = err.Error()
+			if remote.HTTPStatus(err) == http.StatusNotFound {
+				err = errors.New("the server is older than this mm")
+			}
+			fail(w, 502, "agents_unavailable", err)
+			return
 		}
 		writeJSON(w, 200, out)
+	})
+	m.HandleFunc("DELETE /v1/integrations/agents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		if err := e.AgentDisconnect(ctx, r.PathValue("id")); err != nil {
+			status := 502
+			if remote.HTTPStatus(err) == http.StatusNotFound {
+				status = 404
+			}
+			fail(w, status, "agent_not_disconnected", err)
+			return
+		}
+		w.WriteHeader(204)
 	})
 	mcpServer := &mcp.Server{
 		Local: mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
@@ -239,6 +250,7 @@ func (s *Server) Handler() http.Handler {
 			return slugs
 		},
 		Hub:       e.MCPHub,
+		Skills:    e.Skills,
 		Audit:     e.Audit,
 		AliasFile: AliasFile(s.Layout),
 	}

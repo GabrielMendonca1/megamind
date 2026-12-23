@@ -4,8 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -17,44 +15,13 @@ import (
 
 // Personal area: the sessions of an account's computers that belong to no
 // company. It is a category of its own, isolated per account: only the
-// account's own credentials (mm, or a connector the account authorized, such
-// as the Duet broker) can list or control them. No company sees it.
+// account's own mm and the personal agents it approved (agents_personal.go)
+// can list or control them. No company sees it.
 //
 // mm reports a snapshot per computer (device) and takes commands from a
 // queue; the owner's clients queue commands (read, send, start, stop) and
 // wait for the result. The site stores no conversation: a read result lives
 // only until it is fetched or expires.
-
-// brokerClient is the OAuth client of the Megamind broker (Duet connector).
-// Its redirects come from MEGAMIND_BROKER_REDIRECTS; without them it is off.
-const brokerClient = "megamind-broker"
-
-// ParseRedirects reads MEGAMIND_BROKER_REDIRECTS: exact https URLs.
-func ParseRedirects(list string) (map[string]bool, error) {
-	out := map[string]bool{}
-	for _, raw := range strings.Split(list, ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		if !strings.HasPrefix(raw, "https://") || strings.ContainsAny(raw, "?#") {
-			return nil, errors.New("MEGAMIND_BROKER_REDIRECTS: use exact https URLs without query or fragment")
-		}
-		out[raw] = true
-	}
-	return out, nil
-}
-
-func (s *Server) knownClient(client string) bool {
-	return client == appClient || (client == brokerClient && len(s.BrokerRedirects) > 0)
-}
-
-func clientLabel(client string) string {
-	if client == brokerClient {
-		return "Duet (Megamind broker): suas sessões pessoais"
-	}
-	return client
-}
 
 const (
 	personalOnline      = 150 // seconds since the last report
@@ -126,21 +93,6 @@ func (b *personalBus) wake(key string) {
 
 func deviceKey(account, device string) string { return "device\x00" + account + "\x00" + device }
 func commandKey(id string) string             { return "command\x00" + id }
-
-// personalBearer accepts the account's own app (mm, Desktop) and, for the
-// owner routes, the broker connector the account authorized.
-func (s *Server) personalBearer(r *http.Request, broker bool) principal {
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	var p principal
-	clients := []any{appClient, appClient}
-	if broker && len(s.BrokerRedirects) > 0 {
-		clients[1] = brokerClient
-	}
-	if !ok || !tokenChars.MatchString(token) || !scan(s.readDB.QueryRow(`SELECT a.id,a.email,a.name,f.client FROM access_tokens t JOIN families f ON t.family=f.id JOIN accounts a ON a.id=f.account WHERE t.hash=? AND t.expires_at>? AND f.revoked=0 AND f.client IN (?,?)`, append([]any{hash(token), s.unix()}, clients...)...), &p.ID, &p.Email, &p.Name, &p.Client) {
-		fail(401, "invalid_token", "A valid site access token is required")
-	}
-	return p
-}
 
 type personalSession struct {
 	Device   string `json:"device"`
@@ -230,40 +182,10 @@ func (s *Server) personalRoutes(m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/me/personal/devices/{device}", s.personalForget)
 	m.HandleFunc("GET /api/me/personal/devices/{device}/commands", s.personalTake)
 	m.HandleFunc("POST /api/me/personal/commands/{id}/result", s.personalResult)
-	// Owner side (mm, Desktop, Duet broker): list and control.
+	// Owner side (mm, Desktop): list and control.
 	m.HandleFunc("GET /api/me/personal", s.personalList)
-	m.HandleFunc("GET /api/me/personal/events", s.personalEvents)
 	m.HandleFunc("POST /api/me/personal/commands", s.personalQueue)
 	m.HandleFunc("GET /api/me/personal/commands/{id}", s.personalShow)
-	// The account's link with the Duet (broker): state and disconnect. Only the
-	// account's own app manages it; the broker cannot.
-	m.HandleFunc("GET /api/me/personal/duet", s.personalDuet)
-	m.HandleFunc("DELETE /api/me/personal/duet", s.personalDuetDisconnect)
-}
-
-// duetConnected reports a live broker login of the account (a refresh token
-// it can still use).
-func (s *Server) duetConnected(q queryer, account string) bool {
-	return count(q, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, account, brokerClient, s.unix()) == 1
-}
-
-func (s *Server) personalDuet(w http.ResponseWriter, r *http.Request) {
-	defer admit(s.requestSlots)()
-	p := s.personalBearer(r, false)
-	respond(w, 200, map[string]any{"connected": s.duetConnected(s.readDB, p.ID)})
-}
-
-// personalDuetDisconnect revokes every broker login of the account: the
-// Duet stops reaching the personal area at once (access tokens included).
-func (s *Server) personalDuetDisconnect(w http.ResponseWriter, r *http.Request) {
-	defer admit(s.requestSlots)()
-	p := s.personalBearer(r, false)
-	var revoked int64
-	s.writeRequest(r.Context(), func(tx *sql.Tx) {
-		revoked = exec(tx, `UPDATE families SET revoked=1 WHERE account=? AND client=? AND revoked=0`, p.ID, brokerClient)
-	})
-	log.Printf("personal: duet disconnected account=%s families=%d", p.ID, revoked)
-	w.WriteHeader(204)
 }
 
 // personalPath reports routes that manage their own request slot because
@@ -272,7 +194,7 @@ func personalPath(path string) bool { return strings.HasPrefix(path, "/api/me/pe
 
 func (s *Server) personalReport(w http.ResponseWriter, r *http.Request) {
 	defer admit(s.requestSlots)()
-	p := s.personalBearer(r, false)
+	p := s.bearer(r)
 	device := r.PathValue("device")
 	var in struct {
 		Label    string            `json:"label"`
@@ -320,7 +242,7 @@ func (s *Server) personalReport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) personalForget(w http.ResponseWriter, r *http.Request) {
 	defer admit(s.requestSlots)()
-	p := s.personalBearer(r, false)
+	p := s.bearer(r)
 	device := r.PathValue("device")
 	if !personalDeviceID.MatchString(device) {
 		fail(400, "invalid_request", "Invalid device")
@@ -338,7 +260,7 @@ func (s *Server) personalExpire(tx *sql.Tx, now int64) {
 }
 
 func (s *Server) personalTake(w http.ResponseWriter, r *http.Request) {
-	p := func() principal { defer admit(s.requestSlots)(); return s.personalBearer(r, false) }()
+	p := func() principal { defer admit(s.requestSlots)(); return s.bearer(r) }()
 	device := r.PathValue("device")
 	if !personalDeviceID.MatchString(device) {
 		fail(400, "invalid_request", "Invalid device")
@@ -375,7 +297,7 @@ func (s *Server) personalTake(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) personalResult(w http.ResponseWriter, r *http.Request) {
 	defer admit(s.requestSlots)()
-	p := s.personalBearer(r, false)
+	p := s.bearer(r)
 	id := r.PathValue("id")
 	var in struct {
 		OK     bool            `json:"ok"`
@@ -429,79 +351,86 @@ func (s *Server) personalSnapshot(q queryer, account string) ([]personalDevice, 
 
 func (s *Server) personalList(w http.ResponseWriter, r *http.Request) {
 	defer admit(s.requestSlots)()
-	p := s.personalBearer(r, true)
+	p := s.bearer(r)
 	var devices []personalDevice
 	var sessions []personalSession
 	s.read(func(tx *sql.Tx) { devices, sessions = s.personalSnapshot(tx, p.ID) })
 	respond(w, 200, map[string]any{"devices": devices, "sessions": sessions})
 }
 
+type personalRequest struct {
+	Kind    string          `json:"kind"`
+	Device  string          `json:"device"`
+	Session string          `json:"session_id"`
+	Args    json.RawMessage `json:"args"`
+}
+
 func (s *Server) personalQueue(w http.ResponseWriter, r *http.Request) {
-	var p principal
 	var id string
-	func() {
+	p := func() principal {
 		defer admit(s.requestSlots)()
-		p = s.personalBearer(r, true)
-		var in struct {
-			Kind    string          `json:"kind"`
-			Device  string          `json:"device"`
-			Session string          `json:"session_id"`
-			Args    json.RawMessage `json:"args"`
-		}
+		p := s.bearer(r)
+		var in personalRequest
 		decode(r, &in)
-		in.Session = strings.ToLower(in.Session)
-		if len(in.Args) == 0 {
-			in.Args = json.RawMessage("{}")
-		}
-		var args map[string]any
-		if !personalKinds[in.Kind] || len(in.Args) > personalMaxArgs || json.Unmarshal(in.Args, &args) != nil || args == nil ||
-			(in.Session != "" && !personalSessionID.MatchString(in.Session)) || (in.Device != "" && !personalDeviceID.MatchString(in.Device)) ||
-			(!personalDeviceKinds[in.Kind] && in.Session == "") || (personalDeviceKinds[in.Kind] && in.Kind != "start" && in.Session != "") {
-			fail(400, "invalid_request", "Invalid personal command")
-		}
-		now := s.unix()
-		id = secret(32)
-		s.writeRequest(r.Context(), func(tx *sql.Tx) {
-			s.personalExpire(tx, now)
-			device := in.Device
-			if in.Session != "" {
-				var owner string
-				if !scan(tx.QueryRow(`SELECT device FROM personal_sessions WHERE account=? AND session=?`, p.ID, in.Session), &owner) || (device != "" && device != owner) {
-					fail(404, "unknown_session", "No personal session of yours matches")
-				}
-				device = owner
-			}
-			if device == "" {
-				// Start without a computer: the only one online.
-				var online []string
-				rows(tx, func(rs *sql.Rows) { var d string; must(rs.Scan(&d)); online = append(online, d) },
-					`SELECT device FROM personal_devices WHERE account=? AND seen_at>? ORDER BY seen_at DESC`, p.ID, now-personalOnline)
-				if len(online) != 1 {
-					fail(409, "device_required", "Choose the computer (device) for the new session")
-				}
-				device = online[0]
-			}
-			var seen int64
-			if !scan(tx.QueryRow(`SELECT seen_at FROM personal_devices WHERE account=? AND device=?`, p.ID, device), &seen) {
-				fail(404, "unknown_device", "No computer of yours matches")
-			}
-			if now-seen > personalOnline {
-				fail(409, "device_offline", "That computer is not online (Megamind not running)")
-			}
-			if count(tx, `SELECT count(*) FROM personal_commands WHERE account=? AND state IN ('queued','taken')`, p.ID) >= personalMaxQueued {
-				fail(429, "rate_limited", "Too many pending personal commands")
-			}
-			exec(tx, `INSERT INTO personal_commands(id,account,device,kind,session,args,state,created_at,expires_at) VALUES(?,?,?,?,?,?,'queued',?,?)`,
-				id, p.ID, device, in.Kind, in.Session, string(in.Args), now, now+personalQueueTTL)
-			in.Device = device
-		})
-		bus.wake(deviceKey(p.ID, in.Device))
+		id = s.personalSend(r.Context(), p.ID, in)
+		return p
 	}()
 	s.personalAnswer(w, r, p, id, 202)
 }
 
+// personalSend queues a command for a computer of the account.
+func (s *Server) personalSend(ctx context.Context, account string, in personalRequest) (id string) {
+	in.Session = strings.ToLower(in.Session)
+	if len(in.Args) == 0 {
+		in.Args = json.RawMessage("{}")
+	}
+	var args map[string]any
+	if !personalKinds[in.Kind] || len(in.Args) > personalMaxArgs || json.Unmarshal(in.Args, &args) != nil || args == nil ||
+		(in.Session != "" && !personalSessionID.MatchString(in.Session)) || (in.Device != "" && !personalDeviceID.MatchString(in.Device)) ||
+		(!personalDeviceKinds[in.Kind] && in.Session == "") || (personalDeviceKinds[in.Kind] && in.Kind != "start" && in.Session != "") {
+		fail(400, "invalid_request", "Invalid personal command")
+	}
+	now := s.unix()
+	id = secret(32)
+	device := in.Device
+	s.writeRequest(ctx, func(tx *sql.Tx) {
+		s.personalExpire(tx, now)
+		if in.Session != "" {
+			var owner string
+			if !scan(tx.QueryRow(`SELECT device FROM personal_sessions WHERE account=? AND session=?`, account, in.Session), &owner) || (device != "" && device != owner) {
+				fail(404, "unknown_session", "No personal session of yours matches")
+			}
+			device = owner
+		}
+		if device == "" {
+			// Start without a computer: the only one online.
+			var online []string
+			rows(tx, func(rs *sql.Rows) { var d string; must(rs.Scan(&d)); online = append(online, d) },
+				`SELECT device FROM personal_devices WHERE account=? AND seen_at>? ORDER BY seen_at DESC`, account, now-personalOnline)
+			if len(online) != 1 {
+				fail(409, "device_required", "Choose the computer (device) for the new session")
+			}
+			device = online[0]
+		}
+		var seen int64
+		if !scan(tx.QueryRow(`SELECT seen_at FROM personal_devices WHERE account=? AND device=?`, account, device), &seen) {
+			fail(404, "unknown_device", "No computer of yours matches")
+		}
+		if now-seen > personalOnline {
+			fail(409, "device_offline", "That computer is not online (Megamind not running)")
+		}
+		if count(tx, `SELECT count(*) FROM personal_commands WHERE account=? AND state IN ('queued','taken')`, account) >= personalMaxQueued {
+			fail(429, "rate_limited", "Too many pending personal commands")
+		}
+		exec(tx, `INSERT INTO personal_commands(id,account,device,kind,session,args,state,created_at,expires_at) VALUES(?,?,?,?,?,?,'queued',?,?)`,
+			id, account, device, in.Kind, in.Session, string(in.Args), now, now+personalQueueTTL)
+	})
+	bus.wake(deviceKey(account, device))
+	return id
+}
+
 func (s *Server) personalShow(w http.ResponseWriter, r *http.Request) {
-	p := func() principal { defer admit(s.requestSlots)(); return s.personalBearer(r, true) }()
+	p := func() principal { defer admit(s.requestSlots)(); return s.bearer(r) }()
 	id := r.PathValue("id")
 	if !tokenChars.MatchString(id) {
 		notFound()
@@ -510,9 +439,20 @@ func (s *Server) personalShow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) personalAnswer(w http.ResponseWriter, r *http.Request, p principal, id string, status int) {
+	c := s.personalWait(r.Context(), p.ID, id, waitParam(r))
+	if c.finished() {
+		status = 200
+	}
+	respond(w, status, c)
+}
+
+func (c personalCommand) finished() bool { return c.State != "queued" && c.State != "taken" }
+
+// personalWait reads a command of the account, waiting for its end.
+func (s *Server) personalWait(ctx context.Context, account, id string, wait time.Duration) personalCommand {
 	load := func() (c personalCommand, found bool) {
 		var args, result string
-		found = scan(s.readDB.QueryRow(`SELECT id,kind,device,session,args,CASE WHEN state IN ('queued','taken') AND expires_at<=? THEN 'expired' ELSE state END,result,error FROM personal_commands WHERE id=? AND account=?`, s.unix(), id, p.ID),
+		found = scan(s.readDB.QueryRow(`SELECT id,kind,device,session,args,CASE WHEN state IN ('queued','taken') AND expires_at<=? THEN 'expired' ELSE state END,result,error FROM personal_commands WHERE id=? AND account=?`, s.unix(), id, account),
 			&c.ID, &c.Kind, &c.Device, &c.Session, &args, &c.State, &result, &c.Error)
 		c.Args = json.RawMessage(args)
 		if result != "" {
@@ -520,16 +460,10 @@ func (s *Server) personalAnswer(w http.ResponseWriter, r *http.Request, p princi
 		}
 		return
 	}
-	await(r.Context(), commandKey(id), waitParam(r), func() bool {
-		c, found := load()
-		return !found || (c.State != "queued" && c.State != "taken")
-	})
+	await(ctx, commandKey(id), wait, func() bool { c, found := load(); return !found || c.finished() })
 	c, found := load()
 	if !found {
 		notFound()
 	}
-	if c.State != "queued" && c.State != "taken" {
-		status = 200
-	}
-	respond(w, status, c)
+	return c
 }

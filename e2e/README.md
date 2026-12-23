@@ -8,7 +8,7 @@ used. See [`directory/README.md`](directory/README.md).
 | `e2e/directory/acceptance.sh` | A team with only Megamind: one server, two people, install, messages, restart, update |
 | `e2e/directory/upgrade.sh` | A real mm 0.5.0 stays signed in through its update |
 | `e2e/directory/guarantees.sh` | The owner's guarantees G1–G6 |
-| `e2e/directory/run.sh` | Companies, invitations, removal, broker |
+| `e2e/directory/run.sh` | Companies, invitations, removal, personal agents, VM commands |
 | `e2e/directory/mm.sh` | mm against two companies |
 | `python3 -B e2e/mcp-eval/run.py --surface v8 --out <file>` | The MCP tools, as an agent uses them |
 
@@ -16,9 +16,9 @@ used. See [`directory/README.md`](directory/README.md).
 
 **With real clients, by hand.**
 
-- `MEGAMIND_PROD_SMOKE=1 MEGAMIND_BROKER_TOKEN=<OAuth access token> bash e2e/prod-matrix.sh`
-  runs every client against both production companies: Duet through the OAuth
-  broker, Pi in a project, in a company pane and in a personal pane, Claude Code
+- `MEGAMIND_PROD_SMOKE=1 MEGAMIND_AGENT_TOKEN=<OAuth access token> bash e2e/prod-matrix.sh`
+  runs every client against both production companies: a personal agent by
+  OAuth, Pi in a project, in a company pane and in a personal pane, Claude Code
   through the ARCA MCP, and the Desktop's accept route. It covers who, read
   views, sends, request → accept → delivery → reply, and Tasks. Person items go
   only to @gabriel and reach a synthetic Pi that pins the inbox; synthetic

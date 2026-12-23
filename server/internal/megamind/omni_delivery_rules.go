@@ -20,7 +20,7 @@ import (
 //     the same kind (personal or not). Without an heir the item keeps its
 //     address and the person's desktop opens one in that project; when it says
 //     hello the item moves to it. Never to another project or person.
-//   - The desktop and OAuth client presences (the Duet broker) keep their own
+//   - The desktop and OAuth client presences (a personal agent) keep their own
 //     address: the client awaits its answers there.
 //   - Items for a person stay in one project (omniPersonProjectScope).
 
@@ -34,7 +34,7 @@ const omniUpdateRehomeWindow = 7 * 24 * time.Hour
 const omniEndedRerouteAfter = time.Hour
 
 // omniOAuthSessionTTL bounds unread items for an OAuth client presence (the
-// Duet broker): what it does not read in a day expires instead of piling up.
+// personal agent): what it does not read in a day expires instead of piling up.
 const omniOAuthSessionTTL = 24 * time.Hour
 
 // omniHomeProject is the explicit project_id of an item for the person's home

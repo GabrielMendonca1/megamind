@@ -78,7 +78,6 @@ jobs:
           - {module: node, os: macos-latest, race: ''}
           - {module: website, os: ubuntu-24.04, race: '-race'}
           - {module: installer, os: ubuntu-24.04, race: '-race'}
-          - {module: broker, os: ubuntu-24.04, race: '-race'}
     name: go (${{ matrix.module }})
     steps:
       - uses: actions/checkout@v7

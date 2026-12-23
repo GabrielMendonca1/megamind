@@ -59,6 +59,39 @@ CREATE TABLE IF NOT EXISTS access_tokens (
  hash TEXT PRIMARY KEY, family TEXT NOT NULL REFERENCES families, expires_at INTEGER NOT NULL
 );
 
+-- Personal agents (agents.go): programs that registered themselves to speak MCP
+-- with this server, and the connections people approved. A connection is a
+-- family with what it may reach. connector: which address it was made for.
+CREATE TABLE IF NOT EXISTS agent_clients (
+ id TEXT PRIMARY KEY, connector TEXT NOT NULL CHECK(connector IN ('agents','personal')),
+ name TEXT NOT NULL, redirects TEXT NOT NULL, -- a JSON list
+ refresh INTEGER NOT NULL, created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_connections (
+ family TEXT PRIMARY KEY REFERENCES families ON DELETE CASCADE,
+ connector TEXT NOT NULL, name TEXT NOT NULL, redirect TEXT NOT NULL,
+ code TEXT NOT NULL,       -- hash of the one code that opens it
+ companies TEXT NOT NULL,  -- a JSON list of slugs
+ later INTEGER NOT NULL,   -- also the companies joined after connected_at
+ personal INTEGER NOT NULL, machines INTEGER NOT NULL,
+ connected_at INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_connections_code ON agent_connections(code);
+CREATE INDEX IF NOT EXISTS families_client ON families(client);
+-- Webhooks of MCP Events (agents_webhook.go).
+CREATE TABLE IF NOT EXISTS webhook_subs (
+ id TEXT PRIMARY KEY, connection TEXT NOT NULL REFERENCES families ON DELETE CASCADE,
+ url TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, secret BLOB NOT NULL, old_secret BLOB, rotated_at INTEGER NOT NULL DEFAULT 0,
+ cursor TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+ last_delivery INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', failed_since INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS webhook_subs_connection ON webhook_subs(connection);
+CREATE TABLE IF NOT EXISTS webhook_verified (
+ connection TEXT NOT NULL REFERENCES families ON DELETE CASCADE, url TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY(connection,url)
+);
+-- Companies whose machines must forget the SSH keys of somebody who left.
+CREATE TABLE IF NOT EXISTS owners_sync (company TEXT PRIMARY KEY, rev INTEGER NOT NULL);
+
 CREATE TABLE IF NOT EXISTS company_github (
  company TEXT PRIMARY KEY REFERENCES companies, org TEXT NOT NULL, org_id INTEGER NOT NULL,
  installation_id INTEGER NOT NULL, connected_by TEXT NOT NULL REFERENCES accounts,

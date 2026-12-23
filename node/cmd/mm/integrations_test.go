@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"megamind/node/internal/engine"
+	"megamind/node/internal/remote"
 )
 
 func integrationHome(t *testing.T) string {
@@ -46,7 +46,7 @@ func listJSON(t *testing.T) map[string]integrationItem {
 			t.Fatalf("incomplete item %+v", it)
 		}
 	}
-	if strings.Join(names, ",") != "duet,claude-code,codex,gemini,antigravity,muse,pi" {
+	if strings.Join(names, ",") != "agents,claude-code,codex,gemini,antigravity,muse,pi" {
 		t.Fatalf("order %v", names)
 	}
 	return items
@@ -58,8 +58,8 @@ func TestIntegrationsConnectDisconnectCodex(t *testing.T) {
 	if items["codex"].State != "unavailable" || len(items["codex"].Actions) != 0 {
 		t.Fatalf("codex without folder: %+v", items["codex"])
 	}
-	if items["duet"].State != "unavailable" || items["duet"].URL != engine.DuetConnector {
-		t.Fatalf("duet without daemon: %+v", items["duet"])
+	if items["agents"].State != "unavailable" || items["agents"].URL != "" {
+		t.Fatalf("agents without the daemon: %+v", items["agents"])
 	}
 	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0700); err != nil {
 		t.Fatal(err)
@@ -128,31 +128,38 @@ func TestIntegrationsJSONErrorExitsNonZero(t *testing.T) {
 	}
 }
 
-func TestDuetItemStates(t *testing.T) {
-	co := func(name, state string) engine.DuetCompany {
-		return engine.DuetCompany{Company: strings.ToLower(name), Name: name, State: state}
+func TestAgentItems(t *testing.T) {
+	list := remote.AgentList{Address: "https://mega.example/mcp", Agents: []remote.Agent{
+		{ID: "-one", Name: "Claude", Domain: "claude.ai", Alias: "duet", Connected: "2026-12-23T12:00:00.000Z", Companies: []string{"Omni", "ARCA"}, Personal: true},
+		{ID: "two", Name: "Muse", Domain: "muse.example", Companies: []string{"Omni"}, Machines: []string{"vms"}},
+		{ID: "acme.x", Name: "muse", Companies: nil},
+	}}
+	items := agentItems(list, nil)
+	if len(items) != 4 || items[0].State != "connected" || items[0].URL != list.Address || items[0].Summary != "3 conectado(s): Claude, Muse e muse." || !slices.Equal(items[0].Actions, []string{"connect"}) {
+		t.Fatalf("%+v", items)
 	}
-	for _, tc := range []struct {
-		st      engine.DuetStatus
-		state   string
-		actions []string
-	}{
-		{engine.DuetStatus{Companies: []engine.DuetCompany{co("Omni", "connected"), co("ARCA", "connected")}, Account: "connected"}, "connected", []string{"disconnect"}},
-		{engine.DuetStatus{Companies: []engine.DuetCompany{co("Omni", "connected"), co("ARCA", "connected")}, Account: "unknown"}, "connected", []string{"disconnect"}},
-		{engine.DuetStatus{Companies: []engine.DuetCompany{co("Omni", "connected"), co("ARCA", "not_connected")}, Account: "connected"}, "partial", []string{"connect", "disconnect"}},
-		{engine.DuetStatus{Companies: []engine.DuetCompany{co("Omni", "not_connected")}, Account: "not_connected"}, "not_connected", []string{"connect"}},
-		{engine.DuetStatus{Companies: []engine.DuetCompany{}, Account: "unknown"}, "not_connected", []string{"connect"}},
-	} {
-		it := duetItemFrom(tc.st, nil)
-		if it.State != tc.state || !slices.Equal(it.Actions, tc.actions) || it.URL == "" {
-			t.Fatalf("%+v -> %+v", tc.st, it)
+	if it := items[1]; it.Name != "agent--one" || it.Summary != "Age como você em Omni, ARCA e suas sessões pessoais." || !strings.Contains(it.Details[0], "claude.ai") || !slices.Equal(it.Actions, []string{"disconnect"}) {
+		t.Fatalf("%+v", it)
+	}
+	if it := items[2]; it.Summary != "Age como você em Omni e máquinas das empresas." {
+		t.Fatalf("%+v", it)
+	}
+	if items[3].State != "partial" || !strings.Contains(items[3].Details[0], "um programa em um computador seu") {
+		t.Fatalf("%+v", items[3])
+	}
+	if none := agentItems(remote.AgentList{Address: "x"}, nil); len(none) != 1 || none[0].State != "not_connected" {
+		t.Fatalf("%+v", none)
+	}
+	if it := agentItems(remote.AgentList{}, errors.New("x")); it[0].State != "unavailable" || len(it[0].Actions) != 0 {
+		t.Fatalf("%+v", it)
+	}
+	for name, want := range map[string]string{"duet": "-one", "claude": "-one", "agent--one": "-one", "two": "two", "agent-two": "two", "agent-acme.x": "acme.x", "dots": "", "agents": ""} {
+		found, err := agentsNamed(list.Agents, name)
+		if err != nil || (len(found) == 0) != (want == "") || want != "" && (len(found) != 1 || found[0].ID != want) {
+			t.Errorf("%s: %+v %v", name, found, err)
 		}
 	}
-	if it := duetItemFrom(engine.DuetStatus{}, errors.New("x")); it.State != "unavailable" || len(it.Actions) != 0 {
-		t.Fatalf("error -> %+v", it)
-	}
-	it := duetItemFrom(engine.DuetStatus{Companies: []engine.DuetCompany{co("Omni", "connected"), co("ARCA", "not_connected")}, Account: "connected"}, nil)
-	if it.Summary != "Conectado em Omni e sessões pessoais; falta ARCA." {
-		t.Fatalf("summary %q", it.Summary)
+	if _, err := agentsNamed(list.Agents, "muse"); err == nil || !strings.Contains(err.Error(), "agent-two, agent-acme.x") {
+		t.Errorf("two with one name: %v", err)
 	}
 }

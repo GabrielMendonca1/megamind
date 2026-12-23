@@ -229,6 +229,33 @@ func omniCommandJSON(r *core.Record, field string) map[string]any {
 	return out
 }
 
+// omniOpenedByOwner attests that a session was opened by its owner speaking
+// through their own signed-in agent, so its first prompt reads as the owner's.
+// It is worked out here from who made the command, never from anything the
+// caller wrote: the requester is a live agent connection of user holding the
+// owner grant, and it asked for itself, not for another session.
+func omniOpenedByOwner(app core.App, r *core.Record, user *core.Record) bool {
+	client := r.GetString("oauth_client_id")
+	device, err := app.FindRecordById("mm_devices", r.GetString("requester_device"))
+	if err != nil || client == "" || r.GetString("actor") != user.Id || device.GetString("owner") != user.Id || device.GetString("source") != "oauth" || omniDeviceStatus(device) != "active" {
+		return false
+	}
+	s := omniScope{app: app, user: user, device: device}
+	if id, err := omniOperatorClientID(s); err != nil || id != client {
+		return false
+	}
+	grant, err := omniOperatorGrant(app, user.Id, client)
+	if err != nil || !omniOperatorLive(grant) || !slices.Contains(omniStringList(grant, "scopes"), omniOwnerScope) {
+		return false
+	}
+	origin := r.GetString("origin_session_id")
+	if origin == "" {
+		return true
+	}
+	agent, err := app.FindFirstRecordByData("mm_agents", "session_id", origin)
+	return err == nil && agent.GetString("device") == device.Id
+}
+
 func omniSessionClosedResult() map[string]any {
 	return map[string]any{"ok": false, "error_code": "session_closed"}
 }
@@ -484,6 +511,9 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 				return err
 			}
 			item := map[string]any{"id": r.Id, "kind": r.GetString("kind"), "args": args, "status": "running", "expires_at": r.GetString("expires_at")}
+			if item["kind"] == "open" && omniOpenedByOwner(tx, r, user) {
+				item["owner_input"] = map[string]any{"account": memberAccount(tx, user.Id), "name": omniChatHandleOf(tx, user)}
+			}
 			if item["kind"] == "close" {
 				for k, v := range item["args"].(map[string]any) {
 					item[k] = v

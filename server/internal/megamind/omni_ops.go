@@ -1,19 +1,9 @@
 package megamind
 
 import (
-	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"regexp"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -21,17 +11,13 @@ import (
 	"github.com/pocketbase/pocketbase/tools/router"
 )
 
-const opsLimits = "\n\nDirect SSH access is reconciled at the next owners-sync until managed keys are removed. Existing direct SSH sessions and processes already detached on a VM (for example with `nohup`) are outside the broker removal guarantee."
+const opsLimits = "\n\nDirect SSH access is reconciled at the next owners-sync until managed keys are removed. Existing direct SSH sessions and processes already detached on a VM (for example with `nohup`) are outside the removal guarantee."
 
 func opsV1(app core.App) bool { return env(app, "OPS_V1") == "1" }
 func registerCompanyOps(g *router.RouterGroup[*core.RequestEvent]) {
 	g.GET("/ops", opsRead)
 	g.PUT("/ops/manual", opsManual)
 	g.GET("/ops/activity", opsActivityRead)
-	g.GET("/broker/members", opsService(opsMembers))
-	g.POST("/broker/check", opsService(opsCheck))
-	g.GET("/broker/events", opsService(opsEvents))
-	g.POST("/broker/activity", opsService(opsActivityWrite))
 }
 
 func companyMemberActive(app core.App, id string) *omniFailure {
@@ -84,29 +70,6 @@ func companyWriteFailure(e *core.RequestEvent, err error) error {
 	return omniError(e, "upstream_unavailable")
 }
 
-func opsService(handler func(*core.RequestEvent) error) func(*core.RequestEvent) error {
-	return func(e *core.RequestEvent) error {
-		token := env(e.App, "BROKER_SERVICE_TOKEN")
-		if token == "" {
-			return omniError(e, "not_found")
-		}
-		raw, ok := strings.CutPrefix(e.Request.Header.Get("Authorization"), "Bearer ")
-		a, b := sha256.Sum256([]byte(raw)), sha256.Sum256([]byte(token))
-		if !ok || subtle.ConstantTimeCompare(a[:], b[:]) != 1 {
-			return omniError(e, "unauthenticated")
-		}
-		return handler(e)
-	}
-}
-
-type opsMember struct {
-	User  string `db:"user" json:"user"`
-	State string `db:"state" json:"state"`
-	Rev   int64  `db:"rev" json:"rev"`
-}
-
-var opsUserID = regexp.MustCompile(`^[a-zA-Z0-9]{15}$`)
-
 // opsDisabled names the switch; mm shows it.
 func opsDisabled(e *core.RequestEvent) error {
 	const flag = "MEGAMIND_OPS_V1"
@@ -114,141 +77,6 @@ func opsDisabled(e *core.RequestEvent) error {
 		Message: "This company has ops_v1 turned off (" + flag + "=1 enables it).", Detail: map[string]string{"feature": "ops_v1", "flag": flag}}})
 }
 
-func opsMembers(e *core.RequestEvent) error {
-	rows := []opsMember{}
-	if err := e.App.DB().NewQuery(`SELECT user,state,CAST(rev AS INTEGER) AS rev FROM mm_members ORDER BY user`).All(&rows); err != nil {
-		return omniError(e, "upstream_unavailable")
-	}
-	return e.JSON(200, rows)
-}
-func opsCheck(e *core.RequestEvent) error {
-	var in struct {
-		User string `json:"user"`
-	}
-	if omniDecode(e, &in) != nil || !opsUserID.MatchString(in.User) {
-		return omniError(e, "invalid_request")
-	}
-	var view struct {
-		Active bool  `db:"active" json:"active"`
-		Rev    int64 `db:"rev" json:"rev"`
-	}
-	err := e.App.DB().NewQuery(`SELECT state='active' AS active,CAST(rev AS INTEGER) AS rev FROM mm_members WHERE user={:user}`).Bind(dbx.Params{"user": in.User}).One(&view)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return omniError(e, "upstream_unavailable")
-	}
-	e.Response.Header().Set("X-Megamind-Directory-Enforced", strconv.FormatBool(vmMembers(e.App)))
-	return e.JSON(200, view)
-}
-
-func opsEvents(e *core.RequestEvent) error {
-	var cursor int64
-	if s := e.Request.Header.Get("Last-Event-ID"); s != "" {
-		var err error
-		cursor, err = strconv.ParseInt(s, 10, 64)
-		if err != nil || cursor < 0 {
-			return omniError(e, "invalid_request")
-		}
-	}
-	ctl := http.NewResponseController(e.Response)
-	write := func(s string) error {
-		_ = ctl.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		defer ctl.SetWriteDeadline(time.Time{})
-		if _, err := io.WriteString(e.Response, s); err != nil {
-			return err
-		}
-		return e.Flush()
-	}
-	e.Response.Header().Set("Content-Type", "text/event-stream")
-	e.Response.Header().Set("X-Accel-Buffering", "no")
-	e.Response.WriteHeader(200)
-	heartbeat := time.NewTicker(time.Second)
-	defer heartbeat.Stop()
-	poll := time.NewTicker(250 * time.Millisecond)
-	defer poll.Stop()
-	ready := false
-	for {
-		var rows []struct {
-			ID   int64  `db:"id"`
-			User string `db:"user" json:"user"`
-			Rev  int64  `db:"rev" json:"rev"`
-		}
-		if err := e.App.DB().NewQuery(`SELECT id,user,rev FROM mm_directory_outbox WHERE kind='member_removed' AND slug={:slug} AND id>{:id} ORDER BY id LIMIT 100`).Bind(dbx.Params{"slug": Tenant(e.App), "id": cursor}).WithContext(e.Request.Context()).All(&rows); err != nil {
-			return nil
-		}
-		for _, row := range rows {
-			data, _ := json.Marshal(struct {
-				User string `json:"user"`
-				Rev  int64  `json:"rev"`
-			}{row.User, row.Rev})
-			if write(fmt.Sprintf("id: %d\nevent: member_removed\ndata: %s\n\n", row.ID, data)) != nil {
-				return nil
-			}
-			cursor = row.ID
-		}
-		if len(rows) == 100 {
-			continue
-		}
-		if !ready {
-			if write("event: ready\ndata: {}\n\n") != nil {
-				return nil
-			}
-			ready = true
-		}
-		select {
-		case <-e.Request.Context().Done():
-			return nil
-		case <-poll.C:
-		case <-heartbeat.C:
-			if write(": heartbeat\n\n") != nil {
-				return nil
-			}
-		}
-	}
-}
-
-type opsVM struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-}
-
-func opsVMs(e *core.RequestEvent) ([]opsVM, error) {
-	out := []opsVM{}
-	raw := env(e.App, "BROKER_OPS_URL")
-	if raw == "" {
-		return out, nil
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
-		return nil, errors.New("invalid broker service URL")
-	}
-	ip := net.ParseIP(u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && ip.IsLoopback()) {
-		return nil, errors.New("broker service requires HTTPS")
-	}
-	token := env(e.App, "BROKER_SERVICE_TOKEN")
-	if token == "" {
-		return nil, errors.New("broker service token missing")
-	}
-	req, err := http.NewRequestWithContext(e.Request.Context(), http.MethodGet, strings.TrimRight(u.String(), "/")+"/service/"+url.PathEscape(Tenant(e.App))+"/vms", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	client := *omniProjectsHTTP
-	client.Timeout = 3 * time.Second
-	res, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return nil, errors.New("broker VM policy unavailable")
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 256<<10)).Decode(&out); err != nil || out == nil {
-		return nil, errors.New("invalid broker VM list")
-	}
-	return out, nil
-}
 func opsRead(e *core.RequestEvent) error {
 	if !opsV1(e.App) {
 		return opsDisabled(e)
@@ -260,9 +88,9 @@ func opsRead(e *core.RequestEvent) error {
 	if err := e.App.DB().NewQuery(`SELECT manual FROM mm_ops_manual WHERE id=1`).Row(&manual); err != nil {
 		return omniError(e, "upstream_unavailable")
 	}
-	vms, err := opsVMs(e)
-	if err != nil {
-		return omniError(e, "upstream_unavailable")
+	vms := stateOf(e.App).Machines
+	if vms == nil {
+		vms = []Machine{}
 	}
 	return e.JSON(200, map[string]any{"vms": vms, "manual": manual + opsLimits})
 }
@@ -301,66 +129,35 @@ type opsActivity struct {
 	Created string `json:"created" db:"created"`
 }
 
-var opsHex = regexp.MustCompile(`^[a-f0-9]{64}$`)
-var opsEventID = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
-var opsVMID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+// MachineCommand is one command run on a machine of the company: written before
+// it starts and again when it ends.
+type MachineCommand struct {
+	ID        string // of this entry
+	Execution string // of the command: the ID of its first entry
+	User      string // of MachineUser
+	Machine   string
+	Command   string // whole, for the audit
+	Preview   string // for the list every member reads
+	HMAC      string
+	Started   time.Time
+	Ended     time.Time // zero in the first entry
+	ExitCode  *int
+}
 
-func opsActivityWrite(e *core.RequestEvent) error {
-	var in struct {
-		opsActivity
-		Execution string `json:"execution_id"`
-		Company   string `json:"company"`
-		Phase     string `json:"phase"`
-		Command   string `json:"command"`
-		Ended     string `json:"ended"`
-		ExitCode  *int   `json:"exit_code"`
+// RecordCommand keeps c in the history of the machines. The audit is append
+// only; repeating an entry changes nothing.
+func (c *Company) RecordCommand(m MachineCommand) error {
+	p := dbx.Params{"id": m.ID, "execution": m.Execution, "company": Tenant(c.app), "phase": "start", "user": m.User, "vm": m.Machine,
+		"command": m.Command, "preview": m.Preview, "hmac": m.HMAC, "created": omniStamp(m.Started), "ended": "", "exit": m.ExitCode}
+	if !m.Ended.IsZero() {
+		p["phase"], p["ended"] = "finish", m.Ended.UTC().Format(time.RFC3339Nano)
 	}
-	if omniDecode(e, &in) != nil || !opsEventID.MatchString(in.ID) || !opsUserID.MatchString(in.User) || !opsHex.MatchString(in.HMAC) || len(in.Preview) > 1024 {
-		return omniError(e, "invalid_request")
-	}
-	id, ok := strings.CutPrefix(in.VM, Tenant(e.App)+":")
-	if !ok || !opsVMID.MatchString(id) {
-		return omniError(e, "invalid_request")
-	}
-	created, err := time.Parse(time.RFC3339Nano, in.Created)
-	if err != nil {
-		return omniError(e, "invalid_request")
-	}
-	p := dbx.Params{"id": in.ID, "user": in.User, "vm": in.VM, "preview": in.Preview, "hmac": in.HMAC, "created": omniStamp(created)}
-	if in.Phase == "" && (in.Execution != "" || in.Company != "" || in.Command != "" || in.Ended != "" || in.ExitCode != nil) {
-		return omniError(e, "invalid_request")
-	}
-	if in.Phase != "" {
-		if !opsEventID.MatchString(in.Execution) || in.Company != Tenant(e.App) || len(in.Command) == 0 || len(in.Command) > 64<<10 || strings.ContainsRune(in.Command, 0) {
-			return omniError(e, "invalid_request")
-		}
-		switch in.Phase {
-		case "start":
-			if in.ID != in.Execution || in.Ended != "" || in.ExitCode != nil {
-				return omniError(e, "invalid_request")
-			}
-		case "finish":
-			ended, err := time.Parse(time.RFC3339Nano, in.Ended)
-			if err != nil || ended.Before(created) || in.ID == in.Execution {
-				return omniError(e, "invalid_request")
-			}
-		default:
-			return omniError(e, "invalid_request")
-		}
-	}
-	err = e.App.RunInTransaction(func(tx core.App) error {
-		if in.Phase != "" {
-			p["execution"], p["company"], p["phase"], p["command"], p["ended"], p["exit"] = in.Execution, in.Company, in.Phase, in.Command, in.Ended, in.ExitCode
-			if err := projectExec(tx, `INSERT INTO mm_ops_exec_audit VALUES({:id},{:execution},{:company},{:phase},{:user},{:vm},{:command},{:created},{:ended},{:exit}) ON CONFLICT DO NOTHING`, p); err != nil {
-				return err
-			}
+	return c.app.RunInTransaction(func(tx core.App) error {
+		if err := projectExec(tx, `INSERT INTO mm_ops_exec_audit VALUES({:id},{:execution},{:company},{:phase},{:user},{:vm},{:command},{:created},{:ended},{:exit}) ON CONFLICT DO NOTHING`, p); err != nil {
+			return err
 		}
 		return projectExec(tx, `INSERT INTO mm_ops_activity(event_id,user,vm,preview,hmac,created) VALUES({:id},{:user},{:vm},{:preview},{:hmac},{:created}) ON CONFLICT(event_id) DO NOTHING`, p)
 	})
-	if err != nil {
-		return omniError(e, "upstream_unavailable")
-	}
-	return e.JSON(200, map[string]bool{"ok": true})
 }
 func opsActivityRead(e *core.RequestEvent) error {
 	if !opsV1(e.App) {

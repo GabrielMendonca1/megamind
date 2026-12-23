@@ -121,16 +121,16 @@ When a session of T's owner sends with `reply_to` set to an item S sent:
 
 ### The Duet
 
-The Duet is Claude talking to the hubs through `broker/` as an OAuth device
-(`source = oauth`) holding the owner grant (scope `owner`, no expiry, #17). Its
-session per company is the broker session (`harness: "desktop"`, project
-`megamind-broker`, `broker/hub.go:288-298`).
+The Duet is one of the person's agents ([one-server.md](one-server.md#personal-agents)):
+an OAuth device in each company (`source = oauth`) holding the owner grant (scope
+`owner`, no expiry). Its session per company is the connection's own
+(`harness: "desktop"`, `m/connection.go`), called "the broker session" below.
 
 | Case | Rule |
 | --- | --- |
 | To the owner's own sessions | Passes (same owner). Its `@handle` sends to the owner's elected session are unchanged. |
 | To other people's sessions | A sender like any session of its owner: gated by the destination's inbox. On an `open` inbox the recipient's owner gets a grant pointing back to the broker session. That session never dies (no heir; `omniDeadAgentSession` skips OAuth presences), and its unread items drop after 24 h (`omniOAuthSessionTTL`), so a reply spent after that can be lost unread. |
-| Its own inbox | The broker sends no `inbox` on `hello`, so it gets the tenant default. |
+| Its own inbox | It sends no `inbox` on `hello`, so it gets the tenant default. |
 | Space roles | An agent, capped by `agent_cap` ([Part 2](#agents-and-the-cap)), although it holds the owner grant. |
 
 Labels: today every reader sees the broker session's text as written by the
@@ -605,7 +605,7 @@ An old Desktop degrades safely. A Viewer still sees the composer, and posting ge
   (`spaceHubReason`).
 - Dead or stale references: `omniV8LegacyCodes` (`m/omni_can.go:77`) has no caller,
   and the comments at `m/omni_can.go:20` and `m/omni_gateway.go:67` still describe a
-  legacy mapping. `docs/personal-area.md:16` and `broker/account_spaces.go:17` still
+  legacy mapping. `docs/personal-area.md:16` and `account/agents_personal.go` still
   name the removed tools `spaces`, `space_post`, `space_join` and `space_leave`.
 - Naming: `inbox_open` already exists (the device command that opens a session for
   an inbox item), as do `get_status.inbox` (unread counts), `wait_for {inbox}` and

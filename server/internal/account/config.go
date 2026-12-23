@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
+
+	"github.com/henrygd/beszel/internal/remote"
 )
 
 // Config is what an operator sets. LoadConfig reads it from the environment.
@@ -22,9 +25,15 @@ type Config struct {
 	// MMReleases is the folder with the mm releases this server offers.
 	MMReleases string
 	// NoPasswords turns off signing in with a password.
-	NoPasswords     bool
-	BrokerRedirects map[string]bool
-	now             func() time.Time
+	NoPasswords bool
+	// MCPURL is the address of the personal agents (agents.go), and
+	// PersonalMCPURL the one of the Mac and WhatsApp.
+	MCPURL, PersonalMCPURL string
+	// AgentRedirects, when there are any, are the only addresses an agent may
+	// receive its access at.
+	AgentRedirects []string
+	Machines       *remote.Targets
+	now            func() time.Time
 }
 
 func LoadConfig() (Config, error) {
@@ -32,6 +41,9 @@ func LoadConfig() (Config, error) {
 	c.MMReleases = env("MEGAMIND_MM_RELEASES", filepath.Join(c.Data, "mm"))
 	if err := checkAddress(c.URL); err != nil {
 		return c, fmt.Errorf("MEGAMIND_URL: %w", err)
+	}
+	if os.Getenv("MEGAMIND_SKILLS_DIR") != "" {
+		return c, fmt.Errorf("MEGAMIND_SKILLS_DIR would give every company the same skills: use <COMPANY>_SKILLS_DIR, or the folder skills in the data of each company")
 	}
 	var err error
 	if c.Mail, err = LoadMailer(c.URL); err != nil {
@@ -46,9 +58,25 @@ func LoadConfig() (Config, error) {
 	if c.Events, err = LoadEventHook(); err != nil {
 		return c, err
 	}
-	c.BrokerRedirects, err = ParseRedirects(os.Getenv("MEGAMIND_BROKER_REDIRECTS"))
+	c.MCPURL, c.PersonalMCPURL = env("MEGAMIND_MCP_URL", c.URL+"/mcp"), env("MEGAMIND_PERSONAL_MCP_URL", c.URL+"/pessoal/mcp")
+	for name, v := range map[string]string{"MEGAMIND_MCP_URL": c.MCPURL, "MEGAMIND_PERSONAL_MCP_URL": c.PersonalMCPURL} {
+		if !mcpAddress.MatchString(v) || strings.Contains(v, "/api/") {
+			return c, fmt.Errorf("%s: expected an https address ending in /mcp", name)
+		}
+	}
+	if mcpPath(c.MCPURL) == mcpPath(c.PersonalMCPURL) {
+		return c, fmt.Errorf("MEGAMIND_MCP_URL and MEGAMIND_PERSONAL_MCP_URL need different paths")
+	}
+	if c.AgentRedirects, err = parseRedirects(os.Getenv("MEGAMIND_OAUTH_REDIRECT_ALLOWLIST")); err != nil {
+		return c, err
+	}
+	c.Machines, err = remote.Load()
 	return c, err
 }
+
+var mcpAddress = regexp.MustCompile(`^https://(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:[0-9]{1,5})?(/[a-zA-Z0-9_-]+)*/mcp$`)
+
+func mcpPath(address string) string { u, _ := url.Parse(address); return u.Path }
 
 // The address is written into scripts and pages, so only plain hosts pass.
 var plainAddress = regexp.MustCompile(`^https://(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:[0-9]{1,5})?$`)

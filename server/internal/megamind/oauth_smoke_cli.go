@@ -9,7 +9,7 @@ import (
 )
 
 // omniSmokeOAuthClientID names the OAuth client the production smoke uses to
-// stand in for a connector such as Duet. Only the server CLI (root on the
+// stand in for a personal agent. Only the server CLI (root on the
 // hub host) mints its tokens; they are short-lived and carry the owner's
 // normal MCP permissions, exactly like a consented connector.
 const omniSmokeOAuthClientID = "megamind-smoke"

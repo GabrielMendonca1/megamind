@@ -43,7 +43,7 @@ var oauthPage = regexp.MustCompile(`^/api/[a-z][a-z0-9-]{1,30}/oauth/authorize$`
 func localNext(v string) string {
 	u, e := url.Parse(v)
 	if e == nil && !u.IsAbs() && u.Host == "" && u.Fragment == "" && strings.HasPrefix(v, "/") && !strings.HasPrefix(v, "//") && !strings.ContainsAny(u.Path, "\\\r\n") && len(v) < 8192 {
-		if u.Path == "/" || u.Path == "/app" || u.Path == "/authorize" || strings.HasPrefix(u.Path, "/invites/") || strings.HasPrefix(u.Path, "/companies/") || oauthPage.MatchString(u.Path) {
+		if u.Path == "/" || u.Path == "/app" || u.Path == "/authorize" || u.Path == "/pessoal/authorize" || strings.HasPrefix(u.Path, "/invites/") || strings.HasPrefix(u.Path, "/companies/") || oauthPage.MatchString(u.Path) {
 			return u.RequestURI()
 		}
 	}
@@ -126,6 +126,12 @@ func (s *Server) webError(w http.ResponseWriter, r *http.Request, f fault) bool 
 		htmlHeaders(w)
 		w.WriteHeader(f.status)
 		s.loginPage(w, d)
+		return true
+	}
+	if strings.HasSuffix(r.URL.Path, "/authorize") {
+		htmlHeaders(w)
+		w.WriteHeader(f.status)
+		render(w, "agentProblem", problemOf(f))
 		return true
 	}
 	if f.code == "bad_password" {
@@ -384,6 +390,7 @@ func (s *Server) signOutEverywhere(a account) {
 		}
 		rows(tx, func(r *sql.Rows) { var slug string; scan(r, &slug); slugs = append(slugs, slug) }, `SELECT c.slug FROM companies c JOIN memberships m ON c.slug=m.company WHERE m.account=? AND m.state='active' AND c.state='active'`, a.ID)
 	})
+	s.running.end(a.ID)
 	var failed error
 	for _, slug := range slugs {
 		c := s.company(slug)
@@ -415,8 +422,10 @@ func (s *Server) accountPage(w http.ResponseWriter, a account, passwordSet bool)
 		Companies                          []company
 		Invites                            []pendingInvite
 		Personal                           []personalSession
-		Authorized, Duet                   bool
+		Agents                             []agentView
+		MCP                                string
+		Authorized                         bool
 		Password, HasPassword, PasswordSet bool
-	}{a.Email, s.URL, s.companies(a.ID), s.pendingInvites(a), personal, authorized, s.duetConnected(s.readDB, a.ID),
+	}{a.Email, s.URL, s.companies(a.ID), s.pendingInvites(a), personal, s.agents(a.ID), s.MCPURL, authorized,
 		!s.NoPasswords, count(s.readDB, `SELECT count(*) FROM passwords WHERE account=?`, a.ID) == 1, passwordSet})
 }

@@ -19,7 +19,8 @@ import (
 // transaction of server.db first, then the company.
 
 // Names under /api/ that are the server's own.
-const reservedSlugs = " www api app id personal none custom me health companies invites hubs "
+// The last ones start an address in the tools of an agent.
+const reservedSlugs = " www api app id personal none custom me health companies invites hubs pessoal session direct request chat actor device dm "
 
 // companyPath is the company a request is for, or "". Its API and MCP are
 // under /api/<slug>/, its page at /companies/<slug>/devices, and the OAuth
@@ -69,7 +70,7 @@ func (s *Server) company(slug string) *megamind.Company {
 	if state != "active" {
 		fail(410, "company_closed", "This company was closed")
 	}
-	c, err := megamind.Open(s.companyDir(slug), megamind.Settings{Slug: slug, Name: name, URL: s.URL, GitHub: s.companyGitHub(slug)})
+	c, err := megamind.Open(s.companyDir(slug), megamind.Settings{Slug: slug, Name: name, URL: s.URL, GitHub: s.companyGitHub(slug), Machines: s.companyMachines(slug)})
 	if err != nil {
 		log.Printf("company %s does not open: %v", slug, err)
 		fail(503, "company_unavailable", "This company is not available right now")

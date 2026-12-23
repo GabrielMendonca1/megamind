@@ -545,6 +545,10 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 		args = json.RawMessage("null")
 	}
 	var open OpenArgs
+	owner := ""
+	if o := cmd.OwnerInput; o != nil && o.Account == r.account && plainSessionField(o.Name, 80) {
+		owner = o.Name
+	}
 	if cmd.Kind == "open" {
 		var ok bool
 		if open, ok = ParseOpenArgs(args); !ok {
@@ -603,7 +607,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 				input += " " + a.Prompt
 			}
 		}
-		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession, Title: a.Title})
+		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession, Title: a.Title, OwnerName: owner})
 	case "close":
 		var a CloseArgs
 		if json.Unmarshal(cmd.Args, &a) != nil || a.SessionID == "" || a.PID < 2 || a.PIDBirth.IsZero() {

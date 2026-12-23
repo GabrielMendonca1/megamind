@@ -8,7 +8,7 @@ import (
 
 // Both ends of a conversation. A client's transcript snapshot holds the
 // turns its Agent keeps as user and assistant messages; what mm delivers
-// (the owner's messages through a connector, local and hub items) enters
+// (the owner's messages, local and hub items) enters
 // the Agent as custom messages that some clients leave out. mm keeps the
 // last deliveries it handed to each session and merges them in, as the
 // user's side, so a transcript shows the whole conversation.
