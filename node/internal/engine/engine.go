@@ -32,15 +32,8 @@ var Version = "dev"
 // ReleaseChannel is set by release.sh. Development builds leave it empty.
 var ReleaseChannel string
 
-func releaseDefaultSite() string {
-	if ReleaseChannel == "production" {
-		return "https://megamind.ogtecnologia.com.br"
-	}
-	return ""
-}
-
 // ErrNoSite means no site issuer is configured.
-var ErrNoSite = errors.New("which server? use mm login <server address>")
+var ErrNoSite = errors.New("which server? use mm login <server address>, for example mm login megamind.acme.com")
 
 // ErrSignedOut means the active account has no usable session.
 var ErrSignedOut = errors.New("signed out of Megamind: run mm login")
@@ -54,7 +47,8 @@ type Options struct {
 	Layout                paths.Layout
 	Vault                 vault.Vault
 	HTTP                  *http.Client
-	// Site is the configured issuer (MEGAMIND_DIRECTORY_URL or --site).
+	// Site is the server to sign in to when mm login names none
+	// (MEGAMIND_DIRECTORY_URL, which a server's installer sets).
 	Site string
 	// Browser opens a URL in the system browser.
 	Browser func(string) error
@@ -173,8 +167,8 @@ func New(opt Options) (*Engine, error) {
 	return e, nil
 }
 
-// issuer resolves the site: configured value, else the one in state. A
-// signed-in account is bound to its site.
+// issuer resolves the site. A signed-in account is bound to the one it signed
+// in to; otherwise the configured one comes first, then the last used.
 func (e *Engine) issuer() (*remote.OIDC, *remote.Site, error) {
 	e.mu.Lock()
 	stored, active := e.st.Site, e.st.Active
@@ -182,17 +176,11 @@ func (e *Engine) issuer() (*remote.OIDC, *remote.Site, error) {
 	e.imu.Lock()
 	site := e.opt.Site
 	e.imu.Unlock()
-	if site == "" {
+	if site == "" || active != "" && stored != "" {
 		site = stored
 	}
 	if site == "" {
-		site = releaseDefaultSite()
-	}
-	if site == "" {
 		return nil, nil, ErrNoSite
-	}
-	if stored != "" && site != stored && active != "" {
-		return nil, nil, fmt.Errorf("signed in to %s; run mm logout before using %s", stored, site)
 	}
 	e.imu.Lock()
 	defer e.imu.Unlock()

@@ -40,7 +40,7 @@ func onboard(layout paths.Layout, args []string, in io.Reader, out, diagnostics 
 		if *dry {
 			return errors.New("mm onboard --dry-run requires a running daemon; start mm daemon first")
 		}
-		l, err := inProcess(layout, "")
+		l, err := inProcess(layout)
 		if err != nil {
 			return err
 		}

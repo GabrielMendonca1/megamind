@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-var loopback = regexp.MustCompile(`^http://127\.0\.0\.1:[0-9]{1,5}$`)
+var loopback = regexp.MustCompile(`^https://127\.0\.0\.1:[0-9]{1,5}/releases$`)
 
 // testConfig is the testing channel's update source, read from the
 // environment like the installers' fixture mode: MEGAMIND_TEST_UPDATE_URL
-// (http://127.0.0.1:<port> only), MM_TEST_PUBLIC_KEY (a PEM public key) and
+// (https://127.0.0.1:<port>/releases only), MM_TEST_PUBLIC_KEY (a PEM public key) and
 // MEGAMIND_TEST_UPDATE_EVERY (the whole schedule, e.g. 1s). Release builds do
 // not contain this file.
 func testConfig() (Config, bool) {
@@ -30,7 +30,7 @@ func testConfig() (Config, bool) {
 		every = time.Second
 	}
 	return Config{
-		Source:    Source{Base: base, Key: key, Channel: "testing"},
+		Source:    Source{Origin: base, Key: key, Channel: "testing"},
 		Timing:    Timing{First: every, Every: every, Probation: every},
 		AnyPath:   true,
 		Unhealthy: os.Getenv("MEGAMIND_TEST_UPDATE_UNHEALTHY"),

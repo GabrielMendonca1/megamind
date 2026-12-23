@@ -20,14 +20,17 @@ import (
 //
 // The installers check the signature, so the folder needs no trust.
 
-// go:embed cannot leave the module. node/install/embed-key.sh writes these
-// copies and CI checks that they are the same.
+// go:embed cannot leave the module. node/release/apply.sh writes these copies,
+// and a test there checks them.
 //
 //go:embed mm-install/install.sh mm-install/install.ps1
 var mmInstallers embed.FS
 
-// officialSite is where the installers look by themselves.
-const officialSite = "https://megamind.ogtecnologia.com.br"
+// The installers download from the project's GitHub releases, and know no
+// server (node/release).
+var installerReleases = regexp.MustCompile(`'[^'\n]*' # MM_RELEASES`)
+
+const installerServer = "'' # MM_SERVER"
 
 var mmVersion = regexp.MustCompile(`^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$`)
 
@@ -47,10 +50,11 @@ func (s *Server) releaseRoutes(m *http.ServeMux) {
 			raw, err := mmInstallers.ReadFile("mm-install/" + name)
 			must(err)
 			text := string(raw)
-			// With releases here, the computer needs no other address: it
-			// installs from this server and signs in to it.
+			// An mm installed from here signs in here. With releases in the
+			// folder, the installation needs no other address.
+			text = strings.Replace(text, installerServer, "'"+s.URL+"' # MM_SERVER", 1)
 			if s.latestMM() != "" {
-				text = strings.ReplaceAll(text, officialSite, s.URL)
+				text = installerReleases.ReplaceAllLiteralString(text, "'"+s.URL+"/mm' # MM_RELEASES")
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache")

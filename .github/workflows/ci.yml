@@ -19,6 +19,8 @@ jobs:
       GOTOOLCHAIN: go1.26.3
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # upgrade.sh builds mm 0.5.0 from its commit
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: '1.3.14'
@@ -39,6 +41,8 @@ jobs:
         run: go test -race -tags=testing -timeout 20m ./internal/account
       - name: A team on its own (one server, two people, no request outside)
         run: bash e2e/directory/acceptance.sh
+      - name: mm 0.5.0 stays signed in through its update
+        run: bash e2e/directory/upgrade.sh
       - name: Contract tests (real server)
         # Builds the server and runs contract/tests (bun) offline.
         run: bash contract/run.sh

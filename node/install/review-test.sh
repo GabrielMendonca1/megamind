@@ -6,7 +6,7 @@ node_dir=$PWD
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/home"
-export HOME="$work/home" MM_REVIEW_ROOT="$work" MM_REVIEW_PIN="$node_dir/install/mm-release.pub.pem"
+export HOME="$work/home" MM_REVIEW_ROOT="$work" MM_REVIEW_PIN="$node_dir/release/key.pub.pem"
 PATH="$work/bin:$PATH"; export PATH
 cat > "$work/bin/uname" <<'SH'
 #!/bin/sh
@@ -70,7 +70,7 @@ while [ "$#" -gt 1 ]; do
 done
 case "$1" in
   */SHA256SUMS) printf 'version 1.2.3\nchannel testing\n%s\n' "$MM_REVIEW_ENTRY" > "$out";;
-  *) printf fixture > "$out";;
+  *) printf '#!/bin/sh\necho \047"hub_proxy_v1"\047\n' > "$out";;
 esac
 printf '%s' "${MM_REVIEW_HTTP_STATUS:-200}"
 SH
@@ -100,6 +100,27 @@ for scenario in missing malformed digest_failure staged_tampering redirect; do
   fi
 done
 
+# An installer a server offers leaves its address in the LaunchAgent, so
+# "mm login" needs none. The project's own knows no server and names none.
+cat > "$work/bin/launchctl" <<'SH'
+#!/bin/sh
+[ "$1" != print ]
+SH
+chmod +x "$work/bin/launchctl"
+MM_REVIEW_ENTRY="$MM_REVIEW_HASH  mm-darwin-arm64"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200
+sed "s|'' # MM_SERVER|'https://megamind.acme.test' # MM_SERVER|" install/install.sh > "$work/from-server.sh"
+unset MEGAMIND_DIRECTORY_URL
+plist="$HOME/Library/LaunchAgents/br.com.ogtecnologia.megamind.mm.plist"
+for script in "$work/from-server.sh" install/install.sh; do
+  said=$(MM_NO_AUTOSTART=0 MEGAMIND_HOME="$work/state" MEGAMIND_TEST_CA=unused sh "$script") || { echo "$script failed" >&2; exit 1; }
+  if [ "$script" = install/install.sh ]; then
+    ! grep -q MEGAMIND_DIRECTORY_URL "$plist" || { echo 'the installer assumes a server' >&2; exit 1; }
+  else
+    grep -q '<key>MEGAMIND_DIRECTORY_URL</key><string>https://megamind.acme.test</string>' "$plist" &&
+      printf '%s' "$said" | grep -q 'mm login https://megamind.acme.test' || { echo 'the server is not left in mm' >&2; exit 1; }
+  fi
+done
+
 # The Windows installer must edit the user Path in the registry, unexpanded and
 # as REG_EXPAND_SZ. The .NET environment API expands %VAR% and stores REG_SZ.
 ps1=install/install.ps1
@@ -109,6 +130,9 @@ fi
 grep -q "OpenSubKey('Environment', \$true)" "$ps1" || { echo 'install.ps1 does not open HKCU\Environment for writing' >&2; exit 1; }
 grep -q "GetValue('Path', '', \[Microsoft.Win32.RegistryValueOptions\]::DoNotExpandEnvironmentNames)" "$ps1" ||
   { echo 'install.ps1 does not read the user Path unexpanded' >&2; exit 1; }
+for line in "\$server = '' # MM_SERVER" 'if (\$server) { \$script .*MEGAMIND_DIRECTORY_URL'; do
+  grep -q "$line" "$ps1" || { echo "install.ps1 lost: $line" >&2; exit 1; }
+done
 grep -q "SetValue('Path', \$newPath, \[Microsoft.Win32.RegistryValueKind\]::ExpandString)" "$ps1" ||
   { echo 'install.ps1 does not write the user Path as REG_EXPAND_SZ' >&2; exit 1; }
 [ "$(grep -c "SetValue('Path'" "$ps1")" = 1 ] || { echo 'install.ps1 writes the user Path more than once' >&2; exit 1; }

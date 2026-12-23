@@ -1,0 +1,52 @@
+name: Release mm
+
+# A tag v<version> builds, signs, checks and publishes mm as a GitHub release
+# (docs/mm-releases.md). Only a tag starts it, so no pull request reaches the
+# signing key. It is the repository secret MM_RELEASE_SIGNING_KEY: the PEM of
+# the RSA-3072 key whose public half is node/release/key.pub.pem.
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GOTOOLCHAIN: go1.26.3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag is on main
+        run: git merge-base --is-ancestor HEAD origin/main || { echo 'Tag a commit of main.' >&2; exit 1; }
+      - uses: actions/setup-go@v7
+        with:
+          go-version: 1.26.3
+          cache: false
+      - name: Build and sign
+        env:
+          MM_RELEASE_SIGNING_KEY: ${{ secrets.MM_RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$MM_RELEASE_SIGNING_KEY" ] || { echo 'Nothing was published: add the repository secret MM_RELEASE_SIGNING_KEY (docs/mm-releases.md).' >&2; exit 1; }
+          key="$RUNNER_TEMP/mm-release.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$MM_RELEASE_SIGNING_KEY" > "$key")
+          MM_SIGNING_KEY="$key" MM_RELEASES_OUT="$RUNNER_TEMP/release" node/release.sh "${GITHUB_REF_NAME#v}"
+      - name: mm's updater accepts it
+        working-directory: node
+        run: MM_VERIFY_RELEASE_DIR="$RUNNER_TEMP/release/${GITHUB_REF_NAME#v}" go test -count=1 -v -run '^TestReleaseScriptOutputVerifies$' ./internal/update
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # gh uploads to a draft and publishes when every file is there. A
+        # version with a suffix is a pre-release: it never becomes "latest".
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          case "$version" in *-*) kind=--prerelease;; *) kind=--latest;; esac
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "mm $version" --generate-notes "$kind" "$RUNNER_TEMP/release/$version"/*

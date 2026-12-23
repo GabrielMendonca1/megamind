@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"megamind/node/internal/fsx"
+	"megamind/node/release"
 )
 
 // Timing is the update schedule. Production: check soon after start, then
@@ -33,13 +34,13 @@ type Config struct {
 // Configured returns the update setup for a build of channel, or ok=false
 // where mm never updates itself: development builds (no channel) and
 // platforms without release binaries. Production builds update only from
-// ReleaseSite under the compiled-in key; the testing channel only from a
-// loopback test site (builds with the testing tag).
+// the origin and under the key in node/release, whichever server installed
+// them; the testing channel only from a loopback stand-in (testing tag).
 func Configured(channel string) (Config, bool) {
 	var c Config
 	switch channel {
 	case "production":
-		c = Config{Source: Source{Base: ReleaseSite, Key: ReleaseKey(), Channel: channel}, Timing: productionTiming}
+		c = Config{Source: Source{Origin: release.Origin(), Key: ReleaseKey(), Channel: channel}, Timing: productionTiming}
 	case "testing":
 		var ok bool
 		if c, ok = testConfig(); !ok {

@@ -134,7 +134,7 @@ func runSync(layout paths.Layout, args []string, out io.Writer) error {
 			return err
 		}
 	} else {
-		l, err := inProcess(layout, "")
+		l, err := inProcess(layout)
 		if err != nil {
 			return err
 		}
@@ -161,7 +161,7 @@ func syncOutcome(err error) *doctorSync {
 	case errors.Is(err, engine.ErrSignedOut) || errors.As(err, &apiErr) && apiErr.Message == engine.ErrSignedOut.Error():
 		return &doctorSync{OK: false, Message: "Signed out: run mm login."}
 	case errors.Is(err, engine.ErrNoSite):
-		return &doctorSync{OK: false, Message: "No Megamind site is configured: run mm login --site URL."}
+		return &doctorSync{OK: false, Message: "mm does not know your server yet: run mm login <server address>."}
 	}
 	return &doctorSync{OK: false, Message: "Could not reach Megamind to sync now; mm keeps trying in the background."}
 }
@@ -175,7 +175,7 @@ func readDoctorInput(layout paths.Layout) (doctorInput, error) {
 		}
 	}
 	// No daemon (or it does not answer): read the last known state.
-	e, err := openEngine(layout, "", false)
+	e, err := openEngine(layout, false)
 	if err != nil {
 		return doctorInput{}, err
 	}

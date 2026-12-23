@@ -1,14 +1,15 @@
-// Package update keeps the installed mm current. It reads the release files
-// the site already serves for install.sh and install.ps1 (docs/mm-releases.md):
+// Package update keeps the installed mm current. It reads the files of the
+// project's GitHub releases (docs/mm-releases.md), below the origin in
+// node/release:
 //
-//	/mm/latest                  the version, as text
-//	/mm/<v>/SHA256SUMS          "version <v>", "channel <c>", then "<sha256>  <asset>"
-//	/mm/<v>/SHA256SUMS.sig      RSA-3072 PKCS#1 v1.5 signature over SHA-256 of SHA256SUMS
-//	/mm/<v>/<asset>             the binaries
+//	/latest/download/latest           the version, as text
+//	/download/v<v>/SHA256SUMS         "version <v>", "channel <c>", then "<sha256>  <asset>"
+//	/download/v<v>/SHA256SUMS.sig     RSA-3072 PKCS#1 v1.5 signature over SHA-256 of SHA256SUMS
+//	/download/v<v>/<asset>            the binaries
 //
 // SHA256SUMS is the signed manifest: mm trusts it only under the release key
 // compiled in (the same key the installers pin), for its own channel, for a
-// strictly newer version. /mm/latest is only a hint; the signed version line
+// strictly newer version. "latest" is only a hint; the signed version line
 // decides.
 package update
 
@@ -20,13 +21,13 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
-	_ "embed"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,16 +35,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"megamind/node/release"
 )
-
-// The production release public key: node/install/mm-release.pub.pem
-// (embed-key.sh copies it here; a test checks the copy).
-//
-//go:embed mm-release.pub.pem
-var releaseKeyPEM []byte
-
-// ReleaseSite is the only origin a production build updates from.
-const ReleaseSite = "https://megamind.ogtecnologia.com.br"
 
 var versionRE = regexp.MustCompile(`^v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?:-([A-Za-z0-9][A-Za-z0-9.-]{0,31}))?$`)
 
@@ -110,16 +104,15 @@ func Newer(candidate, current string) bool {
 	return ok && c > 0
 }
 
-// Asset is the release file for a platform, or "" where there is none.
-func Asset(goos, goarch string) string {
-	switch goos + "/" + goarch {
-	case "darwin/arm64", "darwin/amd64":
-		return "mm-darwin-" + goarch
-	case "windows/amd64", "windows/arm64":
-		return "mm-windows-" + goarch + ".exe"
-	}
-	return ""
+var assets = map[string]string{
+	"darwin/arm64":  "mm-darwin-arm64",
+	"darwin/amd64":  "mm-darwin-amd64",
+	"windows/amd64": "mm-windows-amd64.exe",
+	"windows/arm64": "mm-windows-arm64.exe",
 }
+
+// Asset is the release file for a platform, or "" where there is none.
+func Asset(goos, goarch string) string { return assets[goos+"/"+goarch] }
 
 // Manifest is a verified SHA256SUMS.
 type Manifest struct {
@@ -175,13 +168,12 @@ type Release struct {
 	Version string `json:"version"`
 	Asset   string `json:"asset"`
 	SHA256  string `json:"sha256"`
-	URL     string `json:"url"`
 }
 
 // Offer applies the update rules to a verified manifest: the version the
-// site named, this build's channel, a strictly newer version and an asset
+// release page named, this build's channel, a strictly newer version and an asset
 // for this platform.
-func (m Manifest) Offer(base, named, channel, current, asset string) (Release, error) {
+func (m Manifest) Offer(named, channel, current, asset string) (Release, error) {
 	switch {
 	case m.Version != named:
 		return Release{}, fmt.Errorf("signed version %s does not match latest %s", m.Version, named)
@@ -192,12 +184,12 @@ func (m Manifest) Offer(base, named, channel, current, asset string) (Release, e
 	case asset == "" || m.Files[asset] == "":
 		return Release{}, fmt.Errorf("release %s has no binary for this platform", m.Version)
 	}
-	return Release{Version: m.Version, Asset: asset, SHA256: m.Files[asset], URL: base + "/mm/" + m.Version + "/" + asset}, nil
+	return Release{Version: m.Version, Asset: asset, SHA256: m.Files[asset]}, nil
 }
 
 // Source is where releases come from and how they are trusted.
 type Source struct {
-	Base    string // origin, no trailing slash
+	Origin  string // the releases address, no trailing slash
 	Key     *rsa.PublicKey
 	Channel string // production or testing
 	HTTP    *http.Client
@@ -205,7 +197,7 @@ type Source struct {
 	GOARCH  string
 }
 
-// ErrUpToDate means the site has nothing newer for this build.
+// ErrUpToDate means there is nothing newer for this build.
 var ErrUpToDate = errors.New("up to date")
 
 // ParseKey reads a PEM RSA public key (PKIX).
@@ -227,17 +219,21 @@ func ParseKey(raw []byte) (*rsa.PublicKey, error) {
 
 // ReleaseKey is the compiled-in production key.
 func ReleaseKey() *rsa.PublicKey {
-	key, err := ParseKey(releaseKeyPEM)
+	key, err := ParseKey(release.Key)
 	if err != nil {
 		panic("mm release key: " + err.Error())
 	}
 	return key
 }
 
-func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error) {
+func (s Source) file(version, name string) string {
+	return s.Origin + "/download/v" + version + "/" + name
+}
+
+func (s Source) get(ctx context.Context, address string, limit int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, err := s.open(ctx, url)
+	resp, err := s.open(ctx, address)
 	if err != nil {
 		return nil, err
 	}
@@ -247,49 +243,69 @@ func (s Source) get(ctx context.Context, url string, limit int64) ([]byte, error
 		return nil, err
 	}
 	if int64(len(raw)) > limit {
-		return nil, fmt.Errorf("%s: too large", url)
+		return nil, fmt.Errorf("%s: too large", address)
 	}
 	return raw, nil
 }
 
-// open GETs url and requires a direct 200: redirects are not followed.
-func (s Source) open(ctx context.Context, url string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// maxRedirects: GitHub answers "latest" with one to the version, and a file
+// with one to its file host.
+const maxRedirects = 3
+
+func httpsOnly(u *url.URL) error {
+	if u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return fmt.Errorf("refusing %s://%s: releases come over https only", u.Scheme, u.Host)
+	}
+	return nil
+}
+
+// open GETs address and requires a 200. Every hop is https and they are few.
+// Where the bytes come from does not matter beyond that: they are checked.
+func (s Source) open(ctx context.Context, address string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
+		return nil, err
+	}
+	if err := httpsOnly(req.URL); err != nil {
 		return nil, err
 	}
 	req.Header.Set("Cache-Control", "no-cache")
 	client := *s.HTTP
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) > maxRedirects {
+			return fmt.Errorf("more than %d redirects", maxRedirects)
+		}
+		return httpsOnly(next.URL)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+		return nil, fmt.Errorf("GET %s: %s", address, resp.Status)
 	}
 	return resp, nil
 }
 
 // Check returns the newer release for this platform, or ErrUpToDate.
 func (s Source) Check(ctx context.Context, current string) (Release, error) {
-	raw, err := s.get(ctx, s.Base+"/mm/latest", 128)
+	raw, err := s.get(ctx, s.Origin+"/latest/download/latest", 128)
 	if err != nil {
 		return Release{}, err
 	}
 	named := strings.TrimSpace(string(raw))
 	if !ValidVersion(named) {
-		return Release{}, errors.New("invalid /mm/latest")
+		return Release{}, errors.New("the latest release names no valid version")
 	}
 	if !Newer(named, current) {
 		return Release{}, ErrUpToDate
 	}
-	sums, err := s.get(ctx, s.Base+"/mm/"+named+"/SHA256SUMS", 64<<10)
+	sums, err := s.get(ctx, s.file(named, "SHA256SUMS"), 64<<10)
 	if err != nil {
 		return Release{}, err
 	}
-	sig, err := s.get(ctx, s.Base+"/mm/"+named+"/SHA256SUMS.sig", 4<<10)
+	sig, err := s.get(ctx, s.file(named, "SHA256SUMS.sig"), 4<<10)
 	if err != nil {
 		return Release{}, err
 	}
@@ -297,7 +313,7 @@ func (s Source) Check(ctx context.Context, current string) (Release, error) {
 	if err != nil {
 		return Release{}, err
 	}
-	return m.Offer(s.Base, named, s.Channel, current, Asset(s.GOOS, s.GOARCH))
+	return m.Offer(named, s.Channel, current, Asset(s.GOOS, s.GOARCH))
 }
 
 // MaxBinary bounds a download.
@@ -309,7 +325,7 @@ const MaxBinary = 256 << 20
 func (s Source) Download(ctx context.Context, r Release, dir string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	resp, err := s.open(ctx, r.URL)
+	resp, err := s.open(ctx, s.file(r.Version, r.Asset))
 	if err != nil {
 		return "", err
 	}
