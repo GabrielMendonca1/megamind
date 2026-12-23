@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/henrygd/beszel/internal/megamind"
 )
@@ -21,6 +22,14 @@ import (
 const oldAssertionAge = 120
 
 func (s *Server) compatRoutes(m *http.ServeMux) {
+	// `mm integrations` before there was a list of agents: one row, the Duet.
+	m.HandleFunc("GET /api/me/personal/duet", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, 200, map[string]any{"connected": slices.ContainsFunc(s.agents(s.bearer(r).ID), isDuet)})
+	})
+	m.HandleFunc("DELETE /api/me/personal/duet", func(w http.ResponseWriter, r *http.Request) {
+		s.disconnectAgent(s.bearer(r).ID, "duet")
+		w.WriteHeader(204)
+	})
 	m.HandleFunc("POST /api/hubs/{slug}/exchange-assertion", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Hash string `json:"credential_hash"`

@@ -1,13 +1,11 @@
-package main
+package remote
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log"
 	"net"
-	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -35,29 +33,24 @@ type waCatalog struct {
 	expires time.Time
 }
 
-func (b *broker) whatsappSchemas(ctx context.Context, access remoteAccess) []map[string]any {
-	if b.remote.whatsapp == nil {
-		return nil
-	}
-	if len(access.whatsapp) == 0 {
-		return nil
-	}
-	tools := b.cachedWATools()
+// WhatsAppTools are the tools the WhatsApp server announces now, as this server
+// offers them; none when it does not answer.
+func (t *Targets) WhatsAppTools(ctx context.Context, account string) []map[string]any {
+	tools := t.cachedWATools()
 	if tools == nil {
-		release, ok := b.remoteLimit.acquire(b.remote.whatsapp.address, access.principals, time.Now())
+		release, ok := t.limit.acquire(t.whatsapp.address, account, time.Now())
 		if !ok {
 			return nil
 		}
 		defer release()
 		ctx, cancel := context.WithTimeout(ctx, whatsappTimeout)
 		defer cancel()
-		m, close, err := b.openWhatsApp(ctx)
+		m, close, err := t.openWhatsApp(ctx)
 		if err != nil {
 			return nil
 		}
 		defer close()
-		tools, err = b.fetchWATools(m)
-		if err != nil {
+		if tools, err = t.fetchWATools(m); err != nil {
 			return nil
 		}
 	}
@@ -86,16 +79,16 @@ func (b *broker) whatsappSchemas(ctx context.Context, access remoteAccess) []map
 	return out
 }
 
-func (b *broker) cachedWATools() []json.RawMessage {
-	b.waCatalog.mu.Lock()
-	defer b.waCatalog.mu.Unlock()
-	if time.Now().Before(b.waCatalog.expires) {
-		return b.waCatalog.tools
+func (t *Targets) cachedWATools() []json.RawMessage {
+	t.catalog.mu.Lock()
+	defer t.catalog.mu.Unlock()
+	if time.Now().Before(t.catalog.expires) {
+		return t.catalog.tools
 	}
 	return nil
 }
 
-func (b *broker) fetchWATools(m *stdioMCP) ([]json.RawMessage, error) {
+func (t *Targets) fetchWATools(m *stdioMCP) ([]json.RawMessage, error) {
 	var tools []json.RawMessage
 	cursor := ""
 	for i := 0; i < 16; i++ {
@@ -120,9 +113,9 @@ func (b *broker) fetchWATools(m *stdioMCP) ([]json.RawMessage, error) {
 		}
 		cursor = page.Next
 	}
-	b.waCatalog.mu.Lock()
-	b.waCatalog.tools, b.waCatalog.expires = tools, time.Now().Add(whatsappCatalogTTL)
-	b.waCatalog.mu.Unlock()
+	t.catalog.mu.Lock()
+	t.catalog.tools, t.catalog.expires = tools, time.Now().Add(whatsappCatalogTTL)
+	t.catalog.mu.Unlock()
 	return tools, nil
 }
 
@@ -137,7 +130,7 @@ func firstWAString(m map[string]any, keys ...string) string {
 	return ""
 }
 
-func waObject(reply hubReply, kind string) map[string]any {
+func waObject(reply rpcReply, kind string) map[string]any {
 	var result struct {
 		IsError    bool                          `json:"isError"`
 		Structured map[string]any                `json:"structuredContent"`
@@ -280,98 +273,72 @@ func waAccountExists(m *stdioMCP, tools []json.RawMessage, id string) bool {
 	return false
 }
 
-func (b *broker) whatsappCall(ctx context.Context, w http.ResponseWriter, id json.RawMessage, grant string, companies []company, p callParams) {
-	fail := func(message string) { rpcResult(w, id, textResult(message, true)) }
-	access := b.remotePermissions(ctx, grant, companies)
-	name := whatsappTools[p.Name]
-	if len(access.whatsapp) == 0 || name == "" {
-		fail("WhatsApp não autorizado para este conector.")
-		return
+// RunWhatsApp runs a whatsapp_* tool.
+func (t *Targets) RunWhatsApp(ctx context.Context, a Actor, tool string, args map[string]any) Result {
+	name := whatsappTools[tool]
+	if name == "" {
+		return refuse("Ferramenta desconhecida.")
 	}
 	write := whatsappWrites(name)
 	if write {
-		args, err := canonicalWA(name, p.Arguments)
-		if err != nil {
-			fail(err.Error())
-			return
+		var err error
+		if args, err = canonicalWA(name, args); err != nil {
+			return refuse(err.Error())
 		}
-		p.Arguments = args
 	}
 	ctx, cancel := context.WithTimeout(ctx, whatsappTimeout)
 	defer cancel()
-	wa := b.remote.whatsapp
-	release, ok := b.remoteLimit.acquire(wa.address, access.principals, time.Now())
+	release, ok := t.limit.acquire(t.whatsapp.address, a.Account, time.Now())
 	if !ok {
-		fail("Limite de operações do WhatsApp atingido.")
-		return
+		return refuse("Limite de operações do WhatsApp atingido.")
 	}
 	defer release()
-	actor, err := b.liveRemoteActor(ctx, grant, access.whatsapp)
+	ctx, done, err := a.Admit(ctx)
 	if err != nil {
-		fail(err.Error())
-		return
+		return refuse(err.Error())
 	}
+	defer done()
 	if write {
-		if err := b.reserveWASend(ctx, grant, time.Now()); err != nil {
-			fail(err.Error())
-			return
+		if err := t.reserveWASend(ctx, time.Now()); err != nil {
+			return refuse(err.Error())
 		}
 	}
-	m, close, err := b.openWhatsApp(ctx)
+	m, close, err := t.openWhatsApp(ctx)
 	if err != nil {
-		fail(errWhatsApp.Error())
-		return
+		return refuse(errWhatsApp.Error())
 	}
 	defer close()
-	tools := b.cachedWATools()
+	tools := t.cachedWATools()
 	if tools == nil {
-		tools, err = b.fetchWATools(m)
-		if err != nil {
-			fail(err.Error())
-			return
+		if tools, err = t.fetchWATools(m); err != nil {
+			return refuse(err.Error())
 		}
 	}
-	if err := validateWAArgs(tools, name, p.Arguments); err != nil {
-		fail(err.Error())
-		return
+	if err := validateWAArgs(tools, name, args); err != nil {
+		return refuse(err.Error())
 	}
 	var auditID int64
 	if write {
-		if !waAccountExists(m, tools, p.Arguments["account"].(string)) {
-			fail("Conta remetente não encontrada.")
-			return
+		if !waAccountExists(m, tools, args["account"].(string)) {
+			return refuse("Conta remetente não encontrada.")
 		}
-		destination, err := resolveWA(m, tools, name, p.Arguments)
+		destination, err := resolveWA(m, tools, name, args)
 		if err != nil {
-			fail(err.Error())
-			return
+			return refuse(err.Error())
 		}
 		if name == "chat_send_message" {
-			p.Arguments["chat_id"] = destination.Chat
-			if err := validateWAArgs(tools, name, p.Arguments); err != nil {
-				fail(err.Error())
-				return
+			args["chat_id"] = destination.Chat
+			if err := validateWAArgs(tools, name, args); err != nil {
+				return refuse(err.Error())
 			}
 		}
-		auditID, err = b.beginWASend(ctx, actor, p.Name, destination, time.Now())
-		if err != nil {
-			fail(err.Error())
-			return
+		if auditID, err = t.auditWA(ctx, a, tool, redactSecrets(destination.Recipient), digest(destination.Text), "unknown"); err != nil {
+			return refuse("Não foi possível registrar o envio. Nada foi enviado.")
 		}
-	} else {
-		row, auditErr := b.db.ExecContext(ctx, `INSERT INTO whatsapp_send_audit(timestamp,owner,tool,recipient,text_hash,outcome) VALUES(?,?,?,'','','started')`, time.Now().Unix(), actor.key(), p.Name)
-		if auditErr != nil {
-			fail("Não foi possível registrar a operação.")
-			return
-		}
-		auditID, auditErr = row.LastInsertId()
-		if auditErr != nil {
-			fail("Não foi possível registrar a operação.")
-			return
-		}
-
+	} else if auditID, err = t.auditWA(ctx, a, tool, "", "", "started"); err != nil {
+		return refuse("Não foi possível registrar a operação.")
 	}
-	reply, err := m.request("tools/call", callParams{Name: name, Arguments: p.Arguments})
+	reply, err := m.request("tools/call", callParams{Name: name, Arguments: args})
 	outcome, remote := "failed", ""
 	if write {
 		if err != nil {
@@ -382,33 +349,24 @@ func (b *broker) whatsappCall(ctx context.Context, w http.ResponseWriter, id jso
 	} else if err == nil && waReadSucceeded(reply) {
 		outcome = "executed"
 	}
-	{
-		if len(remote) > 512 {
-			remote = ""
-		}
-		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
-		defer cancel()
-		if _, saveErr := b.db.ExecContext(save, `UPDATE whatsapp_send_audit SET outcome=?,remote_id=NULLIF(?,'') WHERE id=?`, outcome, redactSecrets(remote), auditID); saveErr != nil {
-			fail("Envio iniciado, mas não foi possível finalizar a auditoria. Confira o chat.")
-			return
-		}
+	if len(remote) > 512 {
+		remote = ""
 	}
-	if err != nil || (outcome == "unknown" && reply.Error == nil && write) {
-		if write {
-			fail("Envio sem resultado confirmado. Confira o chat antes de repetir.")
-		} else {
-			fail(errWhatsApp.Error())
-		}
-		return
+	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Second)
+	defer stop()
+	if _, err := t.db.ExecContext(save, `UPDATE whatsapp_audit SET outcome=?,remote_id=NULLIF(?,'') WHERE id=?`, outcome, redactSecrets(remote), auditID); err != nil {
+		return refuse("Envio iniciado, mas não foi possível finalizar a auditoria. Confira o chat.")
 	}
-	if reply.Error != nil {
-		rpcFailure(w, id, reply.Error)
-		return
+	switch {
+	case write && (err != nil || outcome == "unknown" && reply.Error == nil):
+		return refuse("Envio sem resultado confirmado. Confira o chat antes de repetir.")
+	case err != nil:
+		return refuse(errWhatsApp.Error())
 	}
-	rpcResult(w, id, reply.Result)
+	return Result{Raw: reply.Result, RawError: reply.Error}
 }
 
-func waReadSucceeded(reply hubReply) bool {
+func waReadSucceeded(reply rpcReply) bool {
 	var result *struct {
 		IsError json.RawMessage `json:"isError"`
 	}
@@ -416,7 +374,7 @@ func waReadSucceeded(reply hubReply) bool {
 		(result.IsError == nil || string(result.IsError) == "false")
 }
 
-func waOutcome(name string, reply hubReply) (outcome, messageID string) {
+func waOutcome(name string, reply rpcReply) (outcome, messageID string) {
 	if reply.Error != nil {
 		return "failed", ""
 	}
@@ -457,53 +415,33 @@ func waOutcome(name string, reply hubReply) (outcome, messageID string) {
 }
 
 var errWARate = errors.New("Limite de envios do WhatsApp atingido: 10 por minuto e 100 por hora.")
-var errWAAudit = errors.New("Não foi possível registrar o envio. Nada foi enviado.")
 
-func (b *broker) waQuotaKey() string {
-	target := b.remote.whatsapp
-	host := strings.ToLower(strings.TrimSuffix(target.Host, "."))
+func (t *Targets) waQuotaKey() string {
+	host := strings.ToLower(strings.TrimSuffix(t.whatsapp.Host, "."))
 	if ip := net.ParseIP(host); ip != nil {
 		host = ip.String()
 	}
-	return "whatsapp:" + host + ":" + target.User
+	return host + ":" + t.whatsapp.User
 }
 
-func (b *broker) reserveWASend(ctx context.Context, grant string, at time.Time) error {
-	tx, err := b.db.BeginTx(ctx, nil)
-	if err != nil {
-		return errWAAudit
-	}
-	defer tx.Rollback()
+// reserveWASend counts an attempt, also when it is refused later.
+func (t *Targets) reserveWASend(ctx context.Context, at time.Time) error {
 	now := at.UnixMilli()
-	var minute, hour int
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(CASE WHEN at>? THEN 1 END),COUNT(*) FROM whatsapp_destination_rate WHERE destination=? AND at>?`, now-60000, b.waQuotaKey(), now-3600000).Scan(&minute, &hour)
+	row, err := t.db.ExecContext(ctx, `INSERT INTO whatsapp_sends(destination,at) SELECT ?1,?2
+ WHERE (SELECT count(*) FROM whatsapp_sends WHERE destination=?1 AND at>?2-60000)<10 AND (SELECT count(*) FROM whatsapp_sends WHERE destination=?1 AND at>?2-3600000)<100`, t.waQuotaKey(), now)
 	if err != nil {
-		return errWAAudit
-	}
-	if minute >= 10 || hour >= 100 {
-		return errWARate
-	}
-	row, err := tx.ExecContext(ctx, `INSERT INTO whatsapp_destination_rate(destination,at) SELECT ?,? WHERE EXISTS (SELECT 1 FROM grants WHERE id=? AND expires>?)`, b.waQuotaKey(), now, grant, at.Unix())
-	if err != nil {
-		return errWAAudit
+		return errors.New("Não foi possível registrar o envio. Nada foi enviado.")
 	}
 	if n, _ := row.RowsAffected(); n != 1 {
-		return errWAAudit
-	}
-	if tx.Commit() != nil {
-		return errWAAudit
+		return errWARate
 	}
 	return nil
 }
 
-func (b *broker) beginWASend(ctx context.Context, actor remoteActor, tool string, p waDestination, at time.Time) (int64, error) {
-	row, err := b.db.ExecContext(ctx, `INSERT INTO whatsapp_send_audit(timestamp,owner,tool,recipient,text_hash,outcome) VALUES(?,?,?,?,?,'unknown')`, at.Unix(), actor.key(), tool, redactSecrets(p.Recipient), hex.EncodeToString(digest(p.Text)))
+func (t *Targets) auditWA(ctx context.Context, a Actor, tool, recipient, text, outcome string) (int64, error) {
+	row, err := t.db.ExecContext(ctx, `INSERT INTO whatsapp_audit(at,account,connection,tool,recipient,text_hash,outcome) VALUES(?,?,?,?,?,?,?)`, time.Now().Unix(), a.Account, a.Connection, tool, recipient, text, outcome)
 	if err != nil {
-		return 0, errWAAudit
+		return 0, err
 	}
-	id, err := row.LastInsertId()
-	if err != nil {
-		return 0, errWAAudit
-	}
-	return id, nil
+	return row.LastInsertId()
 }

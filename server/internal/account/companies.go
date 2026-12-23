@@ -199,6 +199,9 @@ func (s *Server) closeCompany(slug, actor string) {
 
 func (s *Server) changeMember(slug, actor, target, next string) {
 	c := s.company(slug)
+	if next == "" { // after the commit
+		defer s.memberLeft(slug, target)
+	}
 	s.write(func(tx *sql.Tx) {
 		requireMember(tx, slug, actor, next != "" || actor != target)
 		previous := role(tx, slug, target)
@@ -213,6 +216,9 @@ func (s *Server) changeMember(slug, actor, target, next string) {
 		}
 		if next == "" {
 			exec(tx, `UPDATE memberships SET state='removed' WHERE company=? AND account=?`, slug, target)
+			if s.Machines.OwnersSync[slug] != "" {
+				exec(tx, `INSERT INTO owners_sync VALUES(?,1) ON CONFLICT(company) DO UPDATE SET rev=rev+1`, slug)
+			}
 		} else {
 			exec(tx, `UPDATE memberships SET role=? WHERE company=? AND account=?`, next, slug, target)
 		}

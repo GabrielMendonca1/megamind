@@ -1,6 +1,7 @@
-package main
+package remote
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -81,6 +82,14 @@ func compileWASchema(schema map[string]any) (*jsonschema.Schema, error) {
 	return validator, nil
 }
 
+func decodeValue(raw []byte, out any) error {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	return d.Decode(out)
+}
+
+func object(m map[string]any, key string) map[string]any { v, _ := m[key].(map[string]any); return v }
+
 func waWriteFields(name string) []string {
 	switch name {
 	case "chat_send_message":
@@ -108,7 +117,7 @@ func closeWAObjects(value any) any {
 	if typ, ok := obj["type"].(string); !ok || typ == "object" {
 		obj["additionalProperties"] = false
 	}
-	if props := schemaProperties(obj); props != nil {
+	if props := object(obj, "properties"); props != nil {
 		for key, child := range props {
 			props[key] = closeWAObjects(child)
 		}
@@ -135,7 +144,7 @@ func prepareWASchema(raw json.RawMessage) (map[string]any, *waValidators, error)
 		return nil, nil, errWASchema
 	}
 	name, _ := tool["name"].(string)
-	schema := toolSchema(tool)
+	schema := object(tool, "inputSchema")
 	upstream, err := compileWASchema(schema)
 	if err != nil {
 		return nil, nil, err
@@ -146,10 +155,10 @@ func prepareWASchema(raw json.RawMessage) (map[string]any, *waValidators, error)
 	if decodeValue(raw, &tool) != nil {
 		return nil, nil, errWASchema
 	}
-	published = closeWAObjects(toolSchema(tool)).(map[string]any)
+	published = closeWAObjects(object(tool, "inputSchema")).(map[string]any)
 	if fields := waWriteFields(name); fields != nil {
 		props := map[string]any{}
-		announced := schemaProperties(published)
+		announced := object(published, "properties")
 		for _, field := range fields {
 			value, ok := announced[field]
 			if !ok {

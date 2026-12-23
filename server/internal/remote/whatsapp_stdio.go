@@ -1,4 +1,4 @@
-package main
+package remote
 
 import (
 	"bufio"
@@ -15,14 +15,26 @@ const whatsAppProtocol = "2025-06-18"
 
 var errWhatsApp = errors.New("O MCP de WhatsApp não respondeu corretamente.")
 
+type rpcReply struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   json.RawMessage `json:"error"`
+}
+
+type callParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments,omitempty"`
+}
+
 type stdioMCP struct {
 	encoder *json.Encoder
 	scanner *bufio.Scanner
 	id      int
 }
 
-func (b *broker) openWhatsApp(ctx context.Context) (*stdioMCP, func(), error) {
-	wa := b.remote.whatsapp
+func (t *Targets) openWhatsApp(ctx context.Context) (*stdioMCP, func(), error) {
+	wa := t.whatsapp
 	session, close, err := openSSH(ctx, wa.sshTarget, wa.signer)
 	if err != nil {
 		return nil, nil, errWhatsApp
@@ -56,24 +68,24 @@ func (b *broker) openWhatsApp(ctx context.Context) (*stdioMCP, func(), error) {
 	return m, close, nil
 }
 
-func (m *stdioMCP) request(method string, params any) (hubReply, error) {
+func (m *stdioMCP) request(method string, params any) (rpcReply, error) {
 	m.id++
 	if err := m.encoder.Encode(map[string]any{"jsonrpc": "2.0", "id": m.id, "method": method, "params": params}); err != nil {
-		return hubReply{}, errWhatsApp
+		return rpcReply{}, errWhatsApp
 	}
 	for m.scanner.Scan() {
-		var response hubReply
+		var response rpcReply
 		if json.Unmarshal(m.scanner.Bytes(), &response) != nil || response.JSONRPC != "2.0" {
-			return hubReply{}, errWhatsApp
+			return rpcReply{}, errWhatsApp
 		}
 		var id int
 		if json.Unmarshal(response.ID, &id) != nil || id != m.id {
 			continue
 		}
 		if (response.Result == nil) == (response.Error == nil) {
-			return hubReply{}, errWhatsApp
+			return rpcReply{}, errWhatsApp
 		}
 		return response, nil
 	}
-	return hubReply{}, errWhatsApp
+	return rpcReply{}, errWhatsApp
 }

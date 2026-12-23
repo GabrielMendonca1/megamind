@@ -20,9 +20,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/henrygd/beszel/internal/remote"
 	_ "modernc.org/sqlite"
 )
 
@@ -51,8 +53,14 @@ type Server struct {
 	tokenRate                              *tokenRate
 	wake                                   chan struct{}
 	bodyTimeout                            time.Duration // to receive a request
-	companiesMu                            sync.Mutex
-	open                                   map[string]*megamind.Company
+	// Personal agents: what is running for each, and their limits.
+	running          running
+	agentRate        minuteRate
+	agentCalls       agentCalls
+	webhooks         webhookWorkers
+	auditPurgeErrors atomic.Uint64
+	companiesMu      sync.Mutex
+	open             map[string]*megamind.Company
 }
 
 // Open opens the data directory, creating it on the first start.
@@ -73,7 +81,7 @@ func Open(c Config) (*Server, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // serialize writes (including owner checks) within the process
-	if _, err = db.Exec(schema); err != nil {
+	if _, err = db.Exec(schema + remote.Schema); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -100,6 +108,14 @@ func Open(c Config) (*Server, error) {
 	}
 	s.wake = make(chan struct{}, 1)
 	s.bodyTimeout = 15 * time.Second
+	if s.MCPURL == "" {
+		s.MCPURL, s.PersonalMCPURL = s.URL+"/mcp", s.URL+"/pessoal/mcp"
+	}
+	if s.Machines == nil {
+		s.Machines = &remote.Targets{}
+	}
+	s.Machines.Use(db, s.derive("megamind-ssh-audit-v1"))
+	s.webhooks.client = publicClient(nil, nil)
 	return s, nil
 }
 
@@ -346,12 +362,17 @@ func (s *Server) Handler() http.Handler {
 			fail(503, "temporarily_unavailable", "Database unavailable")
 		}
 		commit, built := megamind.Version()
-		respond(w, 200, map[string]any{"status": "ok", "version": commit, "built_at": built})
+		health := map[string]any{"status": "ok", "version": commit, "built_at": built}
+		if n := s.auditPurgeErrors.Load(); n > 0 {
+			health["audit_purge_errors_total"] = n
+		}
+		respond(w, 200, health)
 	})
 	if len(s.MailHookKey) > 0 {
 		mux.HandleFunc("POST /webhooks/resend", s.receiveMailEvent)
 	}
 	s.identityRoutes(mux)
+	s.agentRoutes(mux)
 	s.companyRoutes(mux)
 	s.personalRoutes(mux)
 	s.webRoutes(mux)
@@ -380,7 +401,7 @@ func (s *Server) Handler() http.Handler {
 					log.Printf("request failed: %v", p)
 					respond(w, 500, map[string]string{"error": "internal_error", "message": "Internal server error"})
 				case s.webError(w, r, f):
-				case r.URL.Path == "/token":
+				case strings.HasSuffix(r.URL.Path, "/token") || strings.HasSuffix(r.URL.Path, "/register"):
 					oauthFail(w, f.status, f.code, f.message)
 				default:
 					respond(w, f.status, map[string]string{"error": f.code, "message": f.message})
@@ -415,6 +436,10 @@ func (s *Server) Handler() http.Handler {
 		receive(w, r, s.bodyTimeout)
 		_ = control.SetWriteDeadline(time.Now().Add(45 * time.Second))
 		limit := int64(32 << 10)
+		mcp := s.agentPath(r.URL.Path)
+		if mcp { // an upload comes in pieces of 256 KiB
+			limit = 512 << 10
+		}
 		if s.GitHub != nil && r.Method == http.MethodPost && r.URL.Path == "/github/webhook" {
 			limit = 4 << 20
 		}
@@ -422,9 +447,9 @@ func (s *Server) Handler() http.Handler {
 			limit = personalMaxResult + 64<<10
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		// Personal routes may wait; they take a request slot only around their
+		// Personal routes and the agents' calls may wait; they take a request slot only around their
 		// own database work. A download is long and has slots of its own.
-		if r.URL.Path != "/api/health" && !personalPath(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/mm/") {
+		if r.URL.Path != "/api/health" && !personalPath(r.URL.Path) && !mcp && !strings.HasPrefix(r.URL.Path, "/mm/") {
 			defer admit(s.requestSlots)()
 		}
 		// The browser gets a way back; leave API errors alone.

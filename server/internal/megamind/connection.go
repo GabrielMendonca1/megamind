@@ -13,13 +13,13 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// The server's own connector (Claude's Duet) in this company. A person
-// authorizes it once, on the server. On its first use here it gets the two rows
+// A personal agent (account/agents.go) in this company. Its person approves it
+// once, on the server. On its first use here it gets the two rows
 // a connector signing in to this company alone gets, a device and an operator
 // grant with the scope owner, and from there on it is a client like any other.
 
-// Connection is a connector a person authorized on the server. The server
-// checks it before every call.
+// Connection is an agent a person approved on the server, which checks it
+// before every call.
 type Connection struct {
 	ID, Account string
 	Client      string // the name the client gave itself
@@ -55,11 +55,8 @@ func (c *Company) connected(conn Connection) (user, device *core.Record, f *omni
 	if user, f = omniCurrentUser(c.app, member.GetString("user")); f != nil {
 		return nil, nil, f
 	}
-	// The hash of something no bearer can be (omniDeviceBearer).
-	hash := omniHash("connection\x00" + conn.ID)
-	find := func(app core.App) (*core.Record, error) {
-		return app.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", dbx.Params{"hash": hash})
-	}
+	hash := conn.hash()
+	find := func(app core.App) (*core.Record, error) { return connectionDevice(app, hash) }
 	if device, err = find(c.app); errors.Is(err, sql.ErrNoRows) {
 		err = c.app.RunInTransaction(func(tx core.App) error {
 			if device, err = find(tx); !errors.Is(err, sql.ErrNoRows) {
@@ -118,8 +115,106 @@ func connectionRows(tx core.App, conn Connection, owner, hash string) (*core.Rec
 	return device, omniOperatorReplace(tx, owner, client, []string{omniOwnerScope}, now)
 }
 
+// hash is the credential of the connection's row: of something no bearer can
+// be (omniDeviceBearer).
+func (c Connection) hash() string { return omniHash("connection\x00" + c.ID) }
+
+func connectionDevice(app core.App, hash string) (*core.Record, error) {
+	return app.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", dbx.Params{"hash": hash})
+}
+
+// Ended reports whether conn was ended in this company alone.
+func (c *Company) Ended(conn Connection) (bool, error) {
+	_, leave, ok := c.enter(context.Background())
+	if !ok {
+		return false, omniFail("upstream_unavailable")
+	}
+	defer leave()
+	device, err := connectionDevice(c.app, conn.hash())
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && omniDeviceStatus(device) != "active", err
+}
+
+// Connector is an agent that signed in to this company alone, at the company's
+// own address.
+type Connector struct {
+	ID, Name, Redirect string
+	Connected, Used    time.Time
+}
+
+// Connectors are the live ones of an account.
+func (c *Company) Connectors(account string) ([]Connector, error) {
+	_, leave, ok := c.enter(context.Background())
+	if !ok {
+		return nil, omniFail("upstream_unavailable")
+	}
+	defer leave()
+	member, err := memberFind(c.app, "account", account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	devices, err := c.app.FindRecordsByFilter("mm_devices", "owner = {:u} && source = 'oauth' && revoked_at = '' && oauth_audience != {:own}", "-created_at", 0, 0,
+		dbx.Params{"u": member.GetString("user"), "own": BaseURL(c.app)})
+	if err != nil {
+		return nil, err
+	}
+	var out []Connector
+	for _, d := range devices {
+		if omniDeviceStatus(d) != "active" {
+			continue
+		}
+		k := Connector{ID: d.Id, Name: d.GetString("label"), Connected: d.GetDateTime("created_at").Time(), Used: d.GetDateTime("last_used_at").Time()}
+		if client, err := c.app.FindRecordById("mm_oauth_clients", d.GetString("oauth_client")); err == nil {
+			k.Name = client.GetString("client_name")
+			if redirects := omniStringList(client, "redirect_uris"); len(redirects) > 0 {
+				k.Redirect = redirects[0]
+			}
+		}
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+// EndConnector ends one of Connectors, with its grant.
+func (c *Company) EndConnector(account, id string) error {
+	_, leave, ok := c.enter(context.Background())
+	if !ok {
+		return omniFail("upstream_unavailable")
+	}
+	defer leave()
+	return c.app.RunInTransaction(func(tx core.App) error {
+		member, err := memberFind(tx, "account", account)
+		if err != nil {
+			return omniFail("not_found")
+		}
+		d, err := tx.FindRecordById("mm_devices", id)
+		if err != nil || d.GetString("owner") != member.GetString("user") || d.GetString("source") != "oauth" {
+			return omniFail("not_found")
+		}
+		client, err := tx.FindRecordById("mm_oauth_clients", d.GetString("oauth_client"))
+		if err != nil {
+			return omniFail("not_found")
+		}
+		now := time.Now()
+		if err := omniOperatorReplace(tx, d.GetString("owner"), client, nil, now); err != nil {
+			return err
+		}
+		return omniOperatorDisconnect(tx, d.GetString("owner"), client.GetString("client_id"), now)
+	})
+}
+
 // Disconnect ends conn in this company.
 func (c *Company) Disconnect(conn Connection) error {
+	_, leave, ok := c.enter(context.Background())
+	if !ok {
+		return omniFail("upstream_unavailable")
+	}
+	defer leave()
 	return c.app.RunInTransaction(func(tx core.App) error {
 		member, err := memberFind(tx, "account", conn.Account)
 		if errors.Is(err, sql.ErrNoRows) {

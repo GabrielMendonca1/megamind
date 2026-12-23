@@ -1,4 +1,4 @@
-package main
+package remote
 
 import (
 	"bytes"
@@ -185,7 +185,7 @@ func pinnedHostKeyAlgorithms(key ssh.PublicKey) []string {
 	}
 }
 
-// A VM command holds a broker-owned stdin lease. EOF or an expired lease
+// A VM command holds a stdin lease of this server. EOF or an expired lease
 // kills the foreground process group as root, including children of sudo.
 // The target also enforces the time limit itself ($2 seconds): TERM to the
 // group, KILL 5 s later, and exit 124 with vmTimeoutMarker on stderr, so the
@@ -215,7 +215,7 @@ exit "$code"
 // vmTimeoutMarker is how vmLeaseScript reports that it ended the command.
 const vmTimeoutMarker = "megamind: tempo limite de "
 
-// vmTimeoutGrace is how long the broker waits past the time limit for the
+// vmTimeoutGrace is how long this server waits past the time limit for the
 // target to report the kill before it drops the connection (and the lease).
 const vmTimeoutGrace = 15 * time.Second
 
