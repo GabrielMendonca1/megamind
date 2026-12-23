@@ -1354,9 +1354,11 @@ func TestCompanyRefusalsAreCleaned(t *testing.T) {
 // the model.
 func TestMergedReadsAreParallelAndBounded(t *testing.T) {
 	f, ana, bob := team(t)
-	bobs := f.computer(t, bob, "acme")
-	f.session(t, "acme", bobs, sessionC, true)
-	token, _ := f.connects(t, ana, "Muse", museCallback, everything)
+	f.company(t, "gamma", ana, bob)
+	bobs := map[string]string{"acme": f.computer(t, bob, "acme"), "gamma": f.computer(t, bob, "gamma")}
+	f.session(t, "acme", bobs["acme"], sessionC, true)
+	f.session(t, "gamma", bobs["gamma"], sessionD, true)
+	token, _ := f.connects(t, ana, "Muse", museCallback, url.Values{"company": {"acme", "gamma"}})
 	f.all(t, token, "read_inbox", nil)
 	began := time.Now()
 	f.all(t, token, "read_inbox", map[string]any{"wait_s": 2})
@@ -1364,15 +1366,23 @@ func TestMergedReadsAreParallelAndBounded(t *testing.T) {
 		t.Fatalf("two companies, 2 s each: %s", took)
 	}
 	for i := range 4 {
-		var asked struct{ ID string }
-		_ = json.Unmarshal([]byte(f.tool(t, token, "send_message", map[string]any{"to": sessionC, "body": fmt.Sprintf("question %d", i), "ask": true, "empresa": "acme"})), &asked)
-		f.at(t, "acme", bobs, "reply_request", map[string]any{"id": asked.ID, "status": "done", "result": strings.Repeat("texto ", 1300)}, sessionC)
-	}
-	for _, args := range []map[string]any{nil, {"empresa": "acme"}} {
-		text, _ := f.toolAt(t, "/mcp", token, "read_inbox", args)
-		if len(text) < 8000 || len(text) > maxAnswer+100 || !utf8.ValidString(text) {
-			t.Fatalf("%v: %d bytes", args, len(text))
+		for slug, session := range map[string]string{"acme": sessionC, "gamma": sessionD} {
+			var asked struct{ ID string }
+			_ = json.Unmarshal([]byte(f.tool(t, token, "send_message", map[string]any{"to": session, "body": fmt.Sprintf("question %d", i), "ask": true, "empresa": slug})), &asked)
+			f.at(t, slug, bobs[slug], "reply_request", map[string]any{"id": asked.ID, "status": "done", "result": strings.Repeat("texto ", 1300)}, session)
 		}
+	}
+	// Long answers come over several pages, and none is lost.
+	seen := 0
+	for range 8 {
+		text, failed := f.toolAt(t, "/mcp", token, "read_inbox", nil)
+		if failed || len(text) > 2*maxAnswer+300 || !utf8.ValidString(text) {
+			t.Fatalf("%d bytes: %.200s", len(text), text)
+		}
+		seen += strings.Count(text, `"kind":"reply"`) + strings.Count(text, `"kind":"request_update"`)
+	}
+	if seen != 8 {
+		t.Fatalf("%d answers of 8", seen)
 	}
 	if got := cut(strings.Repeat("a", maxAnswer-1) + "ção"); !utf8.ValidString(got) || len(got) != maxAnswer-1 {
 		t.Fatalf("cut in the middle of a character: %d", len(got))

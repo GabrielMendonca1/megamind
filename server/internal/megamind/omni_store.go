@@ -61,7 +61,8 @@ type omniScope struct {
 	tool string
 	// full: the caller (mm, a runtime, an old client) gets whole payloads,
 	// not the stripped and capped answer for a model.
-	full bool
+	full   bool
+	sizing bool // read_inbox is measuring a page: nothing counts as read yet
 	// readOnly and toolsets narrow the tool list of an MCP connection.
 	readOnly bool
 	toolsets []string

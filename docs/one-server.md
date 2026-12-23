@@ -436,7 +436,7 @@ other.
 | 4 calls at once per connection, 32 in total | same; a merged read counts once |
 | Waits for upstream sign-in, identity and refresh slots, 8 s per company request, 4 MB per answer | deleted with the HTTP between services |
 | A merged read answers without a company that takes more than 50 s | same |
-| Answers of 16,000 characters | same |
+| Answers of 16,000 characters | same, except the merged inbox: giving a page counts as reading it, so it is never cut |
 | 8 event streams per connection, 200 events per read, 7 days | same, and `subscriptions/listen` counts as a stream (it had no limit) |
 | Webhooks: 20 per connection, 5 attempts, 24 h, 1 h of failures suspends | same |
 | Commands: 2 per target, 4 per person, 20 a minute, 60 to 600 s, 64 KiB (file 256 KiB) | same |

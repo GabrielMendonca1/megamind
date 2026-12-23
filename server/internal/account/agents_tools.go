@@ -317,7 +317,7 @@ func (s *Server) askAll(ctx context.Context, g agent, companies []agentCompany, 
 	for range companies {
 		select {
 		case r := <-replies:
-			if len(r.text) > maxAnswer {
+			if len(r.text) > maxAnswer && name != "read_inbox" {
 				r.text, r.failed = fmt.Sprintf("Resposta grande demais (%d bytes); passe empresa para ler uma por vez.", len(r.text)), true
 			}
 			var value any
@@ -353,7 +353,9 @@ func (s *Server) askAll(ctx context.Context, g agent, companies []agentCompany, 
 		result["cursor"] = joinCursors(next)
 	}
 	text, _ := json.Marshal(result)
-	if len(text) > maxAnswer {
+	// A page of the inbox counts as read once it is given: it is never cut.
+	// Each company keeps its own to the limit.
+	if len(text) > maxAnswer && name != "read_inbox" {
 		return textResult(cut(string(text))+"\n[cortado: passe empresa para ler uma empresa por vez]", false)
 	}
 	return textResult(string(text), false)
