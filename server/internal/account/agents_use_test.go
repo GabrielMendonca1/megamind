@@ -25,7 +25,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/henrygd/beszel/internal/remote"
 )
 
@@ -1324,5 +1326,84 @@ func TestCompanyConnectorsAreListed(t *testing.T) {
 	f.tool(t, other, "empresas", nil)
 	if len(f.myAgents(t, mm)) != 1 {
 		t.Fatal("still listed")
+	}
+}
+
+// A company's refusal reaches the model as one clean, bounded line, and only
+// with a code of the contract.
+func TestCompanyRefusalsAreCleaned(t *testing.T) {
+	long := strings.Repeat("ã", 320)
+	for _, tc := range []struct {
+		f    megamind.Failure
+		want string
+	}{
+		{megamind.Failure{Code: "no_active_session", Message: "@offline não tem sessão aberta.", Detail: "não encaminhar"}, "no_active_session: @offline não tem sessão aberta."},
+		{megamind.Failure{Code: "unexpected_code", Message: "não encaminhar"}, companyToolFailure},
+		{megamind.Failure{Code: "no_active_session", Message: "  Sessão\n\r\t\x1b[31minativa\x1b[0m\u202e\u200b\u0007\u0085\u009b1m\x1b]0;oculto\u0007  agora  "}, "no_active_session: Sessão inativa agora"},
+		{megamind.Failure{Code: "forbidden", Message: "\n\x1b[31m\u202e"}, "forbidden: Acesso negado."},
+		{megamind.Failure{Code: "no_active_session", Message: long}, "no_active_session: " + strings.Repeat("ã", 279) + "…"},
+		{megamind.Failure{Code: "invalid_request", Message: "Não.", Field: "status", Expected: "done or failed", Hint: "Fix it."}, "invalid_request: Não. Campo status: done or failed. Fix it."},
+	} {
+		if got := failureText(&tc.f); got != tc.want {
+			t.Errorf("%q, want %q", got, tc.want)
+		}
+	}
+}
+
+// Companies are read at the same time, and an answer never passes the limit of
+// the model.
+func TestMergedReadsAreParallelAndBounded(t *testing.T) {
+	f, ana, bob := team(t)
+	bobs := f.computer(t, bob, "acme")
+	f.session(t, "acme", bobs, sessionC, true)
+	token, _ := f.connects(t, ana, "Muse", museCallback, everything)
+	f.all(t, token, "read_inbox", nil)
+	began := time.Now()
+	f.all(t, token, "read_inbox", map[string]any{"wait_s": 2})
+	if took := time.Since(began); took < 1900*time.Millisecond || took > 3800*time.Millisecond {
+		t.Fatalf("two companies, 2 s each: %s", took)
+	}
+	for i := range 4 {
+		var asked struct{ ID string }
+		_ = json.Unmarshal([]byte(f.tool(t, token, "send_message", map[string]any{"to": sessionC, "body": fmt.Sprintf("question %d", i), "ask": true, "empresa": "acme"})), &asked)
+		f.at(t, "acme", bobs, "reply_request", map[string]any{"id": asked.ID, "status": "done", "result": strings.Repeat("texto ", 1300)}, sessionC)
+	}
+	for _, args := range []map[string]any{nil, {"empresa": "acme"}} {
+		text, _ := f.toolAt(t, "/mcp", token, "read_inbox", args)
+		if len(text) < 8000 || len(text) > maxAnswer+100 || !utf8.ValidString(text) {
+			t.Fatalf("%v: %d bytes", args, len(text))
+		}
+	}
+	if got := cut(strings.Repeat("a", maxAnswer-1) + "ção"); !utf8.ValidString(got) || len(got) != maxAnswer-1 {
+		t.Fatalf("cut in the middle of a character: %d", len(got))
+	}
+}
+
+// What went wrong while connecting, on a page the person understands.
+func TestAgentProblemPages(t *testing.T) {
+	for _, tc := range []struct {
+		f    fault
+		want string
+	}{
+		{fault{429, "temporarily_unavailable", ""}, "Muitas tentativas agora"}, {fault{503, "temporarily_unavailable", ""}, "Muitas tentativas agora"},
+		{fault{400, "invalid_client", ""}, "Adicione o conector de novo"}, {fault{400, "consent_expired", ""}, "Este pedido expirou"},
+		{fault{401, "login_required", ""}, "Entre de novo"}, {fault{400, "nothing_chosen", ""}, "Escolha o que o agente alcança"},
+		{fault{403, "access_denied", ""}, "Esta conta não tem acesso"}, {fault{500, "server_error", ""}, "A conexão não foi concluída"},
+		{fault{400, "invalid_request", ""}, "Pedido de conexão inválido"}, {fault{400, "invalid_target", ""}, "Pedido de conexão inválido"},
+	} {
+		if got := problemOf(tc.f); got.Heading != tc.want || got.State == "" || got.Next == "" || got.Code != tc.f.code {
+			t.Errorf("%s: %+v", tc.f.code, got)
+		}
+	}
+	f, ana, _ := team(t)
+	r := httptest.NewRequest("POST", issuer+"/authorize", strings.NewReader("consent="+secret(32)+"&decision=connect"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", issuer)
+	r.Header.Set("Accept", "text/html,*/*")
+	r.AddCookie(ana.session)
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "Este pedido expirou") || !strings.Contains(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
