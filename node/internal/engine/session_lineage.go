@@ -28,6 +28,9 @@ import (
 //     closes, an idle child closes at once and a working one when it stops.
 //     The person keeps a child by bringing it to a tab. The history stays in
 //     the Agent (`pi --session <id>`).
+//   - A session another Agent opened by itself, from its shell, closes after
+//     the same idle time (session_opener.go). A session the person opened,
+//     in any terminal, never closes on its own.
 
 // DefaultChildIdleClose is how long a child that delivered may stay idle.
 const DefaultChildIdleClose = 30 * time.Minute
@@ -93,9 +96,15 @@ func ParseChildIdleClose(v string) (time.Duration, bool) {
 // isChild reports whether another session or a hub command opened s for a task.
 func (s *localSessionState) isChild() bool { return s.in.Command != "" || s.in.Origin != "" }
 
+// shellChild reports a session outside the Desk that an Agent opened by
+// itself, without mm.
+func (s *localSessionState) shellChild() bool {
+	return s.opener.agent && !s.isChild() && s.terminal == "" && !s.background
+}
+
 func (s *localSessionState) openedBy() string {
 	switch {
-	case s.in.Origin != "":
+	case s.in.Origin != "" || s.shellChild():
 		return "session"
 	case s.in.Command != "":
 		return "hub"
@@ -108,7 +117,7 @@ func (s *localSessionState) activity() string {
 	switch {
 	case s.view.Busy:
 		return "working"
-	case s.isChild() && s.everBusy:
+	case (s.isChild() || s.shellChild()) && s.everBusy:
 		return "done"
 	}
 	return "idle"
@@ -118,6 +127,9 @@ func (s *localSessionState) activity() string {
 func (e *Engine) refreshLineageLocked(s *localSessionState) {
 	v := &s.view
 	v.Origin, v.Command, v.OpenedBy = s.in.Origin, s.in.Command, s.openedBy()
+	if s.shellChild() {
+		v.Origin = s.opener.origin
+	}
 	v.Terminal = s.terminal
 	switch {
 	case s.terminal != "":
@@ -141,6 +153,15 @@ func (e *Engine) refreshLineageLocked(s *localSessionState) {
 
 // autoCloseAt is when mm closes s on its own, if ever. Store lock held.
 func (e *Engine) autoCloseAt(s *localSessionState) (time.Time, bool) {
+	if s.shellChild() {
+		// Only Pi reports when it works; another client may look idle in the
+		// middle of a turn. mm gave it no task, so it need not have worked.
+		idle := e.childIdleClose()
+		if s.in.Harness != "pi" || s.view.Busy || s.kept || s.closing || s.idleSince.IsZero() || s.knownBirth().IsZero() || idle <= 0 {
+			return time.Time{}, false
+		}
+		return s.idleSince.Add(idle), true
+	}
 	if !s.isChild() || s.view.Busy || s.kept || s.closing || s.idleSince.IsZero() || !(s.closable()) {
 		return time.Time{}, false
 	}
@@ -446,7 +467,8 @@ func (e *Engine) sessionTerminal(ctx context.Context, id string) string {
 }
 
 // classifySessions marks the children mm started headless (the host record
-// may appear just after the Agent registers) and resolves Desk terminals.
+// may appear just after the Agent registers), resolves Desk terminals and
+// finds who opened the rest.
 func (e *Engine) classifySessions(ctx context.Context, now bool) {
 	if owner, ok := e.opt.Launcher.(launchOwner); ok {
 		type check struct {
@@ -472,6 +494,7 @@ func (e *Engine) classifySessions(ctx context.Context, now bool) {
 		}
 	}
 	e.resolveTerminals(ctx, now)
+	e.findOpeners(ctx)
 }
 
 // ownsProcess: the launcher started pid or one of its parents (the Agent's
@@ -567,7 +590,7 @@ func (e *Engine) resolveTerminals(ctx context.Context, now bool) {
 	for _, p := range todo {
 		address := byCommand[p.command]
 		if address == "" || p.command == "" {
-			address = e.terminalOfProcess(ctx, p.pid, byPID)
+			address = e.terminalOfProcess(ctx, p.pid, byPID, e.otherAgents(p.s))
 		}
 		if address == "" {
 			continue
@@ -582,10 +605,12 @@ func (e *Engine) resolveTerminals(ctx context.Context, now bool) {
 	}
 }
 
-// terminalOfProcess walks up from pid (at most 8 parents) to a terminal's program.
-func (e *Engine) terminalOfProcess(ctx context.Context, pid int, byPID map[int]string) string {
+// terminalOfProcess walks up from pid (at most 8 parents) to a terminal's
+// program. It stops at another session's Agent: a session that Agent runs from
+// its shell is not in its terminal, and closing one must not end the other.
+func (e *Engine) terminalOfProcess(ctx context.Context, pid int, byPID map[int]string, agents map[int]string) string {
 	for range 8 {
-		if pid <= 1 {
+		if pid <= 1 || agents[pid] != "" {
 			return ""
 		}
 		if address, ok := byPID[pid]; ok {
@@ -678,7 +703,7 @@ func (e *Engine) sweepChildren(ctx context.Context) {
 	}
 	e.sessions.mu.Unlock()
 	for _, s := range due {
-		if err := e.closeAgent(ctx, s, reasons[s]); err != nil {
+		if err := e.closeChild(ctx, s, reasons[s]); err != nil {
 			e.logf("mm: close child session %s: %v", s.in.ID, err)
 			e.sessions.mu.Lock()
 			s.closing = false
@@ -686,6 +711,35 @@ func (e *Engine) sweepChildren(ctx context.Context) {
 			e.sessions.mu.Unlock()
 		}
 	}
+}
+
+// errSeenByPerson: the person attached to a session an Agent opened.
+var errSeenByPerson = errors.New("someone attached to its tmux session, or mm could not check")
+
+// closeChild closes a session whose time came.
+func (e *Engine) closeChild(ctx context.Context, s *localSessionState, reason string) error {
+	if !e.stillUnseen(ctx, s) {
+		return errSeenByPerson
+	}
+	return e.closeOpened(ctx, s, reason)
+}
+
+// closeOpened is closeAgent, and for a session an Agent opened from its shell
+// it ends the Agent's process: no terminal of the person shows it.
+func (e *Engine) closeOpened(ctx context.Context, s *localSessionState, reason string) error {
+	err := e.closeAgent(ctx, s, reason)
+	e.sessions.mu.Lock()
+	shell := s.shellChild()
+	e.sessions.mu.Unlock()
+	if !errors.Is(err, ErrNotClosable) || !shell {
+		return err
+	}
+	if err := e.terminateSession(ctx, s); err != nil {
+		return err
+	}
+	e.Bus.Publish("local_session_closed", e.recordClosed(s, reason))
+	e.removeSession(ctx, s)
+	return nil
 }
 
 // markOrphansLocked flags the children of a closing session. Store lock held.
@@ -715,14 +769,7 @@ func (e *Engine) closeAgent(ctx context.Context, s *localSessionState, reason st
 	default:
 		return ErrNotClosable
 	}
-	e.sessions.mu.Lock()
-	closed := ClosedSession{ID: s.in.ID, Label: s.view.Label, Cwd: s.in.Cwd, Origin: s.in.Origin, Reason: reason, ClosedAt: e.opt.Now().UTC(), Resume: resumeArgv(s)}
-	e.sessions.closed = append([]ClosedSession{closed}, e.sessions.closed...)
-	if len(e.sessions.closed) > 32 {
-		e.sessions.closed = e.sessions.closed[:32]
-	}
-	e.sessions.mu.Unlock()
-	e.Bus.Publish("local_session_closed", closed)
+	e.Bus.Publish("local_session_closed", e.recordClosed(s, reason))
 	e.removeSession(ctx, s)
 	return nil
 }
@@ -748,12 +795,16 @@ func (e *Engine) CloseLocalSession(ctx context.Context, id, from string) (Closed
 		if e.otherOwner(s, strings.ToLower(from)) {
 			return ClosedSession{}, ErrNotYourSession
 		}
-		if !strings.EqualFold(s.in.Origin, from) {
+		e.sessions.mu.Lock()
+		e.refreshLineageLocked(s)
+		origin := s.view.Origin
+		e.sessions.mu.Unlock()
+		if !strings.EqualFold(origin, from) {
 			return ClosedSession{}, ErrNotYourChild
 		}
 	}
 	e.resolveTerminals(ctx, true)
-	if err := e.closeAgent(ctx, s, "closed"); err != nil {
+	if err := e.closeOpened(ctx, s, "closed"); err != nil {
 		return ClosedSession{}, err
 	}
 	e.sessions.mu.Lock()

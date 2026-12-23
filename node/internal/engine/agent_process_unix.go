@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +57,40 @@ func lookupProcess(ctx context.Context, pid int) (processInfo, error) {
 	}
 	birth, err := time.Parse(time.ANSIC, strings.Join(fields[2:], " "))
 	return processInfo{parent: parent, birth: birth}, err
+}
+
+// readStartedProcess reads who started pid. On macOS ps shows the environment
+// of the user's own processes; Linux has it in /proc.
+func readStartedProcess(ctx context.Context, pid int) (startedProcess, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	id := strconv.Itoa(pid)
+	out, err := processTable(ctx, "-ww", "-o", "ppid=", "-o", "tty=", "-o", "comm=", "-p", id)
+	if err != nil {
+		return startedProcess{}, err
+	}
+	// The path comes last: it may contain spaces.
+	fields := strings.Fields(string(out))
+	if len(fields) < 3 {
+		return startedProcess{}, errors.New("invalid process table row from ps")
+	}
+	parent, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return startedProcess{}, err
+	}
+	p := startedProcess{parent: parent, path: strings.Join(fields[2:], " ")}
+	if !strings.HasPrefix(fields[1], "?") && fields[1] != "-" {
+		p.tty = fields[1]
+	}
+	if runtime.GOOS == "darwin" {
+		out, err = processTable(ctx, "-E", "-ww", "-o", "command=", "-p", id)
+	} else {
+		out, err = os.ReadFile("/proc/" + id + "/environ")
+	}
+	if err == nil {
+		p.env = " " + strings.ReplaceAll(strings.TrimSpace(string(out)), "\x00", " ") + " "
+	}
+	return p, nil
 }
 
 // reapAgent is the only waiter after the host publishes. Wait4 must never

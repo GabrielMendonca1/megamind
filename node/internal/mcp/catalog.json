@@ -58,7 +58,7 @@
       "mm_props": [
         "where"
       ],
-      "description": "Sessions you can address with send_message or read_session, on this computer (local) and in your companies, with id, label, owner, project and activity. Use get_status for unread items and asks.",
+      "description": "Sessions you can address with send_message or read_session, with id, label and activity: on this computer, in Megamind Desktop (local_desktop) and outside it (local_outside_desktop), and in your companies. Use get_status for unread items and asks.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -106,12 +106,13 @@ func (e *Engine) terminateSession(ctx context.Context, s *localSessionState) err
 
 // recordClosed keeps a closed session resumable in recently_closed, as
 // closeAgent does.
-func (e *Engine) recordClosed(s *localSessionState, reason string) {
+func (e *Engine) recordClosed(s *localSessionState, reason string) ClosedSession {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	closed := ClosedSession{ID: s.in.ID, Label: s.view.Label, Cwd: s.in.Cwd, Origin: s.in.Origin, Reason: reason, ClosedAt: e.opt.Now().UTC(), Resume: resumeArgv(s)}
+	closed := ClosedSession{ID: s.in.ID, Label: s.view.Label, Cwd: s.in.Cwd, Origin: s.view.Origin, Reason: reason, ClosedAt: e.opt.Now().UTC(), Resume: resumeArgv(s)}
 	e.sessions.closed = append([]ClosedSession{closed}, e.sessions.closed...)
 	if len(e.sessions.closed) > 32 {
 		e.sessions.closed = e.sessions.closed[:32]
 	}
+	return closed
 }

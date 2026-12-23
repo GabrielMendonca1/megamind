@@ -432,9 +432,9 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 	return nil
 }
 
-// printSessions lists the local sessions as a tree: who opened each one,
-// whether the person sees it (Desktop terminal) or it runs in the background,
-// and when mm closes an idle child.
+// printSessions lists the local sessions, those in the Desktop apart from
+// those outside it (the Desktop's agent list shows only the first), each group
+// as a tree: who opened each one and when mm closes it once idle.
 func printSessions(out io.Writer, list engine.LocalSessionList) {
 	counts := map[string]int{}
 	for _, s := range list.Items {
@@ -444,31 +444,24 @@ func printSessions(out io.Writer, list engine.LocalSessionList) {
 		fmt.Fprintf(out, "Sessions:   %d (restart the daemon to see who opened them)\n", len(list.Items))
 		return
 	}
-	fmt.Fprintf(out, "Sessions:   %d (%d in Desktop terminals, %d in background, %d in other apps)\n",
-		len(list.Items), counts[engine.VisibilityDesk], counts[engine.VisibilityBackground], counts[engine.VisibilityOther])
 	byID := map[string]engine.LocalSession{}
 	for _, s := range list.Items {
 		byID[s.ID] = s
 	}
+	fmt.Fprintf(out, "In the Desktop: %d\n", counts[engine.VisibilityDesk])
 	for _, s := range list.Items {
-		where := map[string]string{engine.VisibilityDesk: "desktop " + s.Terminal, engine.VisibilityBackground: "BACKGROUND", engine.VisibilityOther: "other app"}[s.Visibility]
-		by := "you"
-		switch s.OpenedBy {
-		case "session":
-			by = "session " + s.Origin
-			if o, ok := byID[s.Origin]; ok {
-				by = "session " + o.Label
-			} else {
-				by += " (closed)"
-			}
-		case "hub":
-			by = "hub command"
+		if s.Visibility == engine.VisibilityDesk {
+			printSession(out, s, byID)
 		}
-		line := fmt.Sprintf("  %s%-36s %-8s %-18s opened by %s", strings.Repeat("  ", s.Depth), s.Label, s.Activity, where, by)
-		if s.AutoCloseAt != nil {
-			line += ", closes " + s.AutoCloseAt.Local().Format("15:04")
+	}
+	if outside := len(list.Items) - counts[engine.VisibilityDesk]; outside > 0 {
+		fmt.Fprintf(out, "Outside the Desktop: %d (%d in background, %d in other terminals or apps)\n",
+			outside, counts[engine.VisibilityBackground], counts[engine.VisibilityOther])
+	}
+	for _, s := range list.Items {
+		if s.Visibility != engine.VisibilityDesk {
+			printSession(out, s, byID)
 		}
-		fmt.Fprintln(out, line)
 	}
 	for i, c := range list.Closed {
 		if i == 5 {
@@ -476,6 +469,35 @@ func printSessions(out io.Writer, list engine.LocalSessionList) {
 		}
 		fmt.Fprintf(out, "  closed %s %s (%s): %s\n", c.ClosedAt.Local().Format("15:04"), c.Label, c.Reason, strings.Join(c.Resume, " "))
 	}
+}
+
+// printSession is one line of its group, under its origin when that one is in
+// the same group.
+func printSession(out io.Writer, s engine.LocalSession, byID map[string]engine.LocalSession) {
+	inDesk := s.Visibility == engine.VisibilityDesk
+	depth := 0
+	for o, ok := byID[s.Origin]; ok && depth < s.Depth && (o.Visibility == engine.VisibilityDesk) == inDesk; o, ok = byID[o.Origin] {
+		depth++
+	}
+	where := map[string]string{engine.VisibilityDesk: "desktop " + s.Terminal, engine.VisibilityBackground: "BACKGROUND", engine.VisibilityOther: "other app"}[s.Visibility]
+	by := "you"
+	switch s.OpenedBy {
+	case "session":
+		if o, ok := byID[s.Origin]; ok {
+			by = "session " + o.Label
+		} else if s.Origin != "" {
+			by = "session " + s.Origin + " (closed)"
+		} else {
+			by = "an agent"
+		}
+	case "hub":
+		by = "hub command"
+	}
+	line := fmt.Sprintf("  %s%-36s %-8s %-18s opened by %s", strings.Repeat("  ", depth), s.Label, s.Activity, where, by)
+	if s.AutoCloseAt != nil {
+		line += ", closes " + s.AutoCloseAt.Local().Format("15:04")
+	}
+	fmt.Fprintln(out, line)
 }
 
 func printStatus(out io.Writer, st engine.StatusView, daemonUp bool) error {

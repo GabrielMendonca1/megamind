@@ -53,6 +53,13 @@ func lookupProcess(ctx context.Context, pid int) (processInfo, error) {
 	return processInfo{}, err
 }
 
+// readStartedProcess: Windows does not show another process's environment, and
+// mm cannot end an Agent there (terminateProcess): such a session stays the
+// person's.
+func readStartedProcess(context.Context, int) (startedProcess, error) {
+	return startedProcess{}, nil
+}
+
 func reapAgent(cmd *exec.Cmd, mu *sync.Mutex, reaped *bool) {
 	_ = cmd.Wait()
 	mu.Lock()
