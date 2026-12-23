@@ -1,158 +1,136 @@
-# mm desktop releases (§14.1)
+# mm releases
 
-Every server offers `/install.sh`, `/install.ps1`, `/mm/latest` and
-`/mm/<version>/<file>` at its own address, signed out. Versioned files have
-immutable caching, the installers and the latest pointer `no-cache`. The files
-come from a folder: `mm/` in the server's data, or `MEGAMIND_MM_RELEASES`.
-Keep no unrelated files in it.
+mm is installed and updated from the GitHub releases of the project, signed. A
+server can offer the same files to a team without access to GitHub.
 
-**A team's own server.** Copy the folder of a release and a `latest` file with
-its version into that folder. The installers served there then name that
-server only: they download from it, and the installed mm signs in to it.
-Nothing needs to be trusted on the way, because the installers check our
-signature. Without releases there, the installers are the official ones and
-download from our address.
+> **Do not publish an mm from `main` yet.** It registers computers through a
+> route that today's production does not have. First the ARCA and Omni pilots
+> move to the one server (`docs/one-server.md`, "Moving the pilots").
 
-**Ours** is `https://megamind.ogtecnologia.com.br`, with the folder
-`/opt/megamind-site/releases`. Use a new version for every release, never overwrite
-an already-published version.
+## Who releases: `node/release/`
 
-## Provision once (release owner)
+| File | What |
+|---|---|
+| `origin` | The releases address: `https://github.com/<owner>/<repository>/releases` |
+| `key.pub.pem` | The public half of the RSA-3072 signing key |
+| `apply.sh` | Writes both into the installers and their copies in `server/` and `website/` |
 
-The private signing key stays outside the repo and is not deployed to any server.
-These commands create it with mode 0600 and install **only** its public pin:
+Nothing else names them. **A fork releases its own mm** like this:
 
 ```sh
-node/release.sh --init-key > /tmp/mm-release-owner.pub.pem
-node/install/embed-key.sh /tmp/mm-release-owner.pub.pem
+node/release.sh --init-key > /tmp/key.pub.pem     # the private key goes to ~/.config/megamind/release/mm-release.key
+mv /tmp/key.pub.pem node/release/key.pub.pem
+echo https://github.com/acme/megamind/releases > node/release/origin
+node/release/apply.sh                             # then commit
+gh secret set MM_RELEASE_SIGNING_KEY < ~/.config/megamind/release/mm-release.key
 ```
 
-`embed-key.sh` prints the SHA-256 fingerprint of the DER public key and updates
-`node/install/mm-release.pub.pem`, both installers, and their checked-in
-copies in `server/` and `website/`. Verify and commit those public files. Until provisioned,
-production signing and installer verification fail closed. Key changes require
-redeploying the server so it serves the newly pinned installers.
+Keep the private key out of the repository and keep a copy of it: an installed
+mm accepts updates under the key it was built with and no other.
 
-## Publish a release (authorized operator only)
-
-With the pin provisioned and the matching server deployed, run from the
-root of a clean standalone Git clone (not a linked worktree). Before signing,
-`release.sh` checks that Go stamped each binary with this checkout's exact
-`HEAD` and `vcs.modified=false`. Keep outputs ignored or outside the clone.
-Replace `SITE_HOST` with the site deployment's SSH hostname:
+## Publish
 
 ```sh
-version=1.2.3
-node/release.sh "$version"
-# First ensure /opt/megamind-site/releases exists on SITE_HOST, is writable
-# by the deploy user and readable by the server (UID 10001).
-ssh SITE_HOST "test ! -e /opt/megamind-site/releases/$version && mkdir /opt/megamind-site/releases/.$version.staging"
-scp node/release-dist/"$version"/* SITE_HOST:/opt/megamind-site/releases/.$version.staging/
-ssh SITE_HOST "set -eu; cd /opt/megamind-site/releases; test ! -e '$version'; chmod 755 '.$version.staging'; chmod 644 '.$version.staging/'*; mv '.$version.staging' '$version'; printf '%s\n' '$version' > .latest-new; chmod 644 .latest-new; mv -f .latest-new latest"
+git tag v1.2.3 && git push origin v1.2.3          # a commit of main
 ```
 
-`SHA256SUMS` starts with `version <v>` and `channel production|testing`, followed by `<sha256 hex><two spaces><name>` entries. The installers verify the signature, the requested version, the channel, and the staged file before promotion. `MM_TAGS=testing` requires an explicit non-production `MM_SIGNING_KEY`, and `SHA256SUMS.sig`
-is a raw binary RSA-3072 PKCS#1 v1.5 signature over SHA-256 of those exact
-bytes. The four signed binaries are for macOS and Windows (amd64/arm64).
-`node/build.sh` retains the Linux build for CI/development. These are signed
-release manifests, not OS code-signing certificates; installations under
-organization policies that require a signed executable need separate review.
-To roll back a release, atomically repoint `latest` to an existing signed
-version. The installers also leave a previous binary beside the current one.
+`.github/workflows/release.yml` builds the four binaries, signs, checks the
+result with mm's own updater and publishes. Without the secret, or with a key
+that is not `key.pub.pem`, it fails and publishes nothing. `v1.2.3-rc.1` becomes
+a pre-release, which nobody gets by itself. Never replace the files of a
+published version. To withdraw one, publish a newer version: mm never goes back.
 
-## Self-update (mm 0.5.0 and later)
+A release has `mm-darwin-arm64`, `mm-darwin-amd64`, `mm-windows-amd64.exe`,
+`mm-windows-arm64.exe`, `SHA256SUMS` (`version <v>`, `channel production`, then
+`<sha256>  <name>`), `SHA256SUMS.sig` (RSA PKCS#1 v1.5 over SHA-256 of it),
+`latest` (the version) and both installers. This is not OS code signing.
 
-The installed mm keeps itself current; nobody runs the installer again.
+`node/release.sh 1.2.3` makes the same files by hand in `node/release-dist/`,
+from a clean clone that is not a linked worktree.
 
-- **What it reads.** The same files as the installers: `/mm/latest`, then
-  `/mm/<v>/SHA256SUMS` and `SHA256SUMS.sig`. mm verifies the signature with the
-  release public key compiled into it (`node/internal/update/mm-release.pub.pem`,
-  kept identical to `node/install/mm-release.pub.pem` by `embed-key.sh` and a
-  test), requires `channel production`, the signed `version` equal to
-  `latest`, a strictly newer version (never a downgrade) and an entry for its
-  platform. The binary must match the signed SHA-256. Production builds only
-  talk to `https://megamind.ogtecnologia.com.br`; redirects are refused.
-  Updating from the server one is signed in to is the next step
-  (`docs/one-server.md`).
-- **When.** The daemon checks 2 minutes after it starts, then every hour
-  (±10 minutes). `MEGAMIND_AUTO_UPDATE=0` turns that off; `mm update` installs
-  now and `mm update --check` only reports.
-- **Minimum version.** mm sends `Megamind-Mm-Version` to the server.
-  When the server has `MEGAMIND_MM_MIN_VERSION` set, every answer carries `Megamind-Min-Mm`; an mm below it checks at once (at most every
-  10 minutes) instead of waiting for the hour. Publish the release first, then
-  raise the minimum. Requests without `Megamind-Mm-Version` come from an mm
-  older than 0.5.0.
-- **Install.** The release is downloaded next to the binary as
-  `.mm-update-*`, verified, run once as `<file> version`, then swapped in: on
-  macOS one rename (the old binary stays as `mm.previous`); on Windows the
-  running `mm.exe` is renamed to `mm.previous.exe` and the new file takes its
-  name (an older previous still in use becomes `.mm-old-*`, removed on a later
-  start). Only the binary at the installers' path updates itself
-  (`~/.local/bin/mm`, `%LOCALAPPDATA%\Programs\Megamind\mm.exe`); a copy
-  inside an app bundle or a build tree is left alone.
-- **Restart.** The daemon restarts into the new version only when no delivery
-  is handed out and unacknowledged, no outbox item is being sent, no hub
-  command is running, no local write request is running and no sign-in is
-  waiting. Held outbox items and local inboxes are on disk; headless Agents
-  run in their own `mm agent-host` processes and keep running. On macOS the
-  daemon `exec`s the new binary (same PID, so launchd sees no exit); on Windows
-  it starts the new one detached and watches it until it commits.
-- **Probation and rollback.** `state/update.json` records the update. The new
-  version commits after one minute when its local API answers with its own
-  version and PID. If the health check fails, or the new version starts three
-  times without committing (launchd restarts a crashing daemon), the previous
-  binary comes back and that version is never installed again on this machine
-  (a newer one is).
+## Install
 
-### First self-updating release (owner)
-
-1. Merge the self-update branch; deploy nothing yet.
-2. In a clean standalone clone of `main`: `node/release.sh 0.5.0` (the local
-   key, as today) — or run the `mm desktop smoke` workflow by hand with
-   `version = 0.5.0` after adding the repository secret
-   `MM_RELEASE_SIGNING_KEY` (the PEM of the same key) and download the
-   `mm-0.5.0` artifact. Either way: four binaries, `SHA256SUMS`,
-   `SHA256SUMS.sig`.
-3. Publish it exactly as in "Publish a release" above (staging directory,
-   rename, then repoint `latest`).
-4. Machines with mm 0.5.0+ need nothing from then on. Older mm has no updater:
-   it gets 0.5.0 once through the Desktop (the old Electron app updates the
-   installed mm from `/mm/latest` by itself; the new Desktop does it with the
-   patch in the self-update PR), or by running the installer once.
-5. Once most machines report `Megamind-Mm-Version`, set `MEGAMIND_MM_MIN_VERSION`
-   to the oldest version you still accept.
-
-## Install and smoke
+`/install.sh` and `/install.ps1` of any Megamind server, or of a release:
 
 ```sh
-f=$(mktemp) && c=$(curl -qfsS --proto '=https' --tlsv1.2 -o "$f" -w '%{http_code}' https://megamind.ogtecnologia.com.br/install.sh) && [ "$c" = 200 ] && sh "$f"; s=$?; rm -f "$f"; (exit $s)
+curl -fsSL https://github.com/GabrielMendonca1/megamind/releases/latest/download/install.sh | sh
 ```
 
-```powershell
-& { $r = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -ErrorAction Stop https://megamind.ogtecnologia.com.br/install.ps1; if ([int]$r.StatusCode -ne 200) { throw 'MM bootstrap requires HTTP 200' }; iex $r.Content }
+An installer that came from a server leaves that address in mm, so `mm login`
+needs none. The project's own knows no server, and neither does mm: `mm login`
+asks for the address.
+
+**A server with its own files.** Put a release in `mm/` of the server's data (or
+`MEGAMIND_MM_RELEASES`): a folder `<version>/` with its files, and `latest`
+beside it. The installers served there then download from that server only.
+Everything is signed, so the server needs no trust.
+
+**Such an mm still updates from the release page, not from the server.** One
+source means that no server can hold back a security update, and a server that
+stops refreshing its folder does not freeze its team. A team without GitHub
+updates by refreshing the folder and running the server's install command again.
+
+The installers check the signature, the version, the channel and the SHA-256,
+and keep the previous binary beside the new one. They follow at most three
+https redirects from GitHub and none from a server. Autostart is a LaunchAgent
+on macOS and a per-user scheduled task on Windows (or the `Run` key if that is
+denied); `MM_NO_AUTOSTART=1` skips it. `MM_BASE_URL` and `MM_TEST_PUBLIC_KEY`
+are for tests and work only with `http://127.0.0.1:<port>`.
+
+## Self-update
+
+- **What it reads.** `<origin>/latest/download/latest`, then `SHA256SUMS`,
+  `SHA256SUMS.sig` and the binary in `<origin>/download/v<version>/`. No GitHub
+  API. Every hop is https, with at most three redirects and a size limit.
+- **What it accepts.** The compiled-in key, its own channel, the version that
+  `latest` named, a strictly newer version and the signed SHA-256.
+- **When.** About 2 minutes after the daemon starts, then every hour, with
+  ±10 minutes. `MEGAMIND_AUTO_UPDATE=0` turns that off. `mm update` installs now
+  and `mm update --check` only reports.
+- **Minimum version.** With `MEGAMIND_MM_MIN_VERSION` on the server, its answers
+  carry `Megamind-Min-Mm`, and an older mm checks at once (at most every 10
+  minutes). Publish first, then raise the minimum.
+- **Install.** The file is downloaded beside the binary, checked, started once
+  as `mm version` and swapped in. Only the binary where the installers put it
+  updates itself (`~/.local/bin/mm`, `%LOCALAPPDATA%\Programs\Megamind\mm.exe`).
+- **Restart.** Only when no delivery is unacknowledged, no reply is being sent,
+  no command or local write is running and no sign-in is waiting. Agents run in
+  their own processes and go on.
+- **Rollback.** The new version has one minute to answer on its local API as
+  itself. If it fails, or starts three times without getting there, the previous
+  binary comes back and that version is not tried again.
+
+## The bridge for mm 0.5.0
+
+mm 0.5.0 knows only `https://megamind.ogtecnologia.com.br` and refuses
+redirects. It needs **one** more update from there; after that it uses GitHub.
+
+**Keep serving**, as direct answers, from the server's `mm/` folder:
+
+- `/mm/latest`
+- `/mm/<v>/SHA256SUMS` and `/mm/<v>/SHA256SUMS.sig`
+- `/mm/<v>/mm-darwin-arm64`, `mm-darwin-amd64`, `mm-windows-amd64.exe`,
+  `mm-windows-arm64.exe`
+
+`<v>` is the first release made by `release.yml`, byte for byte as on GitHub.
+It does not have to follow later releases. It must be signed with the key 0.5.0
+carries, so do not change `key.pub.pem` before the bridge ends.
+
+**Order:** the pilots move to the one server; publish `<v>` on GitHub; copy its
+files to the folder and point `latest` at it; then publish the website, whose
+setup scripts read the version from GitHub.
+
+**Until when:** 30 days in a row with no request for `/mm/latest`. An installed
+mm of 0.5.0 asks every hour and a newer one never does, so any request there is
+somebody who still needs it: `Go-http-client` is mm 0.5.0, anything else an old
+Desktop or a setup script saved earlier. Turn on Caddy's access log (`log` in the
+site block) for that time and count:
+
+```sh
+jq -r 'select(.request.uri == "/mm/latest") | [.ts, .request.headers["User-Agent"][0]] | @tsv' access.log
 ```
 
-The official bootstrap URLs are direct responses, not redirects. The curl
-bootstrap ignores curlrc, permits only HTTPS, and does not follow redirects.
-The Windows bootstrap disables redirects and evaluates only HTTP 200 bodies. In Windows PowerShell 5.1, `irm -MaximumRedirection 0` alone can still return and execute a redirect body when piped into `iex`. CI probes both PowerShell
-5.1 and 7 with a 302 whose response body and target are executable test text,
-and requires rejection without executing either. Both installers also disable
-redirects for their own downloads and require HTTP 200.
-
-No admin is required under standard policy. macOS uses a LaunchAgent. Windows
-registers a limited interactive per-user scheduled task, falling back to
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` if denied. It invokes a
-local `wscript.exe` launcher, which starts `mm daemon` without a visible console
-and returns the exit status to Task Scheduler. Neither registry startup nor the
-launch agent/task is written with `MM_NO_AUTOSTART=1`.
-
-The native CI smoke uses a temporary home and signed `testing` builds. Both
-installers accept test public keys **only** with an explicit HTTP
-`127.0.0.1:<port>` base and refuse download redirects. The Windows override is
-a hex RSA modulus with exponent 65537; the macOS override is a PEM public key.
-Production URLs always use the embedded pin. The daemon's testing build trusts
-only the supplied extra test certificate for the loopback fake site; the
-smoke completes the fake site's login without a real account, checks a matched
-Git clone via `mm onboard --dry-run`, and initializes stdio MCP.
-
-CI runs Windows PowerShell 5.1 and PowerShell 7, with Scheduled Task autostart enabled in the PowerShell 7 variant. The macOS CI variant enables LaunchAgent autostart; if GUI bootstrap is unavailable, it validates the plist and starts the daemon directly. `mm onboard --dry-run` requires the running daemon and does not persist a plan or act on catalog denials.
+The same log has `Megamind-Mm-Version` on the requests to the server, which
+decides when `compat.go` can go. Then empty the folder and delete
+`e2e/directory/upgrade.*`. A computer that was off all that time stays signed
+in on 0.5.0 and gets the new mm by running the installer once.

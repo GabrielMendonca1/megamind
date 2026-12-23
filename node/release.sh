@@ -43,11 +43,11 @@ abs=$(cd "$stage" && pwd)
 trap 'rm -rf "$abs"' EXIT
 openssl rsa -in "$key" -pubout > "$stage/signing.pub"
 openssl pkey -pubin -in "$stage/signing.pub" -outform DER > "$stage/signing.der"
-openssl pkey -pubin -in install/mm-release.pub.pem -outform DER > "$stage/pinned.der"
+openssl pkey -pubin -in release/key.pub.pem -outform DER > "$stage/pinned.der"
 if cmp -s "$stage/signing.der" "$stage/pinned.der"; then
     [ "$channel" = production ] || { echo 'Refusing the production key for a testing build.' >&2; exit 1; }
 else
-    [ "$channel" = testing ] || { echo 'Signing key does not match the installer pin.' >&2; exit 1; }
+    [ "$channel" = testing ] || { echo 'Signing key does not match release/key.pub.pem.' >&2; exit 1; }
 fi
 rm "$stage/signing.pub" "$stage/signing.der" "$stage/pinned.der"
 for target in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64; do
@@ -75,5 +75,9 @@ done
     done
 ) > "$stage/SHA256SUMS"
 openssl dgst -sha256 -sign "$key" -out "$stage/SHA256SUMS.sig" "$stage/SHA256SUMS"
+# What a GitHub release also carries: the pointer mm reads, and the installers.
+printf '%s\n' "$version" > "$stage/latest"
+cp install/install.sh install/install.ps1 "$stage/"
+chmod 755 "$stage"
 mv "$stage" "$base/$version"
 printf '%s\n' "$base/$version"

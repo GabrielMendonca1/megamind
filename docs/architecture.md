@@ -75,7 +75,7 @@ node/      mm
 website/   our public website: static pages, installers, Desktop releases
 deploy/
   selfhost/  one container and Caddy
-e2e/       local stack + personas + k6
+e2e/       end-to-end tests (e2e/README.md)
 docs/      contract, kit, architecture
 ```
 

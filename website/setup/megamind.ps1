@@ -15,6 +15,7 @@ $site = '@SITE@'
 $mode = '@MODE@'
 $mmMin = '@MM_MIN@'
 $mmSha = '@MM_SHA@'
+$mmReleases = '@MM_RELEASES@'
 $agentTag = '@AGENT_TAG@'
 $agentSha = '@AGENT_SHA@'
 $agentRepo = 'GabrielMendonca1/agent'
@@ -444,11 +445,11 @@ try {
             # Resolva latest uma vez e exija manifesto assinado da versao
             # escolhida. Nem rollback do feed nem MM_VERSION devem rebaixar o mm.
             $latest = [IO.Path]::Combine($Setup.work, 'latest.txt')
-            & $curl -qfsS --proto '=https' --retry 2 --max-time 120 --max-filesize 128 "$site/mm/latest" -o $latest
+            & $curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 120 --max-filesize 128 "$mmReleases/latest/download/latest" -o $latest
             if ($LASTEXITCODE -ne 0) { Finish 'error' 'download_failed' 'retry' $true 'Nao foi possivel consultar a versao do mm.' }
             $candidate = [IO.File]::ReadAllText($latest).Trim()
             if ((VersionAtLeast $candidate $mmMin) -ne 0) { Finish 'error' 'mm_outdated' 'retry' $true "A versao publicada do mm nao atende ao minimo $mmMin." }
-            $file = Fetch 'mm' "$site/install.ps1" $mmSha 'ps1'
+            $file = Fetch 'mm' "$site/baixar/mm/install.ps1" $mmSha 'ps1'
             Inspect-MM
             if ($Parts.mm.state -ne $was -or ($was -eq 'outdated' -and (VersionAtLeast $candidate $Parts.mm.version) -ne 0)) {
                 Finish 'error' 'verify_failed' 'retry' $true 'O mm mudou ou e mais recente que o pacote disponivel. A instalacao foi preservada.'

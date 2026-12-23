@@ -179,6 +179,8 @@ class GitHub(BaseHTTPRequestHandler):
 
 
 class Harness:
+    overlay = {}  # more build-only replacements, {source file: file}
+
     def __init__(self, work, stack):
         self.work = work
         self.stack = stack
@@ -200,11 +202,15 @@ class Harness:
         return subprocess.run([str(x) for x in args], cwd=cwd, env=ENV | (cfg or {}),
                               stdout=subprocess.PIPE, check=check).stdout
 
-    def build(self, binaries=('megamind',), ssh_fixture=True):
+    def make_cert(self):
         self.cert, self.key = self.work / 'tls.pem', self.work / 'tls.key'
-        self.run('openssl', 'req', '-x509', '-newkey', 'ed25519', '-nodes', '-days', '1',
-                 '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+        self.run('openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
+                 '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
                  '-keyout', self.key, '-out', self.cert, '-batch')
+
+    def build(self, binaries=('megamind',), ssh_fixture=True):
+        if not hasattr(self, 'cert'):
+            self.make_cert()
         self.run('openssl', 'genpkey', '-algorithm', 'RSA', '-out', self.work / 'github.pem')
         if 'megamind' in binaries:
             self.go_build('megamind', ROOT / 'server', 'cmd/megamind')
@@ -222,7 +228,7 @@ class Harness:
     def go_build(self, name, module, pkg, *flags):
         """Build a real binary. A build-only overlay adds local.go: the fixture's
         TLS root and its DNS. No source file or production check changes."""
-        overlay = {str(module / pkg / 'zz_local_e2e.go'): str(HERE / 'local.go')}
+        overlay = self.overlay | {str(module / pkg / 'zz_local_e2e.go'): str(HERE / 'local.go')}
         if name == 'megamind':
             github = self.work / 'github_loopback.go'
             github.write_text('''package megamind

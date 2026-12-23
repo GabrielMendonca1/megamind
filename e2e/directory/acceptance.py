@@ -15,9 +15,10 @@ honour a proxy get one that writes the host down and refuses; and on macOS the
 processes run in a sandbox that can only connect to this machine, so an address
 that needs no name fails too.
 
-Updating is part of the owner's finish line and does not pass yet. It is
-reported as XFAIL and does not fail the run. (An mm outside its installed place
-never checks by itself, so the step runs `mm update` for the same request.)
+The team is of a fork: its mm, installers and server carry another release
+origin and key, and that origin is a stand-in for GitHub (github.py). One
+person installs from there, the other from the server's own files, and both
+computers then update from there.
 """
 import contextlib
 import hashlib
@@ -37,6 +38,7 @@ import time
 import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import github  # noqa: E402
 import guarantees as g  # noqa: E402
 import run as base  # noqa: E402
 from run import require, until  # noqa: E402
@@ -111,7 +113,7 @@ class Team(g.G):
             real = subprocess.Popen
 
             def sandboxed(args, *rest, **kw):
-                if str(args[0]).startswith(str(self.work)):
+                if any(str(arg).startswith(str(self.work)) for arg in args[:2]):
                     args = ['sandbox-exec', '-p', SANDBOX, *args]
                 return real(args, *rest, **kw)
             subprocess.Popen = sandboxed
@@ -144,23 +146,52 @@ class Team(g.G):
         require('Acme' in phone.request('GET', self.site + '/app')[2], 'the password signs in to another account')
         require(not self.smtp.mails, 'coming back needed an e-mail')
 
-    def offers_mm(self):
-        """The operator puts a release in the data folder; anybody installs from this address."""
-        release = self.data / 'mm' / '0.5.0'
-        release.mkdir(parents=True)
-        (self.data / 'mm' / 'latest').write_text('0.5.0\n')
-        files = {name: secrets.token_bytes(1 << 20) for name in ('SHA256SUMS', 'SHA256SUMS.sig', 'mm-darwin-arm64')}
-        for name, body in files.items():
-            (release / name).write_bytes(body)
+    def build_team(self):
+        """A person installs a production build, so nothing it would do at home is off."""
+        self.make_cert()
+        self.fork = github.Fork(self)
+        self.overlay = self.fork.overlay
+        self.build(('megamind',), False)
+        self.build_mm()
+        self.old, self.new = (self.fork.build_mm(name, v) for name, v in (('mm', '1.0.0'), ('mm-next', '1.1.0')))
+
+    def installer(self, name):
+        return self.client().request('GET', f'{self.site}/{name}')[2]
+
+    def installs_mm(self):
+        """Bob before the operator has any mm files, Ana after. The installers are the real ones."""
+        page = self.fork.github
+        for p in (self.ana, self.bob):
+            # The hourly check would race the steps below, which run `mm update`
+            # (the same code; node/cmd/mm/update_e2e_test.go has the schedule).
+            p.env['MEGAMIND_AUTO_UPDATE'] = '0'
+        files = self.fork.sign('1.0.0', self.old)
+        self.fork.publish('1.0.0', files)
+        said = self.fork.install(self.bob, self.installer('install.sh'))
+        require(self.bob.bin.read_bytes() == self.old, 'Bob did not get the published mm')
+        require(('1.0.0', 'SHA256SUMS.sig') in page.served, 'Bob did not install from the release page')
+        require(f'mm login {self.site}' in said, f'the installer does not say where to sign in: {said}')
+
+        asked = len(page.asked)
+        self.fork.offer('1.0.0', files)
         visitor = self.client()
         for name in ('install.sh', 'install.ps1'):
-            script = visitor.request('GET', f'{self.site}/{name}')[2]
-            require(self.site in script and not re.search(r'https?://[\w.-]*(ogtecnologia|github)', script), f'{name} names another server')
-        require(visitor.request('GET', self.site + '/mm/latest')[2] == '0.5.0\n', 'latest version')
-        for name, body in files.items():
-            with visitor.request('GET', f'{self.site}/mm/0.5.0/{name}', stream=True, timeout=20) as reply:
-                require(reply.read() == body, f'{name} is not the published file')
+            script = self.installer(name)
+            others = [u for u in re.findall(r"https?://[^'\"\s]+", script) if not u.startswith((self.site, 'http://www.apple.com/DTDs/', 'http://127\\.0'))]
+            require(self.site in script and not others, f'{name} names another server: {others}')
+        require(visitor.request('GET', self.site + '/mm/latest')[2] == '1.0.0\n', 'latest version')
+        for name in ('SHA256SUMS', 'SHA256SUMS.sig', 'mm-darwin-arm64'):
+            with visitor.request('GET', f'{self.site}/mm/1.0.0/{name}', stream=True, timeout=20) as reply:
+                require(reply.read() == files[name], f'{name} is not the published file')
+        self.fork.install(self.ana, self.installer('install.sh'))
+        require(self.ana.bin.read_bytes() == self.old, 'Ana did not get the mm of her server')
+        require(len(page.asked) == asked, f'installing from the server asked the release page: {page.asked[asked:]}')
         require('install.sh | sh' in visitor.request('GET', self.site + '/login')[2], 'the login page does not say how to install mm')
+
+    def no_server_of_ours(self):
+        """mm knows no server until somebody names one."""
+        done = subprocess.run([str(self.ana.bin), 'login', '--no-browser'], env=base.ENV | self.ana.env, capture_output=True, text=True)
+        require(done.returncode == 1 and 'mm login <server address>' in done.stderr, f'mm login without an address: {done}')
 
     def invite_bob(self):
         page = self.ana.browser.request('POST', f'{self.site}/companies/{CO}/invites', form={'email': BOB, 'role': 'creator'},
@@ -370,25 +401,61 @@ class Team(g.G):
         history = json.dumps(self.ana.ok('read_inbox', {'with': '@bob'}, self.ana.session))
         require('hello from ana' in history and 'hello from bob' in history, f'old messages are gone: {history[:400]}')
 
-    def quiet(self):
-        require(not self.outside, f'requests outside this machine: {sorted(set(self.outside))}')
+    def refuses(self):
+        """A release page that lies changes nothing on the computers."""
+        page = self.fork.github
+        good, old = self.fork.sign('1.1.0', self.new), self.fork.sign('0.9.0', self.old)
+
+        def update(case, said, code=1):
+            for p in (self.ana, self.bob):
+                done = subprocess.run([str(p.bin), 'update'], env=base.ENV | p.env, capture_output=True, text=True)
+                require(done.returncode == code and said in done.stdout + done.stderr, f'{case}: {p.name} got {done}')
+                require(p.bin.read_bytes() == self.old and github.running(p) == '1.0.0', f'{case}: {p.name} changed mm')
+
+        self.fork.publish('1.1.0', self.fork.sign('1.1.0', self.new, self.fork.new_key('stranger')))
+        update('another key', 'bad release signature')
+        self.fork.publish('1.1.0', good | {name: b'evil' for name in github.ASSETS})
+        update('another binary', 'SHA-256 mismatch')
+        self.fork.publish('0.9.0', old)
+        update('an older release as latest', 'is up to date', 0)
+        self.fork.publish('1.1.0', old | {'latest': b'1.1.0\n'})
+        update('an older release under a newer name', 'does not match latest')
+        page.leak = True
+        self.fork.publish('1.1.0', good)
+        update('a redirect to http', 'https only')
+        require(not page.insecure, f'mm asked over http: {page.insecure}')
+        page.leak = False
 
     def update(self):
-        """Both computers update from their own server. Not built yet."""
-        manifest = base.ROOT / 'node/internal/update/manifest.go'
-        line = next(n for n, text in enumerate(manifest.read_text().splitlines(), 1) if text.startswith('const ReleaseSite'))
+        """Both computers update from the release page and go on as before."""
+        page = self.fork.github
         for p in (self.ana, self.bob):
-            done = subprocess.run([str(self.work / 'mm'), 'update', '--check'], env=base.ENV | p.env, capture_output=True, text=True)
-            if done.returncode or self.outside:
-                raise g.XFail(f'mm asks {sorted(set(self.outside))} for updates, not the server it is signed in to '
-                              f'(node/internal/update/manifest.go:{line} ReleaseSite). mm said: {(done.stderr or done.stdout).strip()}')
+            page.served.clear()
+            before = p.bearer[CO], p.companies()[CO]['device_id']
+            require('Installed mm 1.1.0' in p.mm('update'), f'{p.name}: mm update')
+            require([name for _, name in page.served][:3] == ['latest', 'SHA256SUMS', 'SHA256SUMS.sig'], f'{p.name} read {page.served}')
+            until(lambda: github.running(p) == '1.1.0', f'{p.name} runs the new mm', 30)
+            require(p.bin.read_bytes() == self.new, f'{p.name} has another binary')
+            require(p.bin.with_name('mm.previous').read_bytes() == self.old, f'{p.name} lost the previous mm')
+            p.wait_enrolled((CO,))
+            require((p.bearer[CO], p.companies()[CO]['device_id']) == before, f'{p.name} had to register again')
+            p.session = p.open(self.work / f'{p.name}-alpha', f'{p.name} after the update')[0]
+            p.drain(p.session)
+            p.personal = p.open(self.work / f'{p.name}-personal', f'{p.name} personal')[0]
+        for one, other in ((self.ana, self.bob), (self.bob, self.ana)):
+            self.message(one, other, f'{one.name} is on the new mm')
+        self.personal()
+
+    def quiet(self):
+        require(not self.outside, f'requests outside this machine: {sorted(set(self.outside))}')
 
 
 STEPS = [
     ('one server, empty data; one command makes the company and its owner, who signs in without e-mail', Team.boot_team),
     ('the owner sets a password and signs in with it on another device', Team.comes_back),
-    ('mm is installed from the server itself', Team.offers_mm),
     ('the owner invites a second person by e-mail', Team.invite_bob),
+    ('mm is installed from the release page, and from the server itself', Team.installs_mm),
+    ('mm login without an address asks for one', Team.no_server_of_ours),
     ('two mm daemons sign in by the server address', Team.sign_in_computers),
     ('a message and a question, each way', Team.talk),
     ('personal sessions: own account only, never in the company file', Team.personal),
@@ -398,9 +465,10 @@ STEPS = [
     ('both agents read a company skill and receive an event', Team.agents_skills_and_events),
     ('disconnecting one agent leaves the other', Team.agent_leaves),
     ('restart: same computers, browsers, tokens, messages; an open question is answered', Team.restart),
+    ('refused: bad signature, other binary, older version, redirect to http', Team.refuses),
+    ('both computers update from the release page', Team.update),
     ('who leaves the company loses it in their agent, with its skills and events', Team.member_leaves),
     ('no request left this machine', Team.quiet),
-    ('both computers update from their server', Team.update),
 ]
 
 
@@ -410,23 +478,17 @@ def main():
     rows = []
     with contextlib.ExitStack() as stack:
         stack.callback(lambda: None if keep or rows[-1][0] == 'FAIL' else shutil.rmtree(temp, True))
-        stack.callback(lambda: subprocess.run(['pkill', '-f', temp + '/mm agent-host'], check=False))
+        stack.callback(lambda: subprocess.run(['pkill', '-f', temp + '.*mm agent-host'], check=False))
         h = Team(Path(temp), stack)
         try:
             print('Building the server and mm', flush=True)
-            h.build(('megamind',), False)
-            # The build a person installs: production channel, so nothing it would do at home is off.
-            h.build_mm('-ldflags', '-X megamind/node/internal/engine.ReleaseChannel=production '
-                                   '-X megamind/node/internal/engine.Version=0.5.0')
+            h.build_team()
             h.watch()
             h.watch_works()
             for name, step in STEPS:
                 print(f'… {name}', flush=True)
-                try:
-                    step(h)
-                    rows.append(('PASS', name, ''))
-                except g.XFail as gap:
-                    rows.append(('XFAIL', name, str(gap)))
+                step(h)
+                rows.append(('PASS', name, ''))
         except Exception as error:  # noqa: BLE001
             traceback.print_exc()
             rows.append(('FAIL', name if 'name' in locals() else 'build', f'{type(error).__name__}: {error}'))

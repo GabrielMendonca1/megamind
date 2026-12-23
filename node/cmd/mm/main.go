@@ -168,7 +168,7 @@ type local struct {
 
 func (l *local) close() { _ = l.lock.Unlock() }
 
-func openEngine(layout paths.Layout, site string, launcher bool) (*engine.Engine, error) {
+func openEngine(layout paths.Layout, launcher bool) (*engine.Engine, error) {
 	if err := fsx.ProtectDir(layout.Root); err != nil {
 		return nil, err
 	}
@@ -179,9 +179,7 @@ func openEngine(layout paths.Layout, site string, launcher bool) (*engine.Engine
 	if err != nil {
 		return nil, err
 	}
-	if site == "" {
-		site = strings.TrimRight(os.Getenv("MEGAMIND_DIRECTORY_URL"), "/")
-	}
+	site := strings.TrimRight(os.Getenv("MEGAMIND_DIRECTORY_URL"), "/")
 	opt := engine.Options{Layout: layout, Vault: v, Site: site, Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, f+"\n", a...) }}
 	if launcher {
 		opt.Launcher = &engine.Headless{Layout: layout}
@@ -198,7 +196,7 @@ func openEngine(layout paths.Layout, site string, launcher bool) (*engine.Engine
 }
 
 // inProcess runs an engine here when no daemon owns the root.
-func inProcess(layout paths.Layout, site string) (*local, error) {
+func inProcess(layout paths.Layout) (*local, error) {
 	if err := fsx.ProtectDir(layout.State); err != nil {
 		return nil, err
 	}
@@ -209,7 +207,7 @@ func inProcess(layout paths.Layout, site string) (*local, error) {
 	if err != nil {
 		return nil, err
 	}
-	e, err := openEngine(layout, site, false)
+	e, err := openEngine(layout, false)
 	if err != nil {
 		_ = lock.Unlock()
 		return nil, err
@@ -239,7 +237,7 @@ func daemon(layout paths.Layout, out io.Writer) error {
 		_ = lock.Unlock()
 		return relaunch(up, back)
 	}
-	e, err := openEngine(layout, "", true)
+	e, err := openEngine(layout, true)
 	if err != nil {
 		return err
 	}
@@ -326,11 +324,16 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		return nil
 	}
-	l, err := inProcess(layout, *site)
+	l, err := inProcess(layout)
 	if err != nil {
 		return err
 	}
 	defer l.close()
+	if *site != "" {
+		if err := l.e.SetSite(*site); err != nil {
+			return err
+		}
+	}
 	url, done, err := l.e.StartLogin(context.Background(), !*noBrowser)
 	if err != nil {
 		return err
@@ -395,7 +398,7 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		_ = c.Do(context.Background(), http.MethodGet, "/v1/mcp/aliases", nil, &aliases)
 	} else {
-		e, err := openEngine(layout, "", false)
+		e, err := openEngine(layout, false)
 		if err != nil {
 			return err
 		}
@@ -559,7 +562,7 @@ func listCompanies(layout paths.Layout) ([]engine.CompanyView, error) {
 	if c, err := api.Dial(layout); err == nil {
 		return list, c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &list)
 	}
-	l, err := inProcess(layout, "")
+	l, err := inProcess(layout)
 	if err != nil {
 		return nil, err
 	}
@@ -613,7 +616,7 @@ func mapFolder(layout paths.Layout, args []string, out io.Writer) error {
 			return errors.New("the running mm daemon does not support account-bound company writes; upgrade and restart it")
 		}
 	} else {
-		l, err := inProcess(layout, "")
+		l, err := inProcess(layout)
 		if err != nil {
 			return err
 		}
@@ -685,7 +688,7 @@ func rotate(layout paths.Layout, args []string, out io.Writer) error {
 			return err
 		}
 	} else {
-		l, err := inProcess(layout, "")
+		l, err := inProcess(layout)
 		if err != nil {
 			return err
 		}
@@ -705,7 +708,7 @@ func logout(layout paths.Layout, out io.Writer) error {
 			return err
 		}
 	} else {
-		l, err := inProcess(layout, "")
+		l, err := inProcess(layout)
 		if err != nil {
 			return err
 		}
@@ -733,7 +736,7 @@ func accounts(layout paths.Layout, args []string, out io.Writer) error {
 			return err
 		}
 	} else {
-		e, err := openEngine(layout, "", false)
+		e, err := openEngine(layout, false)
 		if err != nil {
 			return err
 		}
@@ -767,7 +770,7 @@ func switchAccount(layout paths.Layout, args []string, out io.Writer) error {
 			return err
 		}
 	} else {
-		l, err := inProcess(layout, "")
+		l, err := inProcess(layout)
 		if err != nil {
 			return err
 		}

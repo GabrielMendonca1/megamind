@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -48,23 +49,34 @@ func TestPublicMMDownloads(t *testing.T) {
 	}
 }
 
-// With releases here the installers name this server only. Without them they
-// are the official ones, byte for byte.
+// An installer from this server always signs mm in here. With releases here it
+// names this server only; without them it downloads from the project's releases.
 func TestInstallersPointAtThisServer(t *testing.T) {
 	f := releaseFixture(t)
+	address := regexp.MustCompile(`https://[^'"\s]+`)
 	for _, name := range []string{"install.sh", "install.ps1"} {
 		official, err := mmInstallers.ReadFile("mm-install/" + name)
-		if err != nil || !strings.Contains(string(official), officialSite) {
-			t.Fatal("the installer does not name the official site any more: ", name, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		origin := installerReleases.FindString(string(official))
+		if !strings.HasPrefix(origin, "'https://") || strings.Count(string(official), installerServer) != 1 {
+			t.Fatalf("%s: releases %q, or the server line, is not where this server writes", name, origin)
 		}
 		own := f.request(nil, "GET", "/"+name, "", "", "").Body.String()
-		if strings.Contains(own, "ogtecnologia.com.br\n") || strings.Contains(own, officialSite) || !strings.Contains(own, issuer) {
-			t.Errorf("%s still needs the official site", name)
+		if !strings.Contains(own, "'"+issuer+"' # MM_SERVER") || !strings.Contains(own, "'"+issuer+"/mm' # MM_RELEASES") {
+			t.Errorf("%s does not name this server", name)
+		}
+		for _, found := range address.FindAllString(own, -1) {
+			if !strings.HasPrefix(found, issuer) {
+				t.Errorf("%s still names %s", name, found)
+			}
 		}
 		releases := f.s.MMReleases
 		f.s.MMReleases = t.TempDir()
-		if got := f.request(nil, "GET", "/"+name, "", "", "").Body.String(); got != string(official) {
-			t.Errorf("%s changed without releases here", name)
+		want := strings.Replace(string(official), installerServer, "'"+issuer+"' # MM_SERVER", 1)
+		if got := f.request(nil, "GET", "/"+name, "", "", "").Body.String(); got != want {
+			t.Errorf("%s without releases here: more than the server address changed", name)
 		}
 		status(t, f.request(nil, "GET", "/mm/latest", "", "", ""), 404)
 		f.s.MMReleases = releases

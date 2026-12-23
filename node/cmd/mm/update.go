@@ -1,7 +1,7 @@
 package main
 
 // mm updates itself (docs/mm-releases.md, "Self-update"). The daemon checks
-// the site soon after it starts and then about hourly; a Megamind-Min-Mm
+// the releases soon after it starts and then about hourly; a Megamind-Min-Mm
 // answer from the site or a hub above this version makes it check at once.
 // A newer signed release is downloaded next to the binary, verified, started
 // once ("version"), swapped in atomically, and the daemon restarts into it
@@ -264,7 +264,7 @@ func (u *updater) loop(ctx context.Context) {
 }
 
 // minVersion is a Megamind-Min-Mm answer: check now if this mm is older,
-// at most once per check interval (the site may not have it yet).
+// at most once per check interval (it may not be published yet).
 func (u *updater) minVersion(need string) {
 	if !update.Newer(need, engine.Version) {
 		return
@@ -352,7 +352,7 @@ func runUpdate(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	cfg, ok := update.Configured(engine.ReleaseChannel)
 	if !ok {
-		return fmt.Errorf("mm %s does not update itself (development build); install a release from the site", engine.Version)
+		return fmt.Errorf("mm %s does not update itself (development build); install a release (docs/mm-releases.md)", engine.Version)
 	}
 	cfg.Source.HTTP = remote.NewHTTPClient()
 	ctx := context.Background()

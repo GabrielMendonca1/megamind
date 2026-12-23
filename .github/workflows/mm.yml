@@ -5,11 +5,9 @@ on:
   pull_request:
     paths: ['node/**', 'server/internal/account/mm-install/**', 'website/mm-install/**', '.github/workflows/mm.yml']
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Build and sign mm <version> (e.g. 0.5.0) as an artifact; leave empty for the smoke only. Never publishes.'
-        required: false
-        default: ''
+
+permissions:
+  contents: read
 
 jobs:
   mm:
@@ -47,14 +45,9 @@ jobs:
         with:
           go-version: 1.26.3
           cache: false
-      - name: Check embedded installers and release guards
+      - name: Check the installer and release guards
         shell: bash
-        run: |
-          for copy in server/internal/account/mm-install website/mm-install; do
-            cmp node/install/install.sh "$copy/install.sh"
-            cmp node/install/install.ps1 "$copy/install.ps1"
-          done
-          sh node/install/review-test.sh
+        run: sh node/install/review-test.sh
       - name: Native tests
         working-directory: node
         env:
@@ -68,43 +61,3 @@ jobs:
           MM_SMOKE_POWERSHELL: ${{ matrix.installer }}
           MM_SMOKE_AUTOSTART: ${{ matrix.autostart }}
         run: ./node/install/smoke.ps1
-
-  # A signed release as a workflow artifact: the four binaries, SHA256SUMS
-  # (the manifest mm's self-updater reads) and SHA256SUMS.sig. It does not
-  # publish anything; the owner copies the artifact to the site
-  # (docs/mm-releases.md). Needs the secret MM_RELEASE_SIGNING_KEY, the PEM of
-  # the RSA-3072 key whose public half is node/install/mm-release.pub.pem.
-  release:
-    if: github.event_name == 'workflow_dispatch' && inputs.version != ''
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 1.26.3
-          cache: false
-      - name: Sign the release
-        env:
-          MM_RELEASE_SIGNING_KEY: ${{ secrets.MM_RELEASE_SIGNING_KEY }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          [ -n "$MM_RELEASE_SIGNING_KEY" ] || { echo 'Add the repository secret MM_RELEASE_SIGNING_KEY first.' >&2; exit 1; }
-          key="$RUNNER_TEMP/mm-release.key"
-          (umask 077; printf '%s\n' "$MM_RELEASE_SIGNING_KEY" > "$key")
-          MM_SIGNING_KEY="$key" MM_RELEASES_OUT="$RUNNER_TEMP/release" node/release.sh "$VERSION"
-          rm -f "$key"
-      - name: mm's updater accepts it
-        working-directory: node
-        env:
-          MM_VERIFY_RELEASE_DIR: ${{ runner.temp }}/release/${{ inputs.version }}
-          MM_VERIFY_RELEASE_KEY: ${{ github.workspace }}/node/install/mm-release.pub.pem
-        run: go test -count=1 -run TestReleaseScriptOutputVerifies ./internal/update
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mm-${{ inputs.version }}
-          path: ${{ runner.temp }}/release/${{ inputs.version }}/
-          if-no-files-found: error
-          retention-days: 14

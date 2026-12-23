@@ -40,7 +40,7 @@ func main() {
 		src, dst := args[len(args)-3], args[len(args)-1]
 		part := strings.TrimSuffix(filepath.Base(dst), filepath.Ext(dst))
 		part = strings.TrimSuffix(part, ".tar")
-		if !strings.HasPrefix(src, "https://control.test/") && !strings.HasPrefix(src, "https://github.com/GabrielMendonca1/agent/releases/download/v1.0.4/") {
+		if !strings.HasPrefix(src, "https://control.test/") && !strings.HasPrefix(src, "https://github.com/GabrielMendonca1/agent/releases/download/v1.0.4/") && src != os.Getenv("MM_FIXTURE_LATEST") {
 			fmt.Fprintln(trace, "download refused", src)
 			os.Exit(22)
 		}

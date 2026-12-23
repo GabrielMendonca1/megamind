@@ -30,10 +30,11 @@ curl -fsS https://megamind.acme.com/install.sh | sh     # Mac; Windows: irm …/
 mm login https://megamind.acme.com
 ```
 
-`mm` is signed by the Megamind project. To install it from your server and not
-from the project's site, put a release in `./mm`: a `latest` file with the
-version, and a folder with that version's files (`docs/mm-releases.md`). The
-installer then uses your address only.
+`mm` is signed by the Megamind project and comes from its GitHub releases, where
+it also gets its updates. For a team without access to GitHub, put a release in
+`./mm`: a `latest` file with the version, and a folder with that version's files
+(`docs/mm-releases.md`). The installer then uses your address only; to update,
+refresh the folder and run it again.
 
 ## Look after it
 

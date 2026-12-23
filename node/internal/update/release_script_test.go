@@ -15,21 +15,15 @@ import (
 
 // What node/release.sh produces is what mm's updater accepts. CI runs it
 // (MM_TEST_RELEASE_SCRIPT=1, it builds four binaries); with
-// MM_VERIFY_RELEASE_DIR and MM_VERIFY_RELEASE_KEY it checks a real release
-// directory against its public key instead (the release job of mm.yml).
+// MM_VERIFY_RELEASE_DIR it checks a real release directory under the key in
+// node/release instead (release.yml).
 func TestReleaseScriptOutputVerifies(t *testing.T) {
-	dir, keyPath := os.Getenv("MM_VERIFY_RELEASE_DIR"), os.Getenv("MM_VERIFY_RELEASE_KEY")
+	dir := os.Getenv("MM_VERIFY_RELEASE_DIR")
 	var key *rsa.PublicKey
 	channel := "production"
 	switch {
 	case dir != "":
-		raw, err := os.ReadFile(keyPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if key, err = ParseKey(raw); err != nil {
-			t.Fatal(err)
-		}
+		key = ReleaseKey()
 	case os.Getenv("MM_TEST_RELEASE_SCRIPT") == "1":
 		priv, err := rsa.GenerateKey(rand.Reader, 3072)
 		if err != nil {
@@ -63,11 +57,14 @@ func TestReleaseScriptOutputVerifies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if latest, err := os.ReadFile(filepath.Join(dir, "latest")); err != nil || string(latest) != m.Version+"\n" {
+		t.Fatalf("latest: %q %v", latest, err)
+	}
 	if m.Channel != channel || filepath.Base(dir) != m.Version {
 		t.Fatalf("manifest %s %s in %s", m.Version, m.Channel, dir)
 	}
 	for _, target := range [][2]string{{"darwin", "arm64"}, {"darwin", "amd64"}, {"windows", "amd64"}, {"windows", "arm64"}} {
-		r, err := m.Offer("https://site.test", m.Version, channel, "0.0.1", Asset(target[0], target[1]))
+		r, err := m.Offer(m.Version, channel, "0.0.1", Asset(target[0], target[1]))
 		if err != nil {
 			t.Fatalf("%v: %v", target, err)
 		}

@@ -1,7 +1,7 @@
 # T5.1: Local directory acceptance
 
 Run `e2e/directory/run.sh` from the repository root. It needs Python 3.9+,
-OpenSSL 3+ (Ed25519), Bash, and Go with `GOTOOLCHAIN=go1.26.3`. No Docker, external
+OpenSSL 3+, Bash, and Go with `GOTOOLCHAIN=go1.26.3`. No Docker, external
 services, real accounts, or credentials are required. Expect a pass/fail table
 and a nonzero exit if an assertion fails.
 
@@ -22,12 +22,23 @@ DNS. No source file, system trust setting or production check changes.
 
 `e2e/directory/acceptance.sh` is a team with only Megamind: one server with an
 empty data folder, one command that makes the company and its owner, who signs
-in without e-mail; a second person invited; two real `mm` signed in by the
-server's address; a message and a question each way; two different personal
-agents of the owner, which speak as her, read a skill, receive an event, and are
-disconnected one by one; a restart that loses nothing; a member who leaves. Every request to another machine is refused and written down, and one
-fails the test. Updating both computers from their own server is a known gap,
-reported as XFAIL.
+in without e-mail; a second person invited; mm installed on both computers by
+the real installer; both signed in by the server's address; a message and a
+question each way; two different personal agents of the owner, which speak as her,
+read a skill, receive an event, and are disconnected one by one; a restart that
+loses nothing; an update of both; a member who leaves. Every request to another
+machine is refused and written down, and one fails the test.
+
+The team is of a fork: `github.py` changes `node/release/` in a copy, with a new
+key, and answers as GitHub does for releases: `latest` redirects to the version,
+and every file to a second host. mm refuses a bad signature, another binary, an
+older version and a redirect to http from it. There is no mm for Linux, so on
+Linux the build passes for a Mac's.
+
+`e2e/directory/upgrade.sh` starts from a real mm 0.5.0, built from its commit, that
+signed in without an address. It updates from the site, starts cold from the
+state on disk, stays signed in and takes its next update from the release page.
+It goes with the bridge (`docs/mm-releases.md`).
 
 To verify two concurrent runs without masking either exit status:
 

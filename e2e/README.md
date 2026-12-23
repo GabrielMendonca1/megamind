@@ -1,11 +1,31 @@
-# Megamind v7 acceptance
+# End-to-end tests
 
-`bash e2e/run.sh` builds the live hub with Go 1.26.3 and runs §10 scenarios 1–8 and 10. Pass scenario numbers to run a subset. Results are printed and written to `e2e/out/summary.json`; any scenario failure exits nonzero. On failure the runner keeps its temporary workspace and prints its path. `MEGAMIND_E2E_KEEP=1` also preserves successful fixture data. The runner never uses local production credentials.
+**Offline, with the real binaries.** No account, credential or outside address is
+used. See [`directory/README.md`](directory/README.md).
 
-Requirements: Go, Bun, Node, Git, the headless Pi CLI, and installed extension/desktop dependencies. Set `MEGAMIND_E2E_SERVER_DIR`, `MEGAMIND_E2E_AGENT_DIR`, `MEGAMIND_E2E_DESKTOP_DIR` to select live trees; the runner prefers the assigned sibling worktrees when available, otherwise the `/private/tmp/*-owner-control`/`megamind-desktop-owner` trees. `MEGAMIND_E2E_PI` can select a Pi executable or CLI JS entry; `MEGAMIND_E2E_SITE_DIST` supplies the built React site only for legacy hub revisions that still embed one. Set `MEGAMIND_E2E_GO_TAG=testing` if needed. Local model traffic, credentials, Git push targets, and fake shell effects are isolated; each tenant boots in its own process/SQLite directory, as selected by the hub’s process-level `MEGAMIND_TENANT`.
+| Command | What |
+|---|---|
+| `e2e/directory/acceptance.sh` | A team with only Megamind: one server, two people, install, messages, restart, update |
+| `e2e/directory/upgrade.sh` | A real mm 0.5.0 stays signed in through its update |
+| `e2e/directory/guarantees.sh` | The owner's guarantees G1–G6 |
+| `e2e/directory/run.sh` | Companies, invitations, removal, personal agents, VM commands |
+| `e2e/directory/mm.sh` | mm against two companies |
+| `python3 -B e2e/mcp-eval/run.py --surface v8 --out <file>` | The MCP tools, as an agent uses them |
 
-`bash e2e/run.sh --smoke-dry-run` enrolls fixture credentials and runs the guarded script against two isolated local hubs. The production entrypoint refuses to start without `MEGAMIND_PROD_SMOKE=1`. Outside dry-run it limits sends to explicit, synthetic `e2e-smoke` sessions on `@gabriel` and reports partial coverage nonzero: shared actor/channel traffic can elect or notify real sessions and is not safe without tenant isolation. No production invocation is part of the acceptance runner.
+`contract/run.sh` checks the public contract against the real server.
 
-Coverage limits: the generation transfer and replay checks use deterministic wire peers; the runner does not yet crash and resume a staged Pi. A personal agent uses the existing scoped OAuth contract suite plus a desktop executor check, not a full v7 operator-turn matrix. The conversation and personal scenarios do not yet cover every Part/file/follow and cross-company audit case in §10. A scenario PASS only covers assertions in this harness.
+**With real clients, by hand.**
 
-`MEGAMIND_PROD_SMOKE=1 MEGAMIND_AGENT_TOKEN=<OAuth access token> bash e2e/prod-matrix.sh` runs every client (a personal agent by OAuth, Pi in a project, Pi in a company pane outside a project, Pi personal pane, Claude Code through the ARCA megamind MCP with the v7 hook state, Megamind Desktop accept route) against both production hubs: who, read views, sends, request → app accept → delivery → reply, and Tasks. Person items go only to @gabriel and reach a synthetic Pi that pins the inbox; synthetic sessions are closed at the end; matrix Tasks stay on the board as done. Results go to `e2e/out/prod-matrix.json`. `MATRIX_COMPANIES=arca` limits the run.
+- `MEGAMIND_PROD_SMOKE=1 MEGAMIND_AGENT_TOKEN=<OAuth access token> bash e2e/prod-matrix.sh`
+  runs every client against both production companies: a personal agent by
+  OAuth, Pi in a project, in a company pane and in a personal pane, Claude Code
+  through the ARCA MCP, and the Desktop's accept route. It covers who, read
+  views, sends, request → accept → delivery → reply, and Tasks. Person items go
+  only to @gabriel and reach a synthetic Pi that pins the inbox; synthetic
+  sessions are closed at the end; matrix Tasks stay on the board as done.
+  Results go to `e2e/out/prod-matrix.json`. `MATRIX_COMPANIES=arca` limits it.
+  `bun test e2e/prod-matrix.test.ts` checks what it may touch.
+- `bun e2e/reply-route-smoke.ts` checks, with three tokens, that the reply to a
+  closed connector session goes back to it and to no other session.
+- `bun e2e/claude-code.ts` runs the real Claude Code, with this computer's login,
+  against a temporary local server.

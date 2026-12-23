@@ -32,6 +32,7 @@ import (
 const fixtureDesktop = "1.2.3"
 
 type setupHarness struct {
+	latest   string // where the version of mm is read
 	t        *testing.T
 	ps       bool
 	exe      string
@@ -215,6 +216,7 @@ func newSetupHarness(t *testing.T) *setupHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.latest = mmReleases.FindStringSubmatch(mm)[1] + "/latest/download/latest"
 	h.scripts = map[string]string{}
 	for _, mode := range modes {
 		body := s.file(t, "baixar/"+mode+"/megamind."+h.ext)
@@ -324,7 +326,7 @@ func (s *setupHome) run(mode string, env ...string) setupRun {
 	cmd := process.Command(s.h.exe, args...)
 	cmd.Dir = s.dir
 	cmd.Env = []string{"HOME=" + s.dir, "USERPROFILE=" + s.dir, "LOCALAPPDATA=" + s.local(), "APPDATA=" + filepath.Join(s.dir, "AppData", "Roaming"),
-		"PATH=" + s.path, "MM_STUB=" + s.h.stub, "MM_STUB_AGENT=" + agent, "MM_FIXTURE_DIR=" + s.dir,
+		"PATH=" + s.path, "MM_STUB=" + s.h.stub, "MM_STUB_AGENT=" + agent, "MM_FIXTURE_DIR=" + s.dir, "MM_FIXTURE_LATEST=" + s.h.latest,
 		"TEMP=" + filepath.Join(s.dir, "tmp"), "TMP=" + filepath.Join(s.dir, "tmp"), "TMPDIR=" + filepath.Join(s.dir, "tmp"),
 		"OS=Windows_NT", "PROCESSOR_ARCHITECTURE=AMD64", "POWERSHELL_TELEMETRY_OPTOUT=1",
 		"MEGAMIND_SETUP_UI=native", "MEGAMIND_SETUP_RESULT=" + result}
