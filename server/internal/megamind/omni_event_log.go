@@ -9,10 +9,10 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// The feed of megamind/events (MCP Events, SEP-3415) on the events table. The
-// broker serves the protocol (and the webhooks); the hub answers with the
-// rows the caller may see. A row carries the minimum to identify and triage
-// a change; access is decided when the row is read, never when it is written.
+// The feed of MCP Events (SEP-3415) on the events table. The server's connector
+// serves the protocol (and the webhooks) and reads the rows a person may see
+// (Company.Events). A row carries the minimum to identify and triage a change;
+// access is decided when the row is read, never when it is written.
 //
 // Kinds:
 //   session.turn_finished  a session went from working to idle
@@ -31,8 +31,6 @@ const (
 	// idle one past the idle window is lost.
 	omniEventStalledAfter = omniActiveWindow
 	omniEventLostAfter    = omniIdleWindow
-	omniEventsFeature     = "events_feed_v1"
-	omniEventsMethod      = "megamind/events"
 )
 
 func omniEventSessionVisible(agent *core.Record) bool {
@@ -177,18 +175,30 @@ func omniEventsBind(app core.App) {
 
 // --- reader ---
 
-type omniEventFeedParams struct {
-	After *int64 `json:"after"`
-	Limit int    `json:"limit"`
-	Wait  int    `json:"wait"`
-	MinAt int64  `json:"min_at"`
+// EventQuery asks for the events after a position. Without one it answers the
+// current position and no events.
+type EventQuery struct {
+	After *int64
+	Limit int           // at most 200
+	Wait  time.Duration // for the first event, at most 20 s
+	MinAt int64         // skip older ones, Unix milliseconds
 }
 
-type omniEventItem struct {
+type Event struct {
 	Seq  int64          `json:"seq"`
 	Kind string         `json:"kind"`
 	At   string         `json:"at"`
 	Data map[string]any `json:"data"`
+}
+
+// EventPage is one read of an event log. Cursor is the position checked; it
+// moves past events the reader may not see, so a quiet one never falls behind
+// the retention. Truncated: events were lost between the two.
+type EventPage struct {
+	Events    []Event `json:"events"`
+	Cursor    int64   `json:"cursor"`
+	Truncated bool    `json:"truncated"`
+	More      bool    `json:"more"`
 }
 
 type omniEventRecord struct {
@@ -274,27 +284,16 @@ func (v *omniEventViewer) visible(r omniEventRecord) bool {
 	return false
 }
 
-// omniEventFeed answers megamind/events: the rows after `after` that the
-// caller may see, oldest first. after=null starts from now (no events, the
-// current head). cursor is the position checked, which advances past rows the
-// caller may not see, so a quiet subscription never falls behind retention.
-func omniEventFeed(s omniScope, raw json.RawMessage) (map[string]any, *omniFailure) {
-	var p omniEventFeedParams
-	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
-		return nil, omniFail("invalid_request")
-	}
-	if s.user == nil {
-		return nil, omniFail("unauthenticated")
-	}
+// omniEventFeed reads the rows after p.After that the caller may see, oldest
+// first.
+func omniEventFeed(s omniScope, p EventQuery) (EventPage, *omniFailure) {
 	if p.Limit <= 0 || p.Limit > omniEventLimit {
 		p.Limit = omniEventLimit
 	}
-	wait := min(max(time.Duration(p.Wait)*time.Second, 0), omniEventWaitMax)
+	wait := min(max(p.Wait, 0), omniEventWaitMax)
 	head, pruned := eventsHead(s.app)
-	result := map[string]any{"events": []omniEventItem{}, "truncated": false, "more": false, "retention_ms": omniEventRetention.Milliseconds(), "pruned_through": pruned}
 	if p.After == nil || *p.After < 0 {
-		result["cursor"] = head
-		return result, nil
+		return EventPage{Events: []Event{}, Cursor: head}, nil
 	}
 	after := *p.After
 	truncated := false
@@ -318,9 +317,9 @@ func omniEventFeed(s omniScope, raw json.RawMessage) (map[string]any, *omniFailu
 		var rows []omniEventRecord
 		if err := s.app.DB().NewQuery(`SELECT seq,at,kind,item,session,place,audience,data FROM events WHERE seq > {:after} ORDER BY seq LIMIT {:scan}`).
 			Bind(dbx.Params{"after": after, "scan": omniEventScan}).All(&rows); err != nil {
-			return nil, omniFail("upstream_unavailable")
+			return EventPage{}, omniFail("upstream_unavailable")
 		}
-		events := []omniEventItem{}
+		events := []Event{}
 		more := len(rows) == omniEventScan
 		for i, r := range rows {
 			after = r.Seq
@@ -332,20 +331,18 @@ func omniEventFeed(s omniScope, raw json.RawMessage) (map[string]any, *omniFailu
 				continue
 			}
 			delete(data, "hint")
-			events = append(events, omniEventItem{Seq: r.Seq, Kind: r.Kind, At: time.UnixMilli(r.At).UTC().Format("2006-01-02T15:04:05.000Z"), Data: data})
+			events = append(events, Event{Seq: r.Seq, Kind: r.Kind, At: time.UnixMilli(r.At).UTC().Format("2006-01-02T15:04:05.000Z"), Data: data})
 			if len(events) == p.Limit {
 				more = more || i < len(rows)-1
 				break
 			}
 		}
 		if len(events) > 0 || more || wait == 0 || !time.Now().Before(deadline) {
-			result["events"], result["cursor"], result["more"], result["truncated"] = events, after, more, truncated
-			return result, nil
+			return EventPage{events, after, truncated, more}, nil
 		}
 		if !eventsWait(s.app, after, deadline, s.done) {
 			if time.Now().Before(deadline) { // cancelled
-				result["cursor"], result["truncated"] = after, truncated
-				return result, nil
+				return EventPage{Events: events, Cursor: after, Truncated: truncated}, nil
 			}
 		}
 	}

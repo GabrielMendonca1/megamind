@@ -1,0 +1,283 @@
+package megamind
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// The server's own connector (Claude's Duet) in this company. A person
+// authorizes it once, on the server. On its first use here it gets the two rows
+// a connector signing in to this company alone gets, a device and an operator
+// grant with the scope owner, and from there on it is a client like any other.
+
+// Connection is a connector a person authorized on the server. The server
+// checks it before every call.
+type Connection struct {
+	ID, Account string
+	Client      string // the name the client gave itself
+}
+
+// Profile is who a connection is in this company.
+type Profile struct {
+	UserID   string   `json:"user_id"`
+	Handle   string   `json:"handle"`
+	Name     string   `json:"name"`
+	Features []string `json:"-"`
+}
+
+const connectionFor = 100 * 365 * 24 * time.Hour // the server ends it
+
+func connectorLabel(client string) string {
+	const prefix, suffix = "OAuth connector: ", " (não verificado)"
+	name := []rune(client)
+	return prefix + string(name[:min(len(name), 80-len([]rune(prefix+suffix)))]) + suffix
+}
+
+// connected is the member behind conn and its device row, made on first use. A
+// row that was revoked is never made again: the person ended the connection in
+// this company, or left it.
+func (c *Company) connected(conn Connection) (user, device *core.Record, f *omniFailure) {
+	member, err := memberFind(c.app, "account", conn.Account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, omniFail("not_a_member")
+	}
+	if err != nil {
+		return nil, nil, omniFail("upstream_unavailable")
+	}
+	if user, f = omniCurrentUser(c.app, member.GetString("user")); f != nil {
+		return nil, nil, f
+	}
+	// The hash of something no bearer can be (omniDeviceBearer).
+	hash := omniHash("connection\x00" + conn.ID)
+	find := func(app core.App) (*core.Record, error) {
+		return app.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", dbx.Params{"hash": hash})
+	}
+	if device, err = find(c.app); errors.Is(err, sql.ErrNoRows) {
+		err = c.app.RunInTransaction(func(tx core.App) error {
+			if device, err = find(tx); !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if f := memberCheck(tx, user.Id); f != nil {
+				return f
+			}
+			device, err = connectionRows(tx, conn, user.Id, hash)
+			return err
+		})
+	}
+	if err != nil {
+		if !errors.As(err, &f) {
+			c.app.Logger().Error("connector failed", "error", err)
+			f = omniFail("upstream_unavailable")
+		}
+		return nil, nil, f
+	}
+	if device.GetString("owner") != user.Id || omniDeviceStatus(device) != "active" {
+		return nil, nil, omniFail("unauthenticated")
+	}
+	return user, device, nil
+}
+
+func connectionRows(tx core.App, conn Connection, owner, hash string) (*core.Record, error) {
+	now := time.Now()
+	client, err := omniOperatorNew(tx, "mm_oauth_clients")
+	if err != nil {
+		return nil, err
+	}
+	name := []rune(conn.Client)
+	client.Set("client_id", conn.ID)
+	client.Set("client_name", string(name[:min(len(name), 60)]))
+	client.Set("redirect_uris", []string{BaseURL(tx)}) // required; this company never redirects for it
+	client.Set("registered_at", now)
+	client.Set("last_used_at", now)
+	if err := tx.Save(client); err != nil {
+		return nil, err
+	}
+	device, err := omniOperatorNew(tx, "mm_devices")
+	if err != nil {
+		return nil, err
+	}
+	device.Set("owner", owner)
+	device.Set("label", connectorLabel(conn.Client))
+	device.Set("credential_hash", hash)
+	device.Set("source", "oauth")
+	device.Set("oauth_audience", BaseURL(tx)) // no address of this company
+	device.Set("oauth_client", client.Id)
+	device.Set("created_at", now)
+	device.Set("expires_at", now.Add(connectionFor))
+	if err := tx.Save(device); err != nil {
+		return nil, err
+	}
+	return device, omniOperatorReplace(tx, owner, client, []string{omniOwnerScope}, now)
+}
+
+// Disconnect ends conn in this company.
+func (c *Company) Disconnect(conn Connection) error {
+	return c.app.RunInTransaction(func(tx core.App) error {
+		member, err := memberFind(tx, "account", conn.Account)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		grant, err := omniOperatorGrant(tx, member.GetString("user"), conn.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return omniOperatorRevokeGrant(tx, grant.GetString("actor"), grant.Id, time.Now())
+	})
+}
+
+// request runs one MCP request as conn. The failure is of the connection or of
+// the company, never of the tool.
+func (c *Company) request(ctx context.Context, conn Connection, method string, params any) (map[string]any, *omniFailure) {
+	user, device, f := c.connected(conn)
+	if f != nil {
+		return nil, f
+	}
+	if !c.devices.authenticated.allow(time.Now(), []string{"mcp:" + device.Id}, []int{omniMCPRequestsPerMin}) {
+		return nil, omniFail("rate_limited")
+	}
+	omniTouchDevice(c.app, device)
+	raw, err := json.Marshal(params)
+	if err != nil {
+		return nil, omniFail("invalid_request")
+	}
+	reply, f := omniMCPAnswer(omniScope{app: c.app, user: user, device: device, done: ctx.Done()},
+		omniRPC{ID: json.RawMessage("1"), Method: method, Params: raw}, omniProtocolLegacy, "", func(time.Duration) {})
+	if f != nil {
+		return nil, f
+	}
+	result, ok := reply["result"].(map[string]any)
+	if !ok {
+		return nil, omniFail("unknown_tool")
+	}
+	return result, nil
+}
+
+// session is the connection's own session here, registered before each call: it
+// is who a message comes from and where an answer goes.
+func (c *Company) session(ctx context.Context, conn Connection) (string, *omniFailure) {
+	sum := omniHash(conn.ID + "\x00" + Tenant(c.app))
+	id := fmt.Sprintf("%s-%s-4%s-a%s-%s", sum[:8], sum[8:12], sum[13:16], sum[17:20], sum[20:32])
+	_, f := c.request(ctx, conn, "tools/call", map[string]any{"name": "hello", "arguments": map[string]any{
+		"session_id": id, "harness": "desktop", "label": "Megamind connector", "idle": true}})
+	return id, f
+}
+
+// Call runs a tool of the catalog and returns its answer for the model. A
+// refusal is a *Failure.
+func (c *Company) Call(ctx context.Context, conn Connection, tool string, args map[string]any) (string, error) {
+	ctx, leave, ok := c.enter(ctx)
+	if !ok {
+		return "", omniFail("upstream_unavailable")
+	}
+	defer leave()
+	session, f := c.session(ctx, conn)
+	if f != nil {
+		return "", f
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	result, f := c.request(ctx, conn, "tools/call", map[string]any{"name": tool, "arguments": args, "_meta": map[string]any{omniMCPSessionMeta: session}})
+	if f != nil {
+		return "", f
+	}
+	content, _ := result["content"].([]map[string]string)
+	if len(content) == 0 {
+		return "", omniFail("upstream_failure")
+	}
+	if result["isError"] == true {
+		var refused struct {
+			Error *omniFailure `json:"error"`
+		}
+		if json.Unmarshal([]byte(content[0]["text"]), &refused) != nil || refused.Error == nil {
+			return "", omniFail("upstream_failure")
+		}
+		return "", refused.Error
+	}
+	return content[0]["text"], nil
+}
+
+// Tools is the catalog this person has here.
+func (c *Company) Tools(ctx context.Context, conn Connection) ([]map[string]any, error) {
+	ctx, leave, ok := c.enter(ctx)
+	if !ok {
+		return nil, omniFail("upstream_unavailable")
+	}
+	defer leave()
+	result, f := c.request(ctx, conn, "tools/list", nil)
+	if f != nil {
+		return nil, f
+	}
+	tools, _ := result["tools"].([]map[string]any)
+	return tools, nil
+}
+
+func (c *Company) Profile(ctx context.Context, conn Connection) (Profile, error) {
+	_, leave, ok := c.enter(ctx)
+	if !ok {
+		return Profile{}, omniFail("upstream_unavailable")
+	}
+	defer leave()
+	user, _, f := c.connected(conn)
+	if f != nil {
+		return Profile{}, f
+	}
+	features := omniFeatures(c.app)
+	return Profile{UserID: user.Id, Handle: omniChatHandleOf(c.app, user), Name: omniOwnerName(user), Features: slices.Sorted(slices.Values(features))}, nil
+}
+
+// Events reads the company's event log as conn may see it. The membership is
+// checked again after a wait: who left while waiting reads nothing.
+func (c *Company) Events(ctx context.Context, conn Connection, q EventQuery) (EventPage, error) {
+	ctx, leave, ok := c.enter(ctx)
+	if !ok {
+		return EventPage{}, omniFail("upstream_unavailable")
+	}
+	defer leave()
+	user, device, f := c.connected(conn)
+	if f != nil {
+		return EventPage{}, f
+	}
+	page, f := omniEventFeed(omniScope{app: c.app, user: user, device: device, done: ctx.Done()}, q)
+	if f == nil && q.Wait > 0 {
+		_, _, f = c.connected(conn)
+	}
+	if f != nil {
+		return EventPage{}, f
+	}
+	return page, nil
+}
+
+// MachineUser is the user here of an account that may operate the company's
+// machines now: a listed operator, or every member with VM_MEMBERS=1.
+func (c *Company) MachineUser(account string, listed bool) (string, error) {
+	member, err := memberFind(c.app, "account", account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", omniFail("not_a_member")
+	}
+	if err != nil {
+		return "", omniFail("upstream_unavailable")
+	}
+	user, f := omniCurrentUser(c.app, member.GetString("user"))
+	if f != nil {
+		return "", f
+	}
+	if user.GetString("role") == "readonly" || !listed && !vmMembers(c.app) {
+		return "", omniFail("forbidden")
+	}
+	return user.Id, nil
+}

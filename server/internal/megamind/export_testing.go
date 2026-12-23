@@ -377,3 +377,20 @@ func StateForTest(app core.App, slug string) core.App {
 
 // OmniStartContextPassForTest is what the context cron runs.
 func OmniStartContextPassForTest(app core.App) { omniStartContextPass(app) }
+
+// EventFeedForTest reads the event log as the holder of a device credential.
+func EventFeedForTest(app core.App, credential string, q EventQuery) (EventPage, error) {
+	device, err := app.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", dbx.Params{"hash": omniHash(credential)})
+	if err != nil {
+		return EventPage{}, err
+	}
+	user, err := app.FindRecordById("users", device.GetString("owner"))
+	if err != nil {
+		return EventPage{}, err
+	}
+	page, f := omniEventFeed(omniScope{app: app, user: user, device: device}, q)
+	if f != nil {
+		return page, f
+	}
+	return page, nil
+}

@@ -14,10 +14,10 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-func omniRPCError(e *core.RequestEvent, id json.RawMessage, code int, message string) error {
-	return omniRPCErrorData(e, id, code, message, nil)
+func omniRPCError(id json.RawMessage, code int, message string) map[string]any {
+	return omniRPCErrorData(id, code, message, nil)
 }
-func omniRPCErrorData(e *core.RequestEvent, id json.RawMessage, code int, message string, data any) error {
+func omniRPCErrorData(id json.RawMessage, code int, message string, data any) map[string]any {
 	if len(id) == 0 {
 		id = json.RawMessage(`null`)
 	}
@@ -25,16 +25,16 @@ func omniRPCErrorData(e *core.RequestEvent, id json.RawMessage, code int, messag
 	if data != nil {
 		body["data"] = data
 	}
-	return e.JSON(http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": id, "error": body})
+	return map[string]any{"jsonrpc": "2.0", "id": id, "error": body}
 }
-func omniRPCResult(e *core.RequestEvent, id json.RawMessage, result any) error {
-	return e.JSON(http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+func omniRPCResult(id json.RawMessage, result any) map[string]any {
+	return map[string]any{"jsonrpc": "2.0", "id": id, "result": result}
 }
 
 // A contract failure of a tool is a JSON-RPC result with isError, never a
 // JSON-RPC error (only reached from the tools/call branch).
-func omniMCPFailure(e *core.RequestEvent, rpc omniRPC, f *omniFailure) error {
-	return omniRPCResult(e, rpc.ID, omniMCPFailureResult(f))
+func omniMCPFailure(rpc omniRPC, f *omniFailure) map[string]any {
+	return omniRPCResult(rpc.ID, omniMCPFailureResult(f))
 }
 func omniMCPFailureResult(f *omniFailure) map[string]any {
 	payload, _ := json.Marshal(map[string]any{"error": f})
@@ -91,23 +91,23 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		return omniError(e, "invalid_request")
 	}
 	if !json.Valid(body) {
-		return omniRPCError(e, nil, -32700, "Parse error")
+		return e.JSON(http.StatusOK, omniRPCError(nil, -32700, "Parse error"))
 	}
 	var rpc omniRPC
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if decoder.Decode(&rpc) != nil || rpc.JSONRPC != "2.0" || rpc.Method == "" {
-		return omniRPCError(e, nil, -32600, "Invalid Request")
+		return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
 	}
 	if len(rpc.ID) > 0 {
 		var id any
 		if json.Unmarshal(rpc.ID, &id) != nil {
-			return omniRPCError(e, nil, -32600, "Invalid Request")
+			return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
 		}
 		switch id.(type) {
 		case string, float64:
 		default:
-			return omniRPCError(e, nil, -32600, "Invalid Request")
+			return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
 		}
 	}
 	// A notification (no id) has nothing to answer, whatever the method is.
@@ -124,7 +124,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	protocol := header
 	if v := common.Meta.protocol(); v != "" {
 		if !slices.Contains(omniProtocolVersions, v) {
-			return omniRPCErrorData(e, rpc.ID, -32022, "Unsupported protocol version", map[string]any{"supported": omniProtocolVersions, "requested": v})
+			return e.JSON(http.StatusOK, omniRPCErrorData(rpc.ID, -32022, "Unsupported protocol version", map[string]any{"supported": omniProtocolVersions, "requested": v}))
 		}
 		protocol = v
 	}
@@ -142,11 +142,27 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	if raw := q.Get("toolsets"); raw != "" {
 		s.toolsets = strings.Split(raw, ",")
 	}
+	hold := func(d time.Duration) {
+		// A held call replaces the server's fixed write deadline for its wait.
+		_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(d))
+	}
+	reply, f := omniMCPAnswer(s, rpc, protocol, common.ProtocolVersion, hold)
+	if f != nil {
+		return omniWriteError(e, f)
+	}
+	return e.JSON(http.StatusOK, reply)
+}
+
+// omniMCPAnswer runs one request of an authenticated caller, who came over
+// HTTP or through the server's own connector (connection.go). A failure is
+// one of the caller, not of the call.
+func omniMCPAnswer(s omniScope, rpc omniRPC, protocol, requested string, hold func(time.Duration)) (map[string]any, *omniFailure) {
+	app := s.app
 	// Results of the stateless revision carry resultType and the server identity.
 	finish := func(result map[string]any) map[string]any {
 		if protocol == omniProtocolStateless {
 			result["resultType"] = "complete"
-			result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(e.App)}
+			result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(app)}
 		}
 		return result
 	}
@@ -155,55 +171,46 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		// This gateway is stateless. It answers the requested revision when it
 		// serves it (the handshake is legacy-era; 2026-07-28 uses server/discover).
 		version := omniProtocolLegacy
-		if slices.Contains(omniProtocolVersions, common.ProtocolVersion) && common.ProtocolVersion != omniProtocolStateless {
-			version = common.ProtocolVersion
+		if slices.Contains(omniProtocolVersions, requested) && requested != omniProtocolStateless {
+			version = requested
 		}
-		return omniRPCResult(e, rpc.ID, map[string]any{
+		return omniRPCResult(rpc.ID, map[string]any{
 			"protocolVersion": version,
-			"serverInfo":      omniServerInfo(e.App),
+			"serverInfo":      omniServerInfo(app),
 			"capabilities":    omniMCPCapabilities(s),
 			"instructions":    omniMCPInstructions(s),
-		})
+		}), nil
 	case "server/discover":
-		return omniRPCResult(e, rpc.ID, map[string]any{
+		return omniRPCResult(rpc.ID, map[string]any{
 			"resultType": "complete", "supportedVersions": omniProtocolVersions, "capabilities": omniMCPCapabilities(s),
 			"ttlMs": 300000, "cacheScope": "private",
-			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(e.App)},
-		})
+			"_meta": map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(app)},
+		}), nil
 	case "skills/list", "skills/get", "resources/list", "resources/read":
-		result, err := skillRequest(skillDir(e.App.DataDir()), rpc.Method, rpc.Params)
+		result, err := skillRequest(skillDir(app.DataDir()), rpc.Method, rpc.Params)
 		if errors.Is(err, errSkill) || errors.Is(err, os.ErrNotExist) {
-			return omniRPCError(e, rpc.ID, -32602, "Invalid params")
+			return omniRPCError(rpc.ID, -32602, "Invalid params"), nil
 		}
 		if err != nil {
-			return omniRPCError(e, rpc.ID, -32603, "Internal error")
+			return omniRPCError(rpc.ID, -32603, "Internal error"), nil
 		}
-		return omniRPCResult(e, rpc.ID, finish(result))
+		return omniRPCResult(rpc.ID, finish(result)), nil
 	case "tools/list":
 		result := map[string]any{"tools": omniMCPList(s)}
 		if protocol == omniProtocolStateless {
 			result["ttlMs"], result["cacheScope"] = 300000, "private"
 		}
-		return omniRPCResult(e, rpc.ID, finish(result))
+		return omniRPCResult(rpc.ID, finish(result)), nil
 	case "ping":
 		if protocol == omniProtocolStateless {
-			return omniRPCResult(e, rpc.ID, finish(map[string]any{}))
+			return omniRPCResult(rpc.ID, finish(map[string]any{})), nil
 		}
-		return omniRPCResult(e, rpc.ID, json.RawMessage(`{}`))
-	case omniEventsMethod:
-		// MCP Events source for the broker. Not an MCP method: the broker serves
-		// io.modelcontextprotocol/events and reads the hub's log through it.
-		_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(omniEventWaitMax + 10*time.Second))
-		result, f := omniEventFeed(s, rpc.Params)
-		if f != nil {
-			return omniRPCErrorData(e, rpc.ID, -32603, "Event feed failed", map[string]any{"code": f.Code})
-		}
-		return omniRPCResult(e, rpc.ID, finish(result))
+		return omniRPCResult(rpc.ID, json.RawMessage(`{}`)), nil
 	case "notifications/initialized":
-		return omniRPCError(e, rpc.ID, -32600, "Invalid Request") // a notification carries no id
+		return omniRPCError(rpc.ID, -32600, "Invalid Request"), nil // a notification carries no id
 	case "tools/call":
 	default:
-		return omniRPCError(e, rpc.ID, -32601, "Method not found")
+		return omniRPCError(rpc.ID, -32601, "Method not found"), nil
 	}
 
 	var params struct {
@@ -214,7 +221,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	paramsDecoder := json.NewDecoder(bytes.NewReader(rpc.Params))
 	paramsDecoder.DisallowUnknownFields()
 	if paramsDecoder.Decode(&params) != nil {
-		return omniRPCError(e, rpc.ID, -32602, "Invalid params")
+		return omniRPCError(rpc.ID, -32602, "Invalid params"), nil
 	}
 	if params.Arguments == nil {
 		params.Arguments = map[string]any{} // MCP permits omitted arguments for no-argument tools.
@@ -224,7 +231,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	requestID, _ := params.Meta[omniMCPRequestMeta].(string)
 	var extras map[string]any
 	if alias, ok := omniMCPAliases[name]; ok {
-		omniMCPAliasHit(e.App, name)
+		omniMCPAliasHit(app, name)
 		if caller == "" {
 			caller = omniMCPAliasCaller(name, args)
 		}
@@ -233,21 +240,21 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		}
 		var f *omniFailure
 		if extras, f = omniMCPExtras(name, args); f != nil {
-			return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
+			return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
 		}
-		name, args = alias(e.App, args)
+		name, args = alias(app, args)
 		// An old client parses the whole payload, as it always did.
 		s.full = true
 	}
 	if caller != "" && !omniUUID.MatchString(caller) {
-		return omniMCPFailure(e, rpc, omniMCPInvalid("_meta."+omniMCPSessionMeta, "Invalid caller session.", "session UUID", "Fix the session binding."))
+		return omniMCPFailure(rpc, omniMCPInvalid("_meta."+omniMCPSessionMeta, "Invalid caller session.", "session UUID", "Fix the session binding.")), nil
 	}
 	if requestID != "" && !omniUUID.MatchString(requestID) {
 		requestID = ""
 	}
 	s.tool = name
 	if slices.Contains(omniRuntimeTools, name) {
-		return omniRuntimeCall(e, rpc, s, name, args, caller, params.Meta, finish)
+		return omniRuntimeCall(rpc, s, name, args, caller, params.Meta, finish)
 	}
 	def := omniMCPDefByName(name)
 	if def == nil {
@@ -261,44 +268,44 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		if len(near) > 0 {
 			data["hint"] = "Did you mean " + near[0] + "?"
 		}
-		return omniRPCErrorData(e, rpc.ID, -32602, "Tool not allowed", data)
+		return omniRPCErrorData(rpc.ID, -32602, "Tool not allowed", data), nil
 	}
 	tool := omniMCPTools[name]
 	limit := omniMCPOutputCap
 	if n, ok := args["max_chars"].(float64); ok && n >= 500 && n <= 48000 {
 		limit = int(n)
 	}
-	answer := func(payload any, f *omniFailure) error {
+	answer := func(payload any, f *omniFailure) (map[string]any, *omniFailure) {
 		// The audit records the code the caller receives.
 		if f != nil && f.Hint == "" {
 			f.Hint = omniDefaultHints[f.Code]
 		}
 		if err := omniAuditCall(s, name, args, payload, f); err != nil {
-			e.App.Logger().Error("operator audit write failed", "action", name, "error", err)
-			return omniMCPFailure(e, rpc, omniFail("upstream_unavailable"))
+			app.Logger().Error("operator audit write failed", "action", name, "error", err)
+			return omniMCPFailure(rpc, omniFail("upstream_unavailable")), nil
 		}
 		if f != nil {
-			return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
+			return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
 		}
 		var text string
 		if s.full {
 			b, err := json.Marshal(payload)
 			if err != nil {
-				return omniMCPFailure(e, rpc, omniFail("upstream_failure"))
+				return omniMCPFailure(rpc, omniFail("upstream_failure")), nil
 			}
 			text = string(b)
 		} else {
 			text = omniMCPFit(payload, limit)
 		}
-		return omniRPCResult(e, rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}}))
+		return omniRPCResult(rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}})), nil
 	}
 	// Validation comes before any read or write of company data (the audit
 	// included: nothing was attempted).
 	if f := omniMCPValidate(def, args); f != nil {
-		return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
+		return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
 	}
 	if !omniMCPCallable(s, def) {
-		if def.Group != "read" && user.GetString("role") == "readonly" {
+		if def.Group != "read" && s.user.GetString("role") == "readonly" {
 			return answer(nil, omniFailHint("forbidden", "Your role is read-only."))
 		}
 		if scope := tool.scope; scope != "" {
@@ -325,9 +332,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		internal["request_id"] = requestID
 	}
 	if tool.waits != "" {
-		// A held call replaces the server's fixed write deadline for its wait.
-		wait := time.Duration(omniArgInt(internal, tool.waits, 25)+15) * time.Second
-		_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(wait))
+		hold(time.Duration(omniArgInt(internal, tool.waits, 25)+15) * time.Second)
 	}
 	var after []func(core.App)
 	s.after = &after
@@ -339,10 +344,10 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	})
 	s.after = nil
 	for _, fn := range after {
-		fn(e.App)
+		fn(app)
 	}
 	if f != nil && (f.Code == "not_a_member" || f.Code == "unauthenticated") {
-		return omniWriteError(e, f)
+		return nil, f
 	}
 	if f == nil && tool.follow != nil {
 		limited := false
@@ -364,23 +369,23 @@ const (
 
 // omniRuntimeCall runs one runtime tool (hello, bye, time_report,
 // command_result, attachment_upload) with its own argument table.
-func omniRuntimeCall(e *core.RequestEvent, rpc omniRPC, s omniScope, name string, args map[string]any, caller string, meta omniMCPMeta, finish func(map[string]any) map[string]any) error {
+func omniRuntimeCall(rpc omniRPC, s omniScope, name string, args map[string]any, caller string, meta omniMCPMeta, finish func(map[string]any) map[string]any) (map[string]any, *omniFailure) {
 	if caller != "" && args["session_id"] == nil && name != "time_report" && name != "attachment_upload" {
 		args["session_id"] = caller
 	}
-	answer := func(payload any, f *omniFailure) error {
+	answer := func(payload any, f *omniFailure) (map[string]any, *omniFailure) {
 		if err := omniAuditCall(s, name, args, payload, f); err != nil {
-			e.App.Logger().Error("operator audit write failed", "action", name, "error", err)
-			return omniMCPFailure(e, rpc, omniFail("upstream_unavailable"))
+			s.app.Logger().Error("operator audit write failed", "action", name, "error", err)
+			return omniMCPFailure(rpc, omniFail("upstream_unavailable")), nil
 		}
 		if f != nil {
-			return omniRPCResult(e, rpc.ID, finish(omniMCPFailureResult(f)))
+			return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
 		}
 		text, err := json.Marshal(payload)
 		if err != nil {
-			return omniMCPFailure(e, rpc, omniFail("upstream_failure"))
+			return omniMCPFailure(rpc, omniFail("upstream_failure")), nil
 		}
-		return omniRPCResult(e, rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}}))
+		return omniRPCResult(rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}})), nil
 	}
 	if f := omniCheckArgs(name, args); f != nil {
 		if name == "hello" && !omniEnum(omniHarnesses...)(args["harness"]) {
@@ -401,7 +406,7 @@ func omniRuntimeCall(e *core.RequestEvent, rpc omniRPC, s omniScope, name string
 		return omniDispatch(work, name, args)
 	})
 	if f != nil && (f.Code == "not_a_member" || f.Code == "unauthenticated") {
-		return omniWriteError(e, f)
+		return nil, f
 	}
 	return answer(payload, f)
 }

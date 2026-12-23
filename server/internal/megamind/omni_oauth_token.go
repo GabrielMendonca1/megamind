@@ -125,9 +125,7 @@ func omniOAuthRedeem(tx core.App, client *core.Record, resource string, q url.Va
 	now := time.Now()
 	device.Set("created_at", now)
 	device.Set("owner", owner)
-	const labelPrefix, labelSuffix = "OAuth connector: ", " (não verificado)"
-	name := []rune(client.GetString("client_name"))
-	device.Set("label", labelPrefix+string(name[:min(len(name), 80-len([]rune(labelPrefix+labelSuffix)))])+labelSuffix)
+	device.Set("label", connectorLabel(client.GetString("client_name")))
 	device.Set("source", "oauth")
 	device.Set("oauth_audience", resource)
 	device.Set("oauth_client", client.Id)

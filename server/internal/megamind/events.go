@@ -14,7 +14,7 @@ import (
 // record hooks. Readers:
 //   - GET /events: the push hints of a device stream ({kind,id}, data.hint),
 //   - wait_for and read_inbox wait_s: any new row wakes them,
-//   - megamind/events: the broker feed (and through it the webhooks).
+//   - Company.Events: MCP Events of the connector (and its webhooks).
 //
 // audience holds space-separated tokens, each surrounded by spaces:
 // "d:<device>" a device stream hint, "c:<person>" a person (App) stream hint,

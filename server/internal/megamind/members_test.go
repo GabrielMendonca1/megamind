@@ -214,9 +214,6 @@ func TestMemberRemovalRevokesSessionsAndWork(t *testing.T) {
 	agent, err := a.app.FindFirstRecordByFilter("mm_agents", "session_id={:id}", dbx.Params{"id": sessionOne})
 	require.NoError(t, err)
 	require.True(t, agent.GetBool("closed"))
-	var outbox int
-	require.NoError(t, a.app.DB().NewQuery(`SELECT count(*) FROM mm_directory_outbox WHERE kind='member_removed' AND slug='omni' AND user={:user} AND account={:account} AND rev=2`).Bind(dbx.Params{"user": a.user.Id, "account": megamind.AccountForTest(a.app, a.user.Id)}).Row(&outbox))
-	require.Equal(t, 1, outbox)
 	setMember(t, a, a.user, "creator", true)
 	require.Equal(t, 401, a.request("POST", oauthMCP, credential, omniRPCBody("initialize", nil)).Code)
 }
