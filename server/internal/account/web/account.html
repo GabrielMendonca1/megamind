@@ -71,7 +71,7 @@
       {{if .Agents}}
       <ul class="panel agents">
         {{range .Agents}}
-        <li>
+        <li class="invitation">
           <span class="identity"><strong>{{.Name}}</strong>
             {{if .Domain}}recebe o acesso em <code>{{.Domain}}</code>{{else}}um programa em um computador seu{{end}}<br>
             Alcança: {{range $i, $c := .Companies}}{{if $i}}, {{end}}{{$c}}{{end}}{{if .Personal}}{{if .Companies}}, {{end}}suas sessões pessoais{{end}}{{range .Machines}} · {{if eq . "vms"}}máquinas das empresas{{else if eq . "mac"}}seu Mac{{else}}seu WhatsApp{{end}}{{end}}{{if not (or .Companies .Personal .Machines)}}nada agora{{end}}<br>
