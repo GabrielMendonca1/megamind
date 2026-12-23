@@ -97,7 +97,7 @@ Com o vínculo, o Duet ganha `pessoal_sessoes`, `pessoal_ler`, `pessoal_enviar` 
 - **Megamind**: `<BROKER_PUBLIC_URL>/mcp`. Ferramentas de empresas e, apenas para operadores autorizados, de VM.
 - **Pessoal (Mac + WhatsApp)**: `<BROKER_PERSONAL_PUBLIC_URL>/mcp`. Ferramentas de Mac e WhatsApp apenas. Adicione como outro conector no Duet. O login abre diretamente o OAuth do hub escolhido; a conta precisa constar nos `owner_ids` de pelo menos um alvo pessoal. Os vínculos e tokens são separados dos do Megamind; desconectar um conector não equivale a desconectar o outro.
 
-### Produção em garime
+### Produção na VM Omni
 
 O broker roda em `/opt/megamind-broker`, com **Megamind** em `/megamind/mcp` (empresas + VMs) e **Pessoal** em `/pessoal/mcp` (Mac + WhatsApp). O Caddy encaminha os dois conectores com `X-Megamind-Route`. A `OMNI_OAUTH_REDIRECT_ALLOWLIST` no Compose do hub Omni inclui os dois callbacks do broker (`/megamind/oauth/hub-callback` e `/pessoal/oauth/hub-callback`), conforme o exemplo acima.
 
@@ -106,8 +106,8 @@ Use **uma réplica**, com `broker/deploy/compose.yaml`. Ele persiste `/data` em 
 No host do Caddy:
 
 ```sh
-cd broker/deploy
-docker compose up -d --build
+cd /opt/megamind-broker/deploy
+docker compose -p megamind-broker up -d --build
 ```
 
 Insira [`deploy/Caddyfile.snippet`](deploy/Caddyfile.snippet) **dentro do bloco `mainframe.ogtecnologia.com.br`, antes de `reverse_proxy 127.0.0.1:8090`** (referência: `server/ingress/Caddyfile`). O Caddy usa `network_mode: host`. O snippet inclui os dois conectores e a descoberta OAuth. Ele remove `/megamind` nas rotas normais desse conector, preserva `/pessoal` e sobrescreve `X-Megamind-Route` em todas as rotas encaminhadas. O broker exige o marcador `pessoal` para as rotas pessoais. Mantenha a porta do broker acessível apenas ao proxy local. Os endpoints de descoberta do hub (inclusive `/.well-known/oauth-authorization-server`, sem sufixo) continuam no hub. Para outro caminho público, ajuste as rotas do proxy e as allowlists em conjunto.
@@ -161,6 +161,6 @@ O Compose monta `/opt/megamind-broker/ssh` em `/ssh` somente leitura. Mantenha a
 
 ### WhatsApp pessoal do dono
 
-Configure `BROKER_WHATSAPP_JSON` (ou `BROKER_WHATSAPP_FILE`) com `host`, `port`, `user`, `known_hosts_entry`, `command` e `owner_ids`. Use `command: "node /mnt/garime/pi/wa-mcp/server.js"` e IDs qualificados como `"owner_ids":["omni:ID_DO_HUB_OMNI"]`. Configure `key_file` nesse alvo com uma chave que nenhum outro alvo use. Sem essa configuração, o broker não oferece ferramentas de WhatsApp. O comando é controlado pelo operador do servidor, não pelo cliente MCP.
+Configure `BROKER_WHATSAPP_JSON` (ou `BROKER_WHATSAPP_FILE`) com `host`, `port`, `user`, `known_hosts_entry`, `command` e `owner_ids`. Use `command: "node <caminho-no-destino>/wa-mcp/server.js"` e IDs qualificados como `"owner_ids":["omni:ID_DO_HUB_OMNI"]`. Configure `key_file` nesse alvo com uma chave que nenhum outro alvo use. Sem essa configuração, o broker não oferece ferramentas de WhatsApp. O comando é controlado pelo operador do servidor, não pelo cliente MCP.
 
 O broker usa o MCP stdio já instalado no destino, sem abrir outro cliente Baileys. As ferramentas `whatsapp_*` só aparecem para os donos. Cada chamada usa uma sessão SSH com até 40 segundos; o catálogo fica em cache por 10 minutos. Enviar, responder e reagir são operações diretas, sem confirmação no broker. As escritas exigem `account` (contrato do `wa-mcp/server.js`: `chat_id`, `phone`, `reply_to`, `message_uid`, `reaction`) e rejeitam campos fora do schema. Leituras e escritas são validadas contra o JSON Schema anunciado, sem aceitar propriedades extras nem em objetos aninhados; schemas compostos, referências e `patternProperties` não são publicados. O destino SSH (`host` e `user`) compartilha a cota de 10 envios/minuto e 100/hora entre todos os vínculos. A tentativa reserva cota antes das consultas preparatórias, inclusive se não chegar a enviar. A auditoria SQLite guarda conta, ferramenta, destino, hash do texto, desfecho (em escritas, `executed` exige status `sent`, `ok`, `delivered` ou `success` em `structuredContent` e um ID de mensagem, exceto em reações; `failed` indica falha explícita e `unknown` indica falta de confirmação. Leituras ficam como `executed` ou `failed` conforme a resposta MCP) e ID remoto quando disponível, mas não o texto ou a saída.
