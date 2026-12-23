@@ -73,7 +73,7 @@ mm update [--check]  # POST /v1/update; the daemon also updates itself
 | `MEGAMIND_TEST_CA` | PEM roots trusted for HTTPS. Only builds with `-tags testing` read it; release builds ignore it. |
 | `MEGAMIND_AUTO_UPDATE=0` | No automatic update checks. `mm update` and `mm update --check` still work. |
 
-**Self-update.** A release build installed where `install.sh`/`install.ps1` put it updates itself from our signed release files (docs/mm-releases.md, "Self-update"). It sends `Megamind-Mm-Version` to the server; a `Megamind-Min-Mm` answer above its version makes it update at once.
+**Self-update.** A release build installed where `install.sh`/`install.ps1` put it updates itself from the project's signed GitHub releases (docs/mm-releases.md, "Self-update"). It sends `Megamind-Mm-Version` to the server; a `Megamind-Min-Mm` answer above its version makes it update at once.
 
 **Company sync.** mm registers the computer in every company of the account. A company whose registration or setup fails is retried on its own schedule (5 s doubling to 5 min after network errors and 5xx/429, 1 min doubling to 1 h after other refusals), so one blocked company does not keep the loop busy or delay the others. `mm sync` tries again at once.
 

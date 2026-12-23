@@ -12,9 +12,9 @@ Three things stay separate:
 3. **Our website** (`website/`): marketing, guide, Desktop downloads. Static
    files. The product never needs it.
 
-Not done yet, on purpose: folding `broker/` in; mm updating from the server it
-is signed in to (it still asks our domain, `node/internal/update/manifest.go`);
-one computer signed in to several servers at once (mm keeps one address);
+mm updates from the project's GitHub releases (`docs/mm-releases.md`).
+
+Not done yet, on purpose: folding `broker/` in; one computer signed in to several servers at once (mm keeps one address);
 simplifying `mm`; Space roles.
 
 ## Shape
@@ -122,11 +122,10 @@ Only someone with a shell on the server can create a company.
 ## Installing `mm`
 
 A server offers `/install.sh`, `/install.ps1`, `/mm/latest` and
-`/mm/<version>/<file>` to its team, signed out, at its own address. The release
-files come from a folder the operator fills (`docs/mm-releases.md`). With files
-there, the installers name only that server: they download from it and leave mm
-pointed at it. Without files, they are the official ones. The installers check
-our signature either way.
+`/mm/<version>/<file>` to its team, signed out, at its own address. The installers leave mm pointed at that server.
+They download from the project's GitHub releases, or only from the server when
+the operator put a release in its folder. They check the signature either way.
+mm updates itself from GitHub in both cases (`docs/mm-releases.md`).
 
 ## What each part of `control/` became
 

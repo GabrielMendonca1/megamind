@@ -29,7 +29,7 @@ Paid modules (starting with **RSI**) MUST remain **100% out-of-process and out-o
 ### 2.1 Single Topology: Self-Host = Managed
 Self-hosted deployments (`deploy/selfhost/compose.yaml`) run the same program as Megamind Cloud: **one `megamind` container and Caddy** (about 100 MB of memory, SQLite, automatic HTTPS).
 - Zero topology drift between self-hosted and managed instances.
-- Self-hosters do not need to build or sign `mm` binaries: their server offers the signed releases they put in its folder, and `/login` shows the commands with its own address.
+- Self-hosters do not need to build or sign `mm` binaries: `mm` comes signed from the project's GitHub releases, or from the files they put in their server's folder, and `/login` shows the commands with its own address. A fork releases its own (`docs/mm-releases.md`).
 
 ### 2.2 Single Local Interoperability Boundary: `mm`
 `mm` is the sole local boundary between machines and Hubs:

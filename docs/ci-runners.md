@@ -1,12 +1,12 @@
 # CI runners
 
-Both workflows (`CI` and `mm desktop smoke`) pick their runner from repository
+`CI` and `mm desktop smoke` pick their runner from repository
 variables. An empty or missing variable falls back to the GitHub-hosted runner,
 so nothing changes for a repository that sets none.
 
 | Variable | Job | Hosted fallback |
 |---|---|---|
-| `CI_RUNNER_SERVER` | `CI / check` (server tests, the one-server acceptance test, contract tests, shell checks) | `ubuntu-24.04` |
+| `CI_RUNNER_SERVER` | `CI / check` (server tests, the one-server acceptance and mm 0.5.0 upgrade tests, contract tests, shell checks) | `ubuntu-24.04` |
 | `MM_RUNNER_MACOS` | `mm desktop smoke / mm (macos)` | `macos-latest` |
 | `MM_RUNNER_WINDOWS` | `mm desktop smoke / mm (windows-powershell)` and `mm (windows-pwsh)` | `windows-latest` |
 
