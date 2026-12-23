@@ -12,7 +12,7 @@ import (
 // The client prints only these; a field the hub cannot tell is omitted.
 //
 // reader is the person whose session reads the item. Their own words, typed in
-// the desktop app or sent through their granted OAuth client (Claude Duet),
+// the desktop app or sent through their granted OAuth client (a personal agent),
 // reach their sessions as their own: author_kind person, no agent label.
 func omniWithLabelFields(app core.App, item, entry map[string]any, reader string) map[string]any {
 	if item == nil || item["kind"] == "control" {

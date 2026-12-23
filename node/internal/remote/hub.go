@@ -347,7 +347,7 @@ func (h *Hub) Events(ctx context.Context, c Company, bearer string, connected fu
 	return errors.New("events stream closed")
 }
 
-// Ops is the member-visible manual and broker labels from GET /ops.
+// Ops is the member-visible manual and machine labels from GET /ops.
 func (h *Hub) Ops(ctx context.Context, c Company, bearer string) (OpsView, error) {
 	var out OpsView
 	err := do(ctx, h.HTTP, request{method: http.MethodGet, url: c.API() + "/ops", bearer: bearer, out: &out})

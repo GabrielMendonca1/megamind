@@ -36,7 +36,7 @@ mm resolves the company and project from the cwd (§8 map). An unmapped cwd star
 - **Never mutable state in the system prompt.** Today the Agent's `<megamind_harness>` block carries the session/project/presence. It will be frozen at the first turn and then replaced by Layer 1.
 
 ## 3. `mm mcp`: tools (one server for every company)
-- **One catalog:** `contract/mcp-tools.json`, shared with the hubs (and the broker through them). Read: `get_status`, `list_sessions`, `read_session`, `read_inbox`, `wait_for`, `search_workspace`, `list_projects`, `read_board`. Write: `send_message`, `reply_request`, `delegate_task`, `start_session`, `steer_session`, `stop_session`, `claim_area`, `release_area`, `post_note`. With Spaces on: `list_spaces`, `read_space`, `set_space_work`.
+- **One catalog:** `contract/mcp-tools.json`, shared with the server, which also serves it to personal agents. Read: `get_status`, `list_sessions`, `read_session`, `read_inbox`, `wait_for`, `search_workspace`, `list_projects`, `read_board`. Write: `send_message`, `reply_request`, `delegate_task`, `start_session`, `steer_session`, `stop_session`, `claim_area`, `release_area`, `post_note`. With Spaces on: `list_spaces`, `read_space`, `set_space_work`.
 - **Local first:** with no company connected mm lists and serves the local subset (`get_status`, `list_sessions`, `read_session`, `read_inbox`, `wait_for`, `send_message`, `start_session`, `steer_session`, `stop_session`). A session id, 6+ hex prefix or label of this computer routes locally; anything else goes to the company. Company tools appear when a connected hub lists them for this device (role, grants, features).
 - **Company routing:** `company` (only on `send_message` and `delegate_task`, only with two or more companies) picks one; otherwise the session's company, else every connected company (reads answer per company, writes to a session try each until one knows it).
 - **Projects for people:** an item for `@person` belongs to a project (strict addressing is the hub's only routing): the session's own, or `project` on `send_message` and `delegate_task` (a project id, or `home`) when the session has none.
@@ -98,7 +98,7 @@ After local parity is proven in the Agent (two Pi sessions and one Claude Code s
 2. **10 s transcript fallback timeout.** Past the timeout the answer is `target_busy`. A target that answers late is ignored.
 3. **Rules and SSH aliases for Layer 1 come from the hub, through existing data, with no new table in V1.**
    - The hub's `/ops` manual (`MEGAMIND_OPS_V1`), trimmed to its first ~600 tokens.
-   - The broker VM labels/aliases the member is allowed to use, when the broker is configured.
+   - The labels of the company's machines the member is allowed to use, when they are configured.
    - Projects come from `list_projects`; the §8 map comes from mm.
    - mm caches each company's block and refreshes it at session open only.
    - A company without ops data simply has no rules block. mm prefs never hold rules.

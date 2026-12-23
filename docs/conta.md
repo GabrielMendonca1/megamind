@@ -11,7 +11,7 @@ conta Megamind (servidor)                mm login: o único lugar para entrar
  │   └─ aparelho (este computador)       o mm registra um aparelho por empresa
  ├─ área pessoal                         suas sessões fora das empresas; só você vê
  └─ integrações                          mm integrations
-     ├─ Duet                             conectar no Duet = autorizar com a mesma conta
+     ├─ agentes pessoais                 Duet, Muse...: cada um autorizado com a mesma conta
      └─ Claude Code, Codex, Gemini,      o mm como servidor MCP desses clientes
         Antigravity, Muse, Pi
 ```
@@ -28,7 +28,7 @@ conta Megamind (servidor)                mm login: o único lugar para entrar
 `mm` sem argumentos mostra tudo numa linha, com o próximo passo exato:
 
 ```
-Conta: Gabriel <g@exemplo.com> · empresas: ARCA, Omni · integrações: Duet, Claude Code, Codex, Pi · tudo pronto
+Conta: Gabriel <g@exemplo.com> · empresas: ARCA, Omni · integrações: Claude, Claude Code, Codex, Pi · tudo pronto
 Conta desconectada (g@exemplo.com) · empresas: ARCA, Omni · integrações: Claude Code, Codex, Pi · próximo: mm login
 ```
 

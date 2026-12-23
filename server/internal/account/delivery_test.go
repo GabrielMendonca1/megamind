@@ -513,7 +513,7 @@ func TestBootRefusesCaptureMailOnPublicServers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, k := range []string{"MAIL_TRANSPORT", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_PASSWORD_FILE", "RESEND_API_URL", "RESEND_API_KEY_FILE",
-				"RESEND_WEBHOOK_SECRET_FILE", "MEGAMIND_MAIL_CAPTURE", "MEGAMIND_BROKER_REDIRECTS", "GITHUB_APP_ID"} {
+				"RESEND_WEBHOOK_SECRET_FILE", "MEGAMIND_MAIL_CAPTURE", "GITHUB_APP_ID"} {
 				t.Setenv(k, "")
 			}
 			t.Setenv("SMTP_FROM", "login@example.test")

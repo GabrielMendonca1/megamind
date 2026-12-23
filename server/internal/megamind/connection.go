@@ -242,7 +242,8 @@ func (c *Company) request(ctx context.Context, conn Connection, method string, p
 	if f != nil {
 		return nil, f
 	}
-	if !c.devices.authenticated.allow(time.Now(), []string{"mcp:" + device.Id}, []int{omniMCPRequestsPerMin}) {
+	// The catalog is read before each call and costs nothing: it does not count.
+	if method == "tools/call" && !c.devices.authenticated.allow(time.Now(), []string{"mcp:" + device.Id}, []int{omniMCPRequestsPerMin}) {
 		return nil, omniFail("rate_limited")
 	}
 	omniTouchDevice(c.app, device)

@@ -353,7 +353,7 @@ func omniMCPCallable(s omniScope, def *omniMCPDef) bool {
 }
 
 // omniMCPAttach reports a client that may send files to its owner's own
-// sessions: an OAuth client granted attach (the Duet). Only it lists
+// sessions: an OAuth client granted attach (a personal agent). Only it lists
 // attachment_upload and send_message's attachment_ids.
 func omniMCPAttach(s omniScope) bool {
 	return s.device != nil && s.device.GetString("source") == "oauth" && omniCan(s, "attach", nil) == nil

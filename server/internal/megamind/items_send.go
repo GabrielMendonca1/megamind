@@ -199,7 +199,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	}
 	project := omniArgString(args, "project_id")
 	if project == "" && s.device.GetString("source") != "oauth" {
-		// An OAuth client's own session (the broker) has no project of its
+		// An OAuth client's own session (a personal agent) has no project of its
 		// work; without project_id its items have no project context.
 		project = agent.GetString("project")
 	}
@@ -226,7 +226,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	message.Set("expires_at", now.Add(omniMessageTTL))
 	if kind == "session" {
 		if a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil && omniOAuthPresence(s.app, a) {
-			// The Duet broker reads what it awaits; the rest expires in a day.
+			// A personal agent reads what it awaits; the rest expires in a day.
 			message.Set("expires_at", now.Add(omniOAuthSessionTTL))
 		}
 	}

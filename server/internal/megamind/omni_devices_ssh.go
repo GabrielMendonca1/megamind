@@ -132,7 +132,7 @@ type omniSSHOwner struct {
 
 // vmMembers: every active member operates the company's VMs. Off, only the
 // owners of its GitHub organization do (SSH keys) and the people listed in
-// broker/. It widens who can log in to a machine, so an operator turns it on.
+// MEGAMIND_VM_OPERATORS_JSON. It widens who can log in to a machine, so an operator turns it on.
 func vmMembers(app core.App) bool { return env(app, "VM_MEMBERS") == "1" }
 
 func omniOwnersSSHKeys(e *core.RequestEvent) error {

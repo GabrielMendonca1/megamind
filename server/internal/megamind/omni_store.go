@@ -695,7 +695,7 @@ func omniPersonalSessionRow(a *core.Record) bool {
 }
 
 // omniOwnPersonalThread: the owner answers, from another session or the
-// Duet, a thread one of their personal sessions opened. The reply returns to
+// personal agent, a thread one of their personal sessions opened. The reply returns to
 // that personal session (omniReplyDestination) without a receipt: the owner
 // is its author.
 func omniOwnPersonalThread(s omniScope, parent *core.Record) bool {

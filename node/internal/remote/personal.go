@@ -12,7 +12,7 @@ import (
 
 // Personal area of the account on the server (server/internal/account/personal.go): the
 // sessions of this computer outside company projects, and the commands the
-// owner's clients (the Duet connector, among others) queue for them.
+// owner's clients (their personal agents, among others) queue for them.
 
 // PersonalSession is one session in a personal report.
 type PersonalSession struct {

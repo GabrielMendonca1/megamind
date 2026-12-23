@@ -450,7 +450,7 @@ func omniToolRead(s omniScope, args map[string]any) (any, *omniFailure) {
 		return nil, omniFail("upstream_unavailable")
 	}
 	if len(receipt) > 0 && s.device.GetString("source") == "oauth" {
-		// The Duet reads through the broker, which only returns the cursor
+		// A personal agent reads through the server, which only returns the cursor
 		// to the client: what it was given counts as read.
 		if _, f := omniAckReceipt(s, agent, receipt); f != nil {
 			s.app.Logger().Warn("omni oauth read ack failed", "session_id", session, "error", f.Code)

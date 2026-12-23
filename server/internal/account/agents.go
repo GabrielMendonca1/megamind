@@ -354,7 +354,7 @@ func (s *Server) agents(account string) []agentView {
 	out := []agentView{}
 	var live []agent
 	rows(s.readDB, func(r *sql.Rows) { g, _ := scanAgent(r); live = append(live, g) },
-		`SELECT `+agentColumns+` WHERE f.account=? AND f.revoked=0 AND c.expires_at>? AND NOT EXISTS (SELECT 1 FROM auth_codes WHERE hash=c.code) ORDER BY c.connected_at DESC,c.family`, account, s.unix())
+		`SELECT `+agentColumns+` WHERE f.account=? AND f.revoked=0 AND c.expires_at>? AND NOT EXISTS (SELECT 1 FROM auth_codes WHERE hash=c.code) ORDER BY c.connected_at DESC,c.rowid DESC`, account, s.unix())
 	for _, g := range live {
 		v := agentView{ID: g.ID, Name: g.Name, Domain: domainOf(g.redirect), Connected: date(g.connected), Companies: []string{}, Personal: g.personal, Machines: []string{}}
 		if g.used > 0 {

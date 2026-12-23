@@ -275,7 +275,7 @@ func (s *Server) askCompany(ctx context.Context, g agent, v agentCompany, name s
 		return text, false
 	case errors.Is(companyError(err), errAgentGone):
 		return errAgentGone.Error(), true
-	case errors.As(err, &f):
+	case errors.As(err, &f) && f.Code != "rate_limited":
 		return failureText(f), true
 	}
 	return companyError(err).Error(), true

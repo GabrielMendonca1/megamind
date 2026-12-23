@@ -202,11 +202,24 @@ func TestAgentCompanyCalls(t *testing.T) {
 	}
 	f.refused(t, token, "read_inbox", map[string]any{"cursor": "garbage"}, "Cursor inválido")
 
+	// Calls past the limit of a company say so, and never that a tool is gone.
+	for range 130 {
+		if text, failed := f.toolAt(t, "/mcp", token, "list_projects", map[string]any{"empresa": "acme"}); failed {
+			if !strings.Contains(text, "limitou as chamadas") {
+				t.Fatal(text)
+			}
+			break
+		}
+	}
+	f.refused(t, token, "list_projects", map[string]any{"empresa": "acme"}, "limitou as chamadas")
+	f.tool(t, single, "list_projects", nil) // each agent has its own
+
 	// One company does not answer.
 	_, err := f.s.db.Exec(`UPDATE companies SET state='active' WHERE slug='beta'`)
 	must(err)
 	c := f.s.company("beta")
 	must(c.Close())
+	token, _ = f.connects(t, ana, "Muse", museCallback, everything)
 	partial := f.all(t, token, "list_sessions", nil)
 	if !strings.Contains(string(partial.Empresas["acme"]), sessionA) || !strings.Contains(string(partial.Empresas["beta"]), "erro") {
 		t.Fatalf("%s", partial.Empresas)

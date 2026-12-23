@@ -243,7 +243,7 @@ func omniOperatorRevokeGrant(app core.App, actor, id string, now time.Time) erro
 	if !slices.Contains(omniStringList(r, "scopes"), omniOwnerScope) {
 		return nil
 	}
-	// The owner grant is the connection (the Duet): revoking it disconnects
+	// The owner grant is the connection (the agent): revoking it disconnects
 	// that client from this account, so its tokens stop working too.
 	return omniOperatorDisconnect(app, actor, r.GetString("oauth_client_id"), now)
 }
@@ -453,7 +453,7 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 
 // omniOwnerVoice reports whether an item sent from agent (a session of the
 // reader) is the owner's own voice: typed in the desktop app, or sent through
-// an OAuth client (Claude Duet via the broker) holding a live owner grant.
+// an OAuth client (a personal agent) holding a live owner grant.
 func omniOwnerVoice(app core.App, agent *core.Record) bool {
 	if !omniChatIsDesktop(agent) {
 		return false

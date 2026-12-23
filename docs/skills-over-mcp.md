@@ -1,14 +1,19 @@
-# Skills over MCP: hub and `mm mcp`
+# Skills over MCP
 
 [Extension overview](https://modelcontextprotocol.io/extensions/skills/overview) · [published wire specification](https://github.com/modelcontextprotocol/ext-skills/blob/main/specification/beta/skills.mdx) · [installing the data](../deploy/hubs/README.md#hub-skills-data-volume)
 
-Use JSON-RPC 2.0 on `POST /api/<tenant>/mcp` (hub), on the guarded loopback
-`POST /mcp` (mm), or as newline-delimited JSON on mm stdio. Hub calls use the
-normal TLS and per-request device authentication, not a PocketBase browser
-session. An absent, revoked or foreign hub bearer gets HTTP 401 before method
-dispatch. mm uses its private local API credential, enumerates the active
-account's enrolled companies, checks each hub's capability with its device
-bearer, and never resolves a skill URI as a network address.
+Three places serve them, with one implementation (`server/internal/megamind/skills.go`):
+
+| Where | Who | Addresses |
+|---|---|---|
+| `POST /api/<company>/mcp` | a device or connector of that company | `skill://<skill>/<file>` |
+| the server's MCP address (`/mcp`) | a personal agent | `skill://<company>/<skill>/<file>`, every company it reaches |
+| `mm` (`POST /mcp` on the loopback, or stdio) | a session on a computer | the same, for the companies this computer is registered in; mm asks the server (`POST /api/me/skills`) |
+
+An absent, revoked or foreign bearer gets HTTP 401 before method dispatch. The
+membership is checked on every read. A company the person is not in, one that
+does not exist and a skill that does not exist answer the same. A skill address
+is never resolved on the network.
 
 ## Discovery and lookup
 
@@ -22,6 +27,10 @@ There is no `directoryRead`, subscription, or dynamic manifest. `resources/list`
 with `{}` lists the root markdown resources (`uri`, `name`, `description`,
 `mimeType`) under `result.resources`; supporting files are in the manifest.
 
+A personal agent that does not know the extension has the tool `skills`: without
+arguments it lists them, with `uri` it reads one file, in pieces (`offset`). A
+client that declares the extension (2026-07-28) is not offered the tool.
+
 The published extension specifies `server/discover` for revision `2026-07-28`.
 We also expose the same fields and methods to existing initialize-era clients.
 This extension does not change the versions negotiated by mm's other methods.
@@ -32,7 +41,7 @@ Examples below use initialize-era requests. For stateless requests include
 {"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"example","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}
 ```
 
-Example hub exchange (the file ends in one LF):
+Example exchange at one company (the file ends in one LF):
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"skills/list","params":{}}
@@ -49,28 +58,27 @@ Sizes count raw bytes, not characters. `blob` is base64 for non-UTF-8 or NUL-
 containing files; verify decoded bytes. MIME type may be absent for unknown types.
 Lists are a single complete page (no `nextCursor`; do not supply a cursor).
 
-## mm aggregation
+## Several companies
 
-Same requests/results, except **all** URI positions (entry, manifest, lookup,
-contents) gain the enrolled company slug as authority and entries get `company`.
-Here is `skills/get` through mm; `skills/list` returns that exact entry in `skills`:
+Same requests and results, except **all** URI positions (entry, manifest, lookup,
+contents) gain the company slug as authority and entries get `company`. Here is
+`skills/get` through mm or a personal agent; `skills/list` returns that exact
+entry in `skills`:
 
 ```json
 {"jsonrpc":"2.0","id":4,"method":"skills/get","params":{"uri":"skill://arca/sample/SKILL.md"}}
-{"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"mm","version":"1"}},"skill":{"company":"arca","uri":"skill://arca/sample/SKILL.md","frontmatter":{"name":"sample","description":"Test"},"resources":[{"uri":"skill://arca/sample/SKILL.md","size":46,"digest":"sha256:65f920db6a8bafd013ab8171d0005e240c5002752006e3e8dfab4c3a7a6a7217"}]}}}
+{"jsonrpc":"2.0","id":4,"result":{"resultType":"complete","ttlMs":0,"cacheScope":"private","skill":{"company":"arca","uri":"skill://arca/sample/SKILL.md","frontmatter":{"name":"sample","description":"Test"},"resources":[{"uri":"skill://arca/sample/SKILL.md","size":46,"digest":"sha256:65f920db6a8bafd013ab8171d0005e240c5002752006e3e8dfab4c3a7a6a7217"}]}}}
 ```
 
-`resources/read {"uri":"skill://arca/sample/SKILL.md"}` routes to ARCA only;
-its content URI has the ARCA prefix and its bytes match the hub example. mm
-includes the same `_meta` on list/read. Hub stateless results identify the hub
-in `_meta`. The extension does not prescribe a company label: the prefix keeps
-same-named skills distinct without changing the verified frontmatter. No hub
-advertisement means no entries from that hub; an upstream failure is an error,
-not evidence the catalog is empty.
+The bytes, sizes and digests match the company's own. `_meta` names who answered
+(`mm`, or the server on the 2026-07-28 protocol). The extension does not prescribe
+a company label: the prefix keeps same-named skills distinct without changing the
+verified frontmatter. A company that cannot be read is an error, not evidence
+that the catalog is empty.
 
 ## Publication, exclusions and errors
 
-* The configured directory is tenant-private, on a trusted operator-writable volume.
+* The directory is the company's own: `skills/` in its data, or `<COMPANY>_SKILLS_DIR`. There is no setting for all companies: it would show the notes of one to another. It is on a trusted operator-writable volume.
   Each direct child is one skill. Nested files are supporting files. Files are
   enumerated at request time: publishing a change needs neither restart nor build.
   Empty/missing catalog → `skills: []`. An invalid skill is not listed. Limits:

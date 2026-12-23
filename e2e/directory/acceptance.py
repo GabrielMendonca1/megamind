@@ -3,6 +3,7 @@
 One server process with an empty data directory. A company and its first owner
 made with one command, without e-mail. A second person invited. Two real `mm`
 daemons signed in by the server's address. A message and a question each way.
+Two personal agents of the owner, of the kind Claude's Duet is, connected.
 A restart that loses nothing. No request to any address outside this machine.
 
     e2e/directory/acceptance.sh
@@ -19,17 +20,20 @@ reported as XFAIL and does not fail the run. (An mm outside its installed place
 never checks by itself, so the step runs `mm update` for the same request.)
 """
 import contextlib
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import shutil
+import signal
 import socketserver
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,8 +44,10 @@ from run import require, until  # noqa: E402
 CO = 'acme'
 ANA, BOB = 'ana@example.test', 'bob@example.test'
 LOCAL = ('localhost', '127.0.0.1', '::1')
+# ps is setuid, which a sandboxed process may not start; mm asks it who a process is.
 SANDBOX = '''(version 1)(allow default)(deny network-outbound (remote ip "*:*"))
-(allow network-outbound (remote ip "localhost:*"))'''
+(allow network-outbound (remote ip "localhost:*"))
+(allow process-exec (literal "/bin/ps") (with no-sandbox))'''
 base.PREFIXES[CO] = '/api/' + CO
 
 
@@ -210,6 +216,143 @@ class Team(g.G):
         for file in (self.data / 'companies' / CO).glob('*.db*'):
             require(self.ana.personal.encode() not in file.read_bytes(), 'a personal session reached the company file')
 
+    def agents(self):
+        """Two personal agents of Ana, as different programs with different addresses. Neither is
+        registered anywhere before: no setting names them. One speaks the newer MCP, the other only tools."""
+        skill = self.data / 'companies' / CO / 'skills' / f'{CO}-ops' / 'SKILL.md'
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f'---\nname: {CO}-ops\ndescription: How to operate Acme.\n---\nRestart it gently.\n')
+        self.skill = f'skill://{CO}/{CO}-ops/SKILL.md'
+        ana, bob = self.ana, self.bob
+        self.muse = self.connect_agent(ana.browser, 'Muse', 'https://agents.muse.example/oauth/callback', (CO,), personal=True)
+        self.dots = self.connect_agent(ana.browser, 'Dots', f'http://127.0.0.1:{base.port()}/callback', (CO,), personal=True)
+        self.bobs = self.connect_agent(bob.browser, 'Claude', 'https://claude.ai/api/mcp/auth_callback', (CO,), personal=True)
+        listed = json.loads(ana.mm('integrations', '--json'))['integrations']
+        require([i['title'] for i in listed if i['name'].startswith('agent-')] == ['Dots', 'Muse'], f'mm integrations: {listed}')
+        for agent in (self.muse, self.dots):
+            companies = json.loads(self.told(agent, 'empresas'))['empresas']
+            require([(c['id'], c['label'], c['identity']['handle']) for c in companies] == [(CO, 'Acme', 'ana')], f'companies {companies}')
+
+    def told(self, agent, name, **args):
+        refused, text = self.agent_call(agent, name, args)
+        require(not refused, f'{name}: {text}')
+        return text
+
+    def modern(self, agent, method, **params):
+        """One request of the 2026-07-28 protocol, from a client with the skills extension."""
+        params['_meta'] = {'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+                           'io.modelcontextprotocol/clientCapabilities': {'extensions': {'io.modelcontextprotocol/skills': {}}}}
+        headers = {'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': method}
+        if params.get('name') or params.get('uri'):
+            headers['Mcp-Name'] = params.get('name') or params['uri']
+        return self.client().request('POST', self.site + '/mcp', token=agent, headers=headers, timeout=30,
+                                     body={'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params})[2]
+
+    def agents_speak(self):
+        """What an agent sends to its owner's sessions is the owner speaking; to others it is their agent's."""
+        ana, bob = self.ana, self.bob
+        for name, agent in (('Muse', self.muse), ('Dots', self.dots)):
+            text = f'written by Ana through {name}'
+            self.told(agent, 'send_message', to=ana.session, body=text)
+            got = g.mentions(ana.wait_item(ana.session, text), text)
+            require(len(got) == 1 and got[0]['label'].startswith('[megamind] message from ana [person] · company acme'), f'{got}')
+            self.told(agent, 'pessoal_enviar', session_id=ana.personal, text=text + ', personal')
+            got = g.mentions(ana.wait_item(ana.personal, text + ', personal'), text)
+            require(len(got) == 1 and got[0]['label'].startswith('[megamind] message from you (the owner) · '), f'{got}')
+            require(ana.personal in self.told(agent, 'pessoal_sessoes') and bob.personal not in self.told(agent, 'pessoal_sessoes'), 'personal sessions')
+            # A question to a colleague, who is told that an agent asks, and the answer.
+            ask = json.loads(self.told(agent, 'send_message', to='@bob', project='alpha', body=f'question of {name}', ask=True))['id']
+            asked = g.mentions(bob.wait_item(bob.session, f'question of {name}'), f'question of {name}')
+            require(asked and f'{name} (personal agent)' in asked[0]['label'], f'Bob is not told who asks: {asked}')
+            bob.ok('reply_request', {'id': ask, 'status': 'done', 'result': f'answer for {name}'}, bob.session)
+            until(lambda: f'answer for {name}' in self.told(agent, 'read_inbox', wait_s=5), f'{name} reads the answer', 60)
+            # Not a colleague's sessions.
+            for tool, args in (('stop_session', {'session': bob.session}), ('steer_session', {'session': bob.session, 'input': 'x'}),
+                               ('pessoal_enviar', {'session_id': bob.personal, 'text': 'x'}), ('pessoal_fechar', {'session_id': bob.personal})):
+                refused, out = self.agent_call(agent, tool, args)
+                require(refused, f'{name} controlled a session of Bob with {tool}: {out}')
+
+    def agent_opens(self):
+        """A session an agent opens starts with the owner's words, and the server says to the computer that
+        they are the owner's. In a terminal of the Desktop, mm shows them so (node, TestOwnersAgentOpensACompanySession)."""
+        ana = self.ana
+
+        def start(prompt, take):
+            with base.ThreadPoolExecutor(max_workers=1) as worker:
+                opening = worker.submit(self.agent_call, self.muse, 'start_session', {'project': 'alpha', 'prompt': prompt})
+                taken = until(take, 'the computer takes the command', 30)
+                opening.result(timeout=60)
+                return taken
+        prompt = start('review the plan', lambda: next((f.read_text() for f in self.agent_out.glob('*.prompt') if f.stat().st_size), None))
+        require(json.loads(prompt) == {'type': 'prompt', 'message': 'review the plan'}, f'the prompt is not what the owner wrote: {prompt}')
+        # With mm paused, read what the server hands to this computer.
+        mm = self.children['mm-ana']
+        mm.send_signal(signal.SIGSTOP)
+        try:
+            def take():
+                items = self.hub(self.client(), CO, 'GET', '/device/commands', token=ana.bearer[CO])[2]['items']
+                for item in items:
+                    self.hub(self.client(), CO, 'POST', f'/device/commands/{item["id"]}/result', 204, token=ana.bearer[CO], body={'ok': False, 'error_code': 'execution_failed'})
+                return items
+            items = start('second', take)
+        finally:
+            mm.send_signal(signal.SIGCONT)
+        require([i.get('owner_input') for i in items] == [{'account': ana.account, 'name': 'ana'}], f'not attested: {items}')
+
+    def agents_skills_and_events(self):
+        # One reads the skill with the extension, the other with a plain tool.
+        listed = self.modern(self.muse, 'skills/list')['result']['skills']
+        require([(s['uri'], s['company']) for s in listed] == [(self.skill, CO)], f'{listed}')
+        text = self.modern(self.muse, 'resources/read', uri=self.skill)['result']['contents'][0]['text']
+        size, digest = listed[0]['resources'][0]['size'], listed[0]['resources'][0]['digest']
+        require(len(text) == size and digest == 'sha256:' + hashlib.sha256(text.encode()).hexdigest() and 'gently' in text, 'the skill is not the published one')
+        require(self.skill in self.told(self.dots, 'skills') and 'gently' in self.told(self.dots, 'skills', uri=self.skill), 'the plain tool')
+        # mm reads the same, through the same server.
+        reply = self.ana.local('POST', '/mcp?session=' + self.ana.session, {'jsonrpc': '2.0', 'id': 1, 'method': 'resources/read', 'params': {'uri': self.skill}})
+        require(reply['result']['contents'][0]['text'] == text, f'mm: {reply}')
+        # One waits for an event with a tool, the other polls the MCP Events feed.
+        turn = 'megamind.session.turn_finished'
+        start = self.modern(self.muse, 'events/poll', name=turn, cursor=None)['result']['cursor']
+        with base.ThreadPoolExecutor(max_workers=1) as worker:
+            waiting = worker.submit(self.agent_call, self.dots, 'aguardar_evento', {'session': f'{CO}:{self.ana.session}', 'timeout_s': 60})
+            time.sleep(1)
+            for busy in (True, False):
+                self.ana.local('PUT', f'/v1/sessions/{self.ana.session}', {'busy': busy}, expected=(200, 204))
+                time.sleep(3)
+            refused, out = waiting.result(timeout=70)
+        require(not refused and json.loads(out)['eventos'][0]['data']['session_id'] == f'{CO}:{self.ana.session}', f'no event: {out}')
+        events = until(lambda: self.modern(self.muse, 'events/poll', name=turn, cursor=start)['result']['events'], 'the event in the feed', 10)
+        require(any(e['data']['session_id'] == f'{CO}:{self.ana.session}' for e in events), f'{events}')
+
+    def agent_leaves(self):
+        """Ending one agent leaves the other, and the older name still means Claude's."""
+        name = next(i['name'] for i in json.loads(self.ana.mm('integrations', '--json'))['integrations'] if i['title'] == 'Muse')
+        self.ana.mm('integrations', 'disconnect', name)
+        self.agent_rpc(self.muse, 'tools/list', expected=401)
+        self.told(self.dots, 'send_message', to=self.ana.session, body='Dots is still here')
+        require(g.mentions(self.ana.wait_item(self.ana.session, 'Dots is still here'), 'still here'), 'the other agent stopped')
+        require('gently' in self.told(self.bobs, 'skills', uri=self.skill), "Bob's agent stopped")
+
+    def member_leaves(self):
+        """Bob leaves the company: his agent, which stays connected, gets nothing more from it."""
+        with base.ThreadPoolExecutor(max_workers=1) as worker:
+            waiting = worker.submit(self.agent_call, self.bobs, 'aguardar_evento', {'empresa': CO, 'timeout_s': 60})
+            time.sleep(1)
+            self.site_api(self.ana.browser, self.ana.token, 'DELETE', f'/companies/{CO}/members/{self.bob.account}', 204)
+            refused, out = waiting.result(timeout=70)
+        require(refused and self.ana.session not in out, f'a wait outlived the membership: {out}')
+        require(json.loads(self.told(self.bobs, 'empresas'))['empresas'] == [], 'Bob still reaches the company')
+        for name, args in (('list_sessions', {}), ('send_message', {'to': self.ana.session, 'body': 'x'}), ('skills', {'uri': self.skill}), ('aguardar_evento', {'empresa': CO})):
+            refused, out = self.agent_call(self.bobs, name, args)
+            require(refused and 'gently' not in out, f'{name} still answers: {out}')
+        absent = self.modern(self.bobs, 'resources/read', uri=self.skill.replace(f'{CO}-ops', 'nothing'))
+        require(self.modern(self.bobs, 'resources/read', uri=self.skill)['error'] == absent['error'], 'a non-member learns that the skill exists')
+        require(self.modern(self.bobs, 'skills/list')['result']['skills'] == [], 'a non-member lists the skills')
+        require('error' in self.modern(self.bobs, 'events/poll', name='megamind.session.turn_finished', arguments={'empresa': CO}), 'a non-member reads events')
+        require(self.bob.personal in self.told(self.bobs, 'pessoal_sessoes'), 'his personal sessions are his')
+        self.bob.mm('integrations', 'disconnect', 'duet')
+        self.agent_rpc(self.bobs, 'tools/list', expected=401)
+
     def restart(self):
         pending = self.ask(self.ana, self.bob, 'asked before the restart')
         before = {p.name: (p.bearer[CO], p.companies()[CO]['device_id']) for p in (self.ana, self.bob)}
@@ -223,6 +366,7 @@ class Team(g.G):
             require(self.site_api(p.browser, p.token, 'GET', '/me')['id'] == p.account, f'{p.name} lost the account token')
         self.answer(self.ana, self.bob, pending, 'answered after the restart')
         self.message(self.bob, self.ana, 'still here')
+        self.told(self.dots, 'empresas')  # the agent did not have to connect again
         history = json.dumps(self.ana.ok('read_inbox', {'with': '@bob'}, self.ana.session))
         require('hello from ana' in history and 'hello from bob' in history, f'old messages are gone: {history[:400]}')
 
@@ -248,7 +392,13 @@ STEPS = [
     ('two mm daemons sign in by the server address', Team.sign_in_computers),
     ('a message and a question, each way', Team.talk),
     ('personal sessions: own account only, never in the company file', Team.personal),
+    ('two personal agents of the owner connect, each from its own address, with no setting', Team.agents),
+    ('an agent speaks as its owner, reads the answer, and cannot control a colleague', Team.agents_speak),
+    ('a session an agent opens starts with the owner speaking', Team.agent_opens),
+    ('both agents read a company skill and receive an event', Team.agents_skills_and_events),
+    ('disconnecting one agent leaves the other', Team.agent_leaves),
     ('restart: same computers, browsers, tokens, messages; an open question is answered', Team.restart),
+    ('who leaves the company loses it in their agent, with its skills and events', Team.member_leaves),
     ('no request left this machine', Team.quiet),
     ('both computers update from their server', Team.update),
 ]

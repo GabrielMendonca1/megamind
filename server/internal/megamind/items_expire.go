@@ -107,7 +107,7 @@ func omniOwnerDevice(app core.App, session string) string {
 // handled_by_session "undeliverable".
 func omniCloseUndeliverable(app core.App, now time.Time) {
 	p := dbx.Params{"now": omniDate(now), "hold": omniDate(now.Add(-omniPersonMaxHold)), "ttl": "+" + strconv.Itoa(int(omniOAuthSessionTTL.Seconds())) + " seconds"}
-	// Items for an OAuth client presence (the Duet broker) live a day.
+	// Items for an OAuth client presence (a personal agent) live a day.
 	if _, err := app.DB().NewQuery(`UPDATE items SET expires_at = strftime('%Y-%m-%d %H:%M:%fZ', created, {:ttl})
  WHERE kind = 'message' AND place = '' AND to_session != '' AND expires_at > strftime('%Y-%m-%d %H:%M:%fZ', created, {:ttl}) AND ` + itemUnreadSQL("items") + `
   AND to_session IN (SELECT a.session_id FROM mm_agents a JOIN mm_devices d ON d.id = a.device WHERE d.source = 'oauth')`).Bind(p).Execute(); err != nil {

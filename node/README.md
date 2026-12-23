@@ -49,7 +49,7 @@ mm sync              # sync now, retrying companies that wait on a schedule
 mm onboard           # preview folder matches and any moves, then confirm once
 mm map --company lumen site ~/src/site
 mm status
-mm integrations      # Duet, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
+mm integrations      # personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
 mm integrations connect codex     # or disconnect; --json for the Desktop (docs/integrations-cli.md)
 mm setup             # MCP entry and delivery hooks of Claude Code, Codex, Gemini, Antigravity
 mm deliver --harness claude-code --event prompt   # what the hooks run

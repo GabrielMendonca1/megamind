@@ -124,8 +124,8 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 			selected = append(selected, scope)
 		}
 		if a.requested[omniOwnerScope] {
-			// Connecting is the consent: a client that asks for owner (the
-			// Megamind broker of the Duet) gets it with this approval, until the
+			// Connecting is the consent: a client that asks for owner (a
+			// person's agent) gets it with this approval, until the
 			// person disconnects. A read-only member connects without it.
 			selected = []string{}
 			if user.GetString("role") != "readonly" {

@@ -396,7 +396,7 @@ func omniReadSessionThread(s omniScope, self, other string, limit int, since str
 		at := r.GetDateTime("created").Time()
 		kind, value := itemAddress(r)
 		if oauthReader && r.GetString("kind") == itemMessage && value == self {
-			// What the Duet reads through the broker is read.
+			// What a personal agent reads is read.
 			if err := receiptRead(s.app, r.Id, s.user.Id, self, time.Now()); err != nil {
 				return nil, omniFail("upstream_unavailable")
 			}
