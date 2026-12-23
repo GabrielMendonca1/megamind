@@ -237,14 +237,14 @@ Ferramentas: `winget install -e --id GoLang.Go` (e `Oven-sh.Bun` só para `contr
 
 - O teste de desktop updates (`Test*DesktopUpdates`) cria symlink: falha com `A required privilege is not held by the client` sem o Modo de Desenvolvedor do Windows. Não é regressão.
 
-## Deploy (VM garime, ARM64)
+## Deploy (VM Omni, ARM64)
 
 `/opt/omni-mainframe` **não é um checkout git**: é o conteúdo do repo copiado.
 
 ```bash
 # Na raiz do checkout local:
-git archive --format=tar HEAD:server | ssh garime 'sudo mkdir -p /tmp/omni-src && sudo tar xf - -C /tmp/omni-src'
-ssh garime 'set -e; cd /opt/omni-mainframe
+git archive --format=tar HEAD:server | ssh omni 'sudo mkdir -p /tmp/omni-src && sudo tar xf - -C /tmp/omni-src'
+ssh omni 'set -e; cd /opt/omni-mainframe
   volume=$(sudo docker volume inspect -f "{{.Mountpoint}}" omni-mainframe_hub_data)
   sudo /tmp/omni-src/scripts/backup-hub.sh "$volume/data.db" /opt/backups/omni-mainframe-sqlite 7
   sudo rsync -a --delete --exclude .env --exclude agent.env --exclude "*.log" --exclude "*.exit" --exclude __pycache__ /tmp/omni-src/ ./
@@ -273,7 +273,7 @@ e `cd /opt/omni-ingress && sudo docker compose restart caddy` (o Caddy tem `admi
 | Config não secreta | `compose.yaml` `environment:` (versionado) | `APP_URL`, `OMNI_TRUSTED_PROXY_CIDRS=172.30.0.1/32` (gateway fixo da rede `edge`, sub-rede `172.30.0.0/24`; o Caddy em `network_mode: host` chega por ele), `OMNI_PROJECTS_FILE` |
 | Instaladores do Prometheus | volume `omni-mainframe_desktop_updates` | o CI faz `PUT` a cada build |
 | Catálogo de projetos | `/opt/omni-projects/repo` = clone read-only de `omni-ogtech/omni` (deploy key `/opt/omni-projects/deploy_key`), montado `:ro` | `/etc/cron.d/omni-projects-pull` faz `git pull` a cada 5 min; o hub reimporta `projects.json`. Editar o catálogo = commit em `omni-ogtech/omni` |
-| SMTP | Settings do PocketBase (admin `/_/` só pelo Tailscale `https://garime.tail091418.ts.net:8443`) | Resend, remetente `acesso@ogtecnologia.com.br` |
+| SMTP | Settings do PocketBase (admin `/_/` só por túnel: `ssh -L 8090:127.0.0.1:8090 omni`) | Resend, remetente `acesso@ogtecnologia.com.br` |
 | Usuários humanos | coleção `users` | gabriel (admin), danilo, bernardo, blk-comercial; login só por código de e-mail |
 | Dados do hub | volume `omni-mainframe_hub_data` | snapshots SQLite em `/opt/backups/omni-mainframe-sqlite`; cron opcional (ver abaixo) |
 | Servidor Python antigo | **removido em 2026-10-09** | backup em `/opt/backups/omni-megamind-python-retired-20261009T121837Z/`; sem rollback para ele |
