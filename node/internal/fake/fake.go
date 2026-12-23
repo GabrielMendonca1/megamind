@@ -632,6 +632,13 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			}
 		case "list_projects":
 			payload = map[string]any{"items": s.Projects[slug]}
+		case "delegate_task":
+			payload = map[string]any{"id": "fixturetask0001", "state": "sent"}
+		case "wait_for":
+			payload = map[string]any{"ready": []any{}, "pending": rpc.Params.Arguments["ids"]}
+			if ids, _ := rpc.Params.Arguments["ids"].([]any); len(ids) == 1 && ids[0] == "fixturetask0001" {
+				payload = map[string]any{"ready": []any{map[string]any{"id": ids[0], "state": "done", "result": "fixture answer"}}, "pending": []any{}}
+			}
 		}
 		text, _ := json.Marshal(payload)
 		result := map[string]any{"content": []map[string]string{{"type": "text", "text": string(text)}}}

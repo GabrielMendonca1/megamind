@@ -129,7 +129,7 @@ func init() {
 		"read_board":       {in: omniMCPTaskOp("board"), run: omniV8Task},
 		"send_message":     {in: omniMCPSendArgs, run: omniV8Send},
 		"reply_request":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8Reply},
-		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate},
+		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate, follow: omniV8DelegateFollow, waits: "wait_s"},
 		"start_session":    {in: omniMCPStartArgs, run: omniV8SessionStart, follow: omniV8SessionStartFollow, waits: "wait_s", scope: "open"},
 		"steer_session":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionSteer, scope: "speak"},
 		"stop_session":     {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionStop, scope: "close"},
@@ -782,7 +782,7 @@ var omniMCPAliasExtras = map[string][]string{
 	"read":           {"limit", "kinds", "since"},
 	"inbox":          {"limit", "kinds", "since"},
 	"chat_read":      {"limit", "since"},
-	"delegate":       {"project_id", "ttl_hours"},
+	"delegate":       {"project_id", "ttl_hours", "wait_s"},
 	"request_create": {"project_id", "ttl_hours"},
 	"session_start":  {"device", "title", "origin_session_id", "origin_session", "wait_s"},
 	"session_open":   {"device", "title"},
@@ -829,8 +829,8 @@ func omniMCPTo(name string, pairs ...string) omniMCPAlias {
 	return func(_ core.App, a map[string]any) (string, map[string]any) { return name, omniMCPPick(a, pairs...) }
 }
 
-// omniMCPAliases is the ONE table of old names (alias=zero7: delete an entry
-// after 7 days with zero hits in /api/health). tools/call only, never listed.
+// omniMCPAliases is the ONE table of old names (alias=zero30: delete an entry
+// after 30 days with zero hits in /api/health). tools/call only, never listed.
 var omniMCPAliases = map[string]omniMCPAlias{
 	// v8 names (mm before this catalog)
 	"status": omniMCPTo("get_status", "scope", "scope", "project_id", "project"),
@@ -878,11 +878,6 @@ var omniMCPAliases = map[string]omniMCPAlias{
 	"session_stop":  omniMCPTo("stop_session", "session", "session", "summary", "summary"),
 	"session_close": func(app core.App, a map[string]any) (string, map[string]any) {
 		return "stop_session", map[string]any{"session": a["session_id"]}
-	},
-	"handoff": func(app core.App, a map[string]any) (string, map[string]any) {
-		out := omniMCPPick(a, "summary", "text", "task", "task")
-		out["kind"] = "note"
-		return "post_note", out
 	},
 	"search":          omniMCPTo("search_workspace", "query", "query", "in", "in", "project_id", "project"),
 	"projects":        omniMCPTo("list_projects", "project_id", "project"),

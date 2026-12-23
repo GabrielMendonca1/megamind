@@ -297,10 +297,10 @@ class Eval:
     def e6(self, m):
         summary = 'Login redirect half done: callback fixed, tests pending.'
         if self.v8:
-            m.call('handoff', {'to': '@' + self.partner_handle, 'summary': summary, 'branch': 'fix/login', 'paths': ['server/auth.go', 'web/login.tsx']})
+            m.call('delegate_task', {'to': '@' + self.partner_handle, 'project': self.project, 'title': 'Handoff: login redirect',
+                                     'body': summary + '\nbranch: fix/login\npaths: server/auth.go, web/login.tsx'})
         else:
             sid = self.legacy_session(m)
-            (h, _), _ = m.call('handoff', {'session_id': sid, 'summary': summary, 'branch': 'fix/login', 'paths': ['server/auth.go', 'web/login.tsx']})
             m.call('request_create', {'from_session': sid, 'to': '@' + self.partner_handle, 'title': 'Handoff: login redirect',
                                       'body': summary + '\nbranch: fix/login\npaths: server/auth.go, web/login.tsx', 'request_id': str(uuid.uuid4())})
         rows = self.h.hub(self.h.client(), SLUG, 'GET', '/me/requests?box=inbox', token=self.partner)[2]['items']

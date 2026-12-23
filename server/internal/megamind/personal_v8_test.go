@@ -30,7 +30,7 @@ func TestPersonalIdentityV8Tools(t *testing.T) {
 	sent := a.tool(t, owner, "send_message", map[string]any{"session_id": personal, "to": "@enzo", "body": "da sessão pessoal", "request_id": omniUUIDn(51)})
 	require.NotEmpty(t, sent)
 
-	// Still no presence: hello and handoff are refused, who does not list it.
+	// Still no presence: hello is refused, who does not list it.
 	require.Equal(t, "invalid_request", a.toolError(t, owner, "hello", map[string]any{"session_id": personal, "harness": "pi", "label": "personal session"}))
 	require.NotContains(t, mustJSON(t, a.tool(t, partner, "list_sessions", map[string]any{"session_id": chatSessionEnzoNew})), personal)
 }

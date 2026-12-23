@@ -556,7 +556,7 @@ func omniChatHandleSet(app core.App) map[string]bool {
 
 // --------------------------------------------------------------- delegate
 
-// omniV8Recipient resolves the v8 `to` of delegate and handoff into a
+// omniV8Recipient resolves the v8 `to` of delegate into a
 // delegate_task address and the project it implies.
 func omniV8Recipient(s omniScope, field, to string) (address, project string, f *omniFailure) {
 	now := time.Now()
@@ -662,6 +662,26 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 		return map[string]any{"id": id, "state": "sent"}, nil
 	}
 	return omniV8RequestState(s.app, r, s.user.Id), nil
+}
+
+// omniV8DelegateFollow holds an old delegate call (wait_s) until its task is
+// finished. The current tools split that in two: delegate_task, then wait_for.
+func omniV8DelegateFollow(s omniScope, a map[string]any, payload any) any {
+	out, _ := payload.(map[string]any)
+	id, _ := out["id"].(string)
+	wait := omniArgInt(a, "wait_s", 0)
+	if wait <= 0 || id == "" {
+		return payload
+	}
+	s.waitUntil(wait, func() bool {
+		r, err := itemFindKind(s.app, id, itemAsk)
+		if err != nil {
+			return false
+		}
+		payload = omniV8RequestState(s.app, r, s.user.Id)
+		return itemTerminal(r.GetString("state"))
+	})
+	return payload
 }
 
 func omniV8RequestState(app core.App, r *core.Record, viewer string) map[string]any {

@@ -285,6 +285,51 @@ func TestMCPAliasesAreCounted(t *testing.T) {
 	}
 }
 
+// An old delegate call with wait_s returns the finished task; when the time
+// runs out, or without wait_s, the task as it stands. handoff is gone.
+func TestMCPOldDelegateWaits(t *testing.T) {
+	a := newOmniTestAPI(t)
+	owner, _ := a.enroll(t)
+	asker, worker := uuid.NewString(), uuid.NewString()
+	omniHello(t, a, owner, map[string]any{"session_id": asker, "label": "Asking session"})
+	omniHello(t, a, owner, map[string]any{"session_id": worker, "label": "Working session"})
+	delegate := func(title string, extra map[string]any) map[string]any {
+		args := map[string]any{"session_id": asker, "to": worker, "title": title, "body": "Please"}
+		for k, v := range extra {
+			args[k] = v
+		}
+		return a.tool(t, owner, "delegate", args)
+	}
+	require.Equal(t, "sent", delegate("No wait", nil)["state"])
+	started := time.Now()
+	require.Equal(t, "sent", delegate("Nobody answers", map[string]any{"wait_s": 1})["state"])
+	require.GreaterOrEqual(t, time.Since(started), time.Second)
+	require.Equal(t, "invalid_request", a.toolError(t, owner, "delegate", map[string]any{"session_id": asker, "to": worker, "title": "Too long", "body": "Please", "wait_s": 51}))
+
+	got := make(chan map[string]any, 1)
+	go func() { got <- delegate("Answered", map[string]any{"wait_s": 20}) }()
+	var id string
+	require.Eventually(t, func() bool {
+		r, err := a.app.FindFirstRecordByFilter("items", "kind = 'ask' && title = 'Answered'")
+		if err == nil {
+			id = r.Id
+		}
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond)
+	a.tool(t, owner, "reply_request", map[string]any{"session_id": worker, "id": id, "status": "done", "result": "Fixed in abc123"})
+	select {
+	case done := <-got:
+		require.Equal(t, id, done["id"])
+		require.Equal(t, "done", done["state"])
+		require.Equal(t, "Fixed in abc123", done["result"])
+	case <-time.After(15 * time.Second):
+		t.Fatal("the wait did not end with the answer")
+	}
+
+	gone := a.hubCall(t, owner, "", "tools/call", map[string]any{"name": "handoff", "arguments": map[string]any{"session_id": asker, "summary": "x"}})
+	require.Equal(t, "unknown_tool", gone["error"].(map[string]any)["data"].(map[string]any)["code"])
+}
+
 // One call answers a request: sent -> done with a result; without one it
 // is refused with the reason.
 func TestMCPReplyRequestTakesOneCall(t *testing.T) {

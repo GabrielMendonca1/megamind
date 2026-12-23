@@ -639,7 +639,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 //     for this device and owner only, labelled "Personal agent" for everyone;
 //     its folder name (cwd) is shown to the owner alone.
 //
-// Neither has presence: hello, register_agent, handoff and space_work are
+// Neither has presence: hello, register_agent and space_work are
 // refused. bye closes a session identity (replies then follow the ended
 // session rule). A non-nil result is the whole answer.
 func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omniMCPMeta) (any, *omniFailure) {

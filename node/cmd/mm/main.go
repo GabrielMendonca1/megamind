@@ -406,7 +406,7 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		if aliases == nil {
 			aliases = mcp.ReadAliasReport(api.AliasFile(layout))
 		}
-		// Hits per old MCP tool name: an entry with zero hits for 7 days
+		// Hits per old MCP tool name: an entry with zero hits for 30 days
 		// is deleted from mm's alias table (node/internal/mcp/aliases.go).
 		v := map[string]any{"daemon": daemonUp, "status": st, "mcp_aliases": aliases}
 		if sessions != nil {
