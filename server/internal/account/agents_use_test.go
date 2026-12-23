@@ -1261,6 +1261,18 @@ func TestAgentPersonalConnector(t *testing.T) {
 	if out, failed := f.toolAt(t, at, token, "mac_exec", map[string]any{"comando": "id"}); !failed || !strings.Contains(out, "não autorizado") {
 		t.Fatal(out)
 	}
+	// Its page opens 10 times a minute, for each address and each client.
+	f.s.agentRate = minuteRate{}
+	for range personalRate {
+		f.asks(t, bob, prefix, agentQuery(here, museCallback))
+	}
+	again := f.registerAgent(t, prefix, "Dots", claudeCallback)
+	if w := f.request(bob, "GET", prefix+"/authorize?"+agentQuery(again, claudeCallback).Encode(), "", "", ""); w.Code != 429 || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("by address: %d", w.Code)
+	}
+	elsewhere := &browserTest{session: bob.session, ip: "198.51.100.7"}
+	errorCode(t, f.request(elsewhere, "GET", prefix+"/authorize?"+agentQuery(here, museCallback).Encode(), "", "", ""), 429, "temporarily_unavailable")
+	f.asks(t, elsewhere, prefix, agentQuery(again, claudeCallback))
 	// Ending one address leaves the other.
 	mm := access(f.authenticate(t, ana, appClient, loopback))
 	for _, v := range f.myAgents(t, mm) {
