@@ -28,7 +28,7 @@ type StatusView struct {
 	Site      string           `json:"site,omitempty"`
 	SignedIn  bool             `json:"signed_in"`
 	Account   *remote.Identity `json:"account"`
-	// Site is the home, or the first server; Servers lists all of them.
+	// Site is the first server; Servers lists all of them.
 	Servers []ServerView `json:"servers"`
 	// Home is the server of the personal sessions; empty while they stay on
 	// this computer, because the person chose none or left it.

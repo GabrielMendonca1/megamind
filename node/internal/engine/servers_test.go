@@ -539,7 +539,7 @@ func TestHomeWithoutCompanies(t *testing.T) {
 		}
 	}
 	st := h.e.Status()
-	if len(st.Servers) != 3 || st.Home != c.URL || st.Site != c.URL || st.Servers[2].Companies != 0 || st.Servers[2].Error != "" || !slices.Equal(h.slugs(), []string{"lumen", "omni"}) {
+	if len(st.Servers) != 3 || st.Home != c.URL || st.Site != a.URL || st.Servers[2].Companies != 0 || st.Servers[2].Error != "" || !slices.Equal(h.slugs(), []string{"lumen", "omni"}) {
 		t.Fatalf("%+v", st)
 	}
 	if h.active() != `{"account":"`+accA+`"}` {

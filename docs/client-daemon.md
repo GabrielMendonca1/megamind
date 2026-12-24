@@ -50,7 +50,7 @@ accounts of one person: `mm switch` to the second, `mm logout`, `mm switch` back
 `mm login <its server>`.
 
 `mm login` without an address goes to the server that needs a sign-in, else to the
-home, else to the first. `MEGAMIND_DIRECTORY_URL` is the address when nobody signed in yet.
+first. `MEGAMIND_DIRECTORY_URL` is the address when nobody signed in yet.
 
 **One server failing changes nothing for the others.** The servers are asked at
 the same time. One that does not answer keeps its companies listed, with their
@@ -241,7 +241,7 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 
 | Method and path | Body | Answer |
 |---|---|---|
-| `GET /v1/status` | – | `StatusView`: `features, version, pid, root, vault, site, servers[{site, account{id,email,name}, signed_in, companies, error?}], home?, signed_in, account{id,email,name}|null, login{state: idle|pending|done|failed, site?, error?, authorize_url?}, companies, pending_revocations, app_subscribers, streams{slug: starting|connecting|sse|polling|denied}`. `signed_in` is true while one server is signed in; `site` is the home, or the first server; `home` is absent while personal sessions stay on this computer. |
+| `GET /v1/status` | – | `StatusView`: `features, version, pid, root, vault, site, servers[{site, account{id,email,name}, signed_in, companies, error?}], home?, signed_in, account{id,email,name}|null, login{state: idle|pending|done|failed, site?, error?, authorize_url?}, companies, pending_revocations, app_subscribers, streams{slug: starting|connecting|sse|polling|denied}`. `signed_in` is true while one server is signed in; `site` is the first server (the pages of a company are at its `origin`); `home` is absent while personal sessions stay on this computer. |
 | `POST /v1/account/login` | `{"open_browser"?: bool (default true), "site"?: "https://…"}` | `202 {"authorize_url"}`. Another address than the account's adds a server. Completion appears in `GET /v1/status` `login.state` and in an `account` event. `409` if a login is running. |
 | `POST /v1/account/logout` | `{"site"?: "https://…"}` | `200 StatusView`. Signs out the active account only, of one server or of all. `404 unknown_server`. |
 | `PUT /v1/account/home` | `{"site": "https://…"}` | `200 StatusView`. The server that receives the personal sessions; `""` for none. `404 unknown_server`. |

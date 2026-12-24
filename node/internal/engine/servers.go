@@ -155,7 +155,7 @@ func (e *Engine) at(address string) (*endpoint, error) {
 }
 
 // loginAddress is the server of a sign-in that names none: of the active
-// account the first that needs it, else its home; without one the configured
+// account the first that needs it, else the first; without one the configured
 // server, then the last used.
 func (e *Engine) loginAddress() string {
 	e.mu.Lock()
@@ -177,11 +177,8 @@ func (e *Engine) loginAddress() string {
 // home is the server of the personal sessions, or nil.
 func (a *Account) home() *Server { return a.server(a.Home) }
 
-// site is the one address for a client that knows only one.
+// site is the one address for a client that knows only one: the first server.
 func (a *Account) site() string {
-	if s := a.home(); s != nil {
-		return s.Site
-	}
 	if on := a.present(); len(on) > 0 {
 		return on[0].Site
 	}
