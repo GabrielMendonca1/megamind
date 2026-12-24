@@ -258,7 +258,7 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 | `GET /v1/companies/{slug}/people`, `…/conversations`, `…/conversations/{with}/messages[?since=]` | – | Person directory, visible previews and message pages (`chat_person_v1`). |
 | `POST /v1/companies/{slug}/messages` | `{"to":"@handle or space:<id>","body":"text","reply_to"?:"message id"}` | `200 {message_id, channel}`; requires `Megamind-Account`. `chat` SSE hints identify the account/company to refresh. |
 | `GET /v1/companies/{slug}/spaces[?project=]`, `…/spaces/{id}` | – | Company-visible shared spaces with members and live project agents (`spaces_v1`). |
-| `POST …/spaces`, `POST …/spaces/{id}/join`, `POST …/spaces/{id}/leave`, `DELETE …/spaces/{id}` | Create: `{"project","name","branch"}`; otherwise none | `200 {id}`; requires `Megamind-Account`. See [JSON examples](../REPORT-mm-chat.md). |
+| `POST …/spaces`, `POST …/spaces/{id}/join`, `POST …/spaces/{id}/leave`, `DELETE …/spaces/{id}` | Create: `{"project","name","branch"}`; otherwise none | `200 {id}`; requires `Megamind-Account`. See [JSON examples](mm-chat.md). |
 | `POST /v1/companies/{slug}/rotate` | – | `200 {"rotated": true}` |
 | `POST /v1/device-commands/{id}/result` | `{"ok": bool, "terminal_handle"?: string, "error_code"?: string}` | `204`, or `404` when no command waits |
 | `POST /v1/inbox-open/{id}/result` | same | the same route under its first name |

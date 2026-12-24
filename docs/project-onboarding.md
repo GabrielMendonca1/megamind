@@ -70,7 +70,7 @@ Goal: nobody scans disks by hand, asks for folders or confirms maps one at a tim
 ```json
 {"plan_id":"…","generated_at":"…","partial":false,
  "companies":[{"slug":"arca","name":"ARCA","base":"/Users/x/ARCA",
-   "matched":[{"project_id":"formas-ufba","title":"…","folder":"…","repo_key":"github.com/arca-tech-ltda/formas-ufba","by":"remote","alternatives":[]}],
+   "matched":[{"project_id":"site-acme","title":"…","folder":"…","repo_key":"github.com/acme/site-acme","by":"remote","alternatives":[]}],
    "layout":{"spread":true,"parents":["…"],"choices":["keep","organize"],"organize_target":"/Users/x/ARCA","moves":[{"from":"/Users/x/code/site-x","to":"/Users/x/ARCA/site-x"}]},
    "missing":[{"project_id":"…","title":"…","clone_url":"https://github.com/…","target":"/Users/x/ARCA/…"}],
    "conflicts":[{"folder":"…","projects":["arca/x","omni/y"]}]}]}

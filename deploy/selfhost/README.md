@@ -53,7 +53,7 @@ refresh the folder and run it again.
 
 ## Without Docker
 
-Build it (`cd server && go build -o megamind ./cmd/megamind`, Go 1.26) and run:
+Build it (`cd server && GOTOOLCHAIN=go1.26.3 go build -o megamind ./cmd/megamind`) and run:
 
 ```sh
 MEGAMIND_URL=https://megamind.acme.com MEGAMIND_DATA=/var/lib/megamind MEGAMIND_LISTEN=https ./megamind serve
