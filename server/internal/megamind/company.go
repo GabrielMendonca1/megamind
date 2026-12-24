@@ -21,6 +21,9 @@ type Settings struct {
 	Slug, Name string
 	// URL is the public address of the server, without a path.
 	URL string
+	// Address is where clients reach this company's API; the server's own
+	// unless the company came with an address (<COMPANY>_PUBLIC_URL).
+	Address string
 	// GitHub is the company's connected GitHub organization; nil for none.
 	GitHub GitHub
 	// Machines are the ones members operate through the server's connector.

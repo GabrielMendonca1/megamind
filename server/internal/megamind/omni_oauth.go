@@ -33,9 +33,10 @@ type omniOAuthURLs struct{ issuer, resource, metadata, endpoints string }
 // The issuer has the company's path: a server has several companies on one
 // address. RFC 8414 and RFC 9728 put the path after /.well-known/….
 func omniOAuthEndpoints(app core.App) omniOAuthURLs {
-	origin, prefix := BaseURL(app), APIPrefix(app)
-	return omniOAuthURLs{issuer: origin + prefix, resource: origin + prefix + "/mcp",
-		metadata: origin + omniPRMPath + prefix + "/mcp", endpoints: origin + prefix + "/oauth"}
+	origin, prefix := BaseURL(app), APIPrefix(app) // people sign in at the server's address
+	address := stateOf(app).Address
+	return omniOAuthURLs{issuer: origin + prefix, resource: address + prefix + "/mcp",
+		metadata: address + omniPRMPath + prefix + "/mcp", endpoints: origin + prefix + "/oauth"}
 }
 
 func registerOmniOAuth(se *core.ServeEvent, g *router.RouterGroup[*core.RequestEvent]) {

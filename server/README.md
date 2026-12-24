@@ -78,6 +78,7 @@ one company.
 | `VM_MEMBERS=1` | Every active member may operate those machines. Without it, only the owners of the GitHub organization and the people of `MEGAMIND_VM_OPERATORS_JSON`. |
 | `SSH_HOST`, `SSH_GRANTS`, `SSH_GRANT_SECONDS`, `OWNERS_SYNC_TOKEN`, `OWNERS_SYNC_SNAPSHOT_TTL` | SSH access (`docs/access-grants.md`, MAP.md). |
 | `DESKTOP_UPDATES_DIR`, `DESKTOP_PUBLISH_TOKEN` | The update feed of the older desktop app. |
+| `PUBLIC_URL` | Only as `<COMPANY>_PUBLIC_URL`: the address a company had before it moved to this server. Its proxy sends that name here. Computers and connectors registered there go on without registering again. |
 | `MCP_SERVER_NAME` | The MCP name, if not `<slug>-megamind`. |
 
 `<COMPANY>_SKILLS_DIR` moves the folder of a company's skills, `skills/` in its data; there is none for all of them. `MEGAMIND_SECRET_VALUES` adds values that messages may

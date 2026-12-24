@@ -208,7 +208,8 @@ mm updates itself from GitHub in both cases (`docs/mm-releases.md`).
 | MCP OAuth for connectors | kept, per company | |
 | `MEGAMIND_ACCOUNT_LOGIN`, `MEMBER_GATE`, `DIRECTORY_*`, `REGISTRATION_*`, `DEVICE_PREFS`, `INBOX_OPEN_V2`, `PROJECTS_V1` | deleted | Each was a step of the move to the site, or implied by it. All are on. |
 | The latch that made every member an operator of the company's machines | `VM_MEMBERS=1` | The latch also turned on the member check, which is now always on. This part widens who can log in to a machine, so the operator chooses. Off in both pilots. |
-| `MEGAMIND_TENANT`, `API_PREFIX`, `DOMAIN`, `PUBLIC_URL`, `APP_URL` | deleted | The slug and name come from `server.db`, the address from `MEGAMIND_URL`. |
+| `MEGAMIND_TENANT`, `API_PREFIX`, `DOMAIN`, `APP_URL` | deleted | The slug and name come from `server.db`, the address from `MEGAMIND_URL`. |
+| `<COMPANY>_PUBLIC_URL` | kept, for a company that had an address of its own | Its computers and connectors registered at that address. |
 
 A setting can still differ per company: `<COMPANY>_GITHUB_TOKEN` wins over
 `MEGAMIND_GITHUB_TOKEN`.
@@ -460,33 +461,34 @@ They point at `https://mainframe.ogtecnologia.com.br/megamind/mcp` and
   reconnect; if the page says the registration is gone, remove the connector and
   add the same address again.
 
-## Moving the pilots (design only)
+## Moving the pilots
 
-Today: one site database and two hub databases (`arca`, `omni`).
+Today: one site database and two hub databases (`arca`, `omni`). The tool that
+builds the new data folder and its two rehearsals are in the operations
+repository: they are for this one move. Rehearsed on copies of both hubs.
 
 1. Stop the three services. Copy the databases.
-2. Site → `server.db`: copy the tables marked "same columns", and `accounts`,
-   `companies` (the active ones) and `memberships`. Where a person signed in to
-   a hub with a password, copy its bcrypt hash from the hub's `users` to
-   `passwords`. Refresh tokens keep working,
-   so nobody signs in again. Unsent invite e-mails must be reissued, because
-   their links came from the old key; links already sent keep working.
+2. Site → `server.db`: the tables marked "same columns", `accounts`, the active
+   `companies` and their `memberships`. Sign-ins keep working. Unsent invite
+   e-mails must be reissued, because their links came from the old key; links
+   already sent keep working. Hub passwords are not copied: one hub's password
+   would open every company of that account. People sign in with a code and may
+   set a password.
 3. Each hub's data directory → `data/companies/<slug>/`. The new migrations run
    when the company opens.
-4. People. `mm_members` in each hub already says which hub user belongs to which
-   account, including the pairs that came from `DIRECTORY_LINKS`. That row is
-   the link; the new server uses it as it is, so those people keep their user,
-   messages and devices. Before the first start, a check lists:
-   - memberships without a row whose e-mail matches a hub user: the operator
-     confirms each pair, and the check adds the row. `SetMember` refuses to
-     guess and reports the conflict;
-   - hub users with no account: they lose access, and their messages stay.
-5. Computers. Credentials are in the hub database and move with it. mm takes the
-   new address from `/api/me/companies` and keeps its credential.
-6. Addresses. The old hub names point at the new server. Paths stay the same
-   (`/api/arca`, `/api/omni`).
-7. Personal agents. Same addresses, and each person reconnects once: see "The
+4. People. `mm_members` in each hub says which hub user belongs to which
+   account; the new server uses that row as it is, so they keep their user,
+   messages and computers. A member of the site without a row gets one when the
+   hub has a user with the same proved e-mail. A hub user without an account is
+   listed, and the operator decides: an account, or no access.
+5. Addresses. The old hub names point at the new server, and
+   `<COMPANY>_PUBLIC_URL` keeps the address each company had. mm registers a
+   computer again when that address changes, and a connector's token is for one
+   address, so without the setting every computer would become a new one.
+6. Personal agents. Same addresses, and each person reconnects once: see "The
    connectors people already have". Machines, Mac and WhatsApp: copy the settings
    and write e-mails in place of the ids.
 
-Going back: start the old services on the untouched originals.
+Going back: start the old services on the untouched originals, with the sign-ins
+renewed since the move copied back; otherwise everybody has to sign in again.
+Messages written after the move are not in the old databases.

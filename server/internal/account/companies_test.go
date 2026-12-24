@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -505,6 +506,42 @@ func TestBrokenCompanyIsAlone(t *testing.T) {
 	errorCode(t, f.request(nil, "GET", "/api/bad/health", "", "", ""), 503, "company_unavailable")
 	status(t, f.request(nil, "GET", "/api/good/health", "", "", ""), 200)
 	status(t, f.page(owner, "/app", nil), 200)
+}
+
+// A company that moved here keeps its address: mm registers a computer again
+// when the address changes, and a connector's token is for one address.
+func TestCompanyKeepsItsAddress(t *testing.T) {
+	t.Setenv("OLD_HUB_PUBLIC_URL", "https://hub.old.example")
+	f := newFixture(t)
+	owner := f.signIn(t, founderEmail)
+	f.company(t, "old-hub", owner, nil)
+	f.company(t, "plain", owner, nil)
+	token := f.authenticate(t, owner, appClient, "http://127.0.0.1:4567/callback")["access_token"].(string)
+	urls := map[string][2]string{}
+	for _, c := range f.activeCompanies(t, token) {
+		urls[c.Slug] = [2]string{c.MCP, c.Events}
+	}
+	if want := (map[string][2]string{
+		"old-hub": {"https://hub.old.example/api/old-hub/mcp", "https://hub.old.example/api/old-hub/events"},
+		"plain":   {issuer + "/api/plain/mcp", issuer + "/api/plain/events"},
+	}); !reflect.DeepEqual(urls, want) {
+		t.Fatalf("addresses %v, want %v", urls, want)
+	}
+	// Connectors: the same resource as before; people sign in at the server.
+	w := f.request(nil, "GET", "/.well-known/oauth-protected-resource/api/old-hub/mcp", "", "", "")
+	if got := parse[map[string]any](t, w); got["resource"] != "https://hub.old.example/api/old-hub/mcp" || jsonText(got["authorization_servers"]) != `["`+issuer+`/api/old-hub"]` {
+		t.Fatalf("connector document %v", got)
+	}
+	w = f.request(nil, "POST", "/api/old-hub/mcp", "", "application/json", "{}")
+	if got := w.Header().Get("WWW-Authenticate"); w.Code != 401 || !strings.Contains(got, `"https://hub.old.example/.well-known/oauth-protected-resource/api/old-hub/mcp"`) {
+		t.Fatalf("%d %q", w.Code, got)
+	}
+	// A wrong address stops that company, not the server.
+	t.Setenv("PLAIN_PUBLIC_URL", "http://plain.example/path")
+	f.restart(t)
+	f.s.OpenCompanies()
+	errorCode(t, f.request(nil, "GET", "/api/plain/health", "", "", ""), 503, "company_unavailable")
+	status(t, f.request(nil, "GET", "/api/old-hub/health", "", "", ""), 200)
 }
 
 // Closing ends open event streams instead of waiting for them.
