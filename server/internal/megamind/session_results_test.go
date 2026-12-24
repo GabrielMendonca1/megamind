@@ -244,6 +244,13 @@ func TestSessionTaskReplacesUnread(t *testing.T) {
 	require.Equal(t, true, it["interrupted"])
 	require.Equal(t, true, it["excerpt"])
 	require.Contains(t, it["note"], "A person interrupted")
+	// It works again before the opener read what it said: the old words still
+	// say what they are.
+	require.Equal(t, "", c.ends("turn_ended", "third"))
+	c.seq++
+	require.Equal(t, "", c.say("in_progress", "", map[string]any{"seq": c.seq}))
+	require.Nil(t, c.waits())
+	c.answer("in_progress", "turn_ended", "third")
 }
 
 func TestSessionTaskClosed(t *testing.T) {

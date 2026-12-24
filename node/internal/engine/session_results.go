@@ -414,10 +414,11 @@ func (e *Engine) ReportResult(ctx context.Context, id string, in SessionResult) 
 var ErrTaskEnded = errors.New("that task already ended")
 
 // answerOpenerLocked puts the answer in the opener's inbox. Without the
-// opener, or with a full inbox, it stays unsent and the sweep tries again.
+// opener (a company's task has none here), or with a full inbox, it stays
+// unsent and the sweep tries again.
 func (e *Engine) answerOpenerLocked(t *startedTask) {
 	origin := e.sessions.all[t.Origin]
-	if t.Company != "" || !t.Unsent || origin == nil || origin.account != t.OriginAccount {
+	if !t.Unsent || origin == nil || origin.account != t.OriginAccount {
 		return
 	}
 	select {

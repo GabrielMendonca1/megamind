@@ -106,8 +106,8 @@ func sessionTaskBind(tx core.App, command *core.Record, session string) error {
 
 // sessionTaskNeverStarted ends the task of a command that opened no session.
 func sessionTaskNeverStarted(tx core.App, r *core.Record, reason string) error {
-	if r == nil || r.GetString("state") != stateOpen || r.GetString("to_session") != "" {
-		return nil
+	if r == nil || r.GetString("state") != stateOpen {
+		return nil // no task, or its session did say hello
 	}
 	itemSetData(r, "reason", reason)
 	return sessionTaskFail(tx, r, endedNeverStarted)
