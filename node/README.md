@@ -44,7 +44,7 @@ line ([docs/conta.md](../docs/conta.md)).
 mm daemon &          # local API, sync loop, inbox_open runners
 mm login megamind.acme.com   # opens the browser; --no-browser prints the URL
 mm login megamind.beta.com   # another server: its companies join the same account
-mm home megamind.acme.com    # which server receives your personal sessions (at first, the first)
+mm home megamind.example.org # a server for your personal sessions; without one they stay on this computer
 mm companies
 mm doctor            # is this computer ready? one state and the next step (--json, --company SLUG)
 mm sync              # sync now, retrying companies that wait on a schedule
@@ -182,7 +182,7 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 | `GET /v1/status` | Account, its servers and home, login state, number of companies, pending revocations, App subscribers, stream state for each company |
 | `POST /v1/account/login` `{"open_browser"?, "site"?}` | Starts the sign-in, at another address too: that adds a server. Returns `202 {"authorize_url"}`. The end shows in `/v1/status`. |
 | `POST /v1/account/logout` `{"site"?}` | Revokes the devices, removes the Agent files and sets `active.json` to `signed_out`. With `site`, only for that server. |
-| `PUT /v1/account/home` `{"site"}` | Chooses the server of the personal sessions |
+| `PUT /v1/account/home` `{"site"}` | Chooses the server of the personal sessions (`""`: none, they stay on this computer) |
 | `GET /v1/accounts` | Accounts known on this computer: `id, email, name, active, signed_in, companies, servers` |
 | `POST /v1/account/switch` `{"account"}` | Makes another signed-in account active. The old account keeps its session, companies, prefs and folder map; its devices are self-revoked (§6). |
 | `POST /v1/shutdown` | Deletes `api.json`, answers `202` and stops the daemon (the clean stop on Windows) |

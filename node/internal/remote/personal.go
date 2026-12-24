@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 )
 
@@ -47,18 +46,6 @@ func (s *Site) PersonalReport(ctx context.Context, access, device, label string,
 	}
 	return do(ctx, s.HTTP, request{method: http.MethodPut, url: s.Issuer + "/api/me/personal/devices/" + url.PathEscape(device), bearer: access,
 		json: map[string]any{"label": label, "sessions": sessions}})
-}
-
-// PersonalKnows reports whether the personal area lists this computer.
-func (s *Site) PersonalKnows(ctx context.Context, access, device string) (bool, error) {
-	var out struct {
-		Devices []struct{ Device string }
-	}
-	err := do(ctx, s.HTTP, request{url: s.Issuer + "/api/me/personal", bearer: access, out: &out})
-	if HTTPStatus(err) == http.StatusNotFound {
-		return false, nil // a server without the personal area
-	}
-	return slices.ContainsFunc(out.Devices, func(d struct{ Device string }) bool { return d.Device == device }), err
 }
 
 // PersonalForget removes this computer from the personal area.

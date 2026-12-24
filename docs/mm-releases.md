@@ -130,15 +130,14 @@ The addresses of the account's companies become its servers. Each takes the one
 refresh token 0.5.0 left, once, and gives its own. The computers, their
 credentials, folders and session files stay. mm keeps the old token until every
 server took it or refused it; one that is away is asked again at the next sync; one
-that refuses needs `mm login <address>`, for its companies only. The home of the
-personal sessions is the only server that lists this computer in its personal area.
-If none or both do, the person chooses with `mm home <address>`. An account whose
+that refuses needs `mm login <address>`, for its companies only. Personal sessions, which
+went to S, stay on the computer until the person chooses a server for them (`mm home
+<address>`). An account whose
 companies were all at S's own address keeps S as its one server.
 
 What the servers must have at the start, or the person signs in again: the
 accounts, sign-in families and refresh tokens of S, taken when S stopped renewing;
-the hub's own devices; `MEGAMIND_URL` equal to the hub's old origin; and the
-personal area in one copy only.
+the hub's own devices; and `MEGAMIND_URL` equal to the hub's old origin.
 
 **Order:** the move; publish `<v>` on GitHub; put its files at S and point `latest`
 at it; then publish the website, whose setup scripts read the version from GitHub.
@@ -153,7 +152,7 @@ site block) for that time and count:
 jq -r 'select(.request.uri == "/mm/latest") | [.ts, .request.headers["User-Agent"][0]] | @tsv' access.log
 ```
 
-Then delete both halves: S; `from050.go` and its test, `Server.From050`,
-`Account.Home050` and the calls to them; and `e2e/directory/upgrade.*`. A computer
+Then delete both halves: S; `from050.go` and its test, `Server.From050`
+and the calls to them; and `e2e/directory/upgrade.*`. A computer
 that was off all that time gets the new mm by running the installer once, and signs
 in again.

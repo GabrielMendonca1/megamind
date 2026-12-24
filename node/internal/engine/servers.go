@@ -406,7 +406,7 @@ func (e *Engine) SetHome(ctx context.Context, address string) error {
 		return ErrUnknownServer
 	}
 	old, device := a.Home, a.PersonalDevice
-	a.Home, a.Home050 = address, false
+	a.Home = address
 	err := e.saveLocked()
 	e.mu.Unlock()
 	if old != address && device != "" {

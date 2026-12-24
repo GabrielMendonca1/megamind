@@ -828,7 +828,6 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 	e.syncErrors[account] = causes
 	e.pruneRetriesLocked(account, companies)
 	e.mu.Unlock()
-	e.home050(ctx, account, answered)
 	e.revokePending(ctx)
 	e.Bus.Publish("companies", e.Companies())
 	e.runners.reconcile()

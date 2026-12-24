@@ -40,8 +40,6 @@ type Account struct {
 	// Only the person sets it (mm home): without one, or once it is left,
 	// personal sessions stay on this computer.
 	Home string `json:"home,omitempty"`
-	// Home050: the home is still to be found (from050.go).
-	Home050 bool `json:"home_050,omitempty"`
 	// Companies of every server. The slug is unique: see take.
 	Companies []remote.Company   `json:"companies"`
 	Devices   map[string]*Device `json:"devices"`
@@ -101,6 +99,9 @@ type Pending struct {
 	Attempts int            `json:"attempts"`
 	Next     time.Time      `json:"next,omitzero"`
 }
+
+// stateVersion 1 was mm 0.5.0's (from050.go).
+const stateVersion = 2
 
 func newState() *State {
 	return &State{Version: stateVersion, Accounts: map[string]*Account{}, Pending: []*Pending{}}

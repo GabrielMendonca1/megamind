@@ -13,7 +13,7 @@ servidor fora do ar, ou que encerrou a sessão, não muda nada nos outros.
 conta Megamind (servidor)                mm login: o único lugar para entrar
  ├─ empresas (Omni, ARCA, ...)           vêm da conta
  │   └─ aparelho (este computador)       o mm registra um aparelho por empresa
- ├─ área pessoal                         suas sessões fora das empresas; só você vê
+ ├─ área pessoal (mm home)               suas sessões fora das empresas; só você vê
  └─ integrações                          mm integrations
      ├─ agentes pessoais                 Duet, Muse...: cada um autorizado com a mesma conta
      └─ Claude Code, Codex, Gemini,      o mm como servidor MCP desses clientes
@@ -27,10 +27,10 @@ conta Megamind (servidor)                mm login: o único lugar para entrar
 - No Desktop, o botão **Entrar** roda `mm login`. O app não tem login próprio.
 - `mm logout` sai de todos os servidores neste computador (revoga os aparelhos);
   `mm logout megamind.suaempresa.com` sai de um só.
-- As sessões pessoais vão para um servidor só, o primeiro em que você entrou.
-  `mm home` mostra qual é e `mm home ENDEREÇO` troca. Se você sair dele, elas ficam
-  só neste computador até você escolher outro: nunca vão sozinhas para o servidor de
-  outra empresa.
+- As sessões pessoais (fora dos projetos das empresas) ficam só neste computador. Para
+  os seus agentes alcançarem essas sessões, escolha um servidor com `mm home ENDEREÇO`: pode
+  ser um só seu, sem empresa nenhuma. O mm nunca escolhe sozinho, para que o servidor de uma
+  empresa não veja o que você faz fora dela. `mm home` mostra qual é, `mm home none` desfaz.
 
 ## Ver o estado
 

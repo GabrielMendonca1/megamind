@@ -398,18 +398,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			s.Agents[a] = slices.Delete(s.Agents[a], i, i+1)
 			w.WriteHeader(204)
 		}
-	case p == "/api/me/personal":
-		a, devices := s.bearerAccount(r), []map[string]string{}
-		if a == "" {
-			failw(w, 401, "unauthenticated")
-			return
-		}
-		for key := range s.PersonalReports {
-			if device, ok := strings.CutPrefix(key, a+"/"); ok {
-				devices = append(devices, map[string]string{"device": device})
-			}
-		}
-		reply(w, 200, map[string]any{"devices": devices, "sessions": []any{}})
 	case strings.HasPrefix(p, "/api/me/personal/"):
 		a := s.bearerAccount(r)
 		if a == "" {

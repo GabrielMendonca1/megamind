@@ -50,7 +50,7 @@ accounts of one person: `mm switch` to the second, `mm logout`, `mm switch` back
 `mm login <its server>`.
 
 `mm login` without an address goes to the server that needs a sign-in, else to the
-home. `MEGAMIND_DIRECTORY_URL` is the address when nobody signed in yet.
+home, else to the first. `MEGAMIND_DIRECTORY_URL` is the address when nobody signed in yet.
 
 **One server failing changes nothing for the others.** The servers are asked at
 the same time. One that does not answer keeps its companies listed, with their
@@ -65,12 +65,15 @@ addresses, in `mm login`, `mm status` and `servers[].error`. After the person le
 the first server the name is free; the folders chosen for the first company do not
 pass to the second.
 
-**The home.** Personal sessions (outside company projects) go to one server, the
-home: the first one signed in to. Nothing but the person changes it (`mm home
-<address>`); the old home then forgets this computer. When the home is left, or
-unknown, personal sessions stay on this computer, and `mm status`, `mm logout` and
-the App's account line say so. A session in a project folder of a company of another
-server is never reported, also after that company is gone.
+**The home.** Personal sessions (outside company projects) stay on this computer. A
+person who wants them on a server, for their personal agents, chooses it: `mm home
+<address>`. It may be a server without any company, their own. mm never chooses, not
+at the first sign-in, not when the home is left, not when it comes from 0.5.0: a
+company's server must not see what a person does outside that company. While there is
+no home, `mm login`, `mm status`, `mm home` and the App's account line say so. When the
+home changes, or with `mm home none`, the old one forgets this computer. A session in a
+project folder of a company of another server is never reported, also after that
+company is gone.
 
 **A server is trusted for its own companies only.** What a malicious or broken
 server B cannot do to A, and the test that proves it (`servers_test.go`):
@@ -241,7 +244,7 @@ A 0.2.1 daemon can control surviving 0.2.0 v3 hosts without restarting their Age
 | `GET /v1/status` | – | `StatusView`: `features, version, pid, root, vault, site, servers[{site, account{id,email,name}, signed_in, companies, error?}], home?, signed_in, account{id,email,name}|null, login{state: idle|pending|done|failed, site?, error?, authorize_url?}, companies, pending_revocations, app_subscribers, streams{slug: starting|connecting|sse|polling|denied}`. `signed_in` is true while one server is signed in; `site` is the home, or the first server; `home` is absent while personal sessions stay on this computer. |
 | `POST /v1/account/login` | `{"open_browser"?: bool (default true), "site"?: "https://…"}` | `202 {"authorize_url"}`. Another address than the account's adds a server. Completion appears in `GET /v1/status` `login.state` and in an `account` event. `409` if a login is running. |
 | `POST /v1/account/logout` | `{"site"?: "https://…"}` | `200 StatusView`. Signs out the active account only, of one server or of all. `404 unknown_server`. |
-| `PUT /v1/account/home` | `{"site": "https://…"}` | `200 StatusView`. The server that receives the personal sessions. `404 unknown_server`. |
+| `PUT /v1/account/home` | `{"site": "https://…"}` | `200 StatusView`. The server that receives the personal sessions; `""` for none. `404 unknown_server`. |
 | `GET /v1/accounts` | – | `[{id, email, name, active, signed_in, companies, servers}]`, the active account first. `signed_in` is false when the account must sign in again. `companies` counts the last company list. |
 | `POST /v1/account/switch` | `{"account": "<id>"}` | `200 StatusView`. `404 unknown_account`, `409 sign_in_required` (nothing changed), `502 switch_failed`. If only the sync after the switch fails, the answer is still `200` and the daemon retries. |
 | `POST /v1/shutdown` | – | `202 {"stopping": true}` |
@@ -306,7 +309,7 @@ mm rotate COMPANY
 mm accounts [--json]
 mm switch ACCOUNT
 mm logout [ADDRESS]
-mm home [ADDRESS]
+mm home [ADDRESS|none]
 mm daemon
 mm stop
 mm version
@@ -346,5 +349,5 @@ mm version
 - `go test -tags testing ./...` also runs the `MEGAMIND_TEST_CA` test. The default build has a test that the hook is absent.
 - `node/build.sh` builds `dist/darwin-arm64/mm`, `dist/windows-amd64/mm.exe` and `dist/linux-amd64/mm`.
 - `e2e/directory/mm.sh` runs `mm` against the real server with two companies. It covers login, companies, registration, the files written, the Agent `profile.ts` reading them, `inbox_open` headless and through the App, the CompanyView endpoints, an operator `open` queued with the hub's `start_session` (to an App subscriber with `handle=operator`, then headless, then by `project_id`, then refused with `cwd_not_registered`), an account switch to the founder and back (folder map kept, founder device revoked), removal (files gone and bearer refused in under 10 s), logout, and `POST /v1/shutdown`. It builds `mm` with `-tags testing` and trusts the harness CA through `MEGAMIND_TEST_CA`.
-- `e2e/directory/acceptance.sh` has a second, independent server that one of the two people adds to her mm: both companies at once, each server away in turn, and leaving one.
+- `e2e/directory/acceptance.sh` has a second, independent server that one of the two people adds to her mm, and a third of her own without a company, the home: both companies at once, each server away in turn, and leaving one.
 - `e2e/directory/upgrade.sh` starts a real mm 0.5.0 on the day its site becomes two servers.

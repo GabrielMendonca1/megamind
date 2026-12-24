@@ -227,76 +227,30 @@ func TestFrom050OneServerRefuses(t *testing.T) {
 	}
 }
 
-// The home is the one server that knows this computer's personal area.
-func TestFrom050Home(t *testing.T) {
-	know := func(s *fake.Server, device string) {
-		s.PersonalReports = map[string]map[string]any{accA + "/" + device: {"sessions": []any{}}}
-	}
-	for _, tc := range []struct {
-		name  string
-		setup func(m *moved)
-		want  func(m *moved) string
-	}{
-		{"one knows", func(m *moved) { know(m.b, m.device) }, func(m *moved) string { return m.b.URL }},
-		{"both know", func(m *moved) { know(m.a, m.device); know(m.b, m.device) }, func(*moved) string { return "" }},
-		{"none knows", func(m *moved) { know(m.a, "another-computer") }, func(*moved) string { return "" }},
-		{"one refuses, the other knows", func(m *moved) { know(m.a, m.device); m.b.TokenStatus = 400 }, func(m *moved) string { return m.a.URL }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := newMoved(t)
-			tc.setup(m)
-			m.sync(t)
-			if got, want := m.e.Status().Home, tc.want(m); got != want {
-				t.Fatalf("home %q, want %q", got, want)
-			}
-		})
-	}
-	t.Run("waits for the one that does not answer", func(t *testing.T) {
-		m := newMoved(t)
-		know(m.a, m.device)
-		m.b.Lock(func() { m.b.Down = 503 })
-		m.sync(t)
-		if got := m.e.Status().Home; got != "" {
-			t.Fatalf("guessed %q", got)
-		}
-		m.b.Lock(func() { m.b.Down = 0 })
-		m.start(t)
-		m.sync(t)
-		if got := m.e.Status().Home; got != m.a.URL {
-			t.Fatalf("home %q", got)
-		}
-	})
-	t.Run("the person chose first", func(t *testing.T) {
-		m := newMoved(t)
-		know(m.a, m.device)
-		m.b.Lock(func() { m.b.Down = 503 })
-		m.sync(t)
-		if err := m.e.SetHome(context.Background(), m.b.URL); err != nil {
-			t.Fatal(err)
-		}
-		m.b.Lock(func() { m.b.Down = 0 })
-		m.sync(t)
-		if got := m.e.Status().Home; got != m.b.URL {
-			t.Fatalf("home %q", got)
-		}
-	})
-}
-
-// mm 0.5.0 on one server that is also the site. It is the home only if it
-// already has this computer's personal sessions.
-func TestFrom050OneServer(t *testing.T) {
-	for _, known := range []bool{true, false} {
-		testFrom050OneServer(t, known)
-	}
-}
-
-func testFrom050OneServer(t *testing.T, known bool) {
+// Personal sessions went to the old site. The bridge gives them to no company's
+// server, not even to one that lists this computer.
+func TestFrom050ChoosesNoHome(t *testing.T) {
+	ctx := context.Background()
 	m := newMoved(t)
-	home := ""
-	if known {
-		home = m.a.URL
-		m.a.PersonalReports = map[string]map[string]any{accA + "/" + m.device: {"sessions": []any{}}}
+	m.a.PersonalReports = map[string]map[string]any{accA + "/" + m.device: {"sessions": []any{}}}
+	m.sync(t)
+	if got := m.e.Status().Home; got != "" {
+		t.Fatalf("mm chose %s", got)
 	}
+	if _, err := m.e.personalTarget(ctx); !errors.Is(err, errNoHome) {
+		t.Fatalf("%v", err)
+	}
+	if err := m.e.SetHome(ctx, m.b.URL); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := m.e.personalTarget(ctx); err != nil || target.site.Issuer != m.b.URL || target.device != m.device {
+		t.Fatalf("%+v %v", target, err)
+	}
+}
+
+// mm 0.5.0 on one server that is also the site.
+func TestFrom050OneServer(t *testing.T) {
+	m := newMoved(t)
 	raw, _ := os.ReadFile(m.e.opt.Layout.StateFile())
 	var state map[string]any
 	_ = json.Unmarshal(raw, &state)
@@ -308,7 +262,7 @@ func testFrom050OneServer(t *testing.T, known bool) {
 	m.start(t)
 	m.sync(t)
 	st := m.e.Status()
-	if !st.SignedIn || len(st.Servers) != 1 || st.Site != m.a.URL || st.Home != home || m.hasOld() || m.a.Count("register") != 0 {
+	if !st.SignedIn || len(st.Servers) != 1 || st.Site != m.a.URL || st.Home != "" || m.hasOld() || m.a.Count("register") != 0 {
 		t.Fatalf("%+v", st)
 	}
 	if m.e.st.Accounts[accA].PersonalDevice != m.device {

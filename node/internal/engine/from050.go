@@ -13,15 +13,14 @@ import (
 // addresses of their own. On the day those addresses became servers, each one
 // started with a copy of the site's sign-ins, so each takes that token once
 // and gives its own. An account whose companies were all at the site's
-// address goes the same way, with one server.
+// address goes the same way, with one server. Personal sessions, which 0.5.0
+// sent to the site, stay on the computer until the person chooses a server.
 //
 // Nothing else reads this: a company at another address than its server is
 // refused (remote.Site.Companies), and version 2 is never converted.
 //
 // Delete with the other half of the bridge (docs/mm-releases.md): this file,
-// its test, Server.From050, Account.Home050 and the calls to them.
-
-const stateVersion = 2
+// its test, Server.From050 and the calls to them.
 
 // key050 is where mm 0.5.0 kept the account's refresh token.
 func key050(account string) string { return "refresh." + account }
@@ -35,7 +34,7 @@ func (st *State) convert050() {
 	}
 	st.Version = stateVersion
 	for _, a := range st.Accounts {
-		a.Servers, a.Home050 = nil, true
+		a.Servers = nil
 		add := func(address string) {
 			if address != "" && a.server(address) == nil {
 				a.Servers = append(a.Servers, &Server{Site: address, Identity: a.Identity, SignedIn: a.SignedIn, From050: a.SignedIn})
@@ -104,43 +103,4 @@ func (e *Engine) answered050(account, address string) {
 			e.logf("mm: could not delete the old refresh token: %v", err)
 		}
 	}
-}
-
-// home050 finds the home of an account that came from 0.5.0: the only server
-// that lists this computer in its personal area already. While one did not
-// answer mm waits; if none or several do, the person chooses.
-func (e *Engine) home050(ctx context.Context, account string, answered map[string]listing) {
-	e.mu.Lock()
-	a := e.st.Accounts[account]
-	open := a.Home050 && len(answered) > 0
-	for _, s := range a.present() {
-		if _, ok := answered[s.Site]; s.SignedIn && !ok {
-			open = false
-		}
-	}
-	device := a.PersonalDevice
-	e.mu.Unlock()
-	if !open {
-		return
-	}
-	var know []string
-	for address, l := range answered {
-		ok, err := l.site.PersonalKnows(ctx, l.access, device)
-		if err != nil {
-			e.logf("mm: personal area of %s: %v", address, err)
-			return
-		}
-		if ok {
-			know = append(know, address)
-		}
-	}
-	e.mu.Lock()
-	a.Home050 = false
-	if len(know) == 1 {
-		a.Home = know[0]
-	}
-	e.saveLocked()
-	e.mu.Unlock()
-	e.personalChanged()
-	e.Bus.Publish("account", e.Status())
 }
