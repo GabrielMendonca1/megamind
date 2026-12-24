@@ -3,10 +3,6 @@
 mm is installed and updated from the GitHub releases of the project, signed. A
 server can offer the same files to a team without access to GitHub.
 
-> **Do not publish an mm from `main` yet.** It registers computers through a
-> route that today's production does not have. First the ARCA and Omni pilots
-> move to the one server (`docs/one-server.md`, "Moving the pilots").
-
 ## Who releases: `node/release/`
 
 | File | What |
