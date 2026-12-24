@@ -69,7 +69,7 @@ func (a *Account) serverViews() []ServerView {
 // Status reports the engine state.
 func (e *Engine) Status() StatusView {
 	e.mu.Lock()
-	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", "agent_accounts_v1", AccountBoundCompanyWrites, SpaceSessionsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site, Servers: []ServerView{},
+	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", "agent_accounts_v1", AccountBoundCompanyWrites, SpaceSessionsFeature, WholeTurnsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site, Servers: []ServerView{},
 		Login: e.login, PendingRevocations: len(e.st.Pending)}
 	if v.Site == "" {
 		v.Site = e.opt.Site

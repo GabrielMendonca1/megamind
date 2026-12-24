@@ -392,8 +392,14 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 		if code != "" {
 			return nil, code
 		}
-		// Fetch the whole snapshot (at most 40 x 400 runes). Budget only
-		// after removing delivery metadata, never inside a previous message.
+		// The whole snapshot: personalRead budgets after removing delivery
+		// metadata, never inside a previous message.
+		e.sessions.mu.Lock()
+		turns := e.sessionTurnsLocked(s)
+		e.sessions.mu.Unlock()
+		if len(turns) > 0 {
+			return personalRead(s.in.ID, s.view.Label, "live", LocalTranscriptResult{Turns: turns}, limit), ""
+		}
 		out, err := e.LocalTranscript(ctx, LocalTranscriptRequest{From: s.in.ID, To: s.in.ID, MaxChars: 24000})
 		if err != nil {
 			if errors.Is(err, ErrTargetBusy) {

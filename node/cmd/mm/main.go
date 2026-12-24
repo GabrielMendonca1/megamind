@@ -196,6 +196,7 @@ func openEngine(layout paths.Layout, launcher bool) (*engine.Engine, error) {
 			fmt.Fprintln(os.Stderr, "mm: ignoring invalid MEGAMIND_CHILD_IDLE_CLOSE (use 30m, 45 or off)")
 		}
 		opt.ChildIdleClose = idle
+		opt.TurnTextWait = 3 * time.Second
 	}
 	return engine.New(opt)
 }
