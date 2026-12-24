@@ -33,7 +33,8 @@ func Result(id, fromLabel, fromHarness, fromSession, task, state, endedBy string
 		}
 		how += ": not a confirmed result, it may be a question · your task " + task + " is still open"
 	case "error":
-		how = "your task " + task + " failed: its turn ended with an error"
+		what = "last message"
+		how = "its turn ended with an error · your task " + task + " is still open"
 	case "crashed":
 		how = "your task " + task + " failed: its process ended without a report"
 	case "never_started":

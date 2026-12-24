@@ -18,8 +18,9 @@ import (
 // A session opened with a task (start_session) always answers its opener
 // (docs/design/cooperation-board.md, slice 1). The child reports with
 // reply_request; when it does not, mm sends its last message and says why it
-// did. Only the child's own report is a success: a turn that ended may be a
-// question, so the task stays open, and a child that is gone has failed.
+// did. Only the child's own report is a success. A turn that ended may be a
+// question and one that ended with an error may be tried again, so the task
+// stays open; a child that is gone has failed.
 //
 // Tasks are kept on disk: a restart of mm neither loses nor repeats an answer.
 
@@ -93,6 +94,17 @@ type startedTask struct {
 	GoneAt time.Time `json:"gone_at,omitzero"`
 }
 
+// stopped: the child stopped working and its task is still open.
+func (t *startedTask) stopped() bool {
+	return !t.final() && (t.EndedBy == endedTurn || t.EndedBy == endedError)
+}
+
+// lost: the task failed only because the child was gone. A child that comes
+// back (the Mac slept, its app restarted) may still report.
+func (t *startedTask) lost() bool {
+	return t.State == taskFailed && t.Gone != goneStopped && (t.EndedBy == endedClosed || t.EndedBy == endedCrashed)
+}
+
 func (t *startedTask) final() bool { return t.State == taskDone || t.State == taskFailed }
 
 func (e *Engine) startedTasksPath() string {
@@ -147,7 +159,7 @@ func (e *Engine) saveStartedLocked() {
 func (e *Engine) trackTask(command, account string, origin *localSessionState) (string, error) {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if len(e.sessions.started) >= maxLocalSessions {
+	if len(e.sessions.started) >= maxLocalSessions && !e.forgetTaskLocked() {
 		return "", ErrSessionCapacity
 	}
 	if e.sessions.started == nil {
@@ -157,6 +169,21 @@ func (e *Engine) trackTask(command, account string, origin *localSessionState) (
 	e.sessions.started[t.ID] = t
 	e.saveStartedLocked()
 	return t.ID, nil
+}
+
+// forgetTaskLocked drops the oldest finished task whose answer was delivered.
+func (e *Engine) forgetTaskLocked() bool {
+	var oldest *startedTask
+	for _, t := range e.sessions.started {
+		if t.final() && !t.Unsent && (oldest == nil || t.Finished.Before(oldest.Finished)) {
+			oldest = t
+		}
+	}
+	if oldest == nil {
+		return false
+	}
+	delete(e.sessions.started, oldest.ID)
+	return true
 }
 
 // dropTask forgets a task whose launch failed: its caller got the error.
@@ -195,7 +222,7 @@ func (e *Engine) bindTasksLocked(s *localSessionState) {
 func (e *Engine) resumeTasksLocked(child string) {
 	changed := false
 	for _, t := range e.sessions.started {
-		if t.Child == child && t.EndedBy == endedTurn {
+		if t.Child == child && t.stopped() {
 			t.EndedBy, t.Interrupted, t.Unsent, changed = "", false, false, true
 		}
 	}
@@ -234,7 +261,7 @@ func (e *Engine) loseTasksLocked(s *localSessionState) {
 
 func (e *Engine) endTaskLocked(t *startedTask, state, by string) {
 	// An opener that already has the last message is not woken by the close.
-	known := by == endedClosed && t.EndedBy == endedTurn && !t.Unsent
+	known := by == endedClosed && t.stopped() && !t.Unsent
 	t.State, t.EndedBy, t.Unsent = state, by, !known
 	if t.final() {
 		t.Finished = e.opt.Now()
@@ -287,7 +314,7 @@ func (e *Engine) ReportResult(ctx context.Context, id string, in SessionResult) 
 	case "ended", "interrupted":
 		state, by = taskInProgress, endedTurn
 	case "error":
-		state, by = taskFailed, endedError
+		state, by = taskInProgress, endedError
 	case "done", "failed":
 		if in.Task == "" || strings.TrimSpace(in.Text) == "" {
 			return ErrSessionInput
@@ -318,13 +345,14 @@ func (e *Engine) ReportResult(ctx context.Context, id string, in SessionResult) 
 			continue
 		}
 		found = true
-		if t.final() || by == "" {
+		late := by == endedReported && t.lost()
+		if t.final() && !late || by == "" {
 			if in.Task != "" && t.final() && (t.State != state || t.EndedBy != by) {
 				return ErrTaskEnded
 			}
 			continue // one final state: a retry changes nothing
 		}
-		if by == endedTurn && t.EndedBy == endedTurn && t.Text == resultText(in.Text) && !t.Excerpt {
+		if by != endedReported && t.EndedBy == by && t.Text == resultText(in.Text) && !t.Excerpt {
 			continue // a client that got no answer sends it again
 		}
 		if text := resultText(in.Text); text != "" {

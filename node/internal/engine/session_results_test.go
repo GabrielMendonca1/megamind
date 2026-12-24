@@ -174,7 +174,65 @@ func TestResultErrorAndInterrupt(t *testing.T) {
 	if err := c.report("error", "", "model error"); err != nil {
 		t.Fatal(err)
 	}
-	c.one("failed", "error", "model error")
+	if it := c.one("in_progress", "error", "model error"); !strings.Contains(it.Label, "still open") {
+		t.Fatal(it.Label)
+	}
+	// Tried again: the report replaces the error.
+	beat(t, c.harness, c.child, true)
+	if v := c.view(); v.EndedBy != "" {
+		t.Fatalf("still ended while it works: %+v", v)
+	}
+	if err := c.report("done", c.task, "second try worked"); err != nil {
+		t.Fatal(err)
+	}
+	c.one("done", "reported", "second try worked")
+}
+
+// A child that was gone (the Mac slept) comes back and reports: the opener
+// gets it. One the opener stopped cannot.
+func TestResultLateReport(t *testing.T) {
+	c := newResultCase(t, true)
+	if err := c.e.CloseSession(context.Background(), c.child); err != nil {
+		t.Fatal(err)
+	}
+	c.clock.add(taskGoneGrace)
+	c.e.sweepResults()
+	c.one("failed", "closed", "")
+	openPi(t, c.harness, SessionOpen{ID: c.child, Results: true})
+	if err := c.report("ended", "", "just a turn"); err != nil {
+		t.Fatal(err)
+	}
+	c.none()
+	if err := c.report("done", c.task, "finished after all"); err != nil {
+		t.Fatal(err)
+	}
+	c.one("done", "reported", "finished after all")
+	if err := c.report("failed", c.task, "no"); !errors.Is(err, ErrTaskEnded) {
+		t.Fatalf("second report: %v", err)
+	}
+}
+
+// Finished tasks never stop a session from starting another.
+func TestResultFinishedTasksMakeRoom(t *testing.T) {
+	c := newResultCase(t, true)
+	if err := c.report("done", c.task, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	c.answers()
+	c.e.sessions.mu.Lock()
+	origin := c.e.sessions.all[c.from]
+	c.e.sessions.mu.Unlock()
+	for range maxLocalSessions - 1 {
+		if _, err := c.e.trackTask("x", accA, origin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.e.trackTask("x", accA, origin); err != nil {
+		t.Fatalf("a finished task took the last place: %v", err)
+	}
+	if _, err := c.e.trackTask("x", accA, origin); !errors.Is(err, ErrSessionCapacity) {
+		t.Fatalf("no limit on open tasks: %v", err)
+	}
 }
 
 // A closed child fails its task after the grace period; a reload does not.
