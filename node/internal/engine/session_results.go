@@ -324,6 +324,9 @@ func (e *Engine) ReportResult(ctx context.Context, id string, in SessionResult) 
 			}
 			continue // one final state: a retry changes nothing
 		}
+		if by == endedTurn && t.EndedBy == endedTurn && t.Text == resultText(in.Text) && !t.Excerpt {
+			continue // a client that got no answer sends it again
+		}
 		if text := resultText(in.Text); text != "" {
 			t.Text, t.Excerpt = text, false
 		}

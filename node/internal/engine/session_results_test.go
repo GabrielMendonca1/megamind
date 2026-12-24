@@ -326,3 +326,25 @@ func TestResultText(t *testing.T) {
 	}
 	c.none()
 }
+
+// The Agent sends a result again when mm did not answer: one wake.
+func TestResultRetryIsQuiet(t *testing.T) {
+	c := newResultCase(t, true)
+	for range 2 {
+		if err := c.report("ended", "", "Which database?"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.one("in_progress", "turn_ended", "Which database?")
+	if err := c.report("ended", "", "Which database?"); err != nil {
+		t.Fatal(err)
+	}
+	c.none()
+	// The same words after more work are a new answer.
+	beat(t, c.harness, c.child, true)
+	beat(t, c.harness, c.child, false)
+	if err := c.report("ended", "", "Which database?"); err != nil {
+		t.Fatal(err)
+	}
+	c.one("in_progress", "turn_ended", "Which database?")
+}
