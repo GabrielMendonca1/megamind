@@ -378,6 +378,9 @@ func inboxAnswer(app core.App, ask, answer *core.Record, session, owner string) 
 		"reply_ref":  "request:" + ask.Id, "expires_at": omniStamp(ask.GetDateTime("expires_at").Time())}
 	omniWithSelf(item, updater, owner)
 	omniWithSender(item, updater, itemDataString(ask, "reply_from_via"))
+	if sessionTaskEnd(item, answer); item["body"] == "" && item["note"] != nil {
+		item["body"] = item["note"] // an older mm shows only the body
+	}
 	return omniDirectAttachmentItems(item, ask)
 }
 

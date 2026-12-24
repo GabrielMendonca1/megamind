@@ -111,6 +111,7 @@ var taskPayload = eventPayload(map[string]any{
 var requestPayload = eventPayload(map[string]any{
 	"request_id": strSchema("Pedido (empresa:id)."), "title": strSchema("Título (não confiável)."), "status": strSchema("Status novo."), "previous_status": strSchema("Status anterior."),
 	"from_name": strSchema("Quem pediu."), "to_name": strSchema("Quem recebeu."),
+	"ended_by": strSchema("Como a sessão aberta com start_session parou; só reported é um resultado."),
 })
 var spacePayload = eventPayload(map[string]any{
 	"space_id": strSchema("Space (empresa:id); leia com read_space."), "space_name": strSchema("Nome do space (não confiável)."), "message_id": strSchema("Post (empresa:id)."),
