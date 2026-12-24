@@ -81,6 +81,13 @@
           },
           "additionalProperties": false
         },
+        "ended_by": {
+          "description": "Only on a reply about a task given with start_session: how the answer came about. Only reported is a result; after turn_ended and error the task is still open.",
+          "enum": ["reported", "turn_ended", "error", "closed", "crashed", "never_started"]
+        },
+        "interrupted": { "description": "With turn_ended: a person interrupted the session.", "const": true },
+        "excerpt": { "description": "The body is from the session's short transcript, not its whole message.", "const": true },
+        "note": { "description": "With every ended_by but reported: the same in a sentence, for a reader without labels.", "type": "string", "minLength": 1 },
         "attachments": { "type": "array", "items": { "$ref": "#/$defs/attachment" } },
         "body_placeholder": { "type": "boolean" },
         "explicit": { "type": "boolean" },

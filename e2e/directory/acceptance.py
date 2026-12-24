@@ -338,7 +338,10 @@ class Team(g.G):
                 opening.result(timeout=60)
                 return taken
         prompt = start('review the plan', lambda: next((f.read_text() for f in self.agent_out.glob('*.prompt') if f.stat().st_size), None))
-        require(json.loads(prompt) == {'type': 'prompt', 'message': 'review the plan'}, f'the prompt is not what the owner wrote: {prompt}')
+        # Hers, with the id its answer goes back with (results.py has the answers).
+        words = json.loads(prompt)
+        require(words['type'] == 'prompt' and re.fullmatch(r'\[megamind\] message from ana \[person\] · company acme · project alpha · .* · id [a-z0-9]{15}\n\nreview the plan', words['message']),
+                f'the prompt is not what the owner wrote: {prompt}')
         # With mm paused, read what the server hands to this computer.
         mm = self.children['mm-ana']
         mm.send_signal(signal.SIGSTOP)
