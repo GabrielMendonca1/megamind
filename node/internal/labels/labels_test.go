@@ -45,3 +45,40 @@ func TestLocalLabelNamesAnotherAccount(t *testing.T) {
 		}
 	}
 }
+
+// The answer to a task given to a session in a company says how it came about,
+// like the one on this computer: only a report is a result.
+func TestHubLabelTaskEnded(t *testing.T) {
+	item := func(status, by string, extra ...any) map[string]any {
+		it := map[string]any{"kind": "reply", "id": "t1", "author_kind": "agent", "author_label": "pi · site", "author_name": "ana", "author_session": "s1",
+			"project_id": "site", "title": "Count the files", "ask": map[string]any{"status": status}, "ended_by": by, "body": "text"}
+		for i := 0; i < len(extra); i += 2 {
+			it[extra[i].(string)] = extra[i+1]
+		}
+		return it
+	}
+	const from = " from pi · site (agent of ana) [agent] · company omni · project site · from session s1 · "
+	for _, tc := range []struct {
+		item map[string]any
+		want string
+	}{
+		{item("done", "reported"), "[megamind] result" + from + "your task t1 is done · id t1"},
+		{item("in_progress", "turn_ended"), "[megamind] last message" + from + "it stopped without reporting: not a confirmed result, it may be a question · your task t1 is still open · id t1"},
+		{item("in_progress", "turn_ended", "interrupted", true, "excerpt", true), "[megamind] last message" + from + "a person interrupted it: not a confirmed result, it may be a question · your task t1 is still open · short excerpt, read more with read_session · id t1"},
+		{item("in_progress", "error"), "[megamind] last message" + from + "its turn ended with an error · your task t1 is still open · id t1"},
+		{item("failed", "closed"), "[megamind] result" + from + "your task t1 failed: the session closed without a report · id t1"},
+		{item("failed", "crashed"), "[megamind] result" + from + "your task t1 failed: its process ended without a report · id t1"},
+		{map[string]any{"kind": "reply", "id": "t1", "author_kind": "agent", "ask": map[string]any{"status": "failed"}, "ended_by": "never_started"},
+			"[megamind] result from a session you started · company omni · your task t1 failed: the session never started · id t1"},
+		// Without ended_by it is an ask like before.
+		{item("done", ""), "[megamind] request update" + from + "your request t1 is done: Count the files · id t1"},
+	} {
+		label, _, ok := Hub(tc.item, "omni")
+		if !ok || label != tc.want {
+			t.Errorf("got  %q\nwant %q", label, tc.want)
+		}
+		if !IsDeliveryHeader(label) {
+			t.Errorf("not a delivery header: %q", label)
+		}
+	}
+}

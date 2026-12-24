@@ -57,12 +57,15 @@ func Hub(item object, company string) (label, text string, ok bool) {
 	}
 	title := first(str(item["title"]), str(ask["title"]))
 	status := first(str(item["status"]), str(ask["status"]))
-	var what string
+	var what, how string
 	switch kind {
 	case "ask", "request":
 		what = "request"
 	case "reply", "request_update":
 		what = "request update"
+		if by := str(item["ended_by"]); by != "" {
+			what, how = ended(id, status, by, item["interrupted"] == true, item["excerpt"] == true)
+		}
 	case "decision", "approval_decision":
 		what = "approval decision"
 	case "task":
@@ -92,6 +95,9 @@ func Hub(item object, company string) (label, text string, ok bool) {
 		}
 		who += " [agent]"
 	}
+	if how != "" && session == "" {
+		who = "a session you started"
+	}
 	parts := []string{"[megamind] " + what + " from " + who}
 	if company != "" {
 		parts = append(parts, "company "+company)
@@ -114,6 +120,8 @@ func Hub(item object, company string) (label, text string, ok bool) {
 		if title != "" {
 			parts = append(parts, what+": "+title)
 		}
+	case how != "":
+		parts = append(parts, how)
 	case what == "request update":
 		line := "your request " + id
 		if status != "" {
@@ -199,7 +207,7 @@ func Held(item object) string {
 	return line + "; open one there to receive it"
 }
 
-// IsDeliveryHeader recognizes the one-line envelopes from Hub, Local, Task
+// IsDeliveryHeader recognizes the one-line envelopes from Hub, Local, Task, Result
 // and the account connector, including older owner messages without an id.
 func IsDeliveryHeader(line string) bool {
 	text, ok := strings.CutPrefix(line, "[megamind] ")
@@ -209,7 +217,7 @@ func IsDeliveryHeader(line string) bool {
 	if strings.HasPrefix(text, "message from you (the owner)") || strings.HasPrefix(text, "task · id ") {
 		return true
 	}
-	for _, kind := range []string{"local message", "message", "channel message", "request", "request update", "approval decision", "task"} {
+	for _, kind := range []string{"local message", "message", "channel message", "request", "request update", "approval decision", "task", "result", "last message"} {
 		if strings.HasPrefix(text, kind+" from ") {
 			return true
 		}

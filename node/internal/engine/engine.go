@@ -135,6 +135,8 @@ type Engine struct {
 	bg sync.WaitGroup
 	// commands counts hub device commands executing (InFlight).
 	commands atomic.Int32
+	// sendingResults: sendTaskResults runs, one at a time.
+	sendingResults atomic.Bool
 }
 
 // New loads state and prepares the engine. It performs no network I/O.

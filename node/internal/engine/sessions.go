@@ -574,6 +574,14 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 		}
 		e.sweepChildren(ctx)
 		e.sweepResults()
+		if e.sendingResults.CompareAndSwap(false, true) {
+			e.bg.Add(1)
+			go func() {
+				defer e.bg.Done()
+				defer e.sendingResults.Store(false)
+				e.sendTaskResults(ctx)
+			}()
+		}
 		type processCheck struct {
 			birth time.Time
 			err   error

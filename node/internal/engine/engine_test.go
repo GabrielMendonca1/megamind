@@ -652,7 +652,7 @@ func TestInboxOpenLaunchesHeadlessWithoutApp(t *testing.T) {
 			if len(d.Hellos) == 0 || d.Hellos[0]["harness"] != "desktop" {
 				t.Fatalf("no desktop hello: %v", d.Hellos)
 			}
-			if f, _ := d.Hellos[0]["features"].([]any); len(f) != 4 || f[0] != "inbox_open_v2" || f[1] != OpenProjectFeature || f[2] != OpenWorktreeFeature || f[3] != OpenOriginFeature {
+			if f, _ := d.Hellos[0]["features"].([]any); len(f) != 5 || f[0] != "inbox_open_v2" || f[1] != OpenProjectFeature || f[2] != OpenWorktreeFeature || f[3] != OpenOriginFeature || f[4] != SessionResultsFeature {
 				t.Fatalf("hello features %v", d.Hellos[0]["features"])
 			}
 			// Project ids only: the folder stays on this computer.

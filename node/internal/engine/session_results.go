@@ -7,12 +7,15 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/labels"
+	"megamind/node/internal/remote"
 )
 
 // A session opened with a task (start_session) always answers its opener
@@ -21,6 +24,9 @@ import (
 // did. Only the child's own report is a success. A turn that ended may be a
 // question and one that ended with an error may be tried again, so the task
 // stays open; a child that is gone has failed.
+//
+// A task given through a company's server (Company) is answered there, as the
+// child: its opener may be on another computer, or be a personal agent.
 //
 // Tasks are kept on disk: a restart of mm neither loses nor repeats an answer.
 
@@ -86,13 +92,33 @@ type startedTask struct {
 	Origin        string `json:"origin"`
 	OriginAccount string `json:"origin_account"`
 	// Unsent: the answer has not reached the opener's inbox yet.
-	Unsent   bool      `json:"unsent,omitempty"`
+	Unsent bool `json:"unsent,omitempty"`
+	// Company gave the task: its server gets the answers, not Origin.
+	Company string `json:"company,omitempty"`
+	// Seq grows with what the server must hear: it drops one it already has.
+	Seq      int       `json:"seq,omitempty"`
 	Created  time.Time `json:"created"`
 	Finished time.Time `json:"finished,omitzero"`
 	// Gone is why the child is not registered now, GoneAt since when.
 	Gone   string    `json:"gone,omitempty"`
 	GoneAt time.Time `json:"gone_at,omitzero"`
+	// A server that is away is asked again, later each time.
+	tries int
+	retry time.Time
 }
+
+// tell marks a change that whoever gave the task must hear.
+func (t *startedTask) tell() {
+	t.Unsent, t.tries, t.retry = true, 0, time.Time{}
+	if t.Company != "" {
+		t.Seq++
+	}
+}
+
+// Ids of a company's server, as in its records.
+var hubItemID = regexp.MustCompile(`^[a-z0-9]{15}$`)
+
+func validTaskID(id string) bool { return localMessageID.MatchString(id) || hubItemID.MatchString(id) }
 
 // stopped: the child stopped working and its task is still open.
 func (t *startedTask) stopped() bool {
@@ -129,7 +155,7 @@ func (e *Engine) loadStartedTasks() {
 	defer e.sessions.mu.Unlock()
 	e.sessions.started = map[string]*startedTask{}
 	for _, t := range list {
-		if t == nil || !localMessageID.MatchString(t.ID) {
+		if t == nil || !validTaskID(t.ID) {
 			continue
 		}
 		if t.Child != "" && !t.final() && t.Gone == "" {
@@ -157,18 +183,23 @@ func (e *Engine) saveStartedLocked() {
 
 // trackTask records the task of a launch and returns its id.
 func (e *Engine) trackTask(command, account string, origin *localSessionState) (string, error) {
+	id := rand.Text()
+	return id, e.addTask(startedTask{TaskView: TaskView{ID: id}, Command: command, Account: account, Origin: origin.in.ID, OriginAccount: origin.account})
+}
+
+func (e *Engine) addTask(t startedTask) error {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	if len(e.sessions.started) >= maxLocalSessions && !e.forgetTaskLocked() {
-		return "", ErrSessionCapacity
+		return ErrSessionCapacity
 	}
 	if e.sessions.started == nil {
 		e.sessions.started = map[string]*startedTask{}
 	}
-	t := &startedTask{TaskView: TaskView{ID: rand.Text(), State: taskOpen}, Command: command, Account: account, Origin: origin.in.ID, OriginAccount: origin.account, Created: e.opt.Now()}
-	e.sessions.started[t.ID] = t
+	t.State, t.Created = taskOpen, e.opt.Now()
+	e.sessions.started[t.ID] = &t
 	e.saveStartedLocked()
-	return t.ID, nil
+	return nil
 }
 
 // forgetTaskLocked drops the oldest finished task whose answer was delivered.
@@ -190,7 +221,7 @@ func (e *Engine) forgetTaskLocked() bool {
 func (e *Engine) dropTask(id string) {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if e.sessions.started[id] != nil {
+	if t := e.sessions.started[id]; t != nil && t.Child == "" {
 		delete(e.sessions.started, id)
 		e.saveStartedLocked()
 	}
@@ -204,7 +235,7 @@ func (e *Engine) bindTasksLocked(s *localSessionState) {
 		if t.final() || t.Account != s.account {
 			continue
 		}
-		if t.Child == "" && t.Command == s.in.Command && t.Origin == s.in.Origin {
+		if t.Child == "" && t.Command == s.in.Command && (t.Company != "" || t.Origin == s.in.Origin) {
 			t.Child, t.State = s.in.ID, taskInProgress
 		} else if t.Child != s.in.ID {
 			continue
@@ -224,6 +255,9 @@ func (e *Engine) resumeTasksLocked(child string) {
 	for _, t := range e.sessions.started {
 		if t.Child == child && t.stopped() {
 			t.EndedBy, t.Interrupted, t.Unsent, changed = "", false, false, true
+			if t.Company != "" {
+				t.tell() // wait_for there waits again
+			}
 		}
 	}
 	if changed {
@@ -250,7 +284,8 @@ func (e *Engine) loseTasksLocked(s *localSessionState) {
 		}
 		if t.Gone == goneStopped {
 			e.endTaskLocked(t, taskFailed, endedClosed)
-			t.Unsent = false // the opener did it and knows
+			// The opener did it and knows; a company's server decides that itself.
+			t.Unsent = t.Company != ""
 		}
 		changed = true
 	}
@@ -261,8 +296,11 @@ func (e *Engine) loseTasksLocked(s *localSessionState) {
 
 func (e *Engine) endTaskLocked(t *startedTask, state, by string) {
 	// An opener that already has the last message is not woken by the close.
-	known := by == endedClosed && t.stopped() && !t.Unsent
-	t.State, t.EndedBy, t.Unsent = state, by, !known
+	known := t.Company == "" && by == endedClosed && t.stopped() && !t.Unsent
+	t.State, t.EndedBy, t.Unsent = state, by, false
+	if !known {
+		t.tell()
+	}
 	if t.final() {
 		t.Finished = e.opt.Now()
 	}
@@ -306,7 +344,7 @@ type SessionResult struct {
 // ReportResult records what a session said about its task and answers the
 // opener. A session without a task has nobody to answer.
 func (e *Engine) ReportResult(ctx context.Context, id string, in SessionResult) error {
-	if in.Task != "" && !localMessageID.MatchString(in.Task) {
+	if in.Task != "" && !validTaskID(in.Task) {
 		return ErrSessionInput
 	}
 	state, by := "", ""
@@ -379,7 +417,7 @@ var ErrTaskEnded = errors.New("that task already ended")
 // opener, or with a full inbox, it stays unsent and the sweep tries again.
 func (e *Engine) answerOpenerLocked(t *startedTask) {
 	origin := e.sessions.all[t.Origin]
-	if !t.Unsent || origin == nil || origin.account != t.OriginAccount {
+	if t.Company != "" || !t.Unsent || origin == nil || origin.account != t.OriginAccount {
 		return
 	}
 	select {
@@ -431,6 +469,11 @@ func (e *Engine) sweepResults() {
 				continue
 			}
 		} else if t.Child == "" {
+			if now.Sub(t.Created) > taskStartLimit && t.Company != "" {
+				delete(e.sessions.started, id) // its server says so by itself
+				changed = true
+				continue
+			}
 			if now.Sub(t.Created) > taskStartLimit {
 				e.endTaskLocked(t, taskFailed, endedNeverStarted)
 				changed = true
@@ -453,6 +496,86 @@ func (e *Engine) sweepResults() {
 	if changed {
 		e.saveStartedLocked()
 	}
+}
+
+// sendTaskResults tells the companies' servers what they do not know yet about
+// the tasks they gave. It runs beside the sweep: a server may be slow or away.
+func (e *Engine) sendTaskResults(ctx context.Context) {
+	var due []startedTask
+	e.sessions.mu.Lock()
+	for _, t := range e.sessions.started {
+		if t.Company != "" && t.Child != "" && t.Unsent && !e.opt.Now().Before(t.retry) {
+			due = append(due, *t)
+		}
+	}
+	e.sessions.mu.Unlock()
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, t := range due {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			err := e.sendTaskResult(ctx, t)
+			if ctx.Err() == nil {
+				e.taskResultSent(t, err)
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func (e *Engine) sendTaskResult(ctx context.Context, t startedTask) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// Not the session's lease: the child may be gone.
+	lease, err := e.OpenHubProxy(ctx, t.Account, t.Company)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	err = e.hub.ReportTask(lease.ctx, lease.Company, lease.bearer, t.Child, t.ID, t.State, t.Text, remote.TaskEnd{
+		EndedBy: t.EndedBy, Seq: t.Seq, Interrupted: t.Interrupted, Excerpt: t.Excerpt, Stopped: t.Gone == goneStopped})
+	if remote.Denied(err) {
+		e.hubDenied(t.Account, t.Company, lease.bearer)
+	}
+	return err
+}
+
+// taskResultSent records the server's answer to what sent said.
+func (e *Engine) taskResultSent(sent startedTask, err error) {
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	t := e.sessions.started[sent.ID]
+	if t == nil || t.Seq != sent.Seq {
+		return // something newer goes next
+	}
+	var refused *remote.ToolError
+	code := ""
+	if errors.As(err, &refused) {
+		code = refused.Code
+	}
+	switch {
+	case err == nil:
+		t.Unsent = false
+	case code == "conflict":
+		// It ended there: the child reported to the server itself, or the
+		// opener cancelled it. Nothing mm sees now changes that.
+		delete(e.sessions.started, t.ID)
+	case code == "forbidden", code == "invalid_request",
+		// No hello can bind the child any more: its open command expired.
+		code == "not_found" && e.opt.Now().Sub(t.Created) > 2*taskStartLimit:
+		e.logf("mm: %s refused the result of task %s: %s", t.Company, t.ID, code)
+		delete(e.sessions.started, t.ID)
+	case code == "secret_detected" && t.Text != resultWithheld:
+		t.Text = resultWithheld // the server knows more kinds than mm
+		t.tell()
+	default:
+		// Away, or the child's hello is not there yet.
+		t.retry = e.opt.Now().Add(min(2*time.Second<<min(t.tries, 5), time.Minute))
+		t.tries++
+		return
+	}
+	e.saveStartedLocked()
 }
 
 // SessionTasks lists the tasks a session gave with start_session.

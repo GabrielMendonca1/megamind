@@ -33,6 +33,7 @@ type Command struct {
 	Status  string
 	Result  map[string]any
 	Owner   map[string]any // owner_input: the server's attestation
+	Task    string         // task_id: the task its prompt gives
 }
 
 // Device is a registered computer.
@@ -82,6 +83,7 @@ type Server struct {
 	// SpaceRefusal, when set, makes hello with space_id fail with this code
 	// and detail.reason SpaceRefusalReason.
 	SpaceRefusal       string
+	ReplyRefusal       string // code every reply_request answers
 	SpaceRefusalReason string
 	// ProxyHandler handles authenticated fixture traffic on the proxy surface.
 	ProxyHandler http.Handler
@@ -666,6 +668,11 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			} else {
 				payload = map[string]any{"items": []map[string]string{{"id": "fixture-item"}}, "cursor": "fixture-cursor"}
 			}
+		case "reply_request":
+			if s.ReplyRefusal != "" {
+				isError = true
+				payload = map[string]any{"error": map[string]string{"code": s.ReplyRefusal, "message": "fixture refusal"}}
+			}
 		case "list_projects":
 			payload = map[string]any{"items": s.Projects[slug]}
 		case "delegate_task":
@@ -690,6 +697,9 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 				item := map[string]any{"id": c.ID, "kind": c.Kind, "args": c.Args, "status": "running", "expires_at": c.Expires.UTC().Format("2006-01-02 15:04:05.000Z")}
 				if c.Owner != nil {
 					item["owner_input"] = c.Owner
+				}
+				if c.Task != "" {
+					item["task_id"] = c.Task
 				}
 				items = append(items, item)
 			}
@@ -761,23 +771,32 @@ func (s *Server) QueueKind(account, slug, kind string, args map[string]any) (*Co
 
 // QueueOwned is QueueKind with the server's word that the owner made it.
 func (s *Server) QueueOwned(account, slug, kind string, args, owner map[string]any) (*Command, error) {
+	return s.queue(account, slug, Command{Kind: kind, Args: args, Owner: owner})
+}
+
+// QueueTask is an open whose prompt is a task the server follows.
+func (s *Server) QueueTask(account, slug string, args map[string]any, task string) (*Command, error) {
+	return s.queue(account, slug, Command{Kind: "open", Args: args, Task: task})
+}
+
+func (s *Server) queue(account, slug string, c Command) (*Command, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	event := "command"
-	if kind == "inbox_open" {
+	if c.Kind == "inbox_open" {
 		event = "control" // the hub's kind for inbox_open
 	}
 	for hash, d := range s.Devices {
 		if d.Account == account && d.Slug == slug && !d.Revoked {
-			c := &Command{ID: s.id(), Kind: kind, Args: args, Owner: owner, Expires: time.Now().Add(5 * time.Minute), Status: "queued"}
-			s.Commands[hash] = append(s.Commands[hash], c)
+			c.ID, c.Expires, c.Status = s.id(), time.Now().Add(5*time.Minute), "queued"
+			s.Commands[hash] = append(s.Commands[hash], &c)
 			for _, ch := range s.streams[hash] {
 				select {
 				case ch <- event:
 				default:
 				}
 			}
-			return c, nil
+			return &c, nil
 		}
 	}
 	return nil, fmt.Errorf("no device for %s in %s", account, slug)
