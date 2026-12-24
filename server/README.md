@@ -57,7 +57,7 @@ From the environment. Nothing but `MEGAMIND_URL` is needed.
 | `MEGAMIND_MM_MIN_VERSION` | Older mm updates itself at once. |
 | `MEGAMIND_OAUTH_REDIRECT_ALLOWLIST` | Personal agents (`/mcp`) connect from any https address or local program, after the person approves on a page that names the domain. Set this to allow only these addresses, separated by commas (`http://localhost:*` for local programs). It is also the default of the companies' own connectors, below. |
 | `MEGAMIND_MCP_URL`, `MEGAMIND_PERSONAL_MCP_URL` | The address of the personal agents and the one of the Mac and WhatsApp, if not `/mcp` and `/pessoal/mcp` here. |
-| `MEGAMIND_VMS_JSON`, `MEGAMIND_VM_OPERATORS_JSON`, `MEGAMIND_OWNERS_SYNC_HOOKS_JSON`, `MEGAMIND_MAC_JSON`, `MEGAMIND_WHATSAPP_JSON` | Optional tools of the personal agents, each also as `…_FILE` (`docs/MACHINES.md`). |
+| `MEGAMIND_VMS_JSON`, `MEGAMIND_VM_OPERATORS_JSON`, `MEGAMIND_OWNERS_SYNC_HOOKS_JSON`, `MEGAMIND_MAC_JSON`, `MEGAMIND_WHATSAPP_JSON` | Optional tools of the personal agents (`docs/MACHINES.md`). Each can be a file: `MEGAMIND_VMS_FILE` instead of `MEGAMIND_VMS_JSON`. |
 | `GITHUB_APP_ID`, `_SLUG`, `_CLIENT_ID`, `_PRIVATE_KEY_FILE`, `_CLIENT_SECRET_FILE`, `GITHUB_WEBHOOK_SECRET_FILE` | The GitHub App behind "Conectar GitHub". All six, or the button is hidden. |
 | `ONBOARDING_HOOK_COMPANY`, `_URL`, `_SECRET_FILE` | Tells another system about the invitations of one company, below. |
 
