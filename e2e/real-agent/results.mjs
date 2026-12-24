@@ -21,6 +21,7 @@ const store = process.env.AGENT_STORE || join(homedir(), ".local/share/agent");
 const pi = join(store, "current/bin/pi");
 const piRoot = join(store, "current/lib/node_modules/@earendil-works/pi-coding-agent");
 for (const p of [pi, join(agentRepo, "scripts/lib/agent-setup.mjs")]) assert.ok(existsSync(p), "missing " + p);
+assert.match(readFileSync(join(agentRepo, "agent/extensions/agent/mm.ts"), "utf8"), /session_results_v1/, `the Agent in ${agentRepo} sends no results (session_results_v1); set AGENT_REPO to one that does`);
 const lib = (f) => import(pathToFileURL(join(agentRepo, "scripts/lib", f)).href);
 const { syncAgentSetup } = await lib("agent-setup.mjs");
 const { syncAgentSkills } = await lib("skills.mjs");
@@ -59,7 +60,7 @@ function answer(payload) {
 	const task = /\[megamind\] task from session [^\n]* id ([A-Z2-7]{26})/.exec(all)?.[1];
 	if (task) {
 		seen.child.push(all);
-		if (scenario === "reports") return /status[\\"]+:/.test(all) ? { text: "I reported it." } : call("reply_request", { id: task, status: "done", result: "42 files" });
+		if (scenario === "reports") return afterTool ? { text: "I reported it." } : call("reply_request", { id: task, status: "done", result: "42 files" });
 		if (scenario === "error") return { error: true };
 		if (scenario === "killed") return { hold: true };
 		return { text: longAnswer };
@@ -121,6 +122,11 @@ function run(cmd, args, cwd) {
 	p.on("exit", () => running.delete(p));
 	return p;
 }
+// Processes whose folder is dir: an Agent runs in its session's folder.
+const agentsIn = (dir) => execFileSync("sh", ["-c", "lsof -a -d cwd -c node -c pi -c bun -c mm -Fpn 2>/dev/null || true"]).toString().split(/^p/m).flatMap((block) => {
+	const [pid, ...rest] = block.split("\n");
+	return rest.includes("n" + dir) ? [Number(pid)] : [];
+});
 // The other children stay idle in the same folder: only the one whose model
 // connection is held may die, so ask the kernel who holds it.
 async function ownerOfHeldCall(pids) {
@@ -191,11 +197,7 @@ try {
 	await check("the child is killed: the opener hears that it failed", async () => {
 		const t = await give("killed");
 		await until("the child to work", () => hold);
-		// Every process of the child's Agent: its folder is the child's folder.
-		const pids = execFileSync("sh", ["-c", `lsof -a -d cwd -c node -c pi -c bun -Fpn 2>/dev/null || true`]).toString().split("\np").flatMap((block) => {
-			const [pid, ...rest] = block.replace(/^p/, "").split("\n");
-			return rest.includes("n" + join(root, "child")) ? [Number(pid)] : [];
-		});
+		const pids = agentsIn(join(root, "child"));
 		await until("mm to see the child work", async () => (await sessions()).find((s) => s.session_id === t.session_id)?.busy);
 		assert.ok(pids.length, "no child process");
 		for (const p of await ownerOfHeldCall(pids)) process.kill(p, "SIGKILL");
@@ -223,7 +225,8 @@ try {
 		if (existsSync(logs)) for (const f of readdirSync(logs)) console.log("--", f, readFileSync(join(logs, f), "utf8").slice(-1500));
 	}
 	for (const p of [...running]) stop(p);
-	execFileSync("sh", ["-c", `pkill -9 -f '${root}' || true`]);
+	// The Agents mm started are not our children: end them by their folder.
+	for (const p of agentsIn(join(root, "child"))) try { process.kill(p, "SIGKILL"); } catch {}
 	model.close();
 	model.closeAllConnections();
 	await sleep(500);
