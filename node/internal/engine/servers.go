@@ -289,9 +289,6 @@ func (a *Account) take(answered map[string]listing) (stale []string) {
 		}
 	}
 	for slug, dev := range a.Devices {
-		if _, ok := answered[dev.Company.Origin()]; !ok {
-			continue
-		}
 		// A retired device is one whose removal a restart interrupted:
 		// finish it here and enroll a new device below.
 		c, ok := a.company(slug)
