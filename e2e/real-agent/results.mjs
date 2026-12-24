@@ -59,7 +59,7 @@ function answer(payload) {
 	const task = /\[megamind\] task from session [^\n]* id ([A-Z2-7]{26})/.exec(all)?.[1];
 	if (task) {
 		seen.child.push(all);
-		if (scenario === "reports") return all.includes('\\"status\\"') ? { text: "I reported it." } : call("reply_request", { id: task, status: "done", result: "42 files" });
+		if (scenario === "reports") return /status[\\"]+:/.test(all) ? { text: "I reported it." } : call("reply_request", { id: task, status: "done", result: "42 files" });
 		if (scenario === "error") return { error: true };
 		if (scenario === "killed") return { hold: true };
 		return { text: longAnswer };
