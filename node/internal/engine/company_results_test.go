@@ -417,3 +417,29 @@ func TestCompanyTaskOverTheWire(t *testing.T) {
 	})
 	c.said("in_progress turn_ended from the sweep")
 }
+
+// A new credential of the company ends its registrations, not its sessions: the
+// child still runs, and its client registers again at its next heartbeat (30 s).
+func TestCompanyTaskOutlivesACredential(t *testing.T) {
+	c := newCompanyCase(t)
+	c.start()
+	if err := c.e.Rotate(context.Background(), "lumen"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.e.findSession(context.Background(), c.child); err == nil {
+		t.Fatal("still registered: this test proves nothing")
+	}
+	c.clock.add(35 * time.Second)
+	c.sweep()
+	openPi(t, c.harness, SessionOpen{ID: c.child, Cwd: c.web, Results: true})
+	c.report("ended", "Which database?")
+	c.sweep()
+	c.said("in_progress turn_ended Which database?")
+	// One that does not come back is gone.
+	if err := c.e.Rotate(context.Background(), "lumen"); err != nil {
+		t.Fatal(err)
+	}
+	c.clock.add(taskRestartGrace)
+	c.sweep()
+	c.said("failed closed Which database?")
+}

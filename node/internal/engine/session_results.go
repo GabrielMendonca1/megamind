@@ -59,7 +59,8 @@ const (
 	taskStartLimit = 10 * time.Minute
 	// Pi closes and opens the same session on /reload.
 	taskGoneGrace = 15 * time.Second
-	// After a restart of mm its clients register again by themselves.
+	// After a restart of mm, or a change of account or credential, its clients
+	// register again by themselves, at their next heartbeat (30 s).
 	taskRestartGrace = 2 * time.Minute
 	// A client that does not send results may look idle between two runs.
 	taskQuiet        = time.Minute
@@ -276,6 +277,9 @@ func (e *Engine) loseTasksLocked(s *localSessionState) {
 		t.Gone, t.GoneAt, t.Label = s.gone, e.opt.Now(), s.view.Label
 		if t.Gone == "" {
 			t.Gone = endedClosed
+		}
+		if s.unbound {
+			t.GoneAt = t.GoneAt.Add(taskRestartGrace - taskGoneGrace)
 		}
 		if t.EndedBy == "" {
 			if text := lastAnswer(s.transcript); text != "" {
