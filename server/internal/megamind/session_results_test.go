@@ -521,6 +521,29 @@ func TestSessionTaskOfAPersonalAgent(t *testing.T) {
 	require.Equal(t, "second answer", call(again, "wait_for", map[string]any{"ids": []any{c.task}, "timeout_s": 0})["ready"].([]any)[0].(map[string]any)["result"])
 }
 
+// A session outside any project opens one in a project: it is no presence in the
+// company, and is answered all the same.
+func TestSessionTaskOfAPersonalSession(t *testing.T) {
+	c := newTaskCase(t)
+	personal := uuid.NewString()
+	call := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		return omniToolPayload(t, c.rpcV8(t, c.here, "", "tools/call", map[string]any{"name": name, "arguments": args,
+			"_meta": map[string]any{"megamind/session_id": personal, "megamind/personal": map[string]any{"folder": "notes"}}}))
+	}
+	out := call("session_start", map[string]any{"session_id": personal, "project_id": "mainframe", "prompt": "count", "wait_s": 0})
+	c.command, c.task = out["command_id"].(string), out["task_id"].(string)
+	c.poll()
+	c.child = uuid.NewString()
+	c.hello()
+	require.Equal(t, "", c.ends("turn_ended", "Which files?"))
+	items := pageItems(call("read_inbox", map[string]any{}))
+	require.Len(t, items, 1)
+	require.Equal(t, "turn_ended", items[0]["ended_by"])
+	c.none()
+	require.Equal(t, "turn_ended", call("wait_for", map[string]any{"ids": []any{c.task}, "timeout_s": 0})["ready"].([]any)[0].(map[string]any)["ended_by"])
+}
+
 // A held wait_for wakes when the turn ends, not only when the task is over.
 func TestSessionTaskWakesWaitFor(t *testing.T) {
 	c := newTaskCase(t)
