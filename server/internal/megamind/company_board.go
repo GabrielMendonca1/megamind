@@ -724,7 +724,7 @@ func boardList(app core.App, viewer, project, state, cursor string, limit int) (
 		return nil, "", boardInvalid("state", "open, taken, done or note")
 	}
 	p := dbx.Params{"viewer": viewer}
-	filter := boardRootSQL + " AND " + where + " AND " + boardSeesSQL("items.project", "viewer")
+	filter := "items.kind IN ('ask','note') AND " + boardRootSQL + " AND " + where + " AND " + boardSeesSQL("items.project", "viewer")
 	if project != "" {
 		filter += " AND items.project = {:project}"
 		p["project"] = project

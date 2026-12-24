@@ -17,7 +17,8 @@ import (
 // idle session at a time of the person who posted it, in the task's project
 // when it names one. A session that lets it pass is never offered that task
 // again, and no other for boardOfferRest; a task is offered boardOfferMax
-// times at most. So nothing is woken twice for the same thing.
+// times at most. So nothing is woken twice for the same thing. The session its
+// person used last is asked last: they may be in the middle of something.
 const (
 	boardOfferWait = 5 * time.Minute
 	boardOfferMax  = 5
@@ -73,7 +74,7 @@ func boardOffer(tx core.App, r *core.Record, now time.Time) error {
   AND NOT EXISTS (SELECT 1 FROM items t WHERE t.kind = 'ask' AND t.place = 'board' AND t.assignee = a.session_id AND t.` + boardTakenSQL + `)
   AND NOT EXISTS (SELECT 1 FROM items o WHERE o.to_session = a.session_id AND o.kind = 'message' AND o.created > {:rest} AND json_extract(o.data, '$.offer') = 1
    AND NOT EXISTS (SELECT 1 FROM items t WHERE t.id = o.reply_to AND t.assignee = a.session_id))
- ORDER BY a.inbox_pin DESC, CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id LIMIT 1`).Bind(p).Row(&session)
+ ORDER BY a.inbox_pin DESC, a.last_input_at, a.last_seen DESC, a.id LIMIT 1`).Bind(p).Row(&session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

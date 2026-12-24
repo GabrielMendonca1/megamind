@@ -769,7 +769,7 @@ func TestBoardOffers(t *testing.T) {
 	elsewhere, busy := f.session(f.ana, "Ana elsewhere", "pi"), uuid.NewString()
 	f.beat(f.ana, busy, "Ana is busy", "mainframe", false)
 	bobs := f.session(f.bob, "Bob is idle", "mainframe")
-	omniHello(t, f.omniTestAPI, f.ana, map[string]any{"session_id": one, "label": "Ana number one", "idle": true, "last_input_at": time.Now().UTC().Format(time.RFC3339)})
+	omniHello(t, f.omniTestAPI, f.ana, map[string]any{"session_id": two, "label": "Ana number two", "idle": true, "last_input_at": time.Now().UTC().Format(time.RFC3339)})
 	id := f.tool(t, f.ana, "delegate_task", map[string]any{"session_id": poster, "to": "board", "title": "Sweep the logs", "body": "Older than a year", "project": "mainframe"})["id"].(string)
 
 	never := func() {

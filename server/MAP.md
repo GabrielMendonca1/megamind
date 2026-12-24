@@ -16,6 +16,7 @@ um app PocketBase cada). Abaixo, `omni` é um exemplo de slug.
 | Computadores da pessoa e código de aparelho | `/companies/{slug}/devices`, `/api/omni/devices*` | `devices_page.go`, `omni_devices*.go` |
 | Megamind dos agentes (MCP) | `POST /api/omni/mcp` | `mcp_tools.go`, `omni_mcp.go`, `omni_v8*.go` (handlers), `omni_can.go` (permissão única), `omni_board.go`, `omni_claims.go`; catálogo em `contract/mcp-tools.json` |
 | Mensagens, pedidos, recibos | `/api/omni/chat*`, `/send`, `/me/requests*` | `items*.go`, `omni_chat*.go`, tabelas `items`, `receipts`, `events` |
+| Board da empresa: tarefas, notas, threads, ofertas a sessões ociosas | `GET /api/omni/board`, `GET /api/omni/board/{id}`, `PUT /api/omni/board/offers`, `POST /api/omni/send` (JSON, `to: "board"`) | `company_board*.go`; um item com `place` `board`, sem destinatário |
 | Eventos (SSE) | `/api/omni/events` | `omni_events.go`, `events.go` |
 | Feed do Desktop antigo | `/api/omni/desktop/updates/<canal>/<arquivo>` | `omni_desktop_updates.go` |
 | Telemetria do app | `POST /api/omni/telemetry` (`docs/TELEMETRY.md`) | `omni_telemetry.go` |
@@ -76,7 +77,9 @@ os argumentos e as respostas antigas permanecem compatíveis.
 ### Responder como humano
 
 `POST /me/requests/{id}/reply` com JSON
-`{"status":"accepted|declined|in_progress|done|failed", "result":"texto opcional"}`.
+`{"status":"accepted|declined|in_progress|done|failed|cancelled", "result":"texto opcional"}`.
+`cancelled` é só de quem enviou. Numa tarefa do board responde qualquer membro que a vê
+(`docs/design/company-board.md`); quem perde a corrida recebe `409 already_taken` com `taken_by`.
 `result` tem até 8192 bytes, sem NUL; campo desconhecido/JSON extra é rejeitado.
 Resposta 200: `RequestItem` diretamente (sem envelope).
 

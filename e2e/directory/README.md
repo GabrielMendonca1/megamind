@@ -52,6 +52,12 @@ gone, the server away while mm restarts, and the person's agent, which connects 
 It begins on the server that is live (`LIVE_SERVER`, built from its commit) and goes on
 with this one on the same data, with mm 0.6.0 on either side. About 4 minutes.
 
+`e2e/directory/board.sh` is the day the live server gets the company board. It starts
+from that server (28cced1), with today's mm, 0.6.0 and 0.5.0 signed in, replaces it on the
+same data, and checks that nothing is lost and that the board works for the three: one
+taker, threads, answers, offers, a taker that vanishes, two companies apart. Then back to
+the live server and forward again. About 3 minutes.
+
 To verify two concurrent runs without masking either exit status:
 
 ```sh
