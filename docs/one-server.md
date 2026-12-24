@@ -458,6 +458,8 @@ are for this one move.
    accounts and sign-ins, and nobody else. Unsent invite e-mails must be issued
    again. Hub passwords are not copied: people sign in with a code and may set
    one.
+   Sessions outside the companies go to neither: a company's server must not see
+   them. Who wants them on a server has one of their own, with no company in it.
 3. The hub's data directory → `data/companies/<slug>/`. The new migrations run
    when the company opens.
 4. People. `mm_members` in the hub says which user belongs to which account; that
