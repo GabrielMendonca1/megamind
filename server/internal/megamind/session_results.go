@@ -183,7 +183,13 @@ func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end s
 	if ended == "" && before == "" {
 		return nil // nothing to tell
 	}
-	stopped := end.stopped || itemDataBool(r, "stopped")
+	stopped := end.stopped
+	if !stopped && itemDataBool(r, "stopped") {
+		var err error
+		if stopped, err = sessionCloseStands(tx, r.GetString("to_session")); err != nil {
+			return omniFail("upstream_unavailable")
+		}
+	}
 	by.quiet = ended == ""
 	if ended == endedClosed {
 		if stopped {
@@ -208,6 +214,15 @@ func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end s
 		itemSetData(r, "seq", end.seq)
 	}
 	return itemAnsweredWith(tx, r, by, nil)
+}
+
+// sessionCloseStands: a close of the session was done or is still on its way.
+// After one that failed or that no computer took, the session works on.
+func sessionCloseStands(app core.App, session string) (stands bool, err error) {
+	err = app.DB().NewQuery(`SELECT EXISTS (SELECT 1 FROM mm_device_commands WHERE session_id = {:s} AND kind = 'close'
+ AND (status = 'done' OR status IN ('queued','running') AND expires_at > {:now}))`).
+		Bind(dbx.Params{"s": session, "now": omniDate(time.Now())}).Row(&stands)
+	return stands, err
 }
 
 // itemAnswerUnread reports whether an answer of the ask still waits for its asker.
@@ -290,13 +305,15 @@ func sessionTaskEnd(out map[string]any, r *core.Record) {
 	out["note"] = note
 }
 
+const sessionTaskSweepSQL = `SELECT m.id FROM items m WHERE m.kind = 'ask' AND m.state IN ('open','in_progress') AND m.client_id LIKE 'open:%' AND (
+  m.state = 'open' AND NOT EXISTS (SELECT 1 FROM mm_device_commands c WHERE c.id = substr(m.client_id, 6) AND c.status IN ('queued','running','done') AND c.expires_at > {:now})
+  OR m.state = 'in_progress' AND NOT EXISTS (SELECT 1 FROM mm_agents a WHERE a.session_id = m.to_session AND a.last_seen > {:silent})) LIMIT 200`
+
 // sessionTaskSweep ends the tasks nobody else will: their command opened no
 // session, or the computer of their session has been silent for a day.
 func sessionTaskSweep(app core.App, now time.Time) {
 	var ids []string
-	err := app.DB().NewQuery(`SELECT m.id FROM items m WHERE m.kind = 'ask' AND m.client_id LIKE 'open:%' AND (
-  m.state = 'open' AND NOT EXISTS (SELECT 1 FROM mm_device_commands c WHERE c.id = substr(m.client_id, 6) AND c.status IN ('queued','running','done') AND c.expires_at > {:now})
-  OR m.state = 'in_progress' AND NOT EXISTS (SELECT 1 FROM mm_agents a WHERE a.session_id = m.to_session AND a.last_seen > {:silent})) LIMIT 200`).
+	err := app.DB().NewQuery(sessionTaskSweepSQL).
 		Bind(dbx.Params{"now": omniDate(now), "silent": omniDate(now.Add(-sessionTaskSilence))}).Column(&ids)
 	if err != nil {
 		app.Logger().Warn("megamind task sweep failed", "error", err)

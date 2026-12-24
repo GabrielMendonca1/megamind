@@ -591,3 +591,35 @@ func TestSessionTaskIsPrivate(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, n)
 }
+
+// A close that failed, or that no computer took, did not end the session: how
+// it does end is news, and its late report counts.
+func TestSessionTaskStopThatFailed(t *testing.T) {
+	for _, taken := range []bool{true, false} {
+		c := newTaskCase(t)
+		c.open()
+		id := c.tool(t, c.here, "stop_session", map[string]any{"session_id": c.opener, "session": c.child})["command_id"].(string)
+		if taken {
+			c.set("mm_device_commands", id, "available_at", time.Now().Add(-time.Second))
+			require.Len(t, c.poll(), 1)
+			require.Equal(t, 204, c.request("POST", operatorCommands+"/"+id+"/result", c.there, map[string]any{"ok": false, "error_code": "not_closable"}).Code)
+		} else {
+			c.set("mm_device_commands", id, "expires_at", time.Now().Add(-time.Second))
+		}
+		c.hello()
+		require.Equal(t, "", c.ends("closed", "useful words"))
+		c.answer("failed", "closed", "useful words")
+		require.Equal(t, "", c.say("done", "after all", nil))
+		c.answer("done", "reported", "after all")
+	}
+}
+
+// The minute sweep reads the open tasks, not every ask there ever was.
+func TestSessionTaskSweepUsesTheStateIndex(t *testing.T) {
+	c := newTaskCase(t)
+	var plan []struct {
+		Detail string `db:"detail"`
+	}
+	require.NoError(t, c.app.DB().NewQuery("EXPLAIN QUERY PLAN "+megamind.SessionTaskSweepSQL).Bind(dbx.Params{"now": "", "silent": ""}).All(&plan))
+	require.Contains(t, plan[0].Detail, "(kind=? AND state=?)")
+}

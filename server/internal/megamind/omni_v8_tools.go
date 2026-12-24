@@ -1173,7 +1173,9 @@ func omniV8SessionStop(s omniScope, a map[string]any) (any, *omniFailure) {
 	if opener == "" {
 		opener = omniImplicitSessionID(s.device.Id)
 	}
-	if err := sessionTaskStopped(s.app, s.user.Id, opener, agent.GetString("session_id")); err != nil {
+	if err := s.app.RunInTransaction(func(tx core.App) error {
+		return sessionTaskStopped(tx, s.user.Id, opener, agent.GetString("session_id"))
+	}); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
 	return map[string]any{"closed": true, "command_id": out.(map[string]any)["command_id"], "session": omniRef(agent.GetString("session_id"))}, nil
