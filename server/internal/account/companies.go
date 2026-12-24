@@ -131,8 +131,7 @@ func (s *Server) companies(id string) []company {
 		scan(r, &c.Slug, &c.Name, &c.Role, &org, &connected)
 		c.GitHub = viewGitHub(org, connected)
 		c.Prefix = "/api/" + c.Slug
-		address := s.companyAddress(c.Slug)
-		c.MCP, c.Events = address+c.Prefix+"/mcp", address+c.Prefix+"/events"
+		c.MCP, c.Events = s.URL+c.Prefix+"/mcp", s.URL+c.Prefix+"/events"
 		out = append(out, c)
 	}, `SELECT c.slug,c.name,m.role,g.org,g.connected_at FROM companies c JOIN memberships m ON c.slug=m.company LEFT JOIN company_github g ON c.slug=g.company WHERE m.account=? AND m.state='active' AND c.state='active' ORDER BY c.slug`, id)
 	return out

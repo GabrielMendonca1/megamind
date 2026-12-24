@@ -136,7 +136,7 @@ mm updates itself from GitHub in both cases (`docs/mm-releases.md`).
 | `POST /logout`, `POST /logout-all` | moved | |
 | `GET /.well-known/openid-configuration`, `/jwks.json`, `GET/POST /authorize`, `POST /token` | moved | How `mm` and personal agents sign in. The `hub-<slug>` clients are gone: there are no hubs to sign in to. |
 | `GET /api/me`, `GET /api/me/companies` | moved | `sync_state` is gone: there is nothing to wait for. |
-| `POST /api/hubs/{slug}/exchange-assertion` | replaced by `POST /api/me/companies/{slug}/devices` | One call registers a computer. The old pair is in `compat.go`. |
+| `POST /api/hubs/{slug}/exchange-assertion` | replaced by `POST /api/me/companies/{slug}/devices` | One call registers a computer. |
 | `/api/companies/{slug}/members…`, `/invites…`, `/api/invites/{code}/accept` | moved | |
 | `POST /api/companies/{slug}/external`, `GET …/jobs/{id}` | replaced by `megamind company add` | They registered a second service. |
 | `DELETE /api/companies/{slug}` | moved, answers at once | No remote hub to wait for. Files stay on disk for the operator. |
@@ -169,7 +169,6 @@ mm updates itself from GitHub in both cases (`docs/mm-releases.md`).
 | `legacy_link_reviews`, `legacy_link_audit` | deleted |
 | `onboarding_events` | `server.db`, same columns |
 | new `login_links`, `passwords` | one-time sign-in links; optional passwords (bcrypt) |
-| new `old_mm_assertions` | belongs to `compat.go`, goes with it |
 
 ### Features
 
@@ -208,34 +207,18 @@ mm updates itself from GitHub in both cases (`docs/mm-releases.md`).
 | MCP OAuth for connectors | kept, per company | |
 | `MEGAMIND_ACCOUNT_LOGIN`, `MEMBER_GATE`, `DIRECTORY_*`, `REGISTRATION_*`, `DEVICE_PREFS`, `INBOX_OPEN_V2`, `PROJECTS_V1` | deleted | Each was a step of the move to the site, or implied by it. All are on. |
 | The latch that made every member an operator of the company's machines | `VM_MEMBERS=1` | The latch also turned on the member check, which is now always on. This part widens who can log in to a machine, so the operator chooses. Off in both pilots. |
-| `MEGAMIND_TENANT`, `API_PREFIX`, `DOMAIN`, `APP_URL` | deleted | The slug and name come from `server.db`, the address from `MEGAMIND_URL`. |
-| `<COMPANY>_PUBLIC_URL` | kept, for a company that had an address of its own | Its computers and connectors registered at that address. |
+| `MEGAMIND_TENANT`, `API_PREFIX`, `DOMAIN`, `PUBLIC_URL`, `APP_URL` | deleted | The slug and name come from `server.db`, the address from `MEGAMIND_URL`. |
 
 A setting can still differ per company: `<COMPANY>_GITHUB_TOKEN` wins over
 `MEGAMIND_GITHUB_TOKEN`.
 
 ## Old clients
 
-`server/internal/account/compat.go` holds every route kept only for old
-clients.
-
-| Route | Who needs it | Delete when |
-|---|---|---|
-| `POST /api/hubs/{slug}/exchange-assertion` | mm up to 0.5.0, registering a computer | No request with `Megamind-Mm-Version` below the first release of this server, or without the header, for 30 days after the pilots move. |
-| `POST /api/{slug}/devices/exchange` | the same | the same |
-| `GET`, `DELETE /api/me/personal/duet` | `mm integrations` up to 0.5.0, which knows one agent: Claude's | the same |
-
-Why keep them: when the pilots move, partners still run mm 0.5.0. An mm that is
-already registered keeps its credential, but one that signs in again, or joins
-a second company, needs these before it has updated itself.
-
-The new mm registers only through the new route. It must not be published to
-partners before the pilots run this server.
-
-What an old client cannot do here: open a hub's own web pages by their old
-address (`/`, `/devices`, `/devices/approve` of the hub), or read PocketBase
-collections with a person's token. mm 0.5.0 and the current Desktop do neither;
-the first Desktop (Electron) did both.
+The server has no route for them. mm 0.5.0 signs in only to our old site, and it
+updates itself from there before it signs in to a company's server; until then
+it goes on with the computers it already registered. The first Desktop
+(Electron) opened a hub's own web pages and read PocketBase collections with a
+person's token: it does not work here.
 
 ## The website
 
@@ -391,7 +374,7 @@ other.
 | `/api/<slug>/broker/members`, `check`, `events`, `activity` | deleted, direct calls |
 | MCP method `megamind/events` of a company | deleted, direct call to the same reader |
 | `GET /api/me/personal/events` | deleted, same |
-| `GET`, `DELETE /api/me/personal/duet` | `/api/me/agents`; the old pair is in `compat.go` for mm up to 0.5.0 |
+| `GET`, `DELETE /api/me/personal/duet` | `/api/me/agents`; deleted |
 | table `mm_directory_outbox` | dropped: it fed `broker/events` |
 | OAuth client `megamind-broker`, `MEGAMIND_BROKER_REDIRECTS` | deleted |
 
@@ -463,29 +446,32 @@ They point at `https://mainframe.ogtecnologia.com.br/megamind/mcp` and
 
 ## Moving the pilots
 
-Today: one site database and two hub databases (`arca`, `omni`). The tool that
-builds the new data folder and its two rehearsals are in the operations
-repository: they are for this one move. Rehearsed on copies of both hubs.
+Today: one site with the accounts, and two hubs (`arca`, `omni`), each on its
+company's machine. After: **each company runs its own server on its own
+machine**, at the address its hub has today, with its own accounts. Nothing is in
+the middle. The tool and its rehearsals are in the operations repository: they
+are for this one move.
 
-1. Stop the three services. Copy the databases.
-2. Site → `server.db`: the tables marked "same columns", `accounts`, the active
-   `companies` and their `memberships`. Sign-ins keep working. Unsent invite
-   e-mails must be reissued, because their links came from the old key; links
-   already sent keep working. Hub passwords are not copied: one hub's password
-   would open every company of that account. People sign in with a code and may
-   set a password.
-3. Each hub's data directory → `data/companies/<slug>/`. The new migrations run
+1. Stop signing in at the site, and stop the hub. Copy both databases at the
+   same moment.
+2. Site → the `server.db` of each server: that company, its members with their
+   accounts and sign-ins, and nobody else. Unsent invite e-mails must be issued
+   again. Hub passwords are not copied: people sign in with a code and may set
+   one.
+3. The hub's data directory → `data/companies/<slug>/`. The new migrations run
    when the company opens.
-4. People. `mm_members` in each hub says which hub user belongs to which
-   account; the new server uses that row as it is, so they keep their user,
-   messages and computers. A member of the site without a row gets one when the
-   hub has a user with the same proved e-mail. A hub user without an account is
-   listed, and the operator decides: an account, or no access.
-5. Addresses. The old hub names point at the new server, and
-   `<COMPANY>_PUBLIC_URL` keeps the address each company had. mm registers a
-   computer again when that address changes, and a connector's token is for one
-   address, so without the setting every computer would become a new one.
-6. Personal agents. Same addresses, and each person reconnects once: see "The
+4. People. `mm_members` in the hub says which user belongs to which account; that
+   row is used as it is, so people keep their user, messages and computers. A
+   member of the site without a row gets one when the hub has a user with the
+   same proved e-mail. A hub user without an account is listed, and the operator
+   decides: an account, or no access. What was written with somebody who left
+   stays readable.
+5. Computers. The address of the company does not change, so mm keeps its
+   credential: it registers again when that address changes.
+6. The old site keeps only the website and mm's files, and answers 503 to the
+   rest. mm 0.5.0 goes on with its companies meanwhile, updates itself from
+   there, and the new mm signs in to each server with the sign-in it has.
+7. Personal agents. Same addresses, and each person reconnects once: see "The
    connectors people already have". Machines, Mac and WhatsApp: copy the settings
    and write e-mails in place of the ids.
 

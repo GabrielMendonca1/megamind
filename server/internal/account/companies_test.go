@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -377,48 +376,6 @@ func TestLoginLink(t *testing.T) {
 	status(t, f.page(&browserTest{}, unused, url.Values{}), 410)
 }
 
-// The two calls of mm up to 0.5.0 (compat.go).
-func TestOldMMRegistration(t *testing.T) {
-	f := newFixture(t)
-	b, other := f.signIn(t, founderEmail), f.signIn(t, "other@example.com")
-	f.company(t, "acme", b, nil)
-	f.company(t, "beta", b, nil)
-	token, stranger := access(f.authenticate(t, b, appClient, loopback)), access(f.authenticate(t, other, appClient, loopback))
-	credential := secret(32)
-	body := jsonText(map[string]string{"credential_hash": hash(credential)})
-	errorCode(t, f.api("POST", "/hubs/acme/exchange-assertion", stranger, body), 403, "not_a_member")
-	errorCode(t, f.api("POST", "/hubs/acme/exchange-assertion", "", body), 401, "invalid_token")
-	errorCode(t, f.api("POST", "/hubs/acme/exchange-assertion", token, `{"credential_hash":"x"}`), 400, "invalid_request")
-	assert := func() string {
-		w := f.api("POST", "/hubs/acme/exchange-assertion", token, body)
-		status(t, w, 200)
-		return parse[map[string]string](t, w)["assertion"]
-	}
-	exchange := func(slug, assertion, digest string) *httptest.ResponseRecorder {
-		return f.api("POST", "/"+slug+"/devices/exchange", "", jsonText(map[string]string{"assertion": assertion, "credential_hash": digest, "label": "Old computer"}))
-	}
-	assertion := assert()
-	errorCode(t, exchange("beta", assertion, hash(credential)), 401, "invalid_assertion")
-	errorCode(t, exchange("acme", assertion, hash("another")), 401, "invalid_assertion")
-	errorCode(t, exchange("acme", secret(32), hash(credential)), 401, "invalid_assertion")
-	first := exchange("acme", assertion, hash(credential))
-	status(t, first, 200)
-	if again := exchange("acme", assertion, hash(credential)); again.Body.String() != first.Body.String() {
-		t.Fatal("a lost answer cannot be repeated")
-	}
-	if got := f.alive("acme", credential); got != 200 {
-		t.Fatalf("old computer: %d", got)
-	}
-	credential = secret(32)
-	body = jsonText(map[string]string{"credential_hash": hash(credential)})
-	expired := assert()
-	f.clock.Add(oldAssertionAge)
-	errorCode(t, exchange("acme", expired, hash(credential)), 401, "invalid_assertion")
-	pending := assert()
-	status(t, f.request(b, "POST", "/logout-all", "", "", ""), 303)
-	errorCode(t, exchange("acme", pending, hash(credential)), 401, "invalid_assertion")
-}
-
 func TestServerNetworkAndHeaders(t *testing.T) {
 	f := newFixture(t)
 	request := func(headers map[string]string) *httptest.ResponseRecorder {
@@ -506,42 +463,6 @@ func TestBrokenCompanyIsAlone(t *testing.T) {
 	errorCode(t, f.request(nil, "GET", "/api/bad/health", "", "", ""), 503, "company_unavailable")
 	status(t, f.request(nil, "GET", "/api/good/health", "", "", ""), 200)
 	status(t, f.page(owner, "/app", nil), 200)
-}
-
-// A company that moved here keeps its address: mm registers a computer again
-// when the address changes, and a connector's token is for one address.
-func TestCompanyKeepsItsAddress(t *testing.T) {
-	t.Setenv("OLD_HUB_PUBLIC_URL", "https://hub.old.example")
-	f := newFixture(t)
-	owner := f.signIn(t, founderEmail)
-	f.company(t, "old-hub", owner, nil)
-	f.company(t, "plain", owner, nil)
-	token := f.authenticate(t, owner, appClient, "http://127.0.0.1:4567/callback")["access_token"].(string)
-	urls := map[string][2]string{}
-	for _, c := range f.activeCompanies(t, token) {
-		urls[c.Slug] = [2]string{c.MCP, c.Events}
-	}
-	if want := (map[string][2]string{
-		"old-hub": {"https://hub.old.example/api/old-hub/mcp", "https://hub.old.example/api/old-hub/events"},
-		"plain":   {issuer + "/api/plain/mcp", issuer + "/api/plain/events"},
-	}); !reflect.DeepEqual(urls, want) {
-		t.Fatalf("addresses %v, want %v", urls, want)
-	}
-	// Connectors: the same resource as before; people sign in at the server.
-	w := f.request(nil, "GET", "/.well-known/oauth-protected-resource/api/old-hub/mcp", "", "", "")
-	if got := parse[map[string]any](t, w); got["resource"] != "https://hub.old.example/api/old-hub/mcp" || jsonText(got["authorization_servers"]) != `["`+issuer+`/api/old-hub"]` {
-		t.Fatalf("connector document %v", got)
-	}
-	w = f.request(nil, "POST", "/api/old-hub/mcp", "", "application/json", "{}")
-	if got := w.Header().Get("WWW-Authenticate"); w.Code != 401 || !strings.Contains(got, `"https://hub.old.example/.well-known/oauth-protected-resource/api/old-hub/mcp"`) {
-		t.Fatalf("%d %q", w.Code, got)
-	}
-	// A wrong address stops that company, not the server.
-	t.Setenv("PLAIN_PUBLIC_URL", "http://plain.example/path")
-	f.restart(t)
-	f.s.OpenCompanies()
-	errorCode(t, f.request(nil, "GET", "/api/plain/health", "", "", ""), 503, "company_unavailable")
-	status(t, f.request(nil, "GET", "/api/old-hub/health", "", "", ""), 200)
 }
 
 // Closing ends open event streams instead of waiting for them.

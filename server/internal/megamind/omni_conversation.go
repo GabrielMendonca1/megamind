@@ -326,7 +326,7 @@ func omniChatItem(app core.App, item map[string]any, recipient string) map[strin
 // omniReadConversation reads one conversation: a channel, a person (DM) or the
 // messages exchanged with one session.
 func omniReadConversation(s omniScope, agent *core.Record, with string, args map[string]any) (any, *omniFailure) {
-	target, f := omniResolve(s, with)
+	target, f := omniResolveToRead(s, with)
 	if f != nil {
 		return nil, f
 	}

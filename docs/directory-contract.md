@@ -178,10 +178,6 @@ days, `source=exchange`).
 - A hash that belongs to another device or enrollment: `409 conflict`.
 - Errors: `invalid_token` (401), `not_a_member` (403), `invalid_request` (400), `rate_limited` (429, more than 10 per hour for each person and company).
 
-mm up to 0.5.0 makes two calls instead: `POST /api/hubs/<slug>/exchange-assertion`,
-then `POST /api/<slug>/devices/exchange` with the assertion it got. They are in
-`server/internal/account/compat.go` until those versions are gone.
-
 A program without a browser uses a code: `POST /api/<slug>/devices/enrollments`,
 the person approves it at `/companies/<slug>/devices`, and the program polls
 (`contract/schema/http.schema.json`).

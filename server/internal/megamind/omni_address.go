@@ -288,3 +288,30 @@ func omniClosedSessionOwner(s omniScope, session string) (string, *omniFailure) 
 	}
 	return owner, nil
 }
+
+// omniResolveToRead also finds a person who left the company: nobody can write
+// to them any more, but what they and the caller wrote to each other stays.
+func omniResolveToRead(s omniScope, address string) (*omniTarget, *omniFailure) {
+	target, miss := omniResolve(s, address)
+	if miss == nil || miss.Code != "not_found" || !strings.HasPrefix(strings.TrimSpace(address), "@") {
+		return target, miss
+	}
+	handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(address), "@"))
+	users := omniChatDirectoryUsers(s.app)
+	for id, h := range omniChatHandleIndex(s.app, users) {
+		if h != handle || id == s.user.Id {
+			continue
+		}
+		var talked bool
+		err := s.app.DB().NewQuery("SELECT EXISTS (SELECT 1 FROM items WHERE place = {:dm})").Bind(dbx.Params{"dm": omniChatDM(s.user.Id, id)}).Row(&talked)
+		if err != nil || !talked {
+			break // somebody the caller never talked to stays unknown
+		}
+		user, err := s.app.FindRecordById("users", id)
+		if err != nil {
+			break
+		}
+		return &omniTarget{kind: "person", user: user}, nil
+	}
+	return nil, miss
+}
