@@ -557,3 +557,37 @@ func TestSessionTaskWakesWaitFor(t *testing.T) {
 	require.Less(t, time.Since(at), 5*time.Second)
 	require.Equal(t, "turn_ended", ready[0].(map[string]any)["ended_by"])
 }
+
+// The prompt and the last words of a session are its owner's: a colleague sees
+// neither in the history of the two sessions, nor in a search.
+func TestSessionTaskIsPrivate(t *testing.T) {
+	c := newTaskCase(t)
+	c.start("private prompt")
+	c.poll()
+	c.child = uuid.NewString()
+	c.hello()
+	require.Equal(t, "", c.ends("turn_ended", "private words"))
+	_, matePB, mate := omniChatPartner(t, c.omniTestAPI, "mate@example.com", "mate", "Mate laptop")
+	omniHello(t, c.omniTestAPI, mate, map[string]any{"session_id": sessionTwo, "label": "Mate session"})
+	seen := func(token, credential, session string) string {
+		t.Helper()
+		out := c.request("GET", "/api/omni/sessions/"+session+"/history", token, nil)
+		require.Equal(t, 200, out.Code)
+		caller := sessionTwo
+		if credential == c.here {
+			caller = c.opener
+		}
+		return out.Body.String() + fmt.Sprint(c.tool(t, credential, "read_session", map[string]any{"session_id": caller, "session": session, "view": "history"}),
+			c.tool(t, credential, "search_workspace", map[string]any{"session_id": caller, "query": "private"}))
+	}
+	for range 2 {
+		for _, session := range []string{c.child, c.opener} {
+			require.NotContains(t, seen(matePB, mate, session), "private ")
+			require.Contains(t, seen(c.token, c.here, session), "private prompt")
+		}
+		require.Equal(t, "", c.say("done", "private report", nil))
+	}
+	n, err := c.app.CountRecords("items", dbx.HashExp{"kind": "handoff"})
+	require.NoError(t, err)
+	require.Zero(t, n)
+}

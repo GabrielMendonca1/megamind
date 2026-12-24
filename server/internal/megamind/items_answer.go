@@ -353,8 +353,9 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 		return nil, failure
 	}
 	item := omniRequestItem(s.app, request, s.user.Id)
-	// Finishing a peer request records a handoff for the humans.
-	if (status == "done" || status == "failed") && result != "" && end.by == "" {
+	// Finishing a peer request records a handoff for the humans. The whole
+	// company can read one: not what a session answers whoever opened it.
+	if (status == "done" || status == "failed") && result != "" && !isSessionTask(request) {
 		if handoff, f := omniCreateHandoff(s, agent, result, agent.GetString("branch"), omniStringList(agent, "paths")); f == nil {
 			item["handoff_id"] = handoff.Id
 		}
