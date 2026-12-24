@@ -8,14 +8,14 @@ Three things stay separate:
 1. **The server** (`server/`): accounts, login, members, invites, messages,
    sessions, projects, the MCP endpoints.
 2. **`mm`** (`node/`): the program on each computer. It signs in to a server by
-   its address: `mm login https://megamind.acme.com`.
+   its address: `mm login https://megamind.acme.com`. Another address adds that
+   server's companies to the same account.
 3. **Our website** (`website/`): marketing, guide, Desktop downloads. Static
    files. The product never needs it.
 
 mm updates from the project's GitHub releases (`docs/mm-releases.md`).
 
-Not done yet, on purpose: one computer signed in to several servers at once (mm
-keeps one address); simplifying `mm`; Space roles.
+Not done yet, on purpose: simplifying `mm`; Space roles.
 
 ## Shape
 
