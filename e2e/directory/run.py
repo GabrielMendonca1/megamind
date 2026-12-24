@@ -180,6 +180,7 @@ class GitHub(BaseHTTPRequestHandler):
 
 class Harness:
     overlay = {}  # more build-only replacements, {source file: file}
+    server_exe = 'megamind'
 
     def __init__(self, work, stack):
         self.work = work
@@ -266,9 +267,9 @@ func init() {
         self.stack.callback(stop)
         return proc
 
-    def proxy(self, name):
-        addr = f'127.0.0.1:{port()}'
-        proc = self.start(f'{name}-tls', 'proxy', (self.cert, self.key, addr), pipe=True)
+    def proxy(self, name, addr=None, listen=None):
+        addr = addr or f'127.0.0.1:{port()}'
+        proc = self.start(f'{name}-tls', 'proxy', (self.cert, self.key, addr) + ((listen,) if listen else ()), pipe=True)
         origin = proc.stdout.readline().strip()
         require(origin.startswith('https://127.0.0.1:'), f'{name}: TLS ingress failed')
         return origin, addr
@@ -295,7 +296,7 @@ func init() {
         self.start_server()
 
     def start_server(self):
-        self.start('megamind', 'megamind', ('serve',), self.server_env)
+        self.start('megamind', self.server_exe, ('serve',), self.server_env)
         self.ready('megamind', self.site + '/api/health')
 
     def stop_server(self):
@@ -305,7 +306,7 @@ func init() {
 
     def megamind(self, *args):
         """The operator's command line, next to the running server."""
-        return self.run(self.work / 'megamind', *args, cfg=self.server_env | {'MM_E2E_CA': str(self.cert)}).decode()
+        return self.run(self.work / self.server_exe, *args, cfg=self.server_env | {'MM_E2E_CA': str(self.cert)}).decode()
 
     def add_company(self, slug, owner=FOUNDER, name=None):
         out = self.megamind('company', 'add', slug, '--name', name or slug, '--owner', owner)

@@ -1,4 +1,5 @@
-// Local TLS ingress. ReverseProxy flushes SSE as it arrives.
+// Local TLS ingress: certificate, key, upstream and, for an address that must
+// stay, where to listen. ReverseProxy flushes SSE as it arrives.
 package main
 
 import (
@@ -17,7 +18,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	listen := "127.0.0.1:0"
+	if len(os.Args) > 4 {
+		listen = os.Args[4]
+	}
+	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		log.Fatal(err)
 	}

@@ -92,8 +92,10 @@ class Person:
     def mm(self, *args):
         return self.h.run(self.bin, *args, cfg=self.env).decode()
 
-    def login_mm(self, address=None):
-        address = [self.h.site] if address is None else [address] if address else []
+    def login_mm(self, address=None, h=None, browser=None):
+        """h and browser: another server and the person's browser there."""
+        h, browser = h or self.h, browser or self.browser
+        address = [h.site] if address is None else [address] if address else []
         proc = subprocess.Popen([str(self.bin), 'login', '--no-browser', *address], env=base.ENV | self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -102,11 +104,12 @@ class Person:
                 line = proc.stdout.readline()
                 require(line, f'{self.name}: mm login printed no URL')
                 url = line.strip()
-            _, headers, _ = self.h.desktop_consent(self.browser, url)
+            _, headers, _ = h.desktop_consent(browser, url)
             with base.build_opener(base.ProxyHandler({})).open(headers['Location'], timeout=5) as reply:
                 require(reply.status == 200, 'mm loopback refused the callback')
-            _, err = proc.communicate(timeout=30)
+            out, err = proc.communicate(timeout=30)
             require(proc.returncode == 0, f'{self.name}: mm login failed: {err.strip()}')
+            return out
         finally:
             if proc.poll() is None:
                 proc.kill()
