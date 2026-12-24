@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
@@ -265,41 +264,8 @@ var errSwitch = errors.New("agent account switch not confirmed")
 // Let the Agent own its profile locks and CLI mirrors. Never pass a user supplied
 // path or shell fragment. Require proof in both profile files before success.
 func Switch(ctx context.Context, id, name string) error {
-	if (id != "anthropic" && id != "openai-codex") || !validLabel(name) {
+	if id != "anthropic" && id != "openai-codex" {
 		return errSwitch
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	dir, err := profile(home)
-	if err != nil {
-		return err
-	}
-	p, err := loadProfile(dir)
-	if err != nil || p.unsaved(id) || p.drift(id) || p.Accounts[id][name].Access == "" {
-		return errSwitch
-	}
-	line, _ := json.Marshal(map[string]string{"type": "prompt", "message": "/accounts use " + id + " " + name})
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `& (Join-Path $HOME '.local\bin\agent.cmd') --mode rpc --no-session; exit $LASTEXITCODE`)
-	} else {
-		bin := filepath.Join(home, ".local", "bin", "agent")
-		if _, err := os.Stat(bin); os.IsNotExist(err) {
-			bin = "agent"
-		}
-		cmd = exec.CommandContext(ctx, bin, "--mode", "rpc", "--no-session")
-	}
-	cmd.Dir = home
-	cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+dir)
-	cmd.Stdin = strings.NewReader(string(line) + "\n")
-	if cmd.Run() != nil {
-		return errSwitch
-	}
-	after, err := loadProfile(dir)
-	if err != nil || after.Active[id] != name || after.Slots[id].Access == "" || after.drift(id) {
-		return errSwitch
-	}
-	return nil
+	return Manage(ctx, Change{Action: "use", Provider: id, Name: name})
 }
