@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -42,7 +43,7 @@ func TestLocalStartAnyFolder(t *testing.T) {
 			break
 		}
 	}
-	if l.Company != "" || !l.Operator || l.OriginSession != from || l.Input != "hi" {
+	if l.Company != "" || !l.Operator || l.OriginSession != from || !strings.HasSuffix(l.Input, "\n\nhi") || !strings.Contains(l.Input, "id "+l.Task) {
 		t.Fatalf("launch %+v", l)
 	}
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: l.CommandID, Origin: from}); err != nil {

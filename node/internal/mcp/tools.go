@@ -273,6 +273,16 @@ func (t *turn) run(ctx context.Context) Reply {
 		return t.company(ctx, firstMatch)
 	case "search_workspace", "list_projects", "list_spaces":
 		return t.company(ctx, fanOut)
+	case "reply_request":
+		if id := t.arg("id"); localMessageID.MatchString(id) {
+			return t.reportTask(ctx, id)
+		}
+		// Listed for this computer's tasks even when no company offers it to
+		// this device (read-only role): then a company id goes nowhere.
+		if !t.v.hub["reply_request"] {
+			return toolError("not_available", "Here reply_request answers only a task from start_session.", object{"hint": "Answer a message with send_message and reply_to."})
+		}
+		return t.company(ctx, firstMatch)
 	case "delegate_task":
 		return t.company(ctx, addressed)
 	}
@@ -587,8 +597,33 @@ func stringsToAny(list []string) []any {
 	return out
 }
 
+// reportTask answers a task another session on this computer gave this one
+// with start_session.
+func (t *turn) reportTask(ctx context.Context, id string) Reply {
+	outcome := t.arg("status")
+	switch outcome {
+	case "declined":
+		outcome = "failed"
+	case "cancelled":
+		return invalid("status", "Only the session that gave the task can end it.", "done or failed", "Use stop_session to stop a session you started.")
+	}
+	if (outcome == "done" || outcome == "failed") && strings.TrimSpace(t.arg("result")) == "" {
+		return invalid("result", "done and failed need a result.", "the answer or the reason", "Add result.")
+	}
+	_, err := t.s.Local.do(ctx, http.MethodPost, sessionPath(t.me.ID)+"/result", raw(object{"task_id": id, "outcome": outcome, "text": t.arg("result")}), "")
+	var failure *localError
+	if errors.As(err, &failure) && failure.Code == "not_found" {
+		return toolError("not_found", "You have no task "+id+".", object{"hint": "Answer a message with send_message and reply_to."})
+	}
+	if err != nil {
+		return localFailure(err)
+	}
+	return t.answer(object{"id": id, "status": t.arg("status")})
+}
+
 // waitLocal waits for answers to local messages (an inbox item replying to
-// the id) and for local sessions to finish their turn (idle or done).
+// the id), for the tasks this session gave with start_session (by task or
+// session id) and for other local sessions to finish their turn.
 func (t *turn) waitLocal(ctx context.Context, ids []string, timeout time.Duration) ([]any, []string) {
 	deadline := time.Now().Add(timeout)
 	var ready []any
@@ -604,11 +639,32 @@ func (t *turn) waitLocal(ctx context.Context, ids []string, timeout time.Duratio
 				}
 			}
 		}
+		working := map[string]bool{}
+		if b, err := t.s.Local.do(ctx, http.MethodGet, sessionPath(t.me.ID)+"/tasks", nil, ""); err == nil {
+			var p struct{ Items []object }
+			_ = json.Unmarshal(b, &p)
+			for _, task := range p.Items {
+				state, _ := task["state"].(string)
+				endedBy, _ := task["ended_by"].(string)
+				for _, key := range []string{"task_id", "session_id"} {
+					id, _ := task[key].(string)
+					if !slices.Contains(left, id) {
+						continue
+					}
+					if endedBy == "" {
+						working[id] = true
+						continue
+					}
+					ready = append(ready, object{"id": id, "state": state, "ended_by": endedBy, "task": task})
+					left = slices.DeleteFunc(left, func(v string) bool { return v == id })
+				}
+			}
+		}
 		if list, err := t.s.localSessions(ctx, t.me.ID); err == nil {
 			for _, it := range list {
 				id, _ := it["session_id"].(string)
 				activity, _ := it["activity"].(string)
-				if slices.Contains(left, id) && (activity == "idle" || activity == "done") {
+				if slices.Contains(left, id) && !working[id] && (activity == "idle" || activity == "done") {
 					ready = append(ready, object{"id": id, "state": activity, "session": it})
 					left = slices.DeleteFunc(left, func(v string) bool { return v == id })
 				}

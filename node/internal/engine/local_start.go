@@ -31,13 +31,18 @@ type LocalStart struct {
 	Title    string        `json:"title,omitempty"`
 	Worktree *WorktreeArgs `json:"worktree,omitempty"`
 	WaitS    *int          `json:"wait_s,omitempty"`
+	// message: Prompt is a message for an ended session, not a task.
+	message bool
 }
 
 type LocalStarted struct {
-	CommandID string             `json:"command_id"`
-	State     string             `json:"state"` // started or launched
-	Cwd       string             `json:"cwd"`
-	Session   *LocalStartSession `json:"session,omitempty"`
+	CommandID string `json:"command_id"`
+	// Task is the id of the prompt's task: wait_for takes it, and the result
+	// comes back in reply to it (session_results.go).
+	Task    string             `json:"task_id,omitempty"`
+	State   string             `json:"state"` // started or launched
+	Cwd     string             `json:"cwd"`
+	Session *LocalStartSession `json:"session,omitempty"`
 }
 
 type LocalStartSession struct {
@@ -67,7 +72,8 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 		wait = *in.WaitS
 	}
 	// The caller must be a live session of this daemon (and so of this account).
-	if _, err := e.findSession(ctx, in.From); err != nil {
+	from, err := e.findSession(ctx, in.From)
+	if err != nil {
 		return LocalStarted{}, err
 	}
 	if !filepath.IsAbs(in.Cwd) {
@@ -98,15 +104,22 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 	if company != "" {
 		config = e.files.ConfigPath(account, company)
 	}
+	task := ""
+	if !in.message && strings.TrimSpace(in.Prompt) != "" {
+		if task, err = e.trackTask(id, account, from); err != nil {
+			return LocalStarted{}, err
+		}
+	}
 	e.rememberSessionLaunch(account, company, id, OpenArgs{Cwd: cwd, Prompt: in.Prompt, Title: in.Title, OriginSession: in.From}, e.opt.Now().Add(10*time.Minute))
 	started := e.opt.Now()
-	handle, err := e.launchAgent(ctx, Launch{CommandID: id, Cwd: cwd, ConfigPath: config, Company: company, Account: account, Operator: true, OriginSession: in.From, Input: in.Prompt, Title: in.Title})
+	handle, err := e.launchAgent(ctx, Launch{CommandID: id, Cwd: cwd, ConfigPath: config, Company: company, Account: account, Operator: true, OriginSession: in.From, Input: in.Prompt, Title: in.Title, Task: task})
 	if err != nil {
+		e.dropTask(task)
 		e.logf("mm: local session_start: %v", err)
 		return LocalStarted{}, &LocalStartError{Code: "execution_failed"}
 	}
 	e.Bus.Publish("agent_launched", map[string]string{"id": id, "company": company, "cwd": cwd, "terminal_handle": handle})
-	out := LocalStarted{CommandID: id, State: "launched", Cwd: cwd}
+	out := LocalStarted{CommandID: id, Task: task, State: "launched", Cwd: cwd}
 	deadline := time.NewTimer(time.Duration(wait) * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(200 * time.Millisecond)
