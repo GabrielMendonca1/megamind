@@ -79,7 +79,13 @@ func Run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Added %s. Select it in Projects → Agent accounts to switch.\n", name)
+	// The first login of a provider is the one to use; with another in use, the person chooses.
+	if p, err := loadProfile(dir); err == nil && p.Active[provider] == "" && !p.unsaved(provider) &&
+		Manage(ctx, Change{Action: "use", Provider: provider, Name: name}) == nil {
+		fmt.Fprintf(out, "Added %s. The Agent uses it from the next message.\n", name)
+		return nil
+	}
+	fmt.Fprintf(out, "Added %s. To use it: Megamind → Settings → Providers.\n", name)
 	return nil
 }
 

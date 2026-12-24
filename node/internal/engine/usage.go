@@ -36,3 +36,13 @@ func (e *Engine) AgentProviders(account string) ([]agentlogin.LinkedProvider, er
 	}
 	return providers, err
 }
+
+// ManageAgent changes one of the Agent's saved logins on this computer.
+func (e *Engine) ManageAgent(ctx context.Context, account string, change agentlogin.Change) error {
+	e.op.Lock()
+	defer e.op.Unlock()
+	if e.checkWriteAccountLocked(account) != nil {
+		return ErrAccountChanged
+	}
+	return agentlogin.Manage(ctx, change)
+}
