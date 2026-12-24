@@ -80,6 +80,9 @@ func omniV8SessionItem(app core.App, r *core.Record, now time.Time, mine, detail
 func omniV8Listable(r *core.Record) bool { return !omniChatIsDesktop(r) && !omniImplicit(r) }
 
 func omniV8RequestTo(app core.App, r *core.Record) string {
+	if r.GetString("place") == boardPlace {
+		return boardPlace
+	}
 	kind, value := itemAddress(r)
 	switch kind {
 	case "actor":
@@ -212,6 +215,9 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 		return nil, omniFail("upstream_unavailable")
 	}
 	for _, r := range outbox {
+		if r.GetString("place") == boardPlace && !boardSees(s.app, r, s.user.Id) {
+			continue
+		}
 		item := map[string]any{"id": r.Id, "to": omniV8RequestTo(s.app, r), "title": r.GetString("title"), "state": itemWireState(itemAsk, r.GetString("state"))}
 		if res := r.GetString("result"); res != "" {
 			item["result"] = omniV8Trunc(res, 200)
@@ -228,6 +234,9 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 		"sessions":    sessions,
 		"inbox":       map[string]any{"unread": unread, "asks_for_me": asks},
 		"delegations": delegations,
+	}
+	if out["board"], err = boardCounts(s.app, s.user.Id); err != nil {
+		return nil, omniFail("upstream_unavailable")
 	}
 	if claims := omniClaimsOf(s.app, "from_person = {:v}", s.user.Id, now, s.user.Id); len(claims) > 0 {
 		out["claims"] = claims
@@ -440,6 +449,9 @@ func omniV8Inbox(s omniScope, a map[string]any) (any, *omniFailure) {
 // ------------------------------------------------------------ send/reply
 
 func omniV8Send(s omniScope, a map[string]any) (any, *omniFailure) {
+	if boardAddress(omniArgString(a, "to")) || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
+		return boardToolMessage(s, a)
+	}
 	session, f := omniCallerSession(s, a)
 	if f != nil {
 		return nil, f
@@ -619,6 +631,9 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 			return omniV8RequestState(s.app, r, s.user.Id), nil
 		}
 	}
+	if boardAddress(omniArgString(a, "to")) {
+		return boardToolDelegate(s, a)
+	}
 	to, project, f := omniV8Recipient(s, "to", omniArgString(a, "to"))
 	if f != nil {
 		return nil, f
@@ -704,6 +719,14 @@ type omniAwaitTarget struct {
 	id, kind string
 }
 
+// omniAwaitable: an ask of the caller, or a board task they may see.
+func omniAwaitable(s omniScope, r *core.Record) bool {
+	if r.GetString("place") == boardPlace {
+		return boardSees(s.app, r, s.user.Id)
+	}
+	return r.GetString("from_person") == s.user.Id || r.GetString("to_person") == s.user.Id
+}
+
 func omniV8Await(s omniScope, a map[string]any) (any, *omniFailure) {
 	after := time.Now()
 	ids := omniArgStrings(a, "ids")
@@ -714,7 +737,7 @@ func omniV8Await(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	targets := []omniAwaitTarget{}
 	for _, id := range ids {
-		if r, err := itemFindKind(s.app, id, itemAsk); err == nil && (r.GetString("from_person") == s.user.Id || r.GetString("to_person") == s.user.Id) {
+		if r, err := itemFindKind(s.app, id, itemAsk); err == nil && omniAwaitable(s, r) {
 			targets = append(targets, omniAwaitTarget{id, "request"})
 			continue
 		}
@@ -813,7 +836,7 @@ func omniV8AwaitState(s omniScope, t omniAwaitTarget) (map[string]any, bool) {
 	}
 	if t.kind == "request" {
 		r, err := itemFindKind(s.app, t.id, itemAsk)
-		if err != nil {
+		if err != nil || !omniAwaitable(s, r) {
 			return map[string]any{"id": t.id, "state": "gone"}, true
 		}
 		item := omniV8RequestState(s.app, r, s.user.Id)
@@ -1325,7 +1348,7 @@ func omniV8Search(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	if in == "all" || in == "tasks" {
 		params := dbx.Params{"u": me}
-		list := ids("items", []string{"title", "body", "result"}, "kind = 'ask' AND (from_person = {:u} OR to_person = {:u})", params)
+		list := ids("items", []string{"title", "body", "result"}, "kind = 'ask' AND CASE WHEN place = 'board' THEN "+boardSeesSQL("project", "u")+" ELSE from_person = {:u} OR to_person = {:u} END", params)
 		p2 := dbx.Params{}
 		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
 			add("task", r.Id, r.GetDateTime("created").Time(), r.GetString("title")+" — "+r.GetString("body")+" "+r.GetString("result"), r.GetString("project"), itemDataString(r, "from_name"))
@@ -1345,10 +1368,14 @@ func omniV8Search(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	if in == "all" || in == "board" {
 		params := dbx.Params{"u": me}
-		list := ids("items", []string{"body"}, "kind = 'note' AND (project = '' OR project NOT IN ("+hidePrivateRooms+"))", params)
+		list := ids("items", []string{"title", "body"}, "kind = 'note' AND (project = '' OR project NOT IN ("+hidePrivateRooms+"))", params)
 		p2 := dbx.Params{}
 		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
-			add("board:"+itemDataString(r, "note"), r.Id, r.GetDateTime("created").Time(), r.GetString("body"), r.GetString("project"), itemDataString(r, "from_name"))
+			text := r.GetString("body")
+			if title := r.GetString("title"); title != "" {
+				text = title + " — " + text
+			}
+			add("board:"+itemDataString(r, "note"), r.Id, r.GetDateTime("created").Time(), text, r.GetString("project"), itemDataString(r, "from_name"))
 		}); f != nil {
 			return nil, f
 		}

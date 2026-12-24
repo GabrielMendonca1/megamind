@@ -211,14 +211,16 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 	}
 
 	type historySource struct{ filter, field, kind string }
+	// Not the board tasks of a project the viewer does not see.
+	board := " AND (place != 'board' OR " + boardSeesSQL("project", "u") + ")"
 	// A task given with start_session is the prompt and the last words of a
 	// session: like its transcript, its owner's alone.
 	const ask = "kind = 'ask' AND (client_id NOT LIKE 'open:%' OR from_person = {:u}) AND "
 	sources := []historySource{
 		{"kind = 'handoff' AND from_session = {:s}", "created", "handoff"},
-		{ask + "from_session = {:s}", "created", "ask"},
+		{ask + "from_session = {:s}" + board, "created", "ask"},
 		{ask + "to_session = {:s}", "created", "asked"},
-		{ask + "assignee = {:s}", "updated", "reply"},
+		{ask + "assignee = {:s}" + board, "updated", "reply"},
 		{"kind = 'message' AND place != '' AND from_session = {:s} AND (place = {:group} OR instr(place, {:dm}) > 0)", "created", "chat"},
 	}
 	// Direct traffic is not part of a colleague's presence projection. Keep

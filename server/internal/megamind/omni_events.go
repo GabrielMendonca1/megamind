@@ -26,6 +26,8 @@ const (
 type omniEvent struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
+	// Project of a changed board post ("" is the whole company).
+	Project *string `json:"project,omitempty"`
 }
 type omniEventSubscription struct {
 	personChat bool
@@ -269,7 +271,11 @@ func (b *omniEvents) stream(e *core.RequestEvent) error {
 				if h.Hint == "" {
 					continue
 				}
-				payload, _ := json.Marshal(omniEvent{Kind: h.Hint, ID: h.Item})
+				event := omniEvent{Kind: h.Hint, ID: h.Item}
+				if h.Hint == "board" {
+					event.Project = &h.Project
+				}
+				payload, _ := json.Marshal(event)
 				if _, err := fmt.Fprintf(e.Response, "event: %s\ndata: %s\n\n", h.Hint, payload); err != nil {
 					return nil
 				}

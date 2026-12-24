@@ -325,7 +325,7 @@ func inboxMessage(app core.App, r *core.Record, session, owner string) map[strin
 		from = ""
 	}
 	item := omniWithSender(map[string]any{"id": r.Id, "kind": "message",
-		"from": omniFrom("agent", omniHandleOfSession(app, r.GetString("from_session")), itemDataString(r, "from_label"), from, r.GetString("project")),
+		"from": omniFrom(omniOr(itemDataString(r, "author_kind"), "agent"), omniHandleOfSession(app, r.GetString("from_session")), itemDataString(r, "from_label"), from, r.GetString("project")),
 		"to":   session, "body": r.GetString("body"), "created_at": omniStamp(r.GetDateTime("created").Time()), "reply_ref": "direct:" + r.Id},
 		r.GetString("from_person"), r.GetString("via"))
 	return omniDirectAttachmentItems(item, r)

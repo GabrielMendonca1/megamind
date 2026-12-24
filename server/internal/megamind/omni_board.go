@@ -50,7 +50,7 @@ func omniBoardItem(app core.App, r *core.Record, now time.Time) map[string]any {
 
 // omniBoardEntries is the newest page of one project's board.
 func omniBoardEntries(app core.App, project string, limit int, now time.Time) []map[string]any {
-	rs, err := app.FindRecordsByFilter(omniItems, "kind = 'note' && project = {:p}", "-created,-id", limit, 0, dbx.Params{"p": project})
+	rs, err := app.FindRecordsByFilter(omniItems, "kind = 'note' && project = {:p} && thread = ''", "-created,-id", limit, 0, dbx.Params{"p": project})
 	out := []map[string]any{}
 	if err != nil {
 		return out
@@ -132,7 +132,7 @@ func omniV8Task(s omniScope, a map[string]any) (any, *omniFailure) {
 		if f != nil {
 			return nil, f
 		}
-		omniBoardPublish(s, project)
+		boardChanged(s.app, r)
 		return map[string]any{"entry": omniBoardItem(s.app, r, now)}, nil
 	case "done":
 		text := omniArgString(a, "text")
@@ -147,7 +147,7 @@ func omniV8Task(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, f
 		}
 		released := omniReleaseClaims(s, session, task, now)
-		omniBoardPublish(s, project)
+		boardChanged(s.app, r)
 		return map[string]any{"entry": omniBoardItem(s.app, r, now), "released": released}, nil
 	}
 	return nil, omniFail("invalid_request")
@@ -158,18 +158,4 @@ func omniBoardVia(s omniScope) string {
 		return "person"
 	}
 	return "agent"
-}
-
-// omniBoardPublish wakes the project's people on a board change; clients
-// that do not know the event ignore it.
-func omniBoardPublish(s omniScope, project string) {
-	devices := []string{}
-	rs, err := s.app.FindRecordsByFilter("mm_agents", "project = {:p} && closed = false && last_seen >= {:since}", "", 100, 0,
-		dbx.Params{"p": project, "since": omniDate(time.Now().Add(-omniActiveWindow))})
-	if err == nil {
-		for _, r := range rs {
-			devices = append(devices, "d:"+r.GetString("device"))
-		}
-	}
-	omniHint(s.app, "board", project, devices...)
 }

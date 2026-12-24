@@ -407,3 +407,6 @@ func SessionTaskSweepForTest(app core.App) { sessionTaskSweep(app, time.Now()) }
 
 // SessionTaskSweepSQL is what that sweep reads.
 const SessionTaskSweepSQL = sessionTaskSweepSQL
+
+// BoardSweepForTest runs the minute sweep of the company board once.
+func BoardSweepForTest(app core.App) { boardSweep(app) }

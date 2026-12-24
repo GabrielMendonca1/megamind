@@ -500,6 +500,9 @@ func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any
 		"updated_at":         omniStamp(r.GetDateTime("updated").Time()),
 		"expires_at":         omniStamp(r.GetDateTime("expires_at").Time()),
 	}, r.GetString("from_person"), r.GetString("via"))
+	if r.GetString("place") == boardPlace {
+		item["to"], item["to_kind"] = boardPlace, "board"
+	}
 	owner, via := itemDataString(r, "result_owner_id"), itemDataString(r, "result_via")
 	if result != "" && omniKnownSender(owner, via) {
 		item["result_owner_id"], item["result_via"] = owner, via

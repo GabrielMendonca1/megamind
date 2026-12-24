@@ -36,7 +36,7 @@ func omniRehome(app core.App, owner string, now time.Time) {
 		Title   string `db:"title"`
 	}
 	err := app.DB().NewQuery(`SELECT m.id AS id, m.to_session AS session, m.title AS title FROM items m JOIN mm_agents d ON d.session_id = m.to_session
- WHERE m.kind IN ('message','ask') AND m.place = '' AND ` + itemUnreadSQL("m") + ` AND m.expires_at > {:now} AND json_extract(m.data, '$.steer_mode') IS NULL
+ WHERE m.kind IN ('message','ask') AND m.place = '' AND ` + itemUnreadSQL("m") + ` AND m.expires_at > {:now} AND json_extract(m.data, '$.steer_mode') IS NULL AND json_extract(m.data, '$.board') IS NULL
   AND (m.kind != 'ask' OR m.state IN ('open','accepted')) AND d.harness != 'desktop'
   AND (CASE WHEN json_extract(m.data, '$.update') IS NOT NULL THEN m.created > {:recent} AND d.last_seen < {:cutoff} AND d.harness != 'mcp'
    ELSE d.last_seen < {:cutoff} OR d.harness = 'mcp' END)` + ownerFilter + ` LIMIT 500`).Bind(p).All(&rows)
@@ -134,7 +134,9 @@ func omniDeliveryRulesBind(app core.App) {
 // waits up to omniPersonMaxHold for a session, then expires too.
 func omniExpireRequests(app core.App, now time.Time) {
 	var ids []string
-	err := app.DB().NewQuery(`SELECT id FROM items WHERE kind = 'ask' AND state IN ('open','accepted','in_progress') AND (
+	// A board task expires only while nobody has it; its taker's silence opens
+	// it again (boardSweep).
+	err := app.DB().NewQuery(`SELECT id FROM items WHERE kind = 'ask' AND state IN ('open','accepted','in_progress') AND NOT (place = 'board' AND state != 'open') AND (
   (expires_at <= {:now} AND NOT (` + itemPersonAddressed("items") + ` AND state IN ('open','accepted') AND ` + itemUnreadSQL("items") + `))
   OR (created <= {:cutoff} AND ` + itemPersonAddressed("items") + ` AND state IN ('open','accepted') AND ` + itemUnreadSQL("items") + `))
  ORDER BY expires_at LIMIT 200`).Bind(dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))}).Column(&ids)
@@ -154,6 +156,9 @@ func omniExpireRequests(app core.App, now time.Time) {
 			}
 			pending := omniPendingPersonRequest(r) && !itemRead(tx, r)
 			aged := pending && omniPersonHoldElapsed(r, now)
+			if boardTaken(r) && r.GetString("place") == boardPlace {
+				return nil
+			}
 			if !aged && (pending || itemTerminal(r.GetString("state")) || r.GetDateTime("expires_at").Time().After(now)) {
 				return nil
 			}
@@ -164,6 +169,10 @@ func omniExpireRequests(app core.App, now time.Time) {
 			itemSetData(r, "ended_by", nil)
 			if aged {
 				r.Set("expires_at", now)
+			}
+			if r.GetString("place") == boardPlace {
+				boardExpire(r)
+				defer boardChanged(tx, r)
 			}
 			if f := itemAnsweredWith(tx, r, omniRequestHandler{keepPending: true}, nil); f != nil {
 				return f
@@ -218,9 +227,11 @@ func omniExpire(app core.App) {
 	if _, err := app.DB().NewQuery(`DELETE FROM items WHERE ` + over + ` AND (attachments IS NULL OR attachments = '' OR attachments = '[]')`).Bind(p).Execute(); err != nil {
 		app.Logger().Warn("omni expiry delete failed", "collection", omniItems, "error", err)
 	}
-	// An ask keeps its history and state; its files go with its deadline.
+	// An ask keeps its history and state; its files go with its deadline. Those
+	// of the board stay while the task does, or while the thread moves.
 	var asks []*core.Record
-	if err := app.RecordQuery(omniItems).Where(dbx.NewExp("kind = 'ask' AND json_array_length(attachments) > 0 AND ((expires_at <= {:now} AND state NOT IN ('open','accepted')) OR created <= {:cutoff})", p)).Limit(int64(omniChatExpireBatch)).All(&asks); err == nil {
+	if err := app.RecordQuery(omniItems).Where(dbx.NewExp(`json_array_length(attachments) > 0 AND CASE WHEN place = 'board' THEN state NOT IN ('open','accepted','in_progress') AND updated <= {:cutoff}
+  ELSE kind = 'ask' AND ((expires_at <= {:now} AND state NOT IN ('open','accepted')) OR created <= {:cutoff}) END`, p)).Limit(int64(omniChatExpireBatch)).All(&asks); err == nil {
 		for _, r := range asks {
 			r.Set("attachments", nil)
 			r.Set("attachments_meta", nil)

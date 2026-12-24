@@ -49,8 +49,8 @@ const omniMessageBodyLimit = 8 << 10
 
 var omniHarnesses = []string{"pi", "claude-code", "codex", "desktop", "gemini", "antigravity", "muse"}
 
-var omniStatuses = map[string]int{"not_a_member": 403, "invalid_request": 400, "no_active_session": 409, "unauthenticated": 401, "forbidden": 403, "not_found": 404, "conflict": 409, "rate_limited": 429, "upstream_failure": 502, "upstream_unavailable": 503, "secret_detected": 400, "not_your_session": 403, "no_desktop_online": 409, "harness_unsupported": 400, "unsupported_feature": 400, "scope_missing": 403, "area_claimed": 409, "claim_stale": 409, "unknown_tool": 400, "unknown_session": 404, "space_forbidden": 403, "space_locked": 409, "space_required": 409, githubNotConnected: 409, githubOrgMismatch: 409, githubTokenExpired: 409}
-var omniMessages = map[string]string{"not_a_member": "An active membership is required.", "invalid_request": "Invalid request.", "unauthenticated": "Authentication required.", "forbidden": "Not permitted.", "not_found": "Not found.", "conflict": "The record has changed.", "rate_limited": "Too many requests.", "upstream_failure": "Invalid upstream response.", "upstream_unavailable": "Upstream unavailable.", "secret_detected": "Unsafe content.", "not_your_session": "That session belongs to someone else.", "no_desktop_online": "None of your desktops is online.", "harness_unsupported": "This session's harness does not support that.", "unsupported_feature": "This desktop does not support the requested feature.", "scope_missing": "This connector's grant does not cover that.", "area_claimed": "Another session holds an exclusive claim on that area.", "claim_stale": "That claim is stale.", "unknown_tool": "Unknown tool.", "unknown_session": "No session of yours matches.", "space_forbidden": "This session cannot be linked to that Space.", "space_locked": "This session is already linked to another Space; start a new session.", "space_required": "This session is not linked to a Space.", githubNotConnected: "GitHub is not connected.", githubOrgMismatch: "The GitHub organization does not match.", githubTokenExpired: "The GitHub installation token is missing or expired."}
+var omniStatuses = map[string]int{"not_a_member": 403, "invalid_request": 400, "no_active_session": 409, "unauthenticated": 401, "forbidden": 403, "not_found": 404, "conflict": 409, "rate_limited": 429, "upstream_failure": 502, "upstream_unavailable": 503, "secret_detected": 400, "not_your_session": 403, "no_desktop_online": 409, "harness_unsupported": 400, "unsupported_feature": 400, "scope_missing": 403, "area_claimed": 409, "claim_stale": 409, "already_taken": 409, "unknown_tool": 400, "unknown_session": 404, "space_forbidden": 403, "space_locked": 409, "space_required": 409, githubNotConnected: 409, githubOrgMismatch: 409, githubTokenExpired: 409}
+var omniMessages = map[string]string{"not_a_member": "An active membership is required.", "invalid_request": "Invalid request.", "unauthenticated": "Authentication required.", "forbidden": "Not permitted.", "not_found": "Not found.", "conflict": "The record has changed.", "rate_limited": "Too many requests.", "upstream_failure": "Invalid upstream response.", "upstream_unavailable": "Upstream unavailable.", "secret_detected": "Unsafe content.", "not_your_session": "That session belongs to someone else.", "no_desktop_online": "None of your desktops is online.", "harness_unsupported": "This session's harness does not support that.", "unsupported_feature": "This desktop does not support the requested feature.", "scope_missing": "This connector's grant does not cover that.", "area_claimed": "Another session holds an exclusive claim on that area.", "claim_stale": "That claim is stale.", "already_taken": "Somebody else has this task.", "unknown_tool": "Unknown tool.", "unknown_session": "No session of yours matches.", "space_forbidden": "This session cannot be linked to that Space.", "space_locked": "This session is already linked to another Space; start a new session.", "space_required": "This session is not linked to a Space.", githubNotConnected: "GitHub is not connected.", githubOrgMismatch: "The GitHub organization does not match.", githubTokenExpired: "The GitHub installation token is missing or expired."}
 
 type omniFailure struct {
 	Code    string `json:"code"`
@@ -65,6 +65,8 @@ type omniFailure struct {
 	Expected   string `json:"expected,omitempty"`
 	Hint       string `json:"hint,omitempty"`
 	Candidates any    `json:"candidates,omitempty"`
+	// TakenBy is who has the board task (already_taken).
+	TakenBy any `json:"taken_by,omitempty"`
 	// commit: the refusal itself changed the records (an ask found expired, an
 	// upload thrown away), and that must stay.
 	commit bool
@@ -620,6 +622,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	g.POST("/me/requests/{id}/reply", omniUserRequestReply)
 	g.POST("/chat", omniChatPostRoute)
 	registerPersonRoutes(g.Group("/person"))
+	registerCompanyBoard(se.App, g)
 	g.GET("/chat/channels", omniChatChannelsRoute)
 	g.GET("/me/mentions", omniChatMentionsRoute)
 	g.GET("/sessions/{session_id}/history", omniSessionHistoryRoute)

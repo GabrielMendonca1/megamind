@@ -27,7 +27,7 @@ type itemEvent struct {
 	Session  string
 	Place    string
 	Audience []string
-	Hint     string // the push kind (message, request, request_update, chat, control, command, person_chat, priority)
+	Hint     string // the push kind (message, request, request_update, chat, control, command, person_chat, priority, board)
 	Data     map[string]any
 }
 
@@ -142,6 +142,8 @@ type eventHint struct {
 	Seq  int64  `db:"seq"`
 	Item string `db:"item"`
 	Hint string `db:"hint"`
+	// Project of a board hint.
+	Project string `db:"project"`
 }
 
 // eventHints lists the push hints after seq for a device stream (and the
@@ -152,7 +154,7 @@ func eventHints(app core.App, after int64, device, person string, limit int) ([]
 	if person != "" {
 		filter += ` OR instr(audience, {:c}) > 0 OR instr(audience, ' c:* ') > 0`
 	}
-	err := app.DB().NewQuery(`SELECT seq, item, COALESCE(json_extract(data,'$.hint'),'') AS hint FROM events
+	err := app.DB().NewQuery(`SELECT seq, item, COALESCE(json_extract(data,'$.hint'),'') AS hint, COALESCE(json_extract(data,'$.project'),'') AS project FROM events
  WHERE seq > {:after} AND (` + filter + `) ORDER BY seq LIMIT {:limit}`).
 		Bind(dbx.Params{"after": after, "d": " d:" + device + " ", "c": " c:" + person + " ", "limit": limit}).All(&rows)
 	return rows, err
