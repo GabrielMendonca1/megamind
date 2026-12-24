@@ -129,6 +129,9 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 
 	people := []map[string]any{}
 	for _, user := range directory {
+		if memberCheck(s.app, user.Id) != nil {
+			continue // left the company
+		}
 		name := omniOwnerName(user)
 		if name == "" {
 			name = handles[user.Id]

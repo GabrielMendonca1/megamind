@@ -441,7 +441,7 @@ var failureTexts = map[string]string{
 	"space_required":       "A sessão não está ligada a um space.",
 	"space_forbidden":      "A sessão não pode participar deste space.",
 	"space_locked":         "A sessão já pertence a outro space.",
-	"no_active_session":    "O destino não tem sessão aberta; use delegate_task para deixar na inbox.",
+	"no_active_session":    "O destino não tem sessão aberta. Se é o próprio dono, abra uma com start_session; para outra pessoa, use delegate_task.",
 	"unknown_session":      "Nenhuma sessão sua corresponde; veja list_sessions.",
 	"not_your_session":     "A sessão é de outra pessoa; use send_message para falar com ela.",
 	"scope_missing":        "A conexão deste agente não cobre essa ação.",
