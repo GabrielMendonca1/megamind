@@ -138,7 +138,12 @@ type localSessionState struct {
 	nextItem, issued, acked   uint64
 	waiting                   int
 	transcript                []TranscriptTurn
-	received                  []receivedTurn // what mm delivered to it (transcript_merge.go)
+	// settling: the client said its turn ended and mm waits for the turn's
+	// text before it shows that. textSince: a snapshot came since the turn
+	// began. settle numbers the waits, so an old timer ends no later turn.
+	settling, textSince bool
+	settle              uint64
+	received            []receivedTurn // what mm delivered to it (transcript_merge.go)
 	// Life cycle, guarded by the store lock (session_lineage.go).
 	terminal                  string
 	background, kept          bool
@@ -398,8 +403,17 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	s.view.LastSeen = e.opt.Now().UTC()
 	// A personal session that starts or ends a turn is reported now, not at
 	// the next periodic report: MCP Events wake subscribers on turn ends.
-	personalTurn := s.company == "" && s.view.Busy != *h.Busy
-	s.view.Busy = *h.Busy
+	busy := *h.Busy
+	if busy {
+		if !s.view.Busy || s.settling {
+			s.textSince = false
+		}
+		s.settling = false
+	} else if s.view.Busy && (s.settling || e.waitForText(s)) {
+		busy = true
+	}
+	personalTurn := s.company == "" && s.view.Busy != busy
+	s.view.Busy = busy
 	s.view.State = "idle"
 	if s.view.Busy {
 		s.view.State = "busy"
@@ -417,6 +431,54 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	e.refreshSessionHubs(ctx, s, false)
 	s.syncOpenedSpace()
 	return nil
+}
+
+// waitForText holds the end of a turn until its text is here: Pi's Agent says
+// it is idle and publishes the transcript after that, and a reader told of the
+// end in between finds no answer. Bounded by Options.TurnTextWait, because an
+// unchanged transcript is not sent again. Store lock held.
+func (e *Engine) waitForText(s *localSessionState) bool {
+	if e.opt.TurnTextWait <= 0 || s.in.Harness != "pi" || s.textSince {
+		return false
+	}
+	s.settling = true
+	s.settle++
+	wait := s.settle
+	time.AfterFunc(e.opt.TurnTextWait, func() {
+		e.sessions.mu.Lock()
+		defer e.sessions.mu.Unlock()
+		if s.settling && s.settle == wait && e.sessions.all[s.in.ID] == s {
+			e.finishTurn(s)
+		}
+	})
+	return true
+}
+
+// finishTurn shows the end of a turn waitForText held. Store lock held.
+func (e *Engine) finishTurn(s *localSessionState) {
+	s.settling = false
+	s.view.Busy, s.view.State = false, "idle"
+	e.noteBusyLocked(s, false)
+	e.refreshLineageLocked(s)
+	if s.company == "" {
+		e.personalChanged()
+		return
+	}
+	// The company's server learns it now, not at the next heartbeat.
+	e.bg.Add(1)
+	go func() {
+		defer e.bg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		s.op.Lock()
+		defer s.op.Unlock()
+		e.sessions.mu.Lock()
+		live := e.sessions.all[s.in.ID] == s
+		e.sessions.mu.Unlock()
+		if live {
+			e.refreshSessionHubs(ctx, s, false)
+		}
+	}()
 }
 
 func (e *Engine) CloseSession(ctx context.Context, id string) error {
@@ -728,7 +790,7 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 		}
 		// The view's label: a title the opener gave replaces the default one.
 		e.sessions.mu.Lock()
-		label := s.view.Label
+		label, busy, note := s.view.Label, s.view.Busy, s.view.Note
 		e.sessions.mu.Unlock()
 		if label == "" {
 			label = s.in.Label
@@ -736,9 +798,9 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 		if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
 			label = fmt.Sprintf("%s session", s.in.Harness)
 		}
-		args["label"], args["idle"] = label, !s.view.Busy
-		if s.view.Note != "" && !localSecret(s.view.Note) {
-			args["note"] = s.view.Note
+		args["label"], args["idle"] = label, !busy
+		if note != "" && !localSecret(note) {
+			args["note"] = note
 		}
 		if plainSessionField(s.in.Cwd, 512) && !localSecret(s.in.Cwd) {
 			args["cwd"] = s.in.Cwd

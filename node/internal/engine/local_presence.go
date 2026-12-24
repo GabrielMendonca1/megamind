@@ -348,12 +348,27 @@ type LocalTranscriptResult struct {
 	Text  string           `json:"text"`
 }
 
+// WholeTurnsFeature announces that a transcript snapshot takes whole turns.
+// Before it mm refused a turn of more than 400 code points, so clients cut
+// them and a long answer lost its beginning.
+const WholeTurnsFeature = "transcript_whole_turns_v1"
+
+// A turn holds what the largest read returns (max_chars); a snapshot holds
+// two of those, and its client leaves out the oldest turns.
+const (
+	maxTurnRunes       = 24000
+	maxTranscriptRunes = 2 * maxTurnRunes
+)
+
 func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []TranscriptTurn) error {
 	if turns == nil || len(turns) > 20 {
 		return ErrSessionInput
 	}
+	total := 0
 	for _, turn := range turns {
-		if strings.TrimSpace(turn.Role) == "" || !plainSessionField(turn.Role, 32) || turn.At.IsZero() || utf8.RuneCountInString(turn.Text) > 400 {
+		size := utf8.RuneCountInString(turn.Text)
+		total += size
+		if strings.TrimSpace(turn.Role) == "" || !plainSessionField(turn.Role, 32) || turn.At.IsZero() || size > maxTurnRunes || total > maxTranscriptRunes {
 			return ErrSessionInput
 		}
 	}
@@ -367,7 +382,11 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 		return ErrSessionNotFound
 	}
 	s.transcript = append(make([]TranscriptTurn, 0, len(turns)), turns...)
+	s.textSince = true
 	e.noteTranscriptLocked(s)
+	if s.settling {
+		e.finishTurn(s)
+	}
 	return nil
 }
 

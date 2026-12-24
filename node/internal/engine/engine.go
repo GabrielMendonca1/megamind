@@ -60,6 +60,9 @@ type Options struct {
 	// ChildIdleClose is how long a child session that delivered stays idle
 	// before mm closes it: 0 is DefaultChildIdleClose, negative never.
 	ChildIdleClose time.Duration
+	// TurnTextWait is how long the end of a Pi turn may wait for the turn's
+	// text (waitForText in sessions.go); 0 shows it at once.
+	TurnTextWait time.Duration
 	// ProcessParent overrides the parent process lookup in tests.
 	ProcessParent func(pid int) int
 	// Hostname overrides the machine name used in device labels.

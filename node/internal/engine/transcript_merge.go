@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -39,7 +41,7 @@ func (e *Engine) noteReceived(id string, items []DeliveryItem) {
 			// fragment of the delivery label at the start of the snapshot.
 			turn.Text = personalTurnText(turn)
 		}
-		turn.Text = lastRunes(turn.Text, 400)
+		turn.Text = clipChars(turn.Text, maxTurnRunes)
 		s.received = append(s.received, receivedTurn{item.Key, turn})
 	}
 	if extra := len(s.received) - maxReceivedTurns; extra > 0 {
@@ -64,7 +66,7 @@ func (e *Engine) sessionTurnsLocked(s *localSessionState) []TranscriptTurn {
 	return out
 }
 
-// sameTurnText: a client clips turns to their last 400 code points, and the
+// sameTurnText: an older client clips turns to their last 400 code points, and the
 // delivered text carries mm's label line before the body.
 func sameTurnText(a, b string) bool {
 	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
@@ -89,4 +91,38 @@ func transcriptLines(turns []TranscriptTurn) string {
 		lines[i] = t.Role + ": " + t.Text
 	}
 	return strings.Join(lines, "\n")
+}
+
+// hubTranscriptBytes keeps a transcript under the hub's limit (64 KiB of
+// JSON): it refuses a larger one whole.
+const hubTranscriptBytes = 60 << 10
+
+// hubTranscript renders the newest turns that fit. Only the newest turn is
+// ever cut, at its end, so an answer keeps its beginning.
+func hubTranscript(turns []TranscriptTurn) []map[string]any {
+	room := hubTranscriptBytes
+	first := len(turns)
+	rows := make([]map[string]any, len(turns))
+	for first > 0 {
+		t := turns[first-1]
+		row := map[string]any{"role": t.Role, "at": t.At.UTC().Format(time.RFC3339), "text": t.Text}
+		size := jsonSize(row)
+		for first == len(turns) && size > room {
+			t.Text = lastRunesHead(t.Text, utf8.RuneCountInString(t.Text)*9/10)
+			row["text"] = t.Text
+			size = jsonSize(row)
+		}
+		if size > room {
+			break
+		}
+		room -= size + 1
+		first--
+		rows[first] = row
+	}
+	return rows[first:]
+}
+
+func jsonSize(v any) int {
+	b, _ := json.Marshal(v)
+	return len(b)
 }

@@ -479,11 +479,7 @@ func (e *Engine) answerHubControl(ctx context.Context, id, company string, item 
 			turns := e.sessionTurnsLocked(s)
 			e.sessions.mu.Unlock()
 			if len(turns) > 0 {
-				rows := make([]map[string]any, 0, len(turns))
-				for _, t := range turns {
-					rows = append(rows, map[string]any{"role": t.Role, "at": t.At.UTC().Format(time.RFC3339), "text": t.Text})
-				}
-				result = map[string]any{"ok": true, "transcript": rows}
+				result = map[string]any{"ok": true, "transcript": hubTranscript(turns)}
 			}
 		}
 	}
