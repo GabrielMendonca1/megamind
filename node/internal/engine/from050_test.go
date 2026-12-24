@@ -248,6 +248,19 @@ func TestFrom050ChoosesNoHome(t *testing.T) {
 	}
 }
 
+// An answer that 0.5.0 held goes to the company it was written for.
+func TestFrom050HeldAnswer(t *testing.T) {
+	m := newMoved(t)
+	draft := `[{"item":{"id":"out_1","company":"omni","request_id":"r","status":"done","result":"x"},"account":"` + accA + `","call":{"name":"reply_request"}}]`
+	if err := os.WriteFile(m.e.outboxFile(), []byte(draft), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.e.restoreOutbox()
+	if got := m.e.outbox.items["out_1"]; got == nil || got.server != m.b.URL {
+		t.Fatalf("%+v", got)
+	}
+}
+
 // mm 0.5.0 on one server that is also the site.
 func TestFrom050OneServer(t *testing.T) {
 	m := newMoved(t)

@@ -63,6 +63,18 @@ func (st *State) convert050() {
 	}
 }
 
+// companyServer is the server of a company, for a draft that 0.5.0 held.
+func (e *Engine) companyServer(account, slug string) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if a := e.st.Accounts[account]; a != nil {
+		if c, ok := a.company(slug); ok {
+			return c.Origin()
+		}
+	}
+	return ""
+}
+
 // refresh050 trades the token of mm 0.5.0 for a session of this server. The
 // token stays until every server answered.
 func (e *Engine) refresh050(ctx context.Context, account, address string, oidc *remote.OIDC) (remote.Tokens, error) {

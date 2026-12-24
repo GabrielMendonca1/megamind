@@ -407,6 +407,8 @@ func (e *Engine) SetHome(ctx context.Context, address string) error {
 	err := e.saveLocked()
 	e.mu.Unlock()
 	if old != address && device != "" {
+		e.personalMu.Lock() // after a report on its way
+		defer e.personalMu.Unlock()
 		if t, err := e.siteTargetAt(ctx, old); err == nil {
 			if err := t.site.PersonalForget(ctx, t.access, device); err != nil {
 				e.logf("mm: %s still lists this computer's personal sessions: %v", old, err)
@@ -419,15 +421,19 @@ func (e *Engine) SetHome(ctx context.Context, address string) error {
 }
 
 // foreignFolders tells whether a folder is in a project of a company of
-// another server than the home, also one the person left: what happens there
-// is not for the home to see.
-func (a *Account) foreignFolders() func(cwd string) bool {
+// another server than the active account's home, also one the person left:
+// what happens there is not for the home to see.
+func (e *Engine) foreignFolders() func(cwd string) bool {
 	var folders []string
-	for _, p := range a.Prefs {
-		if p.Server != a.Home {
-			folders = append(folders, mapValues(p.Projects)...)
+	e.mu.Lock()
+	if a := e.st.Accounts[e.st.Active]; a != nil {
+		for _, p := range a.Prefs {
+			if p.Server != a.Home {
+				folders = append(folders, mapValues(p.Projects)...)
+			}
 		}
 	}
+	e.mu.Unlock()
 	return func(cwd string) bool {
 		return slices.ContainsFunc(folders, func(folder string) bool { return pathWithin(folder, cwd) })
 	}

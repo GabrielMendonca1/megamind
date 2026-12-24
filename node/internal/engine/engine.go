@@ -120,6 +120,8 @@ type Engine struct {
 	kick       chan struct{}
 	// personalKick asks for a personal report now.
 	personalKick chan struct{}
+	// personalMu keeps a change of the home and a report apart.
+	personalMu sync.Mutex
 	// deskAnyRoot lets tests use the Desk from a temporary root.
 	deskAnyRoot bool
 	// startedProcess and tmuxAttached replace the process table and tmux in

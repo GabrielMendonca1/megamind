@@ -84,9 +84,10 @@ server B cannot do to A, and the test that proves it (`servers_test.go`):
 | get a refresh token, access token or device credential of A | keys per server; no redirects; one address per credential | `TestCredentialsStayWithTheirServer` |
 | take a slug A has | the first one keeps it, also while A is away | `TestSecondServerCannotTakeAName` |
 | make this computer revoke or register at A | a list changes only its own companies | `TestSecondServerCannotChangeTheFirst` |
-| receive personal sessions or send commands to them | only the home is told and asked | `TestPersonalSessionsOnlyAtHome`, `TestFoldersOfALeftCompanyAreNotReported` |
+| receive personal sessions or send commands to them | only the home is told and asked | `TestPersonalSessionsOnlyAtHome`, `TestReportDoesNotOutliveItsHome`, `TestFoldersOfALeftCompanyAreNotReported` |
 | speak as the owner in sessions of A, open or close them | owner messages are checked against the identity at B; folders and sessions of A are out of reach | `TestSecondServerCannotSpeakAsOwnerInTheFirst` |
 | take over a local account by using its id | the id is a name; a taken one is not reused | `TestLoginAddsOrSwitches` |
+| receive an answer held for a company of A, by using its name later | a held answer keeps its server | `TestHeldAnswerStaysWithItsServer` |
 | add skills to a company of A | only rows of its own companies count | `TestAgentsAndSkillsPerServer` |
 
 **From mm 0.5.0.** It knew one site and could have companies at other addresses.

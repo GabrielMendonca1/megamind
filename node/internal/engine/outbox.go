@@ -61,6 +61,7 @@ type OutboxSettingsView struct {
 type outboxEntry struct {
 	item    OutboxItem
 	account string
+	server  string // of the company: another server's company may get its name
 	call    mcp.CallParams
 	timer   Timer
 	sending bool
@@ -278,6 +279,7 @@ func (e *Engine) SendOutbox(ctx context.Context, id string, editedResult *string
 	snapshot := outboxEntry{
 		item:    cloneOutboxItem(entry.item),
 		account: entry.account,
+		server:  entry.server,
 		call:    cloneCallParams(entry.call),
 	}
 	e.outbox.mu.Unlock()
@@ -404,6 +406,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 				CreatedAt: now,
 			},
 			account: lease.account,
+			server:  lease.Company.Origin(),
 			call:    callCopy,
 		}
 		if auto {
@@ -639,6 +642,9 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.
 		return nil, err
 	}
 	defer lease.Close()
+	if lease.Company.Origin() != entry.server {
+		return nil, fmt.Errorf("this answer is for %s of %s, not of %s", entry.item.Company, entry.server, lease.Company.Origin())
+	}
 	post := func(status, result string) (json.RawMessage, error) {
 		body := map[string]string{"status": status}
 		if result != "" {
@@ -713,6 +719,7 @@ func (e *Engine) stopOutboxTimers() {
 type persistedOutboxEntry struct {
 	Item    OutboxItem     `json:"item"`
 	Account string         `json:"account"`
+	Server  string         `json:"server"`
 	Call    mcp.CallParams `json:"call"`
 }
 
@@ -722,7 +729,7 @@ func (e *Engine) outboxFile() string { return filepath.Join(e.opt.Layout.State, 
 func (e *Engine) saveOutboxLocked() {
 	items := make([]persistedOutboxEntry, 0, len(e.outbox.items))
 	for _, entry := range e.outbox.items {
-		items = append(items, persistedOutboxEntry{Item: entry.item, Account: entry.account, Call: entry.call})
+		items = append(items, persistedOutboxEntry{Item: entry.item, Account: entry.account, Server: entry.server, Call: entry.call})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Item.ID < items[j].Item.ID })
 	data, err := json.MarshalIndent(items, "", "  ")
@@ -761,7 +768,10 @@ func (e *Engine) restoreOutbox() {
 		if p.Item.ID == "" || e.outbox.items[p.Item.ID] != nil {
 			continue
 		}
-		entry := &outboxEntry{item: p.Item, account: p.Account, call: p.Call}
+		if p.Server == "" { // written by mm 0.5.0
+			p.Server = e.companyServer(p.Account, p.Item.Company)
+		}
+		entry := &outboxEntry{item: p.Item, account: p.Account, server: p.Server, call: p.Call}
 		if !auto {
 			entry.item.SendAt = nil
 		}

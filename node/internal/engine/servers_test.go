@@ -570,6 +570,48 @@ func TestHomeWithoutCompanies(t *testing.T) {
 	second()
 }
 
+// A report that was on its way when the person took the home away does not
+// arrive after the old home was told to forget.
+func TestReportDoesNotOutliveItsHome(t *testing.T) {
+	ctx := context.Background()
+	h, a, b := twoServers(t)
+	if err := h.e.SetHome(ctx, a.URL); err != nil {
+		t.Fatal(err)
+	}
+	target, err := h.e.personalTarget(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, home := range []string{b.URL, ""} {
+		if err := h.e.SetHome(ctx, home); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.e.personalReport(ctx, target, nil); !errors.Is(err, errNoHome) || locked(a, func() int { return len(a.PersonalReports) }) != 0 {
+			t.Fatalf("home %q: a late report reached the old one: %v", home, err)
+		}
+	}
+}
+
+// An answer held for a company does not go to another server's company that
+// got the same name later.
+func TestHeldAnswerStaysWithItsServer(t *testing.T) {
+	ctx := context.Background()
+	h, a, b := twoServers(t)
+	h.e.outbox.items = map[string]*outboxEntry{"out_1": {account: accA, server: a.URL,
+		item: OutboxItem{ID: "out_1", Company: "lumen", RequestID: "req_1", Status: "done", Result: "for the first company"}}}
+	b.Names["lumen"] = "Lumen"
+	b.Lock(func() { b.Members[accB] = []string{"omni", "lumen"} })
+	if err := h.e.Logout(ctx, a.URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Sync(ctx); err != nil || h.companyFile(accA, "lumen")["mcp_url"] != b.URL+"/api/lumen/mcp" {
+		t.Fatalf("%v", err)
+	}
+	if _, err := h.e.SendOutbox(ctx, "out_1", nil); err == nil || !strings.Contains(err.Error(), a.URL) || len(h.e.Outbox().Items) != 1 {
+		t.Fatalf("the draft went to the other server, or was lost: %v %+v", err, h.e.Outbox())
+	}
+}
+
 func TestHomeMovesAndTheOldOneForgets(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
