@@ -385,7 +385,7 @@ func (s *Server) signOutEverywhere(a account) {
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `UPDATE accounts SET signed_out_at=? WHERE id=?`, time.Now().UnixMilli(), a.ID)
 		exec(tx, `UPDATE families SET revoked=1 WHERE account=?`, a.ID)
-		for _, table := range []string{"browser_sessions", "auth_codes", "login_links", "old_mm_assertions"} {
+		for _, table := range []string{"browser_sessions", "auth_codes", "login_links"} {
 			exec(tx, `DELETE FROM `+table+` WHERE account=?`, a.ID)
 		}
 		rows(tx, func(r *sql.Rows) { var slug string; scan(r, &slug); slugs = append(slugs, slug) }, `SELECT c.slug FROM companies c JOIN memberships m ON c.slug=m.company WHERE m.account=? AND m.state='active' AND c.state='active'`, a.ID)

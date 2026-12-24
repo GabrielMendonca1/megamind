@@ -428,7 +428,7 @@ func omniV8Inbox(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, f
 	}
 	if with := omniArgString(a, "with"); with != "" {
-		if _, f := omniResolve(s, with); f != nil {
+		if _, f := omniResolveToRead(s, with); f != nil {
 			return nil, omniV8AddressMiss(s, "with", with, f)
 		}
 	}

@@ -26,7 +26,7 @@ func TestConcurrentStartRefreshesOnce(t *testing.T) {
 	for range 3 { // personal report, personal commands, integrations
 		wg.Go(func() {
 			for range 4 {
-				if _, err := h.e.accessToken(ctx, accA); err != nil {
+				if _, err := h.e.accessToken(ctx, accA, site.URL); err != nil {
 					errs <- err
 				}
 			}
@@ -58,14 +58,14 @@ func TestConcurrentStartRefreshesOnce(t *testing.T) {
 type staleOnce struct {
 	vault.Vault
 	mu         sync.Mutex
-	stale      string
+	key, stale string
 	skipDelete bool
 }
 
 func (v *staleOnce) Get(key string) (string, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.stale != "" && key == refreshKey(accA) {
+	if v.stale != "" && key == v.key {
 		s := v.stale
 		v.stale, v.skipDelete = "", true
 		return s, nil
@@ -76,7 +76,7 @@ func (v *staleOnce) Get(key string) (string, error) {
 // Delete of the stale read: the other process stores its newer token after it.
 func (v *staleOnce) Delete(key string) error {
 	v.mu.Lock()
-	skip := v.skipDelete && key == refreshKey(accA)
+	skip := v.skipDelete && key == v.key
 	v.skipDelete = false
 	v.mu.Unlock()
 	if skip {
@@ -92,19 +92,19 @@ func TestRefreshRejectedButRotatedElsewhereKeepsSession(t *testing.T) {
 	site.Members[accA] = []string{"lumen"}
 	h := newHarness(t, site, accA)
 	h.login()
-	spent, _ := h.vault.Get(refreshKey(accA))
+	spent, _ := h.vault.Get(refreshKey(accA, site.URL))
 	h.e.mu.Lock()
 	clear(h.e.access)
 	h.e.mu.Unlock()
 	// "Another process" rotates: spent -> newer, stored in the vault.
-	if _, err := h.e.accessToken(context.Background(), accA); err != nil {
+	if _, err := h.e.accessToken(context.Background(), accA, site.URL); err != nil {
 		t.Fatal(err)
 	}
 	h.e.mu.Lock()
 	clear(h.e.access)
 	h.e.mu.Unlock()
-	h.e.opt.Vault = &staleOnce{Vault: h.vault, stale: spent}
-	if _, err := h.e.accessToken(context.Background(), accA); err != nil {
+	h.e.opt.Vault = &staleOnce{Vault: h.vault, key: refreshKey(accA, site.URL), stale: spent}
+	if _, err := h.e.accessToken(context.Background(), accA, site.URL); err != nil {
 		t.Fatalf("signed out by a token rotated elsewhere: %v", err)
 	}
 	if err := h.e.Sync(context.Background()); err != nil || !h.e.Status().SignedIn {
@@ -121,10 +121,10 @@ func TestRefreshRejectedSignsOut(t *testing.T) {
 	h.e.mu.Lock()
 	clear(h.e.access)
 	h.e.mu.Unlock()
-	if err := h.vault.Set(refreshKey(accA), "revoked-elsewhere"); err != nil {
+	if err := h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.e.accessToken(context.Background(), accA); err == nil {
+	if _, err := h.e.accessToken(context.Background(), accA, site.URL); err == nil {
 		t.Fatal("a refused refresh token kept the session")
 	}
 }

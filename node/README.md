@@ -2,7 +2,7 @@
 
 `mm` is the only implementation of the Megamind client protocol on a machine. It handles:
 
-- sign-in to a server (OIDC PKCE in the system browser);
+- sign-in to one or more servers (OIDC PKCE in the system browser), whose companies are one account here;
 - registration, rotation and self-revoke of the computer;
 - the Agent company files;
 - the local project → folder map;
@@ -36,13 +36,15 @@ There are no dependencies outside the Go standard library. Every target builds w
 
 ## Use
 
-One account per server: `mm login` is the only sign-in, and `mm`
-alone prints the account, companies, integrations and the next step in one
+One account, with the companies of every server you sign in to: `mm login` is
+the only sign-in, and `mm` alone prints the account, companies, integrations and the next step in one
 line ([docs/conta.md](../docs/conta.md)).
 
 ```sh
 mm daemon &          # local API, sync loop, inbox_open runners
 mm login megamind.acme.com   # opens the browser; --no-browser prints the URL
+mm login megamind.beta.com   # another server: its companies join the same account
+mm home megamind.example.org # a server for your personal sessions; without one they stay on this computer
 mm companies
 mm doctor            # is this computer ready? one state and the next step (--json, --company SLUG)
 mm sync              # sync now, retrying companies that wait on a schedule
@@ -57,7 +59,7 @@ mm accounts
 mm usage save anthropic current  # name an existing unnamed Agent login before switching
 mm usage login anthropic work    # browser sign-in; does not replace the active login
 mm switch acc_…
-mm logout
+mm logout            # leaves every server; mm logout megamind.beta.com leaves one
 mm stop              # POST /v1/shutdown
 mm update [--check]  # POST /v1/update; the daemon also updates itself
 ```
@@ -72,6 +74,8 @@ mm update [--check]  # POST /v1/update; the daemon also updates itself
 | `MEGAMIND_CHILD_IDLE_CLOSE` | How long a session opened for a task stays idle after delivering before mm closes it: `30m` (default), `45` (minutes) or `off`. |
 | `MEGAMIND_TEST_CA` | PEM roots trusted for HTTPS. Only builds with `-tags testing` read it; release builds ignore it. |
 | `MEGAMIND_AUTO_UPDATE=0` | No automatic update checks. `mm update` and `mm update --check` still work. |
+
+**Several servers.** Each is asked and refreshed on its own: one that is away, or that ended the session, changes nothing for the others. Two companies of one name cannot be told apart, so the second is refused with a message. The rules, and what a server cannot do to another, are in [docs/client-daemon.md](../docs/client-daemon.md#servers-of-an-account).
 
 **Self-update.** A release build installed where `install.sh`/`install.ps1` put it updates itself from the project's signed GitHub releases (docs/mm-releases.md, "Self-update"). It sends `Megamind-Mm-Version` to the server; a `Megamind-Min-Mm` answer above its version makes it update at once.
 
@@ -175,10 +179,11 @@ that child. Stale records are hidden by `top` and pruned under the next lock.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /v1/status` | Account, login state, number of companies, pending revocations, App subscribers, stream state for each company |
-| `POST /v1/account/login` `{"open_browser"?, "site"?}` | Starts the sign-in. Returns `202 {"authorize_url"}`. The end shows in `/v1/status`. |
-| `POST /v1/account/logout` | Revokes the devices, removes the Agent files and sets `active.json` to `signed_out` |
-| `GET /v1/accounts` | Accounts known on this computer: `id, email, name, active, signed_in, companies` |
+| `GET /v1/status` | Account, its servers and home, login state, number of companies, pending revocations, App subscribers, stream state for each company |
+| `POST /v1/account/login` `{"open_browser"?, "site"?}` | Starts the sign-in, at another address too: that adds a server. Returns `202 {"authorize_url"}`. The end shows in `/v1/status`. |
+| `POST /v1/account/logout` `{"site"?}` | Revokes the devices, removes the Agent files and sets `active.json` to `signed_out`. With `site`, only for that server. |
+| `PUT /v1/account/home` `{"site"}` | Chooses the server of the personal sessions (`""`: none, they stay on this computer) |
+| `GET /v1/accounts` | Accounts known on this computer: `id, email, name, active, signed_in, companies, servers` |
 | `POST /v1/account/switch` `{"account"}` | Makes another signed-in account active. The old account keeps its session, companies, prefs and folder map; its devices are self-revoked (§6). |
 | `POST /v1/shutdown` | Deletes `api.json`, answers `202` and stops the daemon (the clean stop on Windows) |
 | `POST /v1/update` | Checks the releases now and installs a newer signed mm: `{"state": "up_to_date"\|"installed"\|"skipped"\|"disabled", "current", "latest"?, "waiting"?, "message"?}`. After `installed` the daemon restarts into it once nothing is in flight. |
@@ -220,7 +225,7 @@ daemon or through a pane whose `MEGAMIND_ACCOUNT` is no longer active.
 | Package | Role |
 |---|---|
 | `cmd/mm` | CLI and daemon entry point |
-| `internal/engine` | Account session, sync and enrollment, prefs and folder map, inbox runners, headless launcher, event bus |
+| `internal/engine` | Account session, its servers (`servers.go`), sync and enrollment, prefs and folder map, inbox runners, headless launcher, event bus |
 | `internal/localrun` | Local macOS heavy-job slot and `top` snapshot |
 | `internal/remote` | Wire client: sign-in, account API, company device routes, MCP `tools/call`, SSE |
 | `internal/agentfiles` | The Agent file layout and its `JSON.stringify`-exact encoder |

@@ -19,15 +19,20 @@ const AccountBoundCompanyWrites = "account_bound_company_writes_v1"
 
 // StatusView is GET /v1/status and `mm status`.
 type StatusView struct {
-	Autostart          AutostartView     `json:"autostart"`
-	Features           []string          `json:"features"`
-	Version            string            `json:"version"`
-	PID                int               `json:"pid"`
-	Root               string            `json:"root"`
-	Vault              string            `json:"vault"`
-	Site               string            `json:"site,omitempty"`
-	SignedIn           bool              `json:"signed_in"`
-	Account            *remote.Identity  `json:"account"`
+	Autostart AutostartView    `json:"autostart"`
+	Features  []string         `json:"features"`
+	Version   string           `json:"version"`
+	PID       int              `json:"pid"`
+	Root      string           `json:"root"`
+	Vault     string           `json:"vault"`
+	Site      string           `json:"site,omitempty"`
+	SignedIn  bool             `json:"signed_in"`
+	Account   *remote.Identity `json:"account"`
+	// Site is the first server; Servers lists all of them.
+	Servers []ServerView `json:"servers"`
+	// Home is the server of the personal sessions; empty while they stay on
+	// this computer, because the person chose none or left it.
+	Home               string            `json:"home,omitempty"`
 	Login              LoginStatus       `json:"login"`
 	Companies          int               `json:"companies"`
 	PendingRevocations int               `json:"pending_revocations"`
@@ -35,15 +40,39 @@ type StatusView struct {
 	Streams            map[string]string `json:"streams"`
 }
 
+// ServerView is one server of an account.
+type ServerView struct {
+	Site string `json:"site"`
+	// Account is the person's account at this server.
+	Account   remote.Identity `json:"account"`
+	SignedIn  bool            `json:"signed_in"`
+	Companies int             `json:"companies"`
+	// Error is why it does not answer, why it needs a sign-in, or which of
+	// its companies are refused.
+	Error string `json:"error,omitempty"`
+}
+
+func (a *Account) serverViews() []ServerView {
+	out := []ServerView{}
+	for _, s := range a.present() {
+		v := ServerView{Site: s.Site, Account: s.Identity, SignedIn: s.SignedIn, Error: s.Error}
+		for _, c := range a.Companies {
+			if c.Origin() == s.Site {
+				v.Companies++
+			}
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
 // Status reports the engine state.
 func (e *Engine) Status() StatusView {
 	e.mu.Lock()
-	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", AccountBoundCompanyWrites, SpaceSessionsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site,
+	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", AccountBoundCompanyWrites, SpaceSessionsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site, Servers: []ServerView{},
 		Login: e.login, PendingRevocations: len(e.st.Pending)}
 	if v.Site == "" {
-		e.imu.Lock()
 		v.Site = e.opt.Site
-		e.imu.Unlock()
 	}
 	if v.Login.State == "" {
 		v.Login.State = "idle"
@@ -51,6 +80,10 @@ func (e *Engine) Status() StatusView {
 	if a := e.st.Accounts[e.st.Active]; a != nil {
 		id := a.Identity
 		v.Account, v.SignedIn, v.Companies = &id, a.SignedIn, len(a.Companies)
+		v.Site, v.Servers = a.site(), a.serverViews()
+		if s := a.home(); s != nil {
+			v.Home = s.Site
+		}
 	}
 	e.mu.Unlock()
 	v.AppSubscribers = e.Bus.Handlers()
@@ -122,7 +155,8 @@ type AccountView struct {
 	Active   bool   `json:"active"`
 	SignedIn bool   `json:"signed_in"`
 	// Companies is the number of companies from the last sync of the account.
-	Companies int `json:"companies"`
+	Companies int          `json:"companies"`
+	Servers   []ServerView `json:"servers"`
 }
 
 // Accounts lists the accounts known on this machine, the active one first.
@@ -132,7 +166,7 @@ func (e *Engine) Accounts() []AccountView {
 	out := []AccountView{}
 	for id, a := range e.st.Accounts {
 		out = append(out, AccountView{ID: id, Email: a.Identity.Email, Name: a.Identity.Name, Active: id == e.st.Active,
-			SignedIn: a.SignedIn, Companies: len(a.Companies)})
+			SignedIn: a.SignedIn, Companies: len(a.Companies), Servers: a.serverViews()})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Active != out[j].Active {
@@ -219,7 +253,7 @@ func (e *Engine) byeDevice(slug string) (deviceCred, error) {
 	if a != nil && a.SignedIn {
 		dev = a.Devices[slug]
 	}
-	live := dev != nil && !dev.Retired
+	live := dev != nil && !dev.Retired && a.serving(dev.Company) != nil
 	var accountEpoch, deviceEpoch uint64
 	if live {
 		accountEpoch, deviceEpoch = a.epoch, dev.epoch
@@ -370,6 +404,9 @@ func (e *Engine) updatePrefs(slug, folder string, change func(*Prefs)) (string, 
 	}
 	previous := a.Prefs[slug]
 	p := defaultPrefs()
+	if c, ok := a.company(slug); ok {
+		p.Server = c.Origin()
+	}
 	if previous != nil {
 		*p = *previous
 		p.Projects = maps.Clone(previous.Projects)

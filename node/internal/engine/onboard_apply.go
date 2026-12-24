@@ -155,7 +155,7 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 	if err != nil {
 		return out, err
 	}
-	current, _, owned, catalog, err := e.onboardInputs(ctx, false)
+	current, _, owned, catalog, _, err := e.onboardInputs(ctx, false)
 	if err != nil {
 		return out, err
 	}

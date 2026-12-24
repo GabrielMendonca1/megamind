@@ -20,9 +20,12 @@ var (
 )
 
 type OnboardPlan struct {
-	ID          string           `json:"plan_id"`
-	GeneratedAt time.Time        `json:"generated_at"`
-	Partial     bool             `json:"partial"`
+	ID          string    `json:"plan_id"`
+	GeneratedAt time.Time `json:"generated_at"`
+	Partial     bool      `json:"partial"`
+	// Unavailable are the companies left out because their server does not
+	// answer, while another one does.
+	Unavailable []string         `json:"unavailable,omitempty"`
 	Companies   []OnboardCompany `json:"companies"`
 }
 type OnboardCompany struct {
@@ -116,23 +119,36 @@ func (e *Engine) onboardOwnershipLocked() map[string]onboardOwnership {
 
 // Read all catalogs even for a filtered plan: a different company's catalog
 // can disqualify a name match or turn a remote match into a conflict.
-func (e *Engine) onboardInputs(ctx context.Context, dry bool) (string, []onboardCompanyInput, map[string]onboardOwnership, string, error) {
+// The companies of a server that does not answer are left out while another
+// server's are read; they are the last result but one.
+func (e *Engine) onboardInputs(ctx context.Context, dry bool) (string, []onboardCompanyInput, map[string]onboardOwnership, string, []string, error) {
 	e.mu.Lock()
 	account := e.st.Active
 	scanRoots := slices.Clone(e.st.ScanRoots)
 	owned := e.onboardOwnershipLocked()
 	e.mu.Unlock()
 	companies := []onboardCompanyInput{}
+	answered, unavailable := map[string]bool{}, []CompanyView{}
+	var failure error
 	for _, v := range e.Companies() {
 		catalog, err := e.projects(ctx, v.Slug, !dry)
 		if err != nil {
-			return "", nil, nil, "", fmt.Errorf("%s catalog: %w", v.Slug, err)
+			unavailable, failure = append(unavailable, v), fmt.Errorf("%s catalog: %w", v.Slug, err)
+			continue
 		}
+		answered[v.Origin] = true
 		sort.Slice(catalog, func(i, j int) bool { return catalog[i].ID < catalog[j].ID })
 		// Stream state and sync diagnostics are not catalog changes.
 		v.Stream = ""
 		v.SyncError = ""
 		companies = append(companies, onboardCompanyInput{v, catalog})
+	}
+	var left []string
+	for _, v := range unavailable {
+		if len(answered) == 0 || answered[v.Origin] {
+			return "", nil, nil, "", nil, failure
+		}
+		left = append(left, v.Slug)
 	}
 	// Preserve the distinction between an absent repo_keys and an explicit
 	// empty list, even though Project's view uses omitempty.
@@ -143,7 +159,7 @@ func (e *Engine) onboardInputs(ctx context.Context, dry bool) (string, []onboard
 		}
 	}
 	raw, err := json.Marshal([]any{companies, owned, keys, scanRoots})
-	return account, companies, owned, string(raw), err
+	return account, companies, owned, string(raw), left, err
 }
 
 func (e *Engine) onboardFS() OnboardFS {
@@ -174,10 +190,11 @@ func (e *Engine) buildOnboardPlanLocked(ctx context.Context, slug string, dry bo
 	if slug != "" && !slices.ContainsFunc(e.Companies(), func(v CompanyView) bool { return v.Slug == slug }) {
 		return p, ErrOnboardNotFound
 	}
-	account, companies, owned, catalog, err := e.onboardInputs(ctx, dry)
+	account, companies, owned, catalog, unavailable, err := e.onboardInputs(ctx, dry)
 	if err != nil {
 		return p, err
 	}
+	p.Unavailable = unavailable
 	home := e.opt.OnboardHome
 	if home == "" {
 		home, err = os.UserHomeDir()

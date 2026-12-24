@@ -252,7 +252,7 @@ func TestAgentsAreSeparateConnections(t *testing.T) {
 	pageContains(t, f.request(ana, "GET", "/app", "", "", ""), "Agentes pessoais", "muse.example", "claude.ai", "um programa em um computador seu", issuer+"/mcp")
 	errorCode(t, f.api("DELETE", "/me/agents/"+list["Muse"].ID, bobs, ""), 404, "not_found")
 	// An agent is not the person: its token opens no account route.
-	for _, path := range []string{"/me", "/me/companies", "/me/agents", "/me/personal", "/me/personal/duet", "/companies/acme/members"} {
+	for _, path := range []string{"/me", "/me/companies", "/me/agents", "/me/personal", "/companies/acme/members"} {
 		status(t, f.api("GET", path, duet, ""), 401)
 	}
 	status(t, f.api("DELETE", "/me/agents/"+list["Muse"].ID, duet, ""), 401)
@@ -280,31 +280,28 @@ func TestAgentsAreSeparateConnections(t *testing.T) {
 	}
 }
 
-// `mm integrations disconnect duet`, and an older mm with its one row, mean
-// Claude's agent: the one that gets its access at Claude's domain, whatever
+// `mm integrations disconnect duet` means Claude's agent: the one that gets its access at Claude's domain, whatever
 // another calls itself.
 func TestDuetIsClaudesAgent(t *testing.T) {
 	f, ana, _ := team(t)
 	mm := access(f.authenticate(t, ana, appClient, loopback))
 	muse, _ := f.connects(t, ana, "Claude Duet", museCallback, everything)
 	connected := func() bool {
-		return parse[struct{ Connected bool }](t, f.api("GET", "/me/personal/duet", mm, "")).Connected
+		return slices.ContainsFunc(parse[struct{ Agents []agentView }](t, f.api("GET", "/me/agents", mm, "")).Agents, isDuet)
 	}
 	if connected() {
 		t.Fatal("a name was believed")
 	}
-	for _, route := range []string{"/me/personal/duet", "/me/agents/duet"} {
-		claude, _ := f.connects(t, ana, "Claude", claudeCallback, everything)
-		if !connected() {
-			t.Fatal("not connected")
-		}
-		status(t, f.api("DELETE", route, mm, ""), 204)
-		status(t, f.mcpRaw("/mcp", claude, "ping", nil), 401)
-		if connected() {
-			t.Fatal("still connected")
-		}
-		f.tool(t, muse, "empresas", nil)
+	claude, _ := f.connects(t, ana, "Claude", claudeCallback, everything)
+	if !connected() {
+		t.Fatal("not connected")
 	}
+	status(t, f.api("DELETE", "/me/agents/duet", mm, ""), 204)
+	status(t, f.mcpRaw("/mcp", claude, "ping", nil), 401)
+	if connected() {
+		t.Fatal("still connected")
+	}
+	f.tool(t, muse, "empresas", nil)
 }
 
 func TestAgentRedirectAddresses(t *testing.T) {

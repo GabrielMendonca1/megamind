@@ -180,6 +180,7 @@ class GitHub(BaseHTTPRequestHandler):
 
 class Harness:
     overlay = {}  # more build-only replacements, {source file: file}
+    server_exe = 'megamind'
 
     def __init__(self, work, stack):
         self.work = work
@@ -266,9 +267,9 @@ func init() {
         self.stack.callback(stop)
         return proc
 
-    def proxy(self, name):
-        addr = f'127.0.0.1:{port()}'
-        proc = self.start(f'{name}-tls', 'proxy', (self.cert, self.key, addr), pipe=True)
+    def proxy(self, name, addr=None, listen=None):
+        addr = addr or f'127.0.0.1:{port()}'
+        proc = self.start(f'{name}-tls', 'proxy', (self.cert, self.key, addr) + ((listen,) if listen else ()), pipe=True)
         origin = proc.stdout.readline().strip()
         require(origin.startswith('https://127.0.0.1:'), f'{name}: TLS ingress failed')
         return origin, addr
@@ -295,7 +296,7 @@ func init() {
         self.start_server()
 
     def start_server(self):
-        self.start('megamind', 'megamind', ('serve',), self.server_env)
+        self.start('megamind', self.server_exe, ('serve',), self.server_env)
         self.ready('megamind', self.site + '/api/health')
 
     def stop_server(self):
@@ -305,7 +306,7 @@ func init() {
 
     def megamind(self, *args):
         """The operator's command line, next to the running server."""
-        return self.run(self.work / 'megamind', *args, cfg=self.server_env | {'MM_E2E_CA': str(self.cert)}).decode()
+        return self.run(self.work / self.server_exe, *args, cfg=self.server_env | {'MM_E2E_CA': str(self.cert)}).decode()
 
     def add_company(self, slug, owner=FOUNDER, name=None):
         out = self.megamind('company', 'add', slug, '--name', name or slug, '--owner', owner)
@@ -453,20 +454,6 @@ func init() {
         if replay:
             require(self.site_api(c, token, 'POST', path, body=body) == result, 'a retry did not return the first device')
         return device, result['user']
-
-    def old_mm_exchange(self, c, token, slug):
-        """The two calls of mm up to 0.5.0 (server/internal/account/compat.go)."""
-        device = secrets.token_urlsafe(32)
-        digest = hashlib.sha256(device.encode()).hexdigest()
-        assertion = self.site_api(c, token, 'POST', f'/hubs/{slug}/exchange-assertion',
-                                  body={'credential_hash': digest})['assertion']
-        body = dict(assertion=assertion, credential_hash=digest, label='Local E2E old mm')
-        first = self.hub(c, slug, 'POST', '/devices/exchange', body=body)[2]
-        require(self.hub(c, slug, 'POST', '/devices/exchange', body=body)[2] == first, 'exchange retry changed the device')
-        require(self.hub(c, slug, 'POST', '/devices/exchange', 401, body=body | {'credential_hash': '0' * 64})[2]['error']
-                == 'invalid_assertion', 'exchange with a changed hash was not refused')
-        self.hub(c, slug, 'GET', '/me/device-prefs', token=device)
-        return first['device_id']
 
     def invite(self, owner, owner_token, c, token, slug, email):
         invitation = self.site_api(owner, owner_token, 'POST', f'/companies/{slug}/invites', 201,
@@ -660,7 +647,6 @@ func init() {
             self.companies(owner, owner_token, SLUGS, 'owner')
             return {s: self.exchange(owner, owner_token, s, 'owner', replay=True) for s in SLUGS}
         devices = self.case('P1 lists three companies and registers a computer in each', enroll_owner)
-        self.case('mm up to 0.5.0 registers through the old pair of routes', lambda: self.old_mm_exchange(owner, owner_token, 'arca-test'))
 
         def enroll_person(c, email, slug):
             token, account = self.login(c, email)

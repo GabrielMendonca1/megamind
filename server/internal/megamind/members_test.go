@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -306,4 +307,26 @@ func TestCompanyFileHasTwoWriters(t *testing.T) {
 	}
 	close(stop)
 	require.NoError(t, <-done)
+}
+
+// What two people wrote to each other stays readable after one of them leaves,
+// only to the other one, and nothing new reaches who left.
+func TestConversationWithWhoLeft(t *testing.T) {
+	a := newOmniTestAPI(t)
+	token, _ := a.enroll(t)
+	enzo, _, his := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
+	_, _, third := omniChatPartner(t, a, "rita@example.com", "rita", "Rita laptop")
+	mine, theirs, other := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	a.register(t, token, map[string]any{"session_id": mine, "label": "my session", "harness": "pi"})
+	a.register(t, his, map[string]any{"session_id": theirs, "label": "his session", "harness": "pi"})
+	a.register(t, third, map[string]any{"session_id": other, "label": "third session", "harness": "pi"})
+	a.v8(t, token, "send_message", map[string]any{"session_id": mine, "to": "@enzo", "project": "home", "body": "before he left"})
+
+	setMember(t, a, enzo, "creator", false)
+	page, _ := a.v8(t, token, "read_inbox", map[string]any{"session_id": mine, "with": "@enzo"})
+	require.Contains(t, fmt.Sprint(page["items"]), "before he left")
+	require.Equal(t, "not_found", a.v8Error(t, token, "send_message", map[string]any{"session_id": mine, "to": "@enzo", "project": "home", "body": "x"})["code"])
+	require.Equal(t, "not_found", a.v8Error(t, third, "read_inbox", map[string]any{"session_id": other, "with": "@enzo"})["code"])
+	require.Equal(t, "not_found", a.v8Error(t, token, "read_inbox", map[string]any{"session_id": mine, "with": "@nobody"})["code"])
+	require.Equal(t, 401, a.mcpCall(his, "read_inbox", map[string]any{"session_id": theirs, "with": "@gabriel"}).Code)
 }

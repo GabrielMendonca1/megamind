@@ -4,7 +4,10 @@ One server process with an empty data directory. A company and its first owner
 made with one command, without e-mail. A second person invited. Two real `mm`
 daemons signed in by the server's address. A message and a question each way.
 Two personal agents of the owner, of the kind Claude's Duet is, connected.
-A restart that loses nothing. No request to any address outside this machine.
+A restart that loses nothing. A second, independent server with another company,
+which one of the two people uses on the same computer, and a third of her own,
+without a company, for her personal sessions. No request to any address outside
+this machine.
 
     e2e/directory/acceptance.sh
     MEGAMIND_E2E_KEEP=1 ...     keep the workspace
@@ -21,6 +24,7 @@ person installs from there, the other from the server's own files, and both
 computers then update from there.
 """
 import contextlib
+import copy
 import hashlib
 import json
 import os
@@ -43,14 +47,14 @@ import guarantees as g  # noqa: E402
 import run as base  # noqa: E402
 from run import require, until  # noqa: E402
 
-CO = 'acme'
+CO, SECOND = 'acme', 'beta'
 ANA, BOB = 'ana@example.test', 'bob@example.test'
 LOCAL = ('localhost', '127.0.0.1', '::1')
 # ps is setuid, which a sandboxed process may not start; mm asks it who a process is.
 SANDBOX = '''(version 1)(allow default)(deny network-outbound (remote ip "*:*"))
 (allow network-outbound (remote ip "localhost:*"))
 (allow process-exec (literal "/bin/ps") (with no-sandbox))'''
-base.PREFIXES[CO] = '/api/' + CO
+base.PREFIXES |= {CO: '/api/' + CO, SECOND: '/api/' + SECOND}
 
 
 class DNS(socketserver.BaseRequestHandler):
@@ -72,7 +76,7 @@ class Proxy(socketserver.StreamRequestHandler):
         self.wfile.write(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
 
 
-class Ana(g.Person):
+class Owner(g.Person):
     """The first owner: signs in with the link the command printed. No e-mail."""
     def sign_in(self):
         self.h.link_login(self.browser, self.h.owner_link)
@@ -80,18 +84,21 @@ class Ana(g.Person):
         return self.h.desktop_tokens(self.browser)
 
 
-class Bob(g.Person):
+def accept_invite(h, browser, email, company):
     """Opens the invitation from the e-mail, signs in with a code, accepts."""
+    mail = until(lambda: next((m for to, m in h.smtp.mails if to == email and '/invites/' in m), None), 'invitation e-mail', 15)
+    invite = re.search(r'https://\S+/invites/[\w-]+', mail)[0]
+    status, headers, _ = browser.request('GET', invite, 303)
+    require('/login?next=' in headers['Location'], 'the invitation must ask the person to sign in')
+    h.email_login(browser, email)
+    require(company in browser.request('GET', invite)[2], 'the invitation does not name the company')
+    browser.request('POST', invite, 303, form={}, headers={'Origin': h.site})
+    return h.desktop_tokens(browser)
+
+
+class Bob(g.Person):
     def sign_in(self):
-        h, c = self.h, self.browser
-        mail = until(lambda: next((m for to, m in h.smtp.mails if to == BOB and '/invites/' in m), None), 'invitation e-mail', 15)
-        invite = re.search(r'https://\S+/invites/[\w-]+', mail)[0]
-        status, headers, _ = c.request('GET', invite, 303)
-        require('/login?next=' in headers['Location'], 'the invitation must ask Bob to sign in')
-        h.email_login(c, BOB)
-        require('Acme' in c.request('GET', invite)[2], 'the invitation does not name the company')
-        c.request('POST', invite, 303, form={}, headers={'Origin': h.site})
-        return h.desktop_tokens(c)
+        return accept_invite(self.h, self.browser, BOB, 'Acme')
 
 
 class Team(g.G):
@@ -131,7 +138,7 @@ class Team(g.G):
         self.boot_server()
         self.owner_link = self.add_company(CO, ANA, 'Acme')
         self.hubs = {CO: self.site}
-        self.ana = Ana(self, 'ana', ANA)
+        self.ana = Owner(self, 'ana', ANA)
         rows = self.site_api(self.ana.browser, self.ana.token, 'GET', '/me/companies')
         require([(r['slug'], r['name'], r['role']) for r in rows] == [(CO, 'Acme', 'owner')], f'owner companies {rows}')
 
@@ -193,10 +200,13 @@ class Team(g.G):
         done = subprocess.run([str(self.ana.bin), 'login', '--no-browser'], env=base.ENV | self.ana.env, capture_output=True, text=True)
         require(done.returncode == 1 and 'mm login <server address>' in done.stderr, f'mm login without an address: {done}')
 
-    def invite_bob(self):
-        page = self.ana.browser.request('POST', f'{self.site}/companies/{CO}/invites', form={'email': BOB, 'role': 'creator'},
-                                        headers={'Origin': self.site})[2]
+    def send_invite(self, owner, slug, email):
+        page = owner.browser.request('POST', f'{self.site}/companies/{slug}/invites', form={'email': email, 'role': 'creator'},
+                                     headers={'Origin': self.site})[2]
         require('/invites/' in page, 'the owner is not shown the invitation link')
+
+    def invite_bob(self):
+        self.send_invite(self.ana, CO, BOB)
         self.bob = Bob(self, 'bob', BOB)
 
     def sign_in_computers(self):
@@ -238,12 +248,25 @@ class Team(g.G):
             self.message(one, other, f'hello from {one.name}')
             self.answer(one, other, self.ask(one, other, f'question from {one.name}'), f'answer from {other.name}')
 
+    def stay_here(self):
+        """Signing in to a company's server sends it nothing personal, and mm says so."""
+        for p in (self.ana, self.bob):
+            require('stay on this computer' in p.mm('home') and 'stay on this computer' in p.mm('status'), f'{p.name} is not told')
+            p.local('POST', '/v1/sync')
+        time.sleep(8)  # mm reports 3 s after it starts and when a session opens
+        for p in (self.ana, self.bob):
+            require(self.site_api(p.browser, p.token, 'GET', '/me/personal') == {'devices': [], 'sessions': []}, f'{p.name}: mm chose a home')
+            require(p.mm('home', self.site).strip() == self.site, 'mm home')
+            p.home_at = self, p.browser
+
+    def personal_at(self, h, browser):
+        """The first tokens live 15 minutes: take another."""
+        return [s['session_id'] for s in h.site_api(browser, h.desktop_tokens(browser)[0], 'GET', '/me/personal')['sessions']]
+
     def personal(self):
-        def listed(p):
-            return [s['session_id'] for s in self.site_api(p.browser, p.token, 'GET', '/me/personal')['sessions']]
         for p, other in ((self.ana, self.bob), (self.bob, self.ana)):
-            until(lambda: p.personal in listed(p), f'{p.name} personal session', 30)
-            require(other.personal not in listed(p), f'{p.name} sees a personal session of {other.name}')
+            until(lambda: p.personal in self.personal_at(*p.home_at), f'{p.name} personal session', 30)
+            require(other.personal not in self.personal_at(*p.home_at), f'{p.name} sees a personal session of {other.name}')
         for file in (self.data / 'companies' / CO).glob('*.db*'):
             require(self.ana.personal.encode() not in file.read_bytes(), 'a personal session reached the company file')
 
@@ -446,6 +469,143 @@ class Team(g.G):
             self.message(one, other, f'{one.name} is on the new mm')
         self.personal()
 
+    def another(self, name):
+        """A server that shares nothing with the others but the programs."""
+        h = Team(self.work / name, self.stack)
+        h.work.mkdir()
+        for exe in ('megamind', 'mm', 'proxy'):
+            (h.work / exe).symlink_to(self.work / exe)
+        for attr in ('cert', 'key', 'ssl', 'agent', 'agent_out'):
+            setattr(h, attr, getattr(self, attr))
+        h.boot_server()
+        return h
+
+    def second_server(self):
+        """Another program, another data directory, another address. Carl owns Beta there. Ana, who keeps
+        her Acme computer, has another e-mail there and adds the server to her mm."""
+        h = self.other = self.another(SECOND)
+        h.hubs = {SECOND: h.site}
+        h.owner_link = h.add_company(SECOND, 'carl@example.test', 'Beta')
+        self.carl = Owner(h, 'carl', 'carl@example.test')
+        self.carl.start_mm()
+        self.carl.login_mm()
+        self.carl.wait_enrolled((SECOND,))
+        h.send_invite(self.carl, SECOND, 'ana@beta.test')
+        self.ana_there = h.client()
+        _, there = accept_invite(h, self.ana_there, 'ana@beta.test', 'Beta')
+        require(there != self.ana.account, 'the two servers know Ana by one id')
+
+        ana, before = self.ana, self.computer(CO)
+        said = ana.login_mm(h=h, browser=self.ana_there)
+        require(f'Signed in to {h.site}' in said and 'ana@beta.test' in said, f'mm login: {said}')
+        ana.wait_enrolled((CO, SECOND))
+        require(self.computer(CO) == before, 'adding a server registered the computer again at the first')
+        require(json.loads((ana.root / 'active.json').read_text()) == {'account': ana.account}, 'the Agent sees another account')
+        status = json.loads(ana.mm('status', '--json'))['status']
+        require([(s['site'], s['signed_in'], s['companies']) for s in status['servers']] == [(self.site, True, 1), (h.site, True, 1)], f'{status}')
+        require(status['home'] == self.site, 'a second server changed the home')
+
+        project = h.hub(h.client(), SECOND, 'POST', '/projects', token=self.carl.bearer[SECOND],
+                        body={'repo_url': 'https://github.com/local-fixture/beta'})[2]['id']
+        self.ana2 = copy.copy(ana)  # Ana at work in Beta: same mm, another session
+        for p in (self.ana2, self.carl):
+            p.beta = self.work / f'{p.name}-beta'
+            p.beta.mkdir()
+            p.local('PUT', f'/v1/companies/{SECOND}/projects/{project}/folder', {'folder': str(p.beta)})
+            p.session = p.open(p.beta, f'{p.name} at Beta')[0]
+            p.drain(p.session)
+
+    def own_server(self):
+        """Ana's own, with no company in it: it receives her personal sessions, and no company's server does."""
+        h, ana, browser = self.another('own'), self.ana, self.client()
+        self.own = h
+        h.email_login(browser, 'ana@home.test')
+        ana.login_mm(h=h, browser=browser)
+        require(ana.mm('home', h.site).strip() == h.site, 'mm home')
+        ana.home_at = h, browser
+        until(lambda: ana.personal in self.personal_at(h, browser), 'the personal session at her own server', 40)
+        require(set(ana.companies()) == {CO, SECOND}, f'{ana.companies()}')
+        status = json.loads(ana.mm('status', '--json'))['status']
+        require([(s['site'], s['companies']) for s in status['servers']] == [(self.site, 1), (self.other.site, 1), (h.site, 0)] and status['home'] == h.site, f'{status}')
+        said = ana.mm('status')
+        require(all(s in said for s in (self.site, self.other.site, h.site, 'ana@home.test', 'ana@beta.test')), f'mm status: {said}')
+        self.private()
+
+    def private(self):
+        """Neither company's server has anything of Ana's personal sessions."""
+        for h, browser in ((self, self.ana.browser), (self.other, self.ana_there)):
+            require(self.ana.personal not in self.personal_at(h, browser), 'a company server lists a personal session')
+        for file in self.other.data.rglob('*.db*'):
+            require(self.ana.personal.encode() not in file.read_bytes(), 'a personal session reached the second server')
+
+    def computer(self, slug):
+        """This computer of Ana as a company knows it."""
+        return self.ana.companies()[slug]['device_id'], (self.ana.root / 'accounts' / self.ana.account / 'companies' / f'{slug}.token').read_text()
+
+    def pairs(self):
+        return (self.ana, self.bob), (self.ana2, self.carl)
+
+    def both_at_once(self):
+        """Every message is on its way before the first one is read."""
+        sent = [(a, b, f'{a.name} to {b.name} {secrets.token_hex(4)}') for pair in self.pairs() for a, b in (pair, pair[::-1])]
+        with base.ThreadPoolExecutor(max_workers=len(sent)) as pool:
+            list(pool.map(lambda m: m[0].ok('send_message', {'to': '@' + m[1].name, 'body': m[2]}, m[0].session), sent))
+        got = {}
+        for one, other, text in sent:
+            seen = got.setdefault(other.session, [])
+            if not g.mentions(seen, text):
+                seen += other.wait_item(other.session, text)
+            found = g.mentions(seen, text)
+            require(len(found) == 1 and one.name in found[0]['label'], f'"{text}": {found}')
+        for one, other in self.pairs():
+            texts = json.dumps(got[one.session])
+            foreign = [t for a, b, t in sent if b.session != one.session and t in texts]
+            require(not foreign, f'a session received a message of the other company: {foreign}')
+        # Each server knows its own company only.
+        for h, browser, slug in ((self, self.ana.browser, CO), (self.other, self.ana_there, SECOND)):
+            rows = h.site_api(browser, h.desktop_tokens(browser)[0], 'GET', '/me/companies')
+            require([r['slug'] for r in rows] == [slug], f'companies at the server of {slug}: {rows}')
+        self.private()
+
+    def one_stops(self):
+        """Either server away: the other company works. Back: same computers, nothing lost."""
+        for away, (one, other), (here, there), slug in ((self.other, *self.pairs()[::-1], SECOND), (self, *self.pairs(), CO)):
+            before = self.computer(CO), self.computer(SECOND)
+            pending = self.ask(one, other, f'asked in {slug} before it stops')
+            away.stop_server()
+            self.ana.local('POST', '/v1/sync')  # the Desktop's: one server that is away is no failure
+            self.message(here, there, f'{slug} is away')
+            self.message(there, here, f'{slug} is still away')
+            listed = self.ana.companies()
+            require(set(listed) == {CO, SECOND} and all(c['enrolled'] for c in listed.values()), f'{slug} away: {listed}')
+            require(json.loads(self.ana.mm('status', '--json'))['status']['signed_in'], 'signed out')
+            refused, _ = one.mcp('send_message', {'to': '@' + other.name, 'body': 'nobody is there'}, one.session)
+            require(refused, 'a message to a server that is away was accepted')
+            away.start_server()
+            for p in {self.ana.name: self.ana, other.name: other}.values():
+                p.wait_enrolled((CO, SECOND) if p is self.ana else (slug,))
+            require((self.computer(CO), self.computer(SECOND)) == before, f'{slug}: another computer')
+            self.answer(one, other, pending, f'answered in {slug} after it is back')
+            self.message(other, one, f'{slug} is back')
+        self.own.stop_server()
+        self.ana.local('POST', '/v1/sync')
+        for one, other in self.pairs():
+            self.message(one, other, f'{one.name}: her own server is away')
+        self.own.start_server()
+        self.private()
+
+    def leaves_second(self):
+        ana, before = self.ana, self.computer(CO)
+        bearer = self.computer(SECOND)[1].strip()
+        said = ana.mm('logout', self.other.site)
+        require(self.other.site in said, f'mm logout: {said}')
+        self.other.hub(self.other.client(), SECOND, 'GET', '/me/device-prefs', base.DENIED, token=bearer)
+        require(set(ana.companies()) == {CO} and self.computer(CO) == before, f'leaving one touched the other: {ana.companies()}')
+        require(not list((ana.root / 'accounts' / ana.account / 'companies').glob(SECOND + '*')), 'files of the company left')
+        self.message(ana, self.bob, 'after leaving Beta')
+        self.message(self.bob, ana, 'still in Acme')
+        self.other.stop_server()
+
     def quiet(self):
         require(not self.outside, f'requests outside this machine: {sorted(set(self.outside))}')
 
@@ -458,6 +618,7 @@ STEPS = [
     ('mm login without an address asks for one', Team.no_server_of_ours),
     ('two mm daemons sign in by the server address', Team.sign_in_computers),
     ('a message and a question, each way', Team.talk),
+    ('personal sessions stay on the computer until the person chooses a server', Team.stay_here),
     ('personal sessions: own account only, never in the company file', Team.personal),
     ('two personal agents of the owner connect, each from its own address, with no setting', Team.agents),
     ('an agent speaks as its owner, reads the answer, and cannot control a colleague', Team.agents_speak),
@@ -465,8 +626,13 @@ STEPS = [
     ('both agents read a company skill and receive an event', Team.agents_skills_and_events),
     ('disconnecting one agent leaves the other', Team.agent_leaves),
     ('restart: same computers, browsers, tokens, messages; an open question is answered', Team.restart),
+    ('a second server, unknown to the first: Ana adds it, with another e-mail, to the same mm', Team.second_server),
+    ("a third server of Ana's own, without a company, receives her personal sessions", Team.own_server),
+    ('messages in both companies at once; each server knows only its own; none has a personal session', Team.both_at_once),
+    ('each server stops in turn: the others work, and nothing is lost when it returns', Team.one_stops),
     ('refused: bad signature, other binary, older version, redirect to http', Team.refuses),
     ('both computers update from the release page', Team.update),
+    ('Ana leaves the second server: the first does not notice', Team.leaves_second),
     ('who leaves the company loses it in their agent, with its skills and events', Team.member_leaves),
     ('no request left this machine', Team.quiet),
 ]

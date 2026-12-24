@@ -3,12 +3,14 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
+	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
 )
 
-// One account (docs/conta.md): the Megamind account, the same as the site.
+// One account (docs/conta.md), signed in to one or more Megamind servers.
 // mm login is the only place to sign in; companies, the personal agents and the
 // personal area come from it. accountBlock is that account as mm sees it,
 // with the exact next step; mm, mm status and mm integrations --json (the
@@ -38,6 +40,8 @@ type accountCompany struct {
 	Slug  string `json:"slug"`
 	Name  string `json:"name"`
 	State string `json:"state"` // mm doctor company state; signed_out while signed out
+	// Server is its address, when the account has several.
+	Server string `json:"server,omitempty"`
 }
 
 func readAccount(layout paths.Layout) (accountBlock, error) {
@@ -68,7 +72,11 @@ func accountFrom(in doctorInput) accountBlock {
 		if !r.SignedIn {
 			state = stateSignedOut
 		}
-		a.Companies = append(a.Companies, accountCompany{Slug: c.Slug, Name: c.Name, State: state})
+		company := accountCompany{Slug: c.Slug, Name: c.Name, State: state}
+		if len(st.Servers) > 1 {
+			company.Server = c.Origin
+		}
+		a.Companies = append(a.Companies, company)
 	}
 	switch {
 	case r.State == stateSigningIn:
@@ -82,6 +90,12 @@ func accountFrom(in doctorInput) accountBlock {
 	default:
 		a.State = "connected"
 		a.Summary = "Conta conectada" + who + ". " + readinessPT(r)
+		if slices.ContainsFunc(st.Servers, func(s engine.ServerView) bool { return !s.SignedIn }) {
+			a.Actions = []string{"login"}
+		}
+		if homeNote(st) != "" {
+			a.Summary += " Sessões pessoais: só neste computador (mm home ENDEREÇO escolhe um servidor)."
+		}
 	}
 	return a
 }
@@ -106,6 +120,8 @@ func readinessPT(r doctorReport) string {
 		return name + "conectando."
 	case stateNotEnrolled:
 		return name + "este computador ainda não entrou: rode " + orDoctor(r.Command) + "."
+	case stateSignedOut:
+		return name + "o servidor encerrou a sessão: rode " + r.Command + "."
 	case stateFailed:
 		return name + "não conectou: rode " + orDoctor(r.Command) + "."
 	}
@@ -143,6 +159,9 @@ func accountLine(a accountBlock, items []integrationItem) string {
 	}
 	var names []string
 	for _, c := range a.Companies {
+		if c.Server != "" {
+			c.Name += " em " + serverHost(c.Server)
+		}
 		names = append(names, c.Name)
 	}
 	if len(names) == 0 {
@@ -171,6 +190,9 @@ func accountLine(a accountBlock, items []integrationItem) string {
 	}
 	return strings.Join(parts, " · ")
 }
+
+// serverHost is a server's address as a person says it.
+func serverHost(site string) string { return strings.TrimPrefix(site, "https://") }
 
 // readinessOnly drops the "Conta conectada (...)." lead of a summary.
 func readinessOnly(summary string) string {

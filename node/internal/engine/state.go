@@ -13,7 +13,9 @@ import (
 // State is mm's non-secret local state (<root>/mm/state.json, 0600).
 // Folder paths live only here; secrets live in the vault.
 type State struct {
-	Version  int                 `json:"version"`
+	Version int `json:"version"`
+	// Site is the server last signed in to: the one of a sign-in that names
+	// none while no account is active.
 	Site     string              `json:"site,omitempty"`
 	Active   string              `json:"active,omitempty"`
 	Accounts map[string]*Account `json:"accounts"`
@@ -26,10 +28,19 @@ type State struct {
 	OutboxAuto *bool `json:"outbox_auto,omitempty"`
 }
 
-// Account is one site account known on this machine.
+// Account is one person known on this machine (servers.go).
 type Account struct {
-	Identity  remote.Identity    `json:"identity"`
-	SignedIn  bool               `json:"signed_in"`
+	// Identity is what the Agent and the App see: ID is the account's key
+	// here, the name and e-mail are those of its first server.
+	Identity remote.Identity `json:"identity"`
+	// SignedIn is true while one of the servers is signed in.
+	SignedIn bool      `json:"signed_in"`
+	Servers  []*Server `json:"servers"`
+	// Home is the address of the server that receives the personal sessions.
+	// Only the person sets it (mm home): without one, or once it is left,
+	// personal sessions stay on this computer.
+	Home string `json:"home,omitempty"`
+	// Companies of every server. The slug is unique: see take.
 	Companies []remote.Company   `json:"companies"`
 	Devices   map[string]*Device `json:"devices"`
 	Prefs     map[string]*Prefs  `json:"prefs"`
@@ -69,6 +80,9 @@ type Device struct {
 // Prefs is the local routing state of one company. Only auto_open and
 // whether a base folder exists are sent to the hub (contract §7).
 type Prefs struct {
+	// Server is the address of the company's server: another server's company
+	// of the same name does not get these folders.
+	Server      string            `json:"server"`
 	AutoOpen    string            `json:"auto_open"`
 	BaseFolder  string            `json:"base_folder,omitempty"`
 	Projects    map[string]string `json:"projects"`
@@ -86,8 +100,11 @@ type Pending struct {
 	Next     time.Time      `json:"next,omitzero"`
 }
 
+// stateVersion 1 was mm 0.5.0's (from050.go).
+const stateVersion = 2
+
 func newState() *State {
-	return &State{Version: 1, Accounts: map[string]*Account{}, Pending: []*Pending{}}
+	return &State{Version: stateVersion, Accounts: map[string]*Account{}, Pending: []*Pending{}}
 }
 
 func defaultPrefs() *Prefs {
@@ -103,6 +120,7 @@ func loadState(path string) (*State, error) {
 		return nil, err
 	}
 	st := newState()
+	st.Version = 0
 	if err := json.Unmarshal(data, st); err != nil {
 		return nil, err
 	}
@@ -125,6 +143,7 @@ func loadState(path string) (*State, error) {
 	if st.Pending == nil {
 		st.Pending = []*Pending{}
 	}
+	st.convert050()
 	return st, nil
 }
 
@@ -149,11 +168,13 @@ func (a *Account) prefs(slug string) *Prefs {
 	p := a.Prefs[slug]
 	if p == nil {
 		p = defaultPrefs()
+		if c, ok := a.company(slug); ok {
+			p.Server = c.Origin()
+		}
 		a.Prefs[slug] = p
 	}
 	return p
 }
 
-// Vault keys.
-func refreshKey(account string) string      { return "refresh." + account }
+// deviceKey is the vault key of a device's bearer.
 func deviceKey(account, slug string) string { return "device." + account + "." + slug }

@@ -26,7 +26,9 @@ in without e-mail; a second person invited; mm installed on both computers by
 the real installer; both signed in by the server's address; a message and a
 question each way; two different personal agents of the owner, which speak as her,
 read a skill, receive an event, and are disconnected one by one; a restart that
-loses nothing; an update of both; a member who leaves. Every request to another
+loses nothing; a second, independent server whose company one of them uses on the
+same computer, with messages in both at once, each server away in turn, and leaving
+it; an update of both; a member who leaves. Every request to another
 machine is refused and written down, and one fails the test.
 
 The team is of a fork: `github.py` changes `node/release/` in a copy, with a new
@@ -35,10 +37,14 @@ and every file to a second host. mm refuses a bad signature, another binary, an
 older version and a redirect to http from it. There is no mm for Linux, so on
 Linux the build passes for a Mac's.
 
-`e2e/directory/upgrade.sh` starts from a real mm 0.5.0, built from its commit, that
-signed in without an address. It updates from the site, starts cold from the
-state on disk, stays signed in and takes its next update from the release page.
-It goes with the bridge (`docs/mm-releases.md`).
+`e2e/directory/upgrade.sh` is the move of the pilots, for a person on a real mm
+0.5.0. Before it, one site (the last server that spoke to 0.5.0) and two companies
+at addresses of their own. Then the site answers 503 except for `/mm`, and each
+company has today's server at its address, with a copy of the sign-ins. 0.5.0 goes
+on, also after a restart, and updates itself from the site; the new mm is signed in
+to both servers without a browser, on the same computers, though one was away at
+that moment. Both old programs are built from their commits. It goes with the bridge
+(`docs/mm-releases.md`).
 
 To verify two concurrent runs without masking either exit status:
 

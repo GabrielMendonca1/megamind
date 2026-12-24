@@ -34,7 +34,7 @@ import (
 //	mm integrations [--json]
 //	mm integrations connect <name> [--json] [--no-wait]
 //	mm integrations disconnect <name> [--json]
-const integrationsUsage = "usage: mm integrations [connect|disconnect NAME] [--json] [--no-wait]\n  NAME: agents (or duet, or the name of a connected agent), claude-code, codex, gemini, antigravity, muse, pi"
+const integrationsUsage = "usage: mm integrations [connect|disconnect NAME] [--json] [--no-wait]\n  NAME: agents (agents@SERVER with several servers; or duet, or the name of a connected agent), claude-code, codex, gemini, antigravity, muse, pi"
 
 const integrationsVersion = 1
 
@@ -116,11 +116,19 @@ func findIntegration(env *integrationEnv, name string) (integration, bool) {
 		}
 	}
 	it := integration{name: name, title: name, disconnect: agentsDisconnect(name)}
+	if strings.HasPrefix(name, "agents@") {
+		it.connect = agentsConnect(name)
+		it.status = func(env *integrationEnv) []integrationItem {
+			list, err := agentsAt(env, name)
+			return agentItems(list, err)[:1]
+		}
+		return it, true
+	}
 	if name == "duet" {
 		it.title, it.connect = "Duet", agentsConnect(name)
 	}
 	list, err := agentList(env)
-	found, _ := agentsNamed(list.Agents, name)
+	found, ambiguous := agentsNamed(allAgents(list), name)
 	it.status = func(*integrationEnv) (items []integrationItem) {
 		for _, a := range found {
 			items = append(items, agentItem(a))
@@ -135,7 +143,7 @@ func findIntegration(env *integrationEnv, name string) (integration, bool) {
 		}
 		return
 	}
-	return it, name == "duet" || strings.HasPrefix(name, agentPrefix) || len(found) > 0
+	return it, name == "duet" || strings.HasPrefix(name, agentPrefix) || len(found) > 0 || ambiguous != nil
 }
 
 func integrations(layout paths.Layout, args []string, out io.Writer) error {
@@ -498,8 +506,77 @@ func agentList(env *integrationEnv) (list remote.AgentList, err error) {
 
 const agentPrefix = "agent-" // an ID may begin with a dash
 
-// agentItems is the row to connect an agent, and one for each connected one.
-func agentItems(list remote.AgentList, err error) []integrationItem {
+// agentRow is the name of an agent's row. Two servers may use the same ID, so
+// with several the name says which.
+func agentRow(a remote.Agent) string {
+	if a.Server == "" {
+		return agentPrefix + a.ID
+	}
+	return agentPrefix + a.ID + "@" + serverHost(a.Server)
+}
+
+// serverLists are the lists of every server. With several, each agent says its own.
+func serverLists(list remote.AgentList) []remote.AgentList {
+	if len(list.Others) == 0 {
+		return []remote.AgentList{list}
+	}
+	lists := append([]remote.AgentList{list}, list.Others...)
+	for i := range lists {
+		lists[i].Others, lists[i].Agents = nil, slices.Clone(lists[i].Agents)
+		for j := range lists[i].Agents {
+			lists[i].Agents[j].Server = lists[i].Site
+		}
+	}
+	return lists
+}
+
+func allAgents(list remote.AgentList) (out []remote.Agent) {
+	for _, l := range serverLists(list) {
+		out = append(out, l.Agents...)
+	}
+	return
+}
+
+// agentsAt is the list of one server, for "agents@<server>"; any other name
+// is the first one.
+func agentsAt(env *integrationEnv, name string) (remote.AgentList, error) {
+	list, err := agentList(env)
+	host, named := strings.CutPrefix(name, "agents@")
+	if err != nil || !named {
+		return list, err
+	}
+	for _, l := range serverLists(list) {
+		if serverHost(l.Site) == host {
+			if l.Error != "" {
+				err = errors.New(l.Error)
+			}
+			return l, err
+		}
+	}
+	return remote.AgentList{}, fmt.Errorf("sua conta não usa o servidor %s", host)
+}
+
+// agentItems is the row to connect an agent, and one for each connected one;
+// with several servers, that for each of them.
+func agentItems(list remote.AgentList, err error) (items []integrationItem) {
+	if len(list.Others) == 0 {
+		return agentItemsAt(list, err)
+	}
+	for i, l := range serverLists(list) {
+		var err error
+		if l.Error != "" {
+			err = errors.New(l.Error)
+		}
+		rows := agentItemsAt(l, err)
+		if rows[0].Title += " em " + serverHost(l.Site); i > 0 {
+			rows[0].Name += "@" + serverHost(l.Site)
+		}
+		items = append(items, rows...)
+	}
+	return items
+}
+
+func agentItemsAt(list remote.AgentList, err error) []integrationItem {
 	head := integrationItem{Name: "agents", Title: "Agentes pessoais", Details: []string{}, URL: list.Address, State: "not_connected",
 		Summary: "Nenhum conectado. Seus assistentes (como o Duet do Claude) usam o Megamind como você.", Actions: []string{"connect"}}
 	if err != nil {
@@ -533,7 +610,7 @@ func agentItem(a remote.Agent) integrationItem {
 	for _, m := range a.Machines {
 		reach = append(reach, map[string]string{"vms": "máquinas das empresas", "mac": "seu Mac", "whatsapp": "seu WhatsApp"}[m])
 	}
-	it := integrationItem{Name: agentPrefix + a.ID, Title: a.Name, State: "connected", Summary: "Age como você em " + joinPT(reach) + ".", Actions: []string{"disconnect"},
+	it := integrationItem{Name: agentRow(a), Title: a.Name, State: "connected", Summary: "Age como você em " + joinPT(reach) + ".", Actions: []string{"disconnect"},
 		Details: []string{"Quem recebe o acesso: " + where + " (o nome é o que o agente informou)", "Conectado em " + localDay(a.Connected) + " · usado por último: " + localDay(a.Used)}}
 	if len(reach) == 0 {
 		it.State, it.Summary = "partial", "Conectado, mas não alcança nada agora."
@@ -563,7 +640,7 @@ func agentsNamed(list []remote.Agent, name string) ([]remote.Agent, error) {
 	var known, named []remote.Agent
 	for _, a := range list {
 		switch {
-		case a.ID == id:
+		case a.Server == "" && a.ID == id, a.Server != "" && agentRow(a) == name:
 			return []remote.Agent{a}, nil
 		case a.Alias != "" && strings.EqualFold(a.Alias, name):
 			known = append(known, a)
@@ -577,7 +654,7 @@ func agentsNamed(list []remote.Agent, name string) ([]remote.Agent, error) {
 	if len(named) > 1 {
 		rows := []string{}
 		for _, a := range named {
-			rows = append(rows, agentPrefix+a.ID)
+			rows = append(rows, agentRow(a))
 		}
 		return nil, fmt.Errorf("mais de um agente se chama %q; use um destes: %s", name, strings.Join(rows, ", "))
 	}
@@ -590,7 +667,7 @@ func agentDisconnect(env *integrationEnv, name string) (integrationItem, string,
 	if err != nil {
 		return none, "", err
 	}
-	found, err := agentsNamed(list.Agents, name)
+	found, err := agentsNamed(allAgents(list), name)
 	if err != nil {
 		return none, "", err
 	}
@@ -599,7 +676,7 @@ func agentDisconnect(env *integrationEnv, name string) (integrationItem, string,
 	}
 	names := []string{}
 	for _, a := range found {
-		if err := agentCall(env, http.MethodDelete, "/"+url.PathEscape(a.ID), nil); err != nil {
+		if err := agentCall(env, http.MethodDelete, "/"+url.PathEscape(a.ID)+"?"+url.Values{"server": {a.Server}}.Encode(), nil); err != nil {
 			return none, "", fmt.Errorf("não foi possível desconectar %s: %w", a.Name, err)
 		}
 		names = append(names, a.Name)
@@ -610,13 +687,13 @@ func agentDisconnect(env *integrationEnv, name string) (integrationItem, string,
 // agentConnect helps to add the address to an agent. The Duet is an app on this
 // computer that mm can open; any other is opened by the person.
 func agentConnect(env *integrationEnv, name string, opt connectOptions) (integrationItem, string, error) {
-	list, err := agentList(env)
+	list, err := agentsAt(env, name)
 	item := agentItems(list, err)[0]
 	if err != nil {
 		return item, "", err
 	}
 	if name == "duet" {
-		if found, _ := agentsNamed(list.Agents, name); len(found) > 0 {
+		if found, _ := agentsNamed(allAgents(list), name); len(found) > 0 {
 			item = agentItem(found[0])
 			return item, "Já conectado: " + lowerFirst(item.Summary), nil
 		}
@@ -650,7 +727,7 @@ func agentConnect(env *integrationEnv, name string, opt connectOptions) (integra
 			return item, "Nenhum agente novo ainda. Termine no agente e confira com mm integrations.", nil
 		case <-time.After(3 * time.Second):
 		}
-		list, err := agentList(env)
+		list, err := agentsAt(env, name)
 		if err != nil {
 			continue
 		}

@@ -13,7 +13,9 @@ mm integrations disconnect <name> [--json]
 Names, in display order: `agents` (personal agents: how to connect one), one
 `agent-<id>` for each connected agent, `claude-code`, `codex`, `gemini`,
 `antigravity`, `muse`, `pi`. `disconnect` also takes an agent's own name when only
-one has it. `duet` means the agent at Claude's address. `mm setup` keeps working and does the same as
+one has it. When the account has several servers there is one `agents` row for each
+(the others are `agents@<server>`, with their own address), and an agent is
+`agent-<id>@<server>`: two servers may use the same id. `duet` means the agent at Claude's address. `mm setup` keeps working and does the same as
 `connect` for the MCP clients. Old forms still accepted: `mm integrations duet`, `mm integrations codex --install` (= `connect codex`).
 
 ## List (`mm integrations --json`)
@@ -56,7 +58,7 @@ The list also carries `account` (the Megamind account, see
 `signing_in`), `name`, `email`, `site`, `summary` (pt-BR line, without the
 command), `next` (exact command, e.g. `mm login`), `actions` (`["login"]` when the person must sign
 in: the Desktop's Entrar runs `mm login`), `companies` (`slug`, `name`,
-`state`), `readiness` (the `mm doctor` state) and `daemon`. While the account
+`state`, and `server` when there are several), `readiness` (the `mm doctor` state) and `daemon`. While the account
 is not `connected`, `agents` is `unavailable` with no actions.
 
 | field | meaning |
@@ -101,4 +103,5 @@ Callers (the Desktop) must run the mm on the person's PATH
 
 The daemon side: `GET /v1/integrations/agents` (address, agents) and
 `DELETE /v1/integrations/agents/{id}` on the local API; they are the server's
-`/api/me/agents`.
+`/api/me/agents`. With several servers the answer has `others`, one list per
+server, and the DELETE takes `?server=<address>`.

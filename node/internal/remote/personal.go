@@ -113,12 +113,18 @@ type Agent struct {
 	Personal  bool     `json:"personal"`
 	Machines  []string `json:"machines"`
 	Alias     string   `json:"alias,omitempty"` // another name the server knows it by
+	Server    string   `json:"-"`               // its address, when the account has several (mm integrations)
 }
 
 // AgentList is the address agents connect to and the ones connected.
 type AgentList struct {
 	Address string  `json:"address"`
 	Agents  []Agent `json:"agents"`
+	// Site is the server it is from, Error why it could not be read, and
+	// Others the lists of the other servers. mm sets them (engine.Agents).
+	Site   string      `json:"site,omitempty"`
+	Error  string      `json:"error,omitempty"`
+	Others []AgentList `json:"others,omitempty"`
 }
 
 func (s *Site) Agents(ctx context.Context, access string) (out AgentList, err error) {

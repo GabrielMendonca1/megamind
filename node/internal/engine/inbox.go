@@ -546,7 +546,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 	}
 	var open OpenArgs
 	owner := ""
-	if o := cmd.OwnerInput; o != nil && o.Account == r.account && plainSessionField(o.Name, 80) {
+	if o := cmd.OwnerInput; o != nil && o.Account == e.accountAt(r.account, r.company) && plainSessionField(o.Name, 80) {
 		owner = o.Name
 	}
 	if cmd.Kind == "open" {
@@ -616,6 +616,9 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 		// The owner's close: whatever opened the session and wherever it
 		// runs, when this daemon knows it by the same process.
 		if s, err := e.findSession(ctx, strings.ToLower(a.SessionID)); err == nil && s.in.PID == a.PID && s.account == r.account {
+			if !e.inReach(s, r.company) {
+				return fail("not_found")
+			}
 			if _, err := e.ownerClose(ctx, s, "hub close", false); err == nil {
 				return remote.Result{OK: true}
 			}

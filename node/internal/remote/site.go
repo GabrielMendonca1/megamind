@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -97,7 +98,9 @@ func (s *Site) Me(ctx context.Context, access string) (Identity, error) {
 }
 
 // Companies lists the active memberships. Rows that fail validation are an
-// error: a partial list must never look like a removal.
+// error: a partial list must never look like a removal. A company must be at
+// this server's own address: what mm sends to a company would otherwise go
+// wherever a server says.
 func (s *Site) Companies(ctx context.Context, access string) ([]Company, error) {
 	var rows []Company
 	if err := do(ctx, s.HTTP, request{url: s.Issuer + "/api/me/companies", bearer: access, out: &rows}); err != nil {
@@ -107,6 +110,9 @@ func (s *Site) Companies(ctx context.Context, access string) ([]Company, error) 
 	for _, c := range rows {
 		if err := c.Validate(); err != nil {
 			return nil, err
+		}
+		if c.Origin() != s.Issuer {
+			return nil, fmt.Errorf("%s lists company %q at another address, %s", s.Issuer, c.Slug, c.Origin())
 		}
 		if seen[c.Slug] {
 			return nil, errors.New("duplicate company")

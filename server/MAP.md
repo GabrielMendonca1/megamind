@@ -12,7 +12,6 @@ um app PocketBase cada). Abaixo, `omni` é um exemplo de slug.
 | Tokens do `mm` (OIDC) | `/authorize`, `/token`, `/.well-known/…` | `internal/account/identity.go` |
 | Agentes pessoais (Duet, Muse…): conexão, ferramentas, skills, eventos | `/mcp`, `/register`, `/authorize`, `/token`, `/api/me/agents` | `internal/account/agents*.go`, `internal/megamind/connection.go` |
 | VMs, Mac e WhatsApp (opcionais) | `/mcp`, `/pessoal/mcp` | `internal/remote/`, `internal/account/agents_machines.go` |
-| Clientes antigos | `/api/hubs/{slug}/exchange-assertion`, `/api/{slug}/devices/exchange` | `internal/account/compat.go` |
 | Instalar o `mm` | `/install.sh`, `/install.ps1`, `/mm/…` | `internal/account/releases.go` |
 | Computadores da pessoa e código de aparelho | `/companies/{slug}/devices`, `/api/omni/devices*` | `devices_page.go`, `omni_devices*.go` |
 | Megamind dos agentes (MCP) | `POST /api/omni/mcp` | `mcp_tools.go`, `omni_mcp.go`, `omni_v8*.go` (handlers), `omni_can.go` (permissão única), `omni_board.go`, `omni_claims.go`; catálogo em `contract/mcp-tools.json` |

@@ -228,7 +228,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("DELETE /v1/integrations/agents/{id}", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		if err := e.AgentDisconnect(ctx, r.PathValue("id")); err != nil {
+		if err := e.AgentDisconnect(ctx, r.URL.Query().Get("server"), r.PathValue("id")); err != nil {
 			status := 502
 			if remote.HTTPStatus(err) == http.StatusNotFound {
 				status = 404
@@ -267,14 +267,8 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 400, "invalid_request", err)
 			return
 		}
-		if in.Site != "" {
-			if err := e.SetSite(in.Site); err != nil {
-				fail(w, 409, "login_failed", err)
-				return
-			}
-		}
 		open := in.OpenBrowser == nil || *in.OpenBrowser
-		url, _, err := e.StartLogin(s.Context, open)
+		url, _, err := e.StartLogin(s.Context, in.Site, open)
 		if err != nil {
 			fail(w, 409, "login_failed", err)
 			return
@@ -282,8 +276,35 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, 202, map[string]string{"authorize_url": url})
 	})
 	m.HandleFunc("POST /v1/account/logout", func(w http.ResponseWriter, r *http.Request) {
-		if err := e.Logout(r.Context()); err != nil {
+		var in struct {
+			Site string `json:"site"`
+		}
+		if err := decode(r, &in); err != nil {
+			fail(w, 400, "invalid_request", err)
+			return
+		}
+		if err := e.Logout(r.Context(), in.Site); errors.Is(err, engine.ErrUnknownServer) {
+			fail(w, 404, "unknown_server", err)
+			return
+		} else if err != nil {
 			fail(w, 500, "logout_failed", err)
+			return
+		}
+		writeJSON(w, 200, e.Status())
+	})
+	m.HandleFunc("PUT /v1/account/home", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Site *string `json:"site"` // "" is no server
+		}
+		if err := decode(r, &in); err != nil || in.Site == nil {
+			fail(w, 400, "invalid_request", err)
+			return
+		}
+		if err := e.SetHome(r.Context(), *in.Site); errors.Is(err, engine.ErrUnknownServer) {
+			fail(w, 404, "unknown_server", err)
+			return
+		} else if err != nil {
+			fail(w, 500, "home_failed", err)
 			return
 		}
 		writeJSON(w, 200, e.Status())

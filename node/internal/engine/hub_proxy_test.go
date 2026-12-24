@@ -127,9 +127,9 @@ type bindingEnd struct {
 }
 
 var bindingEnds = []bindingEnd{
-	{"site sign-out", func(h *harness) error { h.e.siteSignedOut(accA, errors.New("test")); return nil }},
+	{"site sign-out", func(h *harness) error { h.e.serverSignedOut(accA, h.site.URL, errors.New("test")); return nil }},
 	{"site sign-out and login", func(h *harness) error {
-		h.e.siteSignedOut(accA, errors.New("test"))
+		h.e.serverSignedOut(accA, h.site.URL, errors.New("test"))
 		h.login()
 		return nil
 	}},
@@ -140,7 +140,7 @@ var bindingEnds = []bindingEnd{
 		return nil
 	}},
 	{"rotation", func(h *harness) error { return h.e.Rotate(context.Background(), "lumen") }},
-	{"logout", func(h *harness) error { return h.e.Logout(context.Background()) }},
+	{"logout", func(h *harness) error { return h.e.Logout(context.Background(), "") }},
 }
 
 // Both hub proxy requests and MCP hub calls acquire a lease.
@@ -450,7 +450,7 @@ func TestContextDeltaInFlightEndsAtSignOut(t *testing.T) {
 		_, _, _ = h.e.SessionDelta(context.Background(), id, "")
 	}()
 	<-entered
-	h.e.siteSignedOut(accA, errors.New("test"))
+	h.e.serverSignedOut(accA, h.site.URL, errors.New("test"))
 	if err := <-ended; !errors.Is(err, context.Canceled) {
 		t.Fatalf("hub call ended with %v, not by the sign-out", err)
 	}
@@ -486,7 +486,7 @@ func TestContextDeltaDuringLogoutReachesNoHub(t *testing.T) {
 			during.Store(false)
 		}
 	}
-	if err := h.e.Logout(context.Background()); err != nil {
+	if err := h.e.Logout(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if !ran {

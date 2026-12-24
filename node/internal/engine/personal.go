@@ -16,9 +16,9 @@ import (
 )
 
 // Personal area: sessions of this computer outside every company project are
-// reported to the account's personal area on the site (never to a company
-// hub), and the owner's clients (their personal agents, among others) control
-// them through a command queue there: read the conversation, send a message
+// reported to the account's personal area on one server, its home (never to a
+// company, nor to the server of another), and the owner's clients (their
+// personal agents, among others) control them through a command queue there: read the conversation, send a message
 // as the owner, start a session in a folder, stop a session.
 
 const (
@@ -36,6 +36,7 @@ const personalEndedFor = time.Hour
 // ended within personalEndedFor (state "ended"). Labels tell them apart: the
 // title or folder, when the session opened, and its last message as the note.
 func (e *Engine) personalSessions() []remote.PersonalSession {
+	foreign := e.foreignFolders()
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	out := []remote.PersonalSession{}
@@ -45,7 +46,7 @@ func (e *Engine) personalSessions() []remote.PersonalSession {
 		default:
 			continue
 		}
-		if s.company != "" {
+		if s.company != "" || foreign(s.in.Cwd) {
 			continue
 		}
 		v := s.view
@@ -61,7 +62,7 @@ func (e *Engine) personalSessions() []remote.PersonalSession {
 	}
 	now := e.opt.Now()
 	for id, ended := range e.sessions.ended {
-		if !ended.personal || now.Sub(ended.at) > personalEndedFor || e.sessions.all[id] != nil {
+		if !ended.personal || now.Sub(ended.at) > personalEndedFor || e.sessions.all[id] != nil || foreign(ended.cwd) {
 			continue
 		}
 		label := ended.label + " · " + ended.opened.Local().Format("15:04") + "–" + ended.at.Local().Format("15:04")
@@ -203,29 +204,37 @@ func (e *Engine) personalDevice(account string) (string, error) {
 
 type personalTarget struct {
 	account, device, access string
-	site                    *remote.Site
+	site                    *remote.Site // the home
 }
 
 func (e *Engine) personalTarget(ctx context.Context) (personalTarget, error) {
 	e.mu.Lock()
 	account := e.st.Active
+	home := ""
+	if a := e.st.Accounts[account]; a != nil && a.home() != nil {
+		home = a.Home
+	}
 	e.mu.Unlock()
 	if account == "" {
 		return personalTarget{}, ErrSignedOut
+	}
+	if home == "" {
+		return personalTarget{}, errNoHome
 	}
 	device, err := e.personalDevice(account)
 	if err != nil {
 		return personalTarget{}, err
 	}
-	_, site, err := e.issuer()
-	if err != nil {
-		return personalTarget{}, err
-	}
-	access, err := e.accessToken(ctx, account)
-	if err != nil {
-		return personalTarget{}, err
-	}
-	return personalTarget{account: account, device: device, access: access, site: site}, nil
+	t, err := e.siteTargetAt(ctx, home)
+	return personalTarget{account: account, device: device, access: t.access, site: t.site}, err
+}
+
+// atHome reports whether t is still where the personal sessions belong.
+func (e *Engine) atHome(t personalTarget) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a := e.st.Accounts[t.account]
+	return e.st.Active == t.account && a != nil && a.home() != nil && a.Home == t.site.Issuer
 }
 
 // personalStartDelay is overridden in tests.
@@ -251,6 +260,9 @@ func (e *Engine) runPersonal(ctx context.Context) {
 				sleepCtx(ctx, 2*time.Second)
 			}
 			for _, cmd := range cmds {
+				if !e.atHome(t) {
+					break // the home changed while the poll waited
+				}
 				e.bg.Add(1)
 				go func() {
 					defer e.bg.Done()
@@ -271,16 +283,16 @@ func (e *Engine) runPersonal(ctx context.Context) {
 
 func (e *Engine) personalReports(ctx context.Context) {
 	var last []remote.PersonalSession
-	var lastDevice string
+	var lastDevice, lastSite string
 	var sent time.Time
 	for ctx.Err() == nil {
 		sessions := e.personalSessions()
 		now := e.opt.Now()
 		t, err := e.personalTarget(ctx)
-		if err == nil && (t.device != lastDevice || !reflect.DeepEqual(sessions, last) || now.Sub(sent) >= personalRefresh) {
-			if err = t.site.PersonalReport(ctx, t.access, t.device, deviceLabel(runtime.GOOS, e.opt.Hostname), sessions); err == nil {
-				last, lastDevice, sent = sessions, t.device, now
-			} else if ctx.Err() == nil && remote.HTTPStatus(err) != 404 {
+		if err == nil && (t.device != lastDevice || t.site.Issuer != lastSite || !reflect.DeepEqual(sessions, last) || now.Sub(sent) >= personalRefresh) {
+			if err = e.personalReport(ctx, t, sessions); err == nil {
+				last, lastDevice, lastSite, sent = sessions, t.device, t.site.Issuer, now
+			} else if ctx.Err() == nil && remote.HTTPStatus(err) != 404 && !errors.Is(err, errNoHome) {
 				e.logf("mm: personal report: %v", err)
 			}
 		}
@@ -294,6 +306,16 @@ func (e *Engine) personalReports(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// personalReport sends a report, unless the home changed meanwhile.
+func (e *Engine) personalReport(ctx context.Context, t personalTarget, sessions []remote.PersonalSession) error {
+	e.personalMu.Lock()
+	defer e.personalMu.Unlock()
+	if !e.atHome(t) {
+		return errNoHome
+	}
+	return t.site.PersonalReport(ctx, t.access, t.device, deviceLabel(runtime.GOOS, e.opt.Hostname), sessions)
 }
 
 // personalChanged asks for a report soon (a personal session opened or closed).
@@ -344,7 +366,7 @@ func (e *Engine) personalSession(ctx context.Context, id string) (*localSessionS
 	if err != nil {
 		return nil, "unknown_session"
 	}
-	if s.company != "" {
+	if s.company != "" || e.foreignFolders()(s.in.Cwd) {
 		return nil, "not_personal"
 	}
 	return s, ""
@@ -498,7 +520,7 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 		return nil, "cwd_invalid"
 	}
 	account, company, _, _ := e.sessionRouting(cwd)
-	if company != "" {
+	if company != "" || e.foreignFolders()(cwd) {
 		// A company folder is the company's: open it through that hub.
 		return nil, "company_folder"
 	}

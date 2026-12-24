@@ -16,6 +16,9 @@ func TestPersonalReportAndOwnerCommands(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	ctx := context.Background()
+	if err := h.e.SetHome(ctx, site.URL); err != nil {
+		t.Fatal(err)
+	}
 	personal := uuid4()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
 		t.Fatal(err)
@@ -71,6 +74,9 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	ctx := context.Background()
+	if err := h.e.SetHome(ctx, site.URL); err != nil {
+		t.Fatal(err)
+	}
 	personal := uuid4()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
 		t.Fatal(err)
