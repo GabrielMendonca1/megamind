@@ -455,20 +455,6 @@ func init() {
             require(self.site_api(c, token, 'POST', path, body=body) == result, 'a retry did not return the first device')
         return device, result['user']
 
-    def old_mm_exchange(self, c, token, slug):
-        """The two calls of mm up to 0.5.0 (server/internal/account/compat.go)."""
-        device = secrets.token_urlsafe(32)
-        digest = hashlib.sha256(device.encode()).hexdigest()
-        assertion = self.site_api(c, token, 'POST', f'/hubs/{slug}/exchange-assertion',
-                                  body={'credential_hash': digest})['assertion']
-        body = dict(assertion=assertion, credential_hash=digest, label='Local E2E old mm')
-        first = self.hub(c, slug, 'POST', '/devices/exchange', body=body)[2]
-        require(self.hub(c, slug, 'POST', '/devices/exchange', body=body)[2] == first, 'exchange retry changed the device')
-        require(self.hub(c, slug, 'POST', '/devices/exchange', 401, body=body | {'credential_hash': '0' * 64})[2]['error']
-                == 'invalid_assertion', 'exchange with a changed hash was not refused')
-        self.hub(c, slug, 'GET', '/me/device-prefs', token=device)
-        return first['device_id']
-
     def invite(self, owner, owner_token, c, token, slug, email):
         invitation = self.site_api(owner, owner_token, 'POST', f'/companies/{slug}/invites', 201,
                                    body={'email': email, 'role': 'creator'})
@@ -661,7 +647,6 @@ func init() {
             self.companies(owner, owner_token, SLUGS, 'owner')
             return {s: self.exchange(owner, owner_token, s, 'owner', replay=True) for s in SLUGS}
         devices = self.case('P1 lists three companies and registers a computer in each', enroll_owner)
-        self.case('mm up to 0.5.0 registers through the old pair of routes', lambda: self.old_mm_exchange(owner, owner_token, 'arca-test'))
 
         def enroll_person(c, email, slug):
             token, account = self.login(c, email)

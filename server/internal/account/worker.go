@@ -49,7 +49,7 @@ func (s *Server) cleanup() {
 	now := s.unix()
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `DELETE FROM login_limits WHERE at<=?`, now-3600)
-		for _, table := range []string{"onboarding_events", "mail_receipts", "mail_outbox", "mail_events", "login_codes", "login_links", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "old_mm_assertions", "github_states", "github_webhook_deliveries"} {
+		for _, table := range []string{"onboarding_events", "mail_receipts", "mail_outbox", "mail_events", "login_codes", "login_links", "browser_sessions", "auth_codes", "authorize_consents", "access_tokens", "github_states", "github_webhook_deliveries"} {
 			exec(tx, `DELETE FROM `+table+` WHERE expires_at<=?`, now)
 		}
 		// Spent refresh tokens remain recognizable for the lifetime of the family.

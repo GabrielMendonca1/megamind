@@ -194,9 +194,3 @@ CREATE INDEX IF NOT EXISTS personal_events_session ON personal_events(account,se
 CREATE INDEX IF NOT EXISTS personal_events_at ON personal_events(at);
 CREATE TABLE IF NOT EXISTS personal_events_meta (id INTEGER PRIMARY KEY CHECK(id=1), pruned_through INTEGER NOT NULL);
 INSERT OR IGNORE INTO personal_events_meta VALUES(1,0);
-
--- compat.go: delete with it.
-CREATE TABLE IF NOT EXISTS old_mm_assertions (
- hash TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts, company TEXT NOT NULL REFERENCES companies,
- credential_hash TEXT NOT NULL, expires_at INTEGER NOT NULL
-);

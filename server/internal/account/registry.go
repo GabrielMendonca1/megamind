@@ -70,12 +70,7 @@ func (s *Server) company(slug string) *megamind.Company {
 	if state != "active" {
 		fail(410, "company_closed", "This company was closed")
 	}
-	address := s.companyAddress(slug)
-	err := checkAddress(address)
-	var c *megamind.Company
-	if err == nil {
-		c, err = megamind.Open(s.companyDir(slug), megamind.Settings{Slug: slug, Name: name, URL: s.URL, Address: address, GitHub: s.companyGitHub(slug), Machines: s.companyMachines(slug)})
-	}
+	c, err := megamind.Open(s.companyDir(slug), megamind.Settings{Slug: slug, Name: name, URL: s.URL, GitHub: s.companyGitHub(slug), Machines: s.companyMachines(slug)})
 	if err != nil {
 		log.Printf("company %s does not open: %v", slug, err)
 		fail(503, "company_unavailable", "This company is not available right now")
@@ -88,13 +83,6 @@ func (s *Server) company(slug string) *megamind.Company {
 	}
 	s.open[slug] = c
 	return c
-}
-
-// companyAddress is where clients reach a company: <COMPANY>_PUBLIC_URL, for
-// one that had an address of its own before it moved here, else the server's.
-// A computer and a connector belong to the address they registered at.
-func (s *Server) companyAddress(slug string) string {
-	return env(strings.ToUpper(strings.ReplaceAll(slug, "-", "_"))+"_PUBLIC_URL", s.URL)
 }
 
 func (s *Server) companyDir(slug string) string { return filepath.Join(s.Data, "companies", slug) }

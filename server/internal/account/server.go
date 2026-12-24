@@ -378,7 +378,6 @@ func (s *Server) Handler() http.Handler {
 	s.webRoutes(mux)
 	s.passwordRoutes(mux)
 	s.releaseRoutes(mux)
-	s.compatRoutes(mux)
 	if s.GitHub != nil {
 		s.githubRoutes(mux)
 	}
@@ -424,10 +423,6 @@ func (s *Server) Handler() http.Handler {
 			notFound()
 		}
 		if slug := companyPath(r.URL.Path); slug != "" {
-			if r.Method == http.MethodPost && r.URL.Path == "/api/"+slug+"/devices/exchange" {
-				s.oldExchange(w, r, slug) // compat.go
-				return
-			}
 			receive(w, r, 0) // attachments: the server's own limit
 			s.serveCompany(w, r, slug)
 			return
