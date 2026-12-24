@@ -975,3 +975,73 @@ func TestBoardExpiry(t *testing.T) {
 	megamind.OmniExpireForTest(f.app)
 	require.Equal(t, "open", f.item(f.ana, fresh)["state"])
 }
+
+// The same request sent many times at once is one post; the browser of a
+// member reads and answers; a personal pane stays off the board.
+func TestBoardEdges(t *testing.T) {
+	f := newBoard(t)
+	body := map[string]any{"to": "board", "body": "once", "ask": true, "request_id": uuid.NewString()}
+	ids := make([]string, 6)
+	var wg sync.WaitGroup
+	for i := range ids {
+		wg.Go(func() {
+			var out struct{ ID string }
+			_ = json.Unmarshal(f.request("POST", "/api/omni/send", f.ana, body).Body.Bytes(), &out)
+			ids[i] = out.ID
+		})
+	}
+	wg.Wait()
+	for _, id := range ids {
+		require.Equal(t, ids[0], id)
+	}
+	require.Equal(t, []string{ids[0]}, f.ids(f.bob, ""))
+
+	require.Equal(t, []string{ids[0]}, f.ids(f.token, "?state=open"))
+	mine := f.task(f.ana, "ended in the browser", "")
+	require.Equal(t, 403, f.answer(f.bob, mine, "cancelled", "").Code)
+	omniJSON(t, f.answer(f.token, mine, "cancelled", ""), 200)
+
+	pane := uuid.NewString()
+	omniHello(t, f.omniTestAPI, f.ana, map[string]any{"session_id": pane, "label": "Ana in private", "hidden": true, "agent_protocol": "v7", "project_id": "unscoped", "idle": true})
+	require.Equal(t, "forbidden", f.sendError(t, f.ana, pane, map[string]any{"to": "board", "body": "x"}))
+	require.Equal(t, "forbidden", f.refused(f.ana, pane, ids[0], "accepted", "")["code"])
+	f.task(f.ana, "offered to nobody", "")
+	require.Empty(t, f.offers(f.ana, pane))
+
+	// Who left: their open task stays for the others.
+	left := f.task(f.bob, "left behind", "")
+	setMember(t, f.omniTestAPI, f.bobUser, "creator", false)
+	f.sweep()
+	omniJSON(t, f.answer(f.ana, left, "done", "ok"), 200)
+	require.Equal(t, f.bobUser.Id, f.item(f.ana, left)["by"].(map[string]any)["id"])
+}
+
+// A personal agent posts for its owner: their idle session is offered the
+// task, and the answer waits in the agent's inbox.
+func TestBoardPersonalAgent(t *testing.T) {
+	f := newBoard(t)
+	conn := megamind.Connection{ID: "fixture-connection-one", Account: megamind.AccountForTest(f.app, f.user.Id), Client: "Muse"}
+	call := func(tool string, args map[string]any) map[string]any {
+		t.Helper()
+		text, err := f.app.Call(t.Context(), conn, tool, args)
+		require.NoError(t, err)
+		out := map[string]any{}
+		require.NoError(t, json.Unmarshal([]byte(text), &out), text)
+		return out
+	}
+	idle := f.session(f.ana, "Ana is idle", "")
+	id := call("send_message", map[string]any{"to": "board", "body": "Count the invoices\nAll of 2026", "ask": true})["id"].(string)
+	item := f.item(f.bob, id)
+	require.Equal(t, "Count the invoices", item["title"])
+	require.Equal(t, map[string]any{"id": f.user.Id, "name": "omni-user", "session_label": "Muse (personal agent)"}, item["by"])
+	require.Len(t, f.offers(f.ana, idle), 1)
+	f.reply(f.ana, idle, id, "accepted", "")
+	f.reply(f.ana, idle, id, "done", "212")
+	require.Contains(t, mustJSON(t, call("read_inbox", nil)), "212")
+	require.Contains(t, mustJSON(t, call("read_board", map[string]any{"post": id})), "212")
+	// It takes one of Bob's.
+	other := f.task(f.bob, "Call the bank", "")
+	require.Contains(t, mustJSON(t, call("reply_request", map[string]any{"id": other, "status": "accepted"})), "accepted")
+	call("reply_request", map[string]any{"id": other, "status": "done", "result": "called"})
+	require.Equal(t, "Muse (personal agent)", f.item(f.bob, other)["taken_by"].(map[string]any)["session_label"])
+}

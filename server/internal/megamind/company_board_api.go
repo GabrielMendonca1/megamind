@@ -81,11 +81,7 @@ func boardThreadRoute(e *core.RequestEvent) error {
 
 // boardSendRoute is POST /send to "board": JSON, or the args of an upload with
 // its files. Without session_id the person wrote it.
-func boardSendRoute(e *core.RequestEvent, raw []byte, files []*omniChatAttachment) error {
-	user, device, f := companyWritableMember(e)
-	if f != nil {
-		return omniWriteError(e, f)
-	}
+func boardSendRoute(e *core.RequestEvent, user, device *core.Record, raw []byte, files []*omniChatAttachment) error {
 	var in boardInput
 	d := json.NewDecoder(strings.NewReader(string(raw)))
 	d.DisallowUnknownFields()
@@ -104,14 +100,12 @@ func boardSendRoute(e *core.RequestEvent, raw []byte, files []*omniChatAttachmen
 	}
 	var out map[string]any
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		if f := companyWriteGuard(e, tx, user, device); f != nil {
+		f := checkDeviceWrite(tx, user, device)
+		if f != nil {
 			return f
 		}
 		who := boardAuthor{user: user, device: device}
 		if in.SessionID != "" {
-			if device == nil {
-				return omniFail("invalid_request")
-			}
 			if who.agent, f = omniSession(omniScope{app: tx, user: user, device: device}, in.SessionID); f != nil {
 				return f
 			}

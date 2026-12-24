@@ -31,7 +31,7 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 		if err != nil {
 			return omniError(e, "invalid_request")
 		}
-		return boardSendRoute(e, raw, nil)
+		return boardSendRoute(e, user, device, raw, nil)
 	}
 	defer func() {
 		if e.Request.MultipartForm != nil {
@@ -59,7 +59,7 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 		return omniWriteError(e, f)
 	}
 	if boardAddress(omniArgString(args, "to")) {
-		return boardSendRoute(e, []byte(raw), attachments)
+		return boardSendRoute(e, user, device, []byte(raw), attachments)
 	}
 	if args["v7"] == nil && args["body"] == "" {
 		names := make([]string, 0, len(attachments))
