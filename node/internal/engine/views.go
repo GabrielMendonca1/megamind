@@ -31,7 +31,7 @@ type StatusView struct {
 	// Site is the home, or the first server; Servers lists all of them.
 	Servers []ServerView `json:"servers"`
 	// Home is the server of the personal sessions; empty while they stay on
-	// this computer because the person left it or has to choose one.
+	// this computer, because the person chose none or left it.
 	Home               string            `json:"home,omitempty"`
 	Login              LoginStatus       `json:"login"`
 	Companies          int               `json:"companies"`

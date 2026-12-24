@@ -35,8 +35,7 @@ func (st *State) convert050() {
 	}
 	st.Version = stateVersion
 	for _, a := range st.Accounts {
-		a.Servers = nil
-		moved := false
+		a.Servers, a.Home050 = nil, true
 		add := func(address string) {
 			if address != "" && a.server(address) == nil {
 				a.Servers = append(a.Servers, &Server{Site: address, Identity: a.Identity, SignedIn: a.SignedIn, From050: a.SignedIn})
@@ -44,25 +43,23 @@ func (st *State) convert050() {
 		}
 		for _, c := range a.Companies {
 			add(c.Origin())
-			moved = moved || c.Origin() != st.Site
 			if p := a.Prefs[c.Slug]; p != nil {
 				p.Server = c.Origin()
 			}
 		}
-		if moved {
-			a.Home050 = true
+		if len(a.Companies) == 0 {
+			add(st.Site)
+		}
+		if len(a.Servers) != 1 || a.Servers[0].Site != st.Site {
 			continue
 		}
-		add(st.Site)
-		a.Home = st.Site
+		// The site itself: companies that are not listed now were there too.
 		for _, p := range a.Prefs {
 			p.Server = st.Site
 		}
-		if !a.SignedIn && len(a.Companies) == 0 && len(a.Servers) > 0 {
-			a.Servers[0].Left = true // mm logout
-		}
+		a.Servers[0].Left = !a.SignedIn && len(a.Companies) == 0 // mm logout
 	}
-	if a := st.Accounts[st.Active]; a != nil && a.Home050 {
+	if a := st.Accounts[st.Active]; a != nil {
 		st.Site = a.site()
 	}
 }
@@ -109,9 +106,9 @@ func (e *Engine) answered050(account, address string) {
 	}
 }
 
-// home050 finds the home of an account that came from 0.5.0 with several
-// servers: the only one that knows this computer in its personal area. While
-// one did not answer, or if none or more than one do, the person chooses.
+// home050 finds the home of an account that came from 0.5.0: the only server
+// that lists this computer in its personal area already. While one did not
+// answer mm waits; if none or several do, the person chooses.
 func (e *Engine) home050(ctx context.Context, account string, answered map[string]listing) {
 	e.mu.Lock()
 	a := e.st.Accounts[account]

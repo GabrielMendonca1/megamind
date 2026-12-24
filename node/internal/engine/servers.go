@@ -42,7 +42,7 @@ type Server struct {
 var (
 	// ErrUnknownServer means the account is not signed in to that address.
 	ErrUnknownServer = errors.New("this account is not signed in to that server (mm status lists them)")
-	errNoHome        = errors.New("personal sessions have no server: choose one with mm home <server address>")
+	errNoHome        = errors.New("personal sessions stay on this computer: mm home <server address> chooses a server for them")
 )
 
 // server returns the account's entry for an address, unless it was left.
@@ -393,14 +393,15 @@ func (a *Account) forget(s *Server) {
 	a.Companies = slices.DeleteFunc(a.Companies, func(c remote.Company) bool { return c.Origin() == s.Site })
 }
 
-// SetHome chooses the server that receives the personal sessions. The old one
-// forgets this computer.
+// SetHome chooses the server that receives the personal sessions, "" for none.
+// The old one forgets this computer. mm never chooses by itself: what a person
+// does outside a company is not for that company's server.
 func (e *Engine) SetHome(ctx context.Context, address string) error {
 	e.op.Lock()
 	defer e.op.Unlock()
 	e.mu.Lock()
 	a := e.st.Accounts[e.st.Active]
-	if a == nil || a.server(address) == nil {
+	if a == nil || address != "" && a.server(address) == nil {
 		e.mu.Unlock()
 		return ErrUnknownServer
 	}

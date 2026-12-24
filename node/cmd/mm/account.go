@@ -94,7 +94,7 @@ func accountFrom(in doctorInput) accountBlock {
 			a.Actions = []string{"login"}
 		}
 		if homeNote(st) != "" {
-			a.Summary += " Sessões pessoais ficam só neste computador: escolha o servidor delas com mm home ENDEREÇO."
+			a.Summary += " Sessões pessoais: só neste computador (mm home ENDEREÇO escolhe um servidor)."
 		}
 	}
 	return a

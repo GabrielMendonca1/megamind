@@ -26,6 +26,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import acceptance as acc
@@ -122,7 +123,7 @@ class Upgrade(acc.Team):
         self.works('0.5.0 before the move')
 
     def move(self):
-        """Stop, copy, start. The personal area goes to one of them."""
+        """Stop, copy, start. The personal area goes to neither."""
         self.stop_server()
         self.servers = {}
         for slug in SLUGS:
@@ -137,9 +138,8 @@ class Upgrade(acc.Team):
             shutil.rmtree(h.data / 'companies' / other)
             with contextlib.closing(sqlite3.connect(h.data / 'server.db')) as db, db:
                 db.execute("UPDATE companies SET state='closed' WHERE slug=?", (other,))
-                if slug == CO:
-                    db.execute('DELETE FROM personal_sessions')
-                    db.execute('DELETE FROM personal_devices')
+                db.execute('DELETE FROM personal_sessions')  # not for a company's server
+                db.execute('DELETE FROM personal_devices')
             self.end(f'{slug}-tls')
             origin, addr = h.proxy(slug, listen=h.site.removeprefix('https://'))
             require(origin == h.site, f'{slug} lost its address')
@@ -192,17 +192,14 @@ class Upgrade(acc.Team):
         status = self.status()
         require([s['site'] for s in status['servers']] == [self.hubs[s] for s in SLUGS], f'{status}')
         self.works(version)
-        require(status['home'] == self.hubs[SECOND], f'the home is not the server that knows this computer: {status}')
-        personal = self.ana.open(self.private, f'private {version}')[0]
-        beta, acme = self.servers[SECOND], self.servers[CO]
-        listed = {}
-        for name, h in (('beta', beta), ('acme', acme)):
-            browser = self.browsers.setdefault(name, h.client())
-            if name not in self.tokens:
-                self.tokens[name] = h.login(browser, acc.ANA)[0]
-            listed[name] = lambda h=h, browser=browser, name=name: h.site_api(browser, self.tokens[name], 'GET', '/me/personal')
-        until(lambda: personal in json.dumps(listed['beta']()), 'the personal session at home', 40)
-        require(listed['acme']() == {'devices': [], 'sessions': []}, 'personal sessions at the other server')
+        # What she does outside the companies went to the site. No company's server gets it.
+        require('home' not in status and 'stay on this computer' in self.ana.mm('home'), f'mm chose a home: {status}')
+        self.ana.open(self.private, f'private {version}')
+        time.sleep(5)
+        for slug, h in self.servers.items():
+            if slug not in self.tokens:
+                self.tokens[slug] = h.login(h.client(), acc.ANA)[0]
+            require(h.site_api(h.client(), self.tokens[slug], 'GET', '/me/personal') == {'devices': [], 'sessions': []}, f'{slug} has personal sessions')
 
     def scenario(self):
         self.make_cert()
@@ -211,7 +208,7 @@ class Upgrade(acc.Team):
         self.build(('megamind',), False)
         self.build_mm()
         first, second = self.fork.build_mm('mm', '1.0.0'), self.fork.build_mm('mm-next', '1.1.0')
-        self.browsers, self.tokens = {}, {}
+        self.tokens = {}
         self.watch()
         ana = self.ana = None
 

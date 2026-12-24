@@ -39,12 +39,20 @@ func TestCommandsWithTwoServers(t *testing.T) {
 	}
 	browser(a, docAcc)
 	said("login", a.URL)
-	if out := said("status"); !strings.Contains(out, "Site:       "+a.URL+"\n") || strings.Contains(out, "Servers:") || strings.Contains(out, " em ") || strings.Contains(out, "ersonal sessions") {
+	if out := said("status"); !strings.Contains(out, "Site:       "+a.URL+"\n") || strings.Contains(out, "Servers:") || strings.Contains(out, " em ") {
 		t.Fatalf("one server:\n%s", out)
 	}
 	if out := said("companies"); strings.Contains(out, a.URL) {
 		t.Fatalf("one server:\n%s", out)
 	}
+
+	if out := said("home"); !strings.HasPrefix(out, "No server: ") || !strings.Contains(out, "stay on this computer") {
+		t.Fatalf("mm chose a home: %q", out)
+	}
+	if out := said("status"); !strings.Contains(out, "stay on this computer (mm home ADDRESS") {
+		t.Fatalf("status does not say where personal sessions are:\n%s", out)
+	}
+	said("home", a.URL)
 
 	browser(b, second)
 	out := said("login", strings.TrimPrefix(b.URL, "https://"))
@@ -99,12 +107,12 @@ func TestCommandsWithTwoServers(t *testing.T) {
 	if out = said("status"); !strings.Contains(out, "mm home") {
 		t.Fatalf("no home:\n%s", out)
 	}
-	if err := run([]string{"home"}, &out2); err == nil || !strings.Contains(err.Error(), "mm home "+b.URL) {
-		t.Fatalf("mm home without one: %v", err)
-	}
 	said("home", hostB)
 	if out = said("home"); out != b.URL+"\n" {
 		t.Fatalf("home: %q", out)
+	}
+	if out = said("home", "none"); !strings.HasPrefix(out, "No server: ") {
+		t.Fatalf("home none: %q", out)
 	}
 	if err := run([]string{"logout", a.URL}, &out2); err == nil {
 		t.Fatal("left a server twice")

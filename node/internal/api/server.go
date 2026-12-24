@@ -294,13 +294,13 @@ func (s *Server) Handler() http.Handler {
 	})
 	m.HandleFunc("PUT /v1/account/home", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Site string `json:"site"`
+			Site *string `json:"site"` // "" is no server
 		}
-		if err := decode(r, &in); err != nil || in.Site == "" {
+		if err := decode(r, &in); err != nil || in.Site == nil {
 			fail(w, 400, "invalid_request", err)
 			return
 		}
-		if err := e.SetHome(r.Context(), in.Site); errors.Is(err, engine.ErrUnknownServer) {
+		if err := e.SetHome(r.Context(), *in.Site); errors.Is(err, engine.ErrUnknownServer) {
 			fail(w, 404, "unknown_server", err)
 			return
 		} else if err != nil {

@@ -282,9 +282,21 @@ func TestFrom050Home(t *testing.T) {
 	})
 }
 
-// mm 0.5.0 on one server that is also the site: nothing to choose.
+// mm 0.5.0 on one server that is also the site. It is the home only if it
+// already has this computer's personal sessions.
 func TestFrom050OneServer(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		testFrom050OneServer(t, known)
+	}
+}
+
+func testFrom050OneServer(t *testing.T, known bool) {
 	m := newMoved(t)
+	home := ""
+	if known {
+		home = m.a.URL
+		m.a.PersonalReports = map[string]map[string]any{accA + "/" + m.device: {"sessions": []any{}}}
+	}
 	raw, _ := os.ReadFile(m.e.opt.Layout.StateFile())
 	var state map[string]any
 	_ = json.Unmarshal(raw, &state)
@@ -296,10 +308,10 @@ func TestFrom050OneServer(t *testing.T) {
 	m.start(t)
 	m.sync(t)
 	st := m.e.Status()
-	if !st.SignedIn || len(st.Servers) != 1 || st.Site != m.a.URL || st.Home != m.a.URL || m.hasOld() || m.a.Count("register") != 0 {
+	if !st.SignedIn || len(st.Servers) != 1 || st.Site != m.a.URL || st.Home != home || m.hasOld() || m.a.Count("register") != 0 {
 		t.Fatalf("%+v", st)
 	}
-	if m.e.personalSessions(); m.e.st.Accounts[accA].PersonalDevice != m.device {
+	if m.e.st.Accounts[accA].PersonalDevice != m.device {
 		t.Fatal("another computer in the personal area")
 	}
 	if got := m.slugs(); !slices.Equal(got, []string{"lumen"}) {
@@ -318,7 +330,7 @@ func TestFrom050SignedOut(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	m.loginAt(m.a, accA)
-	if st := m.e.Status(); st.Account.ID != accA || st.Home != m.a.URL || m.e.Companies()[0].Projects["site"] != m.folder {
+	if st := m.e.Status(); st.Account.ID != accA || st.Home != "" || m.e.Companies()[0].Projects["site"] != m.folder {
 		t.Fatalf("%+v %+v", st, m.e.Companies())
 	}
 }

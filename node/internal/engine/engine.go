@@ -423,7 +423,7 @@ func (e *Engine) finishLogin(ctx context.Context, site *remote.Site, subject str
 	e.st.Site = site.Issuer
 	a := e.st.Accounts[account]
 	if a == nil {
-		a = &Account{Identity: remote.Identity{ID: account}, Home: site.Issuer, Devices: map[string]*Device{}, Prefs: map[string]*Prefs{}, Companies: []remote.Company{}}
+		a = &Account{Identity: remote.Identity{ID: account}, Devices: map[string]*Device{}, Prefs: map[string]*Prefs{}, Companies: []remote.Company{}}
 		e.st.Accounts[account] = a
 	}
 	a.signIn(site.Issuer, id)

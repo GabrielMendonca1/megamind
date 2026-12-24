@@ -56,7 +56,8 @@ Usage:
   mm usage save PROVIDER NAME            name the current unsaved Agent login
   mm switch ACCOUNT                      make another signed-in account active
   mm logout [ADDRESS]                    leave one server, or all: revoke devices and remove Agent files
-  mm home [ADDRESS]                      show or choose the server that receives your personal sessions
+  mm home [ADDRESS|none]                 show or choose the server that receives your personal sessions;
+                                         without one they stay on this computer
   mm daemon                              run the daemon and the local API
   mm mcp [--harness CLIENT] [--read-only] [--toolsets LIST]  serve MCP over stdio
   mm integrations [--json]               personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
@@ -603,12 +604,13 @@ func severalServers(list []engine.CompanyView) bool {
 	return slices.ContainsFunc(list, func(c engine.CompanyView) bool { return c.Origin != list[0].Origin })
 }
 
-// homeNote says that personal sessions are not synced, and what to do.
+// homeNote says that personal sessions are not synced, and how to change it. It
+// names no server: a company's is the person's to pick, not mm's to suggest.
 func homeNote(st engine.StatusView) string {
-	if !st.SignedIn || st.Home != "" || len(st.Servers) == 0 {
+	if !st.SignedIn || st.Home != "" {
 		return ""
 	}
-	return "sessions outside company projects stay on this computer; choose their server with mm home " + st.Servers[0].Site
+	return "sessions outside company projects stay on this computer (mm home ADDRESS chooses a server for them)"
 }
 
 // listCompanies asks the daemon, or syncs in-process when none runs.
@@ -761,7 +763,7 @@ func logout(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := changeAccount(layout, http.MethodPost, "/v1/account/logout", site, (*engine.Engine).Logout)
+	st, err := changeAccount(layout, http.MethodPost, "/v1/account/logout", &site, (*engine.Engine).Logout)
 	if err != nil {
 		return err
 	}
@@ -781,26 +783,30 @@ func logout(layout paths.Layout, args []string, out io.Writer) error {
 
 // home shows or chooses the server of the personal sessions.
 func home(layout paths.Layout, args []string, out io.Writer) error {
+	none := len(args) == 1 && args[0] == "none"
 	site, err := oneAddress("home", args)
 	if err != nil {
 		return err
 	}
 	var st engine.StatusView
 	if site != "" {
-		if st, err = changeAccount(layout, http.MethodPut, "/v1/account/home", site, (*engine.Engine).SetHome); err != nil {
-			return err
+		if none {
+			site = ""
 		}
+		st, err = changeAccount(layout, http.MethodPut, "/v1/account/home", &site, (*engine.Engine).SetHome)
 	} else {
-		in, err := readDoctorInput(layout)
-		if err != nil {
-			return err
+		var in doctorInput
+		in, err = readDoctorInput(layout)
+		if st = in.status; err == nil && !st.SignedIn {
+			err = engine.ErrSignedOut
 		}
-		if st = in.status; st.Home == "" {
-			if note := homeNote(st); note != "" {
-				return errors.New(note)
-			}
-			return engine.ErrSignedOut
-		}
+	}
+	if err != nil {
+		return err
+	}
+	if note := homeNote(st); note != "" {
+		_, err = fmt.Fprintln(out, "No server: "+note+".")
+		return err
 	}
 	_, err = fmt.Fprintln(out, st.Home)
 	return err
@@ -815,20 +821,16 @@ func oneAddress(command string, args []string) (string, error) {
 
 // changeAccount runs a change that takes a server address in the daemon, or
 // here when none runs.
-func changeAccount(layout paths.Layout, method, path, site string, here func(*engine.Engine, context.Context, string) error) (st engine.StatusView, err error) {
+func changeAccount(layout paths.Layout, method, path string, site *string, here func(*engine.Engine, context.Context, string) error) (st engine.StatusView, err error) {
 	if c, dialErr := api.Dial(layout); dialErr == nil {
-		var body any
-		if site != "" {
-			body = map[string]string{"site": site}
-		}
-		return st, c.Do(context.Background(), method, path, body, &st)
+		return st, c.Do(context.Background(), method, path, map[string]*string{"site": site}, &st)
 	}
 	l, err := inProcess(layout)
 	if err != nil {
 		return st, err
 	}
 	defer l.close()
-	err = here(l.e, context.Background(), site)
+	err = here(l.e, context.Background(), *site)
 	return l.e.Status(), err
 }
 
@@ -957,6 +959,9 @@ func printSignedIn(out io.Writer, st engine.StatusView) error {
 		fmt.Fprintf(out, "  Companies: %d\n", st.Companies)
 	default:
 		fmt.Fprintln(out, "  No companies yet: ask an owner for an invite.")
+	}
+	if note := homeNote(st); note != "" {
+		fmt.Fprintf(out, "  Personal: %s\n", note)
 	}
 	if st.Login.Warning != "" {
 		fmt.Fprintf(out, "\n! %s\n  mm retries this sync on its own.\n", st.Login.Warning)

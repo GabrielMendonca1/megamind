@@ -223,6 +223,7 @@ class G(mmh.MM):
             p.start_mm()
             p.login_mm()
             p.wait_enrolled(slugs)
+            p.mm('home', self.site)  # personal sessions go to a server only when the person says so
         # Two projects of the company, mapped to folders on each machine.
         self.projects = {}
         for repo in ('alpha', 'beta'):

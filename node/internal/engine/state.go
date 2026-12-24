@@ -37,8 +37,8 @@ type Account struct {
 	SignedIn bool      `json:"signed_in"`
 	Servers  []*Server `json:"servers"`
 	// Home is the address of the server that receives the personal sessions.
-	// Only the first sign-in and the person set it: when the home is left or
-	// not known, personal sessions stay on this computer.
+	// Only the person sets it (mm home): without one, or once it is left,
+	// personal sessions stay on this computer.
 	Home string `json:"home,omitempty"`
 	// Home050: the home is still to be found (from050.go).
 	Home050 bool `json:"home_050,omitempty"`
