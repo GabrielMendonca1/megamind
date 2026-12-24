@@ -126,6 +126,7 @@ type Agent struct {
 	Personal  bool     `json:"personal"`
 	Machines  []string `json:"machines"`
 	Alias     string   `json:"alias,omitempty"` // another name the server knows it by
+	Server    string   `json:"-"`               // its address, when the account has several (mm integrations)
 }
 
 // AgentList is the address agents connect to and the ones connected.

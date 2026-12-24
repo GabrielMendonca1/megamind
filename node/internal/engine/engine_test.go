@@ -236,7 +236,7 @@ func TestLoginEnrollsAndWritesAgentFiles(t *testing.T) {
 
 	// State file holds no secrets.
 	state, _ := os.ReadFile(filepath.Join(h.root, "mm", "state.json"))
-	for _, k := range []string{"refresh." + accA, deviceKey(accA, "lumen")} {
+	for _, k := range []string{refreshKey(accA, site.URL), deviceKey(accA, "lumen")} {
 		secret, _ := h.vault.Get(k)
 		if secret == "" || strings.Contains(string(state), secret) {
 			t.Fatalf("secret %s missing from vault or present in state", k)

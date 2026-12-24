@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -229,7 +230,12 @@ func diagnose(in doctorInput) doctorReport {
 	}
 	for _, c := range in.companies {
 		if in.company == "" || c.Slug == in.company {
-			r.Companies = append(r.Companies, classify(c, in.daemonUp, in.status.Streams))
+			d := classify(c, in.daemonUp, in.status.Streams)
+			if slices.ContainsFunc(in.status.Servers, func(s engine.ServerView) bool { return s.Site == c.Origin && !s.SignedIn }) {
+				d.State, d.Action, d.Command = stateSignedOut, actionSignIn, "mm login "+c.Origin
+				d.Message = "Signed out of " + c.Origin + "."
+			}
+			r.Companies = append(r.Companies, d)
 		}
 	}
 	if in.company != "" {
@@ -269,7 +275,7 @@ func diagnose(in doctorInput) doctorReport {
 
 // severity orders company states for the summary: the one needing a person
 // first, then what mm cannot fix alone, then what only needs time.
-var severity = map[string]int{stateReady: 0, stateConnecting: 1, stateNotEnrolled: 2, stateDaemonStopped: 3, stateFailed: 4}
+var severity = map[string]int{stateReady: 0, stateConnecting: 1, stateNotEnrolled: 2, stateDaemonStopped: 3, stateFailed: 4, stateSignedOut: 5}
 
 func plural(n int, one, many string) string {
 	if n == 1 {
@@ -327,7 +333,7 @@ func classify(c engine.CompanyView, daemonUp bool, streams map[string]string) do
 
 var stateLabel = map[string]string{
 	stateReady: "ready", stateConnecting: "connecting",
-	stateFailed: "failed", stateNotEnrolled: "not connected", stateDaemonStopped: "mm not running",
+	stateFailed: "failed", stateNotEnrolled: "not connected", stateDaemonStopped: "mm not running", stateSignedOut: "signed out",
 }
 
 func printDoctor(out io.Writer, r doctorReport) error {
