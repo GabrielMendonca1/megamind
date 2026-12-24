@@ -502,7 +502,12 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 				}
 				delete(args, "origin_session_id")
 				delete(args, "origin_session")
-				if origin != "" && slices.Contains(features, omniOpenOriginFeature) {
+				// mm closes a session when the one that opened it is gone from its
+				// computer. A personal agent, or a session of another computer, was
+				// never there.
+				opener, err := tx.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": origin})
+				local := err == nil && opener.GetString("device") == device.Id && !omniImplicit(opener)
+				if local && slices.Contains(features, omniOpenOriginFeature) {
 					args["origin_session_id"] = origin
 				}
 			}

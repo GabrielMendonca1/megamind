@@ -226,7 +226,10 @@ func TestOpenedByTheOwnerIsAttested(t *testing.T) {
 		return item
 	}
 	done := start("review the site")
-	require.Equal(t, map[string]any{"account": account, "name": "omni-user"}, opened("review the site")["owner_input"])
+	item := opened("review the site")
+	require.Equal(t, map[string]any{"account": account, "name": "omni-user"}, item["owner_input"])
+	// mm would take an opener it does not have for one that closed, and close the session.
+	require.NotContains(t, item["args"], "origin_session_id")
 	require.NoError(t, <-done)
 
 	// Its field cannot be written by anybody.
