@@ -1,9 +1,13 @@
 # Como funciona: uma conta
 
 Em cada servidor há uma conta só: a **conta Megamind**. O servidor é o da sua
-equipe (`megamind.suaempresa.com`) ou o nosso (megamind.ogtecnologia.com.br).
-Não existe uma conta da CLI separada, nem um login por empresa ou por
-integração. Quem usa mais de um servidor tem uma conta em cada.
+equipe (`megamind.suaempresa.com`). Não existe uma conta da CLI separada, nem um
+login por empresa ou por integração.
+
+Quem participa de empresas com servidores diferentes entra em cada um, e o mm
+junta tudo numa conta só neste computador: `mm login` com outro endereço
+acrescenta as empresas daquele servidor. O e-mail pode ser outro em cada um. Um
+servidor fora do ar, ou que encerrou a sessão, não muda nada nos outros.
 
 ```
 conta Megamind (servidor)                mm login: o único lugar para entrar
@@ -21,7 +25,12 @@ conta Megamind (servidor)                mm login: o único lugar para entrar
 - `mm login megamind.suaempresa.com` abre o navegador no servidor; você entra
   com um código por e-mail, um link ou uma senha, e o mm recebe a sessão. Empresas, aparelhos e a área pessoal se ajustam sozinhos.
 - No Desktop, o botão **Entrar** roda `mm login`. O app não tem login próprio.
-- `mm logout` sai da conta neste computador (revoga os aparelhos).
+- `mm logout` sai de todos os servidores neste computador (revoga os aparelhos);
+  `mm logout megamind.suaempresa.com` sai de um só.
+- As sessões pessoais vão para um servidor só, o primeiro em que você entrou.
+  `mm home` mostra qual é e `mm home ENDEREÇO` troca. Se você sair dele, elas ficam
+  só neste computador até você escolher outro: nunca vão sozinhas para o servidor de
+  outra empresa.
 
 ## Ver o estado
 
@@ -45,7 +54,8 @@ sessões abertas seguem funcionando. Ele só deixa de falar com o servidor
 em seu nome até você entrar de novo. O estado vira `signed_out`, o mm
 avisa (linha do `mm`, `mm integrations`, evento `account` para o Desktop, que
 mostra o aviso uma vez com o botão Entrar) e o próximo passo é sempre
-`mm login`.
+`mm login`. Com mais de um servidor, só as empresas daquele esperam por
+`mm login ENDEREÇO`; a conta continua `connected`.
 
 ## Estados da conta (`account.state`)
 

@@ -102,25 +102,48 @@ are for tests and work only with `http://127.0.0.1:<port>`.
 
 ## The bridge for mm 0.5.0
 
-mm 0.5.0 knows only `https://megamind.ogtecnologia.com.br` and refuses
-redirects. It needs **one** more update from there; after that it uses GitHub.
+mm 0.5.0 knows one site, `https://megamind.ogtecnologia.com.br` (S), and
+companies at addresses of their own. On the day of the move each of those
+addresses becomes a server of its own, with a copy of S's accounts and sign-ins
+taken at the same moment, and S stops signing people in. The bridge has two
+halves.
 
-**Keep serving**, as direct answers, from the server's `mm/` folder:
+**What S keeps serving.** 0.5.0 updates itself only from S and refuses redirects.
+It needs **one** more update from there; after that it uses GitHub. So S answers
+503 to everything (`/token`, discovery, `/api/…`), and these files directly:
 
 - `/mm/latest`
 - `/mm/<v>/SHA256SUMS` and `/mm/<v>/SHA256SUMS.sig`
 - `/mm/<v>/mm-darwin-arm64`, `mm-darwin-amd64`, `mm-windows-amd64.exe`,
   `mm-windows-arm64.exe`
 
+503 matters: 0.5.0 takes it as "try later" and goes on with the companies by its
+device credentials, also after a restart. A 400 or 401 on `/token` or discovery
+would sign it out.
+
 `<v>` is the first release made by `release.yml`, byte for byte as on GitHub.
 It does not have to follow later releases. It must be signed with the key 0.5.0
 carries, so do not change `key.pub.pem` before the bridge ends.
 
-**Order:** the pilots move to the one server; publish `<v>` on GitHub; copy its
-files to the folder and point `latest` at it; then publish the website, whose
-setup scripts read the version from GitHub.
+**What the new mm does with 0.5.0's state** (`node/internal/engine/from050.go`).
+The addresses of the account's companies become its servers. Each takes the one
+refresh token 0.5.0 left, once, and gives its own. The computers, their
+credentials, folders and session files stay. mm keeps the old token until every
+server took it or refused it; one that is away is asked again at the next sync; one
+that refuses needs `mm login <address>`, for its companies only. The home of the
+personal sessions is the only server that lists this computer in its personal area.
+If none or both do, the person chooses with `mm home <address>`. An account whose
+companies were all at S's own address keeps S as its one server.
 
-**Until when:** 30 days in a row with no request for `/mm/latest`. An installed
+What the servers must have at the start, or the person signs in again: the
+accounts, sign-in families and refresh tokens of S, taken when S stopped renewing;
+the hub's own devices; `MEGAMIND_URL` equal to the hub's old origin; and the
+personal area in one copy only.
+
+**Order:** the move; publish `<v>` on GitHub; put its files at S and point `latest`
+at it; then publish the website, whose setup scripts read the version from GitHub.
+
+**Until when:** 30 days in a row with no request for `/mm/latest` at S. An installed
 mm of 0.5.0 asks every hour and a newer one never does, so any request there is
 somebody who still needs it: `Go-http-client` is mm 0.5.0, anything else an old
 Desktop or a setup script saved earlier. Turn on Caddy's access log (`log` in the
@@ -130,7 +153,7 @@ site block) for that time and count:
 jq -r 'select(.request.uri == "/mm/latest") | [.ts, .request.headers["User-Agent"][0]] | @tsv' access.log
 ```
 
-The same log has `Megamind-Mm-Version` on the requests to the server, which
-decides when `compat.go` can go. Then empty the folder and delete
-`e2e/directory/upgrade.*`. A computer that was off all that time stays signed
-in on 0.5.0 and gets the new mm by running the installer once.
+Then delete both halves: S; `from050.go` and its test, `Server.From050`,
+`Account.Home050` and the calls to them; and `e2e/directory/upgrade.*`. A computer
+that was off all that time gets the new mm by running the installer once, and signs
+in again.
