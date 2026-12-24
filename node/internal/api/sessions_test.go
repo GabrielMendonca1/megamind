@@ -303,7 +303,7 @@ func TestMappedSessionMirrorsAndFreezesCompanyContext(t *testing.T) {
 		hub.Projects["lumen"] = []map[string]any{{"id": "site"}, {"id": "waiting"}}
 		hub.Ops = map[string]any{"manual": "Approval required before release.", "vms": []map[string]string{{"label": "test-vm"}}}
 		hub.ProjectStatus = map[string]any{"board": []map[string]string{{"task": "Retest release"}}}
-		hub.OwnStatus = map[string]any{"inbox": map[string]any{"unread": 2, "asks_for_me": []map[string]string{{"title": "Review release"}}}}
+		hub.OwnStatus = map[string]any{"inbox": map[string]any{"unread": 2, "asks_for_me": []map[string]string{{"title": "Review release"}}}, "board": map[string]any{"open": 3, "taken": 1}}
 		hub.Who = map[string]any{"people": []map[string]any{{"sessions": []map[string]string{{"session_id": sessionB, "project_id": "site", "status": "active", "label": "remote client", "note": "hub peer"}}}}}
 	})
 	sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": true}, nil)
@@ -347,7 +347,7 @@ func TestMappedSessionMirrorsAndFreezesCompanyContext(t *testing.T) {
 	}
 	var delta contextWire
 	sessionCall(t, c, "GET", "/v1/sessions/"+sessionA+"/context/delta", nil, &delta)
-	for _, want := range []string{"2 pending", "Review release", "Retest release", "hub peer"} {
+	for _, want := range []string{"2 pending", "Review release", "Retest release", "hub peer", "Company board: 3 open"} {
 		if !strings.Contains(delta.Text, want) {
 			t.Fatalf("delta missing %q: %s", want, delta.Text)
 		}

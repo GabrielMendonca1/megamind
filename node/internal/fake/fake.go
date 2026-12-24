@@ -495,7 +495,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		for slug := range s.Names {
 			if rest, ok := strings.CutPrefix(p, s.prefix(slug)+"/"); ok {
-				if h := s.ProxyHandler; h != nil && (rest == "mcp" || rest == "events" || rest == "send" || rest == "chat" || rest == "devices/ssh-key" || rest == "devices/ssh-profile" || rest == "devices/ssh-ca" || rest == "devices/ssh-cert" || rest == "ops" || rest == "me/requests" || strings.HasPrefix(rest, "me/requests/") || rest == "me/mentions" || rest == "me/operator-grants" || strings.HasPrefix(rest, "me/operator-grants/") || rest == "me/operator-audit" || rest == "telemetry" || rest == "chat/channels" || strings.HasPrefix(rest, "person/") || strings.Contains(rest, "/attachments/")) {
+				if h := s.ProxyHandler; h != nil && (rest == "mcp" || rest == "events" || rest == "send" || rest == "chat" || rest == "devices/ssh-key" || rest == "devices/ssh-profile" || rest == "devices/ssh-ca" || rest == "devices/ssh-cert" || rest == "ops" || rest == "me/requests" || strings.HasPrefix(rest, "me/requests/") || rest == "me/mentions" || rest == "me/operator-grants" || strings.HasPrefix(rest, "me/operator-grants/") || rest == "me/operator-audit" || rest == "board" || strings.HasPrefix(rest, "board/") || rest == "telemetry" || rest == "chat/channels" || strings.HasPrefix(rest, "person/") || strings.Contains(rest, "/attachments/")) {
 					if _, status := s.device(r, slug); status != 0 {
 						failw(w, status, "unauthenticated")
 						return
@@ -752,7 +752,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request, slug string) {
 			if !ok {
 				return
 			}
-			fmt.Fprintf(w, "event: %s\ndata: {\"kind\":%q,\"id\":\"x\"}\n\n", kind, kind)
+			kind, data, whole := strings.Cut(kind, " ")
+			if !whole {
+				data = fmt.Sprintf(`{"kind":%q,"id":"x"}`, kind)
+			}
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind, data)
 			w.(http.Flusher).Flush()
 		}
 	}
@@ -800,6 +804,19 @@ func (s *Server) queue(account, slug string, c Command) (*Command, error) {
 		}
 	}
 	return nil, fmt.Errorf("no device for %s in %s", account, slug)
+}
+
+// Hint sends an event with its data to the streams of account in slug.
+func (s *Server) Hint(account, slug, kind, data string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for hash, d := range s.Devices {
+		if d.Account == account && d.Slug == slug {
+			for _, ch := range s.streams[hash] {
+				ch <- kind + " " + data
+			}
+		}
+	}
 }
 
 // CloseStreams ends every open SSE stream (like a removal).

@@ -303,6 +303,9 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			if ev.Kind == "person_chat" && ctx.Err() == nil {
 				e.Bus.Publish("chat", map[string]string{"company": r.slug, "account": r.account})
 			}
+			if ev.Kind == "board" && ctx.Err() == nil {
+				e.Bus.Publish("board", boardEvent(r.account, r.slug, ev.Data))
+			}
 			// The hub announces inbox_open as "control" and other commands
 			// as "command"; like the App, poll on any event.
 			r.poke()
