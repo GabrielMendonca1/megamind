@@ -40,10 +40,10 @@ func TestAgentsListAndDisconnect(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"Claude", "Muse"}) {
 		t.Fatalf("%v", got)
 	}
-	if err := h.e.AgentDisconnect(ctx, "one"); err != nil {
+	if err := h.e.AgentDisconnect(ctx, "", "one"); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.e.AgentDisconnect(ctx, "three"); remote.HTTPStatus(err) != http.StatusNotFound {
+	if err := h.e.AgentDisconnect(ctx, "", "three"); remote.HTTPStatus(err) != http.StatusNotFound {
 		t.Fatalf("another account's agent: %v", err)
 	}
 	if got := names(); !slices.Equal(got, []string{"Muse"}) {

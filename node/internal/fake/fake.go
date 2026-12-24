@@ -108,13 +108,20 @@ type Server struct {
 	Skills func(account, method, uri string, companies []string) map[string]any
 	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
 	CompaniesStatus int
-	Projects        map[string][]map[string]any
-	Ops             map[string]any
-	ProjectStatus   map[string]any
-	OwnStatus       map[string]any
-	Who             map[string]any
-	streams         map[string][]chan string // device hash -> SSE channels
-	nextID          int
+	// Down, when non-zero, is the status of every answer.
+	Down int
+	// Rows replaces the rows of /api/me/companies: a server that lies, or the
+	// site of mm 0.5.0, whose companies had addresses of their own.
+	Rows func(account string) []map[string]string
+	// Seen are the credentials this server received: bearers and refresh tokens.
+	Seen          map[string]bool
+	Projects      map[string][]map[string]any
+	Ops           map[string]any
+	ProjectStatus map[string]any
+	OwnStatus     map[string]any
+	Who           map[string]any
+	streams       map[string][]chan string // device hash -> SSE channels
+	nextID        int
 
 	// hubUnknown lists "account/slug" pairs the company refuses (403
 	// not_a_member).
@@ -283,7 +290,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}()
 	issuer := s.URL
 	p := r.URL.Path
+	if s.Seen == nil {
+		s.Seen = map[string]bool{}
+	}
+	s.Seen[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] = true
 	switch {
+	case s.Down != 0:
+		failw(w, s.Down, "temporarily_unavailable")
 	case p == "/.well-known/openid-configuration":
 		reply(w, 200, map[string]string{"issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "jwks_uri": issuer + "/.well-known/jwks.json"})
 	case p == "/.well-known/jwks.json":
@@ -321,6 +334,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			account, nonce = g.account, g.nonce
 		case "refresh_token":
 			rt := f.Get("refresh_token")
+			s.Seen[rt] = true
 			if s.spent[rt] {
 				s.Reused++
 				if who := s.spentBy[rt]; s.RevokeFamilyOnReuse && who != "" {
@@ -384,6 +398,18 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			s.Agents[a] = slices.Delete(s.Agents[a], i, i+1)
 			w.WriteHeader(204)
 		}
+	case p == "/api/me/personal":
+		a, devices := s.bearerAccount(r), []map[string]string{}
+		if a == "" {
+			failw(w, 401, "unauthenticated")
+			return
+		}
+		for key := range s.PersonalReports {
+			if device, ok := strings.CutPrefix(key, a+"/"); ok {
+				devices = append(devices, map[string]string{"device": device})
+			}
+		}
+		reply(w, 200, map[string]any{"devices": devices, "sessions": []any{}})
 	case strings.HasPrefix(p, "/api/me/personal/"):
 		a := s.bearerAccount(r)
 		if a == "" {
@@ -400,6 +426,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			s.PersonalReports[a+"/"+strings.TrimPrefix(rest, "devices/")] = in
 			reply(w, 200, map[string]any{"ok": true})
+		case r.Method == http.MethodDelete && strings.HasPrefix(rest, "devices/"):
+			delete(s.PersonalReports, a+"/"+strings.TrimPrefix(rest, "devices/"))
+			w.WriteHeader(204)
 		case r.Method == http.MethodGet && strings.HasSuffix(rest, "/commands"):
 			cmds := s.PersonalQueue
 			s.PersonalQueue = nil
@@ -445,6 +474,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			row := map[string]string{"slug": slug, "name": name, "mcp_url": api + "/mcp", "events_url": api + "/events", "api_prefix": s.prefix(slug), "role": "creator", "state": "active"}
 			rows = append(rows, row)
+		}
+		if s.Rows != nil {
+			rows = s.Rows(a)
 		}
 		reply(w, 200, rows)
 	case strings.HasPrefix(p, "/api/me/companies/") && strings.HasSuffix(p, "/devices"):
@@ -773,6 +805,42 @@ func (s *Server) CloseStreams() {
 		}
 		delete(s.streams, hash)
 	}
+}
+
+// Row is a company as this server lists it.
+func (s *Server) Row(slug string) map[string]string {
+	api := s.URL + s.prefix(slug)
+	return map[string]string{"slug": slug, "name": strings.ToUpper(slug), "mcp_url": api + "/mcp", "events_url": api + "/events", "api_prefix": s.prefix(slug), "role": "creator", "state": "active"}
+}
+
+// Issue gives account a refresh token, as a sign-in would.
+func (s *Server) Issue(account string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	token := secret()
+	s.refresh[token] = account
+	return token
+}
+
+// Copy starts s as a copy of the accounts and sign-ins of from.
+func (s *Server) Copy(from *Server) {
+	from.mu.Lock()
+	defer from.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for token, account := range from.refresh {
+		s.refresh[token] = account
+	}
+}
+
+// Enroll registers a computer of account by its bearer.
+func (s *Server) Enroll(account, slug, bearer string) *Device {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sum := sha256.Sum256([]byte(bearer))
+	d := &Device{ID: s.id(), Slug: slug, Account: account, Hash: hex.EncodeToString(sum[:])}
+	s.Devices[d.Hash] = d
+	return d
 }
 
 // Lock runs f with the fake's state locked.

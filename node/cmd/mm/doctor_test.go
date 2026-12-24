@@ -135,7 +135,7 @@ func TestDoctorAndSyncAgainstDaemon(t *testing.T) {
 		t.Fatalf("before sign-in: %+v %v", r, err)
 	}
 
-	_, done, err := e.StartLogin(context.Background(), true)
+	_, done, err := e.StartLogin(context.Background(), "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +222,7 @@ func TestDoctorWithoutDaemon(t *testing.T) {
 	site.Names["lumen"] = "Lumen"
 	site.Members[docAcc] = []string{"lumen"}
 	e, layout := startDaemon(t, site)
-	_, done, err := e.StartLogin(context.Background(), true)
+	_, done, err := e.StartLogin(context.Background(), "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +280,7 @@ func TestInviteLinkThenSync(t *testing.T) {
 	site.Names["arca-test"] = "ARCA"
 	site.Members[docAcc] = nil
 	e, _ := startDaemon(t, site)
-	_, done, err := e.StartLogin(t.Context(), true)
+	_, done, err := e.StartLogin(t.Context(), "", true)
 	if err != nil {
 		t.Fatal(err)
 	}

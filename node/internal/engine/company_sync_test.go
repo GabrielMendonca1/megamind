@@ -51,7 +51,7 @@ func TestRefusalBacksOffAndExplicitSyncRetries(t *testing.T) {
 	site.SetHubUnknown(accA, "arca-test", true)
 	h := newHarness(t, site, accA)
 	clock := withClock(h)
-	_, done, err := h.e.StartLogin(context.Background(), true)
+	_, done, err := h.e.StartLogin(context.Background(), "", true)
 	if err != nil {
 		t.Fatal(err)
 	}

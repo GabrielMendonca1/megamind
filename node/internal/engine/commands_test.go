@@ -257,11 +257,11 @@ func TestSwitchAccountKeepsTheOtherAccount(t *testing.T) {
 		t.Fatalf("unknown account: %v", err)
 	}
 	// An account whose session is gone cannot be switched to; nothing changes.
-	if err := h.vault.Delete(refreshKey(accA)); err != nil {
+	if err := h.vault.Delete(refreshKey(accA, site.URL)); err != nil {
 		t.Fatal(err)
 	}
 	h.e.mu.Lock()
-	delete(h.e.access, accA)
+	delete(h.e.access, refreshKey(accA, site.URL))
 	h.e.mu.Unlock()
 	if err := h.e.SwitchAccount(context.Background(), accA); !errors.Is(err, ErrSignInRequired) {
 		t.Fatalf("switch without session: %v", err)

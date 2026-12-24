@@ -54,11 +54,12 @@ type binding struct {
 
 // bindingLocked returns the current binding of slug for account, which must
 // be the active, signed-in account and not being deactivated, with a live
-// device for slug. mu must be held.
+// device for slug whose server is signed in. mu must be held.
 //
 // Every transition that ends a binding changes this state under mu (sign-out
-// and deactivation move the account epoch, device removal retires the device,
-// bearer replacement stores the new bearer and then moves the device epoch)
+// and deactivation move the account epoch, the sign-out of one server moves
+// the epoch of its devices, device removal retires the device, bearer
+// replacement stores the new bearer and then moves the device epoch)
 // and only then calls endBindings. A credential read between two calls that
 // return the same binding is therefore current, and a holder registered
 // under its own lock before the transition is cancelled by it.
@@ -69,7 +70,7 @@ func (e *Engine) bindingLocked(account, slug string) (binding, error) {
 	}
 	_, allowed := a.company(slug)
 	dev := a.Devices[slug]
-	if !allowed || dev == nil || dev.Retired {
+	if !allowed || dev == nil || dev.Retired || a.serving(dev.Company) == nil {
 		return binding{}, ErrSessionNotFound
 	}
 	return binding{dev: dev, accountEpoch: a.epoch, deviceEpoch: dev.epoch}, nil

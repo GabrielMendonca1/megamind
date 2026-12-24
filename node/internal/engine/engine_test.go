@@ -96,7 +96,7 @@ func newSite(t *testing.T) *fake.Server {
 
 func (h *harness) login() {
 	h.t.Helper()
-	_, done, err := h.e.StartLogin(context.Background(), true)
+	_, done, err := h.e.StartLogin(context.Background(), "", true)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -250,13 +250,13 @@ func TestRefreshRotatesAndNeverReuses(t *testing.T) {
 	site.Members[accA] = []string{"lumen"}
 	h := newHarness(t, site, accA)
 	h.login()
-	first, _ := h.vault.Get(refreshKey(accA))
+	first, _ := h.vault.Get(refreshKey(accA, site.URL))
 	for range 3 {
 		if err := h.e.Sync(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
-	last, _ := h.vault.Get(refreshKey(accA))
+	last, _ := h.vault.Get(refreshKey(accA, site.URL))
 	if first == last || last == "" {
 		t.Fatal("refresh token was not rotated")
 	}
@@ -275,10 +275,11 @@ func TestTimedOutLoginDoesNotCommitLate(t *testing.T) {
 	site.Members[accB] = []string{"lumen"}
 	h := newHarness(t, site, accA)
 	h.login()
-	h.e.oidc.ConfirmTimeout = 200 * time.Millisecond
+	ep, _ := h.e.at(site.URL)
+	ep.oidc.ConfirmTimeout = 200 * time.Millisecond
 	h.as = accB
 	h.e.op.Lock()
-	_, done, err := h.e.StartLogin(context.Background(), true)
+	_, done, err := h.e.StartLogin(context.Background(), "", true)
 	if err != nil {
 		h.e.op.Unlock()
 		t.Fatal(err)
@@ -292,7 +293,7 @@ func TestTimedOutLoginDoesNotCommitLate(t *testing.T) {
 	if st := h.e.Status(); st.Account == nil || st.Account.ID != accA {
 		t.Fatalf("account switched after a failed login: %+v", st.Account)
 	}
-	if _, err := h.vault.Get(refreshKey(accB)); !errors.Is(err, vault.ErrNotFound) {
+	if _, err := h.vault.Get(refreshKey(accB, site.URL)); !errors.Is(err, vault.ErrNotFound) {
 		t.Fatalf("late login wrote a refresh token: %v", err)
 	}
 }
@@ -316,7 +317,7 @@ func TestRejectedRefreshSignsOut(t *testing.T) {
 	site.Members[accA] = []string{"lumen"}
 	h := newHarness(t, site, accA)
 	h.login()
-	if err := h.vault.Set(refreshKey(accA), "spent-or-unknown"); err != nil {
+	if err := h.vault.Set(refreshKey(accA, site.URL), "spent-or-unknown"); err != nil {
 		t.Fatal(err)
 	}
 	err := h.e.Sync(context.Background())
@@ -326,7 +327,7 @@ func TestRejectedRefreshSignsOut(t *testing.T) {
 	if h.e.Status().SignedIn {
 		t.Fatal("still signed in after the site rejected the refresh")
 	}
-	if _, err := h.vault.Get(refreshKey(accA)); !errors.Is(err, vault.ErrNotFound) {
+	if _, err := h.vault.Get(refreshKey(accA, site.URL)); !errors.Is(err, vault.ErrNotFound) {
 		t.Fatal("rejected refresh token kept")
 	}
 	// Alignment §13: a sign-out decided by sync never self-revokes devices nor
@@ -370,7 +371,7 @@ func TestStaleAccessAfterWakeRefreshes(t *testing.T) {
 		t.Fatalf("self-revoked %v", revokes)
 	}
 	h.e.mu.Lock()
-	exp := h.e.access[accA].ExpiresAt
+	exp := h.e.access[refreshKey(accA, site.URL)].ExpiresAt
 	h.e.mu.Unlock()
 	if strings.Contains(exp.String(), "m=") {
 		t.Fatalf("access expiry keeps a monotonic reading (stops during sleep): %v", exp)
@@ -388,7 +389,7 @@ func TestTransientRefreshFailureKeepsSession(t *testing.T) {
 		site.Members[accA] = []string{"lumen"}
 		h := newHarness(t, site, accA)
 		h.login()
-		before, _ := h.vault.Get(refreshKey(accA))
+		before, _ := h.vault.Get(refreshKey(accA, site.URL))
 		site.Lock(func() { site.TokenStatus = status })
 		err := h.e.Sync(context.Background())
 		if err == nil || errors.Is(err, ErrSignedOut) {
@@ -397,7 +398,7 @@ func TestTransientRefreshFailureKeepsSession(t *testing.T) {
 		if h.active() == `{"signed_out":true}` || h.companyFile(accA, "lumen") == nil {
 			t.Fatalf("status %d: signed out by a transient failure: %s", status, h.active())
 		}
-		if got, _ := h.vault.Get(refreshKey(accA)); got != before {
+		if got, _ := h.vault.Get(refreshKey(accA, site.URL)); got != before {
 			t.Fatalf("status %d: refresh token not restored", status)
 		}
 		site.Lock(func() { site.TokenStatus = 0 })
@@ -449,7 +450,7 @@ func TestLogoutKeepsRevocationPendingWithoutHubRoute(t *testing.T) {
 	site.SelfRevokeMissing = true
 	h := newHarness(t, site, accA)
 	h.login()
-	if err := h.e.Logout(context.Background()); err != nil {
+	if err := h.e.Logout(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if h.active() != `{"signed_out":true}` || h.companyFile(accA, "lumen") != nil {
@@ -459,7 +460,7 @@ func TestLogoutKeepsRevocationPendingWithoutHubRoute(t *testing.T) {
 	if st.SignedIn || st.PendingRevocations != 1 {
 		t.Fatalf("status %+v", st)
 	}
-	if _, err := h.vault.Get(refreshKey(accA)); !errors.Is(err, vault.ErrNotFound) {
+	if _, err := h.vault.Get(refreshKey(accA, site.URL)); !errors.Is(err, vault.ErrNotFound) {
 		t.Fatal("refresh token kept after logout")
 	}
 	// Once the hub gains the route the pending bearer is revoked.
@@ -484,7 +485,7 @@ func TestLogoutDropsRevocationForUnknownBearer(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	site.Lock(func() { clear(site.Devices) })
-	if err := h.e.Logout(context.Background()); err != nil {
+	if err := h.e.Logout(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if st := h.e.Status(); st.PendingRevocations != 0 {
@@ -509,7 +510,7 @@ func TestPersonasAreIsolated(t *testing.T) {
 	if b.companyFile(accA, "lumen") != nil || a.companyFile(accB, "lumen") != nil {
 		t.Fatal("persona files leaked across roots")
 	}
-	if err := b.e.Logout(context.Background()); err != nil {
+	if err := b.e.Logout(context.Background(), ""); err != nil {
 		t.Fatal(err)
 	}
 	if a.companyFile(accA, "lumen") == nil || a.active() != `{"account":"`+accA+`"}` {
@@ -769,7 +770,7 @@ func TestLoginSyncReportsCausePerCompany(t *testing.T) {
 		}()
 		return nil
 	}
-	_, done, err := h.e.StartLogin(context.Background(), true)
+	_, done, err := h.e.StartLogin(context.Background(), "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -804,20 +805,19 @@ func TestNoDefaultServer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := e.StartLogin(context.Background(), false); !errors.Is(err, ErrNoSite) || !strings.Contains(err.Error(), "mm login <server address>") || e.Status().Site != "" {
+		if _, _, err := e.StartLogin(context.Background(), "", false); !errors.Is(err, ErrNoSite) || !strings.Contains(err.Error(), "mm login <server address>") || e.Status().Site != "" {
 			t.Fatalf("%q build without a server: %v, site %q", ReleaseChannel, err, e.Status().Site)
 		}
-		if err := e.SetSite("https://override.example"); err != nil {
-			t.Fatal(err)
-		}
-		if o, _, err := e.issuer(); err != nil || o.Issuer != "https://override.example" {
-			t.Fatalf("configured override: %+v, %v", o, err)
+		e.opt.Site = "https://configured.example"
+		if got := e.loginAddress(); got != "https://configured.example" {
+			t.Fatalf("configured server: %q", got)
 		}
 	}
 }
 
 // The server a person signed in to is in mm's state. A later start needs no
-// address, and another configured one does not take the account away.
+// address, and another configured one does not take the account away. Naming
+// another one adds it: TestSecondServerJoinsTheAccount.
 // e2e/directory/upgrade.sh does this with the state a real mm 0.5.0 wrote.
 func TestSignedInStaysOnItsServer(t *testing.T) {
 	site := newSite(t)
@@ -833,11 +833,11 @@ func TestSignedInStaysOnItsServer(t *testing.T) {
 		if st := e.Status(); st.Site != site.URL || !st.SignedIn {
 			t.Fatalf("configured %q: %+v", configured, st)
 		}
-		if _, err := e.accessToken(context.Background(), accA); err != nil {
+		if _, err := e.accessToken(context.Background(), accA, site.URL); err != nil {
 			t.Fatalf("configured %q: %v", configured, err)
 		}
-		if err := e.SetSite("https://third.example"); err == nil || !strings.Contains(err.Error(), "run mm logout before") {
-			t.Fatalf("moved a signed-in account to another server: %v", err)
+		if got := e.loginAddress(); got != site.URL {
+			t.Fatalf("configured %q: mm login without an address goes to %s", configured, got)
 		}
 	}
 }
