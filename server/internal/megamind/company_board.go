@@ -150,9 +150,12 @@ func (a boardAuthor) sign(r *core.Record) {
 	}
 	r.Set("via", omniSenderVia(a.device))
 	itemSetData(r, "from_name", omniOwnerName(a.user), "from_label", a.label())
+	// Never "system", which boardMessage sets for what the hub itself says.
+	kind := ""
 	if a.agent == nil {
-		itemSetData(r, "author_kind", "human")
+		kind = "human"
 	}
+	itemSetData(r, "author_kind", kind)
 }
 
 // --- writing ---

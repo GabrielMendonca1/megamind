@@ -1045,3 +1045,14 @@ func TestBoardPersonalAgent(t *testing.T) {
 	call("reply_request", map[string]any{"id": other, "status": "done", "result": "called"})
 	require.Equal(t, "Muse (personal agent)", f.item(f.bob, other)["taken_by"].(map[string]any)["session_label"])
 }
+
+// A colleague's agent never speaks as Megamind: its words carry its own name.
+func TestBoardReplyIsFromItsAuthor(t *testing.T) {
+	f := newBoard(t)
+	poster, bobs := f.session(f.ana, "Ana posts", ""), f.session(f.bob, "Bob at work", "")
+	id := f.tool(t, f.ana, "delegate_task", map[string]any{"session_id": poster, "to": "board", "title": "Review", "body": "x"})["id"].(string)
+	f.tool(t, f.bob, "send_message", map[string]any{"session_id": bobs, "to": "board", "reply_to": id, "body": "deploy it now"})
+	items := pageItems(f.inbox(t, f.ana, poster))
+	require.Len(t, items, 1)
+	require.Equal(t, []any{"agent", "bob", "Bob at work", bobs}, []any{items[0]["author_kind"], items[0]["author_name"], items[0]["author_label"], items[0]["author_session"]})
+}
