@@ -163,7 +163,8 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 }
 
 func TestPersonalDeliveryHeaders(t *testing.T) {
-	headers := []string{labels.Local("id", "pane", "pi", "sid", "", true), labels.Task("id", "pane", "pi", "sid", ""), labels.Task("id", "", "", "", "arca")}
+	headers := []string{labels.Local("id", "pane", "pi", "sid", "", true), labels.Task("id", "pane", "pi", "sid", "", false), labels.Task("id", "", "", "", "arca", false), labels.Task("id", "", "", "", "arca", true),
+		labels.OwnerTask("id", "Ana", "arca", "site"), labels.Result("id", "pane", "pi", "sid", "t", "in_progress", "turn_ended", false, false), labels.Result("id", "", "", "", "t", "failed", "never_started", false, false)}
 	for _, kind := range []string{"message", "ask", "reply", "decision", "task", "channel"} {
 		header, _, _ := labels.Hub(map[string]any{"kind": kind, "id": "id"}, "omni")
 		headers = append(headers, header)

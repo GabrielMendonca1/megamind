@@ -29,3 +29,10 @@ used. See [`directory/README.md`](directory/README.md).
   closed connector session goes back to it and to no other session.
 - `bun e2e/claude-code.ts` runs the real Claude Code, with this computer's login,
   against a temporary local server.
+
+## Real Agents
+
+`real-agent/results.mjs` (one computer) and `real-agent/company.sh` (two computers of
+one company, through a real server) run the real Agent and a real mm in a temporary
+home. Only the model is scripted: no account, no network. `AGENT_REPO` is a checkout
+of the Agent; Pi comes from its installed store, so they do not run in CI.

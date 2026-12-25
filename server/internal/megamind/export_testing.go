@@ -401,3 +401,9 @@ func (c *Company) QueryForTest(q string, out ...any) {
 		panic(err)
 	}
 }
+
+// SessionTaskSweepForTest runs the minute sweep of the tasks given with start_session.
+func SessionTaskSweepForTest(app core.App) { sessionTaskSweep(app, time.Now()) }
+
+// SessionTaskSweepSQL is what that sweep reads.
+const SessionTaskSweepSQL = sessionTaskSweepSQL

@@ -193,7 +193,8 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 	}
 	unread, _ := omniV8Unread(s)
 	asks := []map[string]any{}
-	open, err := s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && to_person = {:u} && (state = 'open' || state = 'accepted' || state = 'in_progress')", "-created", 10, 0, dbx.Params{"u": s.user.Id})
+	// The task of one of their sessions is not for the person to answer.
+	open, err := s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && to_person = {:u} && client_id !~ 'open:%' && (state = 'open' || state = 'accepted' || state = 'in_progress')", "-created", 10, 0, dbx.Params{"u": s.user.Id})
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -215,6 +216,7 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 		if res := r.GetString("result"); res != "" {
 			item["result"] = omniV8Trunc(res, 200)
 		}
+		sessionTaskEnd(item, r)
 		delegations = append(delegations, item)
 	}
 	me := map[string]any{"handle": omniChatHandleOf(s.app, s.user), "name": omniOwnerName(s.user), "app_online": appOnline}
@@ -495,7 +497,7 @@ func omniV8Reply(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, f
 	}
 	reply := map[string]any{"session_id": session}
-	for _, k := range []string{"id", "status", "result"} {
+	for _, k := range []string{"id", "status", "result", "session_end"} {
 		if v, ok := a[k]; ok {
 			reply[k] = v
 		}
@@ -692,6 +694,7 @@ func omniV8RequestState(app core.App, r *core.Record, viewer string) map[string]
 	if by := omniVisibleRequestSession(app, r.GetString("assignee"), viewer); by != "" {
 		out["session"] = omniRef(by)
 	}
+	sessionTaskEnd(out, r)
 	return out
 }
 
@@ -818,7 +821,8 @@ func omniV8AwaitState(s omniScope, t omniAwaitTarget) (map[string]any, bool) {
 		owner := omniRequestUpdateOwner(r)
 		omniWithSelf(item, owner, s.user.Id)
 		omniWithSender(item, owner, itemDataString(r, "reply_from_via"))
-		return item, itemTerminal(r.GetString("state"))
+		// A task whose session stopped is news too, though it stays open.
+		return item, itemTerminal(r.GetString("state")) || item["ended_by"] != nil
 	}
 	view, kind, err := omniReadCommand(s, t.id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1060,8 +1064,12 @@ func omniV8SessionStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 		return nil, f
 	}
-	id := out.(map[string]any)["command_id"]
-	return map[string]any{"command_id": id, "await_id": id, "state": "queued"}, nil
+	id, _ := out.(map[string]any)["command_id"].(string)
+	started := map[string]any{"command_id": id, "await_id": id, "state": "queued"}
+	if task, err := itemByClient(s.app, s.user.Id, sessionTaskPrefix+id); err == nil {
+		started["task_id"] = task.Id
+	}
+	return started, nil
 }
 
 // Leave headroom within Agent v0.6.16's 15-second request timeout when wait_s is omitted.
@@ -1160,6 +1168,15 @@ func omniV8SessionStop(s omniScope, a map[string]any) (any, *omniFailure) {
 	out, f := omniOperatorCommand(s, "session_close", map[string]any{"session_id": agent.GetString("session_id")})
 	if f != nil {
 		return nil, f
+	}
+	opener := omniArgString(a, "session_id")
+	if opener == "" {
+		opener = omniImplicitSessionID(s.device.Id)
+	}
+	if err := s.app.RunInTransaction(func(tx core.App) error {
+		return sessionTaskStopped(tx, s.user.Id, opener, agent.GetString("session_id"))
+	}); err != nil {
+		return nil, omniFail("upstream_unavailable")
 	}
 	return map[string]any{"closed": true, "command_id": out.(map[string]any)["command_id"], "session": omniRef(agent.GetString("session_id"))}, nil
 }

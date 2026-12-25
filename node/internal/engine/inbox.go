@@ -224,7 +224,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			payload, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
 				"session_id": r.session, "project_id": "desktop", "harness": "desktop",
 				"label": deviceLabel(runtime.GOOS, e.opt.Hostname), "note": "Desktop inbox; no agent execution",
-				"features":        []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature},
+				"features":        []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature},
 				"mapped_projects": e.MappedProjects(r.account, r.slug),
 			})
 			if ctx.Err() != nil || denied(err) {
@@ -335,6 +335,9 @@ func (rs *runners) handle(ctx context.Context, r *runner, cmd remote.Command, de
 	rs.e.commands.Add(1)
 	defer rs.e.commands.Add(-1)
 	result := rs.execute(ctx, r, cmd, deadline)
+	if !result.OK && cmd.Task != "" {
+		rs.e.dropTask(cmd.Task) // the server answers for a session that never opened
+	}
 	if !rs.e.opt.Now().Before(deadline) || ctx.Err() != nil {
 		return
 	}
@@ -571,6 +574,13 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 			}
 			open.Cwd = cwd
 		}
+		if hubItemID.MatchString(cmd.Task) {
+			if err := e.addTask(startedTask{TaskView: TaskView{ID: cmd.Task}, Command: cmd.ID, Account: r.account, Company: r.slug}); err != nil {
+				return fail("local_capacity")
+			}
+		} else {
+			cmd.Task = ""
+		}
 		e.rememberSessionLaunch(r.account, r.slug, cmd.ID, open, deadline)
 		// The frozen App sees only its original open args. mm consumes the
 		// project/worktree fields and passes the origin via env.
@@ -607,7 +617,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 				input += " " + a.Prompt
 			}
 		}
-		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession, Title: a.Title, OwnerName: owner})
+		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession, Title: a.Title, OwnerName: owner, Task: cmd.Task})
 	case "close":
 		var a CloseArgs
 		if json.Unmarshal(cmd.Args, &a) != nil || a.SessionID == "" || a.PID < 2 || a.PIDBirth.IsZero() {

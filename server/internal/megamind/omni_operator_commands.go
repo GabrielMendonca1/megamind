@@ -187,6 +187,9 @@ func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *o
 			return err
 		}
 		id = r.Id
+		if kind == "open" {
+			return sessionTaskCreate(scoped, r, commandArgs, now)
+		}
 		return nil
 	})
 	if err != nil {
@@ -491,6 +494,11 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 					if err := tx.Save(r); err != nil {
 						return err
 					}
+					if task, err := sessionTaskOf(tx, r); err != nil {
+						return err
+					} else if err := sessionTaskNeverStarted(tx, task, "unsupported_feature"); err != nil {
+						return err
+					}
 					continue
 				}
 				origin := r.GetString("origin_session_id")
@@ -518,6 +526,14 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 			item := map[string]any{"id": r.Id, "kind": r.GetString("kind"), "args": args, "status": "running", "expires_at": r.GetString("expires_at")}
 			if item["kind"] == "open" && omniOpenedByOwner(tx, r, user) {
 				item["owner_input"] = map[string]any{"account": memberAccount(tx, user.Id), "name": omniChatHandleOf(tx, user)}
+			}
+			if item["kind"] == "open" {
+				// Beside args, which the frozen App reads.
+				if task, err := sessionTaskOf(tx, r); err != nil {
+					return err
+				} else if task != nil {
+					item["task_id"] = task.Id
+				}
 			}
 			if item["kind"] == "close" {
 				for k, v := range item["args"].(map[string]any) {
@@ -620,6 +636,13 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 		if err := tx.Save(r); err != nil {
 			return err
 		}
+		if kind == "open" && result["ok"] != true {
+			task, err := sessionTaskOf(tx, r)
+			if err != nil {
+				return err
+			}
+			return sessionTaskNeverStarted(tx, task, omniArgString(result, "error_code"))
+		}
 		if kind == "close" && result["ok"] != true {
 			// The session still runs: show it again.
 			agent, err := tx.FindFirstRecordByData("mm_agents", "session_id", r.GetString("session_id"))
@@ -712,7 +735,10 @@ func omniLinkOpen(s omniScope, id, session string) *omniFailure {
 		result := omniCommandJSON(r, "result")
 		result["session_id"] = session
 		r.Set("result", result)
-		return tx.Save(r)
+		if err := tx.Save(r); err != nil {
+			return err
+		}
+		return sessionTaskBind(tx, r, session)
 	})
 	if err != nil {
 		return omniCommandError(err)

@@ -251,6 +251,11 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	if err := itemCreated(s.app, message, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
+	if kind == "session" {
+		if err := sessionTasksResume(s.app, s.user.Id, value); err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+	}
 	if waitsForHeir {
 		// No live session of the owner in that project: ask their desktop to
 		// open one there; on hello the item moves to it (omniRehome).
@@ -260,7 +265,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 			}
 		}
 	}
-	if parent != nil && parent.GetString("kind") == itemAsk && parent.GetString("to_person") == s.user.Id &&
+	if parent != nil && parent.GetString("kind") == itemAsk && !isSessionTask(parent) && parent.GetString("to_person") == s.user.Id &&
 		omniReplyMayAnswer(parent, agent, s.device.Id, s.user.Id) && !itemTerminal(parent.GetString("state")) {
 		failure := omniRequestTransition(s.app, parent, "done", message.GetString("body"), omniRequestHandler{
 			session: session, via: "session", senderOwner: s.user.Id, senderVia: omniSenderVia(s.device),
@@ -297,6 +302,9 @@ func omniReplyParticipant(s omniScope, parent *core.Record) bool {
 // Only a missing origin uses the actor mailbox. Presence is not routing
 // authority for a reply, and an explicit self-reply cannot fall back to election.
 func omniReplyDestination(parent, agent *core.Record) (kind, value string, f *omniFailure) {
+	if child := parent.GetString("to_session"); isSessionTask(parent) && child != "" && child != agent.GetString("session_id") {
+		return "session", child, nil // an answer to the session at work
+	}
 	if origin := parent.GetString("from_session"); origin != "" {
 		if origin == agent.GetString("session_id") {
 			return "", "", omniChatSelfSessionFailure()

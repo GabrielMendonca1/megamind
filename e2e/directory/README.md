@@ -46,6 +46,12 @@ to both servers without a browser, on the same computers, though one was away at
 that moment. Both old programs are built from their commits. It goes with the bridge
 (`docs/mm-releases.md`).
 
+`e2e/directory/results.sh` is a session opened with a task, across two computers of
+one person: a question, a report, a kill, a reload, a close, a stop, a folder that is
+gone, the server away while mm restarts, and the person's agent, which connects again.
+It begins on the server that is live (`LIVE_SERVER`, built from its commit) and goes on
+with this one on the same data, with mm 0.6.0 on either side. About 4 minutes.
+
 To verify two concurrent runs without masking either exit status:
 
 ```sh

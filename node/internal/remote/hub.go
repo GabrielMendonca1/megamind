@@ -107,23 +107,43 @@ func (e *ToolError) Error() string { return "Megamind tool failed: " + e.Code }
 
 // CallTool runs one MCP tools/call on the company endpoint.
 func (h *Hub) CallTool(ctx context.Context, c Company, bearer, name string, args map[string]any) (map[string]any, error) {
-	return h.callTool(ctx, c, bearer, "", name, args, false)
+	return h.callTool(ctx, c, bearer, nil, name, args, false)
 }
 
 // CallToolAs runs one tools/call as the session (in _meta, never an argument).
 func (h *Hub) CallToolAs(ctx context.Context, c Company, bearer, session, name string, args map[string]any) (map[string]any, error) {
-	return h.callTool(ctx, c, bearer, session, name, args, false)
+	return h.callTool(ctx, c, bearer, map[string]any{SessionMeta: session}, name, args, false)
 }
 
 // CallGuardedTool attests a v7 runtime registered through mm's local guard.
 func (h *Hub) CallGuardedTool(ctx context.Context, c Company, bearer, name string, args map[string]any) (map[string]any, error) {
-	return h.callTool(ctx, c, bearer, "", name, args, true)
+	return h.callTool(ctx, c, bearer, nil, name, args, true)
+}
+
+// TaskEnd is how the task of a session ended, as the mm of its computer saw
+// it. It goes in _meta: a model never writes it.
+type TaskEnd struct {
+	EndedBy     string `json:"ended_by,omitempty"`
+	Seq         int    `json:"seq"` // the same when sent again
+	Interrupted bool   `json:"interrupted,omitempty"`
+	Excerpt     bool   `json:"excerpt,omitempty"`
+	Stopped     bool   `json:"stopped,omitempty"` // by the session that opened it
+}
+
+// ReportTask answers a task of the company as the session that has it.
+func (h *Hub) ReportTask(ctx context.Context, c Company, bearer, session, id, status, text string, end TaskEnd) error {
+	args := map[string]any{"id": id, "status": status}
+	if text != "" {
+		args["result"] = text
+	}
+	_, err := h.callTool(ctx, c, bearer, map[string]any{SessionMeta: session, "megamind/task": end}, "reply_request", args, false)
+	return err
 }
 
 // SessionMeta is the _meta key of the caller's session on a hub tools/call.
 const SessionMeta = "megamind/session_id"
 
-func (h *Hub) callTool(ctx context.Context, c Company, bearer, session, name string, args map[string]any, guarded bool) (map[string]any, error) {
+func (h *Hub) callTool(ctx context.Context, c Company, bearer string, meta map[string]any, name string, args map[string]any, guarded bool) (map[string]any, error) {
 	var rpc struct {
 		Result json.RawMessage `json:"result"`
 		Error  json.RawMessage `json:"error"`
@@ -134,8 +154,8 @@ func (h *Hub) callTool(ctx context.Context, c Company, bearer, session, name str
 		Content           []json.RawMessage `json:"content"`
 	}
 	params := map[string]any{"name": name, "arguments": args}
-	if session != "" {
-		params["_meta"] = map[string]any{SessionMeta: session}
+	if meta != nil {
+		params["_meta"] = meta
 	}
 	err := do(ctx, h.HTTP, request{method: http.MethodPost, url: c.MCPURL, bearer: bearer, out: &rpc, guarded: guarded, full: true,
 		json: map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}})
@@ -241,6 +261,9 @@ type Command struct {
 	// OwnerInput: the server attests that the owner themselves opened this
 	// session, through their own signed-in agent. An older server never does.
 	OwnerInput *OwnerInput `json:"owner_input"`
+	// Task is the id of the task the prompt gives; mm answers it
+	// (engine/session_results.go). An older server sends none.
+	Task string `json:"task_id"`
 }
 
 // OwnerInput is the account that spoke, and its name in the company.

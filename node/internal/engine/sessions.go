@@ -153,6 +153,7 @@ type localSessionState struct {
 	everBusy, orphan, closing bool
 	idleSince, deskChecked    time.Time
 	gone                      string // why it ends, for its task (session_results.go)
+	unbound                   bool   // mm let it go; its process still runs
 	// Who opened it, for a session that names no opener (session_opener.go).
 	openerChecked bool
 	opener        shellOpener
@@ -553,6 +554,9 @@ func (e *Engine) closeBoundSessions(ctx context.Context, match func(*localSessio
 			continue
 		}
 		slots <- struct{}{}
+		e.sessions.mu.Lock()
+		s.unbound = true
+		e.sessions.mu.Unlock()
 		workers.Go(func() { defer func() { <-slots }(); e.removeSession(ctx, s) })
 	}
 	workers.Wait()
@@ -574,6 +578,14 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 		}
 		e.sweepChildren(ctx)
 		e.sweepResults()
+		if e.sendingResults.CompareAndSwap(false, true) {
+			e.bg.Add(1)
+			go func() {
+				defer e.bg.Done()
+				defer e.sendingResults.Store(false)
+				e.sendTaskResults(ctx)
+			}()
+		}
 		type processCheck struct {
 			birth time.Time
 			err   error

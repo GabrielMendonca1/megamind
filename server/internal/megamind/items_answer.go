@@ -45,6 +45,8 @@ type omniRequestHandler struct {
 	senderVia      string
 	// keepPending leaves the item unread so the inbox still offers it.
 	keepPending bool
+	// quiet writes no answer item: the asker knows already.
+	quiet bool
 }
 
 // omniRequestTransitions is the wire view of the state machine for asks.
@@ -92,7 +94,7 @@ func omniRequestCancel(tx core.App, r *core.Record, result string, by omniReques
 	}
 	r.Set("state", stateCancelled)
 	r.Set("result", text)
-	itemSetData(r, "result_session_id", by.session, "result_owner_id", by.senderOwner, "result_via", by.senderVia,
+	itemSetData(r, "result_session_id", by.session, "result_owner_id", by.senderOwner, "result_via", by.senderVia, "ended_by", nil,
 		"reply_from_owner_id", by.senderOwner, "reply_from_via", by.senderVia)
 	return itemAnsweredWith(tx, r, by, nil)
 }
@@ -118,15 +120,19 @@ func itemAnsweredWith(tx core.App, r *core.Record, by omniRequestHandler, save f
 		return omniFail("upstream_unavailable")
 	}
 	recipient := r.GetString("to_person")
+	data := map[string]any{
+		"request_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "status": itemWireState(itemAsk, r.GetString("state")),
+		"previous_status": itemWireState(itemAsk, before), "from_id": r.GetString("from_person"), "from_name": itemDataString(r, "from_name"),
+		"to_id": recipient, "to_name": omniEventUserName(tx, recipient),
+	}
+	if ended := itemDataString(r, "ended_by"); ended != "" {
+		data["ended_by"] = ended
+	}
 	audience := []string{"p:" + r.GetString("from_person"), "p:" + recipient}
 	for _, d := range omniRequestDevices(tx, omniTargetDevices(tx, "session", r.GetString("from_session")), recipient, r.GetString("from_person")) {
 		audience = append(audience, "d:"+d)
 	}
-	eventAppend(tx, itemEvent{Kind: "request.updated", Item: r.Id, Audience: audience, Hint: "request_update", Data: map[string]any{
-		"request_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "status": itemWireState(itemAsk, r.GetString("state")),
-		"previous_status": itemWireState(itemAsk, before), "from_id": r.GetString("from_person"), "from_name": itemDataString(r, "from_name"),
-		"to_id": recipient, "to_name": omniEventUserName(tx, recipient),
-	}})
+	eventAppend(tx, itemEvent{Kind: "request.updated", Item: r.Id, Audience: audience, Hint: "request_update", Data: data})
 	if r.GetString("state") == stateAccepted && kindIsPerson(r) && by.keepPending {
 		// Accepted in the app: wake the session that will receive it.
 		if a, _ := itemPersonSession(tx, r, recipient, now); a != nil {
@@ -150,7 +156,7 @@ func kindIsPerson(r *core.Record) bool {
 // session; an unread older answer of the same ask is superseded.
 func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.Time) error {
 	asker := ask.GetString("from_session")
-	if asker == "" || itemDataBool(ask, "browser_origin") {
+	if by.quiet || asker == "" || itemDataBool(ask, "browser_origin") {
 		return nil // asked from the App: it reads /me/requests
 	}
 	if _, err := tx.DB().NewQuery(`UPDATE receipts SET read_at = {:now} WHERE read_at = '' AND item IN
@@ -181,6 +187,9 @@ func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.T
 	answer.Set("body", ask.GetString("result"))
 	answer.Set("expires_at", now.Add(omniUpdateRehomeWindow))
 	itemSetData(answer, "update", ask.GetString("state"))
+	for _, k := range []string{"ended_by", "interrupted", "excerpt", "reason"} {
+		itemSetData(answer, k, itemData(ask)[k])
+	}
 	if err := tx.Save(answer); err != nil {
 		return err
 	}
@@ -276,6 +285,7 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 	}
 	status := omniArgString(args, "status")
 	result := omniArgString(args, "result")
+	end := sessionEndOf(args["session_end"])
 	var request *core.Record
 	var failure *omniFailure
 	// One transaction: two sessions of the same destination must not both
@@ -294,6 +304,18 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 		}
 		by := omniRequestHandler{session: agent.GetString("session_id"), senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
 		sender := r.GetString("from_person") == s.user.Id
+		if isSessionTask(r) && (status != "cancelled" || r.GetString("to_session") == by.session) {
+			if r.GetString("to_session") != by.session || status == "cancelled" {
+				failure = &omniFailure{Code: "forbidden", Message: "Only the session that has the task reports on it, with done or failed. The one that gave it may cancel it."}
+				return nil
+			}
+			failure = sessionTaskUpdate(tx, r, status, result, end, by)
+			if failure != nil && failure.Code == "upstream_unavailable" {
+				return failure
+			}
+			request = r
+			return nil
+		}
 		if status == "cancelled" || !addressed && sender {
 			// The sender may only cancel; the recipient answers.
 			if !sender || status != "cancelled" {
@@ -331,8 +353,9 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 		return nil, failure
 	}
 	item := omniRequestItem(s.app, request, s.user.Id)
-	// Finishing a peer request records a handoff for the humans.
-	if (status == "done" || status == "failed") && result != "" {
+	// Finishing a peer request records a handoff for the humans. The whole
+	// company can read one: not what a session answers whoever opened it.
+	if (status == "done" || status == "failed") && result != "" && !isSessionTask(request) {
 		if handoff, f := omniCreateHandoff(s, agent, result, agent.GetString("branch"), omniStringList(agent, "paths")); f == nil {
 			item["handoff_id"] = handoff.Id
 		}
@@ -378,7 +401,8 @@ func omniUserRequestsList(e *core.RequestEvent) error {
 	var filter string
 	switch q.Get("box") {
 	case "", "inbox":
-		filter = "to_person = {:u}"
+		// The task of a session is not the person's to answer.
+		filter = "to_person = {:u} && client_id !~ 'open:%'"
 	case "outbox":
 		filter = "from_person = {:u}"
 	case "all":
@@ -466,7 +490,7 @@ func omniUserRequestTransition(tx core.App, r *core.Record, status, result strin
 			return omniFail("unauthenticated")
 		}
 	}
-	if r.GetString("to_person") != current.Id {
+	if r.GetString("to_person") != current.Id || isSessionTask(r) {
 		return omniFail("forbidden")
 	}
 	// A person accepting in the app agrees to the work; one of their sessions

@@ -211,11 +211,14 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 	}
 
 	type historySource struct{ filter, field, kind string }
+	// A task given with start_session is the prompt and the last words of a
+	// session: like its transcript, its owner's alone.
+	const ask = "kind = 'ask' AND (client_id NOT LIKE 'open:%' OR from_person = {:u}) AND "
 	sources := []historySource{
 		{"kind = 'handoff' AND from_session = {:s}", "created", "handoff"},
-		{"kind = 'ask' AND from_session = {:s}", "created", "ask"},
-		{"kind = 'ask' AND to_session = {:s}", "created", "asked"},
-		{"kind = 'ask' AND assignee = {:s}", "updated", "reply"},
+		{ask + "from_session = {:s}", "created", "ask"},
+		{ask + "to_session = {:s}", "created", "asked"},
+		{ask + "assignee = {:s}", "updated", "reply"},
 		{"kind = 'message' AND place != '' AND from_session = {:s} AND (place = {:group} OR instr(place, {:dm}) > 0)", "created", "chat"},
 	}
 	// Direct traffic is not part of a colleague's presence projection. Keep

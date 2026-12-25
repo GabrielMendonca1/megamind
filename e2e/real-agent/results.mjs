@@ -7,6 +7,9 @@
 //
 // AGENT_REPO is a checkout of the Agent; Pi comes from its installed store.
 // Everything lives in a temporary home that is removed at the end.
+//
+// company.sh runs two of these Agents on two computers of a company; it starts
+// this file as `results.mjs serve <home>...` for their profiles and the model.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -27,6 +30,7 @@ const { syncAgentSetup } = await lib("agent-setup.mjs");
 const { syncAgentSkills } = await lib("skills.mjs");
 const { headlessSettings } = await lib("agent-headless.mjs");
 
+const serve = process.argv[2] === "serve" ? process.argv.slice(3) : undefined;
 const root = realpathSync(mkdtempSync(join(tmpdir(), "mm-real-agent-")));
 const home = join(root, "home"), agentDir = join(home, ".agent"), megamind = join(home, ".config/megamind");
 for (const d of [agentDir, megamind, join(root, "opener"), join(root, "child")]) mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -57,7 +61,8 @@ function answer(payload) {
 	const from = messages.findLastIndex((m) => m.role === "assistant") + 1;
 	const last = messages.slice(from).map(textOf).join("\n");
 	const afterTool = messages.slice(from).some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result"));
-	const task = /\[megamind\] task from session [^\n]* id ([A-Z2-7]{26})/.exec(all)?.[1];
+	const task = /\[megamind\] [^\n]*finish with reply_request[^\n]* id (\w+)/.exec(all)?.[1];
+	if (serve) scenario = [...all.matchAll(/SCENARIO (\w+)/g)].at(-1)?.[1] ?? "";
 	if (task) {
 		seen.child.push(all);
 		if (scenario === "reports") return afterTool ? { text: "I reported it." } : call("reply_request", { id: task, status: "done", result: "42 files" });
@@ -67,7 +72,8 @@ function answer(payload) {
 	}
 	seen.opener.push(last);
 	const start = /START (\S+)/.exec(last)?.[1];
-	if (start && !afterTool) return call("start_session", { cwd: start, prompt: "Count the files" });
+	if (start && !afterTool) return call("start_session", serve ? { project: start, prompt: "Count the files, SCENARIO " + scenario } : { cwd: start, prompt: "Count the files" });
+	if (serve) console.log(JSON.stringify({ heard: last }));
 	return { text: "noted" };
 }
 const model = createServer((req, res) => {
@@ -96,18 +102,38 @@ await new Promise((r) => model.listen(0, "127.0.0.1", r));
 
 // --- the Agent's profile, mm and the opener ---
 const quiet = { log() {}, warn() {} };
-syncAgentSkills({ sourceRoot: agentRepo, store: join(root, "store"), agentDir, homeDir: home, ...quiet });
-syncAgentSetup({ sourceRoot: agentRepo, store: join(root, "store"), agentDir, homeDir: home, ...quiet });
-const settings = join(agentDir, "settings.json");
-writeFileSync(settings, JSON.stringify(headlessSettings(JSON.parse(readFileSync(settings, "utf8")))));
-writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { anthropic: { baseUrl: `http://127.0.0.1:${model.address().port}`, apiKey: "not-a-key" } } }));
+function profile(home, agentDir) {
+	syncAgentSkills({ sourceRoot: agentRepo, store: join(root, "store"), agentDir, homeDir: home, ...quiet });
+	syncAgentSetup({ sourceRoot: agentRepo, store: join(root, "store"), agentDir, homeDir: home, ...quiet });
+	const settings = join(agentDir, "settings.json");
+	writeFileSync(settings, JSON.stringify(headlessSettings(JSON.parse(readFileSync(settings, "utf8")))));
+	writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { anthropic: { baseUrl: `http://127.0.0.1:${model.address().port}`, apiKey: "not-a-key" } } }));
+	return {
+		PI_CODING_AGENT_DIR: agentDir, PI_ACCOUNTS_MIRROR: "0", PI_SKIP_VERSION_CHECK: "1", AGENT_RUNTIME_ENABLED: "1", AGENT_PI_ROOT: piRoot, AGENT_CHILD: "0",
+		NODE_OPTIONS: "--import=" + pathToFileURL(join(agentRepo, "agent/core/runtime.mjs")).href,
+	};
+}
+const command = `exec "${pi}" --mode rpc --model anthropic/claude-sonnet-4-5\n`;
+if (serve) {
+	const agents = serve.map((home) => {
+		const dir = join(home, ".agent"), file = join(home, "agent.sh");
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		const env = Object.entries(profile(home, dir)).map(([k, v]) => `export ${k}='${v}'\n`).join("");
+		writeFileSync(file, "#!/bin/sh\n" + env + command);
+		chmodSync(file, 0o755);
+		return file;
+	});
+	console.log(JSON.stringify({ agents }));
+	await new Promise((r) => process.stdin.on("end", r).resume());
+	rmSync(root, { recursive: true, force: true });
+	process.exit(0);
+}
 const env = {
 	PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: root, MEGAMIND_HOME: megamind, MEGAMIND_VAULT: "file", MEGAMIND_AUTO_UPDATE: "0",
-	PI_CODING_AGENT_DIR: agentDir, PI_ACCOUNTS_MIRROR: "0", PI_SKIP_VERSION_CHECK: "1", AGENT_RUNTIME_ENABLED: "1", AGENT_PI_ROOT: piRoot, AGENT_CHILD: "0",
-	NODE_OPTIONS: "--import=" + pathToFileURL(join(agentRepo, "agent/core/runtime.mjs")).href,
+	...profile(home, agentDir),
 };
 const launcher = join(root, "agent.sh");
-writeFileSync(launcher, `#!/bin/sh\nexec "${pi}" --mode rpc --model anthropic/claude-sonnet-4-5\n`);
+writeFileSync(launcher, "#!/bin/sh\n" + command);
 chmodSync(launcher, 0o755);
 env.MEGAMIND_AGENT_COMMAND = launcher;
 const mm = process.env.MM_BINARY || join(root, "mm");

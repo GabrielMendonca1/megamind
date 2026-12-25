@@ -328,6 +328,9 @@ func omniMCPAnswer(s omniScope, rpc omniRPC, protocol, requested string, hold fu
 	if caller != "" {
 		internal["session_id"] = caller
 	}
+	if name == "reply_request" {
+		internal["session_end"] = params.Meta[omniMCPTaskMeta]
+	}
 	if requestID != "" && (name == "send_message" || name == "start_session" || name == "delegate_task") {
 		internal["request_id"] = requestID
 	}

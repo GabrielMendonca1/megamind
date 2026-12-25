@@ -263,8 +263,13 @@ func (e *Engine) takeTaskLocked(s *localSessionState) {
 	// The owner opened this company session through their own agent, and the
 	// server says so: it reads like any message they send to it.
 	if t.ownerName != "" && t.company != "" && t.company == s.company {
-		item := LocalInboxItem{ID: rand.Text(), Body: t.text, FromLabel: t.ownerName}
-		item.Label, _, _ = labels.Hub(map[string]any{"kind": "message", "id": item.ID, "author_kind": "person", "author_name": t.ownerName, "project_id": s.project}, s.company)
+		item := LocalInboxItem{ID: t.id, Body: t.text, FromLabel: t.ownerName}
+		if item.ID != "" {
+			item.Label = labels.OwnerTask(item.ID, t.ownerName, s.company, s.project)
+		} else {
+			item.ID = rand.Text()
+			item.Label, _, _ = labels.Hub(map[string]any{"kind": "message", "id": item.ID, "author_kind": "person", "author_name": t.ownerName, "project_id": s.project}, s.company)
+		}
 		if err := e.enqueuePersonLocked(s, item); err != nil {
 			e.logf("mm: session %s owner prompt: %v", s.in.ID, err)
 		}
@@ -299,6 +304,10 @@ func (e *Engine) takeTaskLocked(s *localSessionState) {
 
 // launchTaskLabel is taskLabel for a task that goes in as the launch prompt.
 func (e *Engine) launchTaskLabel(l Launch) string {
+	if l.OwnerName != "" && l.Company != "" {
+		_, _, project, _ := e.sessionRouting(l.Cwd)
+		return labels.OwnerTask(l.Task, l.OwnerName, l.Company, project)
+	}
 	item := LocalInboxItem{ID: l.Task, From: l.OriginSession, Task: &LocalTask{Company: l.Company}}
 	e.sessions.mu.Lock()
 	if origin := e.sessions.all[l.OriginSession]; origin != nil {
@@ -309,7 +318,7 @@ func (e *Engine) launchTaskLabel(l Launch) string {
 }
 
 func taskLabel(item LocalInboxItem) string {
-	return labels.Task(item.ID, item.FromLabel, item.FromHarness, item.From, item.Task.Company)
+	return labels.Task(item.ID, item.FromLabel, item.FromHarness, item.From, item.Task.Company, hubItemID.MatchString(item.ID))
 }
 
 // launchAgent is the one route for every Agent mm starts (local

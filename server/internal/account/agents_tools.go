@@ -38,7 +38,7 @@ var ptDescriptions = map[string]string{
 	"attachment_upload": "Envie um arquivo em partes de até 256 KiB; passe o attachment_id devolvido em send_message para uma sessão do próprio dono.",
 	"reply_request":     "Responda a um pedido recebido (done e failed com result; done vale direto) ou cancele um que você enviou (cancelled).",
 	"delegate_task":     "Entregue uma tarefa acompanhada a uma sessão, @pessoa ou project:<id>; acompanhe o id com wait_for.",
-	"start_session":     "Abra um agente num projeto (project) ou pasta (cwd) do computador online do dono, opcionalmente numa worktree nova e com um primeiro prompt.",
+	"start_session":     "Abra um agente num projeto (project) ou pasta (cwd) do computador online do dono, opcionalmente numa worktree nova. Com prompt, devolve task_id para wait_for, e o desfecho chega também na inbox.",
 	"steer_session":     "Dê uma instrução a uma sessão do dono: depois do turno atual (queue) ou agora (interrupt).",
 	"stop_session":      "Encerre uma sessão do dono quando o trabalho acabar; o histórico fica e ela pode ser retomada.",
 	"post_note":         "Registre uma decisão, bloqueio ou nota no board de um projeto, opcionalmente ligada a uma tarefa.",

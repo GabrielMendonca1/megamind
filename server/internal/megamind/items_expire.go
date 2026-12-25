@@ -126,6 +126,7 @@ func omniDeliveryRulesBind(app core.App) {
 		now := time.Now()
 		omniRehome(app, "", now)
 		omniCloseUndeliverable(app, now)
+		sessionTaskSweep(app, now)
 	})
 }
 
@@ -160,6 +161,7 @@ func omniExpireRequests(app core.App, now time.Time) {
 				return nil
 			}
 			r.Set("state", stateExpired)
+			itemSetData(r, "ended_by", nil)
 			if aged {
 				r.Set("expires_at", now)
 			}
