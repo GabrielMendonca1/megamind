@@ -79,6 +79,8 @@ type LocalInboxItem struct {
 	Label string `json:"label,omitempty"`
 	// Task marks the launch prompt of a session mm started (session_lineage.go).
 	Task *LocalTask `json:"task,omitempty"`
+	// Result marks the answer to a task this session gave (session_results.go).
+	Result *TaskView `json:"task_result,omitempty"`
 	// OtherAccount: the sender is bound to another account than this session.
 	OtherAccount bool `json:"other_account,omitempty"`
 	seq          uint64
@@ -191,6 +193,9 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	if err := e.enqueueLocalLocked(from, to, LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer, OtherAccount: other}); err != nil {
 		return LocalSent{}, err
 	}
+	if to.in.Origin == from.in.ID {
+		e.resumeTasksLocked(to.in.ID)
+	}
 	state := "queued"
 	if to.waiting > 0 {
 		state = "delivered"
@@ -244,6 +249,8 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 			for i := range items {
 				if items[i].Task != nil {
 					items[i].Label = taskLabel(items[i])
+				} else if items[i].Result != nil {
+					items[i].Label = resultLabel(items[i])
 				} else if items[i].Control == nil && items[i].FromHarness != "owner" {
 					items[i].Label = localLabel(items[i])
 				}

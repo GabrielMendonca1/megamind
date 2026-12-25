@@ -468,15 +468,15 @@
         "write"
       ],
       "serves": [
-        "company"
+        "local", "company"
       ],
-      "description": "Set the state of an ask or delegation you received (done and failed need result; done works directly), or cancel one you sent. Use send_message with reply_to for a plain answer.",
+      "description": "Set the state of an ask, delegation or start_session task you received (done and failed need result; done works directly), or cancel one you sent. Use send_message with reply_to for a plain answer.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string",
-            "description": "Ask or delegation id"
+            "description": "Ask, delegation or task id"
           },
           "status": {
             "type": "string",
@@ -575,7 +575,7 @@
       "company_props": [
         "project"
       ],
-      "description": "Start an agent in a folder on this computer (cwd) or in a company project (project), optionally in a new git worktree with a first prompt. Returns the session id for send_message and wait_for.",
+      "description": "Start an agent in a folder on this computer (cwd) or in a company project (project), optionally in a new git worktree. With a prompt it returns task_id for wait_for, and the outcome also comes to your inbox.",
       "inputSchema": {
         "type": "object",
         "properties": {

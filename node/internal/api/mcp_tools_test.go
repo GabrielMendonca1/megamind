@@ -94,7 +94,7 @@ type mmMode struct {
 }
 
 func TestMCPToolMatrix(t *testing.T) {
-	local := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "send_message", "start_session", "steer_session", "stop_session"}
+	local := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "send_message", "reply_request", "start_session", "steer_session", "stop_session"}
 	all := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "send_message", "reply_request", "delegate_task", "start_session", "steer_session", "stop_session", "claim_area", "release_area", "post_note"}
 	reads := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board"}
 	modes := []mmMode{
@@ -102,7 +102,7 @@ func TestMCPToolMatrix(t *testing.T) {
 		{name: "default", signedIn: true, want: exactly(all)},
 		{name: "readonly role", signedIn: true, hub: func(h *fake.Server) { h.ReadOnlyRole = true },
 			// Local writes stay callable: they never reach the company.
-			want: exactly(append(slices.Clone(reads), "send_message", "start_session", "steer_session", "stop_session"))},
+			want: exactly(append(slices.Clone(reads), "send_message", "reply_request", "start_session", "steer_session", "stop_session"))},
 		{name: "read_only=true", signedIn: true, query: "&read_only=true", session: mcp.Session{ReadOnly: true}, want: exactly(reads)},
 		{name: "toolsets=sessions,board", signedIn: true, query: "&toolsets=sessions,board", session: mcp.Session{Toolsets: "sessions,board"},
 			want: exactly([]string{"list_sessions", "read_session", "read_board", "start_session", "steer_session", "stop_session", "claim_area", "release_area", "post_note"})},
@@ -263,6 +263,13 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 			t.Fatalf("tools/list advertises %s, which no test case covers", name)
 		}
 		text, isError := toolText(t, rpc("tools/call", map[string]any{"name": name, "arguments": args}))
+		if name == "reply_request" && (mode.name == "no company" || mode.name == "readonly role") {
+			// Only tasks of this computer: TestMCPTaskResult answers a real one.
+			if !isError {
+				t.Errorf("reply_request answered a company request: %s", text)
+			}
+			continue
+		}
 		if isError {
 			t.Errorf("%s(%v) is listed but failed: %s", name, args, text)
 			continue
@@ -298,4 +305,58 @@ func toolText(t *testing.T, envelope json.RawMessage) (string, bool) {
 		t.Fatalf("envelope: %s (%v)", envelope, err)
 	}
 	return r.Result.Content[0].Text, r.Result.IsError
+}
+
+// A task given with start_session: the child reports with reply_request, and
+// the opener gets it from wait_for and in its inbox, with no company at all.
+func TestMCPTaskResult(t *testing.T) {
+	var client *Client
+	c, _, _, _ := startWithOptions(t, nil, func(opt *engine.Options) { opt.Launcher = childLauncher{&client} })
+	client = c
+	openSession(t, c, sessionA, t.TempDir(), "pi", os.Getpid())
+	call := func(session, name string, args map[string]any) (string, bool) {
+		t.Helper()
+		var envelope json.RawMessage
+		if err := c.Do(context.Background(), "POST", "/mcp?session="+session, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		return toolText(t, envelope)
+	}
+	text, isError := call(sessionA, "start_session", map[string]any{"cwd": t.TempDir(), "prompt": "count the files"})
+	var started struct {
+		Task    string `json:"task_id"`
+		Session struct {
+			ID string `json:"session_id"`
+		}
+	}
+	if err := json.Unmarshal([]byte(text), &started); err != nil || isError || started.Task == "" || started.Session.ID == "" {
+		t.Fatalf("start_session: %s", text)
+	}
+	child := started.Session.ID
+	t.Cleanup(func() { call(sessionA, "stop_session", map[string]any{"session": child}) })
+	both := []string{started.Task, child}
+	// A session that has just opened is idle, but its task has not ended.
+	if text, _ = call(sessionA, "wait_for", map[string]any{"ids": both, "timeout_s": 0}); !strings.Contains(text, `"ready":[]`) && strings.Contains(text, `"state"`) {
+		t.Fatalf("ready before any answer: %s", text)
+	}
+	if text, isError = call(child, "reply_request", map[string]any{"id": started.Task, "status": "done"}); !isError || !strings.Contains(text, `"field":"result"`) {
+		t.Fatalf("done without a result: %s", text)
+	}
+	if text, isError = call(sessionA, "reply_request", map[string]any{"id": started.Task, "status": "done", "result": "x"}); !isError || !strings.Contains(text, "not_found") {
+		t.Fatalf("the opener answered its own task: %s", text)
+	}
+	if text, isError = call(child, "reply_request", map[string]any{"id": started.Task, "status": "done", "result": "42 files"}); isError {
+		t.Fatalf("reply_request: %s", text)
+	}
+	text, _ = call(sessionA, "wait_for", map[string]any{"ids": both, "timeout_s": 0})
+	var waited struct {
+		Ready   []struct{ ID string }
+		Pending []string
+	}
+	if err := json.Unmarshal([]byte(text), &waited); err != nil || len(waited.Ready) != 2 || len(waited.Pending) != 0 || !strings.Contains(text, "42 files") {
+		t.Fatalf("wait_for: %s", text)
+	}
+	if text, _ = call(sessionA, "read_inbox", map[string]any{}); !strings.Contains(text, "42 files") || !strings.Contains(text, started.Task+" is done") {
+		t.Fatalf("read_inbox: %s", text)
+	}
 }

@@ -22,6 +22,8 @@ func sessionFailure(w http.ResponseWriter, err error) {
 		fail(w, 429, "local_capacity", err)
 	case errors.Is(err, engine.ErrLocalSecret):
 		fail(w, 400, "secret_detected", err)
+	case errors.Is(err, engine.ErrTaskEnded):
+		fail(w, 409, "task_ended", err)
 	case errors.Is(err, engine.ErrTargetBusy):
 		fail(w, 409, "target_busy", err)
 	case errors.Is(err, engine.ErrNotYourSession):
@@ -99,6 +101,27 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 			return
 		}
 		w.WriteHeader(204)
+	})
+	// What a session's Agent said when it stopped, for the session that
+	// opened it with a task (engine/session_results.go).
+	m.HandleFunc("POST /v1/sessions/{id}/result", func(w http.ResponseWriter, r *http.Request) {
+		var in engine.SessionResult
+		if !sessionBody(w, r, &in) {
+			return
+		}
+		if err := e.ReportResult(r.Context(), sessionID(r), in); err != nil {
+			sessionFailure(w, err)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	m.HandleFunc("GET /v1/sessions/{id}/tasks", func(w http.ResponseWriter, r *http.Request) {
+		out, err := e.SessionTasks(r.Context(), sessionID(r))
+		if err != nil {
+			sessionFailure(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"items": out})
 	})
 	m.HandleFunc("GET /v1/sessions/{id}/context/static", func(w http.ResponseWriter, r *http.Request) {
 		out, err := e.SessionStatic(r.Context(), sessionID(r))

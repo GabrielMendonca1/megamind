@@ -170,6 +170,7 @@ func New(opt Options) (*Engine, error) {
 		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1)}
 	e.runners = newRunners(e)
 	e.gcLocalInboxes()
+	e.loadStartedTasks()
 	return e, nil
 }
 

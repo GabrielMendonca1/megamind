@@ -228,7 +228,7 @@ func TestAnswersAreStrippedAndCapped(t *testing.T) {
 // appears with two companies and names them.
 func TestToolViews(t *testing.T) {
 	local := toolView(caller{}, nil, nil)
-	if len(local.tools) != 9 {
+	if len(local.tools) != 10 {
 		t.Fatalf("no company: %d tools", len(local.tools))
 	}
 	for _, tool := range local.tools {

@@ -22,6 +22,8 @@ type Launch struct {
 	// MEGAMIND_OPEN_COMMAND_ID instead of MEGAMIND_SPAWN_COMMAND.
 	Operator      bool
 	OriginSession string
+	// Task is the id of the tracked task Input gives (session_results.go).
+	Task string
 	// Input is the first prompt, sent as an RPC prompt on stdin.
 	Input string
 	// OwnerInput is set only by the personal area, never a hub or another session.

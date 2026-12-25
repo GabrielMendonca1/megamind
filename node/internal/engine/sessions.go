@@ -51,6 +51,9 @@ type SessionOpen struct {
 	// Terminal is the client's HC_TERMINAL_ID, a hint mm checks against the
 	// Desk before trusting it.
 	Terminal string `json:"terminal,omitempty"`
+	// Results: the client sends POST /v1/sessions/{id}/result when its Agent
+	// stops working, so mm does not guess it from the heartbeat.
+	Results bool `json:"results,omitempty"`
 }
 
 type ContextText struct {
@@ -149,6 +152,7 @@ type localSessionState struct {
 	background, kept          bool
 	everBusy, orphan, closing bool
 	idleSince, deskChecked    time.Time
+	gone                      string // why it ends, for its task (session_results.go)
 	// Who opened it, for a session that names no opener (session_opener.go).
 	openerChecked bool
 	opener        shellOpener
@@ -171,7 +175,8 @@ type sessionStore struct {
 	transcripts    map[string]*localTranscript
 	ended          map[string]endedLocalSession // see local_heir.go
 	tasks          map[string]pendingTask
-	deskLaunches   map[string]string // command id -> Desk terminal
+	started        map[string]*startedTask // see session_results.go
+	deskLaunches   map[string]string       // command id -> Desk terminal
 	closed         []ClosedSession
 }
 
@@ -306,6 +311,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	e.sessions.mu.Lock()
 	e.refreshLineageLocked(s)
 	e.takeTaskLocked(s)
+	e.bindTasksLocked(s)
 	e.sessions.mu.Unlock()
 	e.refreshSessionHubs(ctx, s, false)
 	s.syncOpenedSpace()
@@ -407,6 +413,7 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	if busy {
 		if !s.view.Busy || s.settling {
 			s.textSince = false
+			e.resumeTasksLocked(s.in.ID)
 		}
 		s.settling = false
 	} else if s.view.Busy && (s.settling || e.waitForText(s)) {
@@ -516,6 +523,7 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 		defer e.personalChanged()
 	}
 	delete(e.sessions.all, s.in.ID)
+	e.loseTasksLocked(s)
 	e.markOrphansLocked(s.in.ID)
 	close(s.changed)
 	for _, req := range e.sessions.transcripts {
@@ -565,6 +573,7 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 			e.refreshKept(ctx)
 		}
 		e.sweepChildren(ctx)
+		e.sweepResults()
 		type processCheck struct {
 			birth time.Time
 			err   error
@@ -580,6 +589,9 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 			}
 			birth := s.knownBirth()
 			if errors.Is(result.err, os.ErrProcessDone) || (result.err == nil && !birth.IsZero() && !result.birth.IsZero() && !birth.Equal(result.birth)) {
+				e.sessions.mu.Lock()
+				s.gone = endedCrashed
+				e.sessions.mu.Unlock()
 				e.removeSession(ctx, s)
 			}
 		}

@@ -60,6 +60,7 @@ type pendingTask struct {
 	account, company, origin, text, title string
 	ownerInput                            bool
 	ownerName                             string
+	id                                    string // of a tracked task (session_results.go)
 	until                                 time.Time
 }
 
@@ -225,7 +226,7 @@ func (e *Engine) rememberTask(l Launch) {
 	if len(e.sessions.tasks) < maxLocalSessions {
 		e.sessions.tasks[l.CommandID] = pendingTask{
 			account: l.Account, company: l.Company, origin: l.OriginSession,
-			text: text, title: oneLine(l.Title, 80), ownerInput: l.OwnerInput, ownerName: l.OwnerName, until: now.Add(30 * time.Minute),
+			text: text, title: oneLine(l.Title, 80), ownerInput: l.OwnerInput, ownerName: l.OwnerName, id: l.Task, until: now.Add(30 * time.Minute),
 		}
 	}
 }
@@ -269,7 +270,10 @@ func (e *Engine) takeTaskLocked(s *localSessionState) {
 		}
 		return
 	}
-	item := LocalInboxItem{ID: rand.Text(), Body: t.text, Task: &LocalTask{Company: t.company}}
+	item := LocalInboxItem{ID: t.id, Body: t.text, Task: &LocalTask{Company: t.company}}
+	if item.ID == "" {
+		item.ID = rand.Text()
+	}
 	if origin := e.sessions.all[t.origin]; origin != nil && t.origin != "" {
 		if err := e.enqueueLocalLocked(origin, s, item); err != nil {
 			e.logf("mm: session %s task: %v", s.in.ID, err)
@@ -291,6 +295,17 @@ func (e *Engine) takeTaskLocked(s *localSessionState) {
 	}
 	s.signalInbox()
 	e.Bus.Publish("local_message", LocalMessageEvent{item.ID, s.in.ID})
+}
+
+// launchTaskLabel is taskLabel for a task that goes in as the launch prompt.
+func (e *Engine) launchTaskLabel(l Launch) string {
+	item := LocalInboxItem{ID: l.Task, From: l.OriginSession, Task: &LocalTask{Company: l.Company}}
+	e.sessions.mu.Lock()
+	if origin := e.sessions.all[l.OriginSession]; origin != nil {
+		item.FromLabel, item.FromHarness = origin.in.Label, origin.in.Harness
+	}
+	e.sessions.mu.Unlock()
+	return taskLabel(item)
 }
 
 func taskLabel(item LocalInboxItem) string {
@@ -327,6 +342,10 @@ func (e *Engine) launchAgent(ctx context.Context, l Launch) (string, error) {
 	}
 	e.agentPaths.Lock()
 	defer e.agentPaths.Unlock()
+	if l.Task != "" {
+		// On stdin nothing else says that an agent wrote this, or its id.
+		l.Input = e.launchTaskLabel(l) + "\n\n" + l.Input
+	}
 	return e.opt.Launcher.Start(l)
 }
 
@@ -804,7 +823,15 @@ func (e *Engine) CloseLocalSession(ctx context.Context, id, from string) (Closed
 		}
 	}
 	e.resolveTerminals(ctx, true)
+	if from != "" {
+		e.sessions.mu.Lock()
+		s.gone = goneStopped
+		e.sessions.mu.Unlock()
+	}
 	if err := e.closeOpened(ctx, s, "closed"); err != nil {
+		e.sessions.mu.Lock()
+		s.gone = ""
+		e.sessions.mu.Unlock()
 		return ClosedSession{}, err
 	}
 	e.sessions.mu.Lock()
