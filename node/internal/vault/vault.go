@@ -50,7 +50,7 @@ func Open(layout paths.Layout) (Vault, error) {
 		return nil, errors.New("MEGAMIND_VAULT must be file or native")
 	}
 	if v := native(namespace(layout.Root)); v != nil {
-		return NewCached(v), nil
+		return NewCached(NewDurable(v, filepath.Join(layout.State, "vault-pending.json"))), nil
 	}
 	return NewCached(NewFile(layout.VaultFile())), nil
 }
