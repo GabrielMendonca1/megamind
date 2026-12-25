@@ -568,13 +568,15 @@ func boardExpire(r *core.Record) {
 	r.Set("result", fmt.Sprintf("Nobody took it in %d days.", int(boardTaskLife.Hours()/24)))
 }
 
+const boardSweepSQL = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
+
 // boardSweep runs every minute: tasks whose taker is gone open again, and open
 // ones are offered.
 func boardSweep(app core.App) {
 	now := time.Now()
 	each := func(where string, p dbx.Params, do func(tx core.App, r *core.Record) error) {
 		var ids []string
-		if err := app.DB().NewQuery("SELECT id FROM items WHERE kind = 'ask' AND place = 'board' AND " + where + " ORDER BY updated LIMIT 500").Bind(p).Column(&ids); err != nil {
+		if err := app.DB().NewQuery(boardSweepSQL + where + " ORDER BY updated LIMIT 500").Bind(p).Column(&ids); err != nil {
 			app.Logger().Warn("megamind board sweep failed", "error", err)
 			return
 		}
@@ -813,11 +815,15 @@ func boardThread(app core.App, post *core.Record, viewer string) (map[string]any
 	return out, nil
 }
 
+// Every turn of a session reads the counts: the + keeps SQLite on the index of
+// the state, away from the finished posts.
+var boardCountsSQL = `SELECT COALESCE(sum(state = 'open'), 0), COALESCE(sum(` + boardTakenSQL + `), 0) FROM items
+ WHERE kind = 'ask' AND +place = 'board' AND state IN ('open','accepted','in_progress') AND ` + boardSeesSQL("project", "viewer")
+
 // boardCounts are the open and taken tasks a person sees.
 func boardCounts(app core.App, viewer string) (map[string]any, error) {
 	var open, taken int
-	err := app.DB().NewQuery(`SELECT COALESCE(sum(state = 'open'), 0), COALESCE(sum(`+boardTakenSQL+`), 0) FROM items
- WHERE kind = 'ask' AND place = 'board' AND state IN ('open','accepted','in_progress') AND `+boardSeesSQL("project", "viewer")).
+	err := app.DB().NewQuery(boardCountsSQL).
 		Bind(dbx.Params{"viewer": viewer}).Row(&open, &taken)
 	return map[string]any{"open": open, "taken": taken}, err
 }

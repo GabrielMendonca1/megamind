@@ -1056,3 +1056,32 @@ func TestBoardReplyIsFromItsAuthor(t *testing.T) {
 	require.Len(t, items, 1)
 	require.Equal(t, []any{"agent", "bob", "Bob at work", bobs}, []any{items[0]["author_kind"], items[0]["author_name"], items[0]["author_label"], items[0]["author_session"]})
 }
+
+// goes to who opened it.
+func TestBoardOffersNotToASessionWithATask(t *testing.T) {
+	c := newTaskCase(t)
+	c.open()
+	c.hello("idle", true)
+	require.Empty(t, c.ends("turn_ended", "which folder?"))
+	offered := func(title string) (n int) {
+		c.tool(t, c.here, "delegate_task", map[string]any{"session_id": c.opener, "to": "board", "title": title, "body": "x"})
+		require.NoError(t, c.app.DB().NewQuery("SELECT count(*) FROM items WHERE json_extract(data, '$.offer') = 1 AND to_session = {:s}").Bind(dbx.Params{"s": c.child}).Row(&n))
+		return n
+	}
+	require.Zero(t, offered("one"))
+	require.Empty(t, c.say("done", "12 files", nil))
+	require.Equal(t, 1, offered("two"))
+}
+
+// Every minute and every turn: the finished posts of years are not read.
+func TestBoardUsesTheStateIndex(t *testing.T) {
+	f := newBoard(t)
+	for name, query := range megamind.BoardHotSQL {
+		var plan []struct{ Detail string }
+		p := dbx.Params{"viewer": "", "max": 5, "due": ""}
+		require.NoError(t, f.app.DB().NewQuery("EXPLAIN QUERY PLAN "+query).Bind(p).All(&plan), name)
+		text := mustJSON(t, plan)
+		require.Contains(t, text, "idx_items_state (kind=? AND state=?)", name)
+		require.NotContains(t, text, "idx_items_place", name)
+	}
+}

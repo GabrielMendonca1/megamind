@@ -410,3 +410,6 @@ const SessionTaskSweepSQL = sessionTaskSweepSQL
 
 // BoardSweepForTest runs the minute sweep of the company board once.
 func BoardSweepForTest(app core.App) { boardSweep(app) }
+
+// BoardHotSQL is what the board reads every minute or every turn.
+var BoardHotSQL = map[string]string{"counts": boardCountsSQL, "taken": boardSweepSQL + boardTakenSQL, "due": boardSweepSQL + boardOfferDueSQL, "at work": boardAtWorkSQL}

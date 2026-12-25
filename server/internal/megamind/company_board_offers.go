@@ -28,6 +28,11 @@ const (
 const boardOfferDueSQL = `state = 'open' AND json_array_length(COALESCE(json_extract(data, '$.offers'), '[]')) < {:max}
  AND COALESCE(json_extract(data, '$.offered_at'), '') <= {:due}`
 
+// boardAtWorkSQL: the sessions with a task of their own, of the board or from
+// start_session: what an idle one of these says next goes to its opener. Read
+// once, by the index of the state: the board has many finished posts.
+const boardAtWorkSQL = `SELECT t.assignee FROM items t WHERE t.kind = 'ask' AND t.` + boardTakenSQL + ` AND (t.place = 'board' OR t.client_id LIKE 'open:%')`
+
 func jsonList(list []string) string {
 	if len(list) == 0 {
 		return "[]" // not null, which json_each lists as one empty value
@@ -71,7 +76,7 @@ func boardOffer(tx core.App, r *core.Record, now time.Time) error {
   AND ({:project} = '' OR a.project = {:project})
   AND a.session_id NOT IN (SELECT value FROM json_each({:offers})) AND a.project NOT IN (SELECT value FROM json_each({:off}))
   AND NOT EXISTS (SELECT 1 FROM mm_devices d WHERE d.id = a.device AND d.source = 'oauth')
-  AND NOT EXISTS (SELECT 1 FROM items t WHERE t.kind = 'ask' AND t.place = 'board' AND t.assignee = a.session_id AND t.` + boardTakenSQL + `)
+  AND a.session_id NOT IN (` + boardAtWorkSQL + `)
   AND NOT EXISTS (SELECT 1 FROM items o WHERE o.to_session = a.session_id AND o.kind = 'message' AND o.created > {:rest} AND json_extract(o.data, '$.offer') = 1
    AND NOT EXISTS (SELECT 1 FROM items t WHERE t.id = o.reply_to AND t.assignee = a.session_id))
  ORDER BY a.inbox_pin DESC, a.last_input_at, a.last_seen DESC, a.id LIMIT 1`).Bind(p).Row(&session)
