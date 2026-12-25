@@ -27,6 +27,15 @@ const securityTool = "/usr/bin/security"
 
 func (k *Keychain) account(key string) string { return k.ns + "/" + key }
 
+// absent reports that the keychain was searched and has no such item. While the
+// person's login session is broken security(1) exits with the same 44, after a
+// line that says the search itself failed: that is no answer, and taking it for
+// one would sign the person out.
+func absent(err error, stderr string) bool {
+	var exit interface{ ExitCode() int }
+	return errors.As(err, &exit) && exit.ExitCode() == 44 && strings.Count(strings.TrimSpace(stderr), "\n") == 0
+}
+
 // Get implements Vault.
 func (k *Keychain) Get(key string) (string, error) {
 	if !validKey(key) {
@@ -38,8 +47,7 @@ func (k *Keychain) Get(key string) (string, error) {
 	cmd := exec.CommandContext(ctx, securityTool, "find-generic-password", "-s", service, "-a", k.account(key), "-w")
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 44 {
+		if absent(err, errb.String()) {
 			return "", ErrNotFound
 		}
 		return "", fmt.Errorf("keychain read: %v: %s", err, strings.TrimSpace(errb.String()))
@@ -85,8 +93,7 @@ func (k *Keychain) Delete(key string) error {
 	cmd := exec.CommandContext(ctx, securityTool, "delete-generic-password", "-s", service, "-a", k.account(key))
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == 44 {
+		if absent(err, errb.String()) {
 			return nil
 		}
 		return fmt.Errorf("keychain delete: %v: %s", err, strings.TrimSpace(errb.String()))

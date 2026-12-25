@@ -5,6 +5,8 @@ import "encoding/json"
 // CompanyBoardFeature announces the company board: its routes in the hub
 // proxy (/hub/{company}/board), the "board" event and the "board" address of
 // the tools. A company has it when its features (companies[].features) do.
+// mm does not list it in its own status, where the Desktop looks before it
+// shows a board: the board is for agents, not for people.
 const CompanyBoardFeature = "company_board_v1"
 
 // BoardEvent is "board" on the local event stream: a post, its thread or its

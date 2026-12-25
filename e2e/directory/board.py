@@ -159,7 +159,7 @@ class Board(Upgrade):
         self.replace('megamind')
         ana, bob, caio = self.ana, self.bob, self.caio
         until(lambda: FEATURE in ana.companies()[CO]['features'], 'the company announces its board', 90)
-        require(FEATURE in json.loads(ana.mm('status', '--json'))['status']['features'], 'mm announces the board')
+        require(FEATURE not in json.loads(ana.mm('status', '--json'))['status']['features'], 'mm offers the board to the Desktop')
         self.answer(ana, bob, self.pending, 'answered after the board')
         self.goes_on('after')
         items = ana.board()

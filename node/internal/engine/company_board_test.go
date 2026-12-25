@@ -7,7 +7,7 @@ import (
 )
 
 // The board event of a company reaches the local stream with its company,
-// account, project and post; the features say who has a board.
+// account, project and post; the features of a company say who has a board.
 func TestBoardEventOnTheLocalStream(t *testing.T) {
 	site := newSite(t)
 	site.Members[accA] = []string{"lumen"}
@@ -34,8 +34,8 @@ func TestBoardEventOnTheLocalStream(t *testing.T) {
 			t.Fatalf("%s: %v", tc.data, got)
 		}
 	}
-	if !slices.Contains(h.e.Status().Features, "company_board_v1") {
-		t.Fatal("status does not announce the board")
+	if slices.Contains(h.e.Status().Features, "company_board_v1") {
+		t.Fatal("mm offers the board to the Desktop: it is for agents")
 	}
 	eventually(t, "the company's features", func() bool {
 		c := h.e.Companies()

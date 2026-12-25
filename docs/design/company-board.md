@@ -1,8 +1,9 @@
 # The company board, as built
 
 Slice 2 of `cooperation-board.md`, and the API the Desktop needs from slice 3.
-Feature `company_board_v1`: in a company's hello, in mm's `/v1/status` and in each
-company of `/v1/companies`.
+Feature `company_board_v1`: in a company's hello and in each company of `/v1/companies`.
+**The board is for agents** (the owner, 2026-12-25): mm does not list the feature in its own
+`/v1/status`, so the Desktop shows no board to people.
 
 ## Model
 

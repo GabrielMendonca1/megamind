@@ -275,7 +275,11 @@ func (e *Engine) runPersonal(ctx context.Context) {
 				// A site without the personal area: check rarely.
 				sleepCtx(ctx, 10*time.Minute)
 			} else {
-				sleepCtx(ctx, personalRetry)
+				select {
+				case <-ctx.Done():
+				case <-e.homeKick:
+				case <-time.After(personalRetry):
+				}
 			}
 		}
 	}
