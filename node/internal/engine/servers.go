@@ -329,6 +329,39 @@ func (e *Engine) serverSignedOut(account, address string, cause error) {
 	e.Bus.Publish("account", e.Status())
 }
 
+// restoreSignIns signs in again, when mm starts, to the servers whose refresh
+// token is still in the vault. A refused one never is: it is deleted before it
+// is sent. mm 0.6.0 took a Keychain that did not answer for a missing token and
+// left people signed out with a good one. The next sync asks the server.
+func (e *Engine) restoreSignIns() {
+	type lost struct{ account, site string }
+	var out []lost
+	e.mu.Lock()
+	for id, a := range e.st.Accounts {
+		for _, s := range a.present() {
+			if !s.SignedIn {
+				out = append(out, lost{id, s.Site})
+			}
+		}
+	}
+	e.mu.Unlock()
+	for _, l := range out {
+		if _, err := e.opt.Vault.Get(refreshKey(l.account, l.site)); err != nil {
+			continue
+		}
+		e.mu.Lock()
+		if a := e.st.Accounts[l.account]; a != nil {
+			if s := a.server(l.site); s != nil && !s.SignedIn {
+				s.SignedIn, s.Error = true, ""
+				a.settle()
+				e.saveLocked()
+				e.logf("mm: %s: signed in again with the token mm still had", l.site)
+			}
+		}
+		e.mu.Unlock()
+	}
+}
+
 // leave signs out of one server: its devices are revoked and its files
 // deleted. op must be held.
 func (e *Engine) leave(ctx context.Context, account, address string) error {

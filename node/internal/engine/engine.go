@@ -1083,6 +1083,7 @@ func (e *Engine) rotateDue(ctx context.Context, maxAge time.Duration) {
 // Run is the daemon loop: sync every minute (sooner after a failure or a
 // kick), rotate bearers older than 30 days, and keep inbox runners alive.
 func (e *Engine) Run(ctx context.Context) {
+	e.restoreSignIns()
 	e.runners.enable()
 	e.restoreOutbox()
 	sweepDone := make(chan struct{})

@@ -131,7 +131,7 @@ The secrets are account refresh tokens and device bearers. They are stored in th
 | Linux | Secret Service through `secret-tool` when it exists and a session bus is reachable. Otherwise `mm/vault.json` (0600). |
 
 - **A write the OS store refuses** (the Mac goes to sleep, the Keychain is locked) goes to `mm/vault-pending.json`, sealed with AES-GCM under a key that is itself in the OS store. The next read of that value moves it to the store and removes the file. Without it a refresh token, spent at the server before its successor is stored, would be lost and the person signed out.
-- **A Keychain that cannot be searched** (the login session is broken) is an error, never a missing token: mm keeps the sign-in and tries again.
+- **A Keychain that cannot be searched** (the login session is broken) is an error, never a missing token: mm keeps the sign-in and tries again. When mm starts it signs in again with a token that is still in the store.
 - `MEGAMIND_VAULT=file` forces the file vault. The tests and the e2e harness use it.
 - Entries are namespaced by a hash of the root, so personas never share secrets.
 - Access tokens live only in memory.

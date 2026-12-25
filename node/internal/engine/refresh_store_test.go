@@ -61,3 +61,32 @@ func TestRefreshSurvivesAStoreThatFails(t *testing.T) {
 		}
 	})
 }
+
+// mm 0.6.0 left a person signed out although the token was still good. The next
+// start signs in with it; one the server refuses is asked once and stays out.
+func TestStartSignsInWithAKeptToken(t *testing.T) {
+	site := newSite(t)
+	site.AccessTTL = 25
+	site.Members[accA] = []string{"lumen"}
+	h := newHarness(t, site, accA)
+	h.login()
+	h.e.serverSignedOut(accA, site.URL, ErrSignedOut)
+	if h.e.Status().SignedIn {
+		t.Fatal("not signed out")
+	}
+	h.e.restoreSignIns()
+	if err := h.e.Sync(context.Background()); err != nil || !h.e.Status().SignedIn {
+		t.Fatalf("sync %v, signed in %v", err, h.e.Status().SignedIn)
+	}
+
+	if err := h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		h.e.serverSignedOut(accA, site.URL, ErrSignedOut)
+		h.e.restoreSignIns()
+		if err := h.e.Sync(context.Background()); !errors.Is(err, ErrSignedOut) || h.e.Status().SignedIn {
+			t.Fatalf("a refused token: sync %v, signed in %v", err, h.e.Status().SignedIn)
+		}
+	}
+}
