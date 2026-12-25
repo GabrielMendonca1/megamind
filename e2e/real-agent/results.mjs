@@ -114,13 +114,16 @@ function profile(home, agentDir) {
 	};
 }
 const command = `exec "${pi}" --mode rpc --model anthropic/claude-sonnet-4-5\n`;
+// The profile goes in the file: the Desktop's core starts it with an environment of its own.
+function writeLauncher(file, env) {
+	writeFileSync(file, "#!/bin/sh\n" + Object.entries(env).map(([k, v]) => `export ${k}='${v}'\n`).join("") + command);
+	chmodSync(file, 0o755);
+}
 if (serve) {
 	const agents = serve.map((home) => {
 		const dir = join(home, ".agent"), file = join(home, "agent.sh");
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
-		const env = Object.entries(profile(home, dir)).map(([k, v]) => `export ${k}='${v}'\n`).join("");
-		writeFileSync(file, "#!/bin/sh\n" + env + command);
-		chmodSync(file, 0o755);
+		writeLauncher(file, profile(home, dir));
 		return file;
 	});
 	console.log(JSON.stringify({ agents }));
@@ -130,11 +133,9 @@ if (serve) {
 }
 const env = {
 	PATH: process.env.PATH, HOME: home, USERPROFILE: home, TMPDIR: root, MEGAMIND_HOME: megamind, MEGAMIND_VAULT: "file", MEGAMIND_AUTO_UPDATE: "0",
-	...profile(home, agentDir),
 };
 const launcher = join(root, "agent.sh");
-writeFileSync(launcher, "#!/bin/sh\n" + command);
-chmodSync(launcher, 0o755);
+writeLauncher(launcher, profile(home, agentDir));
 env.MEGAMIND_AGENT_COMMAND = launcher;
 const mm = process.env.MM_BINARY || join(root, "mm");
 if (!process.env.MM_BINARY) execFileSync("go", ["build", "-ldflags", "-X megamind/node/internal/engine.Version=0.7.0", "-o", mm, "./cmd/mm"], { cwd: join(here, "node"), stdio: "inherit" });
