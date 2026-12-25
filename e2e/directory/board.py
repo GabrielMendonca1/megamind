@@ -14,13 +14,16 @@ other. A step back to the old server and forward again keeps it all.
     e2e/directory/board.sh
 """
 import contextlib
+import http.client
 import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import acceptance as acc
 import guarantees as g
@@ -43,12 +46,29 @@ class Person(g.Person):
         super().start_mm()
 
     def hub(self, method, path, body=None, expected=200, slug=CO):
-        if method == 'GET':  # mm shows the board to nobody: ask the server
-            return self.h.hub(self.h.client(), slug, method, path, expected, token=self.bearer[slug])[2]
         return self.local(method, f'/hub/{slug}{path}', body, expected)
 
     def board(self, query='', slug=CO):
         return self.hub('GET', '/board' + query, slug=slug)['items']
+
+    def watch_events(self):
+        """The Desktop's stream of mm: every board event."""
+        self.events = []
+        endpoint = json.loads((self.root / 'mm' / 'api.json').read_text())
+        conn = http.client.HTTPConnection(urlsplit(endpoint['url']).netloc)
+        conn.request('GET', '/v1/events', headers={'Authorization': 'Bearer ' + endpoint['token']})
+        reply = conn.getresponse()
+
+        def read():
+            kind = ''
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                for line in reply:
+                    line = line.decode().strip()
+                    if line.startswith('event: '):
+                        kind = line[7:]
+                    elif line.startswith('data: ') and kind == 'board':
+                        self.events.append(json.loads(line[6:]))
+        threading.Thread(target=read, daemon=True).start()
 
 
 class Bob(Person):
@@ -139,8 +159,7 @@ class Board(Upgrade):
         self.replace('megamind')
         ana, bob, caio = self.ana, self.bob, self.caio
         until(lambda: FEATURE in ana.companies()[CO]['features'], 'the company announces its board', 90)
-        require(FEATURE not in json.loads(ana.mm('status', '--json'))['status']['features'], 'mm offers the board to an app')
-        ana.local('GET', f'/hub/{CO}/board', expected=404)
+        require(FEATURE not in json.loads(ana.mm('status', '--json'))['status']['features'], 'mm offers the board to the Desktop')
         self.answer(ana, bob, self.pending, 'answered after the board')
         self.goes_on('after')
         items = ana.board()
@@ -153,6 +172,7 @@ class Board(Upgrade):
     def works_together(self):
         """A task posted by an agent, taken by an older mm, with a thread."""
         ana, bob, caio = self.ana, self.bob, self.caio
+        ana.watch_events()
         for p in (ana, bob, caio):  # busy: nothing is offered here
             p.local('PUT', f'/v1/sessions/{p.session}', {'busy': True}, expected=(200, 204))
         time.sleep(3)
@@ -178,10 +198,12 @@ class Board(Upgrade):
         require(len(got) == 1 and winner.name in got[0]['label'], f'{got}')
         ready = ana.ok('wait_for', {'ids': [task], 'timeout_s': 5}, ana.session)['ready']
         require(ready[0]['state'] == 'done' and ready[0]['result'] == 'commit abc', f'{ready}')
+        want = {'company': CO, 'account': ana.account, 'project': self.project, 'id': task}
+        until(lambda: ana.events.count(want) >= 5, 'post, two replies, take and result on /v1/events', 10)
         self.task = task
 
     def person(self):
-        """What the server still lets a person do, through mm."""
+        """What the Desktop does, through mm."""
         ana, bob = self.ana, self.bob
         body = {'to': 'board', 'title': 'Buy paper', 'body': 'A4', 'ask': True, 'request_id': '01000000-0000-4000-8000-000000000002'}
         one, two = (ana.hub('POST', '/send', body) for _ in range(2))

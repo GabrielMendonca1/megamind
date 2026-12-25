@@ -912,8 +912,7 @@ func TestHubProxyV2(t *testing.T) {
 	}
 }
 
-// The company board is for agents, through the tools. The proxy only lets an
-// owner turn its offers off, and a person answer a request.
+// The routes of the company board, and nothing beside them.
 func TestHubProxyBoard(t *testing.T) {
 	c, hub := proxyFixture(t)
 	var got []string
@@ -937,6 +936,8 @@ func TestHubProxyBoard(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
+		{"GET", "/hub/lumen/board?project=site&state=open&limit=20&cursor=abc", "", 200},
+		{"GET", "/hub/lumen/board/post00000000001", "", 200},
 		{"PUT", "/hub/lumen/board/offers", `{"enabled":false}`, 200},
 		{"POST", "/hub/lumen/me/requests/post00000000001/reply", `{"status":"accepted"}`, 409},
 	} {
@@ -954,7 +955,7 @@ func TestHubProxyBoard(t *testing.T) {
 			t.Fatalf("the hub got %q, want %q", last, want)
 		}
 	}
-	for _, tc := range [][2]string{{"GET", "/board"}, {"GET", "/board/post00000000001"}, {"POST", "/board"}, {"PUT", "/board"}, {"PUT", "/board/post00000000001"}, {"DELETE", "/board/post00000000001"}, {"GET", "/board/a/b"}} {
+	for _, tc := range [][2]string{{"POST", "/board"}, {"PUT", "/board"}, {"PUT", "/board/post00000000001"}, {"DELETE", "/board/post00000000001"}, {"GET", "/board/a/b"}} {
 		assertProxyFailure(t, c, proxyRequest(t, c, t.Context(), tc[0], "/hub/lumen"+tc[1], nil), 404, "not_found")
 	}
 }
