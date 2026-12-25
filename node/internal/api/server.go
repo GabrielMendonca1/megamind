@@ -238,17 +238,47 @@ func (s *Server) Handler() http.Handler {
 		}
 		w.WriteHeader(204)
 	})
-	mcpServer := &mcp.Server{
-		Local: mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
-		Companies: func() []string {
-			var slugs []string
-			for _, company := range e.Companies() {
-				if company.Enrolled {
-					slugs = append(slugs, company.Slug)
-				}
+	enrolled := func() []string {
+		var slugs []string
+		for _, company := range e.Companies() {
+			if company.Enrolled {
+				slugs = append(slugs, company.Slug)
 			}
-			return slugs
-		},
+		}
+		return slugs
+	}
+	m.HandleFunc("GET /v1/skills", func(w http.ResponseWriter, r *http.Request) {
+		out, err := e.Skills(r.Context(), "skills/list", "", enrolled())
+		if err != nil || out.Error != nil {
+			fail(w, 502, "skills_unavailable", err)
+			return
+		}
+		writeJSON(w, 200, out.Result)
+	})
+	m.HandleFunc("PUT /v1/skills/{company}/{skill}", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Files map[string][]byte `json:"files"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&in); err != nil || in.Files == nil {
+			fail(w, 400, "invalid_request", err)
+			return
+		}
+		if err := e.SkillWrite(r.Context(), r.PathValue("company"), r.PathValue("skill"), in.Files); err != nil {
+			fail(w, 502, "skill_not_published", err)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	m.HandleFunc("DELETE /v1/skills/{company}/{skill}", func(w http.ResponseWriter, r *http.Request) {
+		if err := e.SkillWrite(r.Context(), r.PathValue("company"), r.PathValue("skill"), nil); err != nil {
+			fail(w, 502, "skill_not_removed", err)
+			return
+		}
+		w.WriteHeader(204)
+	})
+	mcpServer := &mcp.Server{
+		Local:     mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
+		Companies: enrolled,
 		Hub:       e.MCPHub,
 		Skills:    e.Skills,
 		Audit:     e.Audit,

@@ -5,9 +5,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/henrygd/beszel/internal/megamind"
 )
@@ -104,6 +106,56 @@ func (s *Server) mySkills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 200, map[string]any{"result": result})
+}
+
+// --- publishing, by an owner with mm ---
+
+const (
+	skillWritePath = "/api/me/skills/"
+	skillWriteBody = 8 << 20 // JSON; about 6 MiB of files
+	skillWriteTime = time.Minute
+)
+
+// skillOwner is the owner's request for one skill of the company. The owner is
+// known before the body is read: nobody else gets to send megabytes.
+func (s *Server) skillOwner(r *http.Request) (p principal, slug, name string) {
+	defer admit(s.requestSlots)()
+	p, slug, name = s.bearer(r), r.PathValue("company"), r.PathValue("skill")
+	requireMember(s.readDB, slug, p.ID, true)
+	return
+}
+
+func (s *Server) publishSkill(w http.ResponseWriter, r *http.Request) {
+	p, slug, name := s.skillOwner(r)
+	var in struct {
+		Files map[string][]byte `json:"files"` // path in the skill: base64
+	}
+	decode(r, &in)
+	defer admit(s.requestSlots)()
+	requireMember(s.readDB, slug, p.ID, true) // still, after the upload
+	skillDone(s.inCompany(slug, func(c *megamind.Company) error { return c.PublishSkill(name, in.Files) }))
+	log.Printf("company %s: %s published the skill %s", slug, p.ID, name)
+	w.WriteHeader(204)
+}
+
+func (s *Server) removeSkill(w http.ResponseWriter, r *http.Request) {
+	p, slug, name := s.skillOwner(r)
+	skillDone(s.inCompany(slug, func(c *megamind.Company) error { return c.RemoveSkill(name) }))
+	log.Printf("company %s: %s removed the skill %s", slug, p.ID, name)
+	w.WriteHeader(204)
+}
+
+func skillDone(err error) {
+	var refused *megamind.SkillRefused
+	switch {
+	case err == nil:
+	case errors.As(err, &refused):
+		fail(409, refused.Code, refused.Message)
+	case errors.Is(err, megamind.ErrNoSkill):
+		fail(404, "no_skill", "The company has no such skill")
+	default:
+		panic(err)
+	}
 }
 
 // --- the plain tool ---

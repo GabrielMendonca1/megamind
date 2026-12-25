@@ -108,6 +108,8 @@ type Server struct {
 	// server without the route). Skills answers /api/me/skills.
 	Agents map[string][]map[string]any
 	Skills func(account, method, uri string, companies []string) map[string]any
+	// SkillWrite takes a PUT or DELETE of company/skill; a code refuses it.
+	SkillWrite func(method, skill string, files map[string][]byte) (code, message string)
 	// CompaniesStatus, when non-zero, makes /api/me/companies answer it.
 	CompaniesStatus int
 	// Down, when non-zero, is the status of every answer.
@@ -386,6 +388,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		reply(w, 200, s.Skills(s.bearerAccount(r), in.Method, in.URI, in.Companies))
+	case strings.HasPrefix(p, "/api/me/skills/") && s.SkillWrite != nil:
+		if s.bearerAccount(r) == "" {
+			failw(w, 401, "invalid_token")
+			return
+		}
+		var in struct{ Files map[string][]byte }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		code, message := s.SkillWrite(r.Method, strings.TrimPrefix(p, "/api/me/skills/"), in.Files)
+		if code != "" {
+			reply(w, 409, map[string]string{"error": code, "message": message})
+			return
+		}
+		w.WriteHeader(204)
 	case strings.HasPrefix(p, "/api/me/agents") && s.Agents != nil:
 		a, id := s.bearerAccount(r), strings.TrimPrefix(strings.TrimPrefix(p, "/api/me/agents"), "/")
 		i := slices.IndexFunc(s.Agents[a], func(v map[string]any) bool { return v["id"] == id })

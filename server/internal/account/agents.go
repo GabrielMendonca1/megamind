@@ -82,6 +82,8 @@ func (s *Server) agentRoutes(m *http.ServeMux) {
 		respond(w, 200, map[string]any{"address": s.MCPURL, "agents": s.agents(p.ID)})
 	})
 	m.HandleFunc("POST /api/me/skills", s.mySkills)
+	m.HandleFunc("PUT "+skillWritePath+"{company}/{skill}", s.publishSkill)
+	m.HandleFunc("DELETE "+skillWritePath+"{company}/{skill}", s.removeSkill)
 	m.HandleFunc("DELETE /api/me/agents/{agent}", func(w http.ResponseWriter, r *http.Request) {
 		s.disconnectAgent(s.bearer(r).ID, r.PathValue("agent"))
 		w.WriteHeader(204)

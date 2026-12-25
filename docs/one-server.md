@@ -310,7 +310,8 @@ use for 90 days ends by itself.
 - **Skills** are joined in one place, `Company.Skills`, with the company in the
   address (`skill://<company>/<skill>/…`). mm asks the server
   (`POST /api/me/skills`) instead of joining them itself. An agent without the
-  extension gets the plain tool `skills`. See `skills-over-mcp.md`.
+  extension gets the plain tool `skills`. An owner publishes with
+  `mm skills publish`. See `skills-over-mcp.md`.
 - **Opened by the owner.** When an agent opens a company session with a first
   message, the server tells the computer `owner_input` with the account. It works
   that out from the connection that made the command, never from anything the

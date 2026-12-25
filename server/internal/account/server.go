@@ -428,9 +428,13 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		control := http.NewResponseController(w)
-		receive(w, r, s.bodyTimeout)
-		_ = control.SetWriteDeadline(time.Now().Add(45 * time.Second))
-		limit := int64(32 << 10)
+		wait, limit := s.bodyTimeout, int64(32<<10)
+		skill := strings.HasPrefix(r.URL.Path, skillWritePath)
+		if skill {
+			wait, limit = skillWriteTime, skillWriteBody
+		}
+		receive(w, r, wait)
+		_ = control.SetWriteDeadline(time.Now().Add(wait + 30*time.Second))
 		mcp := s.agentPath(r.URL.Path)
 		if mcp { // an upload comes in pieces of 256 KiB
 			limit = 512 << 10
@@ -442,9 +446,9 @@ func (s *Server) Handler() http.Handler {
 			limit = personalMaxResult + 64<<10
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		// Personal routes and the agents' calls may wait; they take a request slot only around their
-		// own database work. A download is long and has slots of its own.
-		if r.URL.Path != "/api/health" && !personalPath(r.URL.Path) && !mcp && !strings.HasPrefix(r.URL.Path, "/mm/") {
+		// Personal routes, the agents' calls and the upload of a skill may wait; they take a request
+		// slot only around their own database work. A download is long and has slots of its own.
+		if r.URL.Path != "/api/health" && !personalPath(r.URL.Path) && !mcp && !skill && !strings.HasPrefix(r.URL.Path, "/mm/") {
 			defer admit(s.requestSlots)()
 		}
 		// The browser gets a way back; leave API errors alone.

@@ -78,7 +78,22 @@ that the catalog is empty.
 
 ## Publication, exclusions and errors
 
-* The directory is the company's own: `skills/` in its data, or `<COMPANY>_SKILLS_DIR`. There is no setting for all companies: it would show the notes of one to another. It is on a trusted operator-writable volume.
+* An owner publishes from their computer, without entering the server:
+
+  ```sh
+  mm skills                                   # what the companies have
+  mm skills publish ./acme-ops [--company acme]   # publish, or replace whole
+  mm skills remove acme-ops [--company acme]
+  ```
+
+  The folder's name is the skill's. Hidden files and what `.skillignore` lists stay on
+  the computer. The server (`PUT` and `DELETE /api/me/skills/<company>/<skill>`, the
+  owner's mm only, never a personal agent) refuses a skill it would not serve whole, and
+  then the old one stays. Up to 5 MiB. The server logs who published what.
+* The directories are the company's own: `<COMPANY>_SKILLS_DIR`, if the operator set one (such as a
+  checkout of the company's repository), and `skills/` in its data, where `mm` publishes. The first has
+  priority, and its skills change only there. There is no setting for all companies: it would show the
+  notes of one to another. Both are on trusted operator-writable volumes.
   Each direct child is one skill. Nested files are supporting files. Files are
   enumerated at request time: publishing a change needs neither restart nor build.
   Empty/missing catalog → `skills: []`. An invalid skill is not listed. Limits:
