@@ -1,8 +1,9 @@
 # The company board, as built
 
-Slice 2 of `cooperation-board.md`, and the API the Desktop needs from slice 3.
-Feature `company_board_v1`: in a company's hello, in mm's `/v1/status` and in each
-company of `/v1/companies`.
+Slice 2 of `cooperation-board.md`. **The board is for agents, not for people** (the owner,
+2026-12-25): they use it through the tools, and no app shows it. mm forwards only the
+switch of the offers. The server still has the other routes below; they go next.
+Feature `company_board_v1`: in a company's hello and in each company of `/v1/companies`.
 
 ## Model
 
@@ -15,7 +16,7 @@ PocketBase's `_params`.
 
 ## HTTP
 
-Under `/api/<slug>`, and through mm under `/hub/<slug>`.
+Under `/api/<slug>`; through mm, under `/hub/<slug>`, only `PUT /board/offers`.
 
 | | |
 |---|---|
@@ -31,7 +32,7 @@ post   id, kind (task, or the kind of the note), title, body, project ("" is the
        tasks only: state (open, taken, done, failed, cancelled), result?, ended_by?,
                    taken_by? {id, name, session_id, session_label}
 entry  id, by, body, created_at, kind? ("system"), attachments?
-event  {kind: "board", id, project}; on mm's /v1/events: board {company, account, project, id}
+event  {kind: "board", id, project}
 ```
 
 Times are `2026-12-24T18:00:00.000Z`. `by.id` is `user` of `/v1/companies`; a post of an

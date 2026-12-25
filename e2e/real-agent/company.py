@@ -97,7 +97,7 @@ class Company(results.Results):
         # reports. The other two still have an unfinished task, so they are not asked.
         say('POST alpha')
         self.heard('7 old logs', 'is done', seconds=240)
-        post, = one.local('GET', f'/hub/{results.CO}/board?state=done')['items']
+        post, = self.hub(self.client(), results.CO, 'GET', '/board?state=done', token=one.bearer[results.CO])[2]['items']
         ran = {s['session_id'] for s in sessions(self.two)}
         require((post['title'], post['result'], post['ended_by']) == ('Sweep the logs', '7 old logs', 'reported') and post['taken_by']['session_id'] in ran, f'{post}')
         print('ok   board', flush=True)

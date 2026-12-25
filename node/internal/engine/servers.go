@@ -449,6 +449,10 @@ func (e *Engine) SetHome(ctx context.Context, address string) error {
 		}
 	}
 	e.personalChanged()
+	select {
+	case e.homeKick <- struct{}{}:
+	default:
+	}
 	e.Bus.Publish("account", e.Status())
 	return err
 }

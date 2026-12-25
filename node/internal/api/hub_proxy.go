@@ -64,7 +64,6 @@ func matchProxyRoute(r *http.Request) (proxyRoute, bool) {
 	case len(segments) == 2 && segments[0] == "devices" && segments[1] == "ssh-cert" && r.Method == http.MethodPost:
 		out.limit = proxySmallBody
 	case len(segments) == 1 && segments[0] == "ops" && r.Method == http.MethodGet:
-	case (len(segments) == 1 || len(segments) == 2) && segments[0] == "board" && r.Method == http.MethodGet:
 	case len(segments) == 2 && segments[0] == "board" && segments[1] == "offers" && r.Method == http.MethodPut:
 		out.limit = proxySmallBody
 	case len(segments) == 2 && segments[0] == "me" && r.Method == http.MethodGet &&

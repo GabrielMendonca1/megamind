@@ -19,7 +19,7 @@ Agent accounts (`anthropic` and `openai-codex`) belong to the local Agent profil
 
 `agent_providers_v1`: `GET /v1/agent/providers` lists the local Agent profile’s provider IDs and account labels (`name`, `default`; empty name for an unnamed login). Requires the local bearer and active `Megamind-Account`. Read-only: no credential fields, external calls, CLI fallback or session overrides.
 
-`company_board_v1`: the board of each company whose `features` have it too. Through the hub proxy (`Megamind-Account`): `GET /hub/{company}/board?project=&state=open|taken|done|note&limit=&cursor=`, `GET /hub/{company}/board/{id}`, `POST /hub/{company}/send` with `to: "board"`, `POST /hub/{company}/me/requests/{id}/reply` and, for an owner, `PUT /hub/{company}/board/offers`. `/v1/events` sends `board` `{company, account, project, id}` for every post, reply and change of state. Shapes: `docs/design/company-board.md`.
+The company board is for agents, through the tools (`docs/design/company-board.md`). A person has one thing here: an owner turns its offers to idle sessions off or on with `PUT /hub/{company}/board/offers` `{project?, enabled}`.
 
 `agent_accounts_v1`: `POST /v1/agent/accounts` `{action, provider, name, to?}` with `action` `use`, `rename` (to `to`), `remove` or `save` (names the current login; `remove` without `name` drops a login that has none). For every provider of the Agent profile. mm asks the Agent, which owns the files, and answers 204 only when the profile shows the change. Refusals: `409 in_use` (the current one, while others exist), `409 name_taken`, `409 login_not_saved`, `404 not_found`, `502 not_confirmed` (removing the only account needs Agent 1.6). Never returns a credential.
 

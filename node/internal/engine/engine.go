@@ -123,6 +123,8 @@ type Engine struct {
 	kick       chan struct{}
 	// personalKick asks for a personal report now.
 	personalKick chan struct{}
+	// homeKick: a home was chosen, its commands need not wait for the next try.
+	homeKick chan struct{}
 	// personalMu keeps a change of the home and a report apart.
 	personalMu sync.Mutex
 	// deskAnyRoot lets tests use the Desk from a temporary root.
@@ -169,7 +171,7 @@ func New(opt Options) (*Engine, error) {
 		return nil, fmt.Errorf("read %s: %w", opt.Layout.StateFile(), err)
 	}
 	e := &Engine{opt: opt, files: agentfiles.New(opt.Layout.Root), hub: &remote.Hub{HTTP: opt.HTTP}, st: st,
-		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1)}
+		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1)}
 	e.runners = newRunners(e)
 	e.gcLocalInboxes()
 	e.loadStartedTasks()
