@@ -54,7 +54,8 @@ gets `409 {"error": {"code": "already_taken", "message", "taken_by"}}`. Files ar
   poster's session, and the taker's when somebody else ended it. Nobody else, never for a
   note or a take. These messages never open a session.
 - **Offers:** an open task goes to one idle Pi, Claude Code or Codex session of who posted
-  it, in its project if it has one, never the one that posted. After 5 minutes, the next.
+  it, in its project if it has one, never the one that posted
+  or one with an unfinished task of the board or of `start_session`. After 5 minutes, the next.
   A session is offered a task once, and after letting one pass no other for an hour; a
   task is offered at most 5 times. An owner turns this off for the company or a project.
 - **Expiry:** an open task ends as cancelled 30 days after its last change. Its files go
