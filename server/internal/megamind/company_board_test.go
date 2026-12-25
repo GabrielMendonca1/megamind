@@ -645,7 +645,8 @@ func TestBoardAttention(t *testing.T) {
 	// A reply of a third party reaches both, once.
 	f.post(f.ana, map[string]any{"body": "look at line 3", "reply_to": id})
 	quiet(idle, anas2)
-	for token, session := range map[string]string{f.ana: poster, f.bob: taker} {
+	for _, who := range [][2]string{{f.ana, poster}, {f.bob, taker}} {
+		token, session := who[0], who[1]
 		items := pageItems(f.inbox(t, token, session))
 		require.Len(t, items, 1)
 		require.Contains(t, items[0]["body"], "look at line 3")
@@ -658,10 +659,7 @@ func TestBoardAttention(t *testing.T) {
 		f.take(t, token, session)
 	}
 	quiet(taker, idle, anas2)
-	got := f.take(t, f.ana, poster)
-	if len(got) == 0 { // the map was read in the other order
-		got = f.take(t, f.ana, poster)
-	}
+	require.Len(t, f.take(t, f.ana, poster), 1)
 	require.Len(t, f.thread(f.ana, id), 2)
 
 	// The result goes to the poster's session, and wait_for returns it.
