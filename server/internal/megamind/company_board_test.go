@@ -1057,6 +1057,17 @@ func TestBoardReplyIsFromItsAuthor(t *testing.T) {
 	require.Equal(t, []any{"agent", "bob", "Bob at work", bobs}, []any{items[0]["author_kind"], items[0]["author_name"], items[0]["author_label"], items[0]["author_session"]})
 }
 
+// A retry of delegate_task answers like any read of the post.
+func TestBoardRetryOfAHiddenPost(t *testing.T) {
+	f := newBoard(t)
+	args := map[string]any{"session_id": f.session(f.bob, "Bob at work", ""), "to": "board", "title": "t", "body": "x", "project": "pi", "request_id": uuid.NewString()}
+	id := f.tool(t, f.bob, "delegate_task", args)["id"].(string)
+	require.Equal(t, id, f.tool(t, f.bob, "delegate_task", args)["id"])
+	f.exec("UPDATE mm_projects SET private_owner = {:u} WHERE key = 'pi'", dbx.Params{"u": f.user.Id})
+	omniJSON(t, f.answer(f.ana, id, "done", "zanzibar"), 200)
+	require.Equal(t, "not_found", f.toolError(t, f.bob, "delegate_task", args))
+}
+
 // The files of a thread live as long as those of its post.
 func TestBoardThreadFiles(t *testing.T) {
 	f := newBoard(t)

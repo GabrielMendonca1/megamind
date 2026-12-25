@@ -628,6 +628,9 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 		// A retry is the same request even when its address no longer
 		// resolves (a handle renamed, a session gone): replay before lookup.
 		if r, err := itemByClient(s.app, s.user.Id, itemClient(session, requestID)); err == nil && r.GetString("kind") == itemAsk {
+			if !omniAwaitable(s, r) {
+				return nil, boardMiss(s.app, r.Id)
+			}
 			return omniV8RequestState(s.app, r, s.user.Id), nil
 		}
 	}
@@ -692,7 +695,7 @@ func omniV8DelegateFollow(s omniScope, a map[string]any, payload any) any {
 	}
 	s.waitUntil(wait, func() bool {
 		r, err := itemFindKind(s.app, id, itemAsk)
-		if err != nil {
+		if err != nil || !omniAwaitable(s, r) {
 			return false
 		}
 		payload = omniV8RequestState(s.app, r, s.user.Id)
