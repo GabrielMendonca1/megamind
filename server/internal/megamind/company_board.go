@@ -603,8 +603,17 @@ func boardSweep(app core.App) {
 	})
 }
 
+// boardSettle is how long after a start the computers have to say that their
+// sessions live: after a long time away every taker looks gone.
+const boardSettle = 2 * time.Minute
+
 func boardBind(app core.App) {
-	every(app, "megamind-board", "* * * * *", func() { boardSweep(app) })
+	started := time.Now()
+	every(app, "megamind-board", "* * * * *", func() {
+		if time.Since(started) >= boardSettle {
+			boardSweep(app)
+		}
+	})
 }
 
 // --- reading ---

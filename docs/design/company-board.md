@@ -49,7 +49,8 @@ gets `409 {"error": {"code": "already_taken", "message", "taken_by"}}`. Files ar
   So a late answer of a session that lost the task is refused until it takes it again.
 - **Lost:** a session silent for 10 minutes, or a taker who left the company, became
   read-only or no longer sees the project. The minute sweep, or the next take, opens the
-  task again, and the thread says so. A task a person took in the App has no heartbeat.
+  task again, and the thread says so. A task a person took in the App has no heartbeat. For two minutes after a start the
+  server gives nothing back, so that the computers can connect again first.
 - **Told:** a reply, the sessions of the poster and of the taker; the end of a task, the
   poster's session, and the taker's when somebody else ended it. Nobody else, never for a
   note or a take. These messages never open a session.
