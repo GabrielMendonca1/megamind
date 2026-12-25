@@ -46,14 +46,17 @@ func skillResult(key string, v any) map[string]any {
 	return map[string]any{"resultType": "complete", "ttlMs": 0, "cacheScope": "private", key: v}
 }
 
-// skillDir is the company's skills folder: <COMPANY>_SKILLS_DIR, or skills/ in
-// its data. No setting is shared: the skills of a company are for its members,
-// so MEGAMIND_SKILLS_DIR, one folder for everybody, is refused by the server.
-func skillDir(app core.App) string {
+// skillDirs are the company's skills folders: <COMPANY>_SKILLS_DIR, when there
+// is one (the company's repository), and skills/ in its data, where mm publishes.
+// The first with a skill serves it. No setting is shared: the skills of a
+// company are for its members, so MEGAMIND_SKILLS_DIR, one folder for
+// everybody, is refused by the server.
+func skillDirs(app core.App) []string {
+	own := filepath.Join(app.DataDir(), "skills")
 	if dir := os.Getenv(ownKey(app, "SKILLS_DIR")); dir != "" {
-		return dir
+		return []string{dir, own}
 	}
-	return filepath.Join(app.DataDir(), "skills")
+	return []string{own}
 }
 
 // ErrNoSkill is the answer for a skill or file that does not exist, and for one
@@ -102,7 +105,7 @@ func (c *Company) Skills(ctx context.Context, account string, conn *Connection, 
 		uri = "skill://" + rest
 	}
 	params, _ := json.Marshal(map[string]string{"uri": uri})
-	result, err := skillRequest(skillDir(c.app), method, params)
+	result, err := skillRequest(skillDirs(c.app), method, params)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = ErrNoSkill
 	}
@@ -142,7 +145,41 @@ func (c *Company) Skills(ctx context.Context, account string, conn *Connection, 
 // SkillList is the answer of a list with the entries of several companies.
 func SkillList(key string, entries []any) map[string]any { return skillResult(key, entries) }
 
-func skillRequest(dir, method string, params json.RawMessage) (map[string]any, error) {
+func skillRequest(dirs []string, method string, params json.RawMessage) (result map[string]any, err error) {
+	if method != "skills/list" && method != "resources/list" {
+		for _, dir := range dirs {
+			if result, err = skillsIn(dir, method, params); err == nil || !errors.Is(err, errSkill) && !errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+		}
+		return result, err
+	}
+	entries, resources, seen := []skillEntry{}, []map[string]any{}, map[string]bool{}
+	for _, dir := range dirs {
+		if result, err = skillsIn(dir, method, params); err != nil {
+			return nil, err
+		}
+		if method == "skills/list" {
+			for _, e := range result["skills"].([]skillEntry) {
+				if !seen[e.URI] {
+					entries, seen[e.URI] = append(entries, e), true
+				}
+			}
+			continue
+		}
+		for _, r := range result["resources"].([]map[string]any) {
+			if uri := r["uri"].(string); !seen[uri] {
+				resources, seen[uri] = append(resources, r), true
+			}
+		}
+	}
+	if method == "skills/list" {
+		return skillResult("skills", entries), nil
+	}
+	return skillResult("resources", resources), nil
+}
+
+func skillsIn(dir, method string, params json.RawMessage) (map[string]any, error) {
 	var p struct{ URI, Cursor string }
 	if len(params) > 0 && json.Unmarshal(params, &p) != nil || p.Cursor != "" {
 		return nil, errSkill

@@ -62,6 +62,9 @@ Usage:
   mm mcp [--harness CLIENT] [--read-only] [--toolsets LIST]  serve MCP over stdio
   mm integrations [--json]               personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
   mm integrations connect|disconnect NAME connect or disconnect one of them
+  mm skills [--json]                     skills the companies give to their members' agents
+  mm skills publish FOLDER [--company SLUG]   publish or replace one (owners)
+  mm skills remove NAME [--company SLUG]
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root
   mm update [--check]                    install a newer mm now (the daemon also does it by itself)
@@ -129,6 +132,8 @@ func run(args []string, out io.Writer) error {
 			return err
 		}
 		return nil
+	case "skills":
+		return runSkills(layout, rest, out)
 	case "setup":
 		return runSetup(layout, rest, out)
 	case "integrations":

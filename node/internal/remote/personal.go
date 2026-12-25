@@ -137,6 +137,16 @@ func (s *Site) AgentDisconnect(ctx context.Context, access, id string) error {
 	return do(ctx, s.HTTP, request{method: http.MethodDelete, url: s.Issuer + "/api/me/agents/" + url.PathEscape(id), bearer: access})
 }
 
+// SkillWrite publishes a skill of the company, or removes it when files is nil.
+// Only an owner may; the server says why not.
+func (s *Site) SkillWrite(ctx context.Context, access, company, name string, files map[string][]byte) error {
+	r := request{method: http.MethodDelete, url: s.Issuer + "/api/me/skills/" + url.PathEscape(company) + "/" + url.PathEscape(name), bearer: access, timeout: 90 * time.Second}
+	if files != nil {
+		r.method, r.json = http.MethodPut, map[string]any{"files": files}
+	}
+	return do(ctx, s.HTTP, r)
+}
+
 // Skills runs a method of the skills extension for these companies. The server
 // joins them and checks the membership; the answer is a JSON-RPC result or error.
 func (s *Site) Skills(ctx context.Context, access, method, uri string, companies []string) (result, failure json.RawMessage, err error) {

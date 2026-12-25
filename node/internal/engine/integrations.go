@@ -3,9 +3,13 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
@@ -79,6 +83,50 @@ func (e *Engine) AgentDisconnect(ctx context.Context, address, id string) error 
 		return err
 	}
 	return t.site.AgentDisconnect(ctx, t.access, id)
+}
+
+// SkillWrite publishes a skill of a company on its server, or removes it when
+// files is nil.
+func (e *Engine) SkillWrite(ctx context.Context, slug, name string, files map[string][]byte) error {
+	e.mu.Lock()
+	address := ""
+	if a := e.st.Accounts[e.st.Active]; a != nil {
+		if c, ok := a.company(slug); ok {
+			address = c.Origin()
+		}
+	}
+	e.mu.Unlock()
+	if address == "" {
+		return fmt.Errorf("this account is not in a company %q (mm companies lists them)", slug)
+	}
+	t, err := e.siteTargetAt(ctx, address)
+	if err != nil {
+		return err
+	}
+	err = t.site.SkillWrite(ctx, t.access, slug, name, files)
+	var refused *remote.StatusError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	switch refused.Code {
+	case "forbidden":
+		return fmt.Errorf("only an owner of %s changes its skills", slug)
+	case "no_skill", "invalid_skill", "skill_in_repository":
+		return errors.New(printable(refused.Message))
+	}
+	if refused.Status == http.StatusNotFound || refused.Status == http.StatusMethodNotAllowed {
+		return fmt.Errorf("the server of %s is older than this mm and cannot receive skills yet", slug)
+	}
+	return err
+}
+
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, s)
 }
 
 // Skills asks each server for the skills of its own companies.

@@ -26,6 +26,9 @@ type StatusError struct {
 	// Method and Path name the route (no query, no host). Flag is the hub
 	// switch a feature_disabled answer names.
 	Method, Path, Flag string
+	// Message is the server's sentence for a person. Error leaves it out: it
+	// comes from outside.
+	Message string
 }
 
 func (e *StatusError) Error() string {
@@ -48,8 +51,9 @@ func (e *StatusError) Error() string {
 // Older hubs send the flag only at the top level.
 func statusError(req *http.Request, status int, raw []byte) *StatusError {
 	var e struct {
-		Error any    `json:"error"`
-		Flag  string `json:"flag"`
+		Error   any    `json:"error"`
+		Flag    string `json:"flag"`
+		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(raw, &e)
 	code, _ := e.Error.(string)
@@ -62,7 +66,7 @@ func statusError(req *http.Request, status int, raw []byte) *StatusError {
 			}
 		}
 	}
-	out := &StatusError{Status: status, Code: code, Method: req.Method, Path: req.URL.EscapedPath()}
+	out := &StatusError{Status: status, Code: code, Method: req.Method, Path: req.URL.EscapedPath(), Message: e.Message}
 	if code == "feature_disabled" && safeFlag(flag) {
 		out.Flag = flag
 	}

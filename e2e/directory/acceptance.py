@@ -273,10 +273,18 @@ class Team(g.G):
     def agents(self):
         """Two personal agents of Ana, as different programs with different addresses. Neither is
         registered anywhere before: no setting names them. One speaks the newer MCP, the other only tools."""
-        skill = self.data / 'companies' / CO / 'skills' / f'{CO}-ops' / 'SKILL.md'
+        # The owner publishes a skill from their computer; a member cannot.
+        skill = self.work / 'my-skills' / f'{CO}-ops' / 'SKILL.md'
         skill.parent.mkdir(parents=True)
         skill.write_text(f'---\nname: {CO}-ops\ndescription: How to operate Acme.\n---\nRestart it gently.\n')
         self.skill = f'skill://{CO}/{CO}-ops/SKILL.md'
+        for file in ('.env', 'draft.md', '.skillignore'):
+            (skill.parent / file).write_text('draft.md\n')
+        refused = subprocess.run([str(self.bob.bin), 'skills', 'publish', str(skill.parent)], env=base.ENV | self.bob.env, capture_output=True, text=True)
+        require(refused.returncode == 1 and 'only an owner' in refused.stderr, f'Bob: {refused.stdout}{refused.stderr}')
+        require('files: 1.' in self.ana.mm('skills', 'publish', str(skill.parent)), 'not published')
+        for p in (self.ana, self.bob):
+            require(f'{CO}-ops' in p.mm('skills'), f'{p.name} does not see the skill')
         ana, bob = self.ana, self.bob
         self.muse = self.connect_agent(ana.browser, 'Muse', 'https://agents.muse.example/oauth/callback', (CO,), personal=True)
         self.dots = self.connect_agent(ana.browser, 'Dots', f'http://127.0.0.1:{base.port()}/callback', (CO,), personal=True)

@@ -977,6 +977,97 @@ func TestAgentSkills(t *testing.T) {
 	f.refused(t, bobs, skillsTool, map[string]any{"uri": acme}, noSkill)
 }
 
+// An owner publishes a skill with mm. It comes whole or not at all, and only
+// the owner of that company may.
+func TestPublishSkill(t *testing.T) {
+	f, ana, bob := team(t)
+	anas, bobs := access(f.authenticate(t, ana, appClient, loopback)), access(f.authenticate(t, bob, appClient, loopback))
+	muse, _ := f.connects(t, ana, "Muse", museCallback, everything)
+	dots, _ := f.connects(t, bob, "Dots", claudeCallback, url.Values{"company": {"acme"}})
+	front := func(name, text string) string {
+		return "---\nname: " + name + "\ndescription: Como operar.\n---\n" + text
+	}
+	put := func(token, at string, files map[string]string) *httptest.ResponseRecorder {
+		raw := map[string][]byte{}
+		for name, text := range files {
+			raw[name] = []byte(text)
+		}
+		return f.api("PUT", "/me/skills/"+at, token, jsonText(map[string]any{"files": raw}))
+	}
+	refused := func(w *httptest.ResponseRecorder, code int, name string) {
+		t.Helper()
+		status(t, w, code)
+		if got := parse[map[string]string](t, w)["error"]; got != name {
+			t.Fatalf("%s, want %s", got, name)
+		}
+	}
+	read := func(uri string) string {
+		out, _ := f.toolAt(t, "/mcp", dots, skillsTool, map[string]any{"uri": uri})
+		return out
+	}
+	const ops = "skill://acme/ops/SKILL.md"
+
+	status(t, put(anas, "acme/ops", map[string]string{"SKILL.md": front("ops", "um"), "references/mapa.md": "aqui", "scripts/x.sh": "echo"}), 204)
+	if !strings.Contains(read(ops), "um") || !strings.Contains(read("skill://acme/ops/references/mapa.md"), "aqui") {
+		t.Fatal("the member's agent does not read it")
+	}
+	// Whole: what the new version does not have is gone.
+	status(t, put(anas, "acme/ops", map[string]string{"SKILL.md": front("ops", "dois")}), 204)
+	if !strings.Contains(read(ops), "dois") || read("skill://acme/ops/references/mapa.md") != noSkill {
+		t.Fatal("not replaced")
+	}
+
+	refused(put(bobs, "acme/ops", map[string]string{"SKILL.md": front("ops", "bob")}), 403, "forbidden")
+	refused(f.api("DELETE", "/me/skills/acme/ops", bobs, ""), 403, "forbidden")
+	refused(put(bobs, "beta/ops", map[string]string{"SKILL.md": front("ops", "bob")}), 403, "forbidden")
+	refused(put(anas, "gamma/ops", map[string]string{"SKILL.md": front("ops", "x")}), 403, "forbidden")
+	for _, token := range []string{muse, dots, ""} { // an agent is not its owner's mm
+		status(t, put(token, "acme/ops", map[string]string{"SKILL.md": front("ops", "agent")}), 401)
+	}
+	good := front("ops", "x")
+	for _, files := range []map[string]string{
+		nil, {"SKILL.md": "no header"}, {"SKILL.md": front("other", "x")}, {"x.md": "x"},
+		{"SKILL.md": good, "references/logins.md": "x"}, {"SKILL.md": good, "../beta.md": "x"}, {"SKILL.md": good, "/etc/x": "x"},
+		{"SKILL.md": good, ".skillignore": "SKILL.md"}, {"SKILL.md": good, "a/.git/config": "x"}, {"SKILL.md": good, `a\b`: "x"},
+		{"SKILL.md": good, "a": "x", "a/b": "x"}, {"SKILL.md": good, "big": strings.Repeat("x", 1<<20+1)},
+	} {
+		refused(put(anas, "acme/ops", files), 409, "invalid_skill")
+	}
+	for _, name := range []string{"Ops", "..%2Fbeta", ".new-1", strings.Repeat("a", 65)} {
+		refused(put(anas, "acme/"+name, map[string]string{"SKILL.md": good}), 409, "invalid_skill")
+	}
+	if w := put(anas, "acme/ops", map[string]string{"SKILL.md": good, "big": strings.Repeat("x", skillWriteBody)}); w.Code != 400 {
+		t.Fatalf("too large: %d", w.Code)
+	}
+	if !strings.Contains(read(ops), "dois") {
+		t.Fatal("a refused one changed the skill")
+	}
+	dir := filepath.Join(f.s.companyDir("acme"), "skills")
+	if left, err := os.ReadDir(dir); err != nil || len(left) != 1 {
+		t.Fatalf("left behind: %v %v", left, err)
+	}
+
+	// Next to the company's repository, which keeps its own skills.
+	repo := t.TempDir()
+	must(os.MkdirAll(filepath.Join(repo, "deploy"), 0o755))
+	must(os.WriteFile(filepath.Join(repo, "deploy", "SKILL.md"), []byte(front("deploy", "do repositório")), 0o600))
+	t.Setenv("ACME_SKILLS_DIR", repo)
+	if out := f.tool(t, dots, skillsTool, nil); !strings.Contains(out, "skill://acme/deploy/") || !strings.Contains(out, ops) {
+		t.Fatal(out)
+	}
+	if !strings.Contains(read("skill://acme/deploy/SKILL.md"), "do repositório") || !strings.Contains(read(ops), "dois") {
+		t.Fatal("one hides the other")
+	}
+	refused(put(anas, "acme/deploy", map[string]string{"SKILL.md": front("deploy", "x")}), 409, "skill_in_repository")
+	refused(f.api("DELETE", "/me/skills/acme/deploy", anas, ""), 409, "skill_in_repository")
+
+	refused(f.api("DELETE", "/me/skills/acme/nothing", anas, ""), 404, "no_skill")
+	status(t, f.api("DELETE", "/me/skills/acme/ops", anas, ""), 204)
+	if left, _ := os.ReadDir(dir); read(ops) != noSkill || len(left) != 0 {
+		t.Fatalf("not removed: %v", left)
+	}
+}
+
 // One setting for every company would show the notes of one to another.
 func TestSkillsFolderIsPerCompany(t *testing.T) {
 	f, ana, _ := team(t)
