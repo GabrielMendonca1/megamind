@@ -62,6 +62,14 @@ function answer(payload) {
 	const last = messages.slice(from).map(textOf).join("\n");
 	const afterTool = messages.slice(from).some((m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result"));
 	const task = /\[megamind\] [^\n]*finish with reply_request[^\n]* id (\w+)/.exec(all)?.[1];
+	const offer = messages.findLastIndex((m) => m.role === "user" && textOf(m).includes("so Megamind offers it to you"));
+	if (offer >= 0) {
+		const id = /reply_request \(id (\w+), status accepted\)/.exec(textOf(messages[offer]))[1];
+		const done = messages.slice(offer).filter((m) => Array.isArray(m.content) && m.content.some((c) => c.type === "tool_result")).length;
+		if (done === 0) return call("reply_request", { id, status: "accepted" });
+		if (done === 1) return call("reply_request", { id, status: "done", result: "7 old logs" });
+		return { text: "Done." };
+	}
 	if (serve) scenario = [...all.matchAll(/SCENARIO (\w+)/g)].at(-1)?.[1] ?? "";
 	if (task) {
 		seen.child.push(all);
@@ -73,6 +81,8 @@ function answer(payload) {
 	seen.opener.push(last);
 	const start = /START (\S+)/.exec(last)?.[1];
 	if (start && !afterTool) return call("start_session", serve ? { project: start, prompt: "Count the files, SCENARIO " + scenario } : { cwd: start, prompt: "Count the files" });
+	const post = /POST (\S+)/.exec(last)?.[1];
+	if (post && !afterTool) return call("delegate_task", { to: "board", project: post, title: "Sweep the logs", body: "Older than a year" });
 	if (serve) console.log(JSON.stringify({ heard: last }));
 	return { text: "noted" };
 }
@@ -254,6 +264,14 @@ try {
 	for (const p of [...running]) stop(p);
 	// The Agents mm started are not our children: end them by their folder.
 	for (const p of agentsIn(join(root, "child"))) try { process.kill(p, "SIGKILL"); } catch {}
+	// With a short TMPDIR mm opens them in a core of the Desktop, which outlives
+	// mm. Ours is the one whose holder has its socket in our home.
+	const ps = execFileSync("ps", ["-axo", "pid=,ppid=,command="]).toString().split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(Boolean);
+	for (const [, pid, parent, command] of ps) {
+		if (!command.includes(`herdr-core hold --socket ${home}/`)) continue;
+		const core = ps.find(([, p, , c]) => p === parent && c.includes("herdr-core --hc-launchd"));
+		for (const p of [core?.[1], pid]) if (p) try { process.kill(Number(p), "SIGTERM"); } catch {}
+	}
 	model.close();
 	model.closeAllConnections();
 	await sleep(500);

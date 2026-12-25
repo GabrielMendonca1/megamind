@@ -81,21 +81,30 @@ class Company(results.Results):
             return p.local('GET', '/v1/local/sessions')['items']
         until(lambda: any(s['harness'] == 'pi' for s in sessions(one)), "the opener's session", 60)
 
-        def give(name):
-            opener.stdin.write(json.dumps({'type': 'prompt', 'message': f'START alpha SCENARIO {name}'}) + '\n')
+        def say(text):
+            opener.stdin.write(json.dumps({'type': 'prompt', 'message': text}) + '\n')
             opener.stdin.flush()
         for name, words in (('reports', ('42 files', 'is done')), ('silent', ('COMECO', 'FIM', 'not a confirmed result')),
                             ('error', ('scripted model error', 'ended with an error'))):
-            give(name)
+            say(f'START alpha SCENARIO {name}')
             text = self.heard(*words)
             require(text.count('[megamind]') == 1, f'more than one message: {text[:600]}')
             print(f'ok   {name}', flush=True)
         require(not [s for s in sessions(one) if s.get('origin_session_id')], 'a child ran on the first computer')
         require(len([s for s in sessions(self.two) if s['harness'] == 'pi']) == 3, 'the children did not run on the second computer')
 
+        # The board: the child that finished is idle; it is offered the task, takes it and
+        # reports. The other two still have an unfinished task, so they are not asked.
+        say('POST alpha')
+        self.heard('7 old logs', 'is done', seconds=240)
+        post, = one.local('GET', f'/hub/{results.CO}/board?state=done')['items']
+        ran = {s['session_id'] for s in sessions(self.two)}
+        require((post['title'], post['result'], post['ended_by']) == ('Sweep the logs', '7 old logs', 'reported') and post['taken_by']['session_id'] in ran, f'{post}')
+        print('ok   board', flush=True)
+
 
 def main():
-    faulthandler.dump_traceback_later(400, exit=True)
+    faulthandler.dump_traceback_later(560, exit=True)
     temp = Path(tempfile.mkdtemp(prefix='mm-real-company-')).resolve()
     with contextlib.ExitStack() as stack:
         stack.callback(lambda: subprocess.run(['pkill', '-f', f'{temp}.*mm agent-host'], check=False))
