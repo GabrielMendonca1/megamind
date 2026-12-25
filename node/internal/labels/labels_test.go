@@ -70,6 +70,9 @@ func TestHubLabelTaskEnded(t *testing.T) {
 		{item("failed", "crashed"), "[megamind] result" + from + "your task t1 failed: its process ended without a report · id t1"},
 		{map[string]any{"kind": "reply", "id": "t1", "author_kind": "agent", "ask": map[string]any{"status": "failed"}, "ended_by": "never_started"},
 			"[megamind] result from a session you started · company omni · your task t1 failed: the session never started · id t1"},
+		// A person ended a board task in the App: no session did.
+		{map[string]any{"kind": "reply", "id": "t1", "author_kind": "person", "author_name": "bob", "ask": map[string]any{"status": "done"}, "ended_by": "reported"},
+			"[megamind] result from bob [person] · company omni · your task t1 is done · id t1"},
 		// Without ended_by it is an ask like before.
 		{item("done", ""), "[megamind] request update" + from + "your request t1 is done: Count the files · id t1"},
 	} {

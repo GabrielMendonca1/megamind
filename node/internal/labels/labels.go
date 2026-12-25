@@ -95,7 +95,8 @@ func Hub(item object, company string) (label, text string, ok bool) {
 		}
 		who += " [agent]"
 	}
-	if how != "" && session == "" {
+	if how != "" && session == "" && str(item["ended_by"]) != "reported" {
+		// Nobody reported. A report without a session is a person's, from the App.
 		who = "a session you started"
 	}
 	parts := []string{"[megamind] " + what + " from " + who}
