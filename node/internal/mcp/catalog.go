@@ -143,7 +143,7 @@ func (v view) instructions() string {
 		parts = append(parts, "Start with get_status; list_sessions shows who you can address.")
 	}
 	if v.listed("send_message") {
-		parts = append(parts, "send_message takes a session id or label from list_sessions"+map[bool]string{true: ", @person or #channel", false: ""}[len(v.companies) > 0]+".")
+		parts = append(parts, "send_message takes a session id or label from list_sessions"+map[bool]string{true: ", @person, #channel or board (the company board)", false: ""}[len(v.companies) > 0]+".")
 	}
 	if v.listed("read_inbox") {
 		parts = append(parts, "read_inbox returns what was sent to you; pass its cursor back to mark the page delivered.")

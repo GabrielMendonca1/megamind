@@ -911,3 +911,51 @@ func TestHubProxyV2(t *testing.T) {
 		}
 	}
 }
+
+// The routes of the company board, and nothing beside them.
+func TestHubProxyBoard(t *testing.T) {
+	c, hub := proxyFixture(t)
+	var got []string
+	var mu sync.Mutex
+	hub.Lock(func() {
+		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			got = append(got, r.Method+" "+r.URL.RequestURI()+" "+string(b))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == "POST" {
+				w.WriteHeader(409)
+				io.WriteString(w, `{"error":{"code":"already_taken","message":"bob already has this task.","taken_by":{"id":"u"}}}`)
+				return
+			}
+			io.WriteString(w, `{"items":[],"next_cursor":null}`)
+		})
+	})
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{"GET", "/hub/lumen/board?project=site&state=open&limit=20&cursor=abc", "", 200},
+		{"GET", "/hub/lumen/board/post00000000001", "", 200},
+		{"PUT", "/hub/lumen/board/offers", `{"enabled":false}`, 200},
+		{"POST", "/hub/lumen/me/requests/post00000000001/reply", `{"status":"accepted"}`, 409},
+	} {
+		res, err := c.HTTP.Do(proxyRequest(t, c, t.Context(), tc.method, tc.path, strings.NewReader(tc.body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != tc.status || tc.status == 409 && !strings.Contains(string(b), `"taken_by":{"id":"u"}`) {
+			t.Fatalf("%s %s: HTTP %d %s", tc.method, tc.path, res.StatusCode, b)
+		}
+		want := tc.method + " " + strings.Replace(tc.path, "/hub/lumen", "/api/lumen", 1) + " " + tc.body
+		if last := got[len(got)-1]; last != want {
+			t.Fatalf("the hub got %q, want %q", last, want)
+		}
+	}
+	for _, tc := range [][2]string{{"POST", "/board"}, {"PUT", "/board"}, {"PUT", "/board/post00000000001"}, {"DELETE", "/board/post00000000001"}, {"GET", "/board/a/b"}} {
+		assertProxyFailure(t, c, proxyRequest(t, c, t.Context(), tc[0], "/hub/lumen"+tc[1], nil), 404, "not_found")
+	}
+}

@@ -152,9 +152,18 @@ func (s *Server) call(ctx context.Context, c caller, v view, p CallParams) Reply
 	if v.unbound && arg(p.Arguments, "session_id") == "" {
 		return unbound()
 	}
+	// With one company no tool lists the company argument, but a session
+	// outside it names it to reach the board.
+	named, company := p.Arguments["company"]
+	if company = company && len(v.companies) == 1 && slices.Contains(d.MMProps, "company"); company {
+		delete(p.Arguments, "company")
+	}
 	// Arguments are checked before mm or a hub does anything.
 	if r := validate(v.schemas[p.Name], p.Arguments); r.Result != nil {
 		return r
+	}
+	if company {
+		p.Arguments["company"] = named
 	}
 	if v.unbound {
 		// The old Agent extension: its session comes with each call.
@@ -229,6 +238,9 @@ func (t *turn) run(ctx context.Context) Reply {
 	case "wait_for":
 		return t.waitFor(ctx)
 	case "send_message":
+		if boardAddress(t.arg("to")) {
+			return t.board(ctx)
+		}
 		if t.arg("company") == "" {
 			if target, ok := t.s.findLocal(ctx, t.me.ID, t.arg("to")); ok {
 				var ask bool
@@ -284,7 +296,15 @@ func (t *turn) run(ctx context.Context) Reply {
 		}
 		return t.company(ctx, firstMatch)
 	case "delegate_task":
+		if boardAddress(t.arg("to")) {
+			return t.board(ctx)
+		}
 		return t.company(ctx, addressed)
+	case "read_board":
+		// A project or a post id names its company; the board does not.
+		if t.arg("project") == "" && t.arg("post") == "" {
+			return t.board(ctx)
+		}
 	}
 	return t.company(ctx, firstMatch)
 }
@@ -716,6 +736,28 @@ func (t *turn) publicArgs() object {
 		out[k] = value
 	}
 	return out
+}
+
+// boardAddress is the address of the company board.
+func boardAddress(to string) bool { return strings.EqualFold(strings.TrimSpace(to), "board") }
+
+// board runs a call on the board of the session's own company, or of the one
+// it names. Outside a company mm never guesses which, not even the only one:
+// what a personal session writes would be read by colleagues.
+func (t *turn) board(ctx context.Context) Reply {
+	if t.arg("company") == "" && !slices.Contains(t.v.companies, t.me.Company) {
+		if len(t.v.companies) == 0 {
+			return t.company(ctx, firstMatch) // no_company
+		}
+		return toolError("ambiguous_company", "This session belongs to no company; pass company with one of: "+strings.Join(t.v.companies, ", ")+".", object{"field": "company", "candidates": t.v.companies})
+	}
+	r := t.company(ctx, firstMatch)
+	// A server older than the board looks for a session with that name.
+	var miss struct{ Error struct{ Code, Field string } }
+	if _ = json.Unmarshal([]byte(replyText(r)), &miss); miss.Error.Code == "not_found" && miss.Error.Field == "to" {
+		return toolError("unsupported_feature", "This company's server has no board yet; it needs an update.", object{"hint": "Use post_note for a project's board, or send_message to a person."})
+	}
+	return r
 }
 
 func (t *turn) company(ctx context.Context, how strategy) Reply {

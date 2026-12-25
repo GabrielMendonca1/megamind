@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
@@ -25,7 +26,12 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 		return omniError(e, "rate_limited")
 	}
 	if !omniChatIsMultipart(e) {
-		return omniError(e, "invalid_request")
+		// JSON goes only to the board: a person's post or reply.
+		raw, err := io.ReadAll(e.Request.Body)
+		if err != nil {
+			return omniError(e, "invalid_request")
+		}
+		return boardSendRoute(e, user, device, raw, nil)
 	}
 	defer func() {
 		if e.Request.MultipartForm != nil {
@@ -51,6 +57,9 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 	attachments, f := omniChatUploads(headers)
 	if f != nil {
 		return omniWriteError(e, f)
+	}
+	if boardAddress(omniArgString(args, "to")) {
+		return boardSendRoute(e, user, device, []byte(raw), attachments)
 	}
 	if args["v7"] == nil && args["body"] == "" {
 		names := make([]string, 0, len(attachments))
@@ -102,7 +111,17 @@ func omniDirectAttachmentRoute(kind string) func(*core.RequestEvent) error {
 		if !omniRecordID.MatchString(id) {
 			return omniError(e, "invalid_request")
 		}
-		r, err := itemFindKind(e.App, id, kind)
+		r, err := itemFindKind(e.App, id, kind, itemNote)
+		if err == nil && r.GetString("place") == boardPlace {
+			// Files of the board: a task, a note or a reply, for who may see it.
+			if !boardSees(e.App, r, user.Id) {
+				return omniError(e, "not_found")
+			}
+			return omniServeAttachment(e, r)
+		}
+		if err == nil && r.GetString("kind") != kind {
+			err = errItemNotFound
+		}
 		if err != nil || r.GetString("place") != "" {
 			return omniError(e, "not_found")
 		}

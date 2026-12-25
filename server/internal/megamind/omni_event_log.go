@@ -256,7 +256,7 @@ func (v *omniEventViewer) post(id string) bool {
 		return ok
 	}
 	m, err := itemFind(v.app, id)
-	ok := err == nil && (m.GetString("place") == "" || omniChatMessageVisible(v.app, m, v.user))
+	ok := err == nil && (m.GetString("place") == "" || m.GetString("place") == boardPlace && boardIs(m) && boardSees(v.app, m, v.user) || omniChatMessageVisible(v.app, m, v.user))
 	v.items[id] = ok
 	return ok
 }

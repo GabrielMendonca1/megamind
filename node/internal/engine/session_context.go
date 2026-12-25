@@ -385,6 +385,9 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 	if len(hub.board) > 0 {
 		lines = append(lines, "Board: "+clipChars(strings.Join(hub.board, "; "), 125))
 	}
+	if hub.openTasks > 0 {
+		lines = append(lines, "Company board: "+strconv.Itoa(hub.openTasks)+" open (read_board)")
+	}
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	if e.sessions.all[id] != s {
@@ -429,6 +432,7 @@ func collision(label, note, branch string, busy bool) string {
 type deltaPeer struct{ id, label, note, branch, status string }
 type sessionHubDelta struct {
 	unread        int
+	openTasks     int // on the company board
 	titles, board []string
 	peers         []deltaPeer
 }
@@ -455,6 +459,10 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		inbox, _ := data["inbox"].(map[string]any)
 		if n, ok := inbox["unread"].(float64); ok && n >= 0 && n < 1e9 {
 			out.unread = int(n)
+		}
+		board, _ := data["board"].(map[string]any)
+		if n, ok := board["open"].(float64); ok && n > 0 && n < 1e9 {
+			out.openTasks = int(n)
 		}
 		for _, item := range objects(inbox["asks_for_me"]) {
 			if p := stringField(item, "project"); p != "" && p != s.project {

@@ -156,7 +156,7 @@ func kindIsPerson(r *core.Record) bool {
 // session; an unread older answer of the same ask is superseded.
 func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.Time) error {
 	asker := ask.GetString("from_session")
-	if by.quiet || asker == "" || itemDataBool(ask, "browser_origin") {
+	if by.quiet || asker == "" || itemDataBool(ask, "browser_origin") || !boardAnswers(tx, ask, by) {
 		return nil // asked from the App: it reads /me/requests
 	}
 	if _, err := tx.DB().NewQuery(`UPDATE receipts SET read_at = {:now} WHERE read_at = '' AND item IN
@@ -286,6 +286,9 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 	status := omniArgString(args, "status")
 	result := omniArgString(args, "result")
 	end := sessionEndOf(args["session_end"])
+	if r, err := itemFindKind(s.app, omniArgString(args, "id"), itemAsk); err == nil && r.GetString("place") == boardPlace {
+		return boardToolUpdate(s, agent, r.Id, status, result)
+	}
 	var request *core.Record
 	var failure *omniFailure
 	// One transaction: two sessions of the same destination must not both
@@ -454,7 +457,7 @@ func omniUserRequestsList(e *core.RequestEvent) error {
 			params["cursor_id"] = id
 		}
 	}
-	records, err := e.App.FindRecordsByFilter(omniItems, "("+filter+") && kind = 'ask'", "-created,-id", limit+1, 0, params)
+	records, err := e.App.FindRecordsByFilter(omniItems, "("+filter+") && kind = 'ask' && place = ''", "-created,-id", limit+1, 0, params)
 	if err != nil {
 		return omniError(e, "upstream_unavailable")
 	}
@@ -490,7 +493,19 @@ func omniUserRequestTransition(tx core.App, r *core.Record, status, result strin
 			return omniFail("unauthenticated")
 		}
 	}
-	if r.GetString("to_person") != current.Id || isSessionTask(r) {
+	if r.GetString("place") == boardPlace {
+		return boardPersonUpdate(tx, r, status, result, current, device)
+	}
+	if isSessionTask(r) {
+		return omniFail("forbidden") // only its session and its mm answer it
+	}
+	if status == "cancelled" {
+		if r.GetString("from_person") != current.Id {
+			return omniFail("forbidden")
+		}
+		return omniRequestCancel(tx, r, result, omniRequestHandler{user: current, via: via, senderOwner: current.Id, senderVia: omniSenderVia(device)})
+	}
+	if r.GetString("to_person") != current.Id {
 		return omniFail("forbidden")
 	}
 	// A person accepting in the app agrees to the work; one of their sessions
@@ -518,7 +533,7 @@ func omniUserRequestReply(e *core.RequestEvent) error {
 		Status string `json:"status"`
 		Result string `json:"result"`
 	}
-	if err := omniDecode(e, &input); err != nil || !slices.Contains([]string{"accepted", "declined", "in_progress", "done", "failed"}, input.Status) || !omniArgResult(input.Result) {
+	if err := omniDecode(e, &input); err != nil || !slices.Contains([]string{"accepted", "declined", "in_progress", "done", "failed", "cancelled"}, input.Status) || !omniArgResult(input.Result) {
 		return omniError(e, "invalid_request")
 	}
 	var request *core.Record
@@ -544,7 +559,10 @@ func omniUserRequestReply(e *core.RequestEvent) error {
 			return failure
 		}
 		request = r
-		return nil
+		if r.GetString("place") == boardPlace && failure == nil {
+			request, err = itemFind(tx, r.Id) // taken by an update of its own
+		}
+		return err
 	})
 	if err != nil {
 		return omniDBError(e, err)
@@ -553,5 +571,13 @@ func omniUserRequestReply(e *core.RequestEvent) error {
 		return omniWriteError(e, failure)
 	}
 	// Replies on this route do not produce the tool-only handoff side effect.
-	return e.JSON(http.StatusOK, omniUserRequestItem(e.App, request, user.Id))
+	item := omniUserRequestItem(e.App, request, user.Id)
+	if request.GetString("place") == boardPlace {
+		view, err := boardThread(e.App, request, user.Id)
+		if err != nil {
+			return omniError(e, "upstream_unavailable")
+		}
+		item["post"] = view["post"]
+	}
+	return e.JSON(http.StatusOK, item)
 }

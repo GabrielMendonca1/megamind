@@ -20,7 +20,7 @@ import (
 
 // Names under /api/ that are the server's own.
 // The last ones start an address in the tools of an agent.
-const reservedSlugs = " www api app id personal none custom me health companies invites hubs pessoal session direct request chat actor device dm "
+const reservedSlugs = " www api app id personal none custom me health companies invites hubs pessoal session direct request chat actor device dm board "
 
 // companyPath is the company a request is for, or "". Its API and MCP are
 // under /api/<slug>/, its page at /companies/<slug>/devices, and the OAuth

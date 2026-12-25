@@ -126,7 +126,7 @@ func init() {
 		"wait_for":         {in: func(a map[string]any) map[string]any { return a }, run: omniV8Await, follow: omniV8AwaitFollow, waits: "timeout_s"},
 		"search_workspace": {in: omniMCPProject, run: omniV8Search},
 		"list_projects":    {in: omniMCPProject, run: omniMCPListProjects},
-		"read_board":       {in: omniMCPTaskOp("board"), run: omniV8Task},
+		"read_board":       {in: omniMCPTaskOp("board"), run: boardToolRead},
 		"send_message":     {in: omniMCPSendArgs, run: omniV8Send},
 		"reply_request":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8Reply},
 		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate, follow: omniV8DelegateFollow, waits: "wait_s"},
@@ -420,7 +420,7 @@ func omniMCPInstructionText(app core.App, listed map[string]bool) string {
 		parts = append(parts, "Start with get_status.")
 	}
 	if listed["send_message"] {
-		parts = append(parts, "Address a session id or label, @person or #channel with send_message.")
+		parts = append(parts, "Address a session id or label, @person, #channel or board (the company board; see read_board) with send_message.")
 	}
 	if listed["read_inbox"] {
 		parts = append(parts, "read_inbox returns what was sent to you; pass its cursor back to mark the page delivered.")
@@ -447,10 +447,11 @@ var omniMCPChecks = map[string]struct {
 }{
 	"project":                {omniArgID, "project id (letters, digits, - and _; max 64)"},
 	"session":                {v8ArgSession, "session id, 6+ hex prefix or label"},
-	"to":                     {omniArgAddress6, "session id, 6+ hex prefix or label, @person or #channel"},
+	"to":                     {omniArgAddress6, "session id, 6+ hex prefix or label, @person, #channel or board"},
 	"with":                   {omniArgAddress6, "@person, #channel or session"},
 	"body":                   {omniArgBody, "text, 1 to 8192 bytes"},
 	"reply_to":               {omniArgRecordID, "15-character message id"},
+	"post":                   {omniArgRecordID, "15-character post id"},
 	"cursor":                 {omniArgCursor, "cursor from the previous read_inbox"},
 	"id":                     {omniArgRecordID, "15-character id"},
 	"result":                 {omniArgResult, "text up to 8192 bytes"},
@@ -470,7 +471,7 @@ var omniMCPChecks = map[string]struct {
 	"since":                  {omniArgChatSince, "message id or RFC3339 time"},
 	"goal":                   {spaceWorkText(spaceWorkGoalRunes), "text up to 280 characters"},
 	"tasks":                  {spaceWorkTasks, "up to 10 {title, state}"},
-	"delegate_task.to":       {omniAll(omniText(1, 200), omniStringIs(omniNote)), "session, @person or project:<id>"},
+	"delegate_task.to":       {omniAll(omniText(1, 200), omniStringIs(omniNote)), "session, @person, project:<id> or board"},
 	"start_session.branch":   {omniValidWorktreeBranch, "safe git branch name (no .., no leading dot, no .lock)"},
 	"search_workspace.query": {v8ArgQuery, "text, 2 to 200 characters"},
 }

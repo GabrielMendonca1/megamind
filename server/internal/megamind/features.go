@@ -7,7 +7,7 @@ import (
 func omniFeatures(app core.App) []string {
 	// The one routing is eligible-first and takes personal panes: what the
 	// v7 flags advertised is now always true.
-	features := append(append([]string{}, omniCommsFeatures...), "inbox_cursor", "inbox_eligible_only", "hidden_sessions")
+	features := append(append([]string{}, omniCommsFeatures...), "inbox_cursor", "inbox_eligible_only", "hidden_sessions", companyBoardFeature)
 	if spaceSessionsEnabled(app) {
 		features = append(features, spaceSessionsFeature)
 	}
