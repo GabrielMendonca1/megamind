@@ -34,8 +34,10 @@ func omniRehome(app core.App, owner string, now time.Time) {
 		ID      string `db:"id"`
 		Session string `db:"session"`
 		Title   string `db:"title"`
+		Board   bool   `db:"board"`
 	}
-	err := app.DB().NewQuery(`SELECT m.id AS id, m.to_session AS session, m.title AS title FROM items m JOIN mm_agents d ON d.session_id = m.to_session
+	err := app.DB().NewQuery(`SELECT m.id AS id, m.to_session AS session, m.title AS title,
+ EXISTS (SELECT 1 FROM items post WHERE post.id = m.reply_to AND post.place = 'board') AS board FROM items m JOIN mm_agents d ON d.session_id = m.to_session
  WHERE m.kind IN ('message','ask') AND m.place = '' AND ` + itemUnreadSQL("m") + ` AND m.expires_at > {:now} AND json_extract(m.data, '$.steer_mode') IS NULL AND json_extract(m.data, '$.board') IS NULL
   AND (m.kind != 'ask' OR m.state IN ('open','accepted')) AND d.harness != 'desktop'
   AND (CASE WHEN json_extract(m.data, '$.update') IS NOT NULL THEN m.created > {:recent} AND d.last_seen < {:cutoff} AND d.harness != 'mcp'
@@ -74,8 +76,8 @@ func omniRehome(app core.App, owner string, now time.Time) {
 			}
 			continue
 		}
-		if opened[r.Session] {
-			continue
+		if r.Board || opened[r.Session] {
+			continue // what is on the board opens no session: it is read there
 		}
 		opened[r.Session] = true
 		dead, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": r.Session})
@@ -228,9 +230,11 @@ func omniExpire(app core.App) {
 		app.Logger().Warn("omni expiry delete failed", "collection", omniItems, "error", err)
 	}
 	// An ask keeps its history and state; its files go with its deadline. Those
-	// of the board stay while the task does, or while the thread moves.
+	// of the board, of a post or of its thread, stay while the task does, or
+	// while the thread moves.
 	var asks []*core.Record
-	if err := app.RecordQuery(omniItems).Where(dbx.NewExp(`json_array_length(attachments) > 0 AND CASE WHEN place = 'board' THEN state NOT IN ('open','accepted','in_progress') AND updated <= {:cutoff}
+	if err := app.RecordQuery(omniItems).Where(dbx.NewExp(`kind IN ('ask','note') AND json_array_length(attachments) > 0 AND CASE WHEN place = 'board' THEN NOT EXISTS (
+   SELECT 1 FROM items post WHERE post.id = COALESCE(NULLIF(items.thread, ''), items.id) AND (post.state IN ('open','accepted','in_progress') OR post.updated > {:cutoff}))
   ELSE kind = 'ask' AND ((expires_at <= {:now} AND state NOT IN ('open','accepted')) OR created <= {:cutoff}) END`, p)).Limit(int64(omniChatExpireBatch)).All(&asks); err == nil {
 		for _, r := range asks {
 			r.Set("attachments", nil)

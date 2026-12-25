@@ -1057,6 +1057,57 @@ func TestBoardReplyIsFromItsAuthor(t *testing.T) {
 	require.Equal(t, []any{"agent", "bob", "Bob at work", bobs}, []any{items[0]["author_kind"], items[0]["author_name"], items[0]["author_label"], items[0]["author_session"]})
 }
 
+// The files of a thread live as long as those of its post.
+func TestBoardThreadFiles(t *testing.T) {
+	f := newBoard(t)
+	id := f.task(f.ana, "with a log", "")
+	upload := f.multipart(t, "/api/omni/send", f.bob, map[string]string{"args": `{"to":"board","body":"the log","reply_to":"` + id + `"}`},
+		[]omniUploadFile{{field: "attachments", name: "a.txt", mime: "text/plain", data: []byte("hello")}})
+	entry := omniJSON(t, upload, 200)["id"].(string)
+	old := boardDate(15 * 24 * time.Hour)
+	expect := func(status int, why string) {
+		t.Helper()
+		megamind.OmniExpireForTest(f.app)
+		require.Equal(t, status, f.request("GET", "/api/omni/messages/"+entry+"/attachments/a.txt", f.ana, nil).Code, why)
+	}
+	f.exec("UPDATE items SET created = {:at}, updated = {:at}", dbx.Params{"at": old})
+	expect(200, "the task is open")
+	omniJSON(t, f.answer(f.ana, id, "done", "ok"), 200)
+	expect(200, "it just ended")
+	f.exec("UPDATE items SET updated = {:at} WHERE id = {:id}", dbx.Params{"at": old, "id": id})
+	expect(404, "14 days after its end")
+	require.Len(t, f.thread(f.ana, id), 1, "the words stay")
+}
+
+// by itself in the project gets it.
+func TestBoardAnswerOpensNoSession(t *testing.T) {
+	f := newBoard(t)
+	poster := f.session(f.ana, "Ana posts", "mainframe")
+	omniHello(t, f.omniTestAPI, f.ana, map[string]any{"session_id": uuid.NewString(), "label": "Ana desktop", "harness": "desktop", "features": []string{"inbox_open_v2"}, "mapped_projects": []string{"mainframe"}})
+	bobs := f.session(f.bob, "Bob at work", "mainframe")
+	delegate := func(to, title string) string {
+		return f.tool(t, f.ana, "delegate_task", map[string]any{"session_id": poster, "to": to, "title": title, "body": "x", "project": "mainframe"})["id"].(string)
+	}
+	post, ask := delegate("board", "Review"), delegate(bobs, "Direct")
+	f.exec("UPDATE mm_agents SET closed = 1, last_seen = {:at} WHERE session_id = {:s}", dbx.Params{"at": boardDate(2 * time.Hour), "s": poster})
+	opens := func() (n int) {
+		megamind.OmniRehomeForTest(f.app)
+		require.NoError(t, f.app.DB().NewQuery("SELECT count(*) FROM mm_device_commands").Row(&n))
+		return n
+	}
+	f.post(f.bob, map[string]any{"body": "almost", "reply_to": post})
+	require.Zero(t, opens())
+	omniJSON(t, f.answer(f.bob, post, "done", "PR 7"), 200)
+	require.Zero(t, opens())
+	heir := f.session(f.ana, "Ana again", "mainframe")
+	opens()
+	require.Contains(t, f.news(f.ana, heir), "PR 7")
+	// The answer to an ask given to a session still opens one.
+	f.silent(heir, 2*time.Hour)
+	f.reply(f.bob, bobs, ask, "done", "ok")
+	require.Equal(t, 1, opens())
+}
+
 // goes to who opened it.
 func TestBoardOffersNotToASessionWithATask(t *testing.T) {
 	c := newTaskCase(t)
