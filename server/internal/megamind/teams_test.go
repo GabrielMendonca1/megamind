@@ -507,6 +507,10 @@ func TestTeamsPrivateProjectChange(t *testing.T) {
 	require.Contains(t, again, `name="was" value="mainframe"`)
 	require.Equal(t, "", c.text("SELECT project || memory FROM teams"))
 
+	form.Del("was")
+	require.NotContains(t, c.page(c.token, form).Body.String(), "an older private fact")
+	form.Set("was", "mainframe")
+
 	// Removed in another tab, the old form does not bring it back.
 	c.submit(t, url.Values{"action": {"remove"}, "name": {"secret"}})
 	gone := c.page(c.token, form).Body.String()

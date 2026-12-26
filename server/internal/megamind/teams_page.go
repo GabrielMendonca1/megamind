@@ -265,7 +265,9 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 			case "message":
 				row.Message = form.Get("body")
 			case "save":
-				row.Edit.retry(form)
+				if form.Has("was") { // else nobody knows how old it is
+					row.Edit.retry(form)
+				}
 			}
 		}
 		v.Teams = append(v.Teams, row)
