@@ -750,3 +750,41 @@ func TestTeamsScheduleWhenClocksGoBack(t *testing.T) {
 	require.Equal(t, "1", posted("2027-11-07T06:10:20Z"), "the server was down at the first 1:30")
 	require.Equal(t, "1", posted("2027-11-07T06:30:20Z"), "caught up already")
 }
+
+// The longest job and task there may be, in a company with many teams: what a
+// person wrote during the work, or during a review with long findings, stays.
+func TestTeamKeepsWhatPeopleWrote(t *testing.T) {
+	line := "- The shop's prices are in cents; \"total\" takes per cent, not a fraction. Check: python3 -m unittest\n"
+	for _, review := range []bool{false, true} {
+		c := newTeamCase(t)
+		for _, name := range strings.Split("abcdefghijkl", "") {
+			c.team("team-"+name, "job", strings.Repeat("Looks after one part of the company. ", 6))
+		}
+		reviewer := ""
+		if review {
+			reviewer = teamReviewer
+		}
+		c.team("fixers", "job", strings.TrimSpace(strings.Repeat(line, 39)), "reviewer", reviewer)
+		task := c.message("fixers", strings.TrimSpace(strings.Repeat(line, 62)))
+		run := c.one("fixers", "work")
+		if review {
+			c.reports(run, "done", teamReport)
+			run = c.one("fixers", "review")
+		}
+		long, next := strings.Repeat("It is right. ", 200), "Thanks" // one that is cut in its middle
+		if review {
+			long, next = "", strings.Repeat("n", 1850) // a short one before one that nearly fills the room
+		}
+		require.Equal(t, 200, c.request("POST", "/api/omni/send", c.credential, map[string]any{"to": "board", "reply_to": task, "body": "Do not touch the discount. " + long + "Only the tests."}).Code)
+		require.Equal(t, 200, c.request("POST", "/api/omni/send", c.credential, map[string]any{"to": "board", "reply_to": task, "body": next}).Code)
+		if review {
+			c.reports(run, "failed", strings.Repeat(line, 55))
+		} else {
+			c.reports(run, "done", teamReport+strings.Repeat(" The tests pass.", 120))
+		}
+		prompt := c.one("fixers", "work").args["prompt"].(string)
+		require.Contains(t, prompt, "Do not touch the discount")
+		require.Contains(t, prompt, "Only the tests.")
+		require.Equal(t, 1, strings.Count(prompt, "Do not touch the discount"))
+	}
+}

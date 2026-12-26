@@ -709,3 +709,25 @@ func TestTeamsFeatureNeedsTheAgent(t *testing.T) {
 		t.Fatal("teams without an Agent")
 	}
 }
+
+// A command may name by its id only a commit the person is shown.
+func TestTeamApprovalNamesACommit(t *testing.T) {
+	c := newTeamFix(t)
+	c.sh(c.repo, "git checkout -q -b team/other/abc && echo THEIRS > b.txt && git add . && git -c user.name=o -c user.email=o@x commit -qm theirs && git checkout -q -")
+	theirs, base := c.sh(c.repo, "git rev-parse team/other/abc"), c.sh(c.repo, "git rev-parse HEAD")
+	c.begin("command1", nil)
+	for _, command := range []string{"git push origin " + theirs + ":main", "git push origin " + theirs[:7] + ":main", "git push origin " + theirs[:4] + ":main", "git push origin v1-2-g" + strings.ToUpper(theirs[:12]) + ":main"} {
+		var refused *TeamError
+		if _, err := c.e.TeamApproval(context.Background(), "command1", "Go", "it is right", command); !errors.As(err, &refused) || refused.Code != "commit_not_shown" {
+			t.Fatalf("%s: %v", command, err)
+		}
+	}
+	for _, command := range []string{"git push origin HEAD:main", "git log " + base, "curl localhost:8080/face/2026", "echo deadbeef1234"} {
+		if id := actUnseenCommit(context.Background(), c.repo, command, base); id != "" {
+			t.Fatalf("%s: refused for %s", command, id)
+		}
+	}
+	if id := actUnseenCommit(context.Background(), c.repo, "git push origin "+theirs+":main", theirs); id != "" {
+		t.Fatal("refused a commit that is shown")
+	}
+}

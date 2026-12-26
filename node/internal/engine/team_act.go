@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -252,7 +253,7 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 		}
 		if len(kept) > 0 {
 			var out teamActOutput
-			fmt.Fprintf(&out, "[Megamind: in the project's folder these branches stay as they were, because they are checked out there or have other commits: %s]\n%s", strings.Join(kept, ", "), r.Output)
+			fmt.Fprintf(&out, "[Megamind: in the project's folder these branches stay as they were, because they are checked out there, have other commits or differ only in case from another: %s]\n%s", strings.Join(kept, ", "), r.Output)
 			r.Output = out.String()
 			r.unsaved = !e.saveTeamAct(r)
 		}
@@ -305,7 +306,7 @@ func initTeamActRepo(ctx context.Context, folder, dir string) error {
 	if !filepath.IsAbs(common) || strings.ContainsAny(common, "\r\n") {
 		return errors.New("invalid Git directory")
 	}
-	if _, err := gitInProject(ctx, dir, "-c", "core.hooksPath="+os.DevNull, "init", "--template=", "--object-format="+format); err != nil {
+	if _, err := gitInProject(ctx, dir, "-c", "core.hooksPath="+os.DevNull, "-c", "init.defaultRefFormat=files", "init", "--template=", "--object-format="+format); err != nil {
 		return err
 	}
 	dot := filepath.Join(dir, ".git")
@@ -320,17 +321,96 @@ func initTeamActRepo(ctx context.Context, folder, dir string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// Keep the person's remotes and hooks, but never check out into their folder.
+	// Keep the person's settings, remotes and hooks, but never check out into their folder.
 	path := filepath.Join(dot, "config")
 	config, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	config = fmt.Appendf(config, "\n[include]\n\tpath = %q\n[core]\n\tbare = false\n\tworktree = ..\n", filepath.Join(common, "config"))
+	settings, err := actSettings(ctx, folder, dir)
+	if err != nil {
+		return err
+	}
+	config = append(append(config, '\n'), settings...)
+	config = fmt.Appendf(config, "[core]\n\tbare = false\n\tworktree = ..\n")
 	if _, err := gitInProject(ctx, folder, "config", "--get", "core.hooksPath"); err != nil {
 		config = fmt.Appendf(config, "\thooksPath = %q\n", filepath.Join(common, "hooks"))
 	}
+	// Git LFS keeps its files beside the repository, not among the objects.
+	set, _ := gitInProject(ctx, folder, "config", "--get", "lfs.storage")
+	storage := cmp.Or(strings.TrimSpace(string(set)), "lfs")
+	if !filepath.IsAbs(storage) {
+		storage = filepath.Join(common, storage)
+	}
+	config = fmt.Appendf(config, "[lfs]\n\tstorage = %q\n", storage)
 	return os.WriteFile(path, config, 0o600)
+}
+
+type gitSetting struct{ scope, origin, key, value string }
+
+func gitSettings(ctx context.Context, dir string, git ...string) (out []gitSetting, err error) {
+	list, err := gitInProject(ctx, dir, append(git, "config", "--list", "--includes", "--show-scope", "--show-origin", "--null")...)
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Split(string(list), "\x00")
+	for i := 0; i+2 < len(fields); i += 3 {
+		key, value, ok := strings.Cut(fields[i+2], "\n")
+		if !ok {
+			value = "true" // a name alone
+		}
+		out = append(out, gitSetting{fields[i], fields[i+1], key, value})
+	}
+	return out, nil
+}
+
+// actSettings are, as Git resolved them in the project's folder, the settings
+// Git would not find by itself in dir: the project's and the worktree's own, and
+// the person's that an includeIf takes because of the folder or the branch.
+func actSettings(ctx context.Context, folder, dir string) ([]byte, error) {
+	there, err := gitSettings(ctx, folder)
+	if err != nil {
+		return nil, err
+	}
+	// Those the person has in any folder: read as if there were no repository.
+	here, err := gitSettings(ctx, dir, "--git-dir="+filepath.Join(dir, "none"))
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	quote := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+	add := func(key, value string) {
+		section, name := key[:strings.Index(key, ".")], key[strings.LastIndex(key, ".")+1:]
+		switch {
+		case section == "include" || section == "includeif" || section == "extensions":
+			return
+		case section == "core" && slices.Contains([]string{"bare", "worktree", "repositoryformatversion", "sparsecheckout", "sparsecheckoutcone"}, name):
+			return
+		}
+		if len(key) > len(section)+len(name)+1 {
+			section += ` "` + quote.Replace(key[len(section)+1:len(key)-len(name)-1]) + `"`
+		}
+		out = fmt.Appendf(out, "[%s]\n\t%s = \"%s\"\n", section, name, quote.Replace(value))
+	}
+	again := map[string]bool{} // an includeIf sets it: all its values, in the person's order
+	for i, s := range there {
+		if s.scope != "local" && s.scope != "worktree" && !again[s.key] {
+			if s.scope == "command" || slices.ContainsFunc(here, func(h gitSetting) bool { return h.origin == s.origin }) {
+				continue
+			}
+			again[s.key] = true
+			if strings.HasPrefix(s.key, "credential.") && strings.HasSuffix(s.key, ".helper") {
+				add(s.key, "") // Git asks every helper; this forgets those it read before
+			}
+			for _, earlier := range there[:i] {
+				if earlier.key == s.key {
+					add(s.key, earlier.value)
+				}
+			}
+		}
+		add(s.key, s.value)
+	}
+	return out, nil
 }
 
 func checkoutTeamAct(ctx context.Context, folder, dir string, a TeamAct) (map[string]actRef, error) {
@@ -346,12 +426,15 @@ func checkoutTeamAct(ctx context.Context, folder, dir string, a TeamAct) (map[st
 	if a.Branch != "" {
 		refs["refs/heads/"+a.Branch] = actRef{id: a.Commit}
 	}
-	var updates strings.Builder
+	// In one file: as files of their own, two names that differ only in case are one on a Mac.
+	var packed strings.Builder
 	for name, ref := range refs {
-		fmt.Fprintf(&updates, "create %s %s\n", name, ref.id)
+		fmt.Fprintf(&packed, "%s %s\n", ref.id, name)
 	}
-	if err := actGitInput(ctx, dir, updates.String(), "update-ref", "--stdin"); err != nil {
-		return nil, err
+	if packed.Len() > 0 {
+		if err := os.WriteFile(filepath.Join(dir, ".git/packed-refs"), []byte(packed.String()), 0o600); err != nil {
+			return nil, err
+		}
 	}
 	// Neither checkout nor the clean-tree check may invoke a filter named
 	// by the approved revision.
@@ -412,7 +495,7 @@ func teamActRefs(ctx context.Context, dir string) (map[string]actRef, error) {
 }
 
 // syncTeamActRefs brings what the command changed to the project, and names the
-// local branches it could not move there.
+// branches and tags it could not bring there.
 func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]actRef) (kept []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -424,18 +507,41 @@ func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]
 		return actGitInput(ctx, folder, specs, "fetch", "--stdin", "--no-tags", "--no-prune",
 			"--show-forced-updates", "--no-recurse-submodules", "--no-write-fetch-head", dir)
 	}
+	// Where names that differ only in case are one file, Git would move the other one.
+	names := map[string]map[string]bool{}
+	if fold, _ := gitInProject(ctx, folder, "config", "--type=bool", "--get", "core.ignorecase"); strings.TrimSpace(string(fold)) == "true" {
+		now, err := teamActRefs(ctx, folder)
+		if err != nil {
+			return nil, err
+		}
+		for _, refs := range []map[string]actRef{before, after, now} {
+			for name := range refs {
+				low := strings.ToLower(name)
+				if names[low] == nil {
+					names[low] = map[string]bool{}
+				}
+				names[low][name] = true
+			}
+		}
+	}
 	// Don't restore untouched refs that moved in the project during the act.
 	var specs strings.Builder
 	for name, ref := range after {
 		old := before[name]
+		if len(names[strings.ToLower(name)]) > 1 {
+			if old.id != ref.id && !strings.HasPrefix(name, "refs/remotes/") {
+				kept = append(kept, name)
+			}
+			continue
+		}
 		// Fetch follows symbolic refs and only checks fast-forwards between commits.
 		tracking := strings.HasPrefix(name, "refs/remotes/") && ref.directCommit && (old.id == "" || old.directCommit)
 		newTag := strings.HasPrefix(name, "refs/tags/") && old.id == ""
 		if old.id != ref.id && (tracking || newTag) {
 			fmt.Fprintf(&specs, "%s:%s\n", name, name)
 		}
-		if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok && old.id != ref.id && fetch(name+":"+name+"\n") != nil {
-			kept = append(kept, branch)
+		if strings.HasPrefix(name, "refs/heads/") && old.id != ref.id && fetch(name+":"+name+"\n") != nil {
+			kept = append(kept, name)
 		}
 	}
 	if specs.Len() > 0 {
@@ -444,7 +550,10 @@ func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]
 	if len(kept) > 0 {
 		// Git also refuses a branch that is there already.
 		if now, nowErr := teamActRefs(ctx, folder); nowErr == nil {
-			kept = slices.DeleteFunc(kept, func(b string) bool { return now["refs/heads/"+b].id == after["refs/heads/"+b].id })
+			kept = slices.DeleteFunc(kept, func(name string) bool { return now[name].id == after[name].id })
+		}
+		for i := range kept {
+			kept[i] = strings.TrimPrefix(kept[i], "refs/heads/")
 		}
 		slices.Sort(kept)
 	}

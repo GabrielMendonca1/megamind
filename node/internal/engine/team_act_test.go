@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -573,5 +574,68 @@ func TestTeamActMergedMeanwhile(t *testing.T) {
 	c.post("started")
 	if out := c.post("done")["output"].(string); strings.Contains(out, "stay as they were") || git("rev-parse", "main") != approved {
 		t.Fatal(out)
+	}
+}
+
+// Setups a person may have, which must work as in the project's own folder.
+func TestTeamActSetups(t *testing.T) {
+	run := func(name, prepare, command, want string) {
+		t.Run(name, func(t *testing.T) {
+			c := newActCase(t)
+			repo, git := c.project()
+			git("commit", "--allow-empty", "-m", "one")
+			prep := exec.Command("sh", "-ec", prepare)
+			prep.Dir = repo
+			if out, err := prep.CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			c.start(approvedAct("web", git("rev-parse", "HEAD"), command), "")
+			c.post("started")
+			if got := c.post("done")["output"]; strings.TrimSpace(fmt.Sprint(got)) != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		})
+	}
+	run("includeIf", `printf '[includeIf "gitdir:%s/"]\n\tpath = work.inc\n' "$(pwd -P)" >> $HOME/.gitconfig
+printf '[user]\n\temail = me@work\n\tname = Work\n[core]\n\tsshCommand = ssh -i work_key\n' > $HOME/work.inc
+git config --unset user.email`,
+		`echo "$(git config user.email), $(git config user.name), $(git config core.sshCommand)"`, "me@work, Test, ssh -i work_key")
+	run("include of the project", `printf '[user]\n\temail = first@x\n' > .git/more; printf '[include]\n\tpath = more\n[user]\n\temail = last@x\n' >> .git/config`,
+		`git config user.email`, "last@x")
+	run("branches that differ in case", `c=$(git rev-parse HEAD); printf "$c refs/heads/Fix\n$c refs/heads/fix\n$c refs/heads/main\n" > .git/packed-refs; rm -rf .git/refs/heads/*`,
+		`git for-each-ref --format='%(refname:short)' refs/heads | wc -l | tr -d ' '`, "3")
+	run("what is set after the includeIf", `printf '[user]\n\temail = work@x\n' > $HOME/work.inc
+printf '[includeIf "gitdir:%s/"]\n\tpath = work.inc\n[user]\n\temail = last@x\n' "$(pwd -P)" >> $HOME/.gitconfig; git config --unset user.email`,
+		`git config user.email`, "last@x")
+	run("a login for this folder", `printf '[credential]\n\thelper = work\n' > $HOME/work.inc
+printf '[credential]\n\thelper = first\n[includeIf "onbranch:main"]\n\tpath = work.inc\n[credential]\n\thelper = last\n[init]\n\tdefaultBranch = main\n' >> $HOME/.gitconfig`,
+		`git config --get-all credential.helper | awk '!NF { out = ""; next } $0 != "osxkeychain" { out = out $0 " " } END { print out }'`, "first work last")
+	run("settings of the worktree, once each", `git config extensions.worktreeConfig true; git config --worktree core.sshCommand 'ssh -i "work key"'; git config --add remote.origin.push HEAD`,
+		`echo "$(git config core.sshCommand), $(git config --get-all remote.origin.push | wc -l | tr -d ' ')"`, `ssh -i "work key", 1`)
+	run("lfs storage", `true`, `case "$(git config lfs.storage)" in */.git/lfs) echo project;; esac`, "project")
+}
+
+// On a Mac refs/heads/Fix and refs/heads/fix are one file: bringing one back
+// would move the other, which may be checked out.
+func TestTeamActSyncCase(t *testing.T) {
+	c := newActCase(t)
+	repo, git := c.project()
+	git("commit", "--allow-empty", "-m", "one")
+	id := git("rev-parse", "HEAD")
+	git("config", "core.ignorecase", "true")
+	git("checkout", "--detach")
+	git("branch", "-D", "main")
+	if err := os.WriteFile(filepath.Join(repo, ".git/packed-refs"), []byte(id+" refs/heads/Fix\n"+id+" refs/heads/fix\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("symbolic-ref", "HEAD", "refs/heads/Fix")
+	git("tag", "V1")
+	c.start(approvedAct("web", id, "git checkout -q fix && git commit -q --allow-empty -m two && git tag v1"), "")
+	c.post("started")
+	if out := fmt.Sprint(c.post("done")["output"]); !strings.Contains(out, "stay as they were") || !strings.Contains(out, "another: fix, refs/tags/v1]") {
+		t.Fatalf("not named: %q", out)
+	}
+	if git("rev-parse", "HEAD") != id {
+		t.Fatal("moved the branch that is checked out")
 	}
 }
