@@ -332,7 +332,7 @@ Everything here is additive. A client pinned to protocol `2025-03-26` (App 2.0.1
 
 **One permission rule (`omniCan`).** Session control (`open`, `close`, `speak`, `read_inbox` transcript, `attach`) is decided the same way for every client:
 - a `readonly` role never controls;
-- the target session must belong to the caller (`not_your_session` otherwise);
+- the target session must belong to the caller (`not_your_session` otherwise). With `OWNERS_READ_SESSIONS=1` an owner of the company may also read the transcript of another owner's session, unless it is hidden or in a project private to one person. The control item then carries the reader in `from_owner_id`, and who stops being an owner no longer reads what they asked for;
 - an OAuth client acts only within its operator grant (`scope_missing`);
 - a device credential acts as its owner unless `mm_devices.operator_off` is set. The owner sets it from a browser login with `PUT /devices/{id}/operator {"enabled": false}`, which answers `{id, operator}`. A device credential cannot call that route, and another person's device id is `not_found`.
 
