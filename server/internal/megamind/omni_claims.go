@@ -25,33 +25,14 @@ import (
 const omniClaimStaleAfter = 10 * time.Minute
 const omniClaimsPerCall = 20
 
-func omniValidAreas(v any) bool {
-	list, ok := v.([]any)
-	if !ok || len(list) == 0 || len(list) > omniClaimsPerCall {
-		return false
-	}
-	for _, item := range list {
-		s, ok := item.(string)
-		if !ok || omniNormArea(s) == "" {
-			return false
-		}
-	}
-	return true
-}
+var omniValidAreas = omniList(1, omniClaimsPerCall, omniStringIs(func(s string) bool { return omniNormArea(s) != "" }))
 
 // omniNormArea cleans one area or returns "" when it is not repo-relative.
 func omniNormArea(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "./")
-	if s == "" || len(s) > 400 || strings.HasPrefix(s, "/") || strings.Contains(s, "..") || omniWindowsAbsolute(s) || strings.Count(s, "#") > 1 {
-		return ""
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return ""
-		}
-	}
-	if strings.HasPrefix(s, "#") {
+	if s == "" || len(s) > 400 || strings.HasPrefix(s, "/") || strings.Contains(s, "..") || omniWindowsAbsolute(s) || strings.Count(s, "#") > 1 ||
+		strings.HasPrefix(s, "#") || strings.ContainsFunc(s, unicode.IsControl) {
 		return ""
 	}
 	return s

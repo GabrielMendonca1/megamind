@@ -150,9 +150,8 @@ func omniPersonProjectCandidates(app core.App, owner string, now time.Time) []st
 // omniProjectRequired is the failure of an item for a person without a
 // project: the sender names one of candidates (or "home").
 func omniProjectRequired(app core.App, owner string, now time.Time) *omniFailure {
-	f := omniFailHint("invalid_request", `A message or task for a person needs a project: pass project (one of candidates), or project "home" for work on the person's machine outside any project.`)
+	f := omniFailField("invalid_request", "project", "a project of the recipient, or home", `A message or task for a person needs a project: pass project (one of candidates), or project "home" for work on the person's machine outside any project.`)
 	f.Message = "project_required"
-	f.Field, f.Expected = "project", "a project of the recipient, or home"
 	f.Candidates = omniPersonProjectCandidates(app, owner, now)
 	f.Detail = map[string]any{"error": "project_required", "candidates": f.Candidates}
 	return f
@@ -179,11 +178,7 @@ func omniSpawnTitle(title string) string {
 	if title == "" {
 		return "Megamind"
 	}
-	title = "Megamind: " + title
-	if runes := []rune(title); len(runes) > 120 {
-		title = string(runes[:120])
-	}
-	return title
+	return omniTruncateRunes("Megamind: "+title, 120)
 }
 
 // omniDesktopMapsProject reports whether a desktop presence can open a

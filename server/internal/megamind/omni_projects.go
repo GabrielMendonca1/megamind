@@ -304,7 +304,7 @@ func omniProjectsSyncRoute(e *core.RequestEvent) error {
 		failure.Detail = "projects.json source unavailable" // never its address
 	case err != nil:
 		failure = omniFail("upstream_failure")
-		failure.Detail = string([]rune(err.Error())[:min(300, len([]rune(err.Error())))])
+		failure.Detail = omniTruncateRunes(err.Error(), 300)
 	default:
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok", "projects": count, "synced_at": omniStamp(time.Now())})
 	}

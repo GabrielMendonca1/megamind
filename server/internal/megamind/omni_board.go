@@ -78,14 +78,10 @@ func omniProjectCaller(s omniScope, a map[string]any) (*core.Record, string, *om
 		project = agent.GetString("project")
 	}
 	if project == "" {
-		f := omniFailHint("invalid_request", "Add project_id (this client has no session project).")
-		f.Field, f.Expected = "project_id", "project id (see projects)"
-		return nil, "", f
+		return nil, "", omniFailField("invalid_request", "project_id", "project id (see projects)", "Add project_id (this client has no session project).")
 	}
-	if r, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil || !omniRoomVisible(r, s.user.Id) {
-		return nil, "", omniV8ProjectMiss(s, project)
-	}
-	return agent, project, nil
+	_, f = omniVisibleProject(s.app, s.user, project)
+	return agent, project, f
 }
 
 // omniProjectBoard is the notes and claims of one project.

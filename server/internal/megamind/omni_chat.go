@@ -462,14 +462,10 @@ func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]m
 		if r == nil {
 			return "", nil
 		}
-		body := []rune(r.GetString("body"))
-		if len(body) > 200 {
-			body = body[:200]
-		}
 		at := omniStamp(r.GetDateTime("created").Time())
 		return at, map[string]any{"id": r.Id, "author_kind": itemDataString(r, "author_kind"),
 			"author_name": itemDataString(r, "author_name"), "author_label": itemDataString(r, "author_label"),
-			"author_session": r.GetString("from_session"), "body": string(body),
+			"author_session": r.GetString("from_session"), "body": omniTruncateRunes(r.GetString("body"), 200),
 			"body_placeholder": omniChatBodyIsPlaceholder(r), "created_at": at}
 	}
 	groupAt, groupLast := last(Tenant(app))

@@ -111,9 +111,7 @@ func omniSessionHistory(app core.App, user *core.Record, sessionID string, limit
 	if cursor != "" {
 		var ok bool
 		if at, kind, id, ok = omniParseHistoryCursor(cursor); !ok {
-			f := omniFailHint("invalid_request", "Pass next_cursor exactly as returned.")
-			f.Field, f.Expected = "cursor", "next_cursor from a previous answer"
-			return nil, f
+			return nil, omniFailField("invalid_request", "cursor", "next_cursor from a previous answer", "Pass next_cursor exactly as returned.")
 		}
 	}
 	return omniSessionHistoryQuery(app, user, sessionID, limit, time.Time{}, at, kind, id, true)

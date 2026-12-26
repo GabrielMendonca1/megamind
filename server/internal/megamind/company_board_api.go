@@ -48,8 +48,8 @@ func boardListRoute(e *core.RequestEvent) error {
 	}
 	project := q.Get("project")
 	if project != "" {
-		if r, err := e.App.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil || !omniRoomVisible(r, user.Id) {
-			return omniWriteError(e, omniV8ProjectMiss(omniScope{app: e.App, user: user}, project))
+		if _, f := omniVisibleProject(e.App, user, project); f != nil {
+			return omniWriteError(e, f)
 		}
 	}
 	items, next, err := boardList(e.App, user.Id, project, q.Get("state"), q.Get("cursor"), limit)

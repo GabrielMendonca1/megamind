@@ -67,13 +67,9 @@ func omniChatIsMultipart(e *core.RequestEvent) bool {
 func omniChatAttachmentName(raw string) string {
 	raw = strings.TrimSpace(raw)
 	raw = raw[strings.LastIndexAny(raw, `/\`)+1:]
-	if raw == "" || raw == "." || raw == ".." || !utf8.ValidString(raw) || utf8.RuneCountInString(raw) > omniChatFileNameMax {
+	if raw == "" || raw == "." || raw == ".." || !utf8.ValidString(raw) || utf8.RuneCountInString(raw) > omniChatFileNameMax ||
+		strings.ContainsFunc(raw, unicode.IsControl) {
 		return ""
-	}
-	for _, r := range raw {
-		if unicode.IsControl(r) {
-			return ""
-		}
 	}
 	return raw
 }

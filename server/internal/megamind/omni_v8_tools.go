@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -22,8 +23,8 @@ func omniRef(session string) string {
 
 func omniV8Trunc(s string, n int) string {
 	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > n {
-		return string(r[:n-1]) + "…"
+	if utf8.RuneCountInString(s) > n {
+		return omniTruncateRunes(s, n-1) + "…"
 	}
 	return s
 }
@@ -116,9 +117,7 @@ func omniToolStatus(s omniScope, a map[string]any) (any, *omniFailure) {
 	case "project":
 		project := omniArgString(a, "project")
 		if project == "" {
-			f := omniFailHint("invalid_request", `Add project_id, or use scope "me".`)
-			f.Field, f.Expected = "project_id", "project id (see projects)"
-			return nil, f
+			return nil, omniFailField("invalid_request", "project_id", "project id (see projects)", `Add project_id, or use scope "me".`)
 		}
 		out, failure = omniV8StatusProject(s, project)
 	case "company":
@@ -259,9 +258,9 @@ func omniV8Unread(s omniScope) (int, error) {
 
 func omniV8StatusProject(s omniScope, project string) (map[string]any, *omniFailure) {
 	now := time.Now()
-	record, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project})
-	if err != nil || !omniRoomVisible(record, s.user.Id) {
-		return nil, omniV8ProjectMiss(s, project)
+	record, f := omniVisibleProject(s.app, s.user, project)
+	if f != nil {
+		return nil, f
 	}
 	info := map[string]any{"id": project, "title": record.GetString("title"), "status": record.GetString("status")}
 	if priority, ok := omniProjectPriority(s.app, project); ok {
@@ -327,14 +326,22 @@ func omniV8StatusCompany(s omniScope) (map[string]any, *omniFailure) {
 	return map[string]any{"people": people}, nil
 }
 
-func omniV8ProjectMiss(s omniScope, project string) *omniFailure {
-	f := omniFailHint("not_found", "Call list_projects for the ids.")
+// omniVisibleProject loads a project the user may see.
+func omniVisibleProject(app core.App, user *core.Record, project string) (*core.Record, *omniFailure) {
+	r, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project})
+	if err != nil || !omniRoomVisible(r, user.Id) {
+		return nil, omniProjectMiss(app, user, project)
+	}
+	return r, nil
+}
+
+func omniProjectMiss(app core.App, user *core.Record, project string) *omniFailure {
+	f := omniFailField("not_found", "project_id", "project id (see projects)", "Call list_projects for the ids.")
 	f.Message = "No project " + project + "."
-	f.Field, f.Expected = "project_id", "project id (see projects)"
 	keys := []string{}
-	if rs, err := s.app.FindAllRecords("mm_projects"); err == nil {
+	if rs, err := app.FindAllRecords("mm_projects"); err == nil {
 		for _, r := range rs {
-			if omniRoomVisible(r, s.user.Id) {
+			if omniRoomVisible(r, user.Id) {
 				keys = append(keys, r.GetString("key"))
 			}
 		}
@@ -353,9 +360,9 @@ func omniV8ProjectMiss(s omniScope, project string) *omniFailure {
 func omniToolProjects(s omniScope, a map[string]any) (any, *omniFailure) {
 	now := time.Now()
 	if project := omniArgString(a, "project"); project != "" {
-		record, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project})
-		if err != nil || !omniRoomVisible(record, s.user.Id) {
-			return nil, omniV8ProjectMiss(s, project)
+		record, f := omniVisibleProject(s.app, s.user, project)
+		if f != nil {
+			return nil, f
 		}
 		info := map[string]any{"id": project, "title": record.GetString("title"), "status": record.GetString("status"), "repos": omniStringList(record, "repos")}
 		if priority, ok := omniProjectPriority(s.app, project); ok {
@@ -470,12 +477,10 @@ func omniV8Recipient(s omniScope, to string) (kind, value, project string, f *om
 	if strings.HasPrefix(to, "project:") {
 		project = strings.TrimPrefix(to, "project:")
 		if !omniID.MatchString(project) {
-			f := omniFailHint("invalid_request", "Use project:<id>, e.g. project:mainframe.")
-			f.Field, f.Expected = "to", "project:<id>"
-			return "", "", "", f
+			return "", "", "", omniFailField("invalid_request", "to", "project:<id>", "Use project:<id>, e.g. project:mainframe.")
 		}
 		if _, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil {
-			miss := omniV8ProjectMiss(s, project)
+			miss := omniProjectMiss(s.app, s.user, project)
 			miss.Field = "to"
 			return "", "", "", miss
 		}
@@ -500,8 +505,7 @@ func omniV8Recipient(s omniScope, to string) (kind, value, project string, f *om
 		return "", "", "", omniV8AddressMiss(s, "to", to, f)
 	}
 	if kind, value = target.address(); kind == "" {
-		f = omniFailHint("invalid_request", "Delegate to a session, @handle or project:<id>, not a channel.")
-		f.Field, f.Expected = "to", "session ref, @handle or project:<id>"
+		f = omniFailField("invalid_request", "to", "session ref, @handle or project:<id>", "Delegate to a session, @handle or project:<id>, not a channel.")
 	}
 	return kind, value, "", f
 }
@@ -617,9 +621,8 @@ func omniToolWaitFor(s omniScope, a map[string]any) (any, *omniFailure) {
 			targets = append(targets, omniAwaitTarget{id, "steer"})
 			continue
 		}
-		f := omniFailHint("not_found", "Use an id returned by delegate_task, send_message (ask), start_session, read_session or steer_session.")
+		f := omniFailField("not_found", "ids", "ids of your delegations, asks, commands or steers", "Use an id returned by delegate_task, send_message (ask), start_session, read_session or steer_session.")
 		f.Message = "No delegation, command or steer " + id + " of yours."
-		f.Field, f.Expected = "ids", "ids of your delegations, asks, commands or steers"
 		return nil, f
 	}
 	return targets, nil
@@ -758,9 +761,7 @@ func omniV8Target(s omniScope, value string, own bool, scope string) (*core.Reco
 		}
 	}
 	if agent == nil || omniImplicit(agent) {
-		f := omniFailHint("unknown_session", "Call list_sessions.")
-		f.Field, f.Expected = "session", "session id, 6+ hex ref or label"
-		return nil, f
+		return nil, omniFailField("unknown_session", "session", "session id, 6+ hex ref or label", "Call list_sessions.")
 	}
 	if own {
 		if f := omniCan(s, scope, agent); f != nil {
@@ -854,19 +855,15 @@ func omniV8Turns(raw any, n int) []map[string]any {
 func omniToolStartSession(s omniScope, a map[string]any) (any, *omniFailure) {
 	project := omniArgString(a, "project")
 	if (omniArgString(a, "cwd") == "") == (project == "") {
-		f := omniFailHint("invalid_request", "Pass exactly one of project_id or cwd.")
-		f.Field, f.Expected = "project_id", "project id, or cwd instead"
-		return nil, f
+		return nil, omniFailField("invalid_request", "project_id", "project id, or cwd instead", "Pass exactly one of project_id or cwd.")
 	}
 	if project != "" {
 		if _, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil {
-			return nil, omniV8ProjectMiss(s, project)
+			return nil, omniProjectMiss(s.app, s.user, project)
 		}
 	}
 	if a["worktree"] == true && project == "" {
-		f := omniFailHint("invalid_request", "Worktrees require a mapped project_id, not cwd.")
-		f.Field, f.Expected = "worktree", "worktree with project_id"
-		return nil, f
+		return nil, omniFailField("invalid_request", "worktree", "worktree with project_id", "Worktrees require a mapped project_id, not cwd.")
 	}
 	origin := omniArgString(a, "origin_session_id")
 	if alias := omniArgString(a, "origin_session"); alias != "" {
@@ -965,9 +962,7 @@ func omniToolSteerSession(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	now := time.Now()
 	if omniSessionStatus(agent, now) == "closed" {
-		f := omniFailHint("conflict", "That session is closed. Start one with start_session.")
-		f.Field = "session"
-		return nil, f
+		return nil, omniFailField("conflict", "session", "", "That session is closed. Start one with start_session.")
 	}
 	caller, f := omniCallerSession(s)
 	if f != nil {
@@ -1067,9 +1062,7 @@ func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
 func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 	terms := omniLikeTerms(omniArgString(a, "query"))
 	if len(terms) == 0 {
-		f := omniFailHint("invalid_request", "Give at least one word.")
-		f.Field, f.Expected = "query", "text"
-		return nil, f
+		return nil, omniFailField("invalid_request", "query", "text", "Give at least one word.")
 	}
 	in := omniArgString(a, "in")
 	if in == "" {

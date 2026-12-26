@@ -43,31 +43,12 @@ func spaceWorkText(max int) func(any) bool {
 	})
 }
 
-var spaceTaskStates = []string{"working", "blocked", "done"}
-
 // spaceWorkTasks accepts up to 10 {title, state} objects and nothing else.
-func spaceWorkTasks(v any) bool {
-	list, ok := v.([]any)
-	if !ok || len(list) > spaceWorkMaxTasks {
-		return false
-	}
-	check := spaceWorkText(spaceWorkTaskRunes)
-	for _, item := range list {
-		task, ok := item.(map[string]any)
-		if !ok || len(task) != 2 {
-			return false
-		}
-		title, ok := task["title"].(string)
-		if !ok || strings.TrimSpace(title) == "" || !check(title) {
-			return false
-		}
-		state, _ := task["state"].(string)
-		if !slices.Contains(spaceTaskStates, state) {
-			return false
-		}
-	}
-	return true
-}
+var spaceWorkTasks = omniList(0, spaceWorkMaxTasks, func(v any) bool {
+	task, _ := v.(map[string]any)
+	title := omniArgString(task, "title")
+	return len(task) == 2 && strings.TrimSpace(title) != "" && spaceWorkText(spaceWorkTaskRunes)(title) && omniEnum("working", "blocked", "done")(task["state"])
+})
 
 func spaceFailure(code, reason string) *omniFailure {
 	f := omniFail(code)
@@ -131,9 +112,7 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 		return "", "", nil
 	}
 	if !spaceSessionsEnabled(s.app) {
-		f := omniFail("invalid_request")
-		f.Field, f.Hint = "space_id", "Remove space_id; Space sessions are not enabled on this hub."
-		return "", "", f
+		return "", "", omniFailField("invalid_request", "space_id", "", "Remove space_id; Space sessions are not enabled on this hub.")
 	}
 	id, f := spaceSessionTarget(s.app, raw.(string))
 	if f != nil {

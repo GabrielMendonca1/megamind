@@ -167,34 +167,18 @@ func omniOperatorUploadRange(app core.App, id string, start, end int) ([]byte, e
 	return data, nil
 }
 
-func omniOperatorAttachmentShape(v any) bool {
-	a, ok := v.([]any)
-	if !ok || len(a) == 0 || len(a) > omniChatMaxAttachments {
-		return false
-	}
-	for _, v := range a {
-		m, ok := v.(map[string]any)
-		if !ok || len(m) != 3 || !omniText(1, 1000)(m["name"]) || !omniText(1, 200)(m["mime"]) || !omniText(1, omniBodyLimit)(m["data_base64"]) {
-			return false
-		}
-	}
-	return true
-}
+var omniOperatorAttachmentShape = omniList(1, omniChatMaxAttachments, func(v any) bool {
+	m, _ := v.(map[string]any)
+	return len(m) == 3 && omniText(1, 1000)(m["name"]) && omniText(1, 200)(m["mime"]) && omniText(1, omniBodyLimit)(m["data_base64"])
+})
 
 func omniOperatorAttachmentIDs(v any) bool {
-	a, ok := v.([]any)
-	if !ok || len(a) == 0 || len(a) > omniChatMaxAttachments {
-		return false
-	}
 	seen := map[string]bool{}
-	for _, v := range a {
-		id, ok := v.(string)
-		if !ok || !omniOAuthValidSecret(id) || seen[id] {
-			return false
-		}
+	return omniList(1, omniChatMaxAttachments, omniStringIs(func(id string) bool {
+		again := seen[id]
 		seen[id] = true
-	}
-	return true
+		return !again && omniOAuthValidSecret(id)
+	}))(v)
 }
 
 func omniLoadOperatorAttachments(s omniScope, args map[string]any) ([]*omniChatAttachment, *omniFailure) {

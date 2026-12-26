@@ -10,43 +10,32 @@ import (
 	"github.com/pocketbase/dbx"
 )
 
-func omniValidTimeDays(v any) bool {
-	days, ok := v.([]any)
-	if !ok || len(days) == 0 || len(days) > 400 {
-		return false
-	}
-	today := time.Now().UTC().Truncate(24 * time.Hour)
-	for _, value := range days {
-		day, ok := value.(map[string]any)
-		if !ok {
-			return false
-		}
-		for key := range day {
-			if key != "date" && key != "seconds" && key != "project_id" && key != "repo_key" {
+var omniValidTimeDays = omniList(1, 400, func(v any) bool {
+	day, _ := v.(map[string]any)
+	for key, value := range day {
+		switch key {
+		case "date":
+		case "seconds":
+			if seconds, ok := value.(float64); !ok || math.IsNaN(seconds) || seconds < 0 || seconds > 86400 {
 				return false
 			}
-		}
-		date, err := time.Parse("2006-01-02", omniArgString(day, "date"))
-		if err != nil || date.After(today) || date.Before(today.AddDate(0, 0, -89)) {
-			return false
-		}
-		seconds, ok := day["seconds"].(float64)
-		if !ok || math.IsNaN(seconds) || seconds < 0 || seconds > 86400 {
-			return false
-		}
-		project, repo := omniArgString(day, "project_id"), omniArgString(day, "repo_key")
-		if project == "" && repo == "" {
-			return false
-		}
-		if v, exists := day["project_id"]; exists && !omniArgID(v) {
-			return false
-		}
-		if v, exists := day["repo_key"]; exists && !omniMatch(omniRepoKey)(v) {
+		case "project_id":
+			if !omniArgID(value) {
+				return false
+			}
+		case "repo_key":
+			if !omniMatch(omniRepoKey)(value) {
+				return false
+			}
+		default:
 			return false
 		}
 	}
-	return true
-}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	date, err := time.Parse("2006-01-02", omniArgString(day, "date"))
+	return err == nil && !date.After(today) && !date.Before(today.AddDate(0, 0, -89)) &&
+		day["seconds"] != nil && (day["project_id"] != nil || day["repo_key"] != nil)
+})
 
 // The entire batch commits or rolls back with the call; values are never added.
 func omniToolTimeReport(s omniScope, args map[string]any) (any, *omniFailure) {

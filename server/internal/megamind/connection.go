@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -38,8 +39,7 @@ const connectionFor = 100 * 365 * 24 * time.Hour // the server ends it
 
 func connectorLabel(client string) string {
 	const prefix, suffix = "OAuth connector: ", " (não verificado)"
-	name := []rune(client)
-	return prefix + string(name[:min(len(name), 80-len([]rune(prefix+suffix)))]) + suffix
+	return prefix + omniTruncateRunes(client, 80-utf8.RuneCountInString(prefix+suffix)) + suffix
 }
 
 // connected is the member behind conn and its device row, made on first use. A
@@ -269,8 +269,7 @@ func (c Connection) label() string {
 		}
 		return r
 	}, c.Client)
-	runes := []rune(strings.Join(strings.Fields(name), " "))
-	return string(runes[:min(len(runes), 60)]) + " (personal agent)"
+	return omniTruncateRunes(strings.Join(strings.Fields(name), " "), 60) + " (personal agent)"
 }
 
 // Call runs a tool of the catalog and returns its answer for the model. A

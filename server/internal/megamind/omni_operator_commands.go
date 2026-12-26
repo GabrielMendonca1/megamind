@@ -642,21 +642,11 @@ func omniToolCommandResult(s omniScope, args map[string]any) (any, *omniFailure)
 }
 
 func omniValidTranscript(v any) bool {
-	rows, ok := v.([]any)
-	if !ok || len(rows) > 200 {
-		return false
-	}
-	raw, err := json.Marshal(rows)
-	if err != nil || len(raw) > 64<<10 {
-		return false
-	}
-	for _, row := range rows {
-		r, ok := row.(map[string]any)
-		if !ok || len(r) != 3 || !omniText(1, 40)(r["role"]) || !omniArgInputAt(r["at"]) || !omniText(0, 64<<10)(r["text"]) {
-			return false
-		}
-	}
-	return true
+	raw, err := json.Marshal(v)
+	return err == nil && len(raw) <= 64<<10 && omniList(0, 200, func(row any) bool {
+		r, _ := row.(map[string]any)
+		return len(r) == 3 && omniText(1, 40)(r["role"]) && omniArgInputAt(r["at"]) && omniText(0, 64<<10)(r["text"])
+	})(v)
 }
 
 // omniLinkOpen binds the session that said hello to the command that opened it.

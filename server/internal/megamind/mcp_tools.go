@@ -367,7 +367,7 @@ var omniMCPChecks = map[string]struct {
 	"result":               {omniArgResult, "text up to 8192 bytes"},
 	"title":                {omniArgTitle, "text, 1 to 200 characters"},
 	"query":                {omniAll(omniText(2, 200), omniStringIs(omniNoNUL)), "text, 2 to 200 characters"},
-	"ids":                  {omniValidIDs, "array of 1 to 50 ids"},
+	"ids":                  {omniList(1, 50, omniArgRecordID), "array of 1 to 50 ids"},
 	"input":                {omniArgBody, "text, 1 to 8192 bytes"},
 	"summary":              {omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL)), "text, 1 to 8192 bytes"},
 	"prompt":               {omniArgResult, "text up to 8192 bytes"},
@@ -386,8 +386,8 @@ var omniMCPChecks = map[string]struct {
 }
 
 func omniMCPInvalid(field, message, expected, hint string) *omniFailure {
-	f := omniFailHint("invalid_request", hint)
-	f.Message, f.Field, f.Expected = message, field, expected
+	f := omniFailField("invalid_request", field, expected, hint)
+	f.Message = message
 	return f
 }
 

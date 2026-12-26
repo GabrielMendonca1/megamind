@@ -81,13 +81,7 @@ func (t *omniTelemetry) allow(device string) bool {
 	return true
 }
 
-func omniTelemetryTruncate(s string) string {
-	r := []rune(s)
-	if len(r) > omniTelemetryMaxString {
-		return string(r[:omniTelemetryMaxString])
-	}
-	return s
-}
+func omniTelemetryTruncate(s string) string { return omniTruncateRunes(s, omniTelemetryMaxString) }
 
 // omniTelemetryProps keeps primitive values only, at most 20 keys (lowest
 // names first, so the cut is deterministic), with strings cut to 200 runes.

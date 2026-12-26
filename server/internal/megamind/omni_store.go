@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -110,15 +108,11 @@ func omniStringList(r *core.Record, field string) []string {
 
 // omniTruncateRunes cuts a string to at most n runes, on a rune boundary.
 func omniTruncateRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	count := 0
 	for i := range s {
-		if count == n {
+		if n == 0 {
 			return s[:i]
 		}
-		count++
+		n--
 	}
 	return s
 }
@@ -151,23 +145,18 @@ func omniArgInt(args map[string]any, key string, fallback int) int {
 // Paths are compared across sessions: trim, drop duplicates and sort so the
 // intersection is stable regardless of the order git reported them.
 func omniCleanPaths(paths []string) []string {
-	seen := make(map[string]struct{}, len(paths))
-	out := make([]string, 0, len(paths))
+	out := []string{}
 	for _, p := range paths {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
 		}
-		if _, duplicated := seen[p]; duplicated {
-			continue
-		}
-		seen[p] = struct{}{}
-		out = append(out, p)
 	}
-	sort.Strings(out)
-	return out
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
+// omniAddress is how the wire spells an address: a session uuid, device:<id> or
+// actor:pb:<user id>.
 func omniAddress(kind, value string) string {
 	switch kind {
 	case "device":

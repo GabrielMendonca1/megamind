@@ -17,35 +17,13 @@ const directoryInboxOpenFeature = "inbox_open_v2"
 
 var directoryProjectID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
-func directoryDesktopFeatures(value any) bool {
-	list, ok := value.([]any)
-	if !ok || len(list) > 16 {
-		return false
-	}
-	for _, v := range list {
-		s, ok := v.(string)
-		if !ok || s == "" || utf8.RuneCountInString(s) > 32 || !omniNoNUL(s) {
-			return false
-		}
-	}
-	return true
-}
+var directoryDesktopFeatures = omniList(0, 16, omniStringIs(func(s string) bool {
+	return s != "" && utf8.RuneCountInString(s) <= 32 && omniNoNUL(s)
+}))
 
 // directoryMappedProjects: the project ids a desktop maps to local folders.
 // Only ids; the folders stay on the device.
-func directoryMappedProjects(value any) bool {
-	list, ok := value.([]any)
-	if !ok || len(list) > 256 {
-		return false
-	}
-	for _, v := range list {
-		s, ok := v.(string)
-		if !ok || !directoryProjectID.MatchString(s) {
-			return false
-		}
-	}
-	return true
-}
+var directoryMappedProjects = omniList(0, 256, omniMatch(directoryProjectID))
 
 func directoryDesktopPresence(agent *core.Record, now time.Time) bool {
 	return omniChatIsDesktop(agent) && !agent.GetBool("closed") && now.Sub(agent.GetDateTime("last_seen").Time()) <= omniActiveWindow

@@ -174,9 +174,7 @@ type boardInput struct {
 }
 
 func boardInvalid(field, expected string) *omniFailure {
-	f := omniFailHint("invalid_request", "Fix "+field+".")
-	f.Field, f.Expected = field, expected
-	return f
+	return omniFailField("invalid_request", field, expected, "Fix "+field+".")
 }
 
 func (in *boardInput) check() *omniFailure {
@@ -254,8 +252,7 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		return r, post, false, nil
 	}
 	if in.Project != "" {
-		if p, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": in.Project}); err != nil || !omniRoomVisible(p, who.user.Id) {
-			f := omniV8ProjectMiss(omniScope{app: tx, user: who.user}, in.Project)
+		if _, f := omniVisibleProject(tx, who.user, in.Project); f != nil {
 			f.Field = "project"
 			return nil, nil, false, f
 		}

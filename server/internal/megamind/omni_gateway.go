@@ -84,6 +84,13 @@ func omniFailHint(code, hint string) *omniFailure {
 	return f
 }
 
+// omniFailField names the argument to correct and the shape it accepts.
+func omniFailField(code, field, expected, hint string) *omniFailure {
+	f := omniFailHint(code, hint)
+	f.Field, f.Expected = field, expected
+	return f
+}
+
 // omniFailReason is an invalid_request with a fixed reason in detail. Clients
 // that keep hub prose away from their model map the reason to local text.
 func omniFailReason(reason string) *omniFailure {
@@ -179,48 +186,22 @@ func omniDecode(e *core.RequestEvent, v any) error {
 }
 func omniLabel(s string) bool {
 	n := utf8.RuneCountInString(s)
-	if n < 8 || n > 80 || strings.TrimSpace(s) != s {
-		return false
-	}
-	meaningful := false
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return false
-		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			meaningful = true
-		}
-	}
-	return meaningful
+	return n >= 8 && n <= 80 && strings.TrimSpace(s) == s && !strings.ContainsFunc(s, unicode.IsControl) &&
+		strings.ContainsFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // Model-supplied presence note: single line, no control characters, 120 runes.
 // Line/paragraph separators and format characters (bidi overrides) are rejected
 // too: they break the single-line rule or spoof how the note renders.
 func omniNote(s string) bool {
-	if utf8.RuneCountInString(strings.TrimSpace(s)) > 120 {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || unicode.Is(unicode.Cf, r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(strings.TrimSpace(s)) <= 120 &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp, unicode.Cf) })
 }
 
 // Working directory is a display value, not a repo-relative path. In
 // particular, Windows drive letters and backslashes are valid.
 func omniCwd(s string) bool {
-	if utf8.RuneCountInString(strings.TrimSpace(s)) > 512 {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(strings.TrimSpace(s)) <= 512 && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
 // Preview of the prompt the human last typed: single line, no control
@@ -229,15 +210,8 @@ func omniCwd(s string) bool {
 // client counting bytes or graphemes is not an error. The empty string clears
 // the stored preview.
 func omniPromptPreview(s string) bool {
-	if utf8.RuneCountInString(s) > 1000 {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(s) <= 1000 &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) })
 }
 
 // Title of a project or request: non-blank, at most 200 runes.
@@ -248,15 +222,8 @@ func omniNoNUL(s string) bool { return !strings.ContainsRune(s, 0) }
 
 // A git branch name: single line, no control characters, 120 runes.
 func omniBranch(s string) bool {
-	if utf8.RuneCountInString(s) > 120 || strings.TrimSpace(s) != s {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(s) <= 120 &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) })
 }
 
 // omniWindowsAbsolute reports a Windows absolute path: drive letter (C:\ or
@@ -274,39 +241,9 @@ func omniWindowsAbsolute(s string) bool {
 
 // Working-set paths reported by an agent: at most 100 repo-relative paths of
 // 200 characters, never absolute and never climbing out of the repo.
-func omniValidPaths(v any) bool {
-	list, ok := v.([]any)
-	if !ok || len(list) > 100 {
-		return false
-	}
-	for _, item := range list {
-		s, ok := item.(string)
-		if !ok || s == "" || len(s) > 200 || strings.HasPrefix(s, "/") || strings.Contains(s, "..") || omniWindowsAbsolute(s) {
-			return false
-		}
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// acknowledge takes record ids: at most 50 per call.
-func omniValidIDs(v any) bool {
-	list, ok := v.([]any)
-	if !ok || len(list) == 0 || len(list) > 50 {
-		return false
-	}
-	for _, item := range list {
-		s, ok := item.(string)
-		if !ok || !omniRecordID.MatchString(s) {
-			return false
-		}
-	}
-	return true
-}
+var omniValidPaths = omniList(0, 100, omniStringIs(func(s string) bool {
+	return s != "" && len(s) <= 200 && !strings.HasPrefix(s, "/") && !strings.Contains(s, "..") && !omniWindowsAbsolute(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}))
 
 // One row per argument a tool accepts: the allowed name, whether the caller
 // must send it, the check its value has to pass and the JSON type advertised
@@ -335,9 +272,13 @@ func omniInt(min, max float64) func(any) bool {
 func omniEnum(values ...string) func(any) bool {
 	return omniStringIs(func(s string) bool { return slices.Contains(values, s) })
 }
-func omniArgReadKinds(v any) bool {
-	kinds, ok := v.([]any)
-	return ok && len(kinds) == 1 && kinds[0] == "channel"
+
+// omniList accepts a list of min to max values, each ok.
+func omniList(min, max int, ok func(any) bool) func(any) bool {
+	return func(v any) bool {
+		list, isList := v.([]any)
+		return isList && len(list) >= min && len(list) <= max && !slices.ContainsFunc(list, func(item any) bool { return !ok(item) })
+	}
 }
 
 func omniBool(v any) bool { _, ok := v.(bool); return ok }
@@ -363,14 +304,15 @@ func omniAll(checks ...func(any) bool) func(any) bool {
 }
 
 var (
-	omniArgID       = omniMatch(omniID)
-	omniArgTitle    = omniStringIs(omniTitle)
-	omniArgCursor   = omniText(0, max(4096, omniReceiptCursorMax))
-	omniArgLimit    = omniInt(1, 100)
-	omniArgUUID     = omniMatch(omniUUID)
-	omniArgRecordID = omniMatch(omniRecordID)
-	omniArgBody     = omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL))
-	omniArgResult   = omniAll(omniText(0, omniMessageBodyLimit), omniStringIs(omniNoNUL))
+	omniArgID        = omniMatch(omniID)
+	omniArgTitle     = omniStringIs(omniTitle)
+	omniArgCursor    = omniText(0, max(4096, omniReceiptCursorMax))
+	omniArgLimit     = omniInt(1, 100)
+	omniArgUUID      = omniMatch(omniUUID)
+	omniArgRecordID  = omniMatch(omniRecordID)
+	omniArgReadKinds = omniList(1, 1, omniEnum("channel"))
+	omniArgBody      = omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL))
+	omniArgResult    = omniAll(omniText(0, omniMessageBodyLimit), omniStringIs(omniNoNUL))
 	// chat_read cursor: the id of a message already read or an RFC3339 instant.
 	omniArgChatSince = omniOneOf(omniArgRecordID, omniStringIs(func(s string) bool {
 		_, err := time.Parse(time.RFC3339, s)
@@ -451,9 +393,7 @@ var omniSendArgs = []omniArg{
 // correct one argument instead of guessing.
 func omniCheckArgs(tool string, specs []omniArg, a map[string]any) *omniFailure {
 	invalid := func(field, expected, hint string) *omniFailure {
-		f := omniFail("invalid_request")
-		f.Field, f.Expected, f.Hint = field, expected, hint
-		return f
+		return omniFailField("invalid_request", field, expected, hint)
 	}
 	names := []string{}
 	for _, spec := range specs {

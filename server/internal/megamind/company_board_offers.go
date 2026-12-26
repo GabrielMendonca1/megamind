@@ -195,8 +195,8 @@ func boardOffersRoute(e *core.RequestEvent) error {
 			return omniFail("forbidden")
 		}
 		if in.Project != "" {
-			if r, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": in.Project}); err != nil || !omniRoomVisible(r, user.Id) {
-				return omniV8ProjectMiss(omniScope{app: tx, user: user}, in.Project)
+			if _, f := omniVisibleProject(tx, user, in.Project); f != nil {
+				return f
 			}
 		}
 		if off, err = boardOffersOff(tx); err != nil {
