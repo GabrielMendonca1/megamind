@@ -63,23 +63,18 @@ func omniSavePersonPresence(app core.App, agent *core.Record, now time.Time) err
 	if omniChatIsDesktop(agent) || agent.GetString("harness") == "mcp" {
 		return app.Save(agent)
 	}
-	return app.RunInTransaction(func(tx core.App) error {
-		online, err := omniPersonOnline(tx, agent.GetString("owner"), now)
-		if err != nil {
-			return err
-		}
-		if err := tx.Save(agent); err != nil {
-			return err
-		}
-		if online {
-			return nil
-		}
-		_, err = tx.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
+	online, err := omniPersonOnline(app, agent.GetString("owner"), now)
+	if err != nil {
+		return err
+	}
+	if err := app.Save(agent); err != nil || online {
+		return err
+	}
+	_, err = app.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
  AND item IN (SELECT m.id FROM items m WHERE m.to_session = '' AND m.to_device = '' AND m.to_person = {:owner} AND (m.place = '' OR m.place != {:channel})
   AND (m.kind = 'message' OR (m.kind = 'ask' AND m.state IN ('open','accepted'))) AND NOT (m.kind = 'message' AND m.place = '' AND (m.reply_to != '' OR m.thread != '')))`).
-			Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": Tenant(app)}).Execute()
-		return err
-	})
+		Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": Tenant(app)}).Execute()
+	return err
 }
 
 func omniPersonDelivery(agent *core.Record, now time.Time) map[string]any {

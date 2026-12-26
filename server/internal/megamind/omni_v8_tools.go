@@ -786,11 +786,12 @@ func omniToolReadSession(s omniScope, a map[string]any) (any, *omniFailure) {
 		if agent.GetString("harness") != "pi" {
 			return nil, omniFailHint("harness_unsupported", `Transcripts exist for pi sessions only. Use view: "history".`)
 		}
-		out, f := omniOperatorCommand(s, "session_transcript", map[string]any{"session_id": agent.GetString("session_id"), "limit": float64(omniArgInt(a, "limit", 20))})
-		if f != nil {
-			return nil, f
+		id := agent.GetString("session_id")
+		r, err := newCommand(s, "transcript", agent.GetString("device"), id, map[string]any{"session_id": id, "limit": omniArgInt(a, "limit", 20)}, now, now)
+		if err != nil || s.app.Save(r) != nil {
+			return nil, omniFail("upstream_unavailable")
 		}
-		return map[string]any{"session": session, "pending": map[string]any{"await_id": out.(map[string]any)["command_id"]}}, nil
+		return map[string]any{"session": session, "pending": map[string]any{"await_id": r.Id}}, nil
 	case "history":
 		limit := omniArgInt(a, "limit", 20)
 		history, f := omniSessionHistory(s.app, s.user, agent.GetString("session_id"), limit, omniArgString(a, "cursor"))
@@ -889,8 +890,8 @@ func omniToolStartSession(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, f
 		}
 	}
-	args := map[string]any{"harness": "pi", "origin_session_id": origin}
-	for _, k := range []string{"cwd", "harness", "device", "prompt", "title"} {
+	args := map[string]any{"harness": "pi"}
+	for _, k := range []string{"cwd", "harness", "prompt", "title"} {
 		if v, ok := a[k]; ok {
 			args[k] = v
 		}
@@ -904,25 +905,15 @@ func omniToolStartSession(s omniScope, a map[string]any) (any, *omniFailure) {
 			args["worktree"] = map[string]any{"branch": branch}
 		}
 	}
-	requestID := s.requestID
+	requestID, previousID, device := s.requestID, "", omniArgString(a, "device")
 	if requestID == "" {
-		now := time.Now()
-		requestID = s.derivedID("session_start", args, now)
-		args["previous_request_id"] = s.derivedID("session_start", args, now.Add(-time.Minute))
+		now, call := time.Now(), map[string]any{"args": args, "device": device, "origin": origin}
+		requestID, previousID = s.derivedID("session_start", call, now), s.derivedID("session_start", call, now.Add(-time.Minute))
 	}
-	args["request_id"] = requestID
-	out, f := omniOperatorCommand(s, "session_open", args)
+	id, f := omniOpenSession(s, args, device, origin, requestID, previousID)
 	if f != nil {
-		if f.Code == "invalid_request" {
-			if d, ok := f.Detail.(map[string]any); ok && d["reason"] == "project_not_mapped" {
-				f.Field = "project_id"
-				f.Hint = "Map the project to a folder in the Megamind app (or mm map), or pass cwd."
-				f.Expected = "a project mapped on one of your online desktops (see projects detailed)"
-			}
-		}
 		return nil, f
 	}
-	id, _ := out.(map[string]any)["command_id"].(string)
 	started := map[string]any{"command_id": id, "await_id": id, "state": "queued"}
 	if task, err := itemByClient(s.app, s.user.Id, sessionTaskPrefix+id); err == nil {
 		started["task_id"] = task.Id
@@ -1008,17 +999,15 @@ func omniToolStopSession(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, f
 		}
 	}
-	out, f := omniOperatorCommand(s, "session_close", map[string]any{"session_id": agent.GetString("session_id")})
-	if f != nil {
-		return nil, f
-	}
-	opener := cmp.Or(s.session, omniImplicitSessionID(s.device.Id))
-	if err := s.app.RunInTransaction(func(tx core.App) error {
-		return sessionTaskStopped(tx, s.user.Id, opener, agent.GetString("session_id"))
-	}); err != nil {
+	id, err := omniCloseSession(s, agent)
+	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	return map[string]any{"closed": true, "command_id": out.(map[string]any)["command_id"], "session": omniRef(agent.GetString("session_id"))}, nil
+	opener := cmp.Or(s.session, omniImplicitSessionID(s.device.Id))
+	if err := sessionTaskStopped(s.app, s.user.Id, opener, agent.GetString("session_id")); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	return map[string]any{"closed": true, "command_id": id, "session": omniRef(agent.GetString("session_id"))}, nil
 }
 
 // ----------------------------------------------------------------- search

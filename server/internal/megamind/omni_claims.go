@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -266,108 +267,91 @@ func omniClaimOverlaps(claims []map[string]any) []map[string]any {
 func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string, areas []string, takeover bool) (map[string]any, *omniFailure) {
 	now := time.Now()
 	session := agent.GetString("session_id")
-	var created []*core.Record
+	rows, err := omniLiveClaims(s.app, "project = {:p}", dbx.Params{"p": project}, now)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
 	type hit struct {
 		mine, theirs string
 		row          omniClaimRow
 	}
 	var hits []hit
-	var notify []omniClaimRow
-	var refused *omniFailure
-	err := s.app.RunInTransaction(func(tx core.App) error {
-		rows, err := omniLiveClaims(tx, "project = {:p}", dbx.Params{"p": project}, now)
-		if err != nil {
-			return err
-		}
-		hits = nil
-		var stale []omniClaimRow
-		for _, area := range areas {
-			for _, row := range rows {
-				r := row.record
-				if r.GetString("assignee") == session || !omniAreasOverlap(area, itemDataString(r, "area")) {
-					continue
-				}
-				if repo != "" && itemDataString(r, "repo_key") != "" && itemDataString(r, "repo_key") != repo {
-					continue
-				}
-				if row.stale {
-					stale = append(stale, row)
-					continue
-				}
-				hits = append(hits, hit{area, itemDataString(r, "area"), row})
+	var stale, holders []omniClaimRow
+	for _, area := range areas {
+		for _, row := range rows {
+			r := row.record
+			if r.GetString("assignee") == session || !omniAreasOverlap(area, itemDataString(r, "area")) {
+				continue
 			}
-		}
-		if len(stale) > 0 && !takeover {
-			items := []string{}
-			for _, row := range stale {
-				items = append(items, fmt.Sprintf("%s (%s, last heartbeat %s)", itemDataString(row.record, "area"), omniClaimItem(tx, row, now, s.user.Id)["by"], omniV8Ago(omniHeartbeat(row), now)))
+			if repo != "" && itemDataString(r, "repo_key") != "" && itemDataString(r, "repo_key") != repo {
+				continue
 			}
-			f := omniFailHint("claim_stale", "These claims are stale (no heartbeat for 10 minutes). Retry with takeover: true to take them over.")
-			f.Field, f.Candidates = "areas", items
-			refused = f
-			return nil
-		}
-		for _, h := range hits {
-			if mode == "exclusive" || itemDataString(h.row.record, "mode") == "exclusive" {
-				items := []string{}
-				for _, x := range hits {
-					items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)", x.theirs, omniClaimItem(tx, x.row, now, s.user.Id)["by"], itemDataString(x.row.record, "mode"), cmp.Or(x.row.record.GetString("title"), "-"), omniV8Ago(omniHeartbeat(x.row), now)))
-				}
-				f := omniFailHint("area_claimed", "Pick areas outside these claims, claim mode shared, or ask the holder (send to their session) to release.")
-				f.Field, f.Candidates = "areas", items
-				refused = f
-				return nil
+			if row.stale {
+				stale = append(stale, row)
+				continue
 			}
+			hits = append(hits, hit{area, itemDataString(r, "area"), row})
+			holders = append(holders, row)
 		}
-		for _, row := range stale {
-			// Taken over: the sender of the new claim ends the stale one.
-			row.record.Set("state", stateCancelled)
-			row.record.Set("updated", now)
-			if err := tx.Save(row.record); err != nil {
-				return err
-			}
-		}
-		created = nil
-		for _, area := range areas {
-			r, err := itemNew(tx, itemClaim)
-			if err != nil {
-				return err
-			}
-			itemFromSession(r, s, agent)
-			r.Set("project", project)
-			r.Set("title", task)
-			r.Set("assignee", session)
-			r.Set("state", stateOpen)
-			r.Set("updated", now)
-			itemSetData(r, "repo_key", repo, "area_kind", omniAreaKind(area), "area", area, "mode", mode)
-			if err := tx.Save(r); err != nil {
-				return err
-			}
-			created = append(created, r)
-		}
-		eventsWake(s.app)
-		text := fmt.Sprintf("%s claims %s (%s)", cmp.Or(task, "work"), strings.Join(areas, ", "), mode)
-		if len(stale) > 0 {
-			text += fmt.Sprintf("; took over %d stale claim(s)", len(stale))
-		}
-		_, f := omniBoardWrite(tx, s, project, task, "claim", text, session, "hub")
-		if f != nil {
-			return f
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, omniCommandError(err)
 	}
 	// Both sides learn of an overlap: the caller in this answer (or the
 	// refusal), the holder through an inbox notice and an overlap event.
-	for _, h := range hits {
-		notify = append(notify, h.row)
+	refuse := func(code, hint string, items []string) (map[string]any, *omniFailure) {
+		omniNotifyOverlap(s, agent, project, task, mode, areas, holders, true)
+		f := omniFailHint(code, hint)
+		f.Field, f.Candidates = "areas", items
+		return nil, f
 	}
-	omniNotifyOverlap(s, agent, project, task, mode, areas, notify, refused != nil)
-	if refused != nil {
-		return nil, refused
+	items := []string{}
+	if len(stale) > 0 && !takeover {
+		for _, row := range stale {
+			items = append(items, fmt.Sprintf("%s (%s, last heartbeat %s)", itemDataString(row.record, "area"), omniClaimItem(s.app, row, now, s.user.Id)["by"], omniV8Ago(omniHeartbeat(row), now)))
+		}
+		return refuse("claim_stale", "These claims are stale (no heartbeat for 10 minutes). Retry with takeover: true to take them over.", items)
 	}
+	if slices.ContainsFunc(holders, func(row omniClaimRow) bool {
+		return mode == "exclusive" || itemDataString(row.record, "mode") == "exclusive"
+	}) {
+		for _, x := range hits {
+			items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)", x.theirs, omniClaimItem(s.app, x.row, now, s.user.Id)["by"], itemDataString(x.row.record, "mode"), cmp.Or(x.row.record.GetString("title"), "-"), omniV8Ago(omniHeartbeat(x.row), now)))
+		}
+		return refuse("area_claimed", "Pick areas outside these claims, claim mode shared, or ask the holder (send to their session) to release.", items)
+	}
+	for _, row := range stale {
+		// Taken over: the sender of the new claim ends the stale one.
+		row.record.Set("state", stateCancelled)
+		row.record.Set("updated", now)
+		if s.app.Save(row.record) != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+	}
+	var created []*core.Record
+	for _, area := range areas {
+		r, err := itemNew(s.app, itemClaim)
+		if err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		itemFromSession(r, s, agent)
+		r.Set("project", project)
+		r.Set("title", task)
+		r.Set("assignee", session)
+		r.Set("state", stateOpen)
+		r.Set("updated", now)
+		itemSetData(r, "repo_key", repo, "area_kind", omniAreaKind(area), "area", area, "mode", mode)
+		if s.app.Save(r) != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		created = append(created, r)
+	}
+	eventsWake(s.app)
+	text := fmt.Sprintf("%s claims %s (%s)", cmp.Or(task, "work"), strings.Join(areas, ", "), mode)
+	if len(stale) > 0 {
+		text += fmt.Sprintf("; took over %d stale claim(s)", len(stale))
+	}
+	if _, f := omniBoardWrite(s, project, task, "claim", text, session, "hub"); f != nil {
+		return nil, f
+	}
+	omniNotifyOverlap(s, agent, project, task, mode, areas, holders, false)
 	claims := []map[string]any{}
 	for _, r := range created {
 		claims = append(claims, omniClaimItem(s.app, omniClaimRow{r, false, agent}, now, s.user.Id))

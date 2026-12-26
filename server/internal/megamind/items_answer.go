@@ -293,76 +293,42 @@ func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
 	if r, err := itemFindKind(s.app, omniArgString(args, "id"), itemAsk); err == nil && r.GetString("place") == boardPlace {
 		return boardToolUpdate(s, agent, r.Id, status, result)
 	}
-	var request *core.Record
-	var failure *omniFailure
-	// One transaction: two sessions of the same destination must not both
-	// pass the transition check on the same state.
-	err := s.app.RunInTransaction(func(tx core.App) error {
-		id := omniArgString(args, "id")
-		r, err := itemFindKind(tx, id, itemAsk)
-		if err != nil {
-			failure = omniLookupMiss(s.app, "request", id)
-			return nil
-		}
-		addressed := omniItemAddressed(r, agent.GetString("session_id"), s.device.Id, s.user.Id, agent.GetString("project"))
-		if kindIsPerson(r) {
-			// An ask for a person belongs to that person, whatever the session's project.
-			addressed = r.GetString("to_person") == s.user.Id && agent.GetString("owner") == s.user.Id
-		}
-		by := omniRequestHandler{session: agent.GetString("session_id"), senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
-		sender := r.GetString("from_person") == s.user.Id
-		if isSessionTask(r) && (status != "cancelled" || r.GetString("to_session") == by.session) {
-			if r.GetString("to_session") != by.session || status == "cancelled" {
-				failure = &omniFailure{Code: "forbidden", Message: "Only the session that has the task reports on it, with done or failed. The one that gave it may cancel it."}
-				return nil
-			}
-			failure = sessionTaskUpdate(tx, r, status, result, end, by)
-			if failure != nil && failure.Code == "upstream_unavailable" {
-				return failure
-			}
-			request = r
-			return nil
-		}
-		if status == "cancelled" || !addressed && sender {
-			// The sender may only cancel; the recipient answers.
-			if !sender || status != "cancelled" {
-				failure = &omniFailure{Code: "forbidden", Message: "Only the sender cancels a request (status cancelled); the recipient answers it (" + strings.Join(omniRequestAllowed(r.GetString("state")), ", ") + ")."}
-				return nil
-			}
-			failure = omniRequestCancel(tx, r, result, by)
-			if failure != nil && failure.Code == "upstream_unavailable" {
-				return failure
-			}
-			if failure == nil {
-				request = r
-			}
-			return nil
-		}
-		if !addressed {
-			failure = omniFail("forbidden")
-			return nil
-		}
-		by.actorSession = !omniChatIsDesktop(agent) && kindIsPerson(r)
-		failure = omniRequestTransition(tx, r, status, result, by)
-		if failure != nil {
-			if failure.Code == "upstream_unavailable" {
-				return failure
-			}
-			return nil
-		}
-		request = r
-		return nil
-	})
+	id := omniArgString(args, "id")
+	r, err := itemFindKind(s.app, id, itemAsk)
 	if err != nil {
-		return nil, omniFail("upstream_unavailable")
+		return nil, omniLookupMiss(s.app, "request", id)
 	}
-	if failure != nil {
-		return nil, failure
+	addressed := omniItemAddressed(r, session, s.device.Id, s.user.Id, agent.GetString("project"))
+	if kindIsPerson(r) {
+		// An ask for a person belongs to that person, whatever the session's project.
+		addressed = r.GetString("to_person") == s.user.Id && agent.GetString("owner") == s.user.Id
 	}
-	item := omniRequestItem(s.app, request, s.user.Id)
+	by := omniRequestHandler{session: session, senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
+	sender := r.GetString("from_person") == s.user.Id
+	switch {
+	case isSessionTask(r) && (status != "cancelled" || r.GetString("to_session") == session):
+		if r.GetString("to_session") != session || status == "cancelled" {
+			return nil, &omniFailure{Code: "forbidden", Message: "Only the session that has the task reports on it, with done or failed. The one that gave it may cancel it."}
+		}
+		f = sessionTaskUpdate(s.app, r, status, result, end, by)
+	case sender && status == "cancelled":
+		f = omniRequestCancel(s.app, r, result, by)
+	case status == "cancelled" || !addressed && sender:
+		// The sender may only cancel; the recipient answers.
+		f = &omniFailure{Code: "forbidden", Message: "Only the sender cancels a request (status cancelled); the recipient answers it (" + strings.Join(omniRequestAllowed(r.GetString("state")), ", ") + ")."}
+	case !addressed:
+		f = omniFail("forbidden")
+	default:
+		by.actorSession = !omniChatIsDesktop(agent) && kindIsPerson(r)
+		f = omniRequestTransition(s.app, r, status, result, by)
+	}
+	if f != nil {
+		return nil, f
+	}
+	item := omniRequestItem(s.app, r, s.user.Id)
 	// Finishing a peer request records a handoff for the humans. The whole
 	// company can read one: not what a session answers whoever opened it.
-	if (status == "done" || status == "failed") && result != "" && !isSessionTask(request) {
+	if (status == "done" || status == "failed") && result != "" && !isSessionTask(r) {
 		if handoff, f := omniCreateHandoff(s, agent, result, agent.GetString("branch"), omniStringList(agent, "paths")); f == nil {
 			item["handoff_id"] = handoff.Id
 		}

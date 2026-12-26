@@ -14,11 +14,11 @@ import (
 // posted by agents (task op=note) or people.
 
 // omniBoardWrite posts one entry (a note item) to a project's board.
-func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
+func omniBoardWrite(s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
 	if f := omniSecretScan(map[string]any{"text": text, "task": task}, nil); f != nil {
 		return nil, f
 	}
-	r, err := itemNew(app, itemNote)
+	r, err := itemNew(s.app, itemNote)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -28,7 +28,7 @@ func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, sessio
 	r.Set("from_person", s.user.Id)
 	r.Set("from_session", session)
 	itemSetData(r, "note", kind, "from_name", omniOwnerName(s.user), "via", via)
-	if err := app.Save(r); err != nil {
+	if err := s.app.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
 	eventsWake(s.app)
@@ -125,7 +125,7 @@ func omniToolRelease(s omniScope, a map[string]any) (any, *omniFailure) {
 	if a["done"] != true {
 		return map[string]any{"released": omniReleaseClaims(s, session, task, now)}, nil
 	}
-	r, f := omniBoardWrite(s.app, s, project, task, "done", cmp.Or(omniArgString(a, "note"), task+" done"), session, omniBoardVia(s))
+	r, f := omniBoardWrite(s, project, task, "done", cmp.Or(omniArgString(a, "note"), task+" done"), session, omniBoardVia(s))
 	if f != nil {
 		return nil, f
 	}
@@ -139,7 +139,7 @@ func omniToolNote(s omniScope, a map[string]any) (any, *omniFailure) {
 	if f != nil {
 		return nil, f
 	}
-	r, f := omniBoardWrite(s.app, s, project, omniArgString(a, "task"), omniArgString(a, "kind"), omniArgString(a, "text"), agent.GetString("session_id"), omniBoardVia(s))
+	r, f := omniBoardWrite(s, project, omniArgString(a, "task"), omniArgString(a, "kind"), omniArgString(a, "text"), agent.GetString("session_id"), omniBoardVia(s))
 	if f != nil {
 		return nil, f
 	}

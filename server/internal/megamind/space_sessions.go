@@ -249,36 +249,17 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if !spaceSessionsEnabled(s.app) {
 		return nil, omniFail("unknown_tool")
 	}
-	var out any
-	var space *core.Record
-	err := s.app.RunInTransaction(func(tx core.App) error {
-		s.app = tx
-		var f *omniFailure
-		out, space, f = spaceSaveWork(s, args)
-		if f != nil {
-			return f
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, omniCommandError(err)
-	}
-	spaceWorkChanged(s.app, space)
-	return out, nil
-}
-
-func spaceSaveWork(s omniScope, args map[string]any) (any, *core.Record, *omniFailure) {
 	agent, f := spaceWorkAgent(s, s.session)
 	if f != nil {
-		return nil, nil, f
+		return nil, f
 	}
 	id := agent.GetString("space")
 	if id == "" || agent.GetBool("closed") {
-		return nil, nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Use space_join with its session_id and the space_id first."}
+		return nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Use space_join with its session_id and the space_id first."}
 	}
 	space, f := spaceForSession(s, id)
 	if f != nil {
-		return nil, nil, f
+		return nil, f
 	}
 	work := spaceWork{Goal: strings.TrimSpace(omniArgString(args, "goal")), Tasks: []spaceTask{}}
 	if list, ok := args["tasks"].([]any); ok {
@@ -294,10 +275,10 @@ func spaceSaveWork(s omniScope, args map[string]any) (any, *core.Record, *omniFa
 		agent.Set("work", work)
 	}
 	if err := s.app.Save(agent); err != nil {
-		return nil, nil, omniFail("upstream_unavailable")
+		return nil, omniFail("upstream_unavailable")
 	}
-
-	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, space, nil
+	spaceWorkChanged(s.app, space)
+	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, nil
 }
 
 // spaceSessionItems are the live, visible agent sessions linked to space

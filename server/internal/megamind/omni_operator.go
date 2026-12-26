@@ -309,13 +309,10 @@ func omniOperatorSend(s omniScope, in sendInput, args map[string]any, target *om
 }
 
 func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f *omniFailure) error {
-	_, operator := omniOperatorTools[name]
+	operator := name == "attachment_upload" || name == "command_result"
 	if name == "send_message" {
 		self, attach := omniOperatorSendKind(s, args)
 		operator = self || attach
-	}
-	if name == "command_result" {
-		operator = true
 	}
 	// Every state-changing control or coordination call is audited, for
 	// device credentials as for OAuth clients.

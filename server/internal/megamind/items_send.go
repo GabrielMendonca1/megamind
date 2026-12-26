@@ -2,7 +2,6 @@ package megamind
 
 import (
 	"cmp"
-	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -433,30 +432,6 @@ func omniReplyMayAnswer(r, agent *core.Record, device, user string) bool {
 		return value == user && agent.GetString("owner") == user
 	}
 	return omniItemAddressed(r, agent.GetString("session_id"), device, user, agent.GetString("project"))
-}
-
-func omniToolHandoff(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
-	}
-	if agent.GetBool("hidden") {
-		return nil, omniFail("forbidden")
-	}
-	branch := agent.GetString("branch")
-	if _, ok := args["branch"]; ok {
-		branch = strings.TrimSpace(omniArgString(args, "branch"))
-	}
-	paths := omniStringList(agent, "paths")
-	if _, ok := args["paths"]; ok {
-		paths = omniCleanPaths(omniArgStrings(args, "paths"))
-	}
-	record, f := omniCreateHandoff(s, agent, omniArgString(args, "summary"), branch, paths)
-	if f != nil {
-		return nil, f
-	}
-	return map[string]any{"id": record.Id, "session_id": agent.GetString("session_id"), "project_id": agent.GetString("project"),
-		"branch": branch, "paths": paths, "created_at": omniStamp(record.GetDateTime("created").Time())}, nil
 }
 
 // omniCreateHandoff records what a session finished, for the humans.

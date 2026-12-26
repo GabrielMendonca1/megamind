@@ -389,7 +389,8 @@ func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 	return out
 }
 
-func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure) {
+// omniRegisterAgent creates or refreshes the presence of a session.
+func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniFailure) {
 	sessionID := omniArgString(args, "session_id")
 
 	now := time.Now()
@@ -623,7 +624,7 @@ func omniPersonalCaller(s omniScope, name string, meta omniMCPMeta) (any, *omniF
 		if f != nil {
 			return nil, f
 		}
-		if err := s.app.RunInTransaction(func(tx core.App) error { return omniMarkSessionClosed(tx, a, time.Now()) }); err != nil {
+		if omniMarkSessionClosed(s.app, a, time.Now()) != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 		return map[string]any{"id": a.Id}, nil
