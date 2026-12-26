@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,7 +70,7 @@ func TestReleaseScriptOutputVerifies(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%v: %v", target, err)
 		}
-		if got, err := FileSHA256(filepath.Join(dir, r.Asset)); err != nil || got != r.SHA256 {
+		if raw, err := os.ReadFile(filepath.Join(dir, r.Asset)); err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != r.SHA256 {
 			t.Fatalf("%s: %v", r.Asset, err)
 		}
 	}

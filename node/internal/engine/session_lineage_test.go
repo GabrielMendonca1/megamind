@@ -109,7 +109,7 @@ func startChild(t *testing.T, h *harness, desk *fakeDesk, from, prompt string) (
 }
 
 func sessionView(h *harness, id string) (LocalSession, bool) {
-	for _, s := range h.e.LocalSessions() {
+	for _, s := range h.e.LocalSessionList().Items {
 		if s.ID == id {
 			return s, true
 		}

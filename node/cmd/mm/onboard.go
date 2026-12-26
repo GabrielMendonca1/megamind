@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
@@ -233,14 +232,4 @@ func confirmOnboard(p engine.OnboardPlan, yes bool, in io.Reader, out io.Writer)
 		req.Clone = append(req.Clone, id)
 	}
 	return req, true, nil
-}
-
-// inputIsTerminal reports whether in is an interactive terminal.
-var inputIsTerminal = func(in io.Reader) bool {
-	f, ok := in.(*os.File)
-	if !ok {
-		return false
-	}
-	info, err := f.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

@@ -624,8 +624,6 @@ func (e *Engine) readySessions() []*localSessionState {
 	return out
 }
 
-func (e *Engine) LocalSessions() []LocalSession { return e.localSessionsFor(nil) }
-
 // localSessionsFor lists the sessions; with a viewer, those of another
 // account are marked OtherAccount.
 func (e *Engine) localSessionsFor(viewer *localSessionState) []LocalSession {

@@ -109,15 +109,6 @@ func (e *Engine) hubFeatureList(account, slug string) []string {
 	return features
 }
 
-// HubFeatures returns what the hub of slug announced for the active account.
-func (e *Engine) HubFeatures(slug string) []string {
-	e.mu.Lock()
-	account := e.st.Active
-	e.mu.Unlock()
-	features, _ := e.features.get(account, slug)
-	return features
-}
-
 // spaceHubReason maps a hub refusal of hello space_id to a session reason.
 // ok is false for failures unrelated to the Space.
 func spaceHubReason(err error) (string, bool) {

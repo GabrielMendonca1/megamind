@@ -369,20 +369,6 @@ func (s Source) Download(ctx context.Context, r Release, dir string) (string, er
 	return path, nil
 }
 
-// FileSHA256 hashes a file.
-func FileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 // Preflight runs "<path> version" and requires want: the binary starts on
 // this machine and is the version the manifest signed.
 func Preflight(ctx context.Context, path, want string) error {

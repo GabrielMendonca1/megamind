@@ -81,14 +81,6 @@ func (s *Server) identity(ctx context.Context, id string) (identity, Reply) {
 	return v, Reply{}
 }
 
-// localSession is one entry of mm's local session list.
-type localSession struct {
-	ID       string `json:"session_id"`
-	Label    string `json:"label"`
-	Project  string `json:"project_id"`
-	Activity string `json:"activity"`
-}
-
 // localSessions lists this computer's sessions as the session me sees them:
 // those of another account carry other_account.
 func (s *Server) localSessions(ctx context.Context, me string) ([]object, error) {

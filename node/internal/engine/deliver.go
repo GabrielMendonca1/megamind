@@ -51,12 +51,11 @@ type Delivery struct {
 }
 
 type pendingDelivery struct {
-	token  string
-	until  time.Time
-	local  string            // local inbox cursor
-	hubs   map[string]string // company -> hub cursor
-	keys   []string
-	cancel bool
+	token string
+	until time.Time
+	local string            // local inbox cursor
+	hubs  map[string]string // company -> hub cursor
+	keys  []string
 }
 
 type deliveryState struct {

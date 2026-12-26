@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -53,9 +52,4 @@ func TestAgentsListAndDisconnect(t *testing.T) {
 	if _, err := h.e.Agents(ctx); remote.HTTPStatus(err) != http.StatusNotFound {
 		t.Fatalf("%v", err)
 	}
-}
-
-func writeTestJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
 }
