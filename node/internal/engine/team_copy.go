@@ -285,7 +285,14 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 			plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
 			stat, statErr := gitInProject(ctx, r.Folder, append(slices.Clone(plain), "--stat=100", from, commit)...)
 			diff, err := gitInProject(ctx, r.Folder, append(plain, from, commit)...)
-			return strings.ToValidUTF8(string(stat[max(0, len(stat)-16<<10):]), "?"), strings.ToValidUTF8(string(diff), "?"), errors.Join(statErr, err)
+			return strings.ToValidUTF8(string(stat[max(0, len(stat)-15<<10):]), "?"), strings.ToValidUTF8(string(diff), "?"), errors.Join(statErr, err)
+		}
+		cut := func(s string, room int) string {
+			if len(s) <= room {
+				return s
+			}
+			in.Cut = true
+			return strings.ToValidUTF8(s[:room], "")
 		}
 		if in.Files, in.Diff, err = differs(in.Base); err != nil {
 			return nil, unread
@@ -296,12 +303,12 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 				return nil, unread
 			}
 			const second = "\nThis version as it is, against the main line now:\n"
-			in.Files, in.Diff = in.Files+second+files, in.Diff+second+diff
+			// Each has its half, and what the other leaves of its own.
+			diff = second + diff
+			in.Diff = cut(in.Diff, max(teamDiffMax/2, teamDiffMax-len(diff)))
+			in.Files, in.Diff = in.Files+second+files, in.Diff+cut(diff, teamDiffMax-len(in.Diff))
 		}
-		in.Files = warn + in.Files
-		if len(in.Diff) > teamDiffMax {
-			in.Diff, in.Cut = strings.ToValidUTF8(in.Diff[:teamDiffMax], ""), true
-		}
+		in.Files, in.Diff = warn+in.Files, cut(in.Diff, teamDiffMax)
 	}
 	lease, err := e.OpenHubProxy(ctx, r.Account, r.Company)
 	if err != nil {

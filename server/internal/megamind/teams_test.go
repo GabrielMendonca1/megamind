@@ -484,7 +484,7 @@ func TestTeamsPrivateProjectChange(t *testing.T) {
 	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
 	_, err := c.app.DB().NewQuery("UPDATE teams SET memory = 'private fact'").Execute()
 	require.NoError(t, err)
-	form.Set("memory", "private fact")
+	form.Set("memory", "an older private fact")
 	c.submit(t, form)
 	require.Equal(t, "", c.text("SELECT project || memory FROM teams"))
 }

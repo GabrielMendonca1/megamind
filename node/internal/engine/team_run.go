@@ -171,13 +171,15 @@ func (r *teamRun) own() string {
 		return filepath.Join(r.Dir, "own")
 	}
 	// One for each project: what a private one leaves here is not for the next.
-	return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "own-"+r.Project)
+	return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "own-"+teamDirKey(r.Project))
 }
 
-// companyDir: two servers may each have a company of this name.
-func (r *teamRun) companyDir() string {
-	sum := sha256.Sum256([]byte(r.Account))
-	return r.Company + "-" + hex.EncodeToString(sum[:4])
+// teamDirKey tells names apart that a disk or a person may not: Web and web, or
+// the companies of one name on two servers.
+func teamDirKey(names ...string) string {
+	raw, _ := json.Marshal(names)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:6])
 }
 func (r *teamRun) home() string        { return filepath.Join(r.own(), "home") }
 func (r *teamRun) tmp() string         { return filepath.Join(r.own(), "tmp") }
@@ -282,7 +284,17 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		return fail("no_sandbox_on_this_computer")
 	}
 	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now(), starting: true, watch: &teamWatch{}}
-	run.Dir = filepath.Join(e.teamsDir(), run.companyDir(), args.Team, "runs", cmd.ID)
+	e.mu.Lock()
+	b, err := e.bindingLocked(r.account, r.slug)
+	server := ""
+	if err == nil {
+		server = b.dev.Company.MCPURL
+	}
+	e.mu.Unlock()
+	if err != nil {
+		return fail("company_unavailable")
+	}
+	run.Dir = filepath.Join(e.teamsDir(), r.slug+"-"+teamDirKey(r.account, server), args.Team, "runs", cmd.ID)
 	run.Prompt = "" // it is in the session's file
 	e.teams.mu.Lock()
 	if e.teams.runs[cmd.ID] != nil {

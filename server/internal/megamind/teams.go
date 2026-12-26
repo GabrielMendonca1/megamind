@@ -174,8 +174,8 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 		}
 		if owner, err := boardPrivateOwner(tx, old.Project); err != nil {
 			return omniFail("upstream_unavailable")
-		} else if owner != "" && old.Project != t.Project && t.Memory == old.Memory {
-			t.Memory = "" // learned in a private project
+		} else if owner != "" && old.Project != t.Project {
+			t.Memory = "" // learned in a private project; the form may hold an older one
 		}
 	}
 	fired := omniDate(now) // a new schedule starts now, never in the past

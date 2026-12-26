@@ -61,6 +61,8 @@ The limits are outside the Agent, in mm and in the server.
   as the person later, so a team gets a clone. mm takes only commits out of it, as
   a branch `team/<team>/<task>`, and runs no Git of its own in the copy. A reviewer has
   another copy and another home, so nothing the work left there changes what it sees.
+  A team has one home for each project. Leaving a private project also clears its
+  memory, and waits until its open tasks end.
 - **Megamind.** Its session has its own token for mm's API, which reaches its own
   session and five tools of its own company: read_board, send_message,
   delegate_task, reply_request, request_approval. No tool changes a team. It reads the

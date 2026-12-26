@@ -591,17 +591,30 @@ func TestTeamApprovalBehindTheMainLine(t *testing.T) {
 
 // What a team left at home in one project is not there in the next.
 func TestTeamHomeOfEachProject(t *testing.T) {
-	r := func(account, project string) *teamRun {
-		r := &teamRun{Account: account, Company: "acme", teamRunArgs: teamRunArgs{Kind: "work", Team: "fixers", Project: project}}
-		r.Dir = filepath.Join("/teams", r.companyDir(), "fixers", "runs", "c")
-		return r
-	}
 	seen := map[string]bool{}
-	for _, run := range []*teamRun{r("a", "web"), r("a", ""), r("b", "web")} {
-		seen[run.home()], seen[run.tmp()] = true, true
+	for _, project := range []string{"web", "Web", ""} {
+		r := &teamRun{Dir: "/teams/acme/fixers/runs/c", teamRunArgs: teamRunArgs{Kind: "work", Project: project}}
+		seen[strings.ToLower(r.home())], seen[strings.ToLower(r.tmp())] = true, true
 	}
 	if len(seen) != 6 {
 		t.Fatal(seen)
+	}
+	if teamDirKey("a", "https://one/mcp") == teamDirKey("a", "https://two/mcp") || teamDirKey("ab", "c") == teamDirKey("a", "bc") {
+		t.Fatal("two companies in one folder")
+	}
+}
+
+// Both comparisons keep their place, and the server takes the whole of it.
+func TestTeamApprovalLargeOnBothSides(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	c.sh(c.repo, "echo two > a.txt && git add . && git -c user.name=a -c user.email=a@x commit -qm two")
+	if out, err := c.shell(c.live("command1"), `i=0; while [ $i -lt 400 ]; do yes "line $i of a long file with many words" | head -40 > z-file-with-quite-a-long-name-to-fill-the-list-$i.txt; i=$((i+1)); done; git add . && git commit -qm many`); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	ask := c.asks("command1")
+	if len(ask.Files) > 32<<10 || len(ask.Diff) > teamDiffMax || !ask.Cut || !strings.Contains(ask.Diff, "-two") {
+		t.Fatalf("%d %d %v", len(ask.Files), len(ask.Diff), ask.Cut)
 	}
 }
 
