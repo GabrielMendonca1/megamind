@@ -348,7 +348,7 @@ mm version
 
 ## Tests
 
-- `cd node && GOTOOLCHAIN=go1.26.3 go test -race ./...` runs unit tests against an in-memory server (`internal/fake`), plus the vault, file, OIDC and local API tests.
+- `cd node && GOTOOLCHAIN=go1.26.3 go test ./...` (`./race.sh ./...` with the race detector) runs unit tests against an in-memory server (`internal/fake`), plus the vault, file, OIDC and local API tests.
 - `MM_TEST_NATIVE_VAULT=1` also runs the OS store test, under a throwaway namespace.
 - `go test -tags testing ./...` also runs the `MEGAMIND_TEST_CA` test. The default build has a test that the hook is absent.
 - `node/build.sh` builds `dist/darwin-arm64/mm`, `dist/windows-amd64/mm.exe` and `dist/linux-amd64/mm`.
