@@ -145,7 +145,9 @@ func New() *Server {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	s := &Server{key: key, Members: map[string][]string{}, Names: map[string]string{}, Prefix: map[string]string{}, codes: map[string]codeGrant{},
 		refresh: map[string]string{}, spent: map[string]bool{}, access: map[string]accessGrant{}, Devices: map[string]*Device{},
-		Commands: map[string][]*Command{}, AccessTTL: 900, Projects: map[string][]map[string]any{}, streams: map[string][]chan string{}}
+		Commands: map[string][]*Command{}, AccessTTL: 900, Projects: map[string][]map[string]any{}, streams: map[string][]chan string{},
+		spentBy: map[string]string{}, Seen: map[string]bool{}, hubUnknown: map[string]bool{}, counts: map[string]int{},
+		PersonalReports: map[string]map[string]any{}, PersonalResults: map[string]map[string]any{}}
 	s.Server = httptest.NewTLSServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -196,26 +198,11 @@ func (s *Server) jwt(claims map[string]any) string {
 // Authorize plays the browser: it approves the authorization URL as account
 // and delivers the code to the loopback redirect.
 func (s *Server) Authorize(account, authorizeURL string) error {
-	req, _ := http.NewRequest(http.MethodGet, authorizeURL, nil)
-	req.Header.Set("X-Fake-Account", account)
-	resp, err := s.Client().Do(req)
-	if err != nil {
-		return err
+	status, _, err := s.AuthorizePage(account, authorizeURL)
+	if err == nil && status != 200 {
+		err = fmt.Errorf("callback answered %d", status)
 	}
-	resp.Body.Close()
-	loc := resp.Header.Get("Location")
-	if resp.StatusCode != http.StatusSeeOther || loc == "" {
-		return fmt.Errorf("authorize answered %d", resp.StatusCode)
-	}
-	cb, err := http.Get(loc)
-	if err != nil {
-		return err
-	}
-	cb.Body.Close()
-	if cb.StatusCode != 200 {
-		return fmt.Errorf("callback answered %d", cb.StatusCode)
-	}
-	return nil
+	return err
 }
 
 // AuthorizePage is Authorize, but it returns the loopback page the browser
@@ -228,7 +215,11 @@ func (s *Server) AuthorizePage(account, authorizeURL string) (int, string, error
 		return 0, "", err
 	}
 	resp.Body.Close()
-	cb, err := http.Get(resp.Header.Get("Location"))
+	callback := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusSeeOther || callback == "" {
+		return 0, "", fmt.Errorf("authorize answered %d", resp.StatusCode)
+	}
+	cb, err := http.Get(callback)
 	if err != nil {
 		return 0, "", err
 	}
@@ -250,9 +241,6 @@ func (s *Server) bearerAccount(r *http.Request) string {
 func (s *Server) SetHubUnknown(account, slug string, unknown bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.hubUnknown == nil {
-		s.hubUnknown = map[string]bool{}
-	}
 	s.hubUnknown[account+"/"+slug] = unknown
 }
 
@@ -263,26 +251,12 @@ func (s *Server) Count(kind string) int {
 	return s.counts[kind]
 }
 
-func (s *Server) count(kind string) {
-	if s.counts == nil {
-		s.counts = map[string]int{}
-	}
-	s.counts[kind]++
-}
-
 // hubMember is membership as the hub sees it.
 func (s *Server) hubMember(account, slug string) bool {
 	return s.member(account, slug) && !s.hubUnknown[account+"/"+slug]
 }
 
-func (s *Server) member(account, slug string) bool {
-	for _, m := range s.Members[account] {
-		if m == slug {
-			return true
-		}
-	}
-	return false
-}
+func (s *Server) member(account, slug string) bool { return slices.Contains(s.Members[account], slug) }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
@@ -294,9 +268,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}()
 	issuer := s.URL
 	p := r.URL.Path
-	if s.Seen == nil {
-		s.Seen = map[string]bool{}
-	}
 	s.Seen[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] = true
 	switch {
 	case s.Down != 0:
@@ -363,9 +334,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			delete(s.refresh, rt)
 			s.spent[rt] = true
-			if s.spentBy == nil {
-				s.spentBy = map[string]string{}
-			}
 			s.spentBy[rt] = a
 			account = a
 		default:
@@ -426,9 +394,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		case r.Method == http.MethodPut && strings.HasPrefix(rest, "devices/"):
 			var in map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			if s.PersonalReports == nil {
-				s.PersonalReports = map[string]map[string]any{}
-			}
 			s.PersonalReports[a+"/"+strings.TrimPrefix(rest, "devices/")] = in
 			reply(w, 200, map[string]any{"ok": true})
 		case r.Method == http.MethodDelete && strings.HasPrefix(rest, "devices/"):
@@ -444,9 +409,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		case r.Method == http.MethodPost && strings.HasSuffix(rest, "/result"):
 			var in map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			if s.PersonalResults == nil {
-				s.PersonalResults = map[string]map[string]any{}
-			}
 			s.PersonalResults[strings.TrimSuffix(strings.TrimPrefix(rest, "commands/"), "/result")] = in
 			w.WriteHeader(204)
 		default:
@@ -460,7 +422,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, 200, map[string]string{"id": a, "email": a + "@example.test", "name": "Person " + a[4:8]})
 	case p == "/api/me/companies":
-		s.count("companies")
+		s.counts["companies"]++
 		if s.CompaniesStatus != 0 {
 			failw(w, s.CompaniesStatus, "temporarily_unavailable")
 			return
@@ -472,12 +434,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		rows := []map[string]string{}
 		for _, slug := range s.Members[a] {
-			api := issuer + s.prefix(slug)
-			name := s.Names[slug]
-			if name == "" {
-				name = strings.ToUpper(slug)
+			row := s.Row(slug)
+			if name := s.Names[slug]; name != "" {
+				row["name"] = name
 			}
-			row := map[string]string{"slug": slug, "name": name, "mcp_url": api + "/mcp", "events_url": api + "/events", "api_prefix": s.prefix(slug), "role": "creator", "state": "active"}
 			rows = append(rows, row)
 		}
 		if s.Rows != nil {
@@ -496,7 +456,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			failw(w, 401, "unauthenticated")
 			return
 		}
-		s.count("register")
+		s.counts["register"]++
 		if !s.hubMember(a, slug) {
 			failw(w, 403, "not_a_member")
 			return

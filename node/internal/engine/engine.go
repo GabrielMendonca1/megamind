@@ -838,7 +838,7 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 		// Announcements never apply changes and must not fail sign-in or sync.
 		planCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if plan, err := e.onboardPlanLocked(planCtx, ""); err == nil {
+		if plan, err := e.onboardPlanLocked(planCtx, "", false); err == nil {
 			e.Bus.Publish("onboard", plan)
 			e.logf("mm: onboarding plan ready for %d companies; run mm onboard to review", len(plan.Companies))
 		} else if planCtx.Err() == nil {

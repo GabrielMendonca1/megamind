@@ -505,7 +505,7 @@ func (e *Engine) interruptClaude(ctx context.Context, id string) {
 		if term.State != "live" || term.Foreground == nil || term.Foreground.PID != s.in.PID || term.Status.App != "claude-code" || term.Status.State != "working" {
 			continue
 		}
-		p, err := e.process(ctx, s.in.PID)
+		p, err := e.lookupProcess(ctx, s.in.PID)
 		if err != nil || !p.birth.Equal(s.knownBirth()) {
 			return
 		}

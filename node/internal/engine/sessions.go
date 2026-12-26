@@ -533,10 +533,15 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 	e.sessions.mu.Unlock()
 }
 
-// process reads one process of the system, or what a test says of it.
-func (e *Engine) process(ctx context.Context, pid int) (p processInfo, err error) {
+// process reads one process of the system within a second.
+func (e *Engine) process(ctx context.Context, pid int) (processInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
+	return e.lookupProcess(ctx, pid)
+}
+
+// lookupProcess is what the system, or a test, says of one process.
+func (e *Engine) lookupProcess(ctx context.Context, pid int) (p processInfo, err error) {
 	birth, parent := e.opt.SessionProcessBirth, e.opt.ProcessParent
 	if birth == nil || parent == nil {
 		p, err = lookupProcess(ctx, pid)

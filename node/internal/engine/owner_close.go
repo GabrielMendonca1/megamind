@@ -65,7 +65,7 @@ func (e *Engine) terminateSession(ctx context.Context, s *localSessionState) err
 		return ErrNotClosable
 	}
 	check := func() (bool, error) {
-		p, err := e.process(ctx, pid)
+		p, err := e.lookupProcess(ctx, pid)
 		if errors.Is(err, os.ErrProcessDone) {
 			return true, nil
 		}

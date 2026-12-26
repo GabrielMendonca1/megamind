@@ -474,21 +474,22 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 	e.sessions.transcripts[req.id] = req
 	_ = e.pushLocked(to, from.signed(LocalInboxItem{ID: req.itemID, Control: &LocalControl{Kind: "transcript", RequestID: req.id, MaxChars: in.MaxChars}}))
 	e.sessions.mu.Unlock()
+	giveUp := func(err error) transcriptResult {
+		e.sessions.mu.Lock()
+		e.finishTranscriptLocked(req, transcriptResult{err: err}) // unless an answer won
+		e.sessions.mu.Unlock()
+		return <-req.result
+	}
 	timer := time.NewTimer(time.Until(req.deadline))
 	defer timer.Stop()
+	var result transcriptResult
 	select {
 	case <-timer.C:
-		e.sessions.mu.Lock()
-		e.finishTranscriptLocked(req, transcriptResult{err: ErrTargetBusy})
-		e.sessions.mu.Unlock()
+		result = giveUp(ErrTargetBusy)
 	case <-ctx.Done():
-		e.sessions.mu.Lock()
-		e.finishTranscriptLocked(req, transcriptResult{err: ctx.Err()})
-		e.sessions.mu.Unlock()
-	case result := <-req.result:
-		return LocalTranscriptResult{Turns: []TranscriptTurn{}, Text: result.text}, result.err
+		result = giveUp(ctx.Err())
+	case result = <-req.result:
 	}
-	result := <-req.result
 	return LocalTranscriptResult{Turns: []TranscriptTurn{}, Text: result.text}, result.err
 }
 func (e *Engine) finishTranscriptLocked(req *localTranscript, result transcriptResult) {
