@@ -87,12 +87,7 @@ func (s *Server) agentRoutes(m *http.ServeMux) {
 		s.disconnectAgent(s.bearer(r).ID, r.PathValue("agent"))
 		w.WriteHeader(204)
 	})
-	m.HandleFunc("POST /app/agents/{agent}/disconnect", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.browserPost(w, r, "/app")
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /app/agents/{agent}/disconnect", true, func(w http.ResponseWriter, r *http.Request, a account) {
 		s.disconnectAgent(a.ID, r.PathValue("agent"))
 		http.Redirect(w, r, "/app#agentes", 303)
 	})

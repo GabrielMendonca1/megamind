@@ -126,6 +126,49 @@ func TestBrowserJourney(t *testing.T) {
 	status(t, f.page(user, "/app", nil), 303)
 }
 
+// Every form of the browser proves that it comes from our own pages, also a
+// request the general cross-origin check lets through (it carries a bearer, or
+// says nothing of where it comes from), and nothing happens without a sign-in.
+func TestFormsComeFromOurPages(t *testing.T) {
+	f := newFixture(t)
+	owner := f.signIn(t, founderEmail)
+	f.company(t, "acme", owner, nil)
+	post := func(b *browserTest, path string, headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", issuer+path, nil)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		if b != nil {
+			r.AddCookie(b.session)
+		}
+		w := httptest.NewRecorder()
+		f.handler.ServeHTTP(w, r)
+		return w
+	}
+	resumed := map[string]string{"/invites/x": "/login?next=%2Finvites%2Fx", "/app/invites/x": "/login?next=%2Fapp", "/app/agents/x/disconnect": "/login?next=%2Fapp"}
+	for _, path := range []string{"/companies/acme/invites", "/companies/acme/members/x/remove", "/companies/acme/invites/x/revoke", "/app/password", "/logout-all", "/invites/x", "/app/invites/x", "/app/agents/x/disconnect"} {
+		for name, headers := range map[string]map[string]string{"no origin": {}, "another site with a bearer": {"Authorization": "Bearer x", "Origin": "https://attacker.example"}, "another page": {"Referer": "https://attacker.example/x"}} {
+			errorCode(t, post(owner, path, headers), 403, "forbidden")
+			if f.accountOf(owner).ID == "" {
+				t.Fatalf("%s, %s: signed out", path, name)
+			}
+		}
+		ours := map[string]string{"Origin": issuer}
+		errorCode(t, post(nil, path, ours), 401, "login_required")
+		ours["Accept"] = "text/html"
+		if w := post(nil, path, ours); w.Header().Get("Location") != resumed[path] || resumed[path] == "" && w.Code != 401 {
+			t.Errorf("%s signed out: %d to %q", path, w.Code, w.Header().Get("Location"))
+		}
+	}
+	status(t, post(owner, "/companies/acme/invites/x/other", map[string]string{"Referer": issuer + "/companies/acme"}), 404)
+	status(t, post(owner, "/logout-all", map[string]string{"Sec-Fetch-Site": "same-origin"}), 303)
+	for _, path := range []string{"/app", "/companies/acme", "/invites/x"} {
+		if w := f.page(&browserTest{}, path, nil); w.Code != 303 || w.Header().Get("Location") != "/login?next="+url.QueryEscape(path) {
+			t.Errorf("%s signed out: %d to %q", path, w.Code, w.Header().Get("Location"))
+		}
+	}
+}
+
 func TestWebResendFailurePreservesChallenge(t *testing.T) {
 	f := newFixture(t)
 	b := &browserTest{}

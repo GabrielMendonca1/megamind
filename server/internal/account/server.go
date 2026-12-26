@@ -460,9 +460,7 @@ func (s *Server) Handler() http.Handler {
 		// The browser gets a way back; leave API errors alone.
 		if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
 			if _, pattern := mux.Handler(r); pattern == "" {
-				htmlHeaders(w)
-				w.WriteHeader(http.StatusNotFound)
-				render(w, "missing", nil)
+				renderStatus(w, http.StatusNotFound, "missing", nil)
 				return
 			}
 		}

@@ -157,7 +157,7 @@ func (s *Server) sendCode(w http.ResponseWriter, r *http.Request) {
 		resume()
 		return
 	}
-	s.loginPage(w, loginData{Email: email, Next: next, Sent: true, Delivery: s.deliveryLabel(ref)})
+	s.loginPage(w, 200, loginData{Email: email, Next: next, Sent: true, Delivery: s.deliveryLabel(ref)})
 }
 func (s *Server) verifyCode(w http.ResponseWriter, r *http.Request) {
 	form(r)
