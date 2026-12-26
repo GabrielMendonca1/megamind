@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"megamind/node/internal/box"
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/remote"
@@ -25,6 +26,9 @@ func TestMain(m *testing.M) {
 		fmt.Printf("%d\n", os.Getpid())
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "box" { // the shell of a team, as mm box
+		os.Exit(box.Main(os.Args[2:]))
 	}
 	if len(os.Args) == 2 && os.Args[1] == "agent-host" {
 		publish := fsx.WriteFile

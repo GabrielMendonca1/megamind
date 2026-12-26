@@ -503,7 +503,7 @@ func omniToolDelegate(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 		return omniV8RequestState(s.app, r, s.user.Id), nil
 	}
-	if boardAddress(omniArgString(a, "to")) {
+	if boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" {
 		return boardToolDelegate(s, a)
 	}
 	kind, value, project, f := omniV8Recipient(s, omniArgString(a, "to"))

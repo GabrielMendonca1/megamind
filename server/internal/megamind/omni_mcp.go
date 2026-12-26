@@ -324,6 +324,8 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 		return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
 	} else if f := omniMCPRefusal(s, def); f != nil {
 		return answer(nil, f)
+	} else if f := teamMayCall(app, session, name, args); f != nil {
+		return answer(nil, f)
 	}
 	if name != "attachment_upload" && (runtime || def.Group != "read") && omniSecretValue(args) {
 		return answer(nil, omniFailHint("secret_detected", "Remove the credential from the text."))

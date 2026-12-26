@@ -51,7 +51,7 @@ func boardOffered(r *core.Record) []string {
 // boardOffer offers an open task to the next session, when it is time.
 func boardOffer(tx core.App, r *core.Record, now time.Time) error {
 	offers := boardOffered(r)
-	if r.GetString("state") != stateOpen || len(offers) >= boardOfferMax || itemDataString(r, "offered_at") > omniDate(now.Add(-boardOfferWait)) {
+	if r.GetString("state") != stateOpen || isTeamTask(r) || len(offers) >= boardOfferMax || itemDataString(r, "offered_at") > omniDate(now.Add(-boardOfferWait)) {
 		return nil
 	}
 	off, err := boardOffersOff(tx)

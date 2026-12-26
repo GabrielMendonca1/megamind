@@ -22,7 +22,7 @@ func omniWoke(agent *core.Record, now time.Time) []map[string]any {
 }
 
 func omniDeviceCandidates(app core.App, deviceID string, now time.Time) ([]*core.Record, error) {
-	return app.FindRecordsByFilter("mm_agents", "device = {:d} && last_seen >= {:since} && hidden = false", "-last_seen,id", 0, 0,
+	return app.FindRecordsByFilter("mm_agents", "device = {:d} && last_seen >= {:since} && hidden = false && directory_spawn_target !~ 'team:%'", "-last_seen,id", 0, 0,
 		dbx.Params{"d": deviceID, "since": omniDate(now.Add(-omniIdleWindow))})
 }
 
@@ -50,7 +50,7 @@ func omniDeviceSession(app core.App, deviceID, project string, now time.Time, li
 // session open, in a project (omniPersonProject), and an ask as a tracked
 // request.
 func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
-	if boardAddress(omniArgString(a, "to")) || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
+	if boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
 		return boardToolMessage(s, a)
 	}
 	session, f := omniCallerSession(s)

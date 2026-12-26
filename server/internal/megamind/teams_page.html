@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Teams · {{.Name}} · Megamind</title>
+<link rel="stylesheet" href="/assets/site.css?v=7">
+<main id="main" class="workspace teams">
+  <header class="mast">
+    <a href="/companies/{{.Slug}}">← {{.Name}}</a>
+    <h1>Teams</h1>
+    <p>{{.Account}}<br><a href="/companies/{{.Slug}}/devices">Computers</a></p>
+    {{if .Teams}}
+    <ol class="index">
+      <li><a href="#waiting">Waiting for you ({{len .Approvals}})</a></li>
+      <li><a href="#teams">Teams ({{len .Teams}})</a></li>
+      {{if .Owner}}<li><a href="#new">New team</a></li>{{end}}
+    </ol>
+    {{end}}
+    {{if and .Owner .AnyOn}}<form method="post"><p><button name="action" value="stop">Stop all teams</button></p></form>{{end}}
+  </header>
+  <div class="prose">
+    {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+    <h2 id="waiting">Waiting for you</h2>
+    {{range .Approvals}}
+    <article>
+      <h3>{{.Title}}</h3>
+      <p><strong>@{{.Team}}</strong> · {{if .Project}}Project: {{.Project}}{{else}}No project{{end}}</p>
+      {{if .WaitingFor}}<p>Waiting for {{.WaitingFor}}.</p>{{else}}
+      <p>Why: {{.Why}}</p>
+      <strong>Command</strong>
+      <pre><code>{{.Command}}</code></pre>
+      <p>Commit: {{or .Commit "None"}}<br>{{if .Reviewed}}Checked by {{.Reviewed}}{{else}}No other model checked this version{{end}}</p>
+      <strong>Files changed</strong>
+      <pre>{{or .Files "None"}}</pre>
+      <details><summary>View diff{{if .Cut}} (cut short){{end}}</summary>
+        {{if .Cut}}<p role="status">Only part of the changes is shown.</p>{{end}}
+        <pre>{{or .Diff "No changes to show."}}</pre>
+      </details>
+      <p role="status">If you approve, this command runs once on <strong>{{or .Computer "an unavailable computer"}}</strong> with your logins.</p>
+      <form method="post" aria-label="Request from @{{.Team}}: {{.Title}}">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <input type="hidden" name="digest" value="{{.Digest}}">
+        <button name="action" value="approve">Approve</button>
+        <button name="action" value="decline">Decline</button>
+      </form>
+      {{end}}
+    </article>
+    {{else}}<p>Nothing needs approval.</p>{{end}}
+
+    {{if .Teams}}<h2 id="teams">Teams</h2>{{end}}
+    {{range .Teams}}
+    <article>
+      <div class="member-actions"><h3>@{{.Name}}</h3><span class="status">{{.State}}</span></div>
+      <p>Spent today: ${{printf "%.2f" .SpentUSD}}{{if .LimitUSD}} of ${{printf "%.2f" .LimitUSD}}{{else}} · No limit{{end}}<br>
+        Computer: {{or .Computer "Unavailable"}}<br>Model: {{.Model}}<br>Reviewer: {{or .Reviewer "None"}}</p>
+      <details><summary>Recent tasks for @{{.Name}}</summary>
+        {{range .Tasks}}<p><strong>{{.Title}}</strong> · {{.State}}</p>{{if .Result}}<pre>{{.Result}}</pre>{{end}}
+        {{if .Cancel}}<form method="post"><input type="hidden" name="id" value="{{.Cancel}}"><button name="action" value="cancel">Cancel this task</button></form>{{end}}
+        {{else}}<p>No tasks yet.</p>{{end}}
+      </details>
+      {{if $.Owner}}
+      <details{{if .Edit.Open}} open{{end}}><summary>Edit @{{.Name}}</summary>
+        {{template "editor" .Edit}}
+        <form method="post">
+          <input type="hidden" name="name" value="{{.Name}}">
+          <label><input type="checkbox" required> I want to remove @{{.Name}} and end its open tasks.</label>
+          <button name="action" value="remove">Remove team</button>
+        </form>
+      </details>
+      {{end}}
+      {{if $.Writer}}<form method="post">
+        <input type="hidden" name="name" value="{{.Name}}">
+        <label>Send a message to @{{.Name}}<textarea name="body" rows="2" required>{{.Message}}</textarea></label>
+        <button name="action" value="message">Send</button>
+      </form>{{end}}
+    </article>
+    {{end}}
+
+    {{if .Owner}}
+    <h2 id="new">{{if .Teams}}New team{{else}}Turn on your first team{{end}}</h2>
+    {{if not .New.Computers}}<p role="status"><a href="/companies/{{.Slug}}/devices">Connect a computer</a> before you save a team.</p>{{end}}
+    <datalist id="models"><option value="anthropic/claude-opus-5-6"><option value="anthropic/claude-sonnet-5-6"><option value="openai-codex/gpt-6.3-astra"></datalist>
+    {{if .Teams}}<details{{if .New.Open}} open{{end}}><summary>Add a team</summary>{{template "editor" .New}}</details>
+    {{else}}<p>Start with a lead. Choose a computer and a model you use there, then send @lead a message.</p>
+    {{template "editor" .New}}{{end}}
+    {{else}}<p>Only company owners can change teams and decide on requests.</p>{{end}}
+  </div>
+</main>
+</html>
+
+{{define "editor"}}
+<form method="post">
+  {{if not .Editing}}<input type="hidden" name="new" value="1">{{else}}<input type="hidden" name="was" value="{{.Was}}">{{end}}
+  {{if .Transfer}}<p role="status">If you save, this team will run on your computer with your account.</p>{{end}}
+  <label>Name<input name="name" required value="{{.Name}}" {{if .Editing}}readonly{{end}}></label>
+  <label>Project<select name="project">
+    <option value="">None</option>
+    {{range .Projects}}<option {{if eq . $.Project}}selected{{end}}>{{.}}</option>{{end}}
+  </select></label>
+  <label>Job<textarea name="job" rows="5" required>{{.Job}}</textarea></label>
+  <label>Computer<select name="device" required>
+    <option value="">Choose your computer</option>
+    {{range .Computers}}<option value="{{.ID}}" {{if eq .ID $.Device}}selected{{end}}>{{.Label}}</option>{{end}}
+  </select></label>
+  <label>Model<input name="model" list="models" required placeholder="provider/model" value="{{.Model}}"></label>
+  <label>Reviewer (a different model, optional)<input name="reviewer" list="models" placeholder="provider/model" value="{{.Reviewer}}"></label>
+  <label>Daily limit in US dollars (0 is no limit)<input name="limit_usd" inputmode="decimal" required value="{{.Limit}}"></label>
+  <label><input type="checkbox" name="web" {{if .Web}}checked{{end}}> May use the web<br>
+    <small>This also lets the team send things out without a login. Leave it off unless the work needs it.</small></label>
+  <label>Schedule (optional cron line)<input name="schedule" value="{{.Schedule}}"><small>Example: 0 9 * * 1-5 means weekdays at 9 am.</small></label>
+  <label>Time zone<input name="tz" value="{{.TZ}}" placeholder="America/Sao_Paulo"></label>
+  <label>What to do then<textarea name="schedule_text" rows="2">{{.ScheduleText}}</textarea></label>
+  <label>Memory (up to 8 KB)<textarea name="memory" rows="4">
+{{.Memory}}</textarea></label>
+  <label><input type="checkbox" name="enabled" {{if .Enabled}}checked{{end}}> Team is on</label>
+  <button name="action" value="save">{{if .Editing}}Save changes{{else}}Save team{{end}}</button>
+</form>
+{{end}}

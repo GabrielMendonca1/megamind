@@ -78,6 +78,7 @@ func (s *Server) Listen() (Endpoint, error) {
 	if err := fsx.WriteFile(s.Layout.APIFile(), data); err != nil {
 		return Endpoint{}, err
 	}
+	s.E.TeamEndpoint(s.endpoint.URL)
 	if s.Context == nil {
 		s.Context = context.Background()
 	}
@@ -153,6 +154,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if team, live := s.E.TeamByToken(token); ok && live {
+			s.team(w, r, team, next)
+			return
+		}
 		if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(s.endpoint.Token)) != 1 {
 			reject(http.StatusUnauthorized, "unauthenticated")
 			return
@@ -193,6 +198,7 @@ func (s *Server) Handler() http.Handler {
 	s.personRoutes(m)
 	s.outboxRoutes(m)
 	s.usageRoutes(m)
+	s.teamRoutes(m)
 	s.accountRoutes(m)
 	s.companyRoutes(m)
 	s.skillRoutes(m)

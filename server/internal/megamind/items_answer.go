@@ -306,6 +306,8 @@ func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
 	by := omniRequestHandler{session: session, senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
 	sender := r.GetString("from_person") == s.user.Id
 	switch {
+	case isTeamRun(r): // what it cost must count: its mm ends it, or who gave the task cancels that
+		f = teamTaskFailure(r)
 	case isSessionTask(r) && (status != "cancelled" || r.GetString("to_session") == session):
 		if r.GetString("to_session") != session || status == "cancelled" {
 			return nil, &omniFailure{Code: "forbidden", Message: "Only the session that has the task reports on it, with done or failed. The one that gave it may cancel it."}

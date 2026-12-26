@@ -57,6 +57,9 @@ func (e *Engine) sessionRouting(cwd string) (account, company, project string, s
 		snapshot = append(snapshot, m)
 	}
 	sort.Slice(snapshot, func(i, j int) bool { return snapshot[i].slug < snapshot[j].slug })
+	if c, p, ok := e.teamFolder(account, cwd); ok {
+		return account, c, p, snapshot
+	}
 	best := ""
 	for _, m := range snapshot {
 		for _, id := range sortedKeys(m.folders) {
@@ -261,10 +264,13 @@ func lookupGitRoot(ctx context.Context, cwd string) (string, string, bool) {
 	return root, common, true
 }
 
-func readSessionGit(ctx context.Context, cwd string) sessionGit {
+func (e *Engine) readSessionGit(ctx context.Context, cwd string) sessionGit {
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	var g sessionGit
+	if within(cwd, e.teamsDir()) {
+		return g // a team writes the settings of its copy, and git status runs them
+	}
 	root, common, ok := lookupGitRoot(ctx, cwd)
 	if !ok {
 		return g
@@ -298,7 +304,7 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 	var git sessionGit
 	var hub sessionHubDelta
 	var wg sync.WaitGroup
-	wg.Go(func() { git = readSessionGit(ctx, s.in.Cwd) })
+	wg.Go(func() { git = e.readSessionGit(ctx, s.in.Cwd) })
 	wg.Go(func() { hub = e.deltaHub(ctx, s) })
 	wg.Wait()
 	if err := ctx.Err(); err != nil {

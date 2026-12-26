@@ -63,7 +63,7 @@ var omniChatDMPattern = regexp.MustCompile(`^dm:[a-z0-9]+:[a-z0-9]+$`)
 // the `-pi` / `-agente` suffixes address the agent of a person. None of them
 // can be a person handle without making an address ambiguous.
 func omniChatHandleReserved(app core.App, handle string) bool {
-	if handle == Tenant(app) || handle == "dm" {
+	if handle == Tenant(app) || handle == "dm" || teamAddress(app, "@"+handle) != "" {
 		return true
 	}
 	return strings.HasSuffix(handle, "-pi") || strings.HasSuffix(handle, "-agente")

@@ -78,6 +78,9 @@ func omniSameProjectSQL(alias, param string) string {
 // session: same owner, same project, same kind (personal or not); pinned
 // first, then the latest human input, then the most recently seen.
 func omniSessionHeir(app core.App, dead *core.Record, now time.Time) (*core.Record, error) {
+	if isTeamSession(dead) {
+		return nil, nil // its next session reads the thread
+	}
 	p := dbx.Params{"owner": dead.GetString("owner"), "dead": dead.GetString("session_id"), "project": dead.GetString("project"), "hidden": dead.GetBool("hidden")}
 	omniPersonPresenceParams(app, p, now)
 	var session string

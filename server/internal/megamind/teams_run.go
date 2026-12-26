@@ -1,0 +1,954 @@
+package megamind
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// The runs of a team. A run is one Agent session: the ask of an open command
+// (client_id open:<command>, session_results.go), with data.team and data.task.
+// teamsStep looks only at what is stored and starts the run that is missing, so
+// a restart, a message and the minute sweep are all the same call. mm says how
+// each run ended (teamRunReport); teamAfter decides what that means for the task.
+
+const (
+	runWork   = "work"
+	runReview = "review"
+
+	teamTriesMax    = 3    // stops in a row without a report
+	teamRoundsMax   = 3    // refusals of the reviewer
+	teamRunsMax     = 40   // of one task, whatever happens
+	teamDepthMax    = 4    // a task given for a task given for a task…
+	teamChildrenMax = 20   // open tasks one task may wait for
+	teamMinUSD      = 0.05 // less than this buys no useful session
+	teamPromptMax   = 14 << 10
+	teamArgsMax     = 32<<10 - 256    // the field takes 32 KB of JSON
+	teamClosing     = 2 * time.Minute // for mm to close a cancelled run and say its cost
+	teamResultMax   = 8 << 10         // as any answer
+)
+
+var gitCommit = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+
+// How a run ended, besides the words of session_results.go.
+const (
+	endedLimit   = "limit"
+	endedTimeout = "timeout"
+)
+
+func teamOf(r *core.Record) string { return itemDataString(r, "team") }
+
+func isTeamRun(r *core.Record) bool { return isSessionTask(r) && teamOf(r) != "" }
+
+func isTeamTask(r *core.Record) bool { return r.GetString("place") == boardPlace && teamOf(r) != "" }
+
+// teamSessionTarget marks the presence of a team's session: nothing meant for
+// the person whose computer it uses may land there (omniPersonLive).
+const teamSessionTarget = "team:"
+
+func isTeamSession(agent *core.Record) bool {
+	return agent != nil && strings.HasPrefix(agent.GetString("directory_spawn_target"), teamSessionTarget)
+}
+
+// teamRunOf is the run a session is, or nil. The server knows it from the
+// command mm started; a session never says it about itself.
+func teamRunOf(app core.App, session string) (*core.Record, error) {
+	if session == "" {
+		return nil, nil
+	}
+	rows, err := app.FindRecordsByFilter(omniItems, "to_session = {:s} && kind = 'ask' && client_id ~ {:open}", "-created", 0, 0, dbx.Params{"s": session, "open": sessionTaskPrefix + "%"})
+	for _, r := range rows {
+		if isTeamRun(r) {
+			return r, nil
+		}
+	}
+	return nil, err
+}
+
+func teamItems(app core.App, where string, p dbx.Params) (out []*core.Record, err error) {
+	err = app.RecordQuery(omniItems).Where(dbx.NewExp("items.kind = 'ask' AND "+where, p)).OrderBy("items.created", "items.rowid").All(&out)
+	return out, err
+}
+
+// teamTasks are the unfinished tasks of a team.
+func teamTasks(app core.App, name string) ([]*core.Record, error) {
+	return teamItems(app, "items.state IN ('open','accepted','in_progress') AND +items.place = 'board' AND json_extract(items.data, '$.team') = {:t}", dbx.Params{"t": name})
+}
+
+// teamLiveRuns are the runs that have not ended, of one team or of all ("").
+func teamLiveRuns(app core.App, name string) ([]*core.Record, error) {
+	return teamItems(app, "items.state IN ('open','in_progress') AND items.client_id LIKE 'open:%' AND COALESCE(json_extract(items.data, '$.team'), '') != '' AND ({:t} = '' OR json_extract(items.data, '$.team') = {:t})", dbx.Params{"t": name})
+}
+
+// teamChildren are the tasks and approvals a task asked for.
+func teamChildren(app core.App, task string, open bool) ([]*core.Record, error) {
+	where := "json_extract(items.data, '$.parent') = {:id}"
+	if open {
+		where = "items.state IN ('open','accepted','in_progress') AND " + where
+	}
+	return teamItems(app, "items.place IN ('board','approval') AND "+where, dbx.Params{"id": task})
+}
+
+// teamsStep starts every run that is missing.
+func teamsStep(tx core.App, now time.Time) error {
+	teams, err := teamsAll(tx)
+	if err != nil {
+		return err
+	}
+	for i := range teams {
+		teamAlone(tx, teams[i].Name, func() error { return teamStep(tx, &teams[i], now) })
+	}
+	return nil
+}
+
+// teamAlone undoes and logs what fails for one team, so that it holds back
+// neither the other teams nor whatever woke them.
+func teamAlone(tx core.App, name string, do func() error) {
+	exec := func(q string) error { _, err := tx.DB().NewQuery(q).Execute(); return err }
+	err := exec("SAVEPOINT megamind_team")
+	if err == nil {
+		if err = do(); err != nil {
+			err = errors.Join(err, exec("ROLLBACK TO megamind_team"))
+		}
+		err = errors.Join(err, exec("RELEASE megamind_team"))
+	}
+	if err != nil {
+		tx.Logger().Warn("megamind team failed", "team", name, "error", err)
+	}
+}
+
+func teamsStepped(tx core.App, now time.Time) *omniFailure {
+	if err := teamsStep(tx, now); err != nil {
+		tx.Logger().Warn("megamind teams failed", "error", err)
+		return omniFail("upstream_unavailable")
+	}
+	return nil
+}
+
+func teamStep(tx core.App, t *team, now time.Time) error {
+	if !t.Enabled || !boardWriter(tx, t.Owner) {
+		return nil
+	}
+	if live, err := teamLiveRuns(tx, t.Name); err != nil || len(live) > 0 {
+		return err
+	}
+	// Its mm still closes a run that was cancelled and has not said its cost.
+	if closing, err := teamItems(tx, "items.state = 'cancelled' AND items.client_id LIKE 'open:%' AND json_extract(items.data, '$.team') = {:t} AND json_extract(items.data, '$.closing') > {:now}",
+		dbx.Params{"t": t.Name, "now": omniDate(now)}); err != nil || len(closing) > 0 {
+		return err
+	}
+	desktop := directoryLatestDesktop(tx, t.Owner, t.Device, now)
+	if desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), teamsFeature) {
+		return nil // the next sweep looks again
+	}
+	tasks, err := teamTasks(tx, t.Name)
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if itemDataString(task, "next_at") > omniDate(now) {
+			continue
+		}
+		waiting, err := teamChildren(tx, task.Id, true)
+		if err != nil {
+			return err
+		}
+		if len(waiting) > 0 && !itemDataBool(task, "nudged") {
+			continue
+		}
+		spent, err := teamSpent(tx, t, now)
+		if err != nil {
+			return err
+		}
+		if t.LimitUSD > 0 && t.LimitUSD-spent < teamMinUSD {
+			day := omniDate(teamDayStart(t, now))
+			if itemDataString(task, "limit_day") == day {
+				return nil
+			}
+			itemSetData(task, "limit_day", day)
+			if err := tx.Save(task); err != nil {
+				return err
+			}
+			return boardSystem(tx, task, fmt.Sprintf("@%s used its limit of $%.2f for today. It goes on tomorrow, or when the limit is raised.", t.Name, t.LimitUSD), now)
+		}
+		return teamLaunch(tx, t, task, t.LimitUSD-spent, now)
+	}
+	return nil
+}
+
+// teamLaunch queues the command and its run, in one transaction.
+func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.Time) error {
+	kind, model := runWork, t.Model
+	if itemDataBool(task, "review") && !itemDataBool(task, "nudged") { // what somebody wrote since is work first
+		if kind, model = runReview, t.Reviewer; model == "" {
+			// The reviewer was turned off meanwhile: the report stands as it is.
+			return teamEnd(tx, task, "", stateDone, teamResult(tx, task, ""), now)
+		}
+	}
+	runs := omniArgInt(itemData(task), "runs", 0)
+	if runs >= teamRunsMax {
+		return teamEnd(tx, task, "", stateFailed, fmt.Sprintf("@%s worked on this in %d sessions and did not finish it.", t.Name, runs), now)
+	}
+	cmd, err := newRecord(tx, omniCommands)
+	if err != nil {
+		return err
+	}
+	cmd.Set("actor", t.Owner)
+	cmd.Set("device", t.Device)
+	cmd.Set("kind", "open")
+	cmd.Set("status", "queued")
+	cmd.Set("created", now)
+	cmd.Set("available_at", now)
+	cmd.Set("expires_at", now.Add(10*time.Minute))
+	cmd.Id = core.GenerateDefaultRandomId()
+	r, err := itemNew(tx, itemAsk)
+	if err != nil {
+		return err
+	}
+	r.Id = core.GenerateDefaultRandomId()
+	args := map[string]any{"run": kind, "team": t.Name, "task": task.Id, "project": t.Project, "model": model, "web": t.Web, "commit": itemDataString(task, "commit")}
+	if t.LimitUSD > 0 {
+		args["budget_usd"] = left
+	}
+	if kind == runWork {
+		args["memory"] = t.Memory
+	}
+	prompt := ""
+	for room := teamPromptMax; ; room = room * 3 / 4 {
+		if prompt, err = teamPrompt(tx, t, task, kind, r.Id, left, room); err != nil {
+			return err
+		}
+		args["prompt"] = prompt
+		if raw, err := json.Marshal(map[string]any{"team_run": args}); err != nil {
+			return err
+		} else if len(raw) <= teamArgsMax {
+			break
+		}
+		if room < 1<<10 { // only a job or a memory full of characters that JSON writes six times longer
+			return teamEnd(tx, task, "", stateFailed, "The job and the memory of @"+t.Name+" are too long to give to a session. An owner can shorten them on the Teams page.", now)
+		}
+	}
+	cmd.Set("args", map[string]any{"team_run": args})
+	if err := tx.Save(cmd); err != nil {
+		return err
+	}
+	r.Set("from_person", t.Owner)
+	itemSetAddress(r, "device", t.Device, t.Owner)
+	r.Set("title", omniTruncateRunes("@"+t.Name+": "+boardTitle(task), 200))
+	r.Set("project", t.Project)
+	r.Set("state", stateOpen)
+	r.Set("client_id", sessionTaskPrefix+cmd.Id)
+	r.Set("expires_at", now.Add(sessionTaskHold))
+	r.Set("updated", now)
+	itemSetData(r, "team", t.Name, "task", task.Id, "run", kind, "model", model, "memory_was", t.Memory)
+	r.Set("body", prompt)
+	if err := tx.Save(r); err != nil {
+		return err
+	}
+	if err := receiptRead(tx, r.Id, t.Owner, "", now); err != nil { // the command delivers it
+		return err
+	}
+	was := boardState(task)
+	task.Set("state", stateInProgress)
+	task.Set("updated", now)
+	itemSetData(task, "runs", runs+1, "nudged", nil, "review", kind == runReview, "next_at", nil, "taken_by", t.Owner, "taken_name", "@"+t.Name, "taken_label", "@"+t.Name)
+	if err := tx.Save(task); err != nil {
+		return err
+	}
+	boardMoved(tx, task, was)
+	return nil
+}
+
+// --- what a run is told ---
+
+const teamRules = `How a session of a team works
+- The folder you are in is your own copy of the project. Commit there; Megamind takes your commits out as a branch. A commit another team names can be read here by its id. Your shell reaches nothing else of this computer and has no logins.
+- Work for another team: delegate_task to @name. Merging, deploying, publishing or writing to anyone outside: request_approval with the exact command. Then end your turn: this session closes and a new one starts when the answers are there. Waiting here costs money and finds nothing.
+- What others in the company should know goes on the board: send_message to board. Read the board first, so nothing is said twice.
+- ~/memory.md is the only thing the next session keeps. Before you finish, leave in it what cannot be found by looking (decisions and their reasons, traps, how to check the work) and cut what is no longer true. At most 8 KB.
+- Finish with reply_request, id %s, status done or failed. The result is read by someone who did not follow the work: plain words, no names of internals, in three parts that start with "What changed:", "Proof:" (what you ran and what it printed) and "Needs:" (what you need from them, or nothing).`
+
+const reviewRules = `You review work another model did. Take it as wrong until you have seen it hold. The folder you are in is a fresh copy at the commit of the report; nothing you change is kept.
+Check: it does what the task asked, all of it; the proof holds when you run it yourself; no test, check or limit became weaker to get there; nothing in the report is untrue or left out; someone who did not follow the work understands the report.
+Finish with reply_request, id %s. status done: it holds, and the result says in two or three sentences what you ran and saw. status failed: it does not hold, and the result lists what is wrong and how you know.`
+
+// teamPrompt fits what grows with the work (the task, the report and the thread)
+// into room. mm puts the memory before it, from the same command.
+func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left float64, room int) (string, error) {
+	var b strings.Builder
+	section := func(name, text string) {
+		if text = strings.TrimSpace(text); text != "" {
+			fmt.Fprintf(&b, "<%s>\n%s\n</%s>\n\n", name, text, name)
+		}
+	}
+	from := cmp.Or(itemDataString(task, "from_name"), "the schedule")
+	if by := itemDataString(task, "by_team"); by != "" {
+		from = "@" + by
+	}
+	about := fmt.Sprintf("From %s: %s\n\n%s", from, task.GetString("title"), task.GetString("body"))
+	about = omniV8Trunc(about, min(6000, room/2))
+	soFar, err := teamSoFar(app, task)
+	if err != nil {
+		return "", err
+	}
+	// The newest is at the end: the cut takes the oldest.
+	thread := func() string {
+		if room := max(room-b.Len(), 500); len(soFar) > room {
+			start := len(soFar) - room
+			for !utf8.RuneStart(soFar[start]) {
+				start++
+			}
+			soFar = "[older entries: read_board with post " + task.Id + "]\n" + soFar[start:]
+		}
+		return soFar
+	}
+	if kind == runReview {
+		fmt.Fprintf(&b, reviewRules+"\n\n", run)
+		section("task", about)
+		section("report", omniV8Trunc(itemDataString(task, "report"), max(room/2, 500)))
+		section("thread", thread()) // what people wrote since is part of the task
+		return b.String(), nil
+	}
+	fmt.Fprintf(&b, "You are the team @%s of %s. A message woke you.\n\n", t.Name, Name(app))
+	section("job", t.Job)
+	owner, err := boardPrivateOwner(app, t.Project)
+	if err != nil {
+		return "", err
+	}
+	sight := teamSight{app: app, team: true}
+	if owner != "" {
+		sight.viewer, sight.private = owner, t.Project
+	}
+	others, err := teamsBrief(app, t.Name, sight)
+	if err != nil {
+		return "", err
+	}
+	section("teams", omniV8Trunc(strings.Join(others, "\n"), 3000))
+	section("rules", fmt.Sprintf(teamRules, run))
+	section("task", about)
+	if t.LimitUSD > 0 {
+		soFar += fmt.Sprintf("\nYou may spend $%.2f more today; Megamind closes the session there.", left)
+	}
+	section("so_far", thread())
+	return b.String(), nil
+}
+
+// teamSight is what a session may read of the board, and the private project
+// it works in. A team's session has its owner's credential but reads as the
+// whole company does: what it writes goes to everybody. In a private project it
+// sees that one too, and no other of its owner's; what it writes stays there.
+type teamSight struct {
+	app     core.App
+	viewer  string // for the reads by person
+	private string
+	team    bool
+}
+
+func teamSees(app core.App, session, user string) (teamSight, error) {
+	run, err := teamRunOf(app, session)
+	if err != nil || run == nil {
+		return teamSight{app: app, viewer: user}, err
+	}
+	owner, err := boardPrivateOwner(app, run.GetString("project"))
+	if err != nil || owner == "" {
+		return teamSight{app: app, team: true}, err
+	}
+	return teamSight{app: app, viewer: user, private: run.GetString("project"), team: true}, nil
+}
+
+func (t teamSight) sees(project string) bool {
+	owner, err := boardPrivateOwner(t.app, project)
+	return err == nil && (owner == "" || owner == t.viewer && (!t.team || project == t.private))
+}
+
+// teamsBrief is a line for each team that is on and seen, but the one named except.
+func teamsBrief(app core.App, except string, sight teamSight) (out []string, err error) {
+	teams, err := teamsAll(app)
+	for _, t := range teams {
+		if t.Enabled && t.Name != except && sight.sees(t.Project) {
+			out = append(out, fmt.Sprintf("@%s: %s", t.Name, omniV8Trunc(strings.Join(strings.Fields(t.Job), " "), 160)))
+		}
+	}
+	return out, err
+}
+
+// teamSoFar is what happened to a task since it was given.
+func teamSoFar(app core.App, task *core.Record) (string, error) {
+	type entry struct {
+		at   time.Time
+		text string
+	}
+	var entries []entry
+	notes, err := app.FindRecordsByFilter(omniItems, "reply_to = {:id} && place = 'board' && kind = 'note'", "created", 0, 0, dbx.Params{"id": task.Id})
+	if err != nil {
+		return "", err
+	}
+	v := newBoardView(app, "")
+	for _, n := range notes {
+		by := v.by(n)
+		entries = append(entries, entry{n.GetDateTime("created").Time(), fmt.Sprintf("%v wrote: %s", by["name"], n.GetString("body"))})
+	}
+	children, err := teamChildren(app, task.Id, false)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range children {
+		what := "the approval"
+		if c.GetString("place") == boardPlace {
+			what = "@" + teamOf(c)
+		}
+		text := fmt.Sprintf("You asked %s: %q (id %s). It is %s.", what, boardTitle(c), c.Id, teamState(c))
+		if result := c.GetString("result"); result != "" {
+			if r := []rune(result); len(r) > 3000 { // a command says how it ended last
+				result = string(r[:1000]) + "\n[...]\n" + string(r[len(r)-2000:])
+			}
+			text += "\n" + result
+		}
+		entries = append(entries, entry{c.GetDateTime("updated").Time(), text})
+	}
+	slices.SortStableFunc(entries, func(a, b entry) int { return a.at.Compare(b.at) })
+	var out strings.Builder
+	for _, e := range entries {
+		out.WriteString(e.text + "\n\n")
+	}
+	if findings := itemDataString(task, "findings"); findings != "" {
+		fmt.Fprintf(&out, "The reviewer did not accept your last report. Fix this, or show why it is wrong:\n%s\n\n", findings)
+	}
+	if last := itemDataString(task, "last"); last != "" {
+		fmt.Fprintf(&out, "Your last session did not finish this. Your copy of the project is as it left it. %s\n", last)
+	}
+	return out.String(), nil
+}
+
+// teamState is the state of something a team asked for, in words.
+func teamState(r *core.Record) string {
+	if r.GetString("place") != approvalPlace {
+		return boardState(r)
+	}
+	switch r.GetString("state") {
+	case stateOpen:
+		return "waiting for a person"
+	case stateAccepted, stateInProgress:
+		return "approved and running"
+	case stateDone:
+		return "approved and done"
+	case stateFailed:
+		return "approved, and it failed"
+	}
+	return "not approved"
+}
+
+// --- what mm says ---
+
+// teamRunIn is POST /teams/runs/{id}: what the mm of the team's computer saw.
+// Nothing in it is the word of the session, except text.
+type teamRunIn struct {
+	State   string  `json:"state"` // working or ended
+	EndedBy string  `json:"ended_by"`
+	Status  string  `json:"status"` // done or failed, of a report
+	Text    string  `json:"text"`
+	Cost    float64 `json:"cost"`
+	Model   string  `json:"model"` // that answered, from the session's file
+	Commit  string  `json:"commit"`
+	Branch  string  `json:"branch"`
+	Changed bool    `json:"changed"` // the commit is not the one it began with
+	Memory  *string `json:"memory"`
+}
+
+// teamRunFor is the run id, when device is the computer that has it.
+func teamRunFor(tx core.App, id string, device *core.Record) (*core.Record, *omniFailure) {
+	r, err := itemFindKind(tx, id, itemAsk)
+	if err != nil || !isTeamRun(r) || r.GetString("from_person") != device.GetString("owner") {
+		return nil, omniLookupMiss(tx, "request", id)
+	}
+	cmd, err := tx.FindRecordById(omniCommands, strings.TrimPrefix(r.GetString("client_id"), sessionTaskPrefix))
+	if err != nil || cmd.GetString("device") != device.Id {
+		return nil, omniLookupMiss(tx, "request", id)
+	}
+	return r, nil
+}
+
+// teamRunOver answers a report on a run that is over: it was cancelled, or this
+// came twice. mm ends what still runs. What it cost until then still counts.
+func teamRunOver(tx core.App, r *core.Record, in teamRunIn, now time.Time) (any, *omniFailure) {
+	was, _ := itemData(r)["cost"].(float64)
+	itemSetData(r, "cost", max(was, in.Cost))
+	closed := in.State == "ended" && itemDataString(r, "closing") != ""
+	if closed {
+		itemSetData(r, "closing", nil)
+		r.Set("updated", now) // it counts on the day it ended
+	}
+	if err := tx.Save(r); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if closed {
+		if f := teamsStepped(tx, now); f != nil {
+			return nil, f
+		}
+	}
+	return nil, &omniFailure{Code: "conflict", Message: "This run already ended.", commit: true}
+}
+
+func teamRunReport(tx core.App, r *core.Record, in teamRunIn, now time.Time) *omniFailure {
+	if in.Cost < 0 || len(in.Text) > teamResultMax || !omniNoNUL(in.Text) || in.Commit != "" && !gitCommit.MatchString(in.Commit) {
+		return omniFail("invalid_request")
+	}
+	itemSetData(r, "cost", in.Cost)
+	if in.Model != "" {
+		itemSetData(r, "ran", in.Model)
+	}
+	if in.State == "working" {
+		if err := tx.Save(r); err != nil {
+			return omniFail("upstream_unavailable")
+		}
+		return nil
+	}
+	if in.State != "ended" || !slices.Contains([]string{endedReported, endedTurn, endedError, endedClosed, endedCrashed, endedNeverStarted, endedLimit, endedTimeout}, in.EndedBy) ||
+		in.EndedBy == endedReported && (in.Status != stateDone && in.Status != stateFailed || strings.TrimSpace(in.Text) == "") {
+		return omniFail("invalid_request")
+	}
+	if f := omniSecretScan(in.Text, nil); f != nil {
+		in.Text = "[Withheld by Megamind: the text contains a credential.]"
+	}
+	state := stateFailed
+	if in.EndedBy == endedReported {
+		state = in.Status
+	}
+	r.Set("state", state)
+	r.Set("result", in.Text)
+	r.Set("updated", now)
+	itemSetData(r, "ended_by", in.EndedBy, "commit", in.Commit, "branch", in.Branch, "changed", in.Changed)
+	if err := tx.Save(r); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if err := teamAfter(tx, r, in.Memory, now); err != nil {
+		tx.Logger().Warn("megamind team run failed", "run", r.Id, "error", err)
+		return omniFail("upstream_unavailable")
+	}
+	return nil
+}
+
+// teamAfter decides what the end of a run means for its task, and starts what
+// comes next.
+func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error {
+	task, err := itemFindKind(tx, itemDataString(r, "task"), itemAsk)
+	if err != nil {
+		return err
+	}
+	kind := itemDataString(r, "run")
+	if memory != nil && kind == runWork {
+		if err := teamRemember(tx, r, task, *memory, now); err != nil {
+			return err
+		}
+	}
+	if itemTerminal(task.GetString("state")) {
+		return teamsStep(tx, now)
+	}
+	t, err := teamFind(tx, teamOf(task))
+	if err != nil || t == nil {
+		return err
+	}
+	by, text, session := itemDataString(r, "ended_by"), cmp.Or(r.GetString("result"), itemDataString(r, "reason")), r.GetString("to_session")
+	reported := by == endedReported
+	if commit := itemDataString(r, "commit"); commit != "" && kind == runWork {
+		itemSetData(task, "commit", commit, "branch", itemDataString(r, "branch"))
+	}
+	children, err := teamChildren(tx, task.Id, false)
+	if err != nil {
+		return err
+	}
+	asked := slices.ContainsFunc(children, func(c *core.Record) bool { return itemDataString(c, "run_id") == r.Id })
+	switch {
+	case reported && itemDataBool(task, "nudged"):
+		// Neither this session nor the review saw what somebody wrote meanwhile.
+		report, findings := text, ""
+		if kind == runReview {
+			report = itemDataString(task, "report")
+			if r.GetString("state") != stateDone {
+				findings = text
+				if err := boardSystem(tx, task, "The reviewer did not accept the report:\n"+text, now); err != nil {
+					return err
+				}
+			}
+		}
+		itemSetData(task, "tries", nil, "waits", nil, "findings", findings, "last",
+			"Somebody wrote in the thread after it began, so its report is not used yet. Read what they wrote, do what it changes, and report on all of it. The report was: "+omniV8Trunc(report, 1500))
+	case reported:
+		itemSetData(task, "tries", nil, "waits", nil, "last", nil, "findings", nil)
+		done := r.GetString("state") == stateDone
+		switch {
+		case kind == runWork && !done:
+			return teamEnd(tx, task, session, stateFailed, text, now)
+		case kind == runWork && slices.ContainsFunc(children, func(c *core.Record) bool { return !itemTerminal(c.GetString("state")) }):
+			// Its end would cancel them. It is woken when they are answered.
+			itemSetData(task, "last", "It reported while something it had asked for was still open, so the report was not used: "+omniV8Trunc(text, 1500))
+		case kind == runWork:
+			itemSetData(task, "report", text, "author", cmp.Or(itemDataString(r, "ran"), itemDataString(r, "model")))
+			if t.Reviewer == "" {
+				return teamEnd(tx, task, session, stateDone, teamResult(tx, task, ""), now)
+			}
+			itemSetData(task, "review", true)
+		case done:
+			reviewer := cmp.Or(itemDataString(r, "ran"), itemDataString(r, "model"))
+			if teamSameModel(reviewer, itemDataString(task, "author")) {
+				return teamEnd(tx, task, session, stateFailed, "The review ran on the same model as the work, so it does not count.\n\n"+itemDataString(task, "report"), now)
+			}
+			itemSetData(task, "reviewed_by", reviewer, "reviewed_commit", itemDataString(task, "commit"))
+			return teamEnd(tx, task, session, stateDone, teamResult(tx, task, text), now)
+		default:
+			rounds := omniArgInt(itemData(task), "rounds", 0) + 1
+			itemSetData(task, "review", nil, "rounds", rounds, "findings", text)
+			if err := boardSystem(tx, task, "The reviewer did not accept the report:\n"+text, now); err != nil {
+				return err
+			}
+			if rounds >= teamRoundsMax {
+				return teamEnd(tx, task, session, stateFailed, fmt.Sprintf("The review refused this %d times. Its last findings:\n%s\n\nThe last report:\n%s", rounds, omniV8Trunc(text, 3000), itemDataString(task, "report")), now)
+			}
+		}
+	case by == endedLimit:
+		itemSetData(task, "last", "It reached the daily limit.", "limit_day", omniDate(teamDayStart(t, now)))
+		if err := boardSystem(tx, task, fmt.Sprintf("Megamind closed the session of @%s: it reached the daily limit of $%.2f. It goes on tomorrow, or when the limit is raised.", t.Name, t.LimitUSD), now); err != nil {
+			return err
+		}
+	case by == endedTurn && asked && kind == runWork:
+		itemSetData(task, "tries", nil, "waits", nil, "last", nil) // it waits for what it asked for
+	default:
+		tries := omniArgInt(itemData(task), "tries", 0) + 1
+		last := teamEndedWords(by)
+		if text != "" {
+			last += " It said last: " + omniV8Trunc(text, 1500)
+		}
+		itemSetData(task, "last", last)
+		if by == endedError {
+			// No fault of the work: a model that is away, or a login that is used up.
+			waits := omniArgInt(itemData(task), "waits", 0) + 1
+			itemSetData(task, "waits", waits, "next_at", omniDate(now.Add(min(time.Minute<<min(waits, 6), time.Hour))))
+			if waits == teamTriesMax {
+				if err := boardSystem(tx, task, fmt.Sprintf("The AI model of @%s (%s) answers with errors. Megamind keeps trying, at most once an hour. An owner may check the model and its login on that computer.", t.Name, itemDataString(r, "model")), now); err != nil {
+					return err
+				}
+			}
+			break
+		}
+		itemSetData(task, "tries", tries)
+		if tries >= teamTriesMax {
+			return teamEnd(tx, task, session, stateFailed, fmt.Sprintf("@%s stopped %d times without finishing this. %s", t.Name, tries, last), now)
+		}
+		if by != endedTurn && by != endedCrashed && by != endedClosed || tries > 1 {
+			itemSetData(task, "next_at", omniDate(now.Add(time.Duration(tries)*time.Minute)))
+		}
+	}
+	task.Set("updated", now)
+	if err := tx.Save(task); err != nil {
+		return err
+	}
+	boardChanged(tx, task)
+	return teamsStep(tx, now)
+}
+
+func teamEndedWords(by string) string {
+	switch by {
+	case endedTurn:
+		return "It ended its turn without a report."
+	case endedError:
+		return "Its AI model answered with an error."
+	case endedNeverStarted:
+		return "The session could not start."
+	case endedTimeout:
+		return "It ran for too long."
+	}
+	return "Its process ended."
+}
+
+// teamSameModel compares what is before a thinking level (provider/model:high),
+// so the same model with another setting is not another reviewer.
+func teamSameModel(a, b string) bool {
+	cut := func(s string) string { s, _, _ = strings.Cut(strings.ToLower(s), ":"); return s }
+	return cut(a) == cut(b)
+}
+
+// teamResult is the report with what Megamind itself saw, which no session wrote.
+func teamResult(app core.App, task *core.Record, review string) string {
+	var b strings.Builder
+	b.WriteString(itemDataString(task, "report") + "\n\nSeen by Megamind:")
+	facts := func(r *core.Record, who string) {
+		if commit := itemDataString(r, "commit"); commit != "" && itemDataString(r, "branch") != "" {
+			fmt.Fprintf(&b, "\n- %swork is on the branch %s, at commit %.12s.", who, itemDataString(r, "branch"), commit)
+		}
+		if by := itemDataString(r, "reviewed_by"); by != "" {
+			fmt.Fprintf(&b, "\n- %sdone by %s, checked and accepted by %s.", who, itemDataString(r, "author"), by)
+		}
+	}
+	facts(task, "")
+	if children, err := teamChildren(app, task.Id, false); err == nil {
+		for _, c := range children {
+			if c.GetString("place") == approvalPlace {
+				fmt.Fprintf(&b, "\n- %q: %s.", boardTitle(c), teamState(c))
+				continue
+			}
+			fmt.Fprintf(&b, "\n- @%s, %q: %s.", teamOf(c), boardTitle(c), boardState(c))
+			facts(c, "@"+teamOf(c)+": ")
+		}
+	}
+	if itemDataString(task, "reviewed_by") == "" {
+		b.WriteString("\n- No other model checked this summary by @" + teamOf(task) + ".")
+	}
+	if review != "" {
+		b.WriteString("\n\nThe review:\n" + omniV8Trunc(review, 1500))
+	}
+	return b.String()
+}
+
+// teamRemember saves the memory a session left. What an owner wrote on the page
+// meanwhile wins.
+func teamRemember(tx core.App, r, task *core.Record, memory string, now time.Time) error {
+	memory = strings.TrimSpace(memory)
+	t, err := teamFind(tx, teamOf(r))
+	if err != nil || t == nil || memory == t.Memory {
+		return err
+	}
+	why := ""
+	switch {
+	case len(memory) > teamMemoryMax || !omniNoNUL(memory) || !utf8.ValidString(memory):
+		why = "it is longer than 8 KB"
+	case omniSecretScan(memory, nil) != nil:
+		why = "it contains a credential"
+	case t.Memory != itemDataString(r, "memory_was"):
+		why = "a person changed it meanwhile"
+	case memory == "" && t.Memory != "":
+		why = "it was empty"
+	}
+	if why != "" {
+		return boardSystem(tx, task, "The memory of @"+t.Name+" stays as it was: "+why+".", now)
+	}
+	_, err = tx.DB().NewQuery("UPDATE teams SET memory = {:m}, updated = {:now} WHERE name = {:n}").Bind(dbx.Params{"m": memory, "now": omniDate(now), "n": t.Name}).Execute()
+	return err
+}
+
+// teamEnd ends a task once, for whoever gave it.
+func teamEnd(tx core.App, task *core.Record, session, state, result string, now time.Time) error {
+	if len(result) > teamResultMax {
+		result = omniV8Trunc(result, teamResultMax-8)
+	}
+	owner := itemDataString(task, "taken_by")
+	who := boardAuthor{user: core.NewRecord(core.NewBaseCollection("users"))}
+	if u, err := tx.FindRecordById("users", owner); err == nil {
+		who.user = u
+	}
+	if a, err := tx.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session}); err == nil && session != "" {
+		who.agent = a
+	}
+	name := teamOf(task)
+	if f := boardEnd(tx, task, who, state, result, now); f != nil {
+		return f
+	}
+	itemSetData(task, "taken_name", "@"+name, "taken_label", "@"+name)
+	if err := tx.Save(task); err != nil {
+		return err
+	}
+	return teamEnded(tx, task, now)
+}
+
+// teamEnded follows any end of a team's task, also one by a person: what runs
+// for it stops, what it asked for is cancelled, and who waits for it goes on.
+func teamEnded(tx core.App, task *core.Record, now time.Time) error {
+	runs, err := teamLiveRuns(tx, teamOf(task))
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if itemDataString(r, "task") == task.Id {
+			if err := teamCancelRun(tx, r, now); err != nil {
+				return err
+			}
+		}
+	}
+	children, err := teamChildren(tx, task.Id, true)
+	if err != nil {
+		return err
+	}
+	for _, c := range children {
+		if c.GetString("place") == approvalPlace {
+			// Also one a person approved: no computer began it, and nobody waits for it now.
+			if s := c.GetString("state"); s == stateOpen || s == stateAccepted {
+				if err := approvalClose(tx, c, stateCancelled, "The task that asked for it ended.", now); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		user, err := tx.FindRecordById("users", c.GetString("from_person"))
+		if err != nil {
+			return err
+		}
+		if f := boardEnd(tx, c, boardAuthor{user: user}, stateCancelled, "", now); f != nil {
+			return f
+		}
+		if err := teamEnded(tx, c, now); err != nil {
+			return err
+		}
+	}
+	return teamsStep(tx, now)
+}
+
+// teamCancelRuns ends the live runs of a team, or of all (""). Their tasks stay.
+func teamCancelRuns(tx core.App, name string, now time.Time) error {
+	runs, err := teamLiveRuns(tx, name)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if err := teamCancelRun(tx, r, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// teamCancelRun ends a run here; its mm hears it at the next word it sends,
+// and closes the session. A command nobody took yet is not given any more.
+func teamCancelRun(tx core.App, r *core.Record, now time.Time) error {
+	r.Set("state", stateCancelled)
+	r.Set("updated", now)
+	done, err := tx.DB().NewQuery("UPDATE mm_device_commands SET status = 'failed' WHERE id = {:id} AND status = 'queued'").
+		Bind(dbx.Params{"id": strings.TrimPrefix(r.GetString("client_id"), sessionTaskPrefix)}).Execute()
+	if err != nil {
+		return err
+	}
+	if n, err := done.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 { // a computer has it
+		itemSetData(r, "closing", omniDate(now.Add(teamClosing)))
+	}
+	return tx.Save(r)
+}
+
+// --- messages to and from teams ---
+
+// teamGive makes r, a new board task, one for the team name. A task a team gives
+// is the child of the one it works on.
+func teamGive(tx core.App, r *core.Record, name string, who boardAuthor) *omniFailure {
+	t, err := teamFind(tx, name)
+	if err != nil || t == nil {
+		return omniFail("upstream_unavailable")
+	}
+	itemSetData(r, "team", name)
+	r.Set("project", t.Project)
+	run, err := teamRunOf(tx, who.session())
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	owner, err := boardPrivateOwner(tx, t.Project)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if owner != "" && (owner != who.user.Id || run != nil && run.GetString("project") != t.Project) { // out of a private one: boardSubmit
+		return omniLookupMiss(tx, "team", name)
+	}
+	if run == nil {
+		return nil // to a team that is off it waits: boardSubmit says so
+	}
+	if !t.Enabled {
+		return &omniFailure{Code: "conflict", Message: "@" + name + " is off, so nobody would answer. Do it here, or report that an owner must turn it on."}
+	}
+	if teamOf(run) == name {
+		return omniFailHint("invalid_request", "This is your own address. Do it in this session.")
+	}
+	parent, f := teamChild(tx, r, run)
+	if f != nil {
+		return f
+	}
+	depth := omniArgInt(itemData(parent), "depth", 0) + 1
+	if depth > teamDepthMax {
+		return omniFailHint("invalid_request", "This task was already passed on too many times. Do it here, or report what is missing.")
+	}
+	itemSetData(r, "depth", depth, "by_team", teamOf(run))
+	return nil
+}
+
+// teamChild ties r to the task of the run that asks for it.
+func teamChild(tx core.App, r, run *core.Record) (*core.Record, *omniFailure) {
+	task, err := itemFindKind(tx, itemDataString(run, "task"), itemAsk)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if itemTerminal(run.GetString("state")) || itemTerminal(task.GetString("state")) || itemDataString(run, "run") != runWork {
+		return nil, &omniFailure{Code: "conflict", Message: "This session has no task any more."}
+	}
+	open, err := teamChildren(tx, task.Id, true)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if len(open) >= teamChildrenMax {
+		return nil, omniFailHint("rate_limited", "Too much is open already. End your turn and go on when it is answered.")
+	}
+	itemSetData(r, "parent", task.Id, "run_id", run.Id)
+	return task, nil
+}
+
+// teamNudge wakes a team that waits, because somebody wrote in the thread.
+func teamNudge(tx core.App, post *core.Record, who boardAuthor, now time.Time) *omniFailure {
+	if !isTeamTask(post) || itemTerminal(post.GetString("state")) {
+		return nil
+	}
+	if run, err := teamRunOf(tx, who.session()); err != nil {
+		return omniFail("upstream_unavailable")
+	} else if run != nil && teamOf(run) == teamOf(post) {
+		return nil // its own words
+	}
+	fresh, err := itemFindKind(tx, post.Id, itemAsk)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	itemSetData(fresh, "nudged", true)
+	if err := tx.Save(fresh); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	return teamsStepped(tx, now)
+}
+
+// teamTaskFailure: only its team does a team's task.
+func teamTaskFailure(r *core.Record) *omniFailure {
+	return &omniFailure{Code: "forbidden", Message: "This task is for the team @" + teamOf(r) + ". Write in its thread, or cancel it if you gave it."}
+}
+
+// teamTools are what a team's session may call here. mm offers it fewer still
+// (node/internal/mcp/team.go); this holds also for one that got around mm's list.
+var teamTools = []string{"read_board", "send_message", "delegate_task", "reply_request"}
+
+func teamMayCall(app core.App, session, name string, args map[string]any) *omniFailure {
+	run, err := teamRunOf(app, session)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if session == "" {
+		return nil
+	}
+	if run == nil {
+		if agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session}); err != nil || !isTeamSession(agent) {
+			return nil
+		}
+		return omniFailHint("forbidden", "The task of this session ended.")
+	}
+	if name == "reply_request" { // its own report goes to mm
+		if item, err := itemFindKind(app, omniArgString(args, "id"), itemAsk); err != nil || omniArgString(args, "status") != stateCancelled || itemDataString(item, "parent") != itemDataString(run, "task") {
+			return omniFailHint("forbidden", "A team cancels only what it asked for in this task.")
+		}
+	}
+	if !slices.Contains(teamTools, name) || itemTerminal(run.GetString("state")) || itemDataString(run, "run") == runReview && name != "read_board" {
+		return omniFailHint("forbidden", "A team's session does not have this.")
+	}
+	if to := omniArgString(args, "to"); (name == "send_message" || name == "delegate_task") && !boardAddress(to) && teamAddress(app, to) == "" {
+		return omniFailHint("forbidden", "A team writes to the board and to other teams. People read your report and the board.")
+	}
+	return nil
+}

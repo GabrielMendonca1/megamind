@@ -306,7 +306,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	defer cancel()
 	defer close(s.ready)
 
-	s.git = readSessionGit(ctx, in.Cwd)
+	s.git = e.readSessionGit(ctx, in.Cwd)
 	s.static = e.buildStaticContext(ctx, s, snapshot)
 	// The opener's title names the session before its first hello.
 	e.sessions.mu.Lock()
@@ -408,7 +408,7 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	git := readSessionGit(ctx, s.in.Cwd)
+	git := e.readSessionGit(ctx, s.in.Cwd)
 	e.sessions.mu.Lock()
 	if e.sessions.all[id] != s {
 		e.sessions.mu.Unlock()
@@ -590,6 +590,8 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 		}
 		e.sweepChildren(ctx)
 		e.sweepResults()
+		e.bg.Go(func() { e.sweepTeams(ctx) }) // one at a time; it may wait for Git
+		e.bg.Go(func() { e.sendTeamActs(ctx) })
 		if e.sendingResults.CompareAndSwap(false, true) {
 			e.bg.Add(1)
 			go func() {
