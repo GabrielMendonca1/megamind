@@ -19,7 +19,9 @@ func personalTools() []map[string]any {
 		if required == nil {
 			required = []string{}
 		}
-		return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
+		out := closedSchema(props)
+		out["required"] = required
+		return out
 	}
 	str := func(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 	session := str("ID da sessão pessoal (de pessoal_sessoes).")
@@ -104,8 +106,6 @@ type spaceArgs struct {
 	Project    string `json:"projeto"`
 	Branch     string `json:"branch"`
 }
-
-func isPersonalArea(name string) bool { return strings.HasPrefix(name, "pessoal_") }
 
 // personalDo queues a command for a computer of the owner and waits for its
 // end. text says why there is none yet.

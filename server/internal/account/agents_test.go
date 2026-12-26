@@ -774,14 +774,14 @@ func TestAgentEndpoint(t *testing.T) {
 	// Four calls at once for a connection, and 32 in all.
 	var release []func()
 	for range agentCallsEach {
-		done, _ := f.s.agentCalls.take(count1(f, `SELECT family FROM agent_connections`))
+		done, _ := f.s.agentCalls.take(count1(f, `SELECT family FROM agent_connections`), agentCallsEach, agentCallsAll)
 		release = append(release, done)
 	}
 	f.refused(t, token, "list_projects", nil, "Limite de chamadas simultâneas")
 	other, _ := f.connects(t, ana, "Other", claudeCallback, everything)
 	f.tool(t, other, "empresas", nil)
 	for i := range agentCallsAll - agentCallsEach {
-		done, _ := f.s.agentCalls.take("x" + strconv.Itoa(i/4))
+		done, _ := f.s.agentCalls.take("x"+strconv.Itoa(i/4), agentCallsEach, agentCallsAll)
 		release = append(release, done)
 	}
 	f.refused(t, other, "list_projects", nil, "Limite global")

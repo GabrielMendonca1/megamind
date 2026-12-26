@@ -321,11 +321,10 @@ func (s *Server) eventsUnsubscribe(g agent, raw json.RawMessage) *rpcError {
 // --- delivery workers ---
 
 type webhookWorkers struct {
-	client  *http.Client
-	streams streamCounter // open streams per connection
-	mu      sync.Mutex
-	work    sync.WaitGroup
-	ctx     context.Context
+	client *http.Client
+	mu     sync.Mutex
+	work   sync.WaitGroup
+	ctx    context.Context
 }
 
 func webhookKey(id string) string { return "webhook\x00" + id }

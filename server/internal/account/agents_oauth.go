@@ -58,25 +58,27 @@ func (c connector) limits() (clients, consents int) {
 const forgetClients = `DELETE FROM agent_clients WHERE created_at<=? AND ` + unusedClient
 const unusedClient = `NOT EXISTS (SELECT 1 FROM families WHERE client=agent_clients.id) AND NOT EXISTS (SELECT 1 FROM authorize_consents WHERE client=agent_clients.id)`
 
-// minuteRate counts events per key in the current minute.
+// minuteRate counts events per key in the current minute. allow counts one for
+// every key, or none when one of them is at its limit. ClientIP trusts only the
+// private frontend or the TCP peer.
 type minuteRate struct {
 	mu     sync.Mutex
 	minute int64
 	counts map[string]int
 }
 
-func (r *minuteRate) allow(minute int64, limit int, keys ...string) bool {
+func (r *minuteRate) allow(minute int64, limits map[string]int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.minute != minute || r.counts == nil {
 		r.minute, r.counts = minute, map[string]int{}
 	}
-	for _, k := range keys {
+	for k, limit := range limits {
 		if r.counts[k] >= limit || len(r.counts) >= 10000 && r.counts[k] == 0 {
 			return false
 		}
 	}
-	for _, k := range keys {
+	for k := range limits {
 		r.counts[k]++
 	}
 	return true
@@ -116,7 +118,7 @@ func agentName(raw string) string {
 
 func (s *Server) registerAgent(c connector) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.agentRate.allow(s.unix()/60, registerRate, "register "+c.name+" "+megamind.ClientIP(r)) {
+		if !s.agentRate.allow(s.unix()/60, map[string]int{"register " + c.name + " " + megamind.ClientIP(r): registerRate}) {
 			tooMany(w, "Too many registrations")
 		}
 		var in struct {
@@ -220,7 +222,7 @@ func (s *Server) agentAuthorize(w http.ResponseWriter, r *http.Request, c connec
 		if len(page.Remote) == 0 {
 			fail(403, "access_denied", "This account owns no Mac or WhatsApp set up on this server")
 		}
-		if !s.agentRate.allow(s.unix()/60, personalRate, "consent "+megamind.ClientIP(r), "consent "+client) {
+		if !s.agentRate.allow(s.unix()/60, map[string]int{"consent " + megamind.ClientIP(r): personalRate, "consent " + client: personalRate}) {
 			tooMany(w, "Too many requests")
 		}
 	} else {

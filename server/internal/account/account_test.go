@@ -518,6 +518,38 @@ func TestTokenAdmissionWithWriterBusy(t *testing.T) {
 	status(t, f.token(valid), 200)
 }
 
+// 120 requests a minute from one address and 600 in all; what is refused does
+// not count.
+func TestTokenRequestsAreBounded(t *testing.T) {
+	f := newFixture(t)
+	f.clock.Store(f.clock.Load() / 60 * 60)
+	from := func(ip int) int {
+		return f.request(&browserTest{ip: fmt.Sprintf("192.0.2.%d", ip)}, "POST", "/token", "", "application/x-www-form-urlencoded", url.Values{"client_id": {appClient}, "grant_type": {"refresh_token"}}.Encode()).Code
+	}
+	for range 120 {
+		if code := from(1); code != 400 {
+			t.Fatal(code)
+		}
+	}
+	for range 10 {
+		if code := from(1); code != 429 {
+			t.Fatalf("one address went on: %d", code)
+		}
+	}
+	for i := range 480 {
+		if code := from(2 + i%5); code != 400 {
+			t.Fatalf("request %d of the others: %d", i, code)
+		}
+	}
+	if code := from(9); code != 429 {
+		t.Fatalf("no limit in all: %d", code)
+	}
+	f.clock.Add(60)
+	if code := from(1); code != 400 {
+		t.Fatalf("the next minute: %d", code)
+	}
+}
+
 func TestPublicServerRequiresRelay(t *testing.T) {
 	t.Setenv("MAIL_TRANSPORT", "")
 	t.Setenv("MEGAMIND_MAIL_CAPTURE", "")

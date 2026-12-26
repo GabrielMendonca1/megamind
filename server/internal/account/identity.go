@@ -445,7 +445,7 @@ func (s *Server) token(c connector) http.HandlerFunc {
 				fail(400, "invalid_client", "Unknown client")
 			}
 		}
-		if !s.tokenRate.allow(now/60, megamind.ClientIP(r)) {
+		if !s.tokenRate.allow(now/60, map[string]int{"": 600, megamind.ClientIP(r): 120}) {
 			fail(429, "temporarily_unavailable", "Token endpoint rate limit exceeded")
 		}
 		switch get("grant_type") {

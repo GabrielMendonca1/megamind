@@ -9,6 +9,7 @@ import (
 	"io"
 	"iter"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"sort"
@@ -558,32 +559,6 @@ func (s *Server) eventsPoll(ctx context.Context, g agent, p eventRequest) (map[s
 
 var tooManyStreams = rpcError{codeExhausted, "ResourceExhausted", map[string]any{"limit": "streams", "max": streamsEach}}
 
-type streamCounter struct {
-	mu sync.Mutex
-	n  map[string]int
-}
-
-func (c *streamCounter) take(id string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.n == nil {
-		c.n = map[string]int{}
-	}
-	if c.n[id] >= streamsEach {
-		return false
-	}
-	c.n[id]++
-	return true
-}
-
-func (c *streamCounter) release(id string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.n[id]--; c.n[id] <= 0 {
-		delete(c.n, id)
-	}
-}
-
 type sseWriter struct {
 	w   http.ResponseWriter
 	ctl *http.ResponseController
@@ -682,11 +657,12 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request, id json.Ra
 		rpcFail(w, 200, id, e)
 		return
 	}
-	if !s.webhooks.streams.take(g.ID) {
+	release, _ := s.streams.take(g.ID, streamsEach, math.MaxInt)
+	if release == nil {
 		rpcFail(w, 200, id, tooManyStreams)
 		return
 	}
-	defer s.webhooks.streams.release(g.ID)
+	defer release()
 	heartbeat := heartbeatDef
 	if p.HeartbeatMs > 0 {
 		heartbeat = min(max(time.Duration(p.HeartbeatMs)*time.Millisecond, heartbeatMin), heartbeatMax)

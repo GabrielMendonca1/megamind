@@ -19,9 +19,6 @@ import (
 // owner's Mac and WhatsApp on a connector of their own. They exist only when
 // the operator set them up, for the people the operator listed.
 
-func isPersonalTool(name string) bool { return remote.PersonalTool(name) }
-func isMachineTool(name string) bool  { return isPersonalTool(name) || remote.VMTool(name) }
-
 func (s *Server) companyMachines(slug string) (out []megamind.Machine) {
 	for _, v := range s.Machines.VMs {
 		if v.Company == slug {

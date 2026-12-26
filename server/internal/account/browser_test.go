@@ -203,8 +203,9 @@ func TestInvitationMailAndDeliveryEvents(t *testing.T) {
 		r.Header.Set("svix-timestamp", ts)
 		mac := hmac.New(sha256.New, f.s.MailHookKey)
 		io.WriteString(mac, "msg_test."+ts+"."+body)
-		if valid {
-			r.Header.Set("svix-signature", "v1,wrong v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+		forged := "v1," + base64.StdEncoding.EncodeToString(make([]byte, sha256.Size))
+		if r.Header.Set("svix-signature", forged); valid {
+			r.Header.Set("svix-signature", forged+" v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
 		}
 		w := httptest.NewRecorder()
 		f.handler.ServeHTTP(w, r)

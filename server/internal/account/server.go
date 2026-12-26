@@ -51,13 +51,14 @@ type Server struct {
 	loginBusy                              *sync.Map          // in-flight requests per browser challenge; no DB lock during mail delivery
 	requestSlots, tokenSlots, webhookSlots chan struct{}
 	downloadSlots                          chan struct{}
-	tokenRate                              *tokenRate
 	wake                                   chan struct{}
 	bodyTimeout                            time.Duration // to receive a request
 	// Personal agents: what is running for each, and their limits.
 	running          running
 	agentRate        minuteRate
-	agentCalls       agentCalls
+	tokenRate        minuteRate // of /token, also for mm
+	agentCalls       slots
+	streams          slots // open ones of events
 	webhooks         webhookWorkers
 	auditPurgeErrors atomic.Uint64
 	companiesMu      sync.Mutex
@@ -103,7 +104,6 @@ func Open(c Config) (*Server, error) {
 	s.tokenSlots = make(chan struct{}, 4)
 	s.webhookSlots = make(chan struct{}, 8)
 	s.downloadSlots = make(chan struct{}, 32)
-	s.tokenRate = &tokenRate{}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -168,29 +168,6 @@ func deriveFrom(seed []byte, purpose string) []byte {
 
 func idTokenKey(seed []byte) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(deriveFrom(seed, "megamind-id-token-v1"))
-}
-
-// A bounded fixed-window limiter. Sources consume a map entry only if the
-// global budget admits them. ipOf trusts only the private frontend or TCP peer.
-type tokenRate struct {
-	mu      sync.Mutex
-	minute  int64
-	total   int
-	sources map[string]int
-}
-
-func (b *tokenRate) allow(minute int64, source string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.sources == nil || b.minute != minute {
-		b.minute, b.total, b.sources = minute, 0, make(map[string]int)
-	}
-	if b.total >= 600 || b.sources[source] >= 120 {
-		return false
-	}
-	b.total++
-	b.sources[source]++
-	return true
 }
 
 func admit(slots chan struct{}) func() {
