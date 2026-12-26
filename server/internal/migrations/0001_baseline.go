@@ -12,7 +12,8 @@ import (
 
 // The baseline is the whole schema of a company: the collections
 // (0001_baseline.json, with their ids, rules and indexes) and the raw tables
-// (0001_baseline.sql). The next change of the schema is the file after it.
+// (0001_baseline.sql). The next change of the schema is 0005_<what>.go: companies
+// from before the baseline ran files 0002 to 0004, and never run a name twice.
 
 //go:embed 0001_baseline.json
 var baselineCollections []byte
