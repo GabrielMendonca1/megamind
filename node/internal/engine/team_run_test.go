@@ -573,3 +573,44 @@ func TestTeamSessionOpensInItsRun(t *testing.T) {
 		t.Fatalf("%q %q %q %q", s.in.Cwd, *s.in.HubPresence, s.company, s.project)
 	}
 }
+
+// Changes made here on an old base: what merging adds, and what using this very
+// version would take back.
+func TestTeamApprovalBehindTheMainLine(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	c.sh(c.repo, "echo two > a.txt && git add . && git -c user.name=a -c user.email=a@x commit -qm two")
+	if out, err := c.shell(c.live("command1"), "git commit -q --allow-empty -m nothing"); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	ask := c.asks("command1")
+	if !strings.Contains(ask.Files, "1 newer commits") || !strings.Contains(ask.Diff, "-two") {
+		t.Fatalf("%+v", ask)
+	}
+}
+
+// What a team left at home in one project is not there in the next.
+func TestTeamHomeOfEachProject(t *testing.T) {
+	r := func(account, project string) *teamRun {
+		r := &teamRun{Account: account, Company: "acme", teamRunArgs: teamRunArgs{Kind: "work", Team: "fixers", Project: project}}
+		r.Dir = filepath.Join("/teams", r.companyDir(), "fixers", "runs", "c")
+		return r
+	}
+	seen := map[string]bool{}
+	for _, run := range []*teamRun{r("a", "web"), r("a", ""), r("b", "web")} {
+		seen[run.home()], seen[run.tmp()] = true, true
+	}
+	if len(seen) != 6 {
+		t.Fatal(seen)
+	}
+}
+
+func TestTeamRunGivenUpDuringSweep(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	r := c.live("command1")
+	var wg sync.WaitGroup
+	wg.Go(func() { c.e.sweepTeams(context.Background()) })
+	wg.Go(func() { c.e.giveUpTeamRun(r) })
+	wg.Wait()
+}

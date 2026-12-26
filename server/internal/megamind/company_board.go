@@ -227,10 +227,13 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 	}
 	in.Project = cmp.Or(in.Project, sight.private)
 	stays := func(project string) *omniFailure {
-		if sight.private == "" || project == sight.private {
-			return nil
+		if sight.private != "" && project != sight.private {
+			return &omniFailure{Code: "forbidden", Message: "This team works in a private project: what it writes stays there."}
 		}
-		return &omniFailure{Code: "forbidden", Message: "This team works in a private project: what it writes stays there."}
+		if !sight.sees(project) {
+			return &omniFailure{Code: "forbidden", Message: "This team does not work in that project."}
+		}
+		return nil
 	}
 	now := time.Now()
 	kind := itemNote
@@ -254,6 +257,9 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		if post, f = boardFind(tx, in.ReplyTo, who.user.Id); f != nil {
 			f.Field = "reply_to"
 			return nil, nil, false, f
+		}
+		if !sight.sees(post.GetString("project")) {
+			return nil, nil, false, boardMiss(tx, in.ReplyTo)
 		}
 		if f := stays(post.GetString("project")); f != nil {
 			return nil, nil, false, f

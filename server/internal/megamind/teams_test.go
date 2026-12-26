@@ -435,6 +435,11 @@ func TestTeamsPrivateProject(t *testing.T) {
 	require.True(t, c.refused(lead, "read_board", map[string]any{"project": "mainframe"}))
 	require.True(t, c.refused(lead, "delegate_task", map[string]any{"to": "@secret", "title": "Tell", "body": "Tell"}))
 
+	private := c.text("SELECT id FROM items WHERE body = 'private note'")
+	require.True(t, c.refused(lead, "send_message", map[string]any{"to": "board", "reply_to": private, "body": "from outside"}))
+	require.True(t, c.refused(lead, "list_projects", map[string]any{}))
+	require.True(t, c.refused(lead, "read_inbox", map[string]any{"with": "@bob"}))
+
 	c.message("secret", "Look")
 	secret := c.opens(c.one("secret", "work"))
 	require.Contains(t, mustJSON(t, c.tool(t, c.credential, "read_board", map[string]any{"session_id": secret})), "private note")
@@ -477,8 +482,35 @@ func TestTeamsPrivateProjectChange(t *testing.T) {
 	c.page(token, url.Values{"action": {"remove"}, "name": {"secret"}})
 	require.Equal(t, "mainframe", c.text("SELECT project FROM teams"))
 	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
+	_, err := c.app.DB().NewQuery("UPDATE teams SET memory = 'private fact'").Execute()
+	require.NoError(t, err)
+	form.Set("memory", "private fact")
 	c.submit(t, form)
-	require.Equal(t, "", c.text("SELECT project FROM teams"))
+	require.Equal(t, "", c.text("SELECT project || memory FROM teams"))
+}
+
+// A task that ends takes with it what a person approved for it and no computer
+// began; a run and a team's task end only the way teams end them.
+func TestTeamsEndOnlyTheirWay(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	task := c.message("fixers", "Ship it")
+	run := c.one("fixers", "work")
+	id := omniJSON(t, c.request("POST", "/api/omni/teams/runs/"+run.id+"/approvals", c.credential, map[string]any{"title": "Merge", "why": "Right", "command": "true", "commit": teamCommit}), 200)["id"].(string)
+	c.submit(t, url.Values{"action": {"approve"}, "id": {id}, "digest": {c.text("SELECT json_extract(data, '$.digest') FROM items WHERE id = '" + id + "'")}})
+
+	other := uuid.NewString()
+	omniHello(t, c.omniTestAPI, c.credential, map[string]any{"session_id": other, "label": "Another session", "agent_protocol": "v7"})
+	require.True(t, c.refused(other, "reply_request", map[string]any{"id": run.id, "status": "cancelled"}))
+	_, token, _ := omniChatPartner(t, c.omniTestAPI, "bob@example.com", "bob", "Bob laptop")
+	for _, who := range []string{token, c.token} {
+		require.Equal(t, 403, c.request("POST", "/api/omni/me/requests/"+task+"/reply", who, map[string]any{"status": "done", "result": "Done"}).Code)
+	}
+	require.Equal(t, "in_progress", c.state(task))
+
+	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
+	require.Equal(t, "cancelled", c.state(id))
+	require.Equal(t, 409, c.request("POST", "/api/omni/teams/acts/"+id, c.credential, map[string]any{"state": "started"}).Code)
 }
 
 // Stop also holds back what was approved and has not begun.

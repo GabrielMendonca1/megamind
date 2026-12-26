@@ -718,7 +718,8 @@ func teamEnded(tx core.App, task *core.Record, now time.Time) error {
 	}
 	for _, c := range children {
 		if c.GetString("place") == approvalPlace {
-			if c.GetString("state") == stateOpen {
+			// Also one a person approved: no computer began it, and nobody waits for it now.
+			if s := c.GetString("state"); s == stateOpen || s == stateAccepted {
 				if err := approvalClose(tx, c, stateCancelled, "The task that asked for it ended.", now); err != nil {
 					return err
 				}
@@ -859,7 +860,7 @@ func teamTaskFailure(r *core.Record) *omniFailure {
 
 // teamTools are what a team's session may call here. mm offers it fewer still
 // (node/internal/mcp/team.go); this holds also for one that got around mm's list.
-var teamTools = []string{"read_board", "send_message", "delegate_task", "reply_request", "list_projects", "read_inbox"}
+var teamTools = []string{"read_board", "send_message", "delegate_task", "reply_request"}
 
 func teamMayCall(app core.App, session, name string, args map[string]any) *omniFailure {
 	run, err := teamRunOf(app, session)
@@ -880,7 +881,7 @@ func teamMayCall(app core.App, session, name string, args map[string]any) *omniF
 			return omniFailHint("forbidden", "A team cancels only what it asked for in this task.")
 		}
 	}
-	if !slices.Contains(teamTools, name) || itemTerminal(run.GetString("state")) || itemDataString(run, "run") == runReview && name != "read_board" && name != "read_inbox" {
+	if !slices.Contains(teamTools, name) || itemTerminal(run.GetString("state")) || itemDataString(run, "run") == runReview && name != "read_board" {
 		return omniFailHint("forbidden", "A team's session does not have this.")
 	}
 	if to := omniArgString(args, "to"); (name == "send_message" || name == "delegate_task") && !boardAddress(to) && teamAddress(app, to) == "" {

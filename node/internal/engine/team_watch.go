@@ -92,13 +92,13 @@ func (e *Engine) sweepTeams(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if r.Over == "" {
+		if over, _ := e.teamRunOver(r); over == "" {
 			e.watchTeamRun(ctx, host, r)
 		}
-		if r.Over != "" && r.Report == nil {
+		if over, told := e.teamRunOver(r); over != "" && !told {
 			e.settleTeamRun(ctx, host, r)
 		}
-		if r.Report != nil && !e.opt.Now().Before(r.watch.retry) {
+		if _, told := e.teamRunOver(r); told && !e.opt.Now().Before(r.watch.retry) {
 			e.sendTeamRun(ctx, r)
 		}
 	}
@@ -148,8 +148,10 @@ func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 	}
 	if over != "" {
 		e.teams.mu.Lock()
-		r.Over = over
-		e.saveTeamRunsLocked()
+		if r.Over == "" {
+			r.Over = over
+			e.saveTeamRunsLocked()
+		}
 		e.teams.mu.Unlock()
 		return
 	}
@@ -249,7 +251,9 @@ func (e *Engine) sendTeamRun(ctx context.Context, r *teamRun) {
 	case remote.HTTPStatus(err) == http.StatusBadRequest:
 		e.logf("mm: team @%s: the server refuses the end of its session: %v", r.Team, err)
 		if r.watch.tries++; r.watch.tries < 3 {
+			e.teams.mu.Lock()
 			r.Report.Text, r.Report.Memory = "[Megamind could not deliver what it said.]", nil
+			e.teams.mu.Unlock()
 			return
 		}
 		e.dropTeamRun(r)

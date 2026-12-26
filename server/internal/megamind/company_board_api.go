@@ -154,6 +154,9 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 		}
 		return boardEndedByPerson(tx, r, who, stateCancelled, "", now)
 	case "done", "failed":
+		if isTeamTask(r) {
+			return teamTaskFailure(r)
+		}
 		fresh, err := boardFresh(tx, r, now)
 		if err != nil {
 			return omniFail("upstream_unavailable")

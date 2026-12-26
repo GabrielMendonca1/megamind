@@ -268,7 +268,7 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 		}
 		shared, _ := gitInProject(ctx, r.Folder, "merge-base", base, commit) // fails when there is none
 		in.Base = strings.TrimSpace(string(shared))
-		warn, n := "", strings.TrimSpace(string(newer))
+		behind, warn, n := false, "", strings.TrimSpace(string(newer))
 		switch {
 		case in.Base == "":
 			in.Base = strings.TrimSpace(string(main))
@@ -278,15 +278,27 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 			in.Base = strings.TrimSpace(string(main))
 			warn = "This version is older than the main line by " + n + " commits. Below is what it takes back.\n"
 		default:
-			warn = "The main line has " + n + " newer commits that this version does not have.\n"
+			behind = true
+			warn = "The main line has " + n + " newer commits that this version does not have. Merging keeps them. Using this version as it is takes them back: the second part below shows all that differs then.\n"
 		}
-		plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
-		stat, statErr := gitInProject(ctx, r.Folder, append(slices.Clone(plain), "--stat=100", in.Base, commit)...)
-		diff, err := gitInProject(ctx, r.Folder, append(slices.Clone(plain), in.Base, commit)...)
-		if err != nil || statErr != nil {
+		differs := func(from string) (string, string, error) {
+			plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+			stat, statErr := gitInProject(ctx, r.Folder, append(slices.Clone(plain), "--stat=100", from, commit)...)
+			diff, err := gitInProject(ctx, r.Folder, append(plain, from, commit)...)
+			return strings.ToValidUTF8(string(stat[max(0, len(stat)-16<<10):]), "?"), strings.ToValidUTF8(string(diff), "?"), errors.Join(statErr, err)
+		}
+		if in.Files, in.Diff, err = differs(in.Base); err != nil {
 			return nil, unread
 		}
-		in.Files, in.Diff = warn+strings.ToValidUTF8(string(stat[max(0, len(stat)-16<<10):]), "?"), strings.ToValidUTF8(string(diff), "?")
+		if behind {
+			files, diff, err := differs(strings.TrimSpace(string(main)))
+			if err != nil {
+				return nil, unread
+			}
+			const second = "\nThis version as it is, against the main line now:\n"
+			in.Files, in.Diff = in.Files+second+files, in.Diff+second+diff
+		}
+		in.Files = warn + in.Files
 		if len(in.Diff) > teamDiffMax {
 			in.Diff, in.Cut = strings.ToValidUTF8(in.Diff[:teamDiffMax], ""), true
 		}

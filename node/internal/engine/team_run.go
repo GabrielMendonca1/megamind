@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -168,7 +170,14 @@ func (r *teamRun) own() string {
 	if r.Kind == "review" {
 		return filepath.Join(r.Dir, "own")
 	}
-	return filepath.Dir(filepath.Dir(r.Dir))
+	// One for each project: what a private one leaves here is not for the next.
+	return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "own-"+r.Project)
+}
+
+// companyDir: two servers may each have a company of this name.
+func (r *teamRun) companyDir() string {
+	sum := sha256.Sum256([]byte(r.Account))
+	return r.Company + "-" + hex.EncodeToString(sum[:4])
 }
 func (r *teamRun) home() string        { return filepath.Join(r.own(), "home") }
 func (r *teamRun) tmp() string         { return filepath.Join(r.own(), "tmp") }
@@ -273,7 +282,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		return fail("no_sandbox_on_this_computer")
 	}
 	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now(), starting: true, watch: &teamWatch{}}
-	run.Dir = filepath.Join(e.teamsDir(), r.slug, args.Team, "runs", cmd.ID)
+	run.Dir = filepath.Join(e.teamsDir(), run.companyDir(), args.Team, "runs", cmd.ID)
 	run.Prompt = "" // it is in the session's file
 	e.teams.mu.Lock()
 	if e.teams.runs[cmd.ID] != nil {
@@ -332,6 +341,14 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 	return remote.Result{OK: true, Terminal: "team:" + args.Team}
 }
 
+// teamRunOver is how r ended, "" while it runs, and whether its report is made.
+func (e *Engine) teamRunOver(r *teamRun) (string, bool) {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	return r.Over, r.Report != nil
+}
+
+// giveUpTeamRun ends a run the server ended already.
 func (e *Engine) giveUpTeamRun(r *teamRun) {
 	e.teams.mu.Lock()
 	defer e.teams.mu.Unlock()
