@@ -378,7 +378,7 @@ func pageApprovals(app core.App, user *core.Record, owner bool, labels map[strin
 			a.Computer = teamDeviceLabel(app, labels, omniArgString(data, "device"))
 			a.Command, a.Commit = omniArgString(data, "command"), omniArgString(data, "commit")
 			a.Reviewed = approvalReviewed(app, r)
-			a.Files, a.Diff = omniArgString(data, "files"), omniArgString(data, "diff")
+			a.Files, a.Diff = approvalShown(omniArgString(data, "files")), approvalShown(omniArgString(data, "diff"))
 			a.Cut, _ = data["cut"].(bool)
 		}
 		out = append(out, a)

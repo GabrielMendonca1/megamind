@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"html"
 	"net/url"
 	"strings"
 	"testing"
@@ -553,6 +554,30 @@ func TestTeamsApprovalLargestDiff(t *testing.T) {
 	run := c.one("fixers", "work")
 	ask := map[string]any{"title": "Merge", "why": "Right", "command": "true", "commit": teamCommit, "files": strings.Repeat("<", 32<<10), "diff": strings.Repeat("<", 200<<10)}
 	require.Equal(t, 200, c.request("POST", "/api/omni/teams/runs/"+run.id+"/approvals", c.credential, ask).Code)
+}
+
+// A person approves what they see: nothing hidden in the command, and what is
+// hidden in the changes is spelled out.
+func TestTeamsApprovalHidesNothing(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	c.message("fixers", "Ship it")
+	path := "/api/omni/teams/runs/" + c.one("fixers", "work").id + "/approvals"
+	ask := map[string]any{"title": "Merge", "why": "Right", "commit": teamCommit, "diff": "+a\u202eb\r\n"}
+	for _, hidden := range []string{"\u202e", "\u200b", "\u2066", "\u2028", "\u3164", "\ufe0f", "\r", "\x1b"} {
+		ask["command"] = "git push" + hidden + " origin main"
+		require.Equal(t, 400, c.request("POST", path, c.credential, ask).Code, "%q", hidden)
+	}
+	ask["command"] = "git push origin main &&\n\techo \"está feito\""
+	id := omniJSON(t, c.request("POST", path, c.credential, ask), 200)["id"].(string)
+	page := html.UnescapeString(c.page(c.token, nil).Body.String())
+	require.Contains(t, page, "a[U+202E]b")
+	require.NotContains(t, page, "\u202e")
+
+	c.submit(t, url.Values{"action": {"approve"}, "id": {id}, "digest": {c.text("SELECT json_extract(data, '$.digest') FROM items WHERE id = '" + id + "'")}})
+	c.request("POST", "/api/omni/teams/acts/"+id, c.credential, map[string]any{"state": "started"})
+	require.Equal(t, 204, c.request("POST", "/api/omni/teams/acts/"+id, c.credential, map[string]any{"state": "failed", "exit": -1, "output": "It never ran: no clean copy."}).Code)
+	require.Equal(t, "It never ran: no clean copy.", c.result(id))
 }
 
 // Stop also holds back what was approved and has not begun.

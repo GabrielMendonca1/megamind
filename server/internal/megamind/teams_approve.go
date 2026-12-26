@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -49,6 +51,27 @@ func approvalDigest(company, project, device, commit, command string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// hiddenRune is one a page does not show, or that reorders the text around it.
+func hiddenRune(r rune) bool {
+	return r != '\n' && r != '\t' && (unicode.IsControl(r) || r == utf8.RuneError || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector))
+}
+
+// approvalShown spells out what is hidden in the changes a person reads.
+func approvalShown(s string) string {
+	if !strings.ContainsFunc(s, hiddenRune) {
+		return s
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r != '\r' && r != utf8.RuneError && hiddenRune(r) { // files of Windows end their lines with \r
+			fmt.Fprintf(&b, "[%U]", r)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*core.Record, *omniFailure) {
 	switch {
 	case !omniArgTitle(in.Title):
@@ -57,6 +80,8 @@ func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*
 		return nil, boardInvalid("why", "text, 1 to 8192 bytes")
 	case strings.TrimSpace(in.Command) == "" || len(in.Command) > 8192 || !omniNoNUL(in.Command):
 		return nil, boardInvalid("command", "a shell command, up to 8192 bytes")
+	case strings.ContainsFunc(in.Command, hiddenRune):
+		return nil, boardInvalid("command", "a command without invisible characters: a person approves what they see")
 	case in.Commit != "" && !gitCommit.MatchString(in.Commit) || in.Base != "" && !gitCommit.MatchString(in.Base):
 		return nil, omniFail("invalid_request")
 	case len(in.Diff) > approvalDiffMax || len(in.Files) > 32<<10:
@@ -224,6 +249,10 @@ func approvalReport(tx core.App, r *core.Record, state string, exit int, output 
 	case "done":
 		err = approvalClose(tx, r, stateDone, "The command ran and ended well.\n"+output, now)
 	case "failed":
+		if exit < 0 && strings.HasPrefix(output, "It never ran: ") { // mm says so (team_act.go), not the command
+			err = approvalClose(tx, r, stateFailed, output, now)
+			break
+		}
 		err = approvalClose(tx, r, stateFailed, fmt.Sprintf("The command ran and ended with an error (exit status %d).\n%s", exit, output), now)
 	case "unknown":
 		err = approvalClose(tx, r, stateFailed, approvalUnknown, now)
