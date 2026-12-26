@@ -6,7 +6,7 @@
 </header>
 <div class="prose">
 {{if .Joined}}<p role="status">Você entrou em {{.Name}}.</p>{{template "connect" .}}{{end}}
-<p><a href="/companies/{{.Slug}}/devices">Computadores e conectores</a></p>
+<p><a href="/companies/{{.Slug}}/devices">Computadores e conectores</a> · <a href="/companies/{{.Slug}}/teams">Teams</a></p>
 {{if .GitHubEnabled}}<section><h2>GitHub</h2>
 {{if .GitHub}}<p>Organização conectada: {{.GitHub.Org}} (<time datetime="{{.GitHub.ConnectedAt}}">{{.GitHub.ConnectedAt}}</time>)</p>
 {{if .Owner}}<form method="post" action="/companies/{{.Slug}}/github/disconnect"><button>Desconectar</button></form>{{end}}

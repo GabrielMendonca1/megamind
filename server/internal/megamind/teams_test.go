@@ -1,0 +1,351 @@
+//go:build testing
+
+package megamind_test
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/henrygd/beszel/internal/megamind"
+	"github.com/pocketbase/dbx"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	teamWorker, teamReviewer = "anthropic/worker", "openai/reviewer"
+	teamCommit               = "1111111111111111111111111111111111111111"
+	teamReport               = "What changed: the discount.\nProof: 2 tests pass.\nNeeds: nothing."
+)
+
+// teamCase plays the mm of the owner's computer: it takes the commands of the
+// runs and says how they ended.
+type teamCase struct {
+	*teamsPageFix
+	t       *testing.T
+	session string
+}
+
+func newTeamCase(t *testing.T) *teamCase {
+	c := &teamCase{newTeamsPage(t), t, ""}
+	omniHello(t, c.omniTestAPI, c.credential, map[string]any{"session_id": uuid.NewString(), "harness": "desktop", "label": "Office desktop", "features": []string{"teams_v1"}, "mapped_projects": []any{"mainframe"}})
+	return c
+}
+
+func (c *teamCase) team(name string, more ...string) {
+	c.t.Helper()
+	form := url.Values{"action": {"save"}, "name": {name}, "job": {"The job of " + name}, "device": {c.device}, "project": {"mainframe"},
+		"model": {teamWorker}, "limit_usd": {"10"}, "enabled": {"on"}, "tz": {"UTC"}}
+	for i := 0; i < len(more); i += 2 {
+		form.Set(more[i], more[i+1])
+	}
+	c.submit(c.t, form)
+}
+
+func (c *teamCase) message(name, body string) string {
+	c.t.Helper()
+	c.submit(c.t, url.Values{"action": {"message"}, "name": {name}, "body": {body}})
+	return c.text("SELECT id FROM items WHERE place = 'board' AND kind = 'ask' ORDER BY rowid DESC LIMIT 1")
+}
+
+func (c *teamCase) text(q string) (out string) {
+	c.t.Helper()
+	require.NoError(c.t, c.app.DB().NewQuery(q).Row(&out), q)
+	return out
+}
+
+func (c *teamCase) state(id string) string {
+	return c.text("SELECT state FROM items WHERE id = '" + id + "'")
+}
+
+func (c *teamCase) result(id string) string {
+	return c.text("SELECT result FROM items WHERE id = '" + id + "'")
+}
+
+type teamLaunched struct {
+	id, command string
+	args        map[string]any
+}
+
+// take is what mm gets now: the runs to start.
+func (c *teamCase) take() (out []teamLaunched) {
+	c.t.Helper()
+	for _, v := range omniJSON(c.t, c.request("GET", operatorCommands, c.credential, nil), 200)["items"].([]any) {
+		cmd := v.(map[string]any)
+		if run, ok := cmd["args"].(map[string]any)["team_run"].(map[string]any); ok {
+			out = append(out, teamLaunched{cmd["task_id"].(string), cmd["id"].(string), run})
+			require.Equal(c.t, 204, c.request("POST", operatorCommands+"/"+cmd["id"].(string)+"/result", c.credential, map[string]any{"ok": true}).Code)
+		}
+	}
+	return out
+}
+
+func (c *teamCase) one(team, kind string) teamLaunched {
+	c.t.Helper()
+	got := c.take()
+	require.Len(c.t, got, 1)
+	require.Equal(c.t, []any{team, kind}, []any{got[0].args["team"], got[0].args["run"]})
+	return got[0]
+}
+
+func (c *teamCase) opens(r teamLaunched) string {
+	c.t.Helper()
+	id := uuid.NewString()
+	omniHello(c.t, c.omniTestAPI, c.credential, map[string]any{"session_id": id, "label": "A team session", "agent_protocol": "v7", "open_command_id": r.command, "project_id": "mainframe"})
+	return id
+}
+
+func (c *teamCase) says(r teamLaunched, code int, more ...any) {
+	c.t.Helper()
+	body := map[string]any{"state": "ended", "ended_by": "turn_ended", "cost": 0.5, "model": r.args["model"]}
+	for i := 0; i < len(more); i += 2 {
+		body[more[i].(string)] = more[i+1]
+	}
+	w := c.request("POST", "/api/omni/teams/runs/"+r.id, c.credential, body)
+	require.Equal(c.t, code, w.Code, w.Body.String())
+}
+
+func (c *teamCase) reports(r teamLaunched, status, text string, more ...any) {
+	c.t.Helper()
+	c.says(r, 204, append([]any{"ended_by", "reported", "status", status, "text", text}, more...)...)
+}
+
+func (c *teamCase) sweep(now time.Time) {
+	c.t.Helper()
+	require.NoError(c.t, megamind.TeamsSweepForTest(c.app, now))
+}
+
+// A lead gives work to a team, another model reviews it, and the person hears
+// one report with what Megamind saw.
+func TestTeamsWork(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("lead")
+	c.team("fixers", "reviewer", teamReviewer)
+	task := c.message("lead", "A test fails")
+	run := c.one("lead", "work")
+	require.Contains(t, run.args["prompt"], "A test fails")
+	require.Contains(t, run.args["prompt"], "@fixers: The job of fixers")
+	require.Empty(t, c.take(), "the same run is given once")
+	lead := c.opens(run)
+	given := c.tool(t, c.credential, "delegate_task", map[string]any{"session_id": lead, "to": "@fixers", "title": "Fix it", "body": "The discount test"})["id"].(string)
+	c.says(run, 204, "text", "I asked @fixers")
+
+	work := c.one("fixers", "work") // the lead sleeps meanwhile
+	c.sweep(time.Now())
+	require.Empty(t, c.take())
+	c.reports(work, "done", teamReport, "commit", teamCommit, "branch", "team/fixers/x", "changed", true, "memory", "Tests: go test")
+	review := c.one("fixers", "review")
+	require.Equal(t, []any{teamReviewer, teamCommit}, []any{review.args["model"], review.args["commit"]})
+	require.NotContains(t, review.args, "memory")
+	require.Contains(t, review.args["prompt"], teamReport)
+	c.reports(review, "failed", "It skips the test")
+	require.Equal(t, "in_progress", c.state(given))
+
+	work = c.one("fixers", "work")
+	require.Contains(t, work.args["prompt"], "It skips the test")
+	require.Equal(t, "Tests: go test", work.args["memory"])
+	c.reports(work, "done", teamReport, "commit", teamCommit, "branch", "team/fixers/x")
+	c.reports(c.one("fixers", "review"), "done", "I ran both tests")
+	require.Equal(t, "done", c.state(given))
+
+	run = c.one("lead", "work")
+	require.Contains(t, run.args["prompt"], "I ran both tests")
+	c.reports(run, "done", teamReport)
+	require.Equal(t, "done", c.state(task))
+	for _, want := range []string{teamReport, "team/fixers/x, at commit 111111111111", "done by " + teamWorker + ", checked and accepted by " + teamReviewer, "No other model checked this summary by @lead"} {
+		require.Contains(t, c.result(task), want)
+	}
+	c.sweep(time.Now())
+	require.Empty(t, c.take())
+	c.says(run, 409)
+}
+
+func TestTeamsReviewByTheSameModelDoesNotCount(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers", "reviewer", teamReviewer)
+	task := c.message("fixers", "Fix it")
+	c.reports(c.one("fixers", "work"), "done", teamReport)
+	c.reports(c.one("fixers", "review"), "done", "fine", "model", teamWorker+":high")
+	require.Equal(t, "failed", c.state(task))
+	require.Contains(t, c.result(task), "same model")
+}
+
+func TestTeamsGiveUp(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers", "reviewer", teamReviewer)
+	refused := c.message("fixers", "Refused three times")
+	for range 3 {
+		c.reports(c.one("fixers", "work"), "done", teamReport)
+		c.reports(c.one("fixers", "review"), "failed", "still wrong")
+	}
+	require.Equal(t, "failed", c.state(refused))
+	silent := c.message("fixers", "Never reports")
+	for range 3 {
+		c.sweep(time.Now())
+		c.says(c.one("fixers", "work"), 204, "text", "hm")
+		_, err := c.app.DB().NewQuery("UPDATE items SET data = json_remove(data, '$.next_at') WHERE id = '" + silent + "'").Execute() // the pause is over
+		require.NoError(t, err)
+	}
+	require.Equal(t, "failed", c.state(silent))
+	require.Empty(t, c.take())
+}
+
+// What a run cost counts for the day; nothing starts past the limit, and it goes
+// on when an owner raises it.
+func TestTeamsLimit(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers", "limit_usd", "1")
+	task := c.message("fixers", "Expensive work")
+	run := c.one("fixers", "work")
+	require.EqualValues(t, 1, run.args["budget_usd"])
+	c.says(run, 204, "state", "working", "ended_by", "", "cost", 0.4)
+	c.says(run, 204, "ended_by", "limit", "cost", 1.02)
+	for range 3 {
+		c.sweep(time.Now())
+	}
+	require.Empty(t, c.take())
+	require.Contains(t, c.page(c.token, nil).Body.String(), "Limit reached today")
+	require.Equal(t, 1, countRows(t, c.omniTestAPI, "SELECT count(*) FROM items WHERE reply_to = '"+task+"' AND body LIKE '%goes on tomorrow%'"))
+	c.team("fixers", "limit_usd", "3")
+	run = c.one("fixers", "work")
+	require.InDelta(t, 1.98, run.args["budget_usd"], 0.001)
+	require.Contains(t, run.args["prompt"], "It reached the daily limit")
+}
+
+// Any member stops all teams; only an owner in a browser turns one on.
+func TestTeamsStop(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	c.team("lead")
+	task := c.message("fixers", "Work")
+	c.message("lead", "Queued, not taken")
+	run := c.take()
+	require.Len(t, run, 2)
+	c.message("lead", "Another")
+	require.EqualValues(t, 2, omniJSON(t, c.request("POST", "/api/omni/teams/stop", c.credential, map[string]any{}), 200)["stopped"])
+	c.says(run[0], 409, "state", "working", "cost", 2.5)
+	require.Contains(t, c.page(c.token, nil).Body.String(), "Spent today: $2.50") // what it cost counts all the same
+	c.sweep(time.Now())
+	require.Empty(t, c.take())
+	require.Equal(t, "in_progress", c.state(task))
+	c.team("fixers")
+	c.one("fixers", "work")
+}
+
+func TestTeamsCancelEndsWhatItAskedFor(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("lead")
+	c.team("fixers")
+	task := c.message("lead", "Work")
+	run := c.one("lead", "work")
+	child := c.tool(t, c.credential, "delegate_task", map[string]any{"session_id": c.opens(run), "to": "@fixers", "title": "Part", "body": "A part"})["id"].(string)
+	work := c.one("fixers", "work")
+	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
+	require.Equal(t, []string{"cancelled", "cancelled"}, []string{c.state(task), c.state(child)})
+	c.says(work, 409, "state", "working")
+	c.sweep(time.Now())
+	require.Empty(t, c.take())
+}
+
+// A session of a team has the board and other teams, and nothing of the person
+// whose computer it uses.
+func TestTeamsSessionTools(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("lead")
+	c.team("fixers", "reviewer", teamReviewer)
+	c.message("lead", "Work")
+	lead := c.opens(c.one("lead", "work"))
+	omniChatPartner(t, c.omniTestAPI, "bob@example.com", "bob", "Bob laptop")
+	for name, args := range map[string]map[string]any{
+		"send_message":    {"to": "@bob", "body": "hello"},
+		"delegate_task":   {"to": "@bob", "title": "Do", "body": "this"},
+		"start_session":   {"project_id": "mainframe", "prompt": "go"},
+		"list_people":     {},
+		"read_transcript": {"session_id": uuid.NewString()},
+	} {
+		args["session_id"] = lead
+		out, _ := c.rpcV8(t, c.credential, "", "tools/call", map[string]any{"name": name, "arguments": args, "_meta": map[string]any{"megamind/session_id": lead}})["result"].(map[string]any)
+		require.True(t, out == nil || out["isError"] == true, name)
+	}
+	c.tool(t, c.credential, "send_message", map[string]any{"session_id": lead, "to": "board", "body": "The shop is healthy"})
+	c.toolFailure(t, c.credential, "delegate_task", map[string]any{"session_id": lead, "to": "@lead", "title": "Me", "body": "again"})
+}
+
+func TestTeamsSchedule(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("watch", "schedule", "0 9 * * *", "schedule_text", "Check the shop", "tz", "America/Sao_Paulo")
+	c.app.DB().NewQuery("UPDATE teams SET fired_at = {:at}").Bind(dbx.Params{"at": "2026-03-01 11:00:00.000Z"}).Execute()
+	at := time.Date(2026, 3, 1, 11, 59, 30, 0, time.UTC)
+	tasks := func() int {
+		return countRows(t, c.omniTestAPI, "SELECT count(*) FROM items WHERE json_extract(data, '$.scheduled') = 1")
+	}
+	c.sweep(at)
+	require.Zero(t, tasks())
+	c.sweep(at.Add(5 * time.Hour)) // the server was down at 9:00 there
+	c.sweep(at.Add(5*time.Hour + time.Minute))
+	require.Equal(t, 1, tasks())
+	require.Equal(t, "Check the shop", c.text("SELECT body FROM items WHERE json_extract(data, '$.scheduled') = 1"))
+}
+
+// What the person saw is what runs, once; its end wakes the team.
+func TestTeamsApproval(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	task := c.message("fixers", "Ship it")
+	run := c.one("fixers", "work")
+	ask := map[string]any{"title": "Merge", "why": "It is right", "command": "git push origin HEAD:main", "commit": teamCommit}
+	path := "/api/omni/teams/runs/" + run.id + "/approvals"
+	id := omniJSON(t, c.request("POST", path, c.credential, ask), 200)["id"].(string)
+	require.Equal(t, id, omniJSON(t, c.request("POST", path, c.credential, ask), 200)["id"], "asked twice, one question")
+	c.says(run, 204, "text", "I wait")
+	c.sweep(time.Now())
+	require.Empty(t, c.take())
+	require.Equal(t, 403, c.answerCode(id), "an answer of a session or computer")
+	digest := c.text("SELECT json_extract(data, '$.digest') FROM items WHERE id = '" + id + "'")
+	act := func(state string) int {
+		return c.request("POST", "/api/omni/teams/acts/"+id, c.credential, map[string]any{"state": state, "exit": 0, "output": "pushed"}).Code
+	}
+	require.Equal(t, 409, act("started"), "before a person decided")
+	_, err := c.app.DB().NewQuery("UPDATE items SET data = json_set(data, '$.command', 'rm -rf /') WHERE id = '" + id + "'").Execute()
+	require.NoError(t, err)
+	decide := url.Values{"action": {"approve"}, "id": {id}, "digest": {digest}}
+	require.Equal(t, 409, c.page(c.token, decide).Code)
+	_, err = c.app.DB().NewQuery("UPDATE items SET data = json_set(data, '$.command', 'git push origin HEAD:main') WHERE id = '" + id + "'").Execute()
+	require.NoError(t, err)
+	c.submit(t, decide)
+	require.Equal(t, 409, c.page(c.token, decide).Code)
+	require.Equal(t, []int{204, 409, 204, 409}, []int{act("started"), act("started"), act("done"), act("done")})
+	run = c.one("fixers", "work")
+	require.Contains(t, run.args["prompt"], "approved and done")
+	require.Contains(t, run.args["prompt"], "pushed")
+	c.reports(run, "done", teamReport)
+	require.Contains(t, c.result(task), `"Merge": approved and done`)
+}
+
+func (c *teamCase) answerCode(id string) int {
+	code := c.request("POST", "/api/omni/me/requests/"+id+"/reply", c.credential, map[string]any{"status": "done", "result": "yes"}).Code
+	if code == 404 {
+		code = 403
+	}
+	return code
+}
+
+// Memory is what the last session left, unless a person changed it meanwhile.
+func TestTeamsMemory(t *testing.T) {
+	c := newTeamCase(t)
+	memory := func() string { return c.text("SELECT memory FROM teams") }
+	c.team("fixers")
+	c.message("fixers", "One")
+	c.reports(c.one("fixers", "work"), "done", teamReport, "memory", "learned")
+	require.Equal(t, "learned", memory())
+	c.message("fixers", "Two")
+	run := c.one("fixers", "work")
+	c.team("fixers", "memory", "the owner knows better")
+	c.reports(run, "done", teamReport, "memory", "learned more")
+	require.Equal(t, "the owner knows better", memory())
+	c.message("fixers", "Three")
+	c.reports(c.one("fixers", "work"), "done", teamReport, "memory", strings.Repeat("x", 9000))
+	require.Equal(t, "the owner knows better", memory())
+}

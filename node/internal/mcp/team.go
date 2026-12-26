@@ -1,0 +1,160 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Team is the MCP endpoint of a team's session: five tools, one company. It is
+// apart from Server so that a tool added for people never reaches a team by
+// itself. The server checks the same again (teamMayCall).
+type Team struct {
+	Company, Session, Run string
+	Review                bool
+	Hub                   func(ctx context.Context, slug, method string, params any) (Reply, error)
+	Act                   TeamActs
+}
+
+// TeamActs are what mm does itself. A code is a refusal the session can act on.
+type TeamActs interface {
+	Report(r *http.Request, status, result string) (code, message string)
+	Approve(r *http.Request, title, why, command string) (out map[string]any, code, message string)
+}
+
+func text(description string) object { return object{"type": "string", "description": description} }
+
+func teamTool(name, description string, required []string, props object) object {
+	return object{"name": name, "description": description, "inputSchema": object{"type": "object", "properties": props, "required": required, "additionalProperties": false}}
+}
+
+var teamTools = []object{
+	teamTool("read_board", "The company board: open and taken tasks and the notes of others. With post, that post and its whole thread.", []string{}, object{
+		"post": text("id of a post or task"), "project": text("project id: only its posts")}),
+	teamTool("reply_request", "Finish your task with status done or failed and the result. Or cancel a task you gave: its id with status cancelled.", []string{"id", "status"}, object{
+		"id": text("the id your instructions name, or a task you gave"), "status": object{"type": "string", "enum": []string{"done", "failed", "cancelled"}}, "result": text("the report, at most 6 KB")}),
+	teamTool("send_message", "Write a note for the company on the board, or with reply_to an entry in the thread of a post.", []string{"body"}, object{
+		"body": text("what others should know, in plain words"), "reply_to": text("id of a post")}),
+	teamTool("delegate_task", "Give a task to another team. Then end your turn: you are woken with the result.", []string{"to", "title", "body"}, object{
+		"to": text("@name of the team"), "title": text("the outcome in a few words"), "body": text("what must be true at the end, and everything the team needs to know: it has not read your task")}),
+	teamTool("request_approval", "Ask a person to approve something you may not do: merge, deploy, publish, write to anyone outside. The command runs once, as you wrote it, in a fresh checkout of your last commit, with the person's logins. Then end your turn: you are woken with its output.", []string{"title", "why", "command"}, object{
+		"title": text("what it does, in a few plain words"), "why": text("why it is right to do now, what it changes for people and how to undo it"), "command": text("the exact shell command")}),
+}
+
+func (t *Team) offered() []object {
+	if t.Review {
+		return teamTools[:2]
+	}
+	return teamTools
+}
+
+func (t *Team) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	if err != nil {
+		http.Error(w, "invalid or oversized MCP request", http.StatusBadRequest)
+		return
+	}
+	req, problem := parseRequest(b)
+	if problem.Error == nil && len(req.ID) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if problem.Error == nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		problem = t.dispatch(r.WithContext(ctx), req)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(problem.wire(req.ID))
+}
+
+func (t *Team) dispatch(r *http.Request, req request) Reply {
+	switch req.Method {
+	case "initialize":
+		var p struct {
+			Protocol string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if !supported(p.Protocol) {
+			p.Protocol = protocolLegacy
+		}
+		return success(object{"protocolVersion": p.Protocol, "capabilities": object{"tools": object{}}, "serverInfo": object{"name": "mm", "version": "1"},
+			"instructions": "The tools of a team of " + t.Company + "."})
+	case "ping":
+		return success(object{})
+	case "tools/list":
+		return success(object{"tools": t.offered()})
+	case "tools/call":
+		var p CallParams
+		if json.Unmarshal(req.Params, &p) != nil || p.Name == "" {
+			return rpcError(-32602, "Invalid params")
+		}
+		return t.call(r, p)
+	}
+	return rpcError(-32601, "Method not found")
+}
+
+func (t *Team) call(r *http.Request, p CallParams) Reply {
+	i := slices.IndexFunc(t.offered(), func(d object) bool { return d["name"] == p.Name })
+	if i < 0 {
+		return toolError("not_available", "A team's session does not have "+p.Name+".", nil)
+	}
+	if p.Arguments == nil {
+		p.Arguments = map[string]json.RawMessage{}
+	}
+	if bad := validate(asObject(t.offered()[i]["inputSchema"]), p.Arguments); bad.Result != nil {
+		return bad
+	}
+	hub := func(name string, args object) Reply {
+		in := CallParams{Name: name, Arguments: map[string]json.RawMessage{}, Meta: raw(object{SessionMeta: t.Session})}
+		for k, v := range args {
+			if v != "" {
+				in.Arguments[k] = raw(v)
+			}
+		}
+		reply, err := t.Hub(r.Context(), t.Company, "tools/call", in)
+		if err != nil || len(reply.Error) > 0 {
+			return toolError("hub_unavailable", "The server did not answer. Try again.", nil)
+		}
+		return reply
+	}
+	in := func(k string) string { return strings.TrimSpace(arg(p.Arguments, k)) }
+	switch p.Name {
+	case "read_board":
+		return hub(p.Name, object{"post": in("post"), "project": in("project")})
+	case "send_message":
+		return hub(p.Name, object{"to": "board", "body": in("body"), "reply_to": in("reply_to")})
+	case "delegate_task":
+		if !strings.HasPrefix(in("to"), "@") {
+			return invalid("to", "Name a team.", "@name", "Your instructions list the teams.")
+		}
+		return hub(p.Name, object{"to": in("to"), "title": in("title"), "body": in("body")})
+	case "request_approval":
+		out, code, message := t.Act.Approve(r, in("title"), in("why"), arg(p.Arguments, "command"))
+		if code != "" {
+			return toolError(code, message, nil)
+		}
+		out["next"] = "End your turn now. You are woken when a person decided and the command ran."
+		return toolResult(string(raw(out)))
+	}
+	if in("status") == "cancelled" && in("id") != t.Run && !t.Review {
+		return hub(p.Name, object{"id": in("id"), "status": "cancelled"})
+	}
+	if in("id") != t.Run {
+		return invalid("id", "This is not your task.", t.Run, "Use the id your instructions name.")
+	}
+	if code, message := t.Act.Report(r, in("status"), in("result")); code != "" {
+		return toolError(code, message, nil)
+	}
+	return toolResult(string(raw(object{"id": t.Run, "state": in("status"), "next": "Your report is taken. End your turn: this session closes now."})))
+}

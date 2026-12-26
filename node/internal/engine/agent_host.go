@@ -98,7 +98,7 @@ func (h *Headless) start(l Launch, startupTimeout time.Duration) (string, error)
 		return handle, nil
 	}
 	exe, args := h.command()
-	path, args, err := agentInvocation(runtime.GOOS, exec.LookPath, exe, args)
+	path, args, err := agentInvocation(runtime.GOOS, exec.LookPath, exe, append(args, l.Args...))
 	if err != nil {
 		return "", err
 	}

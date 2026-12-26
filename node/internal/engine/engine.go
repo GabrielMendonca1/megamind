@@ -114,6 +114,7 @@ type Engine struct {
 	delivery   deliveryState
 	proxies    hubProxies
 	outbox     outboxStore
+	teams      teamStore
 	autostart  autostartCache
 	agentPaths sync.Mutex                   // serializes headless launches with onboarding renames
 	onboard    map[string]*savedOnboardPlan // guarded by op
@@ -175,6 +176,8 @@ func New(opt Options) (*Engine, error) {
 	e.runners = newRunners(e)
 	e.gcLocalInboxes()
 	e.loadStartedTasks()
+	e.loadTeamRuns()
+	e.loadTeamActs()
 	return e, nil
 }
 

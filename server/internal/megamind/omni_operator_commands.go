@@ -488,7 +488,8 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 			args := omniCommandJSON(r, "args")
 			if r.GetString("kind") == "open" {
 				// Keep even already queued commands safe if the desktop downgraded.
-				if args["worktree"] != nil && !slices.Contains(features, omniOpenWorktreeFeature) {
+				if args["worktree"] != nil && !slices.Contains(features, omniOpenWorktreeFeature) ||
+					(args["team_run"] != nil || args["team_act"] != nil) && !slices.Contains(features, teamsFeature) {
 					r.Set("status", "failed")
 					r.Set("result", map[string]any{"ok": false, "error_code": "unsupported_feature"})
 					if err := tx.Save(r); err != nil {

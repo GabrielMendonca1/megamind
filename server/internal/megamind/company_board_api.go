@@ -85,9 +85,13 @@ func boardSendRoute(e *core.RequestEvent, user, device *core.Record, raw []byte,
 	var in boardInput
 	d := json.NewDecoder(strings.NewReader(string(raw)))
 	d.DisallowUnknownFields()
-	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !boardAddress(in.To) {
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF {
 		return omniError(e, "invalid_request")
 	}
+	if in.team = teamAddress(e.App, in.To); in.team == "" && !boardAddress(in.To) {
+		return omniError(e, "invalid_request")
+	}
+	in.Ask = in.Ask || in.team != ""
 	if in.Body == "" && len(files) > 0 {
 		names := make([]string, 0, len(files))
 		for _, file := range files {
@@ -151,7 +155,7 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 		if result != "" {
 			return boardInvalid("result", "none: a cancelled task has no result")
 		}
-		return boardEnd(tx, r, who, stateCancelled, "", now)
+		return boardEndedByPerson(tx, r, who, stateCancelled, "", now)
 	case "done", "failed":
 		fresh, err := boardFresh(tx, r, now)
 		if err != nil {
@@ -160,9 +164,20 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 		if boardTaken(fresh) && !poster && itemDataString(fresh, "taken_by") != user.Id {
 			return boardTakenFailure(tx, fresh, user.Id)
 		}
-		return boardEnd(tx, fresh, who, status, result, now)
+		return boardEndedByPerson(tx, fresh, who, status, result, now)
 	}
 	return boardNotAsked()
+}
+
+// boardEndedByPerson is boardEnd by somebody who is not the team it was for.
+func boardEndedByPerson(tx core.App, r *core.Record, who boardAuthor, state, result string, now time.Time) *omniFailure {
+	if f := boardEnd(tx, r, who, state, result, now); f != nil || !isTeamTask(r) {
+		return f
+	}
+	if err := teamEnded(tx, r, now); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	return nil
 }
 
 func boardNotAsked() *omniFailure {
@@ -210,7 +225,8 @@ func boardToolSend(s omniScope, a map[string]any, title string, ask bool) (*core
 		return nil, nil, false, f
 	}
 	in := boardInput{Body: omniArgString(a, "body"), Title: title, Ask: ask, Project: omniArgString(a, "project_id"),
-		ReplyTo: omniArgString(a, "reply_to"), RequestID: omniArgString(a, "request_id")}
+		ReplyTo: omniArgString(a, "reply_to"), RequestID: omniArgString(a, "request_id"), team: teamAddress(s.app, omniArgString(a, "to"))}
+	in.Ask = in.Ask || in.team != "" && in.ReplyTo == ""
 	if in.RequestID == "" {
 		in.RequestID = omniDerivedRequestID(s.device.Id, "board", a, time.Now())
 	}
@@ -229,7 +245,7 @@ func boardToolMessage(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	out := map[string]any{"id": entry.Id, "to": map[string]any{"kind": "board", "label": boardPlace}, "post": post.Id,
 		"woke": []map[string]any{}, "held": false, "delivery": map[string]any{"state": "posted"}, "replayed": replayed}
-	if asking {
+	if asking || entry.GetString("kind") == itemAsk {
 		out["kind"] = "request"
 	}
 	return out, nil
@@ -284,6 +300,9 @@ func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string)
 		if strings.TrimSpace(result) == "" {
 			return nil, boardInvalid("result", "what came out, with its evidence (a PR, a commit, a file)")
 		}
+		if isTeamTask(r) {
+			return nil, teamTaskFailure(r)
+		}
 		if !itemTerminal(r.GetString("state")) && r.GetString("assignee") != who.session() {
 			if boardTaken(r) {
 				return nil, boardTakenFailure(s.app, r, s.user.Id)
@@ -294,7 +313,7 @@ func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string)
 	default:
 		return nil, boardNotAsked()
 	}
-	if f := boardEnd(s.app, r, who, status, result, now); f != nil {
+	if f := boardEndedByPerson(s.app, r, who, status, result, now); f != nil {
 		return nil, f
 	}
 	return omniRequestItem(s.app, r, s.user.Id), nil

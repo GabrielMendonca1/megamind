@@ -1,0 +1,499 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"megamind/node/internal/box"
+	"megamind/node/internal/fsx"
+	"megamind/node/internal/remote"
+)
+
+// The sessions of teams (docs/design/teams.md). The server asks for one run at a
+// time per team; mm opens it, watches it from outside, closes it and says what it
+// saw. Everything the server hears of a run is measured here: what it cost comes
+// from Pi's session file, its commit from Git, its end from the process.
+//
+// A run is kept on disk until the server has its end. A restart of mm finds the
+// Agent alive in its host and goes on watching; it never starts a run again.
+
+// TeamsFeature tells the server that this computer runs teams.
+const TeamsFeature = "teams_v1"
+
+const (
+	teamRunMax     = 6 * time.Hour
+	teamHelloLimit = 3 * time.Minute
+	teamLastWords  = 20 * time.Second // to end the turn after the report
+	teamGoneGrace  = 10 * time.Second // the Agent restarts itself on /reload
+	teamProgress   = 10 * time.Second
+	teamMemoryMax  = 8 << 10
+	teamKeep       = 14 * 24 * time.Hour // transcripts and copies, for a person who asks
+)
+
+const (
+	endedLimit   = "limit"
+	endedTimeout = "timeout"
+)
+
+// teamRunArgs is team_run of an open command.
+type teamRunArgs struct {
+	Kind    string  `json:"run"` // work or review
+	Team    string  `json:"team"`
+	Task    string  `json:"task"`
+	Project string  `json:"project"`
+	Model   string  `json:"model"`
+	Web     bool    `json:"web"`
+	Prompt  string  `json:"prompt"`
+	Commit  string  `json:"commit"`
+	Budget  float64 `json:"budget_usd"`
+	Memory  string  `json:"memory"`
+}
+
+var (
+	teamNameRule  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
+	teamModelRule = regexp.MustCompile(`^[A-Za-z0-9][\w.-]{0,63}/[A-Za-z0-9][\w.:/-]{0,127}$`)
+	gitCommitRule = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+)
+
+func (a teamRunArgs) valid() bool {
+	return (a.Kind == "work" || a.Kind == "review") && teamNameRule.MatchString(a.Team) && hubItemID.MatchString(a.Task) && teamModelRule.MatchString(a.Model) &&
+		(a.Project == "" || remote.ProjectID.MatchString(a.Project)) && a.Prompt != "" && len(a.Prompt) <= 64000 && a.Budget >= 0 && len(a.Memory) <= teamMemoryMax &&
+		(a.Commit == "" || gitCommitRule.MatchString(a.Commit))
+}
+
+// teamRun is one run on this computer.
+type teamRun struct {
+	ID      string `json:"id"` // of the server's item
+	Command string `json:"command"`
+	Account string `json:"account"`
+	Company string `json:"company"`
+	teamRunArgs
+	Token   string    `json:"token"` // of its session for mm's API
+	Dir     string    `json:"dir"`   // of this run: the Agent's files, none of them in the box
+	Work    string    `json:"work"`  // its copy of the project
+	Folder  string    `json:"folder,omitempty"`
+	Base    string    `json:"base,omitempty"` // the commit it began with
+	Started time.Time `json:"started"`
+	Session string    `json:"session,omitempty"`
+
+	// What the session said, last.
+	Outcome string    `json:"outcome,omitempty"` // ended, error, done or failed
+	Text    string    `json:"text,omitempty"`
+	SaidAt  time.Time `json:"said_at,omitzero"`
+
+	// Over is why mm ended it; from then on only the report is missing.
+	Over   string                `json:"over,omitempty"`
+	Report *remote.TeamRunReport `json:"report,omitempty"`
+
+	cost     teamCost
+	gone     time.Time
+	told     time.Time
+	tries    int
+	retry    time.Time
+	reported float64
+}
+
+type teamStore struct {
+	mu       sync.Mutex
+	runs     map[string]*teamRun // by command
+	endpoint string
+	stops    int // of mm teams stop: a launch that began before one does not go on
+	sweeping sync.Mutex
+}
+
+// teamHost is the part of the headless launcher that finds a run by its command,
+// also after a restart of mm.
+type teamHost interface {
+	Launcher
+	Alive(ctx context.Context, command string) bool
+	StopCommand(ctx context.Context, command string) error
+}
+
+// Alive reports whether the host of a command still runs its Agent.
+func (h *Headless) Alive(ctx context.Context, command string) bool {
+	host, err := h.readHost(command)
+	if err != nil {
+		return false
+	}
+	ok, _ := host.call(ctx, agentIdentity{})
+	return ok
+}
+
+// StopCommand ends the Agent of a command and what it started.
+func (h *Headless) StopCommand(ctx context.Context, command string) error {
+	host, err := h.readHost(command)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if ok, err := host.call(ctx, host.Agent); !ok {
+		if err == nil {
+			err = ErrNotLaunched
+		}
+		return err
+	}
+	return nil
+}
+
+func (e *Engine) teamsDir() string     { return filepath.Join(e.opt.Layout.State, "teams") }
+func (e *Engine) teamRunsPath() string { return filepath.Join(e.opt.Layout.State, "team-runs.json") }
+func (r *teamRun) home() string        { return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "home") }
+func (r *teamRun) tmp() string         { return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "tmp") }
+func (r *teamRun) agentRoot() string   { return filepath.Join(r.Dir, "megamind") }
+func (r *teamRun) sessionsDir() string { return filepath.Join(r.Dir, "sessions") }
+func (r *teamRun) branch() string      { return "team/" + r.Team + "/" + r.Task }
+func (r *teamRun) sameTeam(o *teamRun) bool {
+	return r.Account == o.Account && r.Company == o.Company && r.Team == o.Team
+}
+
+// loadTeamRuns runs once, before any session registers.
+func (e *Engine) loadTeamRuns() {
+	e.teams.runs = map[string]*teamRun{}
+	raw, err := os.ReadFile(e.teamRunsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	var list []*teamRun
+	if err == nil {
+		err = json.Unmarshal(raw, &list)
+	}
+	if err != nil {
+		e.logf("mm: team runs: %v", err)
+		return
+	}
+	for _, r := range list {
+		if r != nil && validCommandID(r.Command) {
+			e.teams.runs[r.Command] = r
+		}
+	}
+}
+
+func (e *Engine) saveTeamRunsLocked() {
+	list := make([]*teamRun, 0, len(e.teams.runs))
+	for _, r := range e.teams.runs {
+		list = append(list, r)
+	}
+	raw, err := json.Marshal(list)
+	if err == nil {
+		err = fsx.WriteFile(e.teamRunsPath(), raw)
+	}
+	if err != nil {
+		e.logf("mm: team runs: %v", err)
+	}
+}
+
+// TeamEndpoint gives the live runs mm's new address: each one's Agent reads it
+// from its own api.json, with a token that reaches only its own session.
+func (e *Engine) TeamEndpoint(url string) {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	e.teams.endpoint = url
+	for _, r := range e.teams.runs {
+		if r.Over == "" {
+			if err := e.writeTeamEndpointLocked(r); err != nil {
+				e.logf("mm: team @%s: %v", r.Team, err)
+			}
+		}
+	}
+}
+
+func (e *Engine) writeTeamEndpointLocked(r *teamRun) error {
+	raw, _ := json.Marshal(map[string]any{"url": e.teams.endpoint, "token": r.Token, "pid": os.Getpid(), "version": Version})
+	return fsx.WriteFile(filepath.Join(r.agentRoot(), "mm", "api.json"), raw)
+}
+
+// openTeam does the open commands of teams: a session, or an act a person
+// approved. ok is false for any other command.
+func (rs *runners) openTeam(ctx context.Context, r *runner, cmd remote.Command) (remote.Result, bool) {
+	var args struct {
+		Run *teamRunArgs `json:"team_run"`
+		Act *TeamAct     `json:"team_act"`
+	}
+	if cmd.Kind != "open" || json.Unmarshal(cmd.Args, &args) != nil || args.Run == nil && args.Act == nil {
+		return remote.Result{}, false
+	}
+	if args.Run != nil {
+		return rs.openTeamRun(ctx, r, cmd, *args.Run), true
+	}
+	device := ""
+	rs.e.mu.Lock()
+	if b, err := rs.e.bindingLocked(r.account, r.slug); err == nil {
+		device = b.dev.DeviceID
+	}
+	rs.e.mu.Unlock()
+	if code := rs.e.startTeamAct(r.account, r.slug, device, *args.Act); code != "" {
+		return fail(code), true
+	}
+	return remote.Result{OK: true}, true
+}
+
+// openTeamRun does an open command with team_run.
+func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Command, args teamRunArgs) remote.Result {
+	e := rs.e
+	host, ok := e.opt.Launcher.(teamHost)
+	if !ok || !args.valid() || !hubItemID.MatchString(cmd.Task) || !validCommandID(cmd.ID) {
+		return fail("invalid_request")
+	}
+	if err := box.Supported(); err != nil {
+		e.logf("mm: team @%s: this computer has no box for its shell: %v", args.Team, err)
+		return fail("no_sandbox_on_this_computer")
+	}
+	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now()}
+	run.Dir = filepath.Join(e.teamsDir(), r.slug, args.Team, "runs", cmd.ID)
+	run.Prompt = "" // it is in the session's file
+	e.teams.mu.Lock()
+	if e.teams.runs[cmd.ID] != nil {
+		e.teams.mu.Unlock()
+		return fail("already_started")
+	}
+	stops := e.teams.stops
+	var old []*teamRun
+	for _, o := range e.teams.runs {
+		if o.sameTeam(run) {
+			old = append(old, o)
+		}
+	}
+	e.teams.mu.Unlock()
+	// The server gives a team one run at a time. One that is still here is one it
+	// gave up: it ends before the next begins, so nothing runs twice.
+	for _, o := range old {
+		if err := host.StopCommand(ctx, o.Command); err != nil && host.Alive(ctx, o.Command) {
+			e.logf("mm: team @%s: its last session does not end: %v", args.Team, err)
+			return fail("last_session_still_runs")
+		}
+		e.dropTeamRun(o)
+	}
+	if code := e.prepareTeamRun(ctx, run, args.Prompt); code != "" {
+		return fail(code)
+	}
+	launch, err := e.teamLaunch(run, args.Prompt)
+	if err != nil {
+		e.logf("mm: team @%s: %v", args.Team, err)
+		return fail("agent_not_installed")
+	}
+	e.teams.mu.Lock()
+	if e.teams.stops != stops {
+		e.teams.mu.Unlock()
+		return fail("teams_stopped")
+	}
+	e.teams.runs[run.Command] = run
+	err = e.writeTeamEndpointLocked(run)
+	e.saveTeamRunsLocked()
+	e.teams.mu.Unlock()
+	if err == nil {
+		_, err = host.Start(launch)
+	}
+	e.teams.mu.Lock()
+	if err == nil && e.teams.stops != stops { // stopped before there was a process to stop
+		err = errors.New("the teams were stopped")
+	}
+	e.teams.mu.Unlock()
+	if err != nil {
+		e.logf("mm: team @%s: %v", args.Team, err)
+		_ = host.StopCommand(context.WithoutCancel(ctx), run.Command)
+		e.dropTeamRun(run)
+		return fail("execution_failed")
+	}
+	return remote.Result{OK: true, Terminal: "team:" + args.Team}
+}
+
+func (e *Engine) dropTeamRun(r *teamRun) {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	delete(e.teams.runs, r.Command)
+	e.saveTeamRunsLocked()
+	_ = os.RemoveAll(r.agentRoot())
+	if r.Kind == "review" {
+		_ = os.RemoveAll(r.Work)
+	}
+}
+
+// TeamSession is who holds a team token.
+type TeamSession struct{ Run, Command, Company, Session, Kind, Team string }
+
+// TeamByToken finds the live run of a token, for the local API.
+func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
+	if !strings.HasPrefix(token, "team_") {
+		return TeamSession{}, false
+	}
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	for _, r := range e.teams.runs {
+		if sameSecret(r.Token, token) && r.Over == "" {
+			return TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team}, true
+		}
+	}
+	return TeamSession{}, false
+}
+
+// TeamOpened ties the run to the session its Agent opened.
+func (e *Engine) TeamOpened(command, session string) {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	if r := e.teams.runs[command]; r != nil && r.Session != session {
+		r.Session = session
+		e.saveTeamRunsLocked()
+	}
+}
+
+// teamFolder is the company and project of a team's copy: no person mapped it.
+func (e *Engine) teamFolder(account, cwd string) (company, project string, ok bool) {
+	if !pathWithin(e.teamsDir(), cwd) {
+		return "", "", false
+	}
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	for _, r := range e.teams.runs {
+		if r.Account == account && r.Over == "" && pathWithin(r.Work, cwd) {
+			return r.Company, r.Project, true
+		}
+	}
+	return "", "", true // a folder of teams, but of no live one: nobody's
+}
+
+// TeamTurn is what the Agent's client says when its turn ends or fails.
+func (e *Engine) TeamTurn(command string, in SessionResult) {
+	e.teamSaid(command, in.Outcome, in.Text)
+}
+
+func (e *Engine) teamSaid(command, outcome, text string) {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	r := e.teams.runs[command]
+	if r == nil || r.Over != "" || r.Outcome == "done" || r.Outcome == "failed" {
+		return // the report is the last word
+	}
+	r.Outcome, r.Text, r.SaidAt = outcome, resultText(text), e.opt.Now()
+	e.saveTeamRunsLocked()
+}
+
+// TeamError is a refusal the session can act on.
+type TeamError struct{ Code, Message string }
+
+func (e *TeamError) Error() string { return e.Message }
+
+var teamReportParts = []string{"What changed:", "Proof:", "Needs:"}
+
+// TeamReport is reply_request of a team's session on its own run. mm checks what
+// can be checked while the session can still correct it.
+func (e *Engine) TeamReport(ctx context.Context, command, status, text string) error {
+	if status != "done" && status != "failed" {
+		return &TeamError{"invalid_request", "Report with status done or failed. Nothing else is needed while you work."}
+	}
+	r := e.teamRunCopy(command)
+	if r == nil {
+		return &TeamError{"conflict", "This session has no task any more."}
+	}
+	if strings.TrimSpace(text) == "" || len(text) > 6<<10 {
+		return &TeamError{"invalid_request", "Add a result of at most 6 KB."}
+	}
+	if localSecret(text) {
+		return &TeamError{"secret_detected", "The result contains a credential. Take it out."}
+	}
+	if r.Kind == "work" {
+		at := 0
+		for _, part := range teamReportParts {
+			i := strings.Index(strings.ToLower(text[at:]), strings.ToLower(part))
+			if i < 0 {
+				return &TeamError{"invalid_request", `The result has three parts, in this order, each starting with its name: "What changed:", "Proof:", "Needs:". Write them for somebody who did not follow the work.`}
+			}
+			at += i + len(part)
+		}
+		if status == "done" && r.Folder != "" {
+			if left, err := e.teamGit(ctx, r, "status", "--porcelain", "--untracked-files=normal"); err != nil || strings.TrimSpace(left) != "" {
+				return &TeamError{"uncommitted_changes", "Your copy has changes that are not committed, and only commits leave it. Commit them, or remove what is not part of the work:\n" + oneLine(left, 600)}
+			}
+		}
+	}
+	e.teamSaid(command, status, text)
+	return nil
+}
+
+func (e *Engine) teamRunCopy(command string) *teamRun {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	r := e.teams.runs[command]
+	if r == nil || r.Over != "" {
+		return nil
+	}
+	c := *r
+	return &c
+}
+
+// TeamsStop ends every team session of this computer at once, then turns the
+// teams off on every server. The first part needs no network.
+func (e *Engine) TeamsStop(ctx context.Context) (sessions int, failed map[string]string) {
+	host, _ := e.opt.Launcher.(teamHost)
+	e.teams.mu.Lock()
+	e.teams.stops++
+	runs := []*teamRun{}
+	for _, r := range e.teams.runs {
+		if r.Over == "" {
+			runs = append(runs, r)
+		}
+	}
+	e.teams.mu.Unlock()
+	failed = map[string]string{}
+	for _, r := range runs {
+		if host == nil {
+			continue
+		}
+		if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
+			failed["@"+r.Team] = err.Error()
+			continue
+		}
+		sessions++
+	}
+	e.mu.Lock()
+	account := e.st.Active
+	e.mu.Unlock()
+	for _, c := range e.Companies() {
+		if !c.Enrolled {
+			continue
+		}
+		lease, err := e.OpenHubProxy(ctx, account, c.Slug)
+		if err == nil {
+			err = e.hub.TeamsStop(lease.ctx, lease.Company, lease.bearer)
+			lease.Close()
+		}
+		if status := remote.HTTPStatus(err); err != nil && status != http.StatusNotFound {
+			failed[c.Slug] = err.Error()
+		}
+	}
+	return sessions, failed
+}
+
+// Teams lists the teams of every company of the account.
+func (e *Engine) Teams(ctx context.Context) (map[string][]remote.Team, map[string]string) {
+	e.mu.Lock()
+	account := e.st.Active
+	e.mu.Unlock()
+	out, failed := map[string][]remote.Team{}, map[string]string{}
+	for _, c := range e.Companies() {
+		if !c.Enrolled {
+			continue
+		}
+		lease, err := e.OpenHubProxy(ctx, account, c.Slug)
+		if err == nil {
+			out[c.Slug], err = e.hub.Teams(lease.ctx, lease.Company, lease.bearer)
+			lease.Close()
+		}
+		if err != nil {
+			delete(out, c.Slug)
+			if remote.HTTPStatus(err) != http.StatusNotFound {
+				failed[c.Slug] = err.Error()
+			}
+		}
+	}
+	return out, failed
+}

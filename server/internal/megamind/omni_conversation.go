@@ -24,7 +24,7 @@ func omniWoke(agent *core.Record, now time.Time) []map[string]any {
 }
 
 func omniDeviceCandidates(app core.App, deviceID string, now time.Time) ([]*core.Record, error) {
-	return app.FindRecordsByFilter("mm_agents", "device = {:d} && last_seen >= {:since} && hidden = false", "-last_seen,id", 0, 0,
+	return app.FindRecordsByFilter("mm_agents", "device = {:d} && last_seen >= {:since} && hidden = false && directory_spawn_target !~ 'team:%'", "-last_seen,id", 0, 0,
 		dbx.Params{"d": deviceID, "since": omniDate(now.Add(-omniIdleWindow))})
 }
 

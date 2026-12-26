@@ -101,6 +101,12 @@ func sessionTaskBind(tx core.App, command *core.Record, session string) error {
 	r.Set("state", stateInProgress)
 	r.Set("assignee", session)
 	r.Set("updated", time.Now())
+	if isTeamRun(r) {
+		if _, err := tx.DB().NewQuery("UPDATE mm_agents SET directory_spawn_target = {:t} WHERE session_id = {:s}").
+			Bind(dbx.Params{"t": teamSessionTarget + teamOf(r), "s": session}).Execute(); err != nil {
+			return err
+		}
+	}
 	return tx.Save(r)
 }
 
@@ -119,6 +125,9 @@ func sessionTaskFail(tx core.App, r *core.Record, by string) error {
 	itemSetData(r, "ended_by", by, "interrupted", nil, "reply_from_owner_id", nil, "reply_from_via", nil)
 	if f := itemAnsweredWith(tx, r, omniRequestHandler{}, nil); f != nil {
 		return f
+	}
+	if isTeamRun(r) {
+		return teamAfter(tx, r, nil, time.Now())
 	}
 	return nil
 }

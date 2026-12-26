@@ -318,6 +318,9 @@ func omniMCPAnswer(s omniScope, rpc omniRPC, protocol, requested string, hold fu
 		}
 		return answer(nil, omniFailHint("unsupported_feature", "This tool is off for this company."))
 	}
+	if f := teamMayCall(s.app, caller, name, args); f != nil {
+		return answer(nil, f)
+	}
 	if def.Group != "read" && omniSecretValue(args) {
 		return answer(nil, omniFailHint("secret_detected", "Remove the credential from the text."))
 	}

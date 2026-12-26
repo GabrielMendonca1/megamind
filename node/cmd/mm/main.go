@@ -21,6 +21,7 @@ import (
 
 	"megamind/node/internal/agentlogin"
 	"megamind/node/internal/api"
+	"megamind/node/internal/box"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/localrun"
@@ -65,6 +66,8 @@ Usage:
   mm skills [--json]                     skills the companies give to their members' agents
   mm skills publish FOLDER [--company SLUG]   publish or replace one (owners)
   mm skills remove NAME [--company SLUG]
+  mm teams [--json]                      the teams of your companies: state and spend
+  mm teams stop                          close every team session here and turn all teams off
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root
   mm update [--check]                    install a newer mm now (the daemon also does it by itself)
@@ -97,6 +100,8 @@ func run(args []string, out io.Writer) error {
 			return nil
 		case "agent-host":
 			return engine.RunAgentHost(os.Stdin)
+		case "box":
+			os.Exit(box.Main(args[1:]))
 		case "top":
 			return localrun.Top(args[1:], out)
 		case "run", "run-exec":
@@ -134,6 +139,8 @@ func run(args []string, out io.Writer) error {
 		return nil
 	case "skills":
 		return runSkills(layout, rest, out)
+	case "teams":
+		return runTeams(layout, rest, out)
 	case "setup":
 		return runSetup(layout, rest, out)
 	case "integrations":

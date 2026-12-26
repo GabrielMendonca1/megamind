@@ -449,7 +449,7 @@ func omniV8Inbox(s omniScope, a map[string]any) (any, *omniFailure) {
 // ------------------------------------------------------------ send/reply
 
 func omniV8Send(s omniScope, a map[string]any) (any, *omniFailure) {
-	if boardAddress(omniArgString(a, "to")) || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
+	if boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
 		return boardToolMessage(s, a)
 	}
 	session, f := omniCallerSession(s, a)
@@ -634,7 +634,7 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 			return omniV8RequestState(s.app, r, s.user.Id), nil
 		}
 	}
-	if boardAddress(omniArgString(a, "to")) {
+	if boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" {
 		return boardToolDelegate(s, a)
 	}
 	to, project, f := omniV8Recipient(s, "to", omniArgString(a, "to"))

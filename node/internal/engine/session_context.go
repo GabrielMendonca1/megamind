@@ -59,6 +59,9 @@ func (e *Engine) sessionRouting(cwd string) (account, company, project string, s
 		snapshot = append(snapshot, m)
 	}
 	sort.Slice(snapshot, func(i, j int) bool { return snapshot[i].slug < snapshot[j].slug })
+	if c, p, ok := e.teamFolder(account, cwd); ok {
+		return account, c, p, snapshot
+	}
 	best := ""
 	for _, m := range snapshot {
 		for _, id := range sortedKeys(m.folders) {

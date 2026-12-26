@@ -1,0 +1,77 @@
+# Teams
+
+A team is an address with a job, a memory and an optional daily limit. A message
+to `@name` wakes it: mm opens an Agent session, which reads the team's memory,
+does the work, saves what it learned and closes. The lead is the first team. A
+person, another team, a schedule and another app all wake a team the same way.
+
+## What it is made of
+
+| Part | What holds it |
+|---|---|
+| The team and its settings | `teams`, the one new table |
+| A message to a team | a task on the board (`items`, `place` `board`) with `data.team` |
+| One session of a team | a *run*: the ask of an `open` command, as `start_session` makes, with `data.task` |
+| An act that needs a person | an ask with `place` `approval` |
+| Who runs the session | mm's headless host, one per command id |
+
+```
+teams(name, job, project, owner, device, model, reviewer, limit_usd, web,
+      schedule, schedule_text, tz, memory, enabled, fired_at, created, updated)
+```
+
+`owner` is the person whose computer (`device`) and Agent account run the team.
+Money spent is never stored on the team: it is the sum of today's runs.
+
+## The life of a task
+
+1. A message makes the task. The poster hears its end as for any board task.
+2. The server starts a run when the team is on, has no live run, has money left
+   today and its computer is connected. One run per team at a time.
+3. A run ends with a report, or because its turn ended, it failed, its process
+   died, or mm stopped it at the limit. mm then closes the session and tells the
+   server what it measured: cost, model, commit and memory.
+4. What comes next depends only on what is stored:
+   - tasks or approvals it asked for are open: it sleeps until they end;
+   - it reported and the team has a reviewer: the next run is a review, by the
+     reviewer's model, in a fresh copy at that commit. A refusal goes back to the
+     team with the findings, three times at most;
+   - it reported and the review passed, or there is no reviewer: the task ends;
+   - it stopped without a report: another run continues in the same copy, three
+     times in a row at most, later each time;
+   - it reached the limit: it goes on when there is money again.
+
+A schedule is a cron line in the team's time zone. Once a minute the server
+posts its text to the team; one missed while the server was down is posted once.
+
+## What a team can reach
+
+The limits are outside the Agent, in mm and in the server.
+
+- **Shell.** Its only shell runs in a box (`node/internal/box`): it reads its own
+  copy of the project and the installed tools, writes only its own folder, and has
+  none of the person's files, keys or logins. Without `web` it reaches only this
+  computer. Where the system has no box, a team does not start.
+- **Copy, not worktree.** A repository's `.git` holds hooks and settings that run
+  as the person later, so a team gets a clone. mm takes only commits out of it, as
+  a branch `team/<team>/<task>`.
+- **Megamind.** Its session has its own token for mm's API, which reaches its own
+  session and five tools of its own company: read_board, send_message,
+  delegate_task, reply_request, request_approval. No tool changes a team.
+- **Settings and approvals** need an owner signed in with a browser. A computer's
+  credential, which agents use, is refused.
+- **Stop** is the exception, because it is the safe direction: `mm teams stop`
+  ends the sessions on this computer at once and turns every team off.
+
+## Approvals
+
+Merging, deploying and writing to anyone outside need credentials, which a team
+does not have. It asks with `request_approval`: a command, and why. The owner sees
+the command, the commit, its changes and whether it was reviewed, and approves the
+digest of exactly that. mm, not the team, then runs the command once in a fresh
+checkout of that commit, and the team is woken with the output. If mm stops in the
+middle it is never run again: the team is told that nobody knows how it ended.
+
+## What a team writes
+
+A report has three parts, checked by mm: `What changed:`, `Proof:` and `Needs:`.

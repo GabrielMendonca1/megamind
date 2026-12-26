@@ -1,0 +1,278 @@
+package megamind
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// What a team may not do by itself (merge, deploy, write to anyone outside) it
+// asks for: a command, at a commit, and why. An approval is an ask with place
+// "approval" and no recipient, so no session and no computer can answer it: only
+// the person whose logins the command will use, signed in with a browser, and
+// only by naming the digest of what they were shown. mm then runs exactly that,
+// once (node/internal/engine/team_act.go).
+
+const approvalPlace = "approval"
+
+const (
+	approvalLife    = 7 * 24 * time.Hour
+	approvalPickUp  = 24 * time.Hour // the computer may be asleep when the person approves
+	approvalRunning = time.Hour      // mm gives a command 30 minutes
+	approvalDiffMax = 200 << 10
+)
+
+type approvalIn struct {
+	Title   string `json:"title"`
+	Why     string `json:"why"`
+	Command string `json:"command"`
+	Commit  string `json:"commit"`
+	Base    string `json:"base"`
+	Branch  string `json:"branch"`
+	Files   string `json:"files"` // git diff --stat, for the person
+	Diff    string `json:"diff"`
+	Cut     bool   `json:"cut"` // the diff was longer than what is here
+}
+
+// approvalDigest names what will run. The fields are JSON, so no two different
+// approvals write the same bytes.
+func approvalDigest(company, project, device, commit, command string) string {
+	raw, _ := json.Marshal([]string{company, project, device, commit, command})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*core.Record, *omniFailure) {
+	switch {
+	case !omniArgTitle(in.Title):
+		return nil, boardInvalid("title", "text, 1 to 200 characters")
+	case !omniArgBody(in.Why):
+		return nil, boardInvalid("why", "text, 1 to 8192 bytes")
+	case strings.TrimSpace(in.Command) == "" || len(in.Command) > 8192 || !omniNoNUL(in.Command):
+		return nil, boardInvalid("command", "a shell command, up to 8192 bytes")
+	case in.Commit != "" && !gitCommit.MatchString(in.Commit) || in.Base != "" && !gitCommit.MatchString(in.Base):
+		return nil, omniFail("invalid_request")
+	case len(in.Diff) > approvalDiffMax || len(in.Files) > 32<<10:
+		return nil, omniFail("invalid_request")
+	}
+	if f := omniSecretScan([]any{in.Title, in.Why, in.Command}, nil); f != nil {
+		return nil, f
+	}
+	t, err := teamFind(tx, teamOf(run))
+	if err != nil || t == nil || t.Owner != run.GetString("from_person") {
+		return nil, omniFail("conflict")
+	}
+	r, err := itemNew(tx, itemAsk)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	task, f := teamChild(tx, r, run)
+	if f != nil {
+		return nil, f
+	}
+	digest := approvalDigest(Tenant(tx), t.Project, t.Device, in.Commit, in.Command)
+	open, err := teamChildren(tx, task.Id, true)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	for _, c := range open {
+		if itemDataString(c, "digest") == digest {
+			return c, nil // asked again: one question to the person
+		}
+	}
+	r.Set("place", approvalPlace)
+	r.Set("from_person", t.Owner)
+	r.Set("project", t.Project)
+	r.Set("title", in.Title)
+	r.Set("body", in.Why)
+	r.Set("state", stateOpen)
+	r.Set("updated", now)
+	r.Set("expires_at", now.Add(approvalLife))
+	itemSetData(r, "team", t.Name, "command", in.Command, "commit", in.Commit, "base", in.Base, "branch", in.Branch, "files", in.Files, "diff", in.Diff, "cut", in.Cut,
+		"digest", digest, "device", t.Device)
+	if err := tx.Save(r); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	text := fmt.Sprintf("@%s asks for your approval: %s\n%s\nSee exactly what will run and decide: %s/companies/%s/teams", t.Name, in.Title, omniV8Trunc(in.Why, 1000), BaseURL(tx), Tenant(tx))
+	if err := approvalTell(tx, task, text, now); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	return r, nil
+}
+
+// approvalTell says it where people look: in the thread of the task a person
+// gave, which may be several teams up.
+func approvalTell(tx core.App, task *core.Record, text string, now time.Time) error {
+	for i := 0; i <= teamDepthMax; i++ {
+		parent := itemDataString(task, "parent")
+		if parent == "" {
+			break
+		}
+		up, err := itemFindKind(tx, parent, itemAsk)
+		if err != nil {
+			break
+		}
+		task = up
+	}
+	if err := boardSystem(tx, task, text, now); err != nil {
+		return err
+	}
+	return boardTell(tx, task, boardAuthor{}, text, now, task.GetString("from_session"))
+}
+
+// approvalReviewed reports whether another model accepted this very commit.
+func approvalReviewed(app core.App, r *core.Record) string {
+	commit := itemDataString(r, "commit")
+	if commit == "" {
+		return ""
+	}
+	rows, err := teamItems(app, "items.place = 'board' AND json_extract(items.data, '$.reviewed_commit') = {:c}", dbx.Params{"c": commit})
+	if err != nil || len(rows) == 0 {
+		return ""
+	}
+	return itemDataString(rows[0], "reviewed_by")
+}
+
+// approvalDecide is the person's yes or no to one digest.
+func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool, now time.Time) *omniFailure {
+	r, err := itemFindKind(tx, id, itemAsk)
+	if err != nil || r.GetString("place") != approvalPlace {
+		return omniLookupMiss(tx, "request", id)
+	}
+	t, err := teamFind(tx, teamOf(r))
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	// The command runs on that person's computer, with their logins.
+	if !memberIsOwner(tx, user) || r.GetString("from_person") != user.Id {
+		return &omniFailure{Code: "forbidden", Message: "Only the owner whose computer runs this team decides."}
+	}
+	if !yes {
+		if r.GetString("state") != stateOpen {
+			return &omniFailure{Code: "conflict", Message: "This was already decided."}
+		}
+		if err := approvalClose(tx, r, stateDeclined, "A person said no.", now); err != nil {
+			return omniFail("upstream_unavailable")
+		}
+		return teamsStepped(tx, now)
+	}
+	if r.GetString("state") != stateOpen || omniExpired(r, "expires_at") || t == nil || !t.Enabled || t.Owner != user.Id || t.Device != itemDataString(r, "device") {
+		return &omniFailure{Code: "conflict", Message: "This can no longer be approved: it was decided, it expired, or the team changed."}
+	}
+	command, commit := itemDataString(r, "command"), itemDataString(r, "commit")
+	if want := itemDataString(r, "digest"); digest != want || want != approvalDigest(Tenant(tx), r.GetString("project"), t.Device, commit, command) {
+		return &omniFailure{Code: "conflict", Message: "This is not the version you saw. Look at it again."}
+	}
+	cmd, err := omniOperatorNew(tx, omniCommands)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	cmd.Set("actor", user.Id)
+	cmd.Set("device", t.Device)
+	cmd.Set("kind", "open")
+	cmd.Set("args", map[string]any{"team_act": map[string]any{"id": r.Id, "team": t.Name, "project": r.GetString("project"), "commit": commit, "command": command, "digest": digest}})
+	cmd.Set("status", "queued")
+	cmd.Set("created", now)
+	cmd.Set("available_at", now)
+	cmd.Set("expires_at", now.Add(approvalPickUp))
+	if err := tx.Save(cmd); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	r.Set("state", stateAccepted)
+	r.Set("updated", now)
+	r.Set("expires_at", now.Add(approvalPickUp+2*approvalRunning)) // approvalsSweep says it sooner and better
+	itemSetData(r, "approved_by", user.Id, "approved_name", omniOwnerName(user), "approved_at", omniDate(now), "act", cmd.Id)
+	if err := tx.Save(r); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	return nil
+}
+
+func approvalClose(tx core.App, r *core.Record, state, result string, now time.Time) error {
+	r.Set("state", state)
+	r.Set("result", result)
+	r.Set("updated", now)
+	return tx.Save(r)
+}
+
+// approvalReport is what mm says about an approved command: started, then how
+// it ended.
+func approvalReport(tx core.App, r *core.Record, state string, exit int, output string, now time.Time) *omniFailure {
+	if itemTerminal(r.GetString("state")) || r.GetString("state") == stateOpen {
+		return &omniFailure{Code: "conflict", Message: "This approval is not running."}
+	}
+	if output = strings.ToValidUTF8(strings.ReplaceAll(output, "\x00", ""), "?"); omniSecretScan(output, nil) != nil {
+		output = "[Withheld by Megamind: the output contains a credential.]"
+	}
+	output = omniV8Trunc(output, 6000)
+	var err error
+	switch state {
+	case "started":
+		if r.GetString("state") != stateAccepted {
+			return &omniFailure{Code: "conflict", Message: "This already started."}
+		}
+		r.Set("state", stateInProgress)
+		r.Set("updated", now)
+		err = tx.Save(r)
+	case "done":
+		err = approvalClose(tx, r, stateDone, "The command ran and ended well.\n"+output, now)
+	case "failed":
+		err = approvalClose(tx, r, stateFailed, fmt.Sprintf("The command ran and ended with an error (exit status %d).\n%s", exit, output), now)
+	case "unknown":
+		err = approvalClose(tx, r, stateFailed, approvalUnknown, now)
+	default:
+		return omniFail("invalid_request")
+	}
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	return teamsStepped(tx, now)
+}
+
+const approvalUnknown = "Nobody knows how this ended: the computer stopped in the middle of it. Look at the result before asking again."
+
+// approvalsSweep closes what no computer will answer any more.
+func approvalsSweep(tx core.App, now time.Time) error {
+	rows, err := teamItems(tx, "items.place = 'approval' AND items.state IN ('open','accepted','in_progress')", dbx.Params{})
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		state, result := "", ""
+		switch r.GetString("state") {
+		case stateOpen:
+			if omniExpired(r, "expires_at") {
+				state, result = stateExpired, "Nobody decided in 7 days."
+			}
+		case stateInProgress:
+			if now.Sub(r.GetDateTime("updated").Time()) > approvalRunning {
+				state, result = stateFailed, approvalUnknown
+			}
+		case stateAccepted:
+			cmd, err := tx.FindRecordById(omniCommands, itemDataString(r, "act"))
+			switch {
+			case err != nil || cmd.GetString("status") == "failed" || cmd.GetString("status") == "queued" && omniExpired(cmd, "expires_at"):
+				state, result = stateFailed, "It was approved but never ran: the computer did not take it."
+				if err == nil {
+					if code := omniArgString(omniCommandJSON(cmd, "result"), "error_code"); code != "" {
+						result += " (" + code + ")"
+					}
+				}
+			case cmd.GetString("status") != "queued" && now.Sub(cmd.GetDateTime("created").Time()) > approvalPickUp:
+				state, result = stateFailed, approvalUnknown
+			}
+		}
+		if state != "" {
+			if err := approvalClose(tx, r, state, result, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

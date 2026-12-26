@@ -308,7 +308,7 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 		by := omniRequestHandler{session: agent.GetString("session_id"), senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
 		sender := r.GetString("from_person") == s.user.Id
 		if isSessionTask(r) && (status != "cancelled" || r.GetString("to_session") == by.session) {
-			if r.GetString("to_session") != by.session || status == "cancelled" {
+			if r.GetString("to_session") != by.session || status == "cancelled" || isTeamRun(r) { // its mm speaks for a team's session
 				failure = &omniFailure{Code: "forbidden", Message: "Only the session that has the task reports on it, with done or failed. The one that gave it may cancel it."}
 				return nil
 			}

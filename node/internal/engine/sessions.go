@@ -578,6 +578,8 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 		}
 		e.sweepChildren(ctx)
 		e.sweepResults()
+		e.bg.Go(func() { e.sweepTeams(ctx) }) // one at a time; it may wait for Git
+		e.bg.Go(func() { e.sendTeamActs(ctx) })
 		if e.sendingResults.CompareAndSwap(false, true) {
 			e.bg.Add(1)
 			go func() {

@@ -224,7 +224,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			payload, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
 				"session_id": r.session, "project_id": "desktop", "harness": "desktop",
 				"label": deviceLabel(runtime.GOOS, e.opt.Hostname), "note": "Desktop inbox; no agent execution",
-				"features":        []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature},
+				"features":        []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature, TeamsFeature},
 				"mapped_projects": e.MappedProjects(r.account, r.slug),
 			})
 			if ctx.Err() != nil || denied(err) {
@@ -544,6 +544,9 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 		}
 	}
 	e := rs.e
+	if res, ok := rs.openTeam(ctx, r, cmd); ok {
+		return res
+	}
 	config := e.files.ConfigPath(r.account, r.slug)
 	env := map[string]string{"MEGAMIND_CONFIG": config}
 	args := cmd.Args

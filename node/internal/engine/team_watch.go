@@ -1,0 +1,255 @@
+package engine
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"megamind/node/internal/remote"
+)
+
+// teamCost sums what a run cost from the session files Pi writes, reading only
+// what is new. The box keeps the team's shell away from them.
+type teamCost struct {
+	usd    float64
+	model  string
+	offset map[string]int64
+}
+
+func (c *teamCost) read(dir string) {
+	if c.offset == nil {
+		c.offset = map[string]int64{}
+	}
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".jsonl") {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		if _, err := f.Seek(c.offset[path], io.SeekStart); err != nil {
+			return nil
+		}
+		in := bufio.NewReader(f)
+		for {
+			line, err := in.ReadBytes('\n')
+			if err != nil {
+				return nil // a line still being written is read whole later
+			}
+			c.offset[path] += int64(len(line))
+			if !bytes.Contains(line, []byte(`"usage"`)) {
+				continue
+			}
+			var entry struct {
+				Message struct {
+					Role     string
+					Provider string
+					Model    string
+					Usage    struct{ Cost struct{ Total float64 } }
+				}
+			}
+			if json.Unmarshal(line, &entry) != nil {
+				continue
+			}
+			c.usd += max(entry.Message.Usage.Cost.Total, 0)
+			if entry.Message.Role == "assistant" && entry.Message.Model != "" {
+				c.model = entry.Message.Provider + "/" + entry.Message.Model
+			}
+		}
+	})
+}
+
+// sweepTeams looks at every run: called every two seconds, one at a time.
+func (e *Engine) sweepTeams(ctx context.Context) {
+	if !e.teams.sweeping.TryLock() {
+		return
+	}
+	defer e.teams.sweeping.Unlock()
+	host, ok := e.opt.Launcher.(teamHost)
+	if !ok {
+		return
+	}
+	e.teams.mu.Lock()
+	runs := make([]*teamRun, 0, len(e.teams.runs))
+	for _, r := range e.teams.runs {
+		runs = append(runs, r)
+	}
+	e.teams.mu.Unlock()
+	for _, r := range runs {
+		if ctx.Err() != nil {
+			return
+		}
+		if r.Over == "" {
+			e.watchTeamRun(ctx, host, r)
+		}
+		if r.Over != "" && r.Report == nil {
+			e.settleTeamRun(ctx, host, r)
+		}
+		if r.Report != nil && !e.opt.Now().Before(r.retry) {
+			e.sendTeamRun(ctx, r)
+		}
+	}
+}
+
+// watchTeamRun decides whether a run is over, and why.
+func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
+	now := e.opt.Now()
+	r.cost.read(r.sessionsDir())
+	over := ""
+	e.mu.Lock()
+	active := e.st.Active == r.Account
+	e.mu.Unlock()
+	e.teams.mu.Lock()
+	outcome, said, session := r.Outcome, r.SaidAt, r.Session
+	e.teams.mu.Unlock()
+	busy, known := false, false
+	e.sessions.mu.Lock()
+	if s := e.sessions.all[session]; s != nil {
+		known, busy = true, s.view.Busy
+	}
+	e.sessions.mu.Unlock()
+	alive := host.Alive(ctx, r.Command)
+	if alive {
+		r.gone = time.Time{}
+	} else if r.gone.IsZero() {
+		r.gone = now
+	}
+	reported := outcome == "done" || outcome == "failed"
+	switch {
+	case reported && (!alive || !busy || now.Sub(said) > teamLastWords):
+		over = endedReported
+	case r.Budget > 0 && r.cost.usd >= r.Budget:
+		over = endedLimit
+	case now.Sub(r.Started) > teamRunMax:
+		over = endedTimeout
+	case !active:
+		over = endedClosed // its account is not the one in use here any more
+	case !alive && now.Sub(r.gone) >= teamGoneGrace:
+		over = endedCrashed
+	case session == "" && now.Sub(r.Started) > teamHelloLimit:
+		over = endedNeverStarted
+	case (outcome == "ended" || outcome == "interrupted") && known && !busy && now.Sub(said) > 3*time.Second:
+		over = endedTurn
+	case outcome == "error" && known && !busy && now.Sub(said) > teamLastWords: // Pi tries again by itself
+		over = endedError
+	}
+	if over != "" {
+		e.teams.mu.Lock()
+		r.Over = over
+		e.saveTeamRunsLocked()
+		e.teams.mu.Unlock()
+		return
+	}
+	if now.Sub(r.told) < teamProgress {
+		return
+	}
+	r.told = now
+	err := e.tellTeamRun(ctx, r, remote.TeamRunReport{State: "working", Cost: r.cost.usd, Model: r.cost.model})
+	if teamRunRefused(err) {
+		// Stopped, cancelled or given up there. mm ends it and has nothing to say.
+		if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
+			return // the next look tries again
+		}
+		r.cost.read(r.sessionsDir())
+		_ = e.tellTeamRun(ctx, r, remote.TeamRunReport{State: "working", Cost: r.cost.usd}) // refused too, but the cost counts
+		e.dropTeamRun(r)
+		e.teamGone(ctx, session)
+	}
+}
+
+// teamRunRefused: the server has the run no more, or has its end already.
+func teamRunRefused(err error) bool {
+	status := remote.HTTPStatus(err)
+	return status == http.StatusConflict || status == http.StatusNotFound
+}
+
+// settleTeamRun closes the session, then measures what it leaves.
+func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
+	if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
+		return
+	}
+	e.teamGone(ctx, r.Session)
+	r.cost.read(r.sessionsDir())
+	report := remote.TeamRunReport{State: "ended", EndedBy: r.Over, Text: r.Text, Cost: r.cost.usd, Model: r.cost.model}
+	switch r.Over {
+	case endedReported:
+		report.Status = r.Outcome
+	case endedNeverStarted, endedCrashed:
+		if report.Text == "" {
+			report.Text = e.teamLog(r)
+		}
+	}
+	if r.Kind == "work" {
+		if memory, ok := e.readTeamMemory(r); ok {
+			report.Memory = &memory
+		}
+		if r.Folder != "" {
+			commit, err := e.takeTeamCommits(ctx, r)
+			if err != nil {
+				e.logf("mm: team @%s: its commits stay in %s: %v", r.Team, r.Work, err)
+			} else {
+				report.Commit, report.Branch, report.Changed = commit, r.branch(), commit != r.Base
+			}
+			if commit == r.Base {
+				report.Branch = ""
+			}
+		}
+	}
+	e.teams.mu.Lock()
+	r.Report = &report
+	e.saveTeamRunsLocked()
+	e.teams.mu.Unlock()
+}
+
+// teamGone takes a closed session off mm's list.
+func (e *Engine) teamGone(ctx context.Context, session string) {
+	if s, err := e.findSession(ctx, session); err == nil && session != "" {
+		e.removeSession(ctx, s)
+	}
+}
+
+// teamLog is the end of what the Agent printed, for a session that never spoke.
+func (e *Engine) teamLog(r *teamRun) string {
+	raw, err := os.ReadFile(filepath.Join(e.opt.Layout.Logs(), "agent-"+r.Command+".log"))
+	if err != nil {
+		return ""
+	}
+	return resultText(strings.ToValidUTF8(string(raw[max(0, len(raw)-1000):]), ""))
+}
+
+func (e *Engine) tellTeamRun(ctx context.Context, r *teamRun, report remote.TeamRunReport) error {
+	lease, err := e.OpenHubProxy(ctx, r.Account, r.Company)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	return e.hub.TeamRun(lease.ctx, lease.Company, lease.bearer, r.ID, report)
+}
+
+// sendTeamRun says the end until the server has it.
+func (e *Engine) sendTeamRun(ctx context.Context, r *teamRun) {
+	err := e.tellTeamRun(ctx, r, *r.Report)
+	switch {
+	case err == nil || teamRunRefused(err):
+		e.dropTeamRun(r)
+	case remote.HTTPStatus(err) == http.StatusBadRequest:
+		e.logf("mm: team @%s: the server refuses the end of its session: %v", r.Team, err)
+		if r.tries++; r.tries < 3 {
+			r.Report.Text, r.Report.Memory = "[Megamind could not deliver what it said.]", nil
+			return
+		}
+		e.dropTeamRun(r)
+	default:
+		r.retry = e.opt.Now().Add(min(2*time.Second<<min(r.tries, 5), time.Minute))
+		r.tries++
+	}
+}
