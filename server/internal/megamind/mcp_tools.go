@@ -137,7 +137,10 @@ func init() {
 		"release_area":     {in: omniMCPReleaseArgs, run: omniV8Task},
 		"post_note":        {in: omniMCPTaskOp("note"), run: omniV8Task},
 		"list_spaces": {in: omniMCPProject, run: func(s omniScope, a map[string]any) (any, *omniFailure) {
-			return omniSpaceTool(s, "spaces", a)
+			if f := omniCan(s, omniOwnerScope, nil); f != nil {
+				return nil, f
+			}
+			return spaceView(s, "", omniArgString(a, "project_id"))
 		}, scope: omniOwnerScope},
 		"read_space":     {in: func(a map[string]any) map[string]any { return omniMCPRename(a, "space", "space_id") }, run: omniMCPReadSpace, scope: omniOwnerScope},
 		"set_space_work": {in: func(a map[string]any) map[string]any { return a }, run: omniToolSpaceWork},
@@ -326,15 +329,15 @@ func omniMCPListProjects(s omniScope, a map[string]any) (any, *omniFailure) {
 
 // read_space: one Space's members and live work, and its messages.
 func omniMCPReadSpace(s omniScope, a map[string]any) (any, *omniFailure) {
-	space, f := omniSpaceTool(s, "spaces", map[string]any{"space_id": a["space_id"]})
+	if f := omniCan(s, omniOwnerScope, nil); f != nil {
+		return nil, f
+	}
+	id := omniArgString(a, "space_id")
+	space, f := spaceView(s, id, "")
 	if f != nil {
 		return nil, f
 	}
-	read := map[string]any{"space_id": a["space_id"]}
-	if a["since"] != nil {
-		read["since"] = a["since"]
-	}
-	messages, f := omniSpaceTool(s, "space_read", read)
+	messages, f := personConversation(s, "space:"+id, omniArgString(a, "since"))
 	if f != nil {
 		return nil, f
 	}

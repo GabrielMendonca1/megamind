@@ -223,13 +223,13 @@ func spaceRevalidate(s omniScope, agent *core.Record) bool {
 	return true
 }
 
-func spaceSessionNeeded() *omniFailure {
-	return &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from list_sessions, not the connector or a personal session."}
-}
-
-// An owner grant lets the connector select a real session on another device.
-// Never refresh the target's presence on the connector's behalf.
-func spaceOperatorTarget(s omniScope, sid string) (*core.Record, *omniFailure) {
+// spaceWorkAgent is the session whose work is set: the caller's own. An owner
+// grant lets the connector select a real session on another device; its
+// presence is never refreshed on the connector's behalf.
+func spaceWorkAgent(s omniScope, sid string) (*core.Record, *omniFailure) {
+	if s.device.GetString("source") != "oauth" {
+		return omniSession(s, sid)
+	}
 	if f := omniCan(s, omniOwnerScope, nil); f != nil {
 		return nil, f
 	}
@@ -238,16 +238,9 @@ func spaceOperatorTarget(s omniScope, sid string) (*core.Record, *omniFailure) {
 		return nil, omniFail("forbidden")
 	}
 	if a.GetBool("hidden") || omniImplicit(a) || omniChatIsDesktop(a) || omniSessionStatus(a, time.Now()) == "closed" {
-		return nil, spaceSessionNeeded()
+		return nil, &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from list_sessions, not the connector or a personal session."}
 	}
 	return a, nil
-}
-
-func spaceWorkAgent(s omniScope, sid string) (*core.Record, *omniFailure) {
-	if s.device.GetString("source") == "oauth" {
-		return spaceOperatorTarget(s, sid)
-	}
-	return omniSession(s, sid)
 }
 
 // omniToolSpaceWork replaces the whole goal/task snapshot of the caller's

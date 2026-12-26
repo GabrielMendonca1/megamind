@@ -64,39 +64,43 @@ func registerSpaceRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 	g.DELETE("/spaces/{id}", personRoute(spaceMutation("delete")))
 }
 func spaceList(e *core.RequestEvent, s omniScope) error {
+	return personAnswer(e)(spaceView(s, e.Request.PathValue("id"), e.Request.URL.Query().Get("project")))
+}
+
+// spaceView is one Space (id), or the list of them, of one project if set.
+func spaceView(s omniScope, id, inProject string) (map[string]any, *omniFailure) {
 	filter, p := visibleSpace, dbx.Params{}
-	id := e.Request.PathValue("id")
 	if id != "" {
 		filter += " && id = {:id}"
 		p["id"] = id
 	}
-	if project := e.Request.URL.Query().Get("project"); project != "" {
+	if inProject != "" {
 		filter += " && project.key = {:p}"
-		p["p"] = project
+		p["p"] = inProject
 	}
 	rows, err := s.app.FindRecordsByFilter("mm_spaces", filter, "created,id", 0, 0, p)
 	if err != nil {
-		return omniError(e, "upstream_unavailable")
+		return nil, omniFail("upstream_unavailable")
 	}
 	if id != "" && len(rows) == 0 {
-		return omniError(e, "not_found")
+		return nil, omniFail("not_found")
 	}
 	now := time.Now()
 	if errs := s.app.ExpandRecords(rows, []string{"project"}, nil); len(errs) != 0 {
-		return omniError(e, "upstream_unavailable")
+		return nil, omniFail("upstream_unavailable")
 	}
 	// Project activity must not disappear just because the member has many
 	// more recent sessions in unrelated projects.
 	live, err := s.app.FindRecordsByFilter("mm_agents", "closed = false && hidden = false && harness != 'mcp' && last_seen >= {:since}", "-last_seen,id", 0, 0, dbx.Params{"since": omniDate(now.Add(-omniIdleWindow))})
 	if err != nil {
-		return omniError(e, "upstream_unavailable")
+		return nil, omniFail("upstream_unavailable")
 	}
 	type ownerProject struct{ owner, project string }
 	agents := map[ownerProject][]*core.Record{}
 	// With Space sessions on, a member's agents are only the sessions
 	// explicitly linked to this Space (mm_agents.space), never a guess from
 	// project and branch. The key's second half is then the Space id.
-	exact := spaceSessionsEnabled(e.App)
+	exact := spaceSessionsEnabled(s.app)
 	for _, a := range live {
 		if !omniChatIsDesktop(a) && omniSessionStatus(a, now) != "closed" {
 			k := ownerProject{a.GetString("owner"), a.GetString("project")}
@@ -106,16 +110,16 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 			agents[k] = append(agents[k], a)
 		}
 	}
-	handles := omniChatHandleIndex(e.App, omniChatDirectoryUsers(s.app))
+	handles := omniChatHandleIndex(s.app, omniChatDirectoryUsers(s.app))
 	lastActive, err := spaceLastActive(s.app, rows)
 	if err != nil {
-		return omniError(e, "upstream_unavailable")
+		return nil, omniFail("upstream_unavailable")
 	}
 	items := []map[string]any{}
 	for _, r := range rows {
 		project := r.ExpandedOne("project")
 		if project == nil {
-			return omniError(e, "upstream_unavailable")
+			return nil, omniFail("upstream_unavailable")
 		}
 		key := project.GetString("key")
 		spaceBranch := r.GetString("branch")
@@ -156,20 +160,20 @@ func spaceList(e *core.RequestEvent, s omniScope) error {
 			}
 			members = append(members, map[string]any{"id": u, "handle": handles[u], "role": role, "agents": sessions})
 		}
-		items = append(items, map[string]any{"id": r.Id, "company": Tenant(e.App), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "last_active_at": omniStamp(lastActive[r.Id]), "members": members})
+		items = append(items, map[string]any{"id": r.Id, "company": Tenant(s.app), "name": r.GetString("name"), "project_id": key, "branch": spaceBranch, "owner": ownerID, "visibility": "shared", "created_at": omniStamp(r.GetDateTime("created").Time()), "last_active_at": omniStamp(lastActive[r.Id]), "members": members})
 	}
 	if id != "" {
 		// Members also see each linked session's goal and tasks.
 		if exact && spaceMember(rows[0], s.user.Id) {
 			sessions, err := spaceSessionItems(s.app, rows[0], now)
 			if err != nil {
-				return omniError(e, "upstream_unavailable")
+				return nil, omniFail("upstream_unavailable")
 			}
 			items[0]["sessions"] = sessions
 		}
-		return e.JSON(200, items[0])
+		return items[0], nil
 	}
-	return e.JSON(200, map[string]any{"items": items})
+	return map[string]any{"items": items}, nil
 }
 
 // The latest sign that a Space is used: its creation, a message in its
@@ -214,12 +218,6 @@ func spaceLastActive(app core.App, rows []*core.Record) (map[string]time.Time, e
 }
 
 func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
-	return spaceMutationForSession(action, "")
-}
-
-// MCP may also link a live session. Either both the membership and the
-// session link commit, or neither does. REST joins remain person-only.
-func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, omniScope) error {
 	return func(e *core.RequestEvent, s omniScope) error {
 		var in struct{ Project, Name, Branch string }
 		if action == "create" && (omniDecode(e, &in) != nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Branch) == "" || len(in.Name) > 100 || len(in.Branch) > 255 || !omniNoNUL(in.Name+in.Branch)) {
@@ -276,44 +274,11 @@ func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, 
 				r.Set("name", strings.TrimSpace(in.Name))
 				return tx.Save(r)
 			case "join":
-				if !slices.Contains(members, s.user.Id) {
-					r.Set("members", append(members, s.user.Id))
-					if err := tx.Save(r); err != nil {
-						return err
-					}
-				}
-				if sessionID == "" {
+				if slices.Contains(members, s.user.Id) {
 					return nil
 				}
-				s.app = tx
-				agent, f := spaceOperatorTarget(s, sessionID)
-				if f != nil {
-					return f
-				}
-				agent.Set("space_detached", false)
-				if _, _, f := spaceLinkHello(s, agent, map[string]any{"space_id": id, "project_id": agent.GetString("project")}); f != nil {
-					return f
-				}
-				if agent.GetString("space") == id {
-					return nil
-				}
-				agent.Set("space", id)
-				return tx.Save(agent)
+				members = append(members, s.user.Id)
 			case "leave":
-				if sessionID != "" {
-					s.app = tx
-					agent, f := spaceOperatorTarget(s, sessionID)
-					if f != nil {
-						return f
-					}
-					if agent.GetString("space") != id {
-						return nil
-					}
-					agent.Set("space", "")
-					agent.Set("space_detached", true)
-					agent.Set("work", nil)
-					return tx.Save(agent)
-				}
 				if r.GetString("owner") == s.user.Id {
 					return &omniFailure{Code: "conflict", Message: "The owner cannot leave this Space. Keep it or use space_delete to delete it and its conversation."}
 				}

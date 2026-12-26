@@ -103,12 +103,25 @@ func personGroupTarget(app core.App, raw string) bool {
 	return lower == ch || lower == "#"+ch || lower == "#geral" || lower == "#general"
 }
 
+// personAnswer writes what a person route answers.
+func personAnswer(e *core.RequestEvent) func(map[string]any, *omniFailure) error {
+	return func(out map[string]any, f *omniFailure) error {
+		if f != nil {
+			return omniWriteError(e, f)
+		}
+		return e.JSON(200, out)
+	}
+}
+
 func personMessages(e *core.RequestEvent, s omniScope) error {
-	with := e.Request.PathValue("with")
+	return personAnswer(e)(personConversation(s, e.Request.PathValue("with"), e.Request.URL.Query().Get("since")))
+}
+
+// personConversation is the last page of a place, or what came after since.
+func personConversation(s omniScope, with, since string) (map[string]any, *omniFailure) {
 	channel := with
-	since := e.Request.URL.Query().Get("since")
 	if since != "" && !omniArgChatSince(since) {
-		return omniError(e, "invalid_request")
+		return nil, omniFail("invalid_request")
 	}
 	var items []map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {
@@ -124,12 +137,12 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 				return omniFail("not_found")
 			}
 			isDM = true
-		case personGroupTarget(e.App, with):
-			channel = Tenant(e.App)
+		case personGroupTarget(s.app, with):
+			channel = Tenant(s.app)
 		default:
 			var f *omniFailure
 			channel, _, f = omniChatTarget(tx, s.user, strings.TrimPrefix(with, "@"), with, true)
-			if f != nil || channel == Tenant(e.App) {
+			if f != nil || channel == Tenant(s.app) {
 				return omniFail("not_found")
 			}
 			isDM = omniChatDMPattern.MatchString(channel)
@@ -198,9 +211,9 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 		return nil
 	})
 	if err != nil {
-		return omniDBError(e, err)
+		return nil, omniCommandError(err)
 	}
-	return e.JSON(200, map[string]any{"channel": channel, "items": items})
+	return map[string]any{"channel": channel, "items": items}, nil
 }
 
 func personSend(e *core.RequestEvent, s omniScope) error {
