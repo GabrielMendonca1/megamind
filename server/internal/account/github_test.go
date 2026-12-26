@@ -1,7 +1,6 @@
 package account
 
 import (
-	"bytes"
 	"crypto"
 	"crypto/hmac"
 	"crypto/rand"
@@ -14,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -266,10 +264,7 @@ func TestGitHubOwnerAuthorization(t *testing.T) {
 // company asks. GitHub's signed events make it read the repositories again.
 func TestGitHubConnection(t *testing.T) {
 	f, mints, installationStatus := githubFixture(t)
-	var logs bytes.Buffer
-	prev := log.Writer()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(prev) })
+	logs := captureLogs(t)
 	owner := f.signIn(t, founderEmail)
 	token := access(f.authenticate(t, owner, appClient, loopback))
 	for _, slug := range []string{"alpha", "beta", "gamma"} {
@@ -338,13 +333,12 @@ func TestGitHubConnection(t *testing.T) {
 		r := httptest.NewRequest("POST", issuer+"/github/webhook", strings.NewReader(body))
 		r.Header.Set("X-GitHub-Event", event)
 		r.Header.Set("X-GitHub-Delivery", delivery)
-		w := httptest.NewRecorder()
 		if signed {
 			m := hmac.New(sha256.New, []byte("fake-webhook-secret"))
 			fmt.Fprint(m, body)
 			r.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(m.Sum(nil)))
 		}
-		f.handler.ServeHTTP(w, r)
+		w := f.do(r)
 		if signed {
 			status(t, w, wantStatus)
 		} else {
@@ -427,10 +421,10 @@ func TestGitHubStaleStepKeepsNewerAttempt(t *testing.T) {
 		f.s.write(step)
 	}
 	stale(func(tx *sql.Tx) {
-		f.s.checkGitHubState(tx, a, f.s.browser(&http.Request{Header: http.Header{"Cookie": {owner.session.String()}}}).ID)
+		f.s.checkGitHubState(tx, a, f.accountOf(owner).ID)
 	})
 	stale(func(tx *sql.Tx) {
-		f.s.checkGitHubState(tx, a, f.s.browser(&http.Request{Header: http.Header{"Cookie": {owner.session.String()}}}).ID)
+		f.s.checkGitHubState(tx, a, f.accountOf(owner).ID)
 		f.s.issueGitHubState(tx, a, "select", nil)
 	})
 	status(t, selectGitHub(f, owner, "alpha", newer, "42"), 303)

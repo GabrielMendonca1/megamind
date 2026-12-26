@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
@@ -19,27 +18,7 @@ func (f *fixture) page(b *browserTest, path string, form url.Values) *httptest.R
 	if form != nil {
 		method = "POST"
 	}
-	r := httptest.NewRequest(method, issuer+path, strings.NewReader(form.Encode()))
-	r.Header.Set("Accept", "text/html")
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Header.Set("Origin", issuer)
-	if b.login != nil {
-		r.AddCookie(b.login)
-	}
-	if b.session != nil {
-		r.AddCookie(b.session)
-	}
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
-	for _, c := range w.Result().Cookies() {
-		switch c.Name {
-		case loginCookie:
-			b.login = c
-		case sessionCookie:
-			b.session = c
-		}
-	}
-	return w
+	return f.request(b, method, path, "", "application/x-www-form-urlencoded", form.Encode(), "Accept", "text/html")
 }
 func pageContains(t *testing.T, w *httptest.ResponseRecorder, parts ...string) {
 	t.Helper()
@@ -141,9 +120,7 @@ func TestFormsComeFromOurPages(t *testing.T) {
 		if b != nil {
 			r.AddCookie(b.session)
 		}
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	resumed := map[string]string{"/invites/x": "/login?next=%2Finvites%2Fx", "/app/invites/x": "/login?next=%2Fapp", "/app/agents/x/disconnect": "/login?next=%2Fapp"}
 	for _, path := range []string{"/companies/acme/invites", "/companies/acme/members/x/remove", "/companies/acme/invites/x/revoke", "/app/password", "/logout-all", "/invites/x", "/app/invites/x", "/app/agents/x/disconnect"} {
@@ -191,7 +168,7 @@ func TestInvitationMailAndDeliveryEvents(t *testing.T) {
 	status(t, f.request(nil, "POST", "/webhooks/resend", "", "", ""), 404)
 	f.s.MailHookKey = randBytes(32)
 	f.handler = f.s.Handler()
-	inv := f.s.makeInvite("arca", f.s.browser(&http.Request{Header: http.Header{"Cookie": {owner.session.String()}}}).ID, addr, "owner")
+	inv := f.s.makeInvite("arca", f.accountOf(owner).ID, addr, "owner")
 	if fake.calls.Load() != 0 || len(f.s.dueInvites()) != 1 {
 		t.Fatal("invite should commit before mail")
 	}
@@ -207,9 +184,7 @@ func TestInvitationMailAndDeliveryEvents(t *testing.T) {
 		if r.Header.Set("svix-signature", forged); valid {
 			r.Header.Set("svix-signature", forged+" v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
 		}
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	status(t, hook("email.delivered", 0, false), 403)
 	status(t, hook("email.delivered", -301, true), 403)

@@ -100,7 +100,18 @@ func (f *fixture) start(t *testing.T) {
 	go func() { defer close(done); f.s.Work(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
 }
-func (f *fixture) request(b *browserTest, method, path, token, kind, body string) *httptest.ResponseRecorder {
+
+// do answers r.
+func (f *fixture) do(r *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	f.handler.ServeHTTP(w, r)
+	return w
+}
+
+// request is one of the browser b (nil: of a program), which keeps the cookies
+// it is given and never forgets one: a session the server ended is presented
+// again. headers are pairs.
+func (f *fixture) request(b *browserTest, method, path, token, kind, body string, headers ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, issuer+path, strings.NewReader(body))
 	if kind != "" {
 		r.Header.Set("Content-Type", kind)
@@ -120,8 +131,19 @@ func (f *fixture) request(b *browserTest, method, path, token, kind, body string
 			r.RemoteAddr = b.ip + ":1234"
 		}
 	}
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+	w := f.do(r)
+	for _, c := range w.Result().Cookies() {
+		switch {
+		case b == nil || c.MaxAge < 0:
+		case c.Name == loginCookie:
+			b.login = c
+		case c.Name == sessionCookie:
+			b.session = c
+		}
+	}
 	return w
 }
 func status(t *testing.T, r *httptest.ResponseRecorder, want int) {
@@ -146,26 +168,18 @@ func errorCode(t *testing.T, r *httptest.ResponseRecorder, n int, code string) {
 	}
 }
 func (f *fixture) send(b *browserTest, email string) *httptest.ResponseRecorder {
-	w := f.request(b, "POST", "/login/send", "", "application/x-www-form-urlencoded", url.Values{"email": {email}}.Encode())
-	for _, c := range w.Result().Cookies() {
-		if c.Name == loginCookie {
-			b.login = c
-		}
-	}
-	return w
+	return f.request(b, "POST", "/login/send", "", "application/x-www-form-urlencoded", url.Values{"email": {email}}.Encode())
 }
 func (f *fixture) verify(b *browserTest, email, code string) *httptest.ResponseRecorder {
-	w := f.request(b, "POST", "/login/verify", "", "application/x-www-form-urlencoded", url.Values{"email": {email}, "code": {code}}.Encode())
-	for _, c := range w.Result().Cookies() {
-		if c.Name == sessionCookie {
-			b.session = c
-		}
-	}
-	return w
+	return f.request(b, "POST", "/login/verify", "", "application/x-www-form-urlencoded", url.Values{"email": {email}, "code": {code}}.Encode())
 }
+
+var loginIP atomic.Int32
+
+// signIn is from an address of its own, below the login budget of one.
 func (f *fixture) signIn(t *testing.T, email string) *browserTest {
 	t.Helper()
-	b := &browserTest{}
+	b := &browserTest{ip: fmt.Sprintf("203.0.113.%d", loginIP.Add(1)%250+1)}
 	status(t, f.send(b, email), 200)
 	status(t, f.verify(b, email, f.mail.code(email)), 303)
 	return b

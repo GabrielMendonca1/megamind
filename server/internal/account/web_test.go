@@ -11,15 +11,10 @@ func TestLoginPageUsesConfiguredIssuer(t *testing.T) {
 	f := newFixture(t)
 	f.s.URL = "https://megamind.prolitq.example"
 
-	rec := httptest.NewRecorder()
-	f.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, issuer+"/login", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
+	rec := f.request(nil, "GET", "/login", "", "", "")
+	status(t, rec, 200)
 	body := rec.Body.String()
-	if !strings.Contains(body, "mm login https://megamind.prolitq.example") {
-		t.Fatalf("login page missing the mm login command: %s", body)
-	}
+	pageContains(t, rec, "mm login https://megamind.prolitq.example")
 	if strings.Contains(body, "ogtecnologia.com.br") {
 		t.Fatalf("login page leaked hardcoded default domain: %s", body)
 	}
@@ -27,11 +22,7 @@ func TestLoginPageUsesConfiguredIssuer(t *testing.T) {
 
 func TestWebAssets(t *testing.T) {
 	f := newFixture(t)
-	get := func(path string) *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, issuer+path, nil))
-		return w
-	}
+	get := func(path string) *httptest.ResponseRecorder { return f.request(nil, "GET", path, "", "", "") }
 	w := get("/login")
 	pageContains(t, w, `name="color-scheme" content="light dark"`, `href="/assets/site.css?v=6"`, `href="/assets/fila.svg?v=2"`, `srcset="/assets/fila-branca.svg"`)
 	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'self'") || !strings.Contains(csp, "img-src 'self'") || !strings.Contains(csp, "default-src 'none'") {

@@ -8,13 +8,7 @@ import (
 )
 
 func (f *fixture) password(b *browserTest, email, password string) *httptest.ResponseRecorder {
-	w := f.request(b, "POST", "/login/password", "", "application/x-www-form-urlencoded", url.Values{"email": {email}, "password": {password}, "next": {"/app"}}.Encode())
-	for _, c := range w.Result().Cookies() {
-		if c.Name == sessionCookie {
-			b.session = c
-		}
-	}
-	return w
+	return f.request(b, "POST", "/login/password", "", "application/x-www-form-urlencoded", url.Values{"email": {email}, "password": {password}, "next": {"/app"}}.Encode())
 }
 
 // A server without e-mail: one link from the operator, then a password.
@@ -71,13 +65,7 @@ func TestPasswordLogin(t *testing.T) {
 	errorCode(t, f.password(&browserTest{}, "ana@example.com", password), 400, "invalid_password")
 
 	// From another site.
-	r := httptest.NewRequest("POST", issuer+"/app/password", strings.NewReader("password=attacker+password"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Header.Set("Origin", "https://attacker.example")
-	r.AddCookie(fresh.session)
-	w = httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
-	status(t, w, 403)
+	status(t, f.request(fresh, "POST", "/app/password", "", "application/x-www-form-urlencoded", "password=attacker+password", "Origin", "https://attacker.example"), 403)
 }
 
 func TestPasswordGuessesAreBounded(t *testing.T) {

@@ -214,12 +214,7 @@ func TestCompanyCookieRequests(t *testing.T) {
 	}
 	status(t, f.crossSite(owner, page), 403)
 	status(t, f.crossSite(owner, "/api/acme/devices/enrollments/approve"), 403)
-	r := httptest.NewRequest("POST", issuer+"/api/acme/devices/enrollments/approve", strings.NewReader(jsonText(map[string]any{"user_code": code, "confirm": true})))
-	r.AddCookie(owner.session)
-	r.Header.Set("Authorization", "Bearer "+secret(32))
-	r.Header.Set("Origin", "https://attacker.example")
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
+	w := f.request(owner, "POST", "/api/acme/devices/enrollments/approve", secret(32), "", jsonText(map[string]any{"user_code": code, "confirm": true}), "Origin", "https://attacker.example")
 	status(t, w, 401)
 
 	w = f.page(owner, page, url.Values{"action": {"inspect"}, "code": {code}})
@@ -354,11 +349,7 @@ func TestLoginLink(t *testing.T) {
 			t.Fatal("opening the link signed in")
 		}
 	}
-	r := httptest.NewRequest("POST", issuer+path, strings.NewReader(""))
-	r.Header.Set("Origin", "https://attacker.example")
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
-	status(t, w, 403)
+	status(t, f.request(nil, "POST", path, "", "", "", "Origin", "https://attacker.example"), 403)
 	status(t, f.page(b, path, url.Values{}), 303)
 	if b.session == nil || !b.session.HttpOnly || !b.session.Secure || f.accountOf(b).Email != "ana@example.com" {
 		t.Fatal("not signed in")
@@ -384,9 +375,7 @@ func TestServerNetworkAndHeaders(t *testing.T) {
 		for k, v := range headers {
 			r.Header.Set(k, v)
 		}
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	forwarded := map[string]string{"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.7"}
 	errorCode(t, request(nil), 403, "https_required")
@@ -400,7 +389,7 @@ func TestServerNetworkAndHeaders(t *testing.T) {
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("X-Forwarded-Proto", "https")
 	r.Header.Set("X-Forwarded-For", "203.0.113.1, 192.0.2.7")
-	f.handler.ServeHTTP(httptest.NewRecorder(), r)
+	f.do(r)
 	if count(f.s.readDB, `SELECT count(*) FROM login_limits WHERE ip='192.0.2.7'`) != 1 {
 		t.Fatal("the limit did not use the address the proxy added")
 	}

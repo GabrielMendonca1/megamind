@@ -426,8 +426,7 @@ func (f *fixture) modern(t *testing.T, token, method string, params map[string]a
 	t.Helper()
 	r := modernRequest(issuer, token, method, params, headers)
 	r.TLS = httptest.NewRequest("GET", issuer, nil).TLS
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
+	w := f.do(r)
 	return w.Code, parse[map[string]any](t, w)
 }
 
@@ -1627,13 +1626,7 @@ func TestAgentProblemPages(t *testing.T) {
 		}
 	}
 	f, ana, _ := team(t)
-	r := httptest.NewRequest("POST", issuer+"/authorize", strings.NewReader("consent="+secret(32)+"&decision=connect"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Header.Set("Origin", issuer)
-	r.Header.Set("Accept", "text/html,*/*")
-	r.AddCookie(ana.session)
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
+	w := f.request(ana, "POST", "/authorize", "", "application/x-www-form-urlencoded", "consent="+secret(32)+"&decision=connect", "Accept", "text/html,*/*")
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "Este pedido expirou") || !strings.Contains(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}

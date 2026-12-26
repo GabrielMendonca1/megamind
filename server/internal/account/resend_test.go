@@ -3,7 +3,6 @@ package account
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,11 +66,7 @@ func testResend(t *testing.T, f *fakeResend) (resendMailer, *bytes.Buffer) {
 	m.backoff = time.Millisecond
 	m.attemptTimeout = 200 * time.Millisecond
 	m.deadline = 2 * time.Second
-	var logs bytes.Buffer
-	prev, flags := log.Writer(), log.Flags()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
-	return m, &logs
+	return m, captureLogs(t)
 }
 
 func assertNoSecrets(t *testing.T, where string, text string) {

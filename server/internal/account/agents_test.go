@@ -406,18 +406,12 @@ func TestAgentConsentCannotBeForged(t *testing.T) {
 	errorCode(t, f.decides(bob, "", form), 400, "consent_expired") // another person
 	other := &browserTest{session: ana.session}
 	kind, body := formBody(form)
-	r := httptest.NewRequest("POST", issuer+"/authorize", strings.NewReader(body)) // another site
-	r.Header.Set("Content-Type", kind)
-	r.Header.Set("Origin", "https://evil.example")
-	r.AddCookie(other.session)
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
-	status(t, w, 403)
+	status(t, f.request(other, "POST", "/authorize", "", kind, body, "Origin", "https://evil.example"), 403) // another site
 	errorCode(t, f.decides(nil, "", form), 401, "login_required")
 	// No decision is no approval.
 	none := ask()
 	none.Del("decision")
-	w = f.decides(ana, "", none)
+	w := f.decides(ana, "", none)
 	if status(t, w, 303); strings.Contains(w.Header().Get("Location"), "code=") {
 		t.Fatal("a form without a decision approved")
 	}
@@ -472,10 +466,7 @@ func TestAgentAuthorizeIsNoOpenRedirect(t *testing.T) {
 		t.Fatalf("%s", next)
 	}
 	// The person reads why, on a page.
-	r := httptest.NewRequest("GET", issuer+"/authorize?"+with("client_id", secret(32)).Encode(), nil)
-	r.Header.Set("Accept", "text/html")
-	page := httptest.NewRecorder()
-	f.handler.ServeHTTP(page, r)
+	page := f.request(nil, "GET", "/authorize?"+with("client_id", secret(32)).Encode(), "", "", "", "Accept", "text/html")
 	if page.Code != 400 || !strings.Contains(page.Body.String(), "Adicione o conector de novo") {
 		t.Fatalf("%d %s", page.Code, page.Body)
 	}
@@ -653,9 +644,7 @@ func TestAgentDiscovery(t *testing.T) {
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", issuer+path, nil)
 		r.Host = "other.example"
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	check := func(path string, want map[string]any) {
 		t.Helper()
@@ -717,9 +706,7 @@ func TestAgentEndpoint(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Content-Type", "application/json")
 		change(r)
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	const ping = `{"jsonrpc":"2.0","id":"a","method":"ping"}`
 	same := func(*http.Request) {}
