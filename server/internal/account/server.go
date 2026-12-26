@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -282,7 +283,12 @@ func randBytes(n int) []byte                            { b := make([]byte, n); 
 func accountID() string {
 	return "acc_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(randBytes(13))[:20])
 }
-func hash(v string) string  { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
+func hash(v string) string { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
+func mac(key []byte, message string) []byte {
+	h := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(h, message)
+	return h.Sum(nil)
+}
 func jsonText(v any) string { b, err := json.Marshal(v); must(err); return string(b) }
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")

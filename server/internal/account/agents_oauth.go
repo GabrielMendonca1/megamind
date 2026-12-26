@@ -150,7 +150,7 @@ func (s *Server) registerAgent(c connector) http.HandlerFunc {
 				exec(tx, `DELETE FROM agent_clients WHERE id IN (SELECT id FROM agent_clients WHERE connector=? AND `+unusedClient+` ORDER BY created_at,rowid LIMIT ?)`, c.name, n) != int64(n) {
 				tooMany(w, "Too many registrations are waiting for approval")
 			}
-			exec(tx, `INSERT INTO agent_clients VALUES(?,?,?,?,?,?)`, id, c.name, name, jsonList(in.Redirects), refresh, now)
+			exec(tx, `INSERT INTO agent_clients VALUES(?,?,?,?,?,?)`, id, c.name, name, jsonText(in.Redirects), refresh, now)
 		})
 		respond(w, 201, map[string]any{"client_id": id, "client_id_issued_at": now, "client_name": name, "redirect_uris": in.Redirects,
 			"token_endpoint_auth_method": "none", "grant_types": in.Grants, "response_types": []string{"code"}})
@@ -280,7 +280,7 @@ func (s *Server) agentApprove(tx *sql.Tx, c connector, a account, form url.Value
 	family, code := secret(16), secret(32)
 	exec(tx, `INSERT INTO families(id,account,client) VALUES(?,?,?)`, family, a.ID, client)
 	exec(tx, `INSERT INTO agent_connections(family,connector,name,redirect,code,companies,later,personal,machines,connected_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		family, c.name, k.Name, redirect, hash(code), jsonList(companies), later, personal, machines, now, now+120)
+		family, c.name, k.Name, redirect, hash(code), jsonText(companies), later, personal, machines, now, now+120)
 	exec(tx, `INSERT INTO auth_codes VALUES(?,?,?,?,?,'',?)`, hash(code), a.ID, client, redirect, challenge, now+120)
 	return url.Values{"code": {code}}
 }

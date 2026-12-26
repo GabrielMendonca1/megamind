@@ -2,7 +2,6 @@ package account
 
 import (
 	"crypto/ed25519"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -81,9 +80,7 @@ func ipAllowed(q queryer, kind, ip string, now int64, limit int) bool {
 	return count(q, `SELECT count(*) FROM login_limits WHERE kind=? AND ip=? AND at>?`, kind, ip, now-3600) < limit
 }
 func (s *Server) codeMAC(txn, email, code string) string {
-	m := hmac.New(sha256.New, s.derive("megamind-otp-mac-subkey-v1"))
-	fmt.Fprintf(m, "megamind-login-v1\n%s\n%s\n%s", txn, email, code)
-	return raw64.EncodeToString(m.Sum(nil))
+	return raw64.EncodeToString(mac(s.derive("megamind-otp-mac-subkey-v1"), "megamind-login-v1\n"+txn+"\n"+email+"\n"+code))
 }
 
 // The single Control writer releases the database during the mail call.

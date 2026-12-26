@@ -287,7 +287,7 @@ func TestDuetIsClaudesAgent(t *testing.T) {
 	mm := access(f.authenticate(t, ana, appClient, loopback))
 	muse, _ := f.connects(t, ana, "Claude Duet", museCallback, everything)
 	connected := func() bool {
-		return slices.ContainsFunc(parse[struct{ Agents []agentView }](t, f.api("GET", "/me/agents", mm, "")).Agents, isDuet)
+		return slices.ContainsFunc(parse[struct{ Agents []agentView }](t, f.api("GET", "/me/agents", mm, "")).Agents, func(v agentView) bool { return v.Alias == "duet" })
 	}
 	if connected() {
 		t.Fatal("a name was believed")

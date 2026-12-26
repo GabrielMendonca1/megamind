@@ -2,11 +2,8 @@ package account
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -94,17 +91,13 @@ func (s *Server) dueEvents(ctx context.Context) (out []work) {
 }
 
 func (s *Server) sendEvent(ctx context.Context, e onboardingEvent, attempts int) {
-	body, err := json.Marshal(e)
-	must(err)
+	body := jsonText(e)
 	ts := strconv.FormatInt(s.unix(), 10)
-	mac := hmac.New(sha256.New, s.Events.key)
-	mac.Write([]byte(ts + "."))
-	mac.Write(body)
-	req, err := http.NewRequestWithContext(ctx, "POST", s.Events.endpoint, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, "POST", s.Events.endpoint, strings.NewReader(body))
 	must(err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Megamind-Timestamp", ts)
-	req.Header.Set("Megamind-Signature", "v1="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("Megamind-Signature", "v1="+hex.EncodeToString(mac(s.Events.key, ts+"."+body)))
 	req.Header.Set("Idempotency-Key", e.ID)
 	res, err := s.Events.client.Do(req)
 	status := 0

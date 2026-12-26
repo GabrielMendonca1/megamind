@@ -366,9 +366,7 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(400, "github_invalid_webhook", "Evento do GitHub inválido.")
 	}
-	mac := hmac.New(sha256.New, []byte(s.GitHub.webhookSecret))
-	mac.Write(body)
-	if !hmac.Equal(sig, mac.Sum(nil)) {
+	if !hmac.Equal(sig, mac([]byte(s.GitHub.webhookSecret), string(body))) {
 		invalidSignature()
 	}
 	event := r.Header.Get("X-GitHub-Event")

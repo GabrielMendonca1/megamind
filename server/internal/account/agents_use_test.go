@@ -876,6 +876,11 @@ func TestAgentWebhook(t *testing.T) {
 	subscribe(at+"/hook", secretOf(key2))
 	finish(sessionA)
 	delivery()
+	rc.mu.Lock()
+	rc.key = key2
+	rc.mu.Unlock()
+	finish(sessionA)
+	delivery()
 	unsubscribe := map[string]any{"name": turn, "arguments": args, "delivery": map[string]any{"url": at + "/hook"}}
 	if _, out := f.modern(t, token, "events/unsubscribe", unsubscribe, nil); out["result"] == nil {
 		t.Fatalf("%v", out)
@@ -883,10 +888,13 @@ func TestAgentWebhook(t *testing.T) {
 	if _, out := f.modern(t, token, "events/unsubscribe", unsubscribe, nil); codeOf(out) != codeNotFound {
 		t.Fatalf("%v", out)
 	}
+	finish(sessionA)
+	select {
+	case body := <-rc.got:
+		t.Fatalf("delivered after unsubscribing: %v", body)
+	case <-time.After(300 * time.Millisecond):
+	}
 	// The connection ends: the address is told, and gets nothing after.
-	rc.mu.Lock()
-	rc.key = key2
-	rc.mu.Unlock()
 	subscribe(at+"/hook", secretOf(key2))
 	status(t, f.api("DELETE", "/me/agents/"+f.myAgents(t, mm)[0].ID, mm, ""), 204)
 	finish(sessionA)

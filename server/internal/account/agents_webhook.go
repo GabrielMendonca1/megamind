@@ -6,7 +6,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -94,16 +93,13 @@ func webhookID(connection, u, name, args string) string {
 	return "sub_" + hex.EncodeToString(sum[:8])
 }
 
+// errorCategory names a failed delivery.
 func errorCategory(err error, status int) string {
 	switch {
 	case err == nil && status >= 500:
 		return "http_5xx"
-	case err == nil && status >= 400:
-		return "http_4xx"
-	case err == nil && (status < 200 || status >= 300):
-		return "http_4xx"
 	case err == nil:
-		return ""
+		return "http_4xx"
 	}
 	var tlsErr *tls.CertificateVerificationError
 	var recordErr tls.RecordHeaderError
@@ -122,24 +118,14 @@ func errorCategory(err error, status int) string {
 func signWebhook(keys [][]byte, id string, ts int64, body []byte) string {
 	sigs := []string{}
 	for _, key := range keys {
-		mac := hmac.New(sha256.New, key)
-		fmt.Fprintf(mac, "%s.%d.", id, ts)
-		mac.Write(body)
-		sigs = append(sigs, "v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+		sigs = append(sigs, "v1,"+base64.StdEncoding.EncodeToString(mac(key, fmt.Sprintf("%s.%d.%s", id, ts, body))))
 	}
 	return strings.Join(sigs, " ")
 }
 
-func webhookMessageID(kind string) string {
-	b := make([]byte, 15)
-	rand.Read(b)
-	if kind != "" {
-		return "msg_" + kind + "_" + base64.RawURLEncoding.EncodeToString(b)
-	}
-	return "msg_" + base64.RawURLEncoding.EncodeToString(b)
-}
+func webhookMessageID(kind string) string { return "msg_" + kind + secret(15) }
 
-// post sends one signed body. It regenerates the timestamp and signature on
+// webhookPost sends one signed body. It regenerates the timestamp and signature on
 // each call; the caller keeps the message id across retries.
 func (s *Server) webhookPost(ctx context.Context, u, subID, msgID string, keys [][]byte, body []byte) (int, []byte, error) {
 	ts := time.Now().Unix()
@@ -167,11 +153,9 @@ func (s *Server) verifyEndpoint(ctx context.Context, connection, u, subID string
 	if s.readDB.QueryRowContext(ctx, `SELECT expires_at FROM webhook_verified WHERE connection=? AND url=?`, connection, u).Scan(&until) == nil && until > time.Now().Unix() {
 		return nil
 	}
-	nonce := make([]byte, 24)
-	rand.Read(nonce)
-	challenge := base64.RawURLEncoding.EncodeToString(nonce)
+	challenge := secret(24)
 	body, _ := json.Marshal(map[string]string{"type": "verification", "challenge": challenge})
-	status, reply, err := s.webhookPost(ctx, u, subID, webhookMessageID("verification"), [][]byte{key}, body)
+	status, reply, err := s.webhookPost(ctx, u, subID, webhookMessageID("verification_"), [][]byte{key}, body)
 	if err != nil || status < 200 || status >= 300 {
 		return &rpcError{codeCallback, "CallbackEndpointError", map[string]any{"reason": errorCategory(err, status)}}
 	}
@@ -285,15 +269,9 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 		// for a short while); reactivate a suspended subscription.
 		oldKey, _ := s.openSecret(id, existing.sealed)
 		rotated := !hmac.Equal(oldKey, key)
-		q := `UPDATE webhook_subs SET secret=?, expires_at=?, active=1, failed_since=CASE WHEN active=0 THEN 0 ELSE failed_since END`
-		argsSQL := []any{sealed, expires.Unix()}
-		if rotated {
-			q += `, old_secret=?, rotated_at=?`
-			argsSQL = append(argsSQL, existing.sealed, time.Now().Unix())
-		}
-		q += ` WHERE id=?`
-		argsSQL = append(argsSQL, id)
-		if _, err := s.db.ExecContext(ctx, q, argsSQL...); err != nil {
+		if _, err := s.db.ExecContext(ctx, `UPDATE webhook_subs SET secret=?, expires_at=?, active=1, failed_since=CASE WHEN active=0 THEN 0 ELSE failed_since END,
+   old_secret=CASE WHEN ? THEN secret ELSE old_secret END, rotated_at=CASE WHEN ? THEN ? ELSE rotated_at END WHERE id=?`,
+			sealed, expires.Unix(), rotated, rotated, time.Now().Unix(), id); err != nil {
 			return nil, &rpcError{-32603, "Internal error", nil}
 		}
 		status := map[string]any{"active": existing.active, "lastError": nil}
@@ -308,7 +286,6 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 		}
 		result["deliveryStatus"] = status
 		result["cursor"] = existing.cursor
-		s.webhooks.kick(id)
 		return result, nil
 	}
 	// New (or lapsed) subscription: start from the client's cursor or now.
@@ -320,7 +297,7 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 		return nil, &rpcError{-32603, "Internal error", nil}
 	}
 	result["cursor"] = encoded
-	s.webhooks.start(s, id, minAt)
+	s.startWebhook(id, minAt)
 	return result, nil
 }
 
@@ -337,7 +314,7 @@ func (s *Server) eventsUnsubscribe(g agent, raw json.RawMessage) *rpcError {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return &rpcError{codeNotFound, "NotFound", map[string]any{"kind": "subscription"}}
 	}
-	s.webhooks.stop(id)
+	s.running.end(webhookKey(id))
 	return nil
 }
 
@@ -347,67 +324,26 @@ type webhookWorkers struct {
 	client  *http.Client
 	streams streamCounter // open streams per connection
 	mu      sync.Mutex
-	running map[string]*webhookWorker
 	work    sync.WaitGroup
 	ctx     context.Context
 }
 
-type webhookWorker struct {
-	cancel context.CancelFunc
-	kick   chan struct{}
-}
+func webhookKey(id string) string { return "webhook\x00" + id }
 
-func (w *webhookWorkers) start(s *Server, id string, minAt int64) {
+// startWebhook runs the worker of a subscription, in place of the one it has.
+func (s *Server) startWebhook(id string, minAt int64) {
+	w := &s.webhooks
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.ctx == nil || w.ctx.Err() != nil {
 		return // not working
 	}
-	if w.running == nil {
-		w.running = map[string]*webhookWorker{}
-	}
-	if old := w.running[id]; old != nil {
-		old.cancel()
-	}
-	ctx, cancel := context.WithCancel(w.ctx)
-	worker := &webhookWorker{cancel: cancel, kick: make(chan struct{}, 1)}
-	w.running[id] = worker
+	s.running.end(webhookKey(id))
+	ctx, done := s.running.start(w.ctx, webhookKey(id))
 	w.work.Go(func() {
-		workerSafe(func() { s.runWebhook(ctx, id, minAt, worker.kick) })
-		w.mu.Lock()
-		if w.running[id] == worker {
-			delete(w.running, id)
-		}
-		w.mu.Unlock()
+		defer done()
+		workerSafe(func() { s.runWebhook(ctx, id, minAt) })
 	})
-}
-
-func (w *webhookWorkers) stop(id string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if r := w.running[id]; r != nil {
-		r.cancel()
-		delete(w.running, id)
-	}
-}
-
-func (w *webhookWorkers) kick(id string) {
-	w.mu.Lock()
-	r := w.running[id]
-	w.mu.Unlock()
-	if r == nil {
-		return
-	}
-	select {
-	case r.kick <- struct{}{}:
-	default:
-	}
-}
-
-func (w *webhookWorkers) has(id string) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.running[id] != nil
 }
 
 // runWebhooks resumes the stored subscriptions until ctx ends, and returns
@@ -423,8 +359,8 @@ func (s *Server) runWebhooks(ctx context.Context) {
 			var ids []string
 			rows(s.readDB, func(r *sql.Rows) { var id string; scan(r, &id); ids = append(ids, id) }, `SELECT id FROM webhook_subs WHERE active=1 AND expires_at>?`, time.Now().Unix())
 			for _, id := range ids {
-				if !s.webhooks.has(id) {
-					s.webhooks.start(s, id, 0)
+				if !s.running.has(webhookKey(id)) {
+					s.startWebhook(id, 0)
 				}
 			}
 		})
@@ -478,15 +414,23 @@ func (s *Server) webhookFailed(id, category string) {
 // runWebhook follows the subscription's sources and delivers in order. The
 // stored cursor is the watermark: it moves past an event once the endpoint
 // acknowledged it or the retries gave up.
-func (s *Server) runWebhook(ctx context.Context, id string, minAt int64, kick <-chan struct{}) {
+func (s *Server) runWebhook(ctx context.Context, id string, minAt int64) {
 	row, err := s.loadWebhook(ctx, id)
 	if err != nil {
 		return
 	}
+	// A refresh changes the secret and the end while this runs.
+	reload := func() error {
+		now, err := s.loadWebhook(ctx, id)
+		if err == nil {
+			row = now
+		}
+		return err
+	}
 	g, live := s.liveAgent(row.connection)
 	terminate := func(e *rpcError) {
 		body, _ := json.Marshal(map[string]any{"type": "terminated", "error": e})
-		_, _, _ = s.webhookPost(context.WithoutCancel(ctx), row.url, id, webhookMessageID("terminated"), row.keys, body)
+		_, _, _ = s.webhookPost(context.WithoutCancel(ctx), row.url, id, webhookMessageID("terminated_"), row.keys, body)
 		_, _ = s.db.Exec(`DELETE FROM webhook_subs WHERE id=?`, id)
 	}
 	if !live {
@@ -505,7 +449,6 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64, kick <-
 		cur = nil
 	}
 	cur = s.heads(ctx, g, sub, cur)
-	until := time.Unix(row.expires, 0)
 	followCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	pages := make(chan sourcePage, len(sub.sources))
@@ -517,27 +460,20 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64, kick <-
 		select {
 		case <-ctx.Done():
 			return
-		case <-kick:
-			if r, err := s.loadWebhook(ctx, id); err == nil {
-				row.keys, until = r.keys, time.Unix(r.expires, 0)
-			}
 		case <-check.C:
-			if time.Now().After(until) {
+			err := reload()
+			if time.Now().After(time.Unix(row.expires, 0)) {
 				return
 			}
 			if !s.stillAllowed(g.ID, sub.sources...) {
 				terminate(eventForbidden("o acesso foi revogado"))
 				return
 			}
-			if r, err := s.loadWebhook(ctx, id); err != nil {
-				return // unsubscribed or reaped
-			} else {
-				row.keys, until = r.keys, time.Unix(r.expires, 0)
-				if !r.active {
-					return // suspended until the next refresh
-				}
+			if err != nil || !row.active {
+				return // unsubscribed or reaped; or suspended until the next refresh
 			}
 		case sp := <-pages:
+			_ = reload()
 			if sp.err != nil {
 				if errors.Is(sp.err, errAgentGone) {
 					terminate(eventForbidden("o vínculo com " + sp.src.Label + " não vale mais; reconecte o conector"))
@@ -549,7 +485,7 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64, kick <-
 				cur[sp.src.ID] = sp.page.Cursor
 				save()
 				body, _ := json.Marshal(map[string]any{"type": "gap", "cursor": cur.encode()})
-				_, _, _ = s.webhookPost(ctx, row.url, id, webhookMessageID("gap"), row.keys, body)
+				_, _, _ = s.webhookPost(ctx, row.url, id, webhookMessageID("gap_"), row.keys, body)
 			}
 			for next, ev := range sub.each(sp, cur) {
 				body, _ := json.Marshal(ev)

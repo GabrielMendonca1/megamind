@@ -2,7 +2,6 @@ package account
 
 import (
 	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -126,10 +125,7 @@ func (s *Server) receiveMailEvent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(400, "invalid_webhook", "Invalid body")
 	}
-	mac := hmac.New(sha256.New, s.MailHookKey)
-	io.WriteString(mac, id+"."+stamp+".")
-	mac.Write(body)
-	expected := mac.Sum(nil)
+	expected := mac(s.MailHookKey, id+"."+stamp+"."+string(body))
 	valid := false
 	for _, sig := range strings.Fields(r.Header.Get("svix-signature")) {
 		if v, ok := strings.CutPrefix(sig, "v1,"); ok {
@@ -180,9 +176,7 @@ func (s *Server) receiveMailEvent(w http.ResponseWriter, r *http.Request) {
 // recipient. This lets the worker resume after restart without persisting the
 // link or a reversible secret in SQLite. Existing links still verify by hash.
 func (s *Server) inviteCode(id, email string) string {
-	h := hmac.New(sha256.New, s.derive("megamind-invite-subkey-v1"))
-	io.WriteString(h, s.URL+"\n"+id+"\n"+email)
-	return raw64.EncodeToString(h.Sum(nil)[:16])
+	return raw64.EncodeToString(mac(s.derive("megamind-invite-subkey-v1"), s.URL+"\n"+id+"\n"+email)[:16])
 }
 
 // Outcome of one transport attempt, as far as the sender can know it.
