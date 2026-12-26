@@ -133,7 +133,7 @@ func TestRemoveJSONMemberLayouts(t *testing.T) {
 		{"{\n  \"mcpServers\": {\n    \"a\": 1,\n    \"megamind\": {}\n  }\n}\n", "{\n  \"mcpServers\": {\n    \"a\": 1\n  }\n}\n"},
 		{`{"other":true}`, `{"other":true}`},
 	} {
-		c, err := removeJSONServer([]byte(tc.in), "mcpServers")
+		c, err := withoutServer("mcpServers")([]byte(tc.in))
 		if err != nil || string(c.data) != tc.want {
 			t.Fatalf("%s: got %q, %v; want %q", tc.in, c.data, err, tc.want)
 		}

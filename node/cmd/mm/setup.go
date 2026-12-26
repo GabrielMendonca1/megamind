@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"time"
 
 	"megamind/node/internal/api"
@@ -33,29 +31,12 @@ func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("usage: mm setup [--client all|claude-code|codex|gemini|antigravity|muse|pi] [--dry-run] [--no-hooks]")
 	}
-	opt := setup.Options{Hooks: !*noHooks, APIFile: layout.APIFile(), Probe: func() ([]string, error) { return setupProbe(layout.APIFile()) }}
-	if *client != "pi" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		exe, err = filepath.Abs(exe)
-		if err != nil {
-			return err
-		}
-		exe, err = filepath.EvalSymlinks(exe)
-		if err != nil {
-			return err
-		}
-		opt.Home, opt.Command, opt.CodexHome = home, exe, os.Getenv("CODEX_HOME")
-		if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
-			opt.MuseConfig = filepath.Join(xdg, "muse")
-		}
+	opt, err := clientSetup(layout)
+	if err != nil && *client != "pi" {
+		return err
 	}
+	opt.Hooks, opt.APIFile = !*noHooks, layout.APIFile()
+	opt.Probe = func() ([]string, error) { return setupProbe(layout.APIFile()) }
 	if !*dry && *client != "pi" {
 		fmt.Fprintln(out, "Close Claude Code, Codex, Gemini and Antigravity before applying; they rewrite these files while running.")
 	}

@@ -14,8 +14,6 @@ import (
 
 var errConflict = errors.New("config changed")
 
-var clients = []string{"claude-code", "codex", "gemini", "antigravity", "muse", "pi"}
-
 type FS interface {
 	Read(string) (Snapshot, error)
 	MkdirAll(string, fs.FileMode) error
@@ -45,73 +43,85 @@ type change struct {
 	replaced            bool
 }
 
-func (o Options) Run(client string, dry bool) ([]Result, error) {
-	chosen := clients
-	if client != "all" {
-		valid := false
-		for _, name := range clients {
-			if name == client {
-				valid = true
-				break
-			}
-		}
-		if !valid {
-			return nil, fmt.Errorf("unknown setup client %q", client)
-		}
-		chosen = []string{client}
-	}
+// withDefaults fills what only tests replace.
+func (o Options) withDefaults() Options {
 	if o.FS == nil {
 		o.FS = OSFS{}
 	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	return o
+}
+
+// Run configures one client, or "all".
+func (o Options) Run(name string, dry bool) ([]Result, error) {
+	chosen := clients
+	if name != "all" {
+		c, ok := clientNamed(name)
+		if !ok {
+			return nil, fmt.Errorf("unknown setup client %q", name)
+		}
+		chosen = []client{c}
+	}
+	o = o.withDefaults()
 	var results []Result
 	var errs []error
-	for _, name := range chosen {
-		r, err := o.configure(name, dry)
-		results = append(results, r)
-		if err != nil {
-			errs = append(errs, err)
-		}
-		if !o.Hooks {
-			continue
-		}
-		if r, ok, err := o.configureHooks(name, dry); ok {
-			results = append(results, r)
-			if err != nil {
-				errs = append(errs, err)
-			}
+	for _, c := range chosen {
+		r, err := o.configure(c, dry)
+		results, errs = append(results, r), append(errs, err)
+		if o.Hooks && c.hooksFile != nil {
+			r, err := o.configureHooks(c, dry)
+			results, errs = append(results, r), append(errs, err)
 		}
 	}
 	return results, errors.Join(errs...)
 }
 
-func (o Options) configure(client string, dry bool) (Result, error) {
-	r := Result{Client: client, Action: "skipped"}
-	if client == "pi" {
-		r.File = o.APIFile
-		r.Reason = "the Agent cannot find mm: api.json or daemon unavailable"
-		if o.Probe != nil {
-			if features, err := o.Probe(); err == nil {
-				r.Reason = "the Agent finds mm (features: " + strings.Join(features, ", ") + ")"
-			} else {
-				r.Reason = "the Agent cannot find mm: " + err.Error()
-			}
-		}
-		return r, nil
+// Remove takes mm out of one client: the megamind MCP entry and the
+// delivery hooks whose command runs `mm deliver`. Everything else in each
+// file is kept byte for byte; a changed file is backed up first.
+func (o Options) Remove(name string) ([]Result, error) {
+	c, ok := clientNamed(name)
+	if !ok {
+		return nil, fmt.Errorf("unknown setup client %q", name)
 	}
-	r.File = o.configFile(client)
-	edit := func(before []byte) (change, error) {
-		if client == "codex" {
-			return editTOML(before, o.Command)
-		}
-		if client == "muse" {
-			return editMuse(before, o.Command)
-		}
-		return editJSON(before, o.Command, client)
+	o = o.withDefaults()
+	if c.file == nil {
+		return []Result{{Client: name, File: o.APIFile, Action: "unchanged", Reason: "the Agent finds mm by itself"}}, nil
 	}
-	return o.apply(r, client, edit, dry)
+	r, err := o.apply(Result{Client: name, File: c.file(o)}, name, c.remove, false)
+	results, errs := []Result{removed(r)}, []error{err}
+	if c.hooksFile != nil {
+		r, err := o.apply(Result{Client: name + " hooks", File: c.hooksFile(o)}, name, func(before []byte) (change, error) { return editHooks(before, o.Command, name, nil) }, false)
+		results, errs = append(results, removed(r)), append(errs, err)
+	}
+	return results, errors.Join(errs...)
+}
+
+func removed(r Result) Result {
+	switch r.Action {
+	case "created", "replaced":
+		r.Action, r.Reason = "removed", "removed the megamind entry"
+	case "unchanged":
+		r.Reason = "megamind not configured"
+	}
+	return r
+}
+
+func (o Options) configure(c client, dry bool) (Result, error) {
+	if c.file != nil {
+		return o.apply(Result{Client: c.name, File: c.file(o)}, c.name, func(before []byte) (change, error) { return c.edit(before, o.Command) }, dry)
+	}
+	r := Result{Client: c.name, File: o.APIFile, Action: "skipped", Reason: "the Agent cannot find mm: api.json or daemon unavailable"}
+	if o.Probe != nil {
+		if features, err := o.Probe(); err == nil {
+			r.Reason = "the Agent finds mm (features: " + strings.Join(features, ", ") + ")"
+		} else {
+			r.Reason = "the Agent cannot find mm: " + err.Error()
+		}
+	}
+	return r, nil
 }
 
 // apply edits one client file with the backup, dry-run and conflict rules.
@@ -220,13 +230,4 @@ func (o Options) apply(r Result, client string, edit func([]byte) (change, error
 		return fail("could not replace config: " + err.Error())
 	}
 	return r, nil
-}
-
-// museSettings is Muse Code's settings.json (MCP servers and hooks).
-func (o Options) museSettings() string {
-	dir := o.MuseConfig
-	if dir == "" {
-		dir = filepath.Join(o.Home, ".config", "muse")
-	}
-	return filepath.Join(dir, "settings.json")
 }
