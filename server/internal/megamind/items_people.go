@@ -3,6 +3,7 @@ package megamind
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,7 +138,7 @@ const omniGuardHeader = "Megamind-Runtime-Guard"
 // omniAgentHarness reports the harnesses that can hold a v7 declaration. Only
 // omniGuardedRuntime decides whether a hello may make that declaration.
 func omniAgentHarness(harness string) bool {
-	return harness == "pi" || harness == "claude-code" || harness == "codex" || harness == "gemini" || harness == "antigravity"
+	return slices.Contains([]string{"pi", "claude-code", "codex", "gemini", "antigravity"}, harness)
 }
 
 // A Pi declares v7 itself (Agent runtime). Other v7 harnesses reach the hub

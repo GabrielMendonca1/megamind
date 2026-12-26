@@ -565,7 +565,7 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 }
 
 // omniPersonalCaller prepares a personal identity when a call carries one,
-// before any tool resolves its caller: legacy, v7 and v8 tools alike.
+// before any tool resolves its caller.
 //
 //   - The device identity (omniPersonalSessionID) stands for every personal
 //     session of the device (mm before 0.4.3).
@@ -574,7 +574,7 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 //     for this device and owner only, labelled "Personal agent" for everyone;
 //     its folder name (cwd) is shown to the owner alone.
 //
-// Neither has presence: hello, register_agent and space_work are
+// Neither has presence: hello and set_space_work are
 // refused. bye closes a session identity (replies then follow the ended
 // session rule). A non-nil result is the whole answer.
 func omniPersonalCaller(s omniScope, name string, meta omniMCPMeta) (any, *omniFailure) {

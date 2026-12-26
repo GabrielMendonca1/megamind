@@ -15,7 +15,7 @@ import (
 )
 
 // This is a view of retained records, not an audit log. Requests retain only
-// their latest reply; closed sessions have no dedicated close timestamp in v6.
+// their latest reply; closed sessions have no dedicated close timestamp.
 type omniSessionHistoryItem struct {
 	Kind        string            `json:"kind"`
 	At          string            `json:"at"`

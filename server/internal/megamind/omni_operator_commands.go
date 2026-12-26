@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -198,10 +199,7 @@ func omniOpenedByOwner(app core.App, r *core.Record, user *core.Record) bool {
 		return false
 	}
 	s := omniScope{app: app, user: user, device: device}
-	if id, err := omniOperatorClientID(s); err != nil || id != client {
-		return false
-	}
-	if !omniOwnerGrantLive(app, user.Id, client) {
+	if id, err := omniOperatorClientID(s); err != nil || id != client || !omniOwnerGrantLive(app, user.Id, client) {
 		return false
 	}
 	origin := r.GetString("origin_session_id")
@@ -432,9 +430,7 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 					if err := tx.Save(r); err != nil {
 						return err
 					}
-					if task, err := sessionTaskOf(tx, r); err != nil {
-						return err
-					} else if err := sessionTaskNeverStarted(tx, task, "unsupported_feature"); err != nil {
+					if err := sessionTaskNeverStarted(tx, r, "unsupported_feature"); err != nil {
 						return err
 					}
 					continue
@@ -454,10 +450,10 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 				return err
 			}
 			item := map[string]any{"id": r.Id, "kind": r.GetString("kind"), "args": args, "status": "running", "expires_at": r.GetString("expires_at")}
-			if item["kind"] == "open" && omniOpenedByOwner(tx, r, user) {
-				item["owner_input"] = map[string]any{"account": memberAccount(tx, user.Id), "name": omniChatHandleOf(tx, user)}
-			}
 			if item["kind"] == "open" {
+				if omniOpenedByOwner(tx, r, user) {
+					item["owner_input"] = map[string]any{"account": memberAccount(tx, user.Id), "name": omniChatHandleOf(tx, user)}
+				}
 				// Beside args, which the frozen App reads.
 				if task, err := sessionTaskOf(tx, r); err != nil {
 					return err
@@ -466,9 +462,7 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 				}
 			}
 			if item["kind"] == "close" {
-				for k, v := range item["args"].(map[string]any) {
-					item[k] = v
-				}
+				maps.Copy(item, args)
 			}
 			items = append(items, item)
 		}
@@ -567,11 +561,7 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 			return err
 		}
 		if kind == "open" && result["ok"] != true {
-			task, err := sessionTaskOf(tx, r)
-			if err != nil {
-				return err
-			}
-			return sessionTaskNeverStarted(tx, task, omniArgString(result, "error_code"))
+			return sessionTaskNeverStarted(tx, r, omniArgString(result, "error_code"))
 		}
 		if kind == "close" && result["ok"] != true {
 			// The session still runs: show it again.

@@ -250,7 +250,7 @@ func omniOwnedSessionFrom(app core.App, session, owner string) map[string]any {
 	return omniFrom("agent", handle, agent.GetString("label"), session)
 }
 
-// omniFrom is the author of an item, in the v6 vocabulary.
+// omniFrom is the author of an item.
 func omniFrom(kind, handle, label, session string, project ...string) map[string]any {
 	out := map[string]any{"kind": kind}
 	if len(project) > 0 {

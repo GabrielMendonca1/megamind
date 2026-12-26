@@ -101,7 +101,7 @@ func spaceProjectKey(app core.App, space *core.Record) (string, *omniFailure) {
 	return project.GetString("key"), nil
 }
 
-// spaceLinkHello validates hello/register_agent space_id before anything is
+// spaceLinkHello validates hello space_id before anything is
 // written. agent is nil for a new session. It returns the Space id to store
 // ("" when the hello carries none) and an optional warning.
 func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (string, string, *omniFailure) {

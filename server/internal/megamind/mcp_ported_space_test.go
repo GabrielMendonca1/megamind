@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -39,9 +40,7 @@ func TestPortedSpaceSessionsWorkAndLists(t *testing.T) {
 	// set_space_work takes the whole snapshot: goal and tasks.
 	work := func(token, session string, args map[string]any) map[string]any {
 		call := map[string]any{"session_id": session, "goal": "", "tasks": []any{}}
-		for k, v := range args {
-			call[k] = v
-		}
+		maps.Copy(call, args)
 		return call
 	}
 	require.Equal(t, "space_required", a.toolError(t, owner, "set_space_work", work(owner, unlinked, map[string]any{"goal": "x"})))

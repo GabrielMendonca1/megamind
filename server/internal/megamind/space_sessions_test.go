@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"maps"
 	"testing"
 	"time"
 
@@ -36,9 +37,7 @@ func spaceSessionsFixture(t *testing.T) (a *omniTestAPI, owner, member, outsider
 
 func spaceHello(session, project string, extra map[string]any) map[string]any {
 	args := map[string]any{"session_id": session, "project_id": project, "harness": "pi", "label": "space session test"}
-	for k, v := range extra {
-		args[k] = v
-	}
+	maps.Copy(args, extra)
 	return args
 }
 

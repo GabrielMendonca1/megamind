@@ -10,15 +10,15 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// v6 addressing: one string, resolved here. The clients (Pi, Claude/Codex and
+// Addressing: one string, resolved here. The clients (Pi, Claude/Codex and
 // the desktop app) only forward what the human typed, so the rule exists once.
 //
 // Order: #channel, @handle, full session id, hex prefix (>= 6), session label
-// (case-insensitive), and the v5 legacy forms device:<id> / actor:pb:<id>.
+// (case-insensitive), and the forms device:<id> / actor:pb:<id>.
 var omniHexPrefix = regexp.MustCompile(`^[0-9a-fA-F]{6,32}$`)
 
 // omniTarget is a resolved address. Exactly one of channel/user/agent is set,
-// except for the legacy device form, which only carries deviceID.
+// except for the device form, which only carries deviceID.
 type omniTarget struct {
 	kind     string // channel | person | session | device
 	channel  string
@@ -72,7 +72,7 @@ func sessionFind(app core.App, id string) (*core.Record, error) {
 }
 
 // omniRecentSessions lists the open sessions of one person inside the one-hour
-// presence window, newest first. Shared by list_sessions (v5) and who (v6).
+// presence window, newest first.
 func omniRecentSessions(app core.App, ownerID string, now time.Time) []*core.Record {
 	records, err := app.FindRecordsByFilter("mm_agents", "owner = {:o} && closed = false && last_seen >= {:since} && harness != 'mcp'", "-last_seen", omniListLimit, 0,
 		dbx.Params{"o": ownerID, "since": omniDate(now.Add(-omniRecentWindow))})
@@ -189,7 +189,7 @@ func omniAddressConflict(app core.App, matches []*core.Record, now time.Time) *o
 	return f
 }
 
-// omniSessionStatus is the v6 vocabulary of presence: working (in use), idle
+// omniSessionStatus is the presence as clients read it: working (in use), idle
 // (open and waiting) and closed (gone, still listed for an hour).
 func omniSessionStatus(r *core.Record, now time.Time) string {
 	if r.GetBool("closed") {

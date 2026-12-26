@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -413,9 +414,7 @@ func omniChatEvents(app core.App, message *core.Record, recipients []*core.Recor
 	members := []string{}
 	if id, ok := strings.CutPrefix(place, "space:"); ok {
 		data := map[string]any{"space_id": id, "message_id": message.Id}
-		for k, v := range from {
-			data[k] = v
-		}
+		maps.Copy(data, from)
 		if s, f := spaceRecord(app, id); f == nil {
 			data["space_name"] = omniTruncateRunes(s.GetString("name"), omniEventTitle)
 			members = s.GetStringSlice("members")
@@ -445,9 +444,7 @@ func omniChatEvents(app core.App, message *core.Record, recipients []*core.Recor
 			kind = "direct"
 		}
 		data := map[string]any{"kind": kind, "id": message.Id, "room": cmp.Or(itemDataString(message, "room_id"), message.GetString("project")), "from_self": false}
-		for k, v := range from {
-			data[k] = v
-		}
+		maps.Copy(data, from)
 		hints := []string{"p:" + user.Id}
 		if rc, ok := receiptOf(app, message.Id, user.Id); ok && rc.Session != "" {
 			if a, err := sessionFind(app, rc.Session); err == nil {

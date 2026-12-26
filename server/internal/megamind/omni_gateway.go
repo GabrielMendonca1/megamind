@@ -58,7 +58,7 @@ type omniFailure struct {
 	Message string `json:"message"`
 	// Detail is written by this server only (never an upstream exception) and
 	// explains operator-facing failures such as a rejected projects.json or the
-	// candidate sessions of an ambiguous v6 address.
+	// candidate sessions of an ambiguous address.
 	Detail any `json:"detail,omitempty"`
 	// Guidance to correct the call.
 	Field      string `json:"field,omitempty"`
@@ -310,7 +310,7 @@ var (
 		_, err := time.Parse(time.RFC3339, s)
 		return err == nil
 	}))
-	// v6 `to`/`with`: one free-form line the server resolves (§ omni_address.go).
+	// `to`/`with`: one free-form line the server resolves (§ omni_address.go).
 	omniArgAddress6 = omniAll(omniText(1, 200), omniStringIs(omniNote))
 )
 
@@ -318,7 +318,7 @@ var (
 // "other" when the agent names none.
 var omniApprovalActions = []string{"push", "pr", "merge", "deploy", "production", "destructive", "third_party", "other"}
 
-// `ask` turns a v6 send into a question that waits for an answer: a request for
+// `ask` turns a send into a question that waits for an answer: a request for
 // a session, an approval for a person.
 func omniValidAsk(v any) bool {
 	ask, _ := v.(map[string]any)

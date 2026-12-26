@@ -10,9 +10,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// The v6 core: hello / who / send / read / reply / bye. Every one of them is
-// the v5 rule reached through one address and one vocabulary; the v5 tools stay
-// exactly as they were for the clients that still call them.
+// hello, list_sessions and bye: who is here.
 
 // omniProjectPriority is what `hello` hands back so the agent does not have to
 // ask for the priority separately. Missing project, or a project whose STATUS.md
@@ -48,7 +46,7 @@ func omniProjectPriority(app core.App, projectID string) (map[string]any, bool) 
 	return out, true
 }
 
-// hello: register_agent plus the two things the agent would otherwise have to
+// hello: the presence plus the two things the agent would otherwise have to
 // go and fetch — who it is, and what the project is working on.
 func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
 	if (args["features"] != nil || args["mapped_projects"] != nil) && omniArgString(args, "harness") != "desktop" {
@@ -144,7 +142,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	return result, nil
 }
 
-// bye: the handoff of v5, and the session leaves `who` immediately instead of
+// bye: a handoff, and the session leaves list_sessions at once instead of
 // lingering for the rest of the presence window.
 func omniToolBye(s omniScope, args map[string]any) (any, *omniFailure) {
 	agent, f := omniSession(s, omniArgString(args, "session_id"))

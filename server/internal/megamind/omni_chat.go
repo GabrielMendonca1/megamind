@@ -16,9 +16,8 @@ import (
 )
 
 // DM channel per pair, written by humans (web route) and agents (MCP tools)
-// alike. Wake-ups are records in mm_chat_wakes: they feed the agent inbox
-// and the SSE hint, so an agent only stops what it is doing when it was
-// addressed on purpose.
+// alike. A wake-up is a receipt: it feeds the agent inbox and the SSE hint, so
+// an agent only stops what it is doing when it was addressed on purpose.
 const (
 	omniChatTTL         = 90 * 24 * time.Hour // messages are pruned by the expiry cron
 	omniChatPostsPerMin = 30                  // posts per author per minute
@@ -264,7 +263,7 @@ type omniChatAuthor struct {
 	session       string
 	label         string
 	project       string
-	requireOpenDM bool // Legacy v6 send requires an open session for implicit DMs
+	requireOpenDM bool // POST /send without hold_when_offline: the person needs an open session
 }
 
 // omniChatTarget resolves the `to` / `channel` argument to a channel id and,

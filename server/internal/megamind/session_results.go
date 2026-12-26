@@ -106,10 +106,15 @@ func sessionTaskBind(tx core.App, command *core.Record, session string) error {
 }
 
 // sessionTaskNeverStarted ends the task of a command that opened no session.
-func sessionTaskNeverStarted(tx core.App, r *core.Record, reason string) error {
-	if r == nil || r.GetString("state") != stateOpen {
-		return nil // no task, or its session did say hello
+func sessionTaskNeverStarted(tx core.App, command *core.Record, reason string) error {
+	r, err := sessionTaskOf(tx, command)
+	if err != nil || r == nil || r.GetString("state") != stateOpen {
+		return err // no task, or its session did say hello
 	}
+	return sessionTaskNotStarted(tx, r, reason)
+}
+
+func sessionTaskNotStarted(tx core.App, r *core.Record, reason string) error {
 	itemSetData(r, "reason", reason)
 	return sessionTaskFail(tx, r, endedNeverStarted)
 }
@@ -321,7 +326,7 @@ func sessionTaskSweep(app core.App, now time.Time) {
 			if c, err := tx.FindRecordById(omniCommands, strings.TrimPrefix(r.GetString("client_id"), sessionTaskPrefix)); err == nil {
 				reason = cmp.Or(omniArgString(omniCommandJSON(c, "result"), "error_code"), reason)
 			}
-			return sessionTaskNeverStarted(tx, r, reason)
+			return sessionTaskNotStarted(tx, r, reason)
 		case stateInProgress:
 			a, err := sessionFind(tx, r.GetString("to_session"))
 			if err == nil && a.GetDateTime("last_seen").Time().After(now.Add(-sessionTaskSilence)) {

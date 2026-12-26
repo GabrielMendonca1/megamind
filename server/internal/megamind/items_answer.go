@@ -451,9 +451,7 @@ func omniUserRequestTransition(tx core.App, r *core.Record, status, result strin
 	via := "session"
 	if device != nil {
 		via = "device"
-		active, err := tx.FindRecordById("mm_devices", device.Id)
-		if err != nil || omniDeviceStatus(active) != "active" || active.GetString("owner") != current.Id ||
-			active.GetString("credential_hash") != device.GetString("credential_hash") {
+		if !deviceCurrent(tx, device) || device.GetString("owner") != current.Id {
 			return omniFail("unauthenticated")
 		}
 	}

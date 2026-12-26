@@ -3,9 +3,8 @@
 package megamind_test
 
 import (
-	"bytes"
 	"encoding/json"
-	"net/http/httptest"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -31,15 +30,7 @@ func TestMCPCatalogMatchesContract(t *testing.T) {
 // format) with an optional query and _meta.
 func (a *omniTestAPI) hubCall(t *testing.T, token, query, method string, params any) map[string]any {
 	t.Helper()
-	raw, _ := json.Marshal(omniRPCBody(method, params))
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp"+query, bytes.NewReader(raw))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
-	return omniJSON(t, rec, 200)
+	return omniJSON(t, a.request("POST", "/api/omni/mcp"+query, token, omniRPCBody(method, params), "MCP-Protocol-Version", "2025-06-18"), 200)
 }
 
 func hubText(t *testing.T, res map[string]any) (string, bool) {
@@ -295,9 +286,7 @@ func TestMCPOldDelegateWaits(t *testing.T) {
 	omniHello(t, a, owner, map[string]any{"session_id": worker, "label": "Working session"})
 	delegate := func(title string, extra map[string]any) map[string]any {
 		args := map[string]any{"session_id": asker, "to": worker, "title": title, "body": "Please"}
-		for k, v := range extra {
-			args[k] = v
-		}
+		maps.Copy(args, extra)
 		return a.tool(t, owner, "delegate", args)
 	}
 	require.Equal(t, "sent", delegate("No wait", nil)["state"])

@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +25,7 @@ func matrixInput(minutesAgo int) string {
 func matrixSession(t *testing.T, a *omniTestAPI, token, id, project string, extra map[string]any) {
 	t.Helper()
 	args := map[string]any{"session_id": id, "label": "s-" + project + "-" + id[len(id)-4:], "project_id": project, "agent_protocol": "v7", "last_input_at": matrixInput(60)}
-	for k, v := range extra {
-		args[k] = v
-	}
+	maps.Copy(args, extra)
 	omniHello(t, a, token, args)
 }
 

@@ -4,6 +4,7 @@ package megamind_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -298,9 +299,7 @@ func TestPortedOwnerOAuth(t *testing.T) {
 		// A message is a member agent's, never the owner's own words.
 		require.NotEqual(t, "owner_oauth", provenance(token, session, len(session)+int(session[0])))
 		call := map[string]any{"session_id": session}
-		for k, v := range start {
-			call[k] = v
-		}
+		maps.Copy(call, start)
 		require.Contains(t, []string{"forbidden", "scope_missing"}, a.toolError(t, token, "start_session", call))
 	}
 	denied(duet, sessionTwo)
@@ -436,9 +435,7 @@ func TestPortedOperatorOpenByProject(t *testing.T) {
 	omniHello(t, a, otherActor, map[string]any{"session_id": coreSessionMate, "harness": "desktop", "idle": true, "label": "Megamind broker"})
 	start := func(token, session string, args map[string]any) map[string]any {
 		call := map[string]any{"session_id": session, "harness": "pi"}
-		for k, v := range args {
-			call[k] = v
-		}
+		maps.Copy(call, args)
 		return omniToolPayload(t, omniJSON(t, a.mcpCall(token, "start_session", call), 200))
 	}
 	refused := func(token, session string, args map[string]any) string {

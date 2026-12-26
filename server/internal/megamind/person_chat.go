@@ -275,8 +275,7 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 	if in.TTLHours > 0 {
 		ttl = time.Duration(in.TTLHours) * time.Hour
 	}
-	// Deterministic synthetic origin UUID per user (same pattern as omni_v7_composer.go),
-	// keeping idx_mm_requests_idem scoped per user and schema-valid without requiring a live session.
+	// A fixed origin per user keeps the idempotency key theirs without a live session.
 	originSession := uuid.NewSHA1(uuid.NameSpaceURL, []byte("megamind:"+Tenant(e.App)+":person:"+s.user.Id)).String()
 	var item map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {

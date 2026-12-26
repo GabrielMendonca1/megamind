@@ -300,9 +300,7 @@ func omniMCPList(s omniScope) []map[string]any {
 // omniMCPWithout is a copy of schema without the given properties.
 func omniMCPWithout(schema map[string]any, drop []string) map[string]any {
 	out := map[string]any{}
-	for k, v := range schema {
-		out[k] = v
-	}
+	maps.Copy(out, schema)
 	props := map[string]any{}
 	for k, v := range schema["properties"].(map[string]any) {
 		if !slices.Contains(drop, k) {

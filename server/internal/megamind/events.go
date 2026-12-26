@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 
@@ -68,9 +69,7 @@ func eventAudience(tokens []string) string {
 // eventAppend writes one row. Callers pass the transaction of the change.
 func eventAppend(app core.App, ev itemEvent) {
 	data := map[string]any{}
-	for k, v := range ev.Data {
-		data[k] = v
-	}
+	maps.Copy(data, ev.Data)
 	if ev.Hint != "" {
 		data["hint"] = ev.Hint
 	}

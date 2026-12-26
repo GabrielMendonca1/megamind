@@ -52,7 +52,7 @@ func newOmniTestAPIWith(t *testing.T, github megamind.GitHub) *omniTestAPI {
 	require.NoError(t, err)
 	return &omniTestAPI{app: app, mux: mux, user: user, token: token}
 }
-func (a *omniTestAPI) request(method, path, token string, body any) *httptest.ResponseRecorder {
+func (a *omniTestAPI) request(method, path, token string, body any, headers ...string) *httptest.ResponseRecorder {
 	var reader io.Reader
 	if raw, ok := body.(string); ok {
 		reader = strings.NewReader(raw)
@@ -69,6 +69,9 @@ func (a *omniTestAPI) request(method, path, token string, body any) *httptest.Re
 	// Untrusted principal headers must never influence authorization.
 	req.Header.Set("X-Omni-Principal", "spoofed")
 	req.Header.Set("X-Client-Secret", "do-not-forward")
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
 	rec := httptest.NewRecorder()
 	a.mux.ServeHTTP(rec, req)
 	return rec
@@ -170,15 +173,7 @@ func (a *omniTestAPI) mcpCall(token, name string, args map[string]any) *httptest
 			public[k] = v
 		}
 	}
-	b, _ := json.Marshal(omniRPCBody("tools/call", map[string]any{"name": name, "arguments": public, "_meta": meta}))
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(b))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Megamind-Format", "full")
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
-	return rec
+	return a.request("POST", "/api/omni/mcp", token, omniRPCBody("tools/call", map[string]any{"name": name, "arguments": public, "_meta": meta}), "X-Megamind-Format", "full")
 }
 
 func omniRPCBody(method string, params any) map[string]any {
@@ -219,15 +214,7 @@ func omniMemberSession(t *testing.T, payload map[string]any, handle, sessionID s
 // Codex: same device bearer plus the v7 runtime guard header.
 func (a *omniTestAPI) guardedTool(t *testing.T, token, name string, args map[string]any) map[string]any {
 	t.Helper()
-	b, _ := json.Marshal(omniCall(name, args))
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(b))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Megamind-Runtime-Guard", "v7")
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
-	return omniJSON(t, rec, 200)
+	return omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniCall(name, args), "Megamind-Runtime-Guard", "v7"), 200)
 }
 
 func omniHistoryTestFind(t *testing.T, payload map[string]any, id, kind string) map[string]any {

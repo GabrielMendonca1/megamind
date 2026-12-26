@@ -17,7 +17,7 @@ import (
 // The web UI does not use this route; it subscribes to the PB realtime API.
 const (
 	omniEventBuffer = 32
-	// v6: a device runs many panes at once, each with its own stream. The one
+	// A device runs many panes at once, each with its own stream. The one
 	// past the limit gets 429 and falls back to polling.
 	omniEventsPerDevice = 16
 	omniKeepalive       = 25 * time.Second

@@ -270,9 +270,7 @@ func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string)
 			}
 			out["notes"] = boardBrief(notes)
 		}
-		for k, v := range omniRequestItem(s.app, r, s.user.Id) {
-			out[k] = v
-		}
+		maps.Copy(out, omniRequestItem(s.app, r, s.user.Id))
 		return out, nil
 	case "cancelled":
 		if r.GetString("from_person") != s.user.Id {

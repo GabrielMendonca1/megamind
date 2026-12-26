@@ -435,7 +435,7 @@ func omniReleaseClaims(s omniScope, session, task string, now time.Time) int {
 	return len(rs)
 }
 
-// omniAreaIntersect is the presence overlap of hello/register_agent, prefix
+// omniAreaIntersect is the presence overlap of hello, prefix
 // and glob aware: the caller's paths that overlap any of the peer's.
 func omniAreaIntersect(mine, theirs []string) []string {
 	out := []string{}
