@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/vault"
 )
 
@@ -423,7 +424,7 @@ func openMappedSession(t *testing.T, h *harness) string {
 	if _, err := h.e.MapProject(accA, "lumen", "site", cwd); err != nil {
 		t.Fatal(err)
 	}
-	id := uuid4()
+	id := mcp.NewUUID()
 	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}

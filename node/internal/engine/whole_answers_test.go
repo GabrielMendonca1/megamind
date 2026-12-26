@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -17,7 +18,7 @@ func wholeSession(t *testing.T, wait time.Duration) (*harness, string) {
 	t.Helper()
 	h, _, _ := lineageHarness(t)
 	h.e.opt.TurnTextWait = wait
-	id := uuid4()
+	id := mcp.NewUUID()
 	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}

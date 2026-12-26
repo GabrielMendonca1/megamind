@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -980,7 +981,7 @@ func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOp
 		return awaitOpen(ctx, found)
 	}
 	if in.ID == "" {
-		in.ID = uuid4()
+		in.ID = mcp.NewUUID()
 	}
 	return e.OpenSession(ctx, SessionOpen{ID: in.ID, Harness: in.Harness, Cwd: in.Cwd, PID: in.PID, Label: in.Label, Space: in.Space})
 }

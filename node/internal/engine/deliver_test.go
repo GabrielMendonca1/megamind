@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"strings"
 	"testing"
@@ -12,7 +13,7 @@ import (
 func TestDeliverLabelsOnceAndAcksAfterContext(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	ctx := context.Background()
-	from, to := uuid4(), uuid4()
+	from, to := mcp.NewUUID(), mcp.NewUUID()
 	for _, id := range []string{from, to} {
 		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid(), Label: "claude-code · tester"}); err != nil {
 			t.Fatal(err)
@@ -54,7 +55,7 @@ func TestDeliverLabelsOnceAndAcksAfterContext(t *testing.T) {
 func TestDeliverRedeliversUnacknowledgedAndSupersedesWaiters(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	ctx := context.Background()
-	from, to := uuid4(), uuid4()
+	from, to := mcp.NewUUID(), mcp.NewUUID()
 	for _, id := range []string{from, to} {
 		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 			t.Fatal(err)
@@ -106,16 +107,16 @@ func TestDeliverRedeliversUnacknowledgedAndSupersedesWaiters(t *testing.T) {
 func TestAttachSharesSessionByClientProcess(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	ctx := context.Background()
-	mcp := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp, Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
+	server := mcp.NewUUID()
+	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: server, Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := h.e.AttachSession(ctx, SessionAttach{ID: uuid4(), Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()})
-	if err != nil || got.ID != mcp {
+	got, err := h.e.AttachSession(ctx, SessionAttach{ID: mcp.NewUUID(), Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()})
+	if err != nil || got.ID != server {
 		t.Fatalf("hook did not attach to the MCP session: %v %+v", err, got)
 	}
 	other, err := h.e.AttachSession(ctx, SessionAttach{Harness: "gemini", Cwd: t.TempDir(), PID: os.Getpid()})
-	if err != nil || other.ID == mcp {
+	if err != nil || other.ID == server {
 		t.Fatalf("another client shared it: %v %+v", err, other)
 	}
 }

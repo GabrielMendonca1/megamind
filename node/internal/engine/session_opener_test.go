@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,7 +138,7 @@ func openerHarness(t *testing.T, harnessName, mark string, idle time.Duration) (
 	h.e.opt.ChildIdleClose = idle
 	pid := sleeper(t)
 	h.processes(table{pid: {parent: 101, tty: "ttys011", path: "node"}, 101: {parent: 1, tty: "ttys011", path: "node", env: mark}}, false, nil)
-	id := uuid4()
+	id := mcp.NewUUID()
 	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: harnessName, Cwd: t.TempDir(), PID: pid}); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func TestPersonSessionNeverCloses(t *testing.T) {
 func TestAttachedTmuxKeepsScriptSession(t *testing.T) {
 	h, _, clock := lineageHarness(t)
 	ctx := context.Background()
-	pid, id := sleeper(t), uuid4()
+	pid, id := sleeper(t), mcp.NewUUID()
 	rows := table{pid: {parent: 101, tty: "ttys011", path: "node"}, 101: {parent: 240, tty: "ttys011", path: "node", env: shellMark + " TMUX=/tmp/x,240,0 "}, 240: {parent: 1, path: "tmux"}}
 	h.processes(rows, false, nil)
 	var attached atomic.Bool
@@ -234,7 +235,7 @@ func TestAttachedTmuxKeepsScriptSession(t *testing.T) {
 func TestAgentInsideAgentTerminal(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from, id, pid := uuid4(), uuid4(), sleeper(t)
+	from, id, pid := mcp.NewUUID(), mcp.NewUUID(), sleeper(t)
 	h.e.opt.ProcessParent = func(p int) int {
 		if p == pid {
 			return os.Getpid()
@@ -254,7 +255,7 @@ func TestAgentInsideAgentTerminal(t *testing.T) {
 	if v.Visibility != VisibilityOther || v.OpenedBy != "session" || v.Origin != from || o.Visibility != VisibilityDesk || o.OpenedBy != "person" {
 		t.Fatalf("child %+v origin %+v", v, o)
 	}
-	if _, err := h.e.CloseLocalSession(ctx, id, uuid4()); err == nil {
+	if _, err := h.e.CloseLocalSession(ctx, id, mcp.NewUUID()); err == nil {
 		t.Fatal("a stranger closed it")
 	}
 	if c, err := h.e.CloseLocalSession(ctx, id, from); err != nil || c.ID != id || alive(pid) {
@@ -270,7 +271,7 @@ func TestAgentInsideAgentTerminal(t *testing.T) {
 func TestInheritedOpenCommand(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from, id, pid := uuid4(), uuid4(), sleeper(t)
+	from, id, pid := mcp.NewUUID(), mcp.NewUUID(), sleeper(t)
 	var mark atomic.Value
 	mark.Store("")
 	h.processes(nil, false, nil)

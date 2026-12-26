@@ -21,6 +21,7 @@ import (
 
 	"megamind/node/internal/agentfiles"
 	"megamind/node/internal/fsx"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/remote"
 	"megamind/node/internal/vault"
@@ -206,21 +207,8 @@ func osName() string {
 
 func randomHex(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
+	rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-func uuid4() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	h := hex.EncodeToString(b)
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 // retryable reports a network failure or a 5xx.
@@ -914,7 +902,7 @@ func (e *Engine) enroll(ctx context.Context, site *remote.Site, access, account 
 	}
 	e.mu.Lock()
 	a := e.st.Accounts[account]
-	dev := &Device{Company: c, DeviceID: info.DeviceID, User: info.User, Role: info.Role, Session: uuid4(), Created: e.opt.Now()}
+	dev := &Device{Company: c, DeviceID: info.DeviceID, User: info.User, Role: info.Role, Session: mcp.NewUUID(), Created: e.opt.Now()}
 	a.Devices[c.Slug] = dev
 	a.prefs(c.Slug).Dirty = true
 	a.prefs(c.Slug).SyncedLabel = ""

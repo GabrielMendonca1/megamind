@@ -17,7 +17,7 @@ import (
 func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 	h, _, _ := proxyHarness(t)
 	ctx := context.Background()
-	id := uuid4()
+	id := mcp.NewUUID()
 	opened, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	if err != nil {
 		t.Fatal(err)

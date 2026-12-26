@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,11 +17,7 @@ import (
 
 // NewBearer returns a §1 device bearer and its credential_hash.
 func NewBearer() (bearer, hash string) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
-	}
-	bearer = base64.RawURLEncoding.EncodeToString(b[:])
+	bearer = random()
 	return bearer, CredentialHash(bearer)
 }
 

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -101,7 +102,7 @@ func startChild(t *testing.T, h *harness, desk *fakeDesk, from, prompt string) (
 		t.Fatalf("not a Desk launch: headless %v, desk %v", h.launch.all(), runs)
 	}
 	run := runs[len(runs)-1]
-	child := uuid4()
+	child := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: run.Cwd, PID: os.Getpid(), Command: out.CommandID, Origin: from}); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +130,7 @@ func beat(t *testing.T, h *harness, id string, busy bool) {
 func TestLineageChildRunsUnderOriginTerminal(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from := uuid4()
+	from := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pi · origin"}); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestLineageIdleChildCloses(t *testing.T) {
 	h, desk, clock := lineageHarness(t)
 	h.e.opt.ChildIdleClose = time.Minute
 	ctx := context.Background()
-	from := uuid4()
+	from := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestLineageOriginClosesChildren(t *testing.T) {
 	h, desk, clock := lineageHarness(t)
 	h.e.opt.ChildIdleClose = -1
 	ctx := context.Background()
-	from := uuid4()
+	from := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +274,7 @@ func TestLineageSessionOpenOffer(t *testing.T) {
 func TestLineageCloseOnlyOwnChildren(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from, other := uuid4(), uuid4()
+	from, other := mcp.NewUUID(), mcp.NewUUID()
 	for _, id := range []string{from, other} {
 		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 			t.Fatal(err)
@@ -310,8 +311,8 @@ func TestLineageHeadlessChildIsBackground(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	h.e.opt.Launcher = &owningLauncher{}
 	ctx := context.Background()
-	child := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Command: "local-abc", Origin: uuid4()}); err != nil {
+	child := mcp.NewUUID()
+	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Command: "local-abc", Origin: mcp.NewUUID()}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "background", func() bool { v, _ := sessionView(h, child); return v.Visibility == VisibilityBackground })

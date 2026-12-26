@@ -68,9 +68,7 @@ func (s *Server) Listen() (Endpoint, error) {
 		return Endpoint{}, err
 	}
 	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return Endpoint{}, err
-	}
+	rand.Read(b[:])
 	s.ln, s.host = ln, ln.Addr().String()
 	s.endpoint = Endpoint{URL: "http://" + s.host, Token: base64.RawURLEncoding.EncodeToString(b[:]), PID: os.Getpid(), Version: engine.Version}
 	if err := fsx.ProtectDir(s.Layout.State); err != nil {

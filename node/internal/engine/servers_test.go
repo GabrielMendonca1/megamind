@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"megamind/node/internal/fake"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -452,7 +453,7 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 	personalStartDelay = 0
 	ctx := context.Background()
 	h, a, b := twoServers(t)
-	id := uuid4()
+	id := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "personal work"}); err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +546,7 @@ func TestHomeWithoutCompanies(t *testing.T) {
 	if h.active() != `{"account":"`+accA+`"}` {
 		t.Fatal(h.active())
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: uuid4(), Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
+	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
 	runDaemon(t, h)
@@ -653,10 +654,10 @@ func TestFoldersOfALeftCompanyAreNotReported(t *testing.T) {
 	if err := h.e.Logout(ctx, b.URL); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: uuid4(), Harness: "pi", Cwd: folder, PID: os.Getpid()}); err != nil {
+	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: folder, PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
-	own := uuid4()
+	own := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: own, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
@@ -682,7 +683,7 @@ func TestSecondServerCannotSpeakAsOwnerInTheFirst(t *testing.T) {
 	}
 	birth := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	h.e.opt.SessionProcessBirth = func(context.Context, int) (time.Time, error) { return birth, nil }
-	id := uuid4()
+	id := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: folders["lumen"], PID: 4242}); err != nil {
 		t.Fatal(err)
 	}

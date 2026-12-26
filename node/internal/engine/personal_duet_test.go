@@ -10,13 +10,14 @@ import (
 	"unicode/utf8"
 
 	"megamind/node/internal/labels"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
 func TestPersonalFirstPromptAndNote(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	id := uuid4()
+	id := mcp.NewUUID()
 	cwd := t.TempDir()
 	started := make(chan string, 1)
 	ctx, cancel := context.WithCancel(ctx)
@@ -68,7 +69,7 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 func TestPersonalReadNewestWholeMessages(t *testing.T) {
 	h, _, _ := lineageHarness(t)
 	ctx := context.Background()
-	id := uuid4()
+	id := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +122,7 @@ func (d *interruptDesk) Interrupt(_ context.Context, address string) error {
 func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	id := uuid4()
+	id := mcp.NewUUID()
 	d := &interruptDesk{fakeDesk: desk}
 	h.e.opt.Desk = d
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
@@ -225,7 +226,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 		if len(runs) != len(before)+1 {
 			t.Fatalf("no launch: %v", commandResult(site, cmd))
 		}
-		id := uuid4()
+		id := mcp.NewUUID()
 		if _, err := h.e.OpenSession(t.Context(), SessionOpen{ID: id, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: cmd.ID, Origin: origin}); err != nil {
 			t.Fatal(err)
 		}
@@ -257,7 +258,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 // labels in transcripts are still recognized.
 func TestPersonalLabelIsTheOwner(t *testing.T) {
 	h, _, _ := lineageHarness(t)
-	id := uuid4()
+	id := mcp.NewUUID()
 	if _, err := h.e.OpenSession(t.Context(), SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}

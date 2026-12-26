@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"megamind/node/internal/mcp"
 	"os"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func TestPersonalReportAndOwnerCommands(t *testing.T) {
 	if err := h.e.SetHome(ctx, site.URL); err != nil {
 		t.Fatal(err)
 	}
-	personal := uuid4()
+	personal := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	if err := h.e.SetHome(ctx, site.URL); err != nil {
 		t.Fatal(err)
 	}
-	personal := uuid4()
+	personal := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
 		t.Fatal(err)
 	}

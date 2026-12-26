@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"strings"
 	"testing"
@@ -13,7 +14,7 @@ import (
 func TestLocalSendEndedSessionGoesToHeirInSameProject(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	ctx := context.Background()
-	from, target, heir, other := uuid4(), uuid4(), uuid4(), uuid4()
+	from, target, heir, other := mcp.NewUUID(), mcp.NewUUID(), mcp.NewUUID(), mcp.NewUUID()
 	shared, elsewhere := t.TempDir(), t.TempDir()
 	open := func(id, cwd string) {
 		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Label: "pi · tester"}); err != nil {
@@ -47,7 +48,7 @@ func TestLocalSendEndedSessionGoesToHeirInSameProject(t *testing.T) {
 		t.Fatalf("opened in %q, want %q", launches[0].Cwd, want)
 	}
 	// Unknown id: still not found.
-	if _, err := h.e.SendLocal(ctx, LocalSend{From: from, To: uuid4(), Body: "x"}); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := h.e.SendLocal(ctx, LocalSend{From: from, To: mcp.NewUUID(), Body: "x"}); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("want not found, got %v", err)
 	}
 	// T2: an heir in the same folder takes it.

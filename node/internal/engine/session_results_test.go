@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func openPi(t *testing.T, h *harness, in SessionOpen) {
 // newResultCase opens a session that starts a child with a task.
 func newResultCase(t *testing.T, results bool) *resultCase {
 	h, desk, clock := lineageHarness(t)
-	c := &resultCase{harness: h, t: t, desk: desk, clock: clock, from: uuid4(), child: uuid4()}
+	c := &resultCase{harness: h, t: t, desk: desk, clock: clock, from: mcp.NewUUID(), child: mcp.NewUUID()}
 	openPi(t, h, SessionOpen{ID: c.from})
 	command := c.start()
 	openPi(t, h, SessionOpen{ID: c.child, Command: command, Origin: c.from, Results: results})

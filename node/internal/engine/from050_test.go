@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"megamind/node/internal/fake"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 	"megamind/node/internal/vault"
 )
@@ -26,7 +27,7 @@ type moved struct {
 
 func newMoved(t *testing.T) *moved {
 	t.Helper()
-	m := &moved{old: newSite(t), a: newSite(t), b: fake.New(), folder: t.TempDir(), session: uuid4(), device: randomHex(16)}
+	m := &moved{old: newSite(t), a: newSite(t), b: fake.New(), folder: t.TempDir(), session: mcp.NewUUID(), device: randomHex(16)}
 	t.Cleanup(m.b.Close)
 	m.b.Names["omni"] = "Omni"
 	m.a.Members[accA], m.b.Members[accA] = []string{"lumen"}, []string{"omni"}

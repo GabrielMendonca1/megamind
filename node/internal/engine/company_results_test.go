@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -39,7 +40,7 @@ func newCompanyCase(t *testing.T) *companyCase {
 		t.Fatal(err)
 	}
 	lease.Close()
-	return &companyCase{harness: h, t: t, desk: desk, clock: clock, child: uuid4(), web: web,
+	return &companyCase{harness: h, t: t, desk: desk, clock: clock, child: mcp.NewUUID(), web: web,
 		runner: &runner{account: accA, slug: "lumen", bearer: lease.bearer, company: lease.Company, seen: map[string]time.Time{}}}
 }
 
@@ -255,7 +256,7 @@ func TestCompanyTaskGone(t *testing.T) {
 // An opener on this computer that stops the child is not told by the server.
 func TestCompanyTaskStoppedByItsOpener(t *testing.T) {
 	c := newCompanyCase(t)
-	opener := uuid4()
+	opener := mcp.NewUUID()
 	openPi(t, c.harness, SessionOpen{ID: opener, Cwd: c.web})
 	if r := c.open(hubTask, nil); !r.OK {
 		t.Fatalf("open: %+v", r)

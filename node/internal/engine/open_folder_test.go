@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"megamind/node/internal/mcp"
 	"os"
 	"testing"
 	"time"
@@ -32,12 +33,12 @@ func TestOpenSessionNotBlockedByHeldFolder(t *testing.T) {
 	ctx := context.Background()
 	slow := make(chan error, 1)
 	go func() {
-		_, err := h.e.OpenSession(ctx, SessionOpen{ID: uuid4(), Harness: "pi", Cwd: held, PID: os.Getpid()})
+		_, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: held, PID: os.Getpid()})
 		slow <- err
 	}()
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: uuid4(), Harness: "pi", Cwd: free, PID: os.Getpid()}); err != nil {
+	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: free, PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
 	if time.Since(start) > 1500*time.Millisecond {
