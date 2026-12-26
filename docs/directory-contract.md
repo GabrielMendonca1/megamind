@@ -302,7 +302,7 @@ This applies to session inbox deliveries (including v7 intake, v8 inbox and mess
 > The section below is history; tool names in it were updated to the current
 > ones where they map one to one.
 
-Everything here is additive. A client pinned to protocol `2025-03-26` (App 2.0.114, Agent <= 0.6.12, an older connector) sees the same `tools/list`, the same response shapes for every legacy name (frozen by `server/internal/megamind/testdata/mcp_legacy`) and the same error codes.
+Everything here is additive. A client pinned to protocol `2025-03-26` (App 2.0.114, Agent <= 0.6.12, an older connector) sees the same `tools/list`, the same response shapes for every legacy name and the same error codes.
 
 **Protocol.** The gateway serves `2026-07-28`, `2025-11-25`, `2025-06-18` and `2025-03-26`.
 - `MCP-Protocol-Version` may carry any of them; another value is HTTP 400 `invalid_request`, as before.

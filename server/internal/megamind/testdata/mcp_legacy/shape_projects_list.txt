@@ -1,9 +1,0 @@
-$.items[].devices array
-$.items[].id string
-$.items[].repo_keys[] string
-$.items[].repos[] string
-$.items[].source string
-$.items[].status string
-$.items[].synced_at string
-$.items[].title string
-$.next_cursor null

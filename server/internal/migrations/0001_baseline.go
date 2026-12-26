@@ -2,6 +2,7 @@ package migrations
 
 import (
 	_ "embed"
+	"errors"
 	"strings"
 
 	"github.com/henrygd/beszel/internal/megamind"
@@ -9,11 +10,9 @@ import (
 	m "github.com/pocketbase/pocketbase/migrations"
 )
 
-// The baseline is the whole hub schema: the collections (0001_baseline.json,
-// with their ids, rules and indexes) and the raw tables (0001_baseline.sql).
-// It replaces the 79 migrations of the old schema. A fresh database starts
-// here; a database that ran the old migrations already has this schema
-// except the items model, which 0002_items.go adds while converting its data.
+// The baseline is the whole schema of a company: the collections
+// (0001_baseline.json, with their ids, rules and indexes) and the raw tables
+// (0001_baseline.sql). The next change of the schema is the file after it.
 
 //go:embed 0001_baseline.json
 var baselineCollections []byte
@@ -27,7 +26,10 @@ func init() {
 
 func baseline(app core.App) error {
 	if _, err := app.FindCollectionByNameOrId("mm_agents"); err == nil {
-		return nil // an existing hub: 0002_items.go converts it
+		if app.HasTable("mm_requests") {
+			return errors.New("this database is from the old hub: convert it with the server of commit 501d0b1 first")
+		}
+		return nil // converted by that server
 	}
 	if err := app.ImportCollectionsByMarshaledJSON(baselineCollections, false); err != nil {
 		return err

@@ -1,9 +1,0 @@
-$.delivery.session_id string
-$.delivery.session_label string
-$.delivery.state string
-$.held boolean
-$.id string
-$.to.kind string
-$.to.label string
-$.woke[].label string
-$.woke[].session_id string
