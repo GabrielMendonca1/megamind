@@ -618,6 +618,9 @@ func TestTeamRunOfAnEarlierEnrollment(t *testing.T) {
 	c.mu.Lock()
 	c.posts = nil
 	c.mu.Unlock()
+	if _, ok := c.e.TeamByToken(r.Token); ok {
+		t.Fatal("its token still works")
+	}
 	c.clock.add(time.Minute)
 	c.e.sweepTeams(context.Background())
 	c.e.sweepTeams(context.Background())
@@ -627,9 +630,36 @@ func TestTeamRunOfAnEarlierEnrollment(t *testing.T) {
 	if said != 0 || c.live("command1") != nil || c.hosts.Alive(context.Background(), "command1") {
 		t.Fatalf("%d reports, run %v", said, c.live("command1"))
 	}
-	c.begin("command2", nil)
-	if c.live("command2").home() == home {
+	if got := c.begin("command2", nil); got.OK {
+		t.Fatal("a command for the earlier enrollment began in this one")
+	}
+	c.runner.device = "device-of-another"
+	c.begin("command3", nil)
+	if c.live("command3").home() == home {
 		t.Fatal("the home of another person")
+	}
+}
+
+// A company this computer left has nobody to report to: the run ends. One whose
+// server is only away keeps it.
+func TestTeamRunOfACompanyLeft(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	r := c.live("command1")
+	c.status = 503
+	c.clock.add(time.Minute)
+	c.e.sweepTeams(context.Background())
+	if c.live("command1") == nil || !c.hosts.Alive(context.Background(), "command1") {
+		t.Fatal("ended because its server was away")
+	}
+	c.e.mu.Lock()
+	delete(c.e.st.Accounts[r.Account].Devices, r.Company)
+	c.e.mu.Unlock()
+	c.clock.add(time.Minute)
+	c.e.sweepTeams(context.Background())
+	c.e.sweepTeams(context.Background())
+	if c.live("command1") != nil || c.hosts.Alive(context.Background(), "command1") {
+		t.Fatal("it runs for a company this computer left")
 	}
 }
 

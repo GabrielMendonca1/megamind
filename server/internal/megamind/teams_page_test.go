@@ -132,6 +132,7 @@ func TestTeamsPageSettings(t *testing.T) {
 	require.Equal(t, p.device, computer)
 
 	form.Del("new")
+	form.Set("was", form.Get("project"))
 	form.Del("web")
 	form.Set("job", "Keep this new job")
 	form.Set("memory", "Remember this")

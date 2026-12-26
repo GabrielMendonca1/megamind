@@ -36,7 +36,7 @@ func newCompanyCase(t *testing.T) *companyCase {
 	must(t, err)
 	lease.Close()
 	return &companyCase{harness: h, t: t, desk: desk, clock: clock, child: mcp.NewUUID(), web: web,
-		runner: &runner{account: accA, slug: "lumen", bearer: lease.bearer, company: lease.Company, seen: map[string]time.Time{}}}
+		runner: &runner{account: accA, slug: "lumen", device: lease.dev.DeviceID, bearer: lease.bearer, company: lease.Company, seen: map[string]time.Time{}}}
 }
 
 // open runs the server's open command; task is "" for an older server.

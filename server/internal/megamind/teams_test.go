@@ -41,7 +41,21 @@ func (c *teamCase) team(name string, more ...string) {
 	for i := 0; i < len(more); i += 2 {
 		form.Set(more[i], more[i+1])
 	}
-	c.submit(c.t, form)
+	c.submit(c.t, c.opened(form))
+}
+
+// opened makes form one the page gave now, for a new team or one that exists.
+func (c *teamCase) opened(form url.Values) url.Values {
+	c.t.Helper()
+	form.Del("new")
+	form.Del("was")
+	name := form.Get("name")
+	if c.text("SELECT count(*) FROM teams WHERE name = '"+name+"'") == "0" {
+		form.Set("new", "1")
+	} else {
+		form.Set("was", c.text("SELECT project FROM teams WHERE name = '"+name+"'"))
+	}
+	return form
 }
 
 func (c *teamCase) message(name, body string) string {
@@ -473,6 +487,7 @@ func TestTeamsPrivateProjectChange(t *testing.T) {
 	form.Del("new")
 	form.Set("name", "secret")
 	form.Set("project", "")
+	form.Set("was", "mainframe")
 	require.Contains(t, c.page(c.token, form).Body.String(), "open tasks end or are cancelled")
 	require.Equal(t, "mainframe", c.text("SELECT project FROM teams"))
 	setMember(t, c.omniTestAPI, c.user, "owner", true)
@@ -485,13 +500,21 @@ func TestTeamsPrivateProjectChange(t *testing.T) {
 	_, err := c.app.DB().NewQuery("UPDATE teams SET memory = 'private fact'").Execute()
 	require.NoError(t, err)
 	form.Set("memory", "an older private fact")
-	form.Set("was", "mainframe")
 	require.Contains(t, c.page(c.token, nil).Body.String(), `name="was" value="mainframe"`)
 	c.submit(t, form)
 	again := c.page(c.token, form).Body.String() // the same form a second time
 	require.Contains(t, again, "open this page again")
 	require.Contains(t, again, `name="was" value="mainframe"`)
 	require.Equal(t, "", c.text("SELECT project || memory FROM teams"))
+
+	// Removed in another tab, the old form does not bring it back.
+	c.submit(t, url.Values{"action": {"remove"}, "name": {"secret"}})
+	gone := c.page(c.token, form).Body.String()
+	require.Contains(t, gone, "open this page again")
+	require.NotContains(t, gone, "an older private fact")
+	form.Del("was")
+	c.page(c.token, form)
+	require.Equal(t, "0", c.text("SELECT count(*) FROM teams"))
 }
 
 // A task that ends takes with it what a person approved for it and no computer

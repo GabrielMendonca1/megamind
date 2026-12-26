@@ -41,6 +41,7 @@ type runners struct {
 
 type runner struct {
 	account, slug, bearer string
+	device                string // the enrollment its commands are for
 	company               remote.Company
 	session               string
 	cancel                context.CancelFunc
@@ -79,6 +80,7 @@ func (rs *runners) reconcile() {
 		b       binding
 		company remote.Company
 		session string
+		device  string
 		bearer  string
 	}
 	wanted := map[string]want{}
@@ -87,7 +89,7 @@ func (rs *runners) reconcile() {
 	if a != nil {
 		for slug := range a.Devices {
 			if b, err := e.bindingLocked(account, slug); err == nil {
-				wanted[slug] = want{b: b, company: b.dev.Company, session: b.dev.Session}
+				wanted[slug] = want{b: b, company: b.dev.Company, session: b.dev.Session, device: b.dev.DeviceID}
 			}
 		}
 	}
@@ -117,7 +119,7 @@ func (rs *runners) reconcile() {
 			continue
 		}
 		w, ok := wanted[slug]
-		if !ok || r.account != account || r.bearer != w.bearer || r.company != w.company {
+		if !ok || r.account != account || r.bearer != w.bearer || r.device != w.device || r.company != w.company {
 			r.cancel()
 			delete(rs.active, slug)
 		}
@@ -127,7 +129,7 @@ func (rs *runners) reconcile() {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		r := &runner{account: account, slug: slug, bearer: w.bearer, company: w.company, session: w.session,
+		r := &runner{account: account, slug: slug, device: w.device, bearer: w.bearer, company: w.company, session: w.session,
 			cancel: cancel, wake: make(chan struct{}, 1), present: make(chan struct{}, 1), state: "starting", seen: map[string]time.Time{}}
 		rs.active[slug] = r
 		rs.e.bg.Add(1)

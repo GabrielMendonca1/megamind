@@ -264,13 +264,7 @@ func (rs *runners) openTeam(ctx context.Context, r *runner, cmd remote.Command) 
 	if args.Run != nil {
 		return rs.openTeamRun(ctx, r, cmd, *args.Run), true
 	}
-	device := ""
-	rs.e.mu.Lock()
-	if b, err := rs.e.bindingLocked(r.account, r.slug); err == nil {
-		device = b.dev.DeviceID
-	}
-	rs.e.mu.Unlock()
-	if code := rs.e.startTeamAct(r.account, r.slug, device, *args.Act); code != "" {
+	if code := rs.e.startTeamAct(r.account, r.slug, r.device, *args.Act); code != "" {
 		return fail(code), true
 	}
 	return remote.Result{OK: true}, true
@@ -295,7 +289,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		run.Device, run.Origin, person = b.dev.DeviceID, b.dev.Company.Origin(), b.dev.User
 	}
 	e.mu.Unlock()
-	if err != nil {
+	if err != nil || run.Device != r.device { // the command came to an earlier enrollment
 		return fail("company_unavailable")
 	}
 	run.Dir = filepath.Join(e.teamsDir(), r.slug+"-"+teamDirKey(r.account, run.Origin, person), args.Team, "runs", cmd.ID)
@@ -393,14 +387,32 @@ func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
 	if !strings.HasPrefix(token, "team_") {
 		return TeamSession{}, false
 	}
+	var run *teamRun
+	var out TeamSession
 	e.teams.mu.Lock()
-	defer e.teams.mu.Unlock()
 	for _, r := range e.teams.runs {
 		if sameSecret(r.Token, token) && r.Over == "" {
-			return TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work}, true
+			run, out = r, TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work}
 		}
 	}
-	return TeamSession{}, false
+	e.teams.mu.Unlock()
+	if run == nil || e.teamElsewhere(run) {
+		return TeamSession{}, false
+	}
+	return out, true
+}
+
+// teamElsewhere: the enrollment the run came through is gone for good. A server
+// that is only signed out or away keeps its runs.
+func (e *Engine) teamElsewhere(r *teamRun) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	a := e.st.Accounts[r.Account]
+	if a == nil {
+		return true
+	}
+	dev := a.Devices[r.Company]
+	return dev == nil || dev.Retired || dev.DeviceID != r.Device || dev.Company.Origin() != r.Origin
 }
 
 // ErrTeamSession: what a run may not open.

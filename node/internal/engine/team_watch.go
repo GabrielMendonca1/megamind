@@ -238,6 +238,9 @@ var errTeamElsewhere = errors.New("the run came from another enrollment")
 
 // teamLease speaks to the server the run came from, as who it came for.
 func (e *Engine) teamLease(ctx context.Context, r *teamRun) (*HubProxy, error) {
+	if e.teamElsewhere(r) {
+		return nil, errTeamElsewhere
+	}
 	lease, err := e.OpenHubProxy(ctx, r.Account, r.Company)
 	if err != nil {
 		return nil, err

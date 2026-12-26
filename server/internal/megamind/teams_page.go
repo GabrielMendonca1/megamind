@@ -167,11 +167,12 @@ func teamsPageSave(tx core.App, user *core.Record, form url.Values, now time.Tim
 		if old != nil {
 			return boardInvalid("name", "a name not already in use")
 		}
-	} else if form.Has("was") {
-		// An old form still holds the memory of the project the team left.
+	} else {
+		// An old form still holds the memory of the project the team left, or of a
+		// team that is gone.
 		if old, err := teamFind(tx, t.Name); err != nil {
 			return omniFail("upstream_unavailable")
-		} else if old == nil || old.Project != form.Get("was") {
+		} else if old == nil || !form.Has("was") || old.Project != form.Get("was") {
 			return boardInvalid("project", "the one the team has now: open this page again, because the team changed since")
 		}
 	}
@@ -249,7 +250,7 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 			return nil, err
 		}
 	}
-	retry := form.Get("action") == "save"
+	retry := form.Get("action") == "save" && form.Has("new") // an edit never becomes a new team
 	for _, t := range teams {
 		v.AnyOn = v.AnyOn || t.Enabled
 		row := pageTeam{teamView: t, Computer: teamDeviceLabel(app, labels, t.Device)}
@@ -265,7 +266,6 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 				row.Message = form.Get("body")
 			case "save":
 				row.Edit.retry(form)
-				retry = false
 			}
 		}
 		v.Teams = append(v.Teams, row)
@@ -278,9 +278,7 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 
 func (ed *teamEditor) retry(form url.Values) {
 	ed.team, ed.Limit, ed.Open = teamFromForm(form), form.Get("limit_usd"), true
-	if form.Has("was") { // the rest of the form is as old as this
-		ed.Was = form.Get("was")
-	}
+	ed.Was = form.Get("was") // the rest of the form is as old as this
 }
 
 func newTeamEditor(app core.App, user *core.Record, first bool, labels map[string]string, now time.Time) (teamEditor, error) {

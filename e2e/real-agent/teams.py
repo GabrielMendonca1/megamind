@@ -71,6 +71,8 @@ class Teams(results.Results):
         page = self.page(co)
         device = re.search(r'<option value="([a-z0-9]{15})"', page)[1]
         form = {'action': 'save', 'name': name, 'job': job, 'device': device, 'model': WORKER, 'limit_usd': '5', 'tz': 'America/Sao_Paulo', 'project': 'shop'}
+        edit = page.partition(f'<h3>@{name}</h3>')[2]  # as its own form on the page would send it
+        form |= {'was': re.search(r'name="was" value="([^"]*)"', edit)[1]} if edit else {'new': '1'}
         if on:
             form['enabled'] = 'on'
         self.page(co, form | more)
