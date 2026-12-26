@@ -31,8 +31,7 @@ func newCompanyCase(t *testing.T) *companyCase {
 	h, desk, clock := lineageHarness(t)
 	h.site.Members[accA] = []string{"lumen"}
 	h.login()
-	web, err := h.e.MapProject(accA, "lumen", "web", t.TempDir())
-	must(t, err)
+	web := h.mapped(t, accA, "lumen", "web", t.TempDir())
 	lease, err := h.e.OpenHubProxy(context.Background(), accA, "lumen")
 	must(t, err)
 	lease.Close()

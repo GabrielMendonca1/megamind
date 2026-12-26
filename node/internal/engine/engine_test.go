@@ -92,6 +92,17 @@ func newSite(t *testing.T) *fake.Server {
 	return s
 }
 
+// signedIn is a site where accA is in these companies, and an engine signed in
+// to it.
+func signedIn(t *testing.T, companies ...string) (*fake.Server, *harness) {
+	t.Helper()
+	site := newSite(t)
+	site.Members[accA] = companies
+	h := newHarness(t, site, accA)
+	h.login()
+	return site, h
+}
+
 func (h *harness) login() {
 	h.t.Helper()
 	_, done, err := h.e.StartLogin(context.Background(), "", true)
@@ -101,6 +112,21 @@ func (h *harness) login() {
 	if err := <-done; err != nil {
 		h.t.Fatalf("login: %v", err)
 	}
+}
+
+// open registers a session.
+func (h *harness) open(t *testing.T, in SessionOpen) {
+	t.Helper()
+	_, err := h.e.OpenSession(context.Background(), in)
+	must(t, err)
+}
+
+// mapped maps a project to a folder and returns the folder as mm keeps it.
+func (h *harness) mapped(t *testing.T, account, slug, project, folder string) string {
+	t.Helper()
+	canonical, err := h.e.MapProject(account, slug, project, folder)
+	must(t, err)
+	return canonical
 }
 
 func (h *harness) companyFile(account, slug string) map[string]string {
@@ -161,10 +187,7 @@ func TestExchangeDeviceLabel(t *testing.T) {
 }
 
 func TestSyncRelabelsPreviouslyEnrolledDevice(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	previous := h.e.Companies()[0].DeviceID
 	opt := h.e.opt
 	opt.Hostname = "Renamed workstation"
@@ -184,10 +207,7 @@ func TestSyncRelabelsPreviouslyEnrolledDevice(t *testing.T) {
 }
 
 func TestLoginEnrollsAndWritesAgentFiles(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"arca-test", "lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "arca-test", "lumen")
 
 	if h.active() != `{"account":"`+accA+`"}` {
 		t.Fatalf("active.json = %s", h.active())
@@ -342,10 +362,7 @@ func TestRejectedRefreshSignsOut(t *testing.T) {
 // mm still believes it valid. A 401 from the site must trigger one refresh and
 // a retry, never a sign-out (2026-12-05: wake from sleep signed Gabriel out).
 func TestStaleAccessAfterWakeRefreshes(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	site.Lock(func() { site.ExpireAllAccess() })
 	if err := h.e.Sync(context.Background()); err != nil {
 		t.Fatalf("sync after the site expired the access token: %v", err)
@@ -397,10 +414,7 @@ func TestTransientRefreshFailureKeepsSession(t *testing.T) {
 }
 
 func TestRemovalDeletesFilesAndRevokes(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"arca-test", "lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "arca-test", "lumen")
 	site.Lock(func() { site.Members[accA] = []string{"lumen"} })
 	must(t, h.e.Sync(context.Background()))
 	if h.companyFile(accA, "arca-test") != nil {
@@ -462,10 +476,7 @@ func TestLogoutKeepsRevocationPendingWithoutHubRoute(t *testing.T) {
 // A 401 from self-revoke is final only when the bearer is refused elsewhere
 // too: an unknown bearer (device gone from the hub) is not kept pending.
 func TestLogoutDropsRevocationForUnknownBearer(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	site.Lock(func() { clear(site.Devices) })
 	must(t, h.e.Logout(context.Background(), ""))
 	if st := h.e.Status(); st.PendingRevocations != 0 {
@@ -497,13 +508,9 @@ func TestPersonasAreIsolated(t *testing.T) {
 }
 
 func TestMapProjectAndGate(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen", "arca-test"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen", "arca-test")
 	dir := t.TempDir()
-	canonical, err := h.e.MapProject(accA, "lumen", "site", dir)
-	must(t, err)
+	canonical := h.mapped(t, accA, "lumen", "site", dir)
 	if _, err := h.e.MapProject(accA, "arca-test", "web", dir); err == nil {
 		t.Fatal("folder of another company accepted")
 	}
@@ -603,13 +610,9 @@ func commandResult(site *fake.Server, c *fake.Command) map[string]any {
 }
 
 func TestInboxOpenLaunchesHeadlessWithoutApp(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	dir := t.TempDir()
-	folder, err := h.e.MapProject(accA, "lumen", "site", dir)
-	must(t, err)
+	folder := h.mapped(t, accA, "lumen", "site", dir)
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
 	eventually(t, "desktop hello", func() bool {
@@ -654,13 +657,8 @@ func TestInboxOpenLaunchesHeadlessWithoutApp(t *testing.T) {
 }
 
 func TestInboxOpenGoesToAppSubscriber(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
-	if _, err := h.e.MapProject(accA, "lumen", "site", t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	site, h := signedIn(t, "lumen")
+	h.mapped(t, accA, "lumen", "site", t.TempDir())
 	app := h.e.Bus.Subscribe(HandleInboxOpen)
 	defer h.e.Bus.Unsubscribe(app)
 	runDaemon(t, h)
@@ -692,10 +690,7 @@ func TestInboxOpenGoesToAppSubscriber(t *testing.T) {
 }
 
 func TestHubRefusalRemovesFilesAtOnce(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen", "arca-test"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen", "arca-test")
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["arca-test"] == "sse" })
 	// The hub removes the member before the site listing changes.
@@ -708,10 +703,7 @@ func TestHubRefusalRemovesFilesAtOnce(t *testing.T) {
 }
 
 func TestRotateReplacesBearer(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	_, h := signedIn(t, "lumen")
 	before, _ := h.vault.Get(deviceKey(accA, "lumen"))
 	must(t, h.e.Rotate(context.Background(), "lumen"))
 	after, _ := h.vault.Get(deviceKey(accA, "lumen"))
@@ -784,10 +776,7 @@ func TestNoDefaultServer(t *testing.T) {
 // another one adds it: TestSecondServerJoinsTheAccount.
 // e2e/directory/upgrade.sh does this with the state a real mm 0.5.0 wrote.
 func TestSignedInStaysOnItsServer(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	layout := paths.New(h.root)
 	for _, configured := range []string{"", "https://other.example"} {
 		e, err := New(Options{Layout: layout, Vault: h.vault, HTTP: site.Client(), Site: configured, Hostname: "test-host", Logf: t.Logf})

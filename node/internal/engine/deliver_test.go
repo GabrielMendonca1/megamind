@@ -15,9 +15,7 @@ func TestDeliverLabelsOnceAndAcksAfterContext(t *testing.T) {
 	ctx := context.Background()
 	from, to := mcp.NewUUID(), mcp.NewUUID()
 	for _, id := range []string{from, to} {
-		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid(), Label: "claude-code · tester"}); err != nil {
-			t.Fatal(err)
-		}
+		h.open(t, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid(), Label: "claude-code · tester"})
 	}
 	// A waiter wakes when the message arrives.
 	got := make(chan Delivery, 1)
@@ -55,9 +53,7 @@ func TestDeliverRedeliversUnacknowledgedAndSupersedesWaiters(t *testing.T) {
 	ctx := context.Background()
 	from, to := mcp.NewUUID(), mcp.NewUUID()
 	for _, id := range []string{from, to} {
-		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-			t.Fatal(err)
-		}
+		h.open(t, SessionOpen{ID: id, Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()})
 	}
 	old := make(chan error, 1)
 	go func() { _, err := h.e.Deliver(ctx, to, 5*time.Second, true, false); old <- err }()
@@ -106,9 +102,7 @@ func TestAttachSharesSessionByClientProcess(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	ctx := context.Background()
 	server := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: server, Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: server, Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()})
 	got, err := h.e.AttachSession(ctx, SessionAttach{ID: mcp.NewUUID(), Harness: "codex", Cwd: t.TempDir(), PID: os.Getpid()})
 	if err != nil || got.ID != server {
 		t.Fatalf("hook did not attach to the MCP session: %v %+v", err, got)

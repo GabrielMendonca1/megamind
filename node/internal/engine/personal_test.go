@@ -12,16 +12,11 @@ import (
 // mm reports personal sessions (no company) to the site, never company ones,
 // and runs the owner's commands from the personal queue.
 func TestPersonalReportAndOwnerCommands(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	ctx := context.Background()
 	must(t, h.e.SetHome(ctx, site.URL))
 	personal := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"})
 	company := openMappedSession(t, h)
 	runDaemon(t, h)
 	var report map[string]any
@@ -75,9 +70,7 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	ctx := context.Background()
 	must(t, h.e.SetHome(ctx, site.URL))
 	personal := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"})
 	runDaemon(t, h)
 	busy := func(want bool) func() bool {
 		return func() bool {

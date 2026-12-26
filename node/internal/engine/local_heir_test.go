@@ -17,9 +17,7 @@ func TestLocalSendEndedSessionGoesToHeirInSameProject(t *testing.T) {
 	from, target, heir, other := mcp.NewUUID(), mcp.NewUUID(), mcp.NewUUID(), mcp.NewUUID()
 	shared, elsewhere := t.TempDir(), t.TempDir()
 	open := func(id, cwd string) {
-		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Label: "pi · tester"}); err != nil {
-			t.Fatal(err)
-		}
+		h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Label: "pi · tester"})
 	}
 	open(from, t.TempDir())
 	open(target, shared)

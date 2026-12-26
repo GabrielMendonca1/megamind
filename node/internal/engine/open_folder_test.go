@@ -38,9 +38,7 @@ func TestOpenSessionNotBlockedByHeldFolder(t *testing.T) {
 	}()
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: free, PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: free, PID: os.Getpid()})
 	if time.Since(start) > 1500*time.Millisecond {
 		t.Fatalf("an open waited for another session's folder: %s", time.Since(start))
 	}

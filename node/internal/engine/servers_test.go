@@ -278,9 +278,7 @@ func TestSecondServerCannotTakeAName(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
 	folder := t.TempDir()
-	if _, err := h.e.MapProject(accA, "lumen", "site", folder); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "lumen", "site", folder)
 	b.Names["lumen"] = "Lumen"
 	b.Lock(func() { b.Members[accB] = []string{"omni", "lumen"} })
 	same := untouched(t, a)
@@ -418,9 +416,7 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
 	id := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "personal work"}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "personal work"})
 	send := func(site *fake.Server, cmd string) {
 		site.Lock(func() {
 			site.PersonalQueue = []map[string]any{{"id": cmd, "kind": "send", "session_id": id, "args": map[string]any{"text": cmd}}}
@@ -498,9 +494,7 @@ func TestHomeWithoutCompanies(t *testing.T) {
 	if h.active() != `{"account":"`+accA+`"}` {
 		t.Fatal(h.active())
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	runDaemon(t, h)
 	eventually(t, "the report at the person's own server", func() bool {
 		return locked(c, func() bool {
@@ -584,17 +578,11 @@ func TestFoldersOfALeftCompanyAreNotReported(t *testing.T) {
 	h, a, b := twoServers(t)
 	must(t, h.e.SetHome(ctx, a.URL))
 	folder := t.TempDir()
-	if _, err := h.e.MapProject(accA, "omni", "plan", folder); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "omni", "plan", folder)
 	must(t, h.e.Logout(ctx, b.URL))
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: folder, PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: folder, PID: os.Getpid()})
 	own := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: own, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: own, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	if got := h.e.personalSessions(); len(got) != 1 || got[0].ID != own {
 		t.Fatalf("%+v", got)
 	}
@@ -609,16 +597,13 @@ func TestSecondServerCannotSpeakAsOwnerInTheFirst(t *testing.T) {
 	h, a, b := twoServers(t)
 	folders := map[string]string{}
 	for slug, project := range map[string]string{"lumen": "site", "omni": "plan"} {
-		folder, err := h.e.MapProject(accA, slug, project, t.TempDir())
-		must(t, err)
+		folder := h.mapped(t, accA, slug, project, t.TempDir())
 		folders[slug] = folder
 	}
 	birth := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	h.e.opt.SessionProcessBirth = func(context.Context, int) (time.Time, error) { return birth, nil }
 	id := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: folders["lumen"], PID: 4242}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: folders["lumen"], PID: 4242})
 	runDaemon(t, h)
 	eventually(t, "both streams", func() bool {
 		s := h.e.Status().Streams

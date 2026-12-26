@@ -45,9 +45,7 @@ func TestOnboardRemoteBeforeNameAndMappedFirst(t *testing.T) {
 	if len(matched) != 1 || matched[0].By != "remote" || matched[0].Folder != a || !reflect.DeepEqual(matched[0].Alternatives, []string{b}) {
 		t.Fatalf("matched: %+v", matched)
 	}
-	if _, err := h.e.MapProject(accA, "lumen", "site", b); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "lumen", "site", b)
 	p, err = h.e.OnboardPlan(context.Background(), "lumen")
 	must(t, err)
 	matched = p.Companies[0].Matched

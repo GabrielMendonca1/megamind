@@ -25,9 +25,7 @@ func openPi(t *testing.T, h *harness, in SessionOpen) {
 	if in.Cwd == "" {
 		in.Cwd = t.TempDir()
 	}
-	if _, err := h.e.OpenSession(context.Background(), in); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, in)
 }
 
 // newResultCase opens a session that starts a child with a task.

@@ -19,9 +19,7 @@ func wholeSession(t *testing.T, wait time.Duration) (*harness, string) {
 	h, _, _ := lineageHarness(t)
 	h.e.opt.TurnTextWait = wait
 	id := mcp.NewUUID()
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	return h, id
 }
 

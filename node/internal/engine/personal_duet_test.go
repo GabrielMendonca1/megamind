@@ -32,9 +32,7 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 	})
 	runs, _ := desk.snapshot()
 	command := runs[0].Env["MEGAMIND_OPEN_COMMAND_ID"]
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Command: command}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Command: command})
 	if code := <-started; code != "" {
 		t.Fatal(code)
 	}
@@ -66,9 +64,7 @@ func TestPersonalReadNewestWholeMessages(t *testing.T) {
 	h, _, _ := lineageHarness(t)
 	ctx := context.Background()
 	id := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	at := time.Now()
 	answer := strings.Repeat("ã", 175)
 	turns := []TranscriptTurn{
@@ -117,9 +113,7 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 	id := mcp.NewUUID()
 	d := &interruptDesk{fakeDesk: desk}
 	h.e.opt.Desk = d
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid()})
 	for _, tc := range []struct {
 		interrupt, waiter bool
 		pid               int
@@ -191,8 +185,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 	h.e.opt.Desk, h.e.deskAnyRoot = desk, true
 	h.e.opt.ProcessParent = func(int) int { return 1 }
 	h.login()
-	folder, err := h.e.MapProject(accA, "lumen", "web", t.TempDir())
-	must(t, err)
+	folder := h.mapped(t, accA, "lumen", "web", t.TempDir())
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
 	const origin = "01a27f30-61e9-439e-b2aa-0f82665c2aaa"
@@ -211,9 +204,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 			t.Fatalf("no launch: %v", commandResult(site, cmd))
 		}
 		id := mcp.NewUUID()
-		if _, err := h.e.OpenSession(t.Context(), SessionOpen{ID: id, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: cmd.ID, Origin: origin}); err != nil {
-			t.Fatal(err)
-		}
+		h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: cmd.ID, Origin: origin})
 		page, err := h.e.LocalInbox(t.Context(), id, "", 0)
 		if err != nil || len(page.Items) != 1 || page.Items[0].Body != prompt {
 			t.Fatalf("%+v %v", page, err)
@@ -243,9 +234,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 func TestPersonalLabelIsTheOwner(t *testing.T) {
 	h, _, _ := lineageHarness(t)
 	id := mcp.NewUUID()
-	if _, err := h.e.OpenSession(t.Context(), SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	if _, code := h.e.executePersonal(t.Context(), remote.PersonalCommand{Kind: "send", Session: id, Args: json.RawMessage(`{"text":"oi"}`)}); code != "" {
 		t.Fatal(code)
 	}

@@ -23,9 +23,7 @@ func setActive(h *harness, account string) {
 func openAs(t *testing.T, h *harness, account, id, cwd string) {
 	t.Helper()
 	setActive(h, account)
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Label: "pi · " + account}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Label: "pi · " + account})
 }
 
 // Plain messages reach a live session of any account, labelled as coming

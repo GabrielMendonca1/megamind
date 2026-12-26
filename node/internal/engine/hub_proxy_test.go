@@ -407,13 +407,9 @@ func openMappedSession(t *testing.T, h *harness) string {
 	t.Helper()
 	h.site.Lock(func() { h.site.Projects["lumen"] = []map[string]any{{"id": "site"}} })
 	cwd := t.TempDir()
-	if _, err := h.e.MapProject(accA, "lumen", "site", cwd); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "lumen", "site", cwd)
 	id := mcp.NewUUID()
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid()})
 	return id
 }
 

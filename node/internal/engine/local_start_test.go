@@ -18,9 +18,7 @@ func TestLocalStartAnyFolder(t *testing.T) {
 	h := newHarness(t, site, accA)
 	ctx := context.Background()
 	from := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	folder := t.TempDir()
 	child := mcp.NewUUID()
 	wait := 5
@@ -47,9 +45,7 @@ func TestLocalStartAnyFolder(t *testing.T) {
 	if l.Company != "" || !l.Operator || l.OriginSession != from || !strings.HasSuffix(l.Input, "\n\nhi") || !strings.Contains(l.Input, "id "+l.Task) {
 		t.Fatalf("launch %+v", l)
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: l.CommandID, Origin: from}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: child, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: l.CommandID, Origin: from})
 	out := <-done
 	if out.State != "started" || out.Session == nil || out.Session.ID != child {
 		t.Fatalf("result %+v", out)
@@ -61,9 +57,7 @@ func TestLocalStartRefusals(t *testing.T) {
 	h := newHarness(t, site, accA)
 	ctx := context.Background()
 	from := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	zero := 0
 	if _, err := h.e.StartLocalSession(ctx, LocalStart{From: mcp.NewUUID(), Cwd: t.TempDir(), WaitS: &zero}); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("unknown caller: %v", err)
@@ -91,9 +85,7 @@ func TestLocalStartWorktree(t *testing.T) {
 	h := newHarness(t, site, accA)
 	ctx := context.Background()
 	from := mcp.NewUUID()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	repo := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"}} {
 		cmd := exec.Command("git", args...)

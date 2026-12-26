@@ -137,9 +137,7 @@ func openerHarness(t *testing.T, harnessName, mark string, idle time.Duration) (
 	pid := sleeper(t)
 	h.processes(table{pid: {parent: 101, tty: "ttys011", path: "node"}, 101: {parent: 1, tty: "ttys011", path: "node", env: mark}}, false, nil)
 	id := mcp.NewUUID()
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: harnessName, Cwd: t.TempDir(), PID: pid}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: harnessName, Cwd: t.TempDir(), PID: pid})
 	h.e.findOpeners(context.Background())
 	return h, clock, id, pid
 }
@@ -211,9 +209,7 @@ func TestAttachedTmuxKeepsScriptSession(t *testing.T) {
 	h.processes(rows, false, nil)
 	var attached atomic.Bool
 	h.e.tmuxAttached = func(context.Context, string, string) (bool, error) { return attached.Load(), nil }
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid})
 	h.e.findOpeners(ctx)
 	if v, _ := sessionView(h, id); v.AutoCloseAt == nil {
 		t.Fatalf("view %+v", v)
@@ -243,9 +239,7 @@ func TestAgentInsideAgentTerminal(t *testing.T) {
 	h.processes(table{pid: {parent: os.Getpid(), path: "node"}, os.Getpid(): {parent: 1, tty: "ttys001", path: "node"}}, false, nil)
 	for _, in := range []SessionOpen{{ID: from, PID: os.Getpid()}, {ID: id, PID: pid}} {
 		in.Harness, in.Cwd = "pi", t.TempDir()
-		if _, err := h.e.OpenSession(ctx, in); err != nil {
-			t.Fatal(err)
-		}
+		h.open(t, in)
 	}
 	h.e.classifySessions(ctx, true)
 	v, _ := sessionView(h, id)
@@ -276,14 +270,10 @@ func TestInheritedOpenCommand(t *testing.T) {
 	h.e.startedProcess = func(context.Context, int) (startedProcess, error) {
 		return startedProcess{parent: 1, tty: "ttys011", path: "node", env: mark.Load().(string)}, nil
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	child, run := startChild(t, h, desk, from, "a")
 	mark.Store(" PI_SESSION_ID=" + child + " ")
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid, Command: run.Labels[deskLabelCommand], Origin: from}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid, Command: run.Labels[deskLabelCommand], Origin: from})
 	h.e.classifySessions(ctx, true)
 	v, _ := sessionView(h, id)
 	if v.Terminal != "" || v.Command != "" || v.Origin != child || v.OpenedBy != "session" {

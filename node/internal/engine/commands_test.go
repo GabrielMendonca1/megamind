@@ -19,10 +19,7 @@ import (
 const accB = "acc_bbbbbbbbbbbbbbbbbbbb"
 
 func TestCompanyViewExposesEndpoints(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"arca-test"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "arca-test")
 	v := h.e.Companies()
 	if len(v) != 1 {
 		t.Fatalf("views %+v", v)
@@ -50,10 +47,7 @@ func nextEvent(t *testing.T, sub *Subscriber, kind string) json.RawMessage {
 }
 
 func TestOperatorCommandsGoToSubscriber(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	// An inbox_open handler alone does not take operator commands.
 	inbox := h.e.Bus.Subscribe(HandleInboxOpen)
 	defer h.e.Bus.Unsubscribe(inbox)
@@ -92,16 +86,12 @@ func TestOperatorCommandsGoToSubscriber(t *testing.T) {
 }
 
 func TestOperatorOpenByProjectGoesToSubscriberWithCwd(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	app := h.e.Bus.Subscribe(HandleOperator)
 	defer h.e.Bus.Unsubscribe(app)
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
-	folder, err := h.e.MapProject(accA, "lumen", "site", t.TempDir())
-	must(t, err)
+	folder := h.mapped(t, accA, "lumen", "site", t.TempDir())
 	// The map change is announced at once, as project ids only.
 	eventually(t, "mapped_projects hello", func() bool {
 		found := false
@@ -130,19 +120,14 @@ func TestOperatorOpenByProjectGoesToSubscriberWithCwd(t *testing.T) {
 }
 
 func TestOperatorCommandsHeadless(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen", "arca-test"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen", "arca-test")
 	base := t.TempDir()
 	if _, err := h.e.SetPrefs(context.Background(), accA, "lumen", PrefsChange{BaseFolder: &base}); err != nil {
 		t.Fatal(err)
 	}
 	folder, _ := CanonicalFolder(base)
 	foreign := t.TempDir()
-	if _, err := h.e.MapProject(accA, "arca-test", "site", foreign); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "arca-test", "site", foreign)
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
 	run := func(kind string, args map[string]any) map[string]any {
@@ -158,8 +143,7 @@ func TestOperatorCommandsHeadless(t *testing.T) {
 		t.Fatalf("open result %v, launches %+v", r, l)
 	}
 	// Open by project: the mapped folder of this company, resolved here.
-	web, err := h.e.MapProject(accA, "lumen", "web", t.TempDir())
-	must(t, err)
+	web := h.mapped(t, accA, "lumen", "web", t.TempDir())
 	r = run("open", map[string]any{"harness": "pi", "project_id": "web", "prompt": "run the tests"})
 	l = h.launch.all()
 	if r["ok"] != true || len(l) != 2 || !l[1].Operator || l[1].Cwd != web || l[1].Input != "run the tests" {
@@ -198,8 +182,7 @@ func TestSwitchAccountKeepsTheOtherAccount(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	dir := t.TempDir()
-	folder, err := h.e.MapProject(accA, "lumen", "site", dir)
-	must(t, err)
+	folder := h.mapped(t, accA, "lumen", "site", dir)
 	h.as = accB
 	h.login()
 	if h.active() != `{"account":"`+accB+`"}` || h.companyFile(accB, "arca-test") == nil || h.companyFile(accA, "lumen") != nil {
@@ -253,12 +236,8 @@ func TestOperatorOpenWorktreeAppAndHeadless(t *testing.T) {
 			name = "app"
 		}
 		t.Run(name, func(t *testing.T) {
-			site := newSite(t)
-			site.Members[accA] = []string{"lumen"}
-			h := newHarness(t, site, accA)
-			h.login()
-			folder, err := h.e.MapProject(accA, "lumen", "site", t.TempDir())
-			must(t, err)
+			_, h := signedIn(t, "lumen")
+			folder := h.mapped(t, accA, "lumen", "site", t.TempDir())
 			git := func(dir string, args ...string) string {
 				t.Helper()
 				cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
