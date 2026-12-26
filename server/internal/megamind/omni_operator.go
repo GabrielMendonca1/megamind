@@ -272,7 +272,7 @@ func omniOperatorSend(s omniScope, in sendInput, args map[string]any, target *om
 		}
 		target = &omniTarget{kind: "session", agent: selected}
 	} else if target.kind != "session" || target.agent.GetString("owner") != s.user.Id {
-		return nil, omniFail("forbidden")
+		return nil, omniFailHint("forbidden", "Attachments go only to your owner's own session. Nothing was sent.")
 	}
 	in.to = target.agent.GetString("session_id")
 	if attach {
