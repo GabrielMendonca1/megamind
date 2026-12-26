@@ -68,7 +68,7 @@ func omniEnsurePrivateRoom(tx core.App, key, email string) error {
 	if err != nil {
 		return errors.New("no user with that email")
 	}
-	r, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": key})
+	r, err := projectFind(tx, key)
 	if err == nil {
 		if r.GetString("private_owner") != user.Id {
 			return errors.New("room exists and is not this user's private room")
@@ -99,7 +99,7 @@ func omniEnsurePrivateRoom(tx core.App, key, email string) error {
 // omniRoomFollowable: a private room is followed only by its owner, whatever
 // project a session declares or which follow override it set.
 func omniRoomFollowable(app core.App, room, actor string) (bool, error) {
-	r, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": room})
+	r, err := projectFind(app, room)
 	if err != nil {
 		return true, nil // not a catalog room: legacy behaviour
 	}

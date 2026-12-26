@@ -189,7 +189,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 		items = append(items, item)
 	}
 	var session any
-	agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(app, sessionID)
 	if err == nil {
 		if agent.GetBool("hidden") && agent.GetString("owner") != user.Id {
 			return nil, omniFail("not_found")
@@ -315,7 +315,7 @@ func omniVisibleSession(app core.App, id string) string {
 	if id == "" {
 		return ""
 	}
-	agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
+	agent, err := sessionFind(app, id)
 	if err != nil || agent.GetBool("hidden") {
 		return ""
 	}

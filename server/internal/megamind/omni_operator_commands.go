@@ -201,15 +201,14 @@ func omniOpenedByOwner(app core.App, r *core.Record, user *core.Record) bool {
 	if id, err := omniOperatorClientID(s); err != nil || id != client {
 		return false
 	}
-	grant, err := omniOperatorGrant(app, user.Id, client)
-	if err != nil || !omniOperatorLive(grant) || !slices.Contains(omniStringList(grant, "scopes"), omniOwnerScope) {
+	if !omniOwnerGrantLive(app, user.Id, client) {
 		return false
 	}
 	origin := r.GetString("origin_session_id")
 	if origin == "" {
 		return true
 	}
-	agent, err := app.FindFirstRecordByData("mm_agents", "session_id", origin)
+	agent, err := sessionFind(app, origin)
 	return err == nil && agent.GetString("device") == device.Id
 }
 
@@ -272,7 +271,7 @@ func omniCommandState(app core.App, r *core.Record) (string, map[string]any) {
 	}
 	kind := r.GetString("kind")
 	if kind == "close" || kind == "transcript" {
-		agent, err := app.FindFirstRecordByData("mm_agents", "session_id", r.GetString("session_id"))
+		agent, err := sessionFind(app, r.GetString("session_id"))
 		if errors.Is(err, sql.ErrNoRows) {
 			if kind == "close" {
 				return "done", omniClosedResult()
@@ -359,7 +358,7 @@ func omniReadCommand(s omniScope, id string) (view omniCommandView, kind string,
 		if err != nil {
 			return err
 		}
-		denied, err := omniCanForClient(scoped, omniCommandScope[kind], nil, func(omniScope) (string, error) { return client, nil })
+		denied, err := omniCanChecked(scoped, omniCommandScope[kind], nil)
 		if err != nil {
 			return err
 		}
@@ -452,7 +451,7 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 				// mm closes a session when the one that opened it is gone from its
 				// computer. A personal agent, or a session of another computer, was
 				// never there.
-				opener, err := tx.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": origin})
+				opener, err := sessionFind(tx, origin)
 				local := err == nil && opener.GetString("device") == device.Id && !omniImplicit(opener)
 				if local && slices.Contains(features, omniOpenOriginFeature) {
 					args["origin_session_id"] = origin
@@ -584,7 +583,7 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 		}
 		if kind == "close" && result["ok"] != true {
 			// The session still runs: show it again.
-			agent, err := tx.FindFirstRecordByData("mm_agents", "session_id", r.GetString("session_id"))
+			agent, err := sessionFind(tx, r.GetString("session_id"))
 			if err == nil && agent.GetBool("closed") && omniAgentStatus(agent, time.Now()) != "recent" {
 				agent.Set("closed", false)
 				if err := tx.Save(agent); err != nil {
@@ -596,7 +595,7 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 		if kind == "close" && result["ok"] == true {
 			// Complete this command first, then fail any remaining controls.
 			sessionID := r.GetString("session_id")
-			agent, err := tx.FindFirstRecordByData("mm_agents", "session_id", sessionID)
+			agent, err := sessionFind(tx, sessionID)
 			if errors.Is(err, sql.ErrNoRows) {
 				return omniFailSessionControls(tx, sessionID, time.Now())
 			}

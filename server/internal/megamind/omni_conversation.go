@@ -97,8 +97,9 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 		item["delivery"], item["replayed"], item["kind"] = itemDelivery(s.app, r, time.Now()), replayed, "request"
 		return item, nil
 	}
-	if self, attach := omniOperatorSendKind(s, a); attach || self && omniOperatorGranted(s, "speak") {
-		return omniOperatorSend(s, in, a, target, self, attach)
+	self, attach := omniOperatorSendKind(s, a)
+	if speak, _ := omniOperatorGranted(s, "speak"); attach || self && speak {
+		return omniOperatorSend(s, in, a, target, self, attach, speak)
 	}
 	return omniSend(s, in, target)
 }
@@ -185,7 +186,7 @@ func omniSend(s omniScope, in sendInput, target *omniTarget) (any, *omniFailure)
 		if target.kind == "person" {
 			to = "actor:pb:" + target.user.Id
 		}
-		posted, f := omniChatPostFiles(s.app, author, to, in.to, in.body, in.requestID, in.replyTo, in.toSession, in.files)
+		posted, f := omniChatPostTx(s.app, author, to, in.to, in.body, in.requestID, in.replyTo, in.toSession, in.files)
 		if f != nil {
 			return nil, f
 		}
@@ -275,7 +276,7 @@ func omniHandleOfSession(app core.App, sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(app, sessionID)
 	if err != nil {
 		return ""
 	}
@@ -286,32 +287,19 @@ func omniHandleOfSession(app core.App, sessionID string) string {
 	return omniChatHandleOf(app, owner)
 }
 
-// omniChatItem converts a chat message (inbox wake or conversation) to a v6 item.
-func omniChatItem(app core.App, item map[string]any, recipient string) map[string]any {
-	to := "#" + Tenant(app)
-	if channel, _ := item["channel"].(string); channel != Tenant(app) {
-		to = recipient
+// omniChatItem is a post as a session reads it, in its inbox or in the
+// conversation. recipient is who a post outside the company channel is to.
+func omniChatItem(app core.App, r *core.Record, recipient string) map[string]any {
+	if r.GetString("place") == Tenant(app) {
+		recipient = "#" + Tenant(app)
 	}
-	id := item["id"]
-	if messageID, ok := item["message_id"]; ok {
-		id = messageID
-	}
-	authorKind, _ := item["author_kind"].(string)
-	attachments, _ := item["attachments"].([]map[string]any)
-	if attachments == nil {
-		attachments = []map[string]any{}
-	}
-	placeholder, _ := item["body_placeholder"].(bool)
-	out := map[string]any{"id": id, "kind": "message", "attachments": attachments,
-		"from":             omniFrom(authorKind, omniArgString(item, "author_name"), omniArgString(item, "author_label"), omniArgString(item, "author_session"), omniArgString(item, "project")),
-		"to":               to,
-		"body":             item["body"],
-		"body_placeholder": placeholder,
-		"created_at":       item["created_at"]}
-	if item["held"] == true {
-		out["held"], out["held_reason"] = true, item["held_reason"]
-	}
-	return omniCopySender(out, item)
+	return omniWithSender(map[string]any{"id": r.Id, "kind": "message", "attachments": omniChatAttachmentItems(r),
+		"from": omniChatFrom(r), "to": recipient, "body": r.GetString("body"), "body_placeholder": omniChatBodyIsPlaceholder(r),
+		"created_at": omniStamp(r.GetDateTime("created").Time())}, r.GetString("from_person"), r.GetString("via"))
+}
+
+func omniChatFrom(r *core.Record) map[string]any {
+	return omniFrom(itemDataString(r, "author_kind"), itemDataString(r, "author_name"), itemDataString(r, "author_label"), r.GetString("from_session"), r.GetString("project"))
 }
 
 // omniReadConversation reads one conversation: a channel, a person (DM) or the
@@ -339,17 +327,17 @@ func omniReadConversation(s omniScope, agent *core.Record, with, since string, l
 		if f != nil {
 			return nil, f
 		}
-		chatItems, f := omniChatConversationItems(s.app, s.user.Id, records)
-		if f != nil {
-			return nil, f
-		}
 		items := make([]map[string]any, 0, len(records))
-		for i, record := range records {
+		for _, record := range records {
 			recipient := self
 			if record.GetString("from_person") == s.user.Id {
 				recipient = other
 			}
-			items = append(items, omniChatItem(s.app, chatItems[i], recipient))
+			item := omniChatItem(s.app, record, recipient)
+			if record.GetString("from_person") == s.user.Id && !slices.ContainsFunc(receiptsOf(s.app, record.Id), func(rc itemReceipt) bool { return rc.Session != "" }) {
+				item["held"], item["held_reason"] = true, "Nenhuma sessão foi acordada; a mensagem está salva na conversa."
+			}
+			items = append(items, item)
 		}
 		return map[string]any{"items": items}, nil
 	}

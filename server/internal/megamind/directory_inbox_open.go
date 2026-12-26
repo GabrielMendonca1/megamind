@@ -46,30 +46,24 @@ func directoryLatestDesktop(app core.App, owner, device string, now time.Time) *
 	return nil
 }
 
-// Return handled when the recipient has a v2 desktop, even if its prefs or
-// backoff prevent queueing. Never substitute a path-bearing command for it.
-func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id string, handled bool, err error) {
-	return directoryQueueInboxOpenFor(tx, item.GetString("to_person"), item.GetString("project"), omniSpawnTitle(item.GetString("title")), item.Id, now)
-}
-
-// directoryQueueInboxOpenFor asks one of owner's desktops to open a session in
+// directoryQueueInboxOpen asks one of owner's desktops to open a session in
 // project (home when unscoped) for the item itemID. Only a desktop that maps
 // the project is asked: the session opens where the project is.
-func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID string, now time.Time) (id string, handled bool, err error) {
+func directoryQueueInboxOpen(tx core.App, owner, project, title, itemID string, now time.Time) error {
 	target := "home"
 	if !omniUnscopedProject(project) {
 		if !directoryProjectID.MatchString(project) {
-			return "", false, nil
+			return nil
 		}
 		target = "project:" + project
 	}
 	p := dbx.Params{"actor": owner, "target": target, "now": omniDate(now), "settle": omniDate(now.Add(-omniSpawnSettle)), "retry": omniDate(now.Add(-omniSpawnRetry)), "item": itemID}
 	var busy int
 	if err := tx.DB().NewQuery(`SELECT count(*) FROM mm_device_commands WHERE actor={:actor} AND kind='inbox_open' AND json_extract(args,'$.target')={:target} AND session_id='' AND ((status IN ('queued','running') AND expires_at>{:now}) OR (status='done' AND acked_at>{:settle}))`).Bind(p).Row(&busy); err != nil {
-		return "", true, err
+		return err
 	}
 	if busy > 0 {
-		return "", true, nil
+		return nil
 	}
 	seen := map[string]bool{}
 	for _, a := range omniRecentSessions(tx, owner, now) {
@@ -88,13 +82,12 @@ func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID strin
 		if err != nil || !omniDeviceAllows(d, "") || omniDeviceStatus(d) != "active" || d.GetString("owner") != owner {
 			continue
 		}
-		handled = true
 		if memberCheck(tx, owner) != nil {
-			return "", true, nil
+			return nil
 		}
 		prefs, _, err := directoryLoadDevicePrefs(tx, deviceID)
 		if err != nil {
-			return "", true, err
+			return err
 		}
 		if !prefs.allows(target) {
 			continue
@@ -104,14 +97,14 @@ func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID strin
 		if err := tx.DB().NewQuery(`SELECT count(*) FROM mm_device_commands WHERE actor={:actor} AND device={:device} AND kind='inbox_open' AND json_extract(args,'$.target')={:target} AND (
   ((status='failed' AND acked_at>{:retry}) OR (status IN ('queued','running') AND expires_at BETWEEN {:retry} AND {:now})) OR
   (json_extract(args,'$.inbox_item')={:item} AND session_id<>'' AND session_id IN (SELECT session_id FROM mm_agents WHERE closed=false AND last_seen >= {:settle})))`).Bind(p).Row(&blocked); err != nil {
-			return "", true, err
+			return err
 		}
 		if blocked != 0 {
 			continue
 		}
 		cmd, err := newRecord(tx, omniCommands)
 		if err != nil {
-			return "", true, err
+			return err
 		}
 		cmd.Set("actor", owner)
 		cmd.Set("device", deviceID)
@@ -121,12 +114,9 @@ func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID strin
 		cmd.Set("created", now)
 		cmd.Set("available_at", now)
 		cmd.Set("expires_at", now.Add(10*time.Minute))
-		if err := tx.Save(cmd); err != nil {
-			return "", true, err
-		}
-		return cmd.Id, true, nil
+		return tx.Save(cmd)
 	}
-	return "", handled, nil
+	return nil
 }
 
 func directoryLinkSpawn(s omniScope, id string, args map[string]any) *omniFailure {
@@ -146,7 +136,7 @@ func directoryLinkSpawn(s omniScope, id string, args map[string]any) *omniFailur
 	if r.GetString("session_id") != "" || omniExpired(r, "expires_at") || (state != "running" && state != "done") {
 		return omniFail("conflict")
 	}
-	if _, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id={:session}", dbx.Params{"session": session}); !errors.Is(err, sql.ErrNoRows) {
+	if _, err := sessionFind(s.app, session); !errors.Is(err, sql.ErrNoRows) {
 		return omniFail("conflict")
 	}
 	args["directory_spawn_target"] = target

@@ -241,7 +241,8 @@ func inboxRender(app core.App, r *core.Record, agent *core.Record, person string
 		receiptKind = "request_update"
 		kind, value, routed = "session", session, "direct"
 	case r.GetString("place") != "":
-		item = inboxChat(app, r, session)
+		item = omniChatItem(app, r, session)
+		item["reply_ref"], item["explicit"] = "chat:"+r.Id, true
 		receiptKind = "chat"
 	case r.GetString("kind") == itemAsk:
 		item = inboxAsk(app, r, session, owner)
@@ -279,12 +280,7 @@ func inboxRender(app core.App, r *core.Record, agent *core.Record, person string
 			}
 		}
 	}
-	entry := map[string]any{"from_owner_name": itemDataString(r, "from_name"), "project_id": r.GetString("project")}
-	if receiptKind == "request_update" {
-		entry["kind"] = "request_update"
-		entry["from_owner_id"] = omniRequestUpdateOwner(itemAskOf(app, r))
-	}
-	omniWithLabelFields(app, item, entry, owner)
+	omniWithLabelFields(app, item, r, owner)
 	return item, receiptKind
 }
 
@@ -391,18 +387,6 @@ func omniRequestUpdateOwner(r *core.Record) string {
 		return owner
 	}
 	return itemDataString(r, "handled_by")
-}
-
-func inboxChat(app core.App, r *core.Record, session string) map[string]any {
-	item := omniChatMessageItem(r)
-	to := "#" + Tenant(app)
-	if r.GetString("place") != Tenant(app) {
-		to = session
-	}
-	out := map[string]any{"id": r.Id, "kind": "message", "attachments": item["attachments"],
-		"from": item["from"], "to": to, "body": r.GetString("body"), "body_placeholder": item["body_placeholder"],
-		"created_at": omniStamp(r.GetDateTime("created").Time()), "reply_ref": "chat:" + r.Id, "explicit": true}
-	return omniCopySender(out, item)
 }
 
 // omniReadPage leases the next page of a session's inbox to it. The entries

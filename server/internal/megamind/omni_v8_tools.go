@@ -93,7 +93,7 @@ func omniV8RequestTo(app core.App, r *core.Record) string {
 			return omniOwnerName(u)
 		}
 	case "session":
-		if a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil {
+		if a, err := sessionFind(app, value); err == nil {
 			return a.GetString("label") + " (" + omniRef(a.GetString("session_id")) + ")"
 		}
 	}
@@ -136,7 +136,7 @@ func omniToolStatus(s omniScope, a map[string]any) (any, *omniFailure) {
 // refreshes presence. An explicit binding can identify a hidden session.
 func omniV8StatusSession(s omniScope, now time.Time) (string, *omniFailure) {
 	if id := s.session; id != "" {
-		r, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
+		r, err := sessionFind(s.app, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", omniLookupMiss(s.app, "caller_session", id)
 		}
@@ -179,15 +179,8 @@ func omniV8StatusMe(s omniScope) (map[string]any, *omniFailure) {
 		return nil, f
 	}
 	sessions := []map[string]any{}
-	appOnline := false
-	for _, r := range omniRecentSessions(s.app, s.user.Id, now) {
-		if omniChatIsDesktop(r) {
-			appOnline = appOnline || now.Sub(r.GetDateTime("last_seen").Time()) <= omniActiveWindow
-			continue
-		}
-		if !omniV8Listable(r) {
-			continue
-		}
+	shown, appOnline := omniShownSessions(omniRecentSessions(s.app, s.user.Id, now), s.user.Id, now)
+	for _, r := range shown {
 		sessions = append(sessions, omniV8SessionItem(s.app, r, now, true, true))
 	}
 	unread, _ := omniV8Unread(s)
@@ -305,15 +298,8 @@ func omniV8StatusCompany(s omniScope) (map[string]any, *omniFailure) {
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
 	for _, user := range directory {
 		sessions := []map[string]any{}
-		appOnline := false
-		for _, r := range sessionsByOwner[user.Id] {
-			if omniChatIsDesktop(r) {
-				appOnline = appOnline || now.Sub(r.GetDateTime("last_seen").Time()) <= omniActiveWindow
-				continue
-			}
-			if !omniV8Listable(r) || (r.GetBool("hidden") && user.Id != s.user.Id) {
-				continue
-			}
+		shown, appOnline := omniShownSessions(sessionsByOwner[user.Id], s.user.Id, now)
+		for _, r := range shown {
 			sessions = append(sessions, omniV8SessionItem(s.app, r, now, user.Id == s.user.Id, true))
 		}
 		handle := handles[user.Id]
@@ -326,9 +312,13 @@ func omniV8StatusCompany(s omniScope) (map[string]any, *omniFailure) {
 	return map[string]any{"people": people}, nil
 }
 
+func projectFind(app core.App, key string) (*core.Record, error) {
+	return app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": key})
+}
+
 // omniVisibleProject loads a project the user may see.
 func omniVisibleProject(app core.App, user *core.Record, project string) (*core.Record, *omniFailure) {
-	r, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project})
+	r, err := projectFind(app, project)
 	if err != nil || !omniRoomVisible(r, user.Id) {
 		return nil, omniProjectMiss(app, user, project)
 	}
@@ -479,7 +469,7 @@ func omniV8Recipient(s omniScope, to string) (kind, value, project string, f *om
 		if !omniID.MatchString(project) {
 			return "", "", "", omniFailField("invalid_request", "to", "project:<id>", "Use project:<id>, e.g. project:mainframe.")
 		}
-		if _, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil {
+		if _, err := projectFind(s.app, project); err != nil {
 			miss := omniProjectMiss(s.app, s.user, project)
 			miss.Field = "to"
 			return "", "", "", miss
@@ -733,7 +723,7 @@ func omniV8Target(s omniScope, value string, own bool, scope string) (*core.Reco
 	value = strings.TrimSpace(value)
 	var agent *core.Record
 	if omniUUID.MatchString(strings.ToLower(value)) {
-		if r, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": strings.ToLower(value)}); err == nil && (!r.GetBool("hidden") || r.GetString("owner") == s.user.Id) {
+		if r, err := sessionFind(s.app, strings.ToLower(value)); err == nil && (!r.GetBool("hidden") || r.GetString("owner") == s.user.Id) {
 			agent = r
 		}
 	} else {
@@ -858,7 +848,7 @@ func omniToolStartSession(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, omniFailField("invalid_request", "project_id", "project id, or cwd instead", "Pass exactly one of project_id or cwd.")
 	}
 	if project != "" {
-		if _, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil {
+		if _, err := projectFind(s.app, project); err != nil {
 			return nil, omniProjectMiss(s.app, s.user, project)
 		}
 	}

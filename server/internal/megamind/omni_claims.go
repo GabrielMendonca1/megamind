@@ -169,7 +169,7 @@ func omniLiveClaims(app core.App, filter string, params dbx.Params, now time.Tim
 		session := r.GetString("assignee")
 		agent, ok := cache[session]
 		if !ok {
-			agent, _ = app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+			agent, _ = sessionFind(app, session)
 			cache[session] = agent
 		}
 		stale := agent == nil || agent.GetBool("closed") || now.Sub(agent.GetDateTime("last_seen").Time()) > omniClaimStaleAfter

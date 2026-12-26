@@ -80,15 +80,14 @@ func omniRehome(app core.App, owner string, now time.Time) {
 			continue // what is on the board opens no session: it is read there
 		}
 		opened[r.Session] = true
-		dead, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": r.Session})
+		dead, err := sessionFind(app, r.Session)
 		if err != nil || dead.GetBool("hidden") {
 			// A personal session is never reopened by the hub.
 			continue
 		}
 		title := r.Title
 		if err := app.RunInTransaction(func(tx core.App) error {
-			_, _, err := directoryQueueInboxOpenFor(tx, dead.GetString("owner"), dead.GetString("project"), omniSpawnTitle(title), r.ID, now)
-			return err
+			return directoryQueueInboxOpen(tx, dead.GetString("owner"), dead.GetString("project"), omniSpawnTitle(title), r.ID, now)
 		}); err != nil {
 			app.Logger().Warn("megamind rehome open failed", "item", r.ID, "error", err)
 		}
@@ -96,7 +95,7 @@ func omniRehome(app core.App, owner string, now time.Time) {
 }
 
 func omniOwnerDevice(app core.App, session string) string {
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	a, err := sessionFind(app, session)
 	if err != nil {
 		return ""
 	}

@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"container/list"
 	"crypto/hmac"
 	"crypto/rand"
@@ -30,6 +31,7 @@ type omniRateWindow struct {
 }
 
 type omniRateBucket struct {
+	window  time.Duration // a minute if not set
 	mu      sync.Mutex
 	windows map[string]*list.Element
 	order   list.List // Oldest window first. Increments never change its start.
@@ -51,7 +53,7 @@ func (b *omniRateBucket) allow(now time.Time, keys []string, limits []int) bool 
 		now = last.Value.(*omniRateWindow).start
 	}
 	// Each window is added and removed once. No scan of active windows.
-	for oldest := b.order.Front(); oldest != nil && now.Sub(oldest.Value.(*omniRateWindow).start) >= time.Minute; oldest = b.order.Front() {
+	for oldest := b.order.Front(); oldest != nil && now.Sub(oldest.Value.(*omniRateWindow).start) >= cmp.Or(b.window, time.Minute); oldest = b.order.Front() {
 		b.remove(oldest)
 	}
 	missing := 0

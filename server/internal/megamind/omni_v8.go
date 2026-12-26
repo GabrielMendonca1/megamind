@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -57,7 +56,7 @@ func omniPersonalSessionID(device string) string {
 // mcp) of this device.
 func omniEnsureImplicit(s omniScope, id, label, client, folder string) (string, *omniFailure) {
 	now := time.Now()
-	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
+	agent, err := sessionFind(s.app, id)
 	if err != nil {
 		if agent, err = newRecord(s.app, "mm_agents"); err != nil {
 			return "", omniFail("upstream_unavailable")

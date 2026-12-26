@@ -34,13 +34,6 @@ func omniScopeMissing(scope string) *omniFailure {
 // omniCanChecked is omniCan with a failed grant read returned as an error
 // instead of a refusal.
 func omniCanChecked(s omniScope, scope string, target *core.Record) (*omniFailure, error) {
-	return omniCanForClient(s, scope, target, omniOperatorClientID)
-}
-
-// omniCanForClient is omniCanChecked reading the OAuth client id through
-// clientID, called only for an OAuth credential, so a caller that already
-// resolved the client does not read it again.
-func omniCanForClient(s omniScope, scope string, target *core.Record, clientID func(omniScope) (string, error)) (*omniFailure, error) {
 	if s.user == nil || s.device == nil {
 		return omniFail("unauthenticated"), nil
 	}
@@ -51,27 +44,16 @@ func omniCanForClient(s omniScope, scope string, target *core.Record, clientID f
 		return omniFailHint("not_your_session", "You can control only your own sessions. Use send_message to message this session instead."), nil
 	}
 	if s.device.GetString("source") == "oauth" {
-		client, err := clientID(s)
-		if err != nil {
+		if granted, err := omniOperatorGranted(s, scope); err != nil || granted {
 			return nil, err
 		}
-		granted, err := omniOperatorGrantedFor(s, client, scope)
-		if err != nil {
-			return nil, err
-		}
-		if !granted {
-			return omniScopeMissing(scope), nil
-		}
-		return nil, nil
+		return omniScopeMissing(scope), nil
 	}
 	if s.device.GetBool("operator_off") {
 		return omniFailHint("forbidden", "Session control is turned off for this device. Turn it on in the Megamind web app (Devices)."), nil
 	}
 	return nil, nil
 }
-
-// omniCanControl is omniCan as a boolean, for listing decisions.
-func omniCanControl(s omniScope, scope string) bool { return omniCan(s, scope, nil) == nil }
 
 // PUT /devices/{id}/operator {"enabled": bool} — the owner's per-device
 // opt-out of session control through that device credential. Browser login

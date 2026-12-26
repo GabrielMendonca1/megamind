@@ -78,7 +78,7 @@ func itemCreated(app core.App, r *core.Record, now time.Time) error {
 	}
 	eventAppend(app, itemEvent{Kind: feed, Item: r.Id, Audience: audience, Hint: hint, Data: data})
 	if r.GetString("kind") == itemAsk && omniSpawnWanted(app, r) {
-		if _, err := omniEnsureInboxSession(app, r, now); err != nil {
+		if err := omniEnsureInboxSession(app, r, now); err != nil {
 			app.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
 		}
 	}
@@ -205,7 +205,7 @@ func messageCreate(s omniScope, in sendInput, kind, value string, parent *core.R
 	}
 	message.Set("expires_at", now.Add(omniMessageTTL))
 	if kind == "session" {
-		if a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil && omniOAuthPresence(s.app, a) {
+		if a, err := sessionFind(s.app, value); err == nil && omniOAuthPresence(s.app, a) {
 			// A personal agent reads what it awaits; the rest expires in a day.
 			message.Set("expires_at", now.Add(omniOAuthSessionTTL))
 		}
@@ -230,8 +230,8 @@ func messageCreate(s omniScope, in sendInput, kind, value string, parent *core.R
 	if waitsForHeir {
 		// No live session of the owner in that project: ask their desktop to
 		// open one there; on hello the item moves to it (omniRehome).
-		if dead, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil && !dead.GetBool("hidden") {
-			if _, _, err := directoryQueueInboxOpenFor(s.app, dead.GetString("owner"), dead.GetString("project"), "Megamind", message.Id, now); err != nil {
+		if dead, err := sessionFind(s.app, value); err == nil && !dead.GetBool("hidden") {
+			if err := directoryQueueInboxOpen(s.app, dead.GetString("owner"), dead.GetString("project"), "Megamind", message.Id, now); err != nil {
 				return nil, omniFail("upstream_unavailable")
 			}
 		}
@@ -260,10 +260,6 @@ func omniReplyThread(parent *core.Record) string {
 }
 
 func omniReplyParticipant(s omniScope, parent *core.Record) bool {
-	if parent.GetString("place") != "" {
-		_, f := omniChatReplyTarget(s, parent)
-		return f == nil
-	}
 	from, recipient := parent.GetString("from_person"), parent.GetString("to_person")
 	return from != "" && recipient != "" && (s.user.Id == from || s.user.Id == recipient)
 }

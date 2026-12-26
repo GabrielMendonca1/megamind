@@ -187,7 +187,7 @@ func omniTargetDevices(app core.App, kind, value string) []string {
 	case "device":
 		return []string{value}
 	case "session":
-		agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value})
+		agent, err := sessionFind(app, value)
 		if err != nil {
 			return nil
 		}
@@ -210,7 +210,7 @@ func omniTargetDevices(app core.App, kind, value string) []string {
 
 // omniSession loads the caller's own agent record and refreshes its presence.
 func omniSession(s omniScope, sessionID string) (*core.Record, *omniFailure) {
-	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(s.app, sessionID)
 	if err != nil {
 		return nil, omniLookupMiss(s.app, "caller_session", sessionID)
 	}
@@ -231,7 +231,7 @@ func omniSession(s omniScope, sessionID string) (*core.Record, *omniFailure) {
 func omniDestination(app core.App, kind, value, input string) *omniFailure {
 	switch kind {
 	case "session":
-		agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value})
+		agent, err := sessionFind(app, value)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return omniFail("upstream_unavailable")
 		}
@@ -363,8 +363,9 @@ func omniProjectList(s omniScope, cursor string, limit int) ([]map[string]any, a
 func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 	out := map[string][]map[string]any{}
 	seen := map[string]bool{}
-	labels := map[string]string{}
-	for _, agent := range omniRecentSessions(s.app, s.user.Id, now) {
+	agents := omniRecentSessions(s.app, s.user.Id, now)
+	labels := omniDeviceLabels(s.app, agents)
+	for _, agent := range agents {
 		device := agent.GetString("device")
 		if !directoryDesktopPresence(agent, now) || seen[device] {
 			continue
@@ -372,7 +373,7 @@ func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 		seen[device] = true
 		opens := slices.Contains(omniStringList(agent, "desktop_features"), omniOpenProjectFeature)
 		for _, project := range omniStringList(agent, "desktop_projects") {
-			out[project] = append(out[project], map[string]any{"id": device, "label": omniSessionDeviceLabel(s.app, labels, device), "open": opens})
+			out[project] = append(out[project], map[string]any{"id": device, "label": labels[device], "open": opens})
 		}
 	}
 	return out
@@ -384,7 +385,7 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 
 	now := time.Now()
 	paths := omniCleanPaths(omniArgStrings(args, "paths"))
-	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(s.app, sessionID)
 	isNew := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !isNew {
 		return nil, omniFail("upstream_unavailable")
@@ -598,7 +599,7 @@ func omniPersonalCaller(s omniScope, name string, meta omniMCPMeta) (any, *omniF
 		return nil, nil
 	}
 	if !device {
-		if a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id}); err == nil && a.GetString("client") != omniPersonalSessionClient {
+		if a, err := sessionFind(s.app, id); err == nil && a.GetString("client") != omniPersonalSessionClient {
 			return nil, omniFail("forbidden") // an id of another kind of session
 		}
 	}
@@ -647,6 +648,6 @@ func omniOwnPersonalThread(s omniScope, parent *core.Record) bool {
 	if parent.GetString("from_person") != s.user.Id {
 		return false
 	}
-	a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": parent.GetString("from_session")})
+	a, err := sessionFind(s.app, parent.GetString("from_session"))
 	return err == nil && omniPersonalSessionRow(a) && a.GetString("owner") == s.user.Id
 }

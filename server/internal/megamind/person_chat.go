@@ -51,22 +51,10 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
 	items := make([]map[string]any, 0, len(users))
 	for _, u := range users {
-		online, appOnline := false, false
+		online := false
 		agents := []map[string]any{}
-		for _, a := range sessionsByOwner[u.Id] {
-			if a.GetBool("hidden") && u.Id != s.user.Id {
-				continue
-			}
-			last := a.GetDateTime("last_seen").Time()
-			if omniChatIsDesktop(a) {
-				if now.Sub(last) <= omniActiveWindow {
-					appOnline = true
-				}
-				continue
-			}
-			if a.GetString("harness") == "mcp" {
-				continue
-			}
+		shown, appOnline := omniShownSessions(sessionsByOwner[u.Id], s.user.Id, now)
+		for _, a := range shown {
 			state := omniSessionStatus(a, now)
 			if state == "closed" {
 				continue
@@ -82,7 +70,7 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 				"note":       a.GetString("note"),
 				"state":      state,
 				"busy":       state == "working",
-				"last_seen":  omniStamp(last),
+				"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),
 			})
 		}
 		items = append(items, map[string]any{
@@ -253,7 +241,7 @@ func personSend(e *core.RequestEvent, s omniScope) error {
 	default:
 		return omniError(e, "invalid_request")
 	}
-	result, f := omniChatPost(s.app, author, to, input, in.Body, in.RequestID, in.Reply, "")
+	result, f := omniChatPostFiles(s.app, author, to, input, in.Body, in.RequestID, in.Reply, "", nil)
 	if f != nil {
 		return omniWriteError(e, f)
 	}

@@ -85,22 +85,21 @@ func omniSessionHeir(app core.App, dead *core.Record, now time.Time) (*core.Reco
 	err := app.DB().NewQuery(`SELECT a.session_id FROM mm_agents a WHERE a.owner = {:owner} AND ` + omniPersonLive + `
   AND a.harness IN ('pi','claude-code','codex') AND a.session_id != {:dead} AND a.hidden = {:hidden} AND ` + omniSameProjectSQL("a", "project") + `
   AND NOT EXISTS (SELECT 1 FROM mm_devices d WHERE d.id = a.device AND d.source = 'oauth')
- ORDER BY a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pinned_at ELSE '' END DESC,
-  CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id ASC LIMIT 1`).Bind(p).Row(&session)
+ ORDER BY ` + omniPersonFirst).Bind(p).Row(&session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	return sessionFind(app, session)
 }
 
 // omniSessionDestination applies the dead-session rule to a session address.
 // It returns the session to store, and dead=true when the addressed session
 // has ended with no heir yet (the item keeps the address and waits).
 func omniSessionDestination(app core.App, session string, now time.Time) (string, bool, error) {
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	a, err := sessionFind(app, session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session, false, nil
 	}

@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,6 +69,10 @@ func (t omniTarget) address() (kind, value string) {
 	return "", ""
 }
 
+func sessionFind(app core.App, id string) (*core.Record, error) {
+	return app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
+}
+
 // omniRecentSessions lists the open sessions of one person inside the one-hour
 // presence window, newest first. Shared by list_sessions (v5) and who (v6).
 func omniRecentSessions(app core.App, ownerID string, now time.Time) []*core.Record {
@@ -102,26 +107,19 @@ func omniRecentSessionsByOwner(app core.App, now time.Time) map[string][]*core.R
 	return byOwner
 }
 
-// omniPreloadDeviceLabels loads device labels in a single batch query.
-func omniPreloadDeviceLabels(app core.App, sessionsByOwner map[string][]*core.Record) map[string]string {
+// omniDeviceLabels are the current labels of the sessions' devices, in one
+// query. That of a missing device is empty; its sessions stay.
+func omniDeviceLabels(app core.App, agents ...[]*core.Record) map[string]string {
 	labels := map[string]string{}
-	seen := map[string]bool{}
-	ids := make([]string, 0, 16)
-	for _, list := range sessionsByOwner {
+	ids := []string{}
+	for _, list := range agents {
 		for _, a := range list {
-			id := a.GetString("device")
-			if id != "" && !seen[id] {
-				seen[id] = true
-				ids = append(ids, id)
-				labels[id] = ""
-			}
+			ids = append(ids, a.GetString("device"))
 		}
 	}
-	if len(ids) == 0 {
-		return labels
-	}
-	if devs, err := app.FindRecordsByIds("mm_devices", ids); err == nil {
-		for _, d := range devs {
+	slices.Sort(ids)
+	if devices, err := app.FindRecordsByIds("mm_devices", slices.Compact(ids)); err == nil {
+		for _, d := range devices {
 			labels[d.Id] = d.GetString("label")
 		}
 	}
@@ -139,20 +137,20 @@ func omniOrgAccessMap(app core.App) map[string]*core.Record {
 	return out
 }
 
-// omniSessionDeviceLabel reads the current label, caching it per directory response.
-// A missing device record leaves the label empty without hiding the session.
-func omniSessionDeviceLabel(app core.App, labels map[string]string, deviceID string) string {
-	if label, ok := labels[deviceID]; ok {
-		return label
-	}
-	label := ""
-	if deviceID != "" {
-		if device, err := app.FindRecordById("mm_devices", deviceID); err == nil {
-			label = device.GetString("label")
+// omniShownSessions are the sessions of one person that viewer may see, and
+// whether the person has the app open: the desktop presence is not a session,
+// it only says that.
+func omniShownSessions(agents []*core.Record, viewer string, now time.Time) (shown []*core.Record, appOnline bool) {
+	for _, a := range agents {
+		switch {
+		case a.GetBool("hidden") && a.GetString("owner") != viewer || omniImplicit(a):
+		case omniChatIsDesktop(a):
+			appOnline = appOnline || now.Sub(a.GetDateTime("last_seen").Time()) <= omniActiveWindow
+		default:
+			shown = append(shown, a)
 		}
 	}
-	labels[deviceID] = label
-	return label
+	return shown, appOnline
 }
 
 // omniAddressCandidates is the set a prefix or a label may match: the sessions
@@ -246,7 +244,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 		return &omniTarget{kind: "device", deviceID: id}, nil
 	case omniUUID.MatchString(strings.ToLower(address)):
 		// A full id is explicit: it reaches the session whatever its presence is.
-		agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": strings.ToLower(address)})
+		agent, err := sessionFind(s.app, strings.ToLower(address))
 		// mcp rows are no address, except a personal session identity for
 		// its own owner (a reply from another of the owner's sessions).
 		if err != nil || agent.GetBool("hidden") || omniImplicit(agent) && !(omniPersonalSessionRow(agent) && agent.GetString("owner") == s.user.Id) {
@@ -288,7 +286,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 // Only a known, addressable closed session can fall back. An unknown or
 // hidden UUID remains a lookup miss and cannot reveal its owner.
 func omniClosedSessionOwner(s omniScope, session string) (string, *omniFailure) {
-	a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	a, err := sessionFind(s.app, session)
 	if err != nil {
 		return "", omniLookupMiss(s.app, "session", session)
 	}

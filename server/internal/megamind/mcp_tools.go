@@ -253,7 +253,7 @@ func omniMCPCallable(s omniScope, def *omniMCPDef) bool {
 	if def.Feature == "attach" && !omniMCPAttach(s) {
 		return false
 	}
-	if scope := omniMCPTools[def.Name].scope; scope != "" && !omniCanControl(s, scope) {
+	if scope := omniMCPTools[def.Name].scope; scope != "" && omniCan(s, scope, nil) != nil {
 		return false
 	}
 	return true

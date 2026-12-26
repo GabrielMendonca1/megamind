@@ -267,7 +267,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 // omniOrgMaintainers are the people who may merge in a repository of project.
 func omniOrgMaintainers(app core.App, project string) []string {
 	var repoKeys []string
-	if record, err := app.FindFirstRecordByFilter("mm_projects", "key = {:p}", dbx.Params{"p": project}); err == nil {
+	if record, err := projectFind(app, project); err == nil {
 		repoKeys = omniRecordRepos(record)
 	}
 	handles := omniChatHandleIndex(app, omniChatDirectoryUsers(app))

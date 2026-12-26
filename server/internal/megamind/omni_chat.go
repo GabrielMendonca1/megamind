@@ -303,7 +303,8 @@ func omniChatTarget(app core.App, self *core.Record, to, input string, allowSelf
 // --- web route ---------------------------------------------------------
 
 // JSON, or multipart/form-data when the post carries files (same fields, plus
-// attachments[]); the authorization and wake rules are identical.
+// attachments[]); the authorization and wake rules are identical. A computer
+// posts as one of its sessions, only with files: text goes by send_message.
 func omniChatPostRoute(e *core.RequestEvent) error {
 	multipart := omniChatIsMultipart(e)
 	var user, device *core.Record
@@ -330,9 +331,6 @@ func omniChatPostRoute(e *core.RequestEvent) error {
 			return omniWriteError(e, f)
 		}
 	}
-	if device != nil {
-		return omniChatAgentPostRoute(e, omniScope{app: e.App, user: user, device: device})
-	}
 	channel, body, replyTo, toSession, attachments, f := omniChatPostInput(e)
 	// The spilled temp files of a multipart post are read while the record is
 	// saved, so they are only dropped once the post is answered.
@@ -344,45 +342,26 @@ func omniChatPostRoute(e *core.RequestEvent) error {
 	if f != nil {
 		return omniWriteError(e, f)
 	}
-	// An attachment is content of its own: only then may the body be empty.
-	if (len(body) < 1 && len(attachments) == 0) || len(body) > omniMessageBodyLimit || !omniNoNUL(body) {
-		return omniError(e, "invalid_request")
-	}
-	if channel != Tenant(e.App) && !omniChatHandlePattern.MatchString(channel) {
-		return omniError(e, "invalid_request")
-	}
-	if replyTo != "" && !omniRecordID.MatchString(replyTo) {
-		return omniError(e, "invalid_request")
-	}
-	payload, f := omniChatPostFiles(e.App, omniChatAuthor{user: user, kind: "human"}, channel, channel, body, "", replyTo, toSession, attachments, func(tx core.App) *omniFailure { return checkBrowserWrite(e, tx, user) })
-	if f != nil {
-		return omniWriteError(e, f)
-	}
-	return e.JSON(http.StatusOK, payload)
-}
-
-func omniChatAgentPostRoute(e *core.RequestEvent, s omniScope) error {
-	defer func() {
-		if e.Request.MultipartForm != nil {
-			_ = e.Request.MultipartForm.RemoveAll()
+	author, requestID := omniChatAuthor{user: user, kind: "human"}, ""
+	guard := func(tx core.App) *omniFailure { return checkBrowserWrite(e, tx, user) }
+	if device != nil {
+		agent, f := omniSession(omniScope{app: e.App, user: user, device: device}, e.Request.FormValue("session_id"))
+		if f != nil {
+			return omniWriteError(e, f)
 		}
-	}()
-	channel, body, replyTo, toSession, attachments, f := omniChatPostInput(e)
-	if f != nil {
-		return omniWriteError(e, f)
+		author = omniChatAuthor{user: user, device: device, kind: "agent", session: agent.GetString("session_id"),
+			label: agent.GetString("label"), project: agent.GetString("project")}
+		requestID = e.Request.FormValue("request_id")
+		guard = func(core.App) *omniFailure { return nil } // omniChatPostTx checks the computer
+	} else if channel != Tenant(e.App) && !omniChatHandlePattern.MatchString(channel) {
+		return omniError(e, "invalid_request")
 	}
-	agent, f := omniSession(s, e.Request.FormValue("session_id"))
-	if f != nil {
-		return omniWriteError(e, f)
-	}
-	requestID := e.Request.FormValue("request_id")
+	// An attachment is content of its own: only then may the body be empty.
 	if (len(body) < 1 && len(attachments) == 0) || len(body) > omniMessageBodyLimit || !omniNoNUL(body) ||
 		(requestID != "" && !omniUUID.MatchString(requestID)) || (replyTo != "" && !omniRecordID.MatchString(replyTo)) {
 		return omniError(e, "invalid_request")
 	}
-	author := omniChatAuthor{user: s.user, device: s.device, kind: "agent", session: agent.GetString("session_id"),
-		label: agent.GetString("label"), project: agent.GetString("project")}
-	payload, f := omniChatPostFiles(e.App, author, channel, channel, body, requestID, replyTo, toSession, attachments)
+	payload, f := omniChatPostFiles(e.App, author, channel, channel, body, requestID, replyTo, toSession, attachments, guard)
 	if f != nil {
 		return omniWriteError(e, f)
 	}

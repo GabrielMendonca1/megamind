@@ -28,7 +28,7 @@ func omniOwnerOfAddress(app core.App, kind, value string) string {
 			return r.GetString("owner")
 		}
 	case "session":
-		if r, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil {
+		if r, err := sessionFind(app, value); err == nil {
 			return r.GetString("owner")
 		}
 	}
@@ -140,7 +140,7 @@ func itemAnsweredWith(tx core.App, r *core.Record, by omniRequestHandler, save f
 		}
 	}
 	if omniSpawnWanted(tx, r) {
-		if _, err := omniEnsureInboxSession(tx, r, now); err != nil {
+		if err := omniEnsureInboxSession(tx, r, now); err != nil {
 			tx.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
 		}
 	}
@@ -200,7 +200,7 @@ func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.T
 // session, or once it ended its heir. An asker that pulls (an mcp presence,
 // an OAuth client) keeps its answers.
 func omniAnswerDestination(app core.App, session string, now time.Time) (string, bool, error) {
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	a, err := sessionFind(app, session)
 	if err != nil {
 		return session, false, nil
 	}
@@ -349,7 +349,7 @@ func omniUserRequestItem(app core.App, r *core.Record, viewer string) map[string
 		}
 	}
 	if session := r.GetString("to_session"); session != "" {
-		if agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session}); err == nil {
+		if agent, err := sessionFind(app, session); err == nil {
 			item["to_label"] = agent.GetString("label")
 		}
 	}

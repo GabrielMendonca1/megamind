@@ -32,6 +32,11 @@ func omniPersonPresenceParams(app core.App, p dbx.Params, now time.Time) {
 // explicit pin ("receive here") still ranks first.
 const omniPersonHasInput = `(a.last_input_at != '' AND a.last_input_at <= {:person_future})`
 
+// omniPersonFirst is the order of preference among sessions (a) that may take
+// an item: pinned, then the latest human input, then the last seen.
+const omniPersonFirst = `a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pinned_at ELSE '' END DESC,
+  CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id ASC LIMIT 1`
+
 // omniPersonMayTake: a session with input always qualifies; a session without
 // input yet qualifies only while none of the owner's other live sessions (in
 // scope) has input, and only while it is active.
@@ -96,7 +101,7 @@ func omniVisibleRequestSession(app core.App, session, viewer string) string {
 	if session == "" {
 		return ""
 	}
-	r, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	r, err := sessionFind(app, session)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) || err == nil && r.GetBool("hidden") && r.GetString("owner") != viewer {
 		return ""
 	}

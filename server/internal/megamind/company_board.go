@@ -85,7 +85,7 @@ func boardPrivateOwner(app core.App, project string) (string, error) {
 	if project == "" {
 		return "", nil
 	}
-	r, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project})
+	r, err := projectFind(app, project)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -513,7 +513,7 @@ func boardTakerGone(app core.App, r *core.Record, now time.Time) string {
 		return "does not see this project any more"
 	}
 	if session := r.GetString("assignee"); session != "" {
-		a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+		a, err := sessionFind(app, session)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return ""
 		}

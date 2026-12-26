@@ -1,7 +1,9 @@
 package megamind
 
 import (
-	"github.com/pocketbase/dbx"
+	"cmp"
+	"maps"
+
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -14,66 +16,43 @@ import (
 // reader is the person whose session reads the item. Their own words, typed in
 // the desktop app or sent through their granted OAuth client (a personal agent),
 // reach their sessions as their own: author_kind person, no agent label.
-func omniWithLabelFields(app core.App, item, entry map[string]any, reader string) map[string]any {
-	if item == nil || item["kind"] == "control" {
-		return item
-	}
+func omniWithLabelFields(app core.App, item map[string]any, r *core.Record, reader string) {
 	item["company"] = Tenant(app)
 	from, _ := item["from"].(map[string]any)
-	kind := omniArgString(from, "kind")
-	session := omniArgString(from, "session_id")
-	label := omniArgString(from, "label")
+	session, label := omniArgString(from, "session_id"), omniArgString(from, "label")
 	authorKind := "agent"
-	switch kind {
+	switch omniArgString(from, "kind") {
 	case "human", "person":
 		authorKind = "person"
 	case "system":
 		authorKind = "system"
 	}
-	name := omniArgString(entry, "from_owner_name")
-	if entry["kind"] == "request_update" {
-		// An answer is written by whoever answered, never by the asker the
-		// request names in from_owner_name.
-		name = ""
-		if owner, _ := entry["from_owner_id"].(string); owner != "" {
-			if user, err := app.FindRecordById("users", owner); err == nil {
-				name = omniOwnerName(user)
-			}
-		}
+	name := itemDataString(r, "from_name")
+	if item["kind"] == "reply" {
+		// An answer is written by whoever answered, never by the asker.
+		name = omniEventUserName(app, omniRequestUpdateOwner(itemAskOf(app, r)))
 	}
 	if name == "" && authorKind == "person" {
-		name = omniArgString(from, "label")
-		label = ""
+		name, label = label, ""
 	}
 	if session != "" {
-		if agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session}); err == nil {
+		if agent, err := sessionFind(app, session); err == nil {
 			if omniChatIsDesktop(agent) {
 				// Typed by the person in the desktop app.
 				authorKind, label = "person", ""
 			}
 			if reader != "" && agent.GetString("owner") == reader && omniOwnerVoice(app, agent) {
-				authorKind, label = "person", ""
-				delete(item, "from_label")
-				if from != nil {
-					copied := make(map[string]any, len(from))
-					for k, v := range from {
-						copied[k] = v
-					}
-					delete(copied, "label")
-					copied["kind"] = "person"
-					item["from"] = copied
-				}
+				from = maps.Clone(from)
+				delete(from, "label")
+				from["kind"] = "person"
+				item["from"] = from
 			}
 			if name == "" {
-				if owner, err := app.FindRecordById("users", agent.GetString("owner")); err == nil {
-					name = omniOwnerName(owner)
-				}
+				name = omniEventUserName(app, agent.GetString("owner"))
 			}
 		}
 	}
-	if name == "" {
-		name = omniArgString(from, "handle")
-	}
+	name = cmp.Or(name, omniArgString(from, "handle"))
 	item["author_kind"] = authorKind
 	if name != "" {
 		item["author_name"] = name
@@ -84,14 +63,7 @@ func omniWithLabelFields(app core.App, item, entry map[string]any, reader string
 	if session != "" && authorKind != "system" {
 		item["author_session"] = session
 	}
-	project := omniArgString(item, "project")
-	if project == "" {
-		project = omniArgString(entry, "project_id")
-	}
-	if project == "" {
-		project = omniArgString(from, "project_id")
-	}
-	if !omniUnscopedProject(project) {
+	if project := r.GetString("project"); !omniUnscopedProject(project) {
 		item["project_id"] = project
 	}
 	if ask, ok := item["ask"].(map[string]any); ok {
@@ -100,15 +72,7 @@ func omniWithLabelFields(app core.App, item, entry map[string]any, reader string
 		}
 		if item["kind"] == "ask" {
 			status := omniArgString(ask, "status")
-			item["reply_awaited"] = status == "" || status == "sent" || status == "accepted" || status == "in_progress"
+			item["reply_awaited"] = status == "sent" || status == "accepted" || status == "in_progress"
 		}
 	}
-	if item["kind"] == "task" {
-		if task, ok := item["task"].(map[string]any); ok {
-			if title := omniArgString(task, "title"); title != "" {
-				item["title"] = title
-			}
-		}
-	}
-	return item
 }

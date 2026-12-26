@@ -336,7 +336,7 @@ func sessionTaskSweep(app core.App, now time.Time) {
 				}
 				return sessionTaskNeverStarted(tx, r, reason)
 			case stateInProgress:
-				a, err := tx.FindFirstRecordByData("mm_agents", "session_id", r.GetString("to_session"))
+				a, err := sessionFind(tx, r.GetString("to_session"))
 				if err == nil && a.GetDateTime("last_seen").Time().After(now.Add(-sessionTaskSilence)) {
 					return nil
 				}

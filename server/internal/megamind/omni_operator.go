@@ -125,36 +125,19 @@ func omniOperatorClientID(s omniScope) (string, error) {
 	return r.GetString("client_id"), nil
 }
 
-func omniOperatorGranted(s omniScope, scope string) bool {
-	granted, _ := omniOperatorGrantedChecked(s, scope)
-	return granted
-}
-
-// omniOperatorGrantedChecked is omniOperatorGranted with read failures
-// reported instead of read as "no grant".
-func omniOperatorGrantedChecked(s omniScope, scope string) (bool, error) {
+// omniOperatorGranted reports whether the OAuth client of s has scope from its
+// user; a failed read is not "no grant".
+func omniOperatorGranted(s omniScope, scope string) (bool, error) {
 	id, err := omniOperatorClientID(s)
-	if err != nil {
+	if err != nil || id == "" || s.user.GetString("role") == "readonly" {
 		return false, err
-	}
-	return omniOperatorGrantedFor(s, id, scope)
-}
-
-// omniOperatorGrantedFor is omniOperatorGrantedChecked for the OAuth client
-// id the caller already read ("" for none).
-func omniOperatorGrantedFor(s omniScope, id, scope string) (bool, error) {
-	if id == "" || s.user.GetString("role") == "readonly" {
-		return false, nil
 	}
 	r, err := omniOperatorGrant(s.app, s.user.Id, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil {
+	if err != nil || !omniOperatorLive(r) {
 		return false, err
-	}
-	if !omniOperatorLive(r) {
-		return false, nil
 	}
 	scopes := omniStringList(r, "scopes")
 	// The owner grant carries the owner's own permissions: every operator scope.
@@ -271,11 +254,10 @@ func omniOperatorSendKind(s omniScope, args map[string]any) (self, attach bool) 
 	return
 }
 
-func omniOperatorSend(s omniScope, in sendInput, args map[string]any, target *omniTarget, self, attach bool) (any, *omniFailure) {
+func omniOperatorSend(s omniScope, in sendInput, args map[string]any, target *omniTarget, self, attach, speak bool) (any, *omniFailure) {
 	if attach && omniCan(s, "attach", nil) != nil {
 		return nil, omniFail("forbidden")
 	}
-	speak := omniOperatorGranted(s, "speak")
 	if self {
 		if !speak || in.ask {
 			return nil, omniFail("invalid_request")

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"sort"
-	"sync"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -53,32 +52,10 @@ type omniTelemetryBody struct {
 	Events []omniTelemetryEvent `json:"events"`
 }
 
-type omniTelemetry struct {
-	mu      sync.Mutex
-	windows map[string]omniRateWindow
-}
+type omniTelemetry struct{ rate omniRateBucket }
 
-func newOmniTelemetry() *omniTelemetry { return &omniTelemetry{windows: map[string]omniRateWindow{}} }
-
-func (t *omniTelemetry) allow(device string) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	now := time.Now()
-	for key, w := range t.windows {
-		if now.Sub(w.start) >= time.Hour {
-			delete(t.windows, key)
-		}
-	}
-	w := t.windows[device]
-	if w.count >= omniTelemetryRateLimit {
-		return false
-	}
-	if w.count == 0 {
-		w.start = now
-	}
-	w.count++
-	t.windows[device] = w
-	return true
+func newOmniTelemetry() *omniTelemetry {
+	return &omniTelemetry{rate: omniRateBucket{window: time.Hour}}
 }
 
 func omniTelemetryTruncate(s string) string { return omniTruncateRunes(s, omniTelemetryMaxString) }
@@ -119,7 +96,7 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 	if f != nil {
 		return omniTelemetryJSON(e, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 	}
-	if !t.allow(device.Id) {
+	if !t.rate.allow(time.Now(), []string{device.Id}, []int{omniTelemetryRateLimit}) {
 		e.Response.Header().Set("Retry-After", "3600")
 		return omniTelemetryJSON(e, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
 	}

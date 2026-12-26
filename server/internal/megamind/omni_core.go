@@ -1,11 +1,12 @@
 package megamind
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -21,7 +22,7 @@ func omniProjectPriority(app core.App, projectID string) (map[string]any, bool) 
 	if projectID == "" {
 		return nil, false
 	}
-	project, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": projectID})
+	project, err := projectFind(app, projectID)
 	if err != nil {
 		return nil, false
 	}
@@ -93,7 +94,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	directory := omniChatDirectoryUsers(s.app)
 	handles := omniChatHandleIndex(s.app, directory)
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
-	deviceLabels := omniPreloadDeviceLabels(s.app, sessionsByOwner)
+	deviceLabels := omniDeviceLabels(s.app, slices.Collect(maps.Values(sessionsByOwner))...)
 	orgAccess := omniOrgAccessMap(s.app)
 
 	people := []map[string]any{}
@@ -106,20 +107,13 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 			name = handles[user.Id]
 		}
 		sessions := []map[string]any{}
-		appOnline := false
-		for _, agent := range sessionsByOwner[user.Id] {
-			if agent.GetBool("hidden") && user.Id != s.user.Id || omniImplicit(agent) {
-				continue
-			}
-			if omniChatIsDesktop(agent) {
-				appOnline = appOnline || now.Sub(agent.GetDateTime("last_seen").Time()) <= omniActiveWindow
-				continue
-			}
+		shown, appOnline := omniShownSessions(sessionsByOwner[user.Id], s.user.Id, now)
+		for _, agent := range shown {
 			if project != "" && agent.GetString("project") != project {
 				continue
 			}
 			deviceID := agent.GetString("device")
-			entry := map[string]any{
+			sessions = append(sessions, map[string]any{
 				"session_id": agent.GetString("session_id"), "label": agent.GetString("label"),
 				"project_id": agent.GetString("project"), "harness": agent.GetString("harness"),
 				"note": agent.GetString("note"), "branch": agent.GetString("branch"),
@@ -127,11 +121,9 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 				"status":        omniSessionStatus(agent, now),
 				"last_seen":     omniStamp(agent.GetDateTime("last_seen").Time()),
 				"last_input_at": omniNullableStamp(agent.GetDateTime("last_input_at").Time()),
-				"device_id":     deviceID, "device_label": omniSessionDeviceLabel(s.app, deviceLabels, deviceID),
+				"device_id":     deviceID, "device_label": deviceLabels[deviceID],
 				"same_device": deviceID == s.device.Id,
-			}
-
-			sessions = append(sessions, entry)
+			})
 		}
 		role := "unknown"
 		if access := orgAccess[user.Id]; access != nil && strings.EqualFold(access.GetString("github_login"), user.GetString("github_login")) {

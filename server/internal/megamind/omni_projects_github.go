@@ -836,7 +836,7 @@ func projectHide(e *core.RequestEvent) error {
 		if f := companyWriteGuard(e, tx, user, device); f != nil {
 			return f
 		}
-		row, err := tx.FindFirstRecordByFilter("mm_projects", "key={:id}", dbx.Params{"id": id})
+		row, err := projectFind(tx, id)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && !omniRoomVisible(row, user.Id)) {
 			return omniFail("not_found")
 		}
