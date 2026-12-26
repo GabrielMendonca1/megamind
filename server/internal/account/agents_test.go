@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,8 +38,6 @@ func agentQuery(client, redirect string) url.Values {
 	return url.Values{"client_id": {client}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {"state +/"}, "scope": {"unknown"},
 		"code_challenge": {challenge}, "code_challenge_method": {"S256"}}
 }
-
-var consentToken = regexp.MustCompile(`name="consent" value="([^"]+)"`)
 
 // asks opens the consent page.
 func (f *fixture) asks(t *testing.T, b *browserTest, prefix string, q url.Values) (page, consent string) {

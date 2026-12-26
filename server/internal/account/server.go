@@ -191,11 +191,7 @@ func (s *Server) writeRequest(ctx context.Context, fn func(*sql.Tx)) {
 			panic(p)
 		}
 	}()
-	tx, err := s.db.BeginTx(ctx, nil)
-	must(err)
-	defer tx.Rollback()
-	fn(tx)
-	must(tx.Commit())
+	s.transact(ctx, fn)
 }
 
 type queryer interface {
@@ -206,8 +202,10 @@ type queryer interface {
 
 // A request either returns normally or aborts with an error. The transaction
 // always rolls back on abort; only successful callbacks commit.
-func (s *Server) write(fn func(*sql.Tx)) {
-	tx, err := s.db.Begin()
+func (s *Server) write(fn func(*sql.Tx)) { s.transact(context.Background(), fn) }
+
+func (s *Server) transact(ctx context.Context, fn func(*sql.Tx)) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	must(err)
 	defer tx.Rollback()
 	fn(tx)

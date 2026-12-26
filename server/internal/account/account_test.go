@@ -179,23 +179,18 @@ func (f *fixture) token(v url.Values) *httptest.ResponseRecorder {
 func authQuery(client, redirect string) url.Values {
 	return url.Values{"client_id": {client}, "redirect_uri": {redirect}, "scope": {"openid"}, "response_type": {"code"}, "state": {"state +/"}, "nonce": {"rp-nonce"}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
 }
+
+var consentToken = regexp.MustCompile(`name="consent" value="([^"]+)"`)
+
 func (f *fixture) authorizes(t *testing.T, b *browserTest, client, redirect string) url.Values {
 	t.Helper()
 	w := f.request(b, "GET", "/authorize?"+authQuery(client, redirect).Encode(), "", "", "")
 	status(t, w, 200)
-	body := w.Body.String()
-	const marker = `name="consent" value="`
-	i := strings.Index(body, marker)
-	if i < 0 {
-		t.Fatalf("missing consent input in %q", body)
+	consent := consentToken.FindStringSubmatch(w.Body.String())
+	if consent == nil {
+		t.Fatalf("missing consent input in %q", w.Body)
 	}
-	rest := body[i+len(marker):]
-	j := strings.IndexByte(rest, '"')
-	if j <= 0 {
-		t.Fatalf("malformed consent input in %q", body)
-	}
-	consent := rest[:j]
-	w = f.request(b, "POST", "/authorize", "", "application/x-www-form-urlencoded", url.Values{"consent": {consent}}.Encode())
+	w = f.request(b, "POST", "/authorize", "", "application/x-www-form-urlencoded", url.Values{"consent": {consent[1]}}.Encode())
 	status(t, w, 303)
 	location, e := url.Parse(w.Header().Get("Location"))
 	if e != nil {
@@ -425,6 +420,25 @@ func TestAppOIDCAndRefreshFamilies(t *testing.T) {
 	status(t, f.api("GET", "/me", access(second), ""), 200)
 	status(t, f.request(b, "POST", "/logout-all", "", "", ""), 303)
 	status(t, f.api("GET", "/me", access(second), ""), 401)
+}
+
+// The address of the app is checked again at each step, whatever was stored.
+func TestAppCodesGoOnlyToTheApp(t *testing.T) {
+	f := newFixture(t)
+	b := f.signIn(t, founderEmail)
+	const evil = "https://evil.example/callback"
+	w := f.request(b, "GET", "/authorize?"+authQuery(appClient, loopback).Encode(), "", "", "")
+	consent := consentToken.FindStringSubmatch(w.Body.String())[1]
+	exec(f.s.db, `UPDATE authorize_consents SET redirect=?`, evil)
+	w = f.request(b, "POST", "/authorize", "", "application/x-www-form-urlencoded", url.Values{"consent": {consent}}.Encode())
+	errorCode(t, w, 400, "invalid_request")
+	v := f.authorizes(t, b, appClient, loopback)
+	exec(f.s.db, `UPDATE auth_codes SET redirect=?`, evil)
+	v.Set("redirect_uri", evil)
+	errorCode(t, f.token(v), 400, "invalid_grant")
+	exec(f.s.db, `UPDATE auth_codes SET redirect=?`, loopback)
+	v.Set("redirect_uri", loopback)
+	status(t, f.token(v), 200)
 }
 
 func TestReadPoolWhileWriterIsBusy(t *testing.T) {

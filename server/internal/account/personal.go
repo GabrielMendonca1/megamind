@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -65,17 +66,9 @@ func (b *personalBus) listen(key string) (chan struct{}, func()) {
 	return ch, func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		list := b.waiters[key]
-		for i, c := range list {
-			if c == ch {
-				list = append(list[:i], list[i+1:]...)
-				break
-			}
-		}
-		if len(list) == 0 {
+		b.waiters[key] = slices.DeleteFunc(b.waiters[key], func(c chan struct{}) bool { return c == ch })
+		if len(b.waiters[key]) == 0 {
 			delete(b.waiters, key)
-		} else {
-			b.waiters[key] = list
 		}
 	}
 }
@@ -143,10 +136,7 @@ func waitParam(r *http.Request) time.Duration {
 	if err != nil || n <= 0 {
 		return 0
 	}
-	if d := time.Duration(n) * time.Second; d < personalWaitMax {
-		return d
-	}
-	return personalWaitMax
+	return min(time.Duration(n)*time.Second, personalWaitMax)
 }
 
 // await blocks until key is woken, the wait ends or the client leaves. The
@@ -260,7 +250,7 @@ func (s *Server) personalExpire(tx *sql.Tx, now int64) {
 }
 
 func (s *Server) personalTake(w http.ResponseWriter, r *http.Request) {
-	p := func() principal { defer admit(s.requestSlots)(); return s.bearer(r) }()
+	p := func() account { defer admit(s.requestSlots)(); return s.bearer(r) }()
 	device := r.PathValue("device")
 	if !personalDeviceID.MatchString(device) {
 		fail(400, "invalid_request", "Invalid device")
@@ -367,7 +357,7 @@ type personalRequest struct {
 
 func (s *Server) personalQueue(w http.ResponseWriter, r *http.Request) {
 	var id string
-	p := func() principal {
+	p := func() account {
 		defer admit(s.requestSlots)()
 		p := s.bearer(r)
 		var in personalRequest
@@ -430,7 +420,7 @@ func (s *Server) personalSend(ctx context.Context, account string, in personalRe
 }
 
 func (s *Server) personalShow(w http.ResponseWriter, r *http.Request) {
-	p := func() principal { defer admit(s.requestSlots)(); return s.bearer(r) }()
+	p := func() account { defer admit(s.requestSlots)(); return s.bearer(r) }()
 	id := r.PathValue("id")
 	if !tokenChars.MatchString(id) {
 		notFound()
@@ -438,7 +428,7 @@ func (s *Server) personalShow(w http.ResponseWriter, r *http.Request) {
 	s.personalAnswer(w, r, p, id, 200)
 }
 
-func (s *Server) personalAnswer(w http.ResponseWriter, r *http.Request, p principal, id string, status int) {
+func (s *Server) personalAnswer(w http.ResponseWriter, r *http.Request, p account, id string, status int) {
 	c := s.personalWait(r.Context(), p.ID, id, waitParam(r))
 	if c.finished() {
 		status = 200

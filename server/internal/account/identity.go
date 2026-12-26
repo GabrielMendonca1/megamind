@@ -31,10 +31,6 @@ type account struct {
 	Email string `json:"email"`
 	Name  string `json:"name"`
 }
-type principal struct {
-	account
-	Client string
-}
 
 func normalize(email string) string {
 	email = strings.ToLower(strings.TrimSpace(email))
@@ -60,12 +56,12 @@ func (s *Server) browser(r *http.Request) (a account) {
 	}
 	return
 }
-func (s *Server) bearer(r *http.Request) (p principal) {
+func (s *Server) bearer(r *http.Request) account {
 	return s.bearerFrom(s.readDB, r)
 }
-func (s *Server) bearerFrom(q queryer, r *http.Request) (p principal) {
+func (s *Server) bearerFrom(q queryer, r *http.Request) (p account) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || !tokenChars.MatchString(token) || !scan(q.QueryRow(`SELECT a.id,a.email,a.name,f.client FROM access_tokens t JOIN families f ON t.family=f.id JOIN accounts a ON a.id=f.account WHERE t.hash=? AND t.expires_at>? AND f.revoked=0 AND f.client=?`, hash(token), s.unix(), appClient), &p.ID, &p.Email, &p.Name, &p.Client) {
+	if !ok || !tokenChars.MatchString(token) || !scan(q.QueryRow(`SELECT a.id,a.email,a.name FROM access_tokens t JOIN families f ON t.family=f.id JOIN accounts a ON a.id=f.account WHERE t.hash=? AND t.expires_at>? AND f.revoked=0 AND f.client=?`, hash(token), s.unix(), appClient), &p.ID, &p.Email, &p.Name) {
 		fail(401, "invalid_token", "A valid site access token is required")
 	}
 	return
@@ -312,19 +308,15 @@ func (s *Server) jwt(typ string, claims any) string {
 	msg := raw64.EncodeToString([]byte(jsonText(head))) + "." + raw64.EncodeToString([]byte(jsonText(claims)))
 	return msg + "." + raw64.EncodeToString(ed25519.Sign(s.key, []byte(msg)))
 }
-func (s *Server) redirectOK(client, redirect string) bool {
-	if client == appClient {
-		if redirect == "megamind://auth/callback" {
-			return true
-		}
-		u, e := url.Parse(redirect)
-		if e != nil {
-			return false
-		}
-		port, err := strconv.Atoi(u.Port())
-		return err == nil && port > 0 && port <= 65535 && redirect == "http://127.0.0.1:"+strconv.Itoa(port)+"/callback"
+
+// appRedirect: mm on this computer, or the app.
+func appRedirect(redirect string) bool {
+	u, err := url.Parse(redirect)
+	if err != nil {
+		return false
 	}
-	return false
+	port, err := strconv.Atoi(u.Port())
+	return redirect == "megamind://auth/callback" || err == nil && port > 0 && port <= 65535 && redirect == "http://127.0.0.1:"+strconv.Itoa(port)+"/callback"
 }
 
 func (s *Server) authorize(c connector) http.HandlerFunc {
@@ -342,8 +334,8 @@ func (s *Server) authorize(c connector) http.HandlerFunc {
 			s.agentAuthorize(w, r, c, q)
 			return
 		}
-		client, redirect, state, nonce, challenge := q.Get("client_id"), q.Get("redirect_uri"), q.Get("state"), q.Get("nonce"), q.Get("code_challenge")
-		if !s.redirectOK(client, redirect) {
+		redirect, state, nonce, challenge := q.Get("redirect_uri"), q.Get("state"), q.Get("nonce"), q.Get("code_challenge")
+		if !appRedirect(redirect) {
 			fail(400, "invalid_request", "Client or redirect is not registered")
 		}
 		if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || !pkceOK(challenge) || state == "" || nonce == "" || len(state) > 512 || len(nonce) > 512 || !strings.Contains(" "+q.Get("scope")+" ", " openid ") {
@@ -359,11 +351,11 @@ func (s *Server) authorize(c connector) http.HandlerFunc {
 		s.write(func(tx *sql.Tx) {
 			s.stillSignedIn(tx, sessionHash, a.ID)
 			exec(tx, `DELETE FROM authorize_consents WHERE expires_at<=?`, s.unix())
-			exec(tx, `INSERT INTO authorize_consents VALUES(?,?,?,?,?,?,?,?,?)`, hash(consent), sessionHash, a.ID, client, redirect, state, nonce, challenge, s.unix()+180)
+			exec(tx, `INSERT INTO authorize_consents VALUES(?,?,?,?,?,?,?,?,?)`, hash(consent), sessionHash, a.ID, appClient, redirect, state, nonce, challenge, s.unix()+180)
 		})
 		render(w, "authorizeConfirm", struct {
 			Email, Client, Redirect, Consent string
-		}{a.Email, client, redirect, consent})
+		}{a.Email, appClient, redirect, consent})
 	}
 }
 
@@ -393,7 +385,7 @@ func (s *Server) authorizeConfirm(c connector) http.HandlerFunc {
 				answer.Set("iss", c.issuer)
 				return
 			}
-			if !s.redirectOK(client, redirect) {
+			if !appRedirect(redirect) {
 				fail(400, "invalid_request", "Client or redirect is not registered")
 			}
 			code := secret(32)
@@ -480,7 +472,7 @@ func (s *Server) token(c connector) http.HandlerFunc {
 				var redirect, challenge, nonce string
 				var exp int64
 				if !scan(tx.QueryRow(`SELECT a.id,a.email,a.name,c.redirect,c.challenge,c.nonce,c.expires_at FROM auth_codes c JOIN accounts a ON a.id=c.account WHERE c.hash=? AND c.client=?`, hash(get("code")), client), &a.ID, &a.Email, &a.Name, &redirect, &challenge, &nonce, &exp) ||
-					exp <= now || get("redirect_uri") != redirect || !s.redirectOK(client, redirect) || subtle.ConstantTimeCompare([]byte(challenge), []byte(pkceOf(get("code_verifier")))) != 1 {
+					exp <= now || get("redirect_uri") != redirect || !appRedirect(redirect) || subtle.ConstantTimeCompare([]byte(challenge), []byte(pkceOf(get("code_verifier")))) != 1 {
 					return
 				}
 				exec(tx, `DELETE FROM auth_codes WHERE hash=?`, hash(get("code")))

@@ -1459,6 +1459,40 @@ func TestAgentPersonalConnector(t *testing.T) {
 	f.tool(t, main, "empresas", nil)
 }
 
+// Between the request and the connection to the Mac or the phone, the agent was
+// disconnected, or its account stopped being the owner's: nothing runs.
+func TestPersonalMachinesCheckAgain(t *testing.T) {
+	f, ana, _ := team(t)
+	mac, commands := machine(t, "owners", []string{"ana@example.com"})
+	wa := remote.TestWhatsApp(t)
+	wa.Target["owners"] = []string{"ana@example.com"}
+	f.with(t, owned{mac: mac, wa: wa.Target})
+	client := f.registerAgent(t, "/pessoal", "Muse", museCallback)
+	status(t, f.agentToken("/pessoal", f.approves(t, ana, "/pessoal", client, museCallback, nil)), 200)
+	g, ok := f.s.liveAgent(count1(f, `SELECT family FROM agent_connections`))
+	if !ok {
+		t.Fatal("not connected")
+	}
+	call := func(when string, refused bool) {
+		t.Helper()
+		for name, args := range map[string]map[string]any{"mac_exec": {"comando": "id"}, "whatsapp_accounts": {}} {
+			if r := f.s.runMachineTool(t.Context(), g, name, args); strings.Contains(r.Text, "não autorizado") != refused {
+				t.Errorf("%s: %s: %+v", when, name, r)
+			}
+		}
+	}
+	call("connected", false)
+	<-commands
+	exec(f.s.db, `UPDATE accounts SET email='new@example.com' WHERE email='ana@example.com'`)
+	call("another address", true)
+	exec(f.s.db, `UPDATE accounts SET email='ana@example.com' WHERE email='new@example.com'`)
+	exec(f.s.db, `UPDATE families SET revoked=1`)
+	call("disconnected", true)
+	if len(commands) != 0 || wa.Prepared.Load() != 1 {
+		t.Fatal("a refused call reached the machine")
+	}
+}
+
 var hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)"`)
 var checkedBox = regexp.MustCompile(`<input type="checkbox" name="([^"]+)" value="([^"]*)" checked`)
 

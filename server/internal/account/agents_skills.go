@@ -118,7 +118,7 @@ const (
 
 // skillOwner is the owner's request for one skill of the company. The owner is
 // known before the body is read: nobody else gets to send megabytes.
-func (s *Server) skillOwner(r *http.Request) (p principal, slug, name string) {
+func (s *Server) skillOwner(r *http.Request) (p account, slug, name string) {
 	defer admit(s.requestSlots)()
 	p, slug, name = s.bearer(r), r.PathValue("company"), r.PathValue("skill")
 	requireMember(s.readDB, slug, p.ID, true)

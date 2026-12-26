@@ -56,31 +56,25 @@ func lastPersonalStatus(tx *sql.Tx, account, session string) string {
 
 // personalReportEvents compares a computer's previous snapshot with the new
 // one. Called inside the report transaction, after the new rows are stored.
-func (s *Server) personalReportEvents(tx *sql.Tx, account, device, label string, before, after map[string]personalSnap, wasOnline bool) bool {
-	changed := false
+func (s *Server) personalReportEvents(tx *sql.Tx, account, device, label string, before, after map[string]personalSnap, wasOnline bool) (changed bool) {
+	event := func(kind, id string, v personalSnap, state string) {
+		s.personalEvent(tx, account, kind, id, device, label, v, state)
+		changed = true
+	}
 	for id, v := range after {
 		old, existed := before[id]
-		switch {
-		case !existed:
-			if last := lastPersonalStatus(tx, account, id); last == "lost" {
-				s.personalEvent(tx, account, "session.status", id, device, label, v, "resumed")
-			} else {
-				s.personalEvent(tx, account, "session.status", id, device, label, v, "opened")
-			}
-			changed = true
-		case !wasOnline && lastPersonalStatus(tx, account, id) == "lost":
-			s.personalEvent(tx, account, "session.status", id, device, label, v, "resumed")
-			changed = true
+		if (!existed || !wasOnline) && lastPersonalStatus(tx, account, id) == "lost" {
+			event("session.status", id, v, "resumed")
+		} else if !existed {
+			event("session.status", id, v, "opened")
 		}
 		if existed && old.busy && !v.busy {
-			s.personalEvent(tx, account, "session.turn_finished", id, device, label, v, "idle")
-			changed = true
+			event("session.turn_finished", id, v, "idle")
 		}
 	}
 	for id, v := range before {
 		if _, ok := after[id]; !ok {
-			s.personalEvent(tx, account, "session.status", id, device, label, v, "closed")
-			changed = true
+			event("session.status", id, v, "closed")
 		}
 	}
 	return changed
