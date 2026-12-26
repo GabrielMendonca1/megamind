@@ -193,10 +193,6 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	if failure != "" {
 		app.Logger().Warn("omni org access: sync failed", "error", failure)
 	}
-	collection, err := app.FindCollectionByNameOrId("mm_org_access")
-	if err != nil {
-		return
-	}
 	loginCounts := map[string]int{}
 	for _, user := range users {
 		loginCounts[strings.ToLower(strings.TrimSpace(user.GetString("github_login")))]++
@@ -204,7 +200,9 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	for _, user := range users {
 		record := omniOrgAccess(app, user.Id)
 		if record == nil {
-			record = core.NewRecord(collection)
+			if record, err = newRecord(app, "mm_org_access"); err != nil {
+				return
+			}
 			record.Set("user", user.Id)
 			record.Set("github_login", user.GetString("github_login"))
 			record.Set("org_role", "unknown")
@@ -266,13 +264,18 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	}
 }
 
-func omniOrgMaintainers(app core.App, repoKeys []string, exclude string) []string {
+// omniOrgMaintainers are the people who may merge in a repository of project.
+func omniOrgMaintainers(app core.App, project string) []string {
+	var repoKeys []string
+	if record, err := app.FindFirstRecordByFilter("mm_projects", "key = {:p}", dbx.Params{"p": project}); err == nil {
+		repoKeys = omniRecordRepos(record)
+	}
 	handles := omniChatHandleIndex(app, omniChatDirectoryUsers(app))
 	result := []string{}
 	records, _ := app.FindAllRecords("mm_org_access")
 	for _, record := range records {
 		id := record.GetString("user")
-		if id == exclude || handles[id] == "" || record.GetDateTime("synced_at").IsZero() {
+		if handles[id] == "" || record.GetDateTime("synced_at").IsZero() {
 			continue
 		}
 		user, err := app.FindRecordById("users", id)
@@ -290,70 +293,4 @@ func omniOrgMaintainers(app core.App, repoKeys []string, exclude string) []strin
 	}
 	sort.Strings(result)
 	return result
-}
-
-func omniAuthorityRepos(app core.App, args map[string]any, agent *core.Record) []string {
-	if repo := strings.TrimSpace(omniArgString(args, "repo")); repo != "" {
-		if !strings.HasPrefix(repo, "github.com/") {
-			repo = "github.com/" + repo
-		}
-		return []string{repo}
-	}
-	project := omniArgString(args, "project_id")
-	if project == "" && agent != nil {
-		project = agent.GetString("project")
-	}
-	record, err := app.FindFirstRecordByFilter("mm_projects", "key = {:p}", dbx.Params{"p": project})
-	if err != nil {
-		return nil
-	}
-	return omniRecordRepos(record)
-}
-
-func omniAuthority(app core.App, user *core.Record, repoKeys []string, action string) (authority, reason string, approvers []string, stale bool) {
-	approvers = []string{}
-	if action == "third_party" || action == "other" {
-		return "required", "esta ação exige aprovação", approvers, false
-	}
-	unknown := func(why string) (string, string, []string, bool) { return "unknown", why, approvers, false }
-	if strings.TrimSpace(env(app, "GITHUB_TOKEN")) == "" {
-		return unknown(omniContextNoToken)
-	}
-	if user == nil || user.GetString("github_login") == "" {
-		return unknown("usuário sem github_login")
-	}
-	record := omniOrgAccess(app, user.Id)
-	if record == nil {
-		return unknown("autoridade ainda não sincronizada")
-	}
-	if !strings.EqualFold(record.GetString("github_login"), user.GetString("github_login")) {
-		return unknown("github_login alterado; sincronização pendente")
-	}
-	if record.GetString("error") != "" {
-		return unknown(record.GetString("error"))
-	}
-	if record.GetDateTime("synced_at").IsZero() {
-		return unknown("autoridade ainda não sincronizada: " + record.GetString("error"))
-	}
-	if len(repoKeys) == 0 {
-		return unknown("repositório-alvo não identificado")
-	}
-	for _, key := range repoKeys {
-		if !omniOrgRepo(app, key) {
-			return unknown("repositório fora da org " + GitHubOrg(app))
-		}
-	}
-	if record.GetString("org_role") == "unknown" {
-		return unknown("papel na org desconhecido")
-	}
-	stale = time.Since(record.GetDateTime("synced_at").Time()) > time.Hour
-	approvers = omniOrgMaintainers(app, repoKeys, user.Id)
-	if record.GetString("org_role") == "owner" {
-		for _, allowed := range []string{"push", "pr", "merge", "deploy", "production", "destructive"} {
-			if action == allowed {
-				return "self", "owner da org " + GitHubOrg(app), approvers, stale
-			}
-		}
-	}
-	return "required", "esta ação exige aprovação", approvers, stale
 }

@@ -172,7 +172,7 @@ func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end s
 		if state == next && before == ended {
 			return nil // the same end, said again
 		}
-		return omniRequestConflict(r, by, "closed", "Request is already "+itemWireState(itemAsk, state)+".")
+		return omniRequestConflict(r, by, "closed", "Request is already "+askWireState(state)+".")
 	}
 	if report && strings.TrimSpace(result) == "" {
 		return omniRequestConflict(r, by, "transition", "Add result: done and failed carry the answer or the reason.")

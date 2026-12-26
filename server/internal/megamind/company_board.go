@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -392,7 +393,7 @@ func boardMessage(tx core.App, post *core.Record, session, owner, text string, e
 }
 
 func boardTitle(post *core.Record) string {
-	return omniTruncateRunes(omniOr(post.GetString("title"), omniMCPTitle(post.GetString("body"))), omniEventTitle)
+	return omniTruncateRunes(cmp.Or(post.GetString("title"), omniMCPTitle(post.GetString("body"))), omniEventTitle)
 }
 
 // --- the life of a task ---
@@ -556,7 +557,7 @@ func boardReopen(tx core.App, r *core.Record, reason string, now time.Time) erro
 	if n, err := done.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	name := omniOr(itemDataString(r, "taken_name"), "The person who had it")
+	name := cmp.Or(itemDataString(r, "taken_name"), "The person who had it")
 	if label := itemDataString(r, "taken_label"); label != "" {
 		name += " / " + label
 	}
@@ -640,7 +641,7 @@ func (v *boardView) name(user, stored string) string {
 		}
 		v.names[user] = name
 	}
-	return omniOr(name, stored)
+	return cmp.Or(name, stored)
 }
 
 func (v *boardView) by(r *core.Record) map[string]any {
@@ -687,7 +688,7 @@ func (v *boardView) post(r *core.Record, replies int) map[string]any {
 		out["attachments"] = files
 	}
 	if r.GetString("kind") == itemNote {
-		out["kind"] = omniOr(itemDataString(r, "note"), "note")
+		out["kind"] = cmp.Or(itemDataString(r, "note"), "note")
 		return out
 	}
 	out["state"] = boardState(r)

@@ -241,11 +241,10 @@ func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, 
 				if err != nil {
 					return err
 				}
-				col, err := tx.FindCollectionByNameOrId("mm_spaces")
+				r, err := newRecord(tx, "mm_spaces")
 				if err != nil {
 					return err
 				}
-				r := core.NewRecord(col)
 				r.Set("project", project.Id)
 				r.Set("owner", s.user.Id)
 				r.Set("members", []string{s.user.Id})
@@ -331,7 +330,7 @@ func spaceMutationForSession(action, sessionID string) func(*core.RequestEvent, 
 			return tx.Save(r)
 		})
 		if err != nil {
-			return companyWriteFailure(e, err)
+			return omniDBError(e, err)
 		}
 		return e.JSON(200, map[string]string{"id": id})
 	}

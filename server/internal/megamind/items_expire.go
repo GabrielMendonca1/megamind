@@ -87,7 +87,7 @@ func omniRehome(app core.App, owner string, now time.Time) {
 		}
 		title := r.Title
 		if err := app.RunInTransaction(func(tx core.App) error {
-			_, _, err := directoryQueueInboxOpenFor(tx, dead.GetString("owner"), dead.GetString("project"), omniSpawnTitleText(title), r.ID, now)
+			_, _, err := directoryQueueInboxOpenFor(tx, dead.GetString("owner"), dead.GetString("project"), omniSpawnTitle(title), r.ID, now)
 			return err
 		}); err != nil {
 			app.Logger().Warn("megamind rehome open failed", "item", r.ID, "error", err)

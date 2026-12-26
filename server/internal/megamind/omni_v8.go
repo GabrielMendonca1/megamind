@@ -1,8 +1,6 @@
 package megamind
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -40,9 +38,7 @@ const omniImplicitProject = "mcp"
 // omniImplicitSessionID is stable per device: a client that never calls
 // hello still has one caller identity for sends, asks and its inbox.
 func omniImplicitSessionID(device string) string {
-	sum := sha256.Sum256([]byte("megamind-mcp-implicit:" + device))
-	h := hex.EncodeToString(sum[:16])
-	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
+	return hashUUID("megamind-mcp-implicit:" + device)
 }
 
 // omniCallerSession returns the session_id the caller passed, or the
@@ -61,9 +57,7 @@ func omniCallerSession(s omniScope, a map[string]any) (string, *omniFailure) {
 // presence of its own. Like the implicit session it is never listed,
 // addressed or routed to; it is never the desktop (the person typing).
 func omniPersonalSessionID(device string) string {
-	sum := sha256.Sum256([]byte("megamind-mcp-personal:" + device))
-	h := hex.EncodeToString(sum[:16])
-	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
+	return hashUUID("megamind-mcp-personal:" + device)
 }
 
 // omniEnsureImplicit creates or refreshes an implicit caller row (harness
@@ -72,11 +66,9 @@ func omniEnsureImplicit(s omniScope, id, label, client, folder string) (string, 
 	now := time.Now()
 	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
 	if err != nil {
-		col, err := s.app.FindCollectionByNameOrId("mm_agents")
-		if err != nil {
+		if agent, err = newRecord(s.app, "mm_agents"); err != nil {
 			return "", omniFail("upstream_unavailable")
 		}
-		agent = core.NewRecord(col)
 		agent.Set("session_id", id)
 		agent.Set("registered_at", now)
 		agent.Set("status_since", now)
@@ -114,8 +106,12 @@ func omniImplicit(r *core.Record) bool {
 // the same caller, tool and arguments inside one 60-second window share it.
 func omniDerivedRequestID(device, tool string, a map[string]any, now time.Time) string {
 	canonical, _ := json.Marshal(a) // map keys are sorted by encoding/json
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s", device, tool, now.Unix()/60, canonical)))
-	h := hex.EncodeToString(sum[:16])
+	return hashUUID(fmt.Sprintf("%s|%s|%d|%s", device, tool, now.Unix()/60, canonical))
+}
+
+// hashUUID is the UUID that s always gives.
+func hashUUID(s string) string {
+	h := omniHash(s)
 	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
 
@@ -182,10 +178,6 @@ var omniDefaultHints = map[string]string{
 
 // --- waiting (await and wait_s) ---
 
-// Waiters wait for any new row of the events table (events.go) and re-check
-// on a short tick, so a missed wake only costs latency.
-func omniWakeChan(app core.App) <-chan struct{} { return eventsChanged(app) }
-
 func omniWakeBind(app core.App) {
 	// Commands still live in their own collection; their writes wake the
 	// waiters like an events row would.
@@ -248,7 +240,7 @@ func (s omniScope) waitUntil(seconds int, check func() bool) bool {
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	// Take the wake channel before probing: a write that lands after the probe
 	// read its rows still closes this channel.
-	wake := omniWakeChan(s.app)
+	wake := eventsChanged(s.app)
 	// The immediate probe is needed for every call, even if the hold is refused.
 	if check() {
 		return true
@@ -262,12 +254,6 @@ func (s omniScope) waitUntil(seconds int, check func() bool) bool {
 	}
 	defer release()
 	return omniWaitWake(s.app, wake, time.Now().Add(omniIdlePollStep), deadline, s.done, check)
-}
-
-// omniWaitBetweenProbes waits for check to pass, probing after wakes and at
-// next (then every omniIdlePollStep) until the deadline.
-func omniWaitBetweenProbes(app core.App, next, deadline time.Time, done <-chan struct{}, check func() bool) bool {
-	return omniWaitWake(app, omniWakeChan(app), next, deadline, done, check)
 }
 
 // omniWaitWake probes soon after a wake (omniWakeDebounce) instead of on a
@@ -300,7 +286,7 @@ func omniWaitWake(app core.App, wake <-chan struct{}, next, deadline time.Time, 
 			timer.Stop()
 			return false
 		}
-		wake = omniWakeChan(app)
+		wake = eventsChanged(app)
 		if check() {
 			return true
 		}

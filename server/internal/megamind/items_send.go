@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -63,7 +64,7 @@ func itemCreated(app core.App, r *core.Record, now time.Time) error {
 	}
 	data := map[string]any{"kind": "direct", "id": r.Id, "from_id": r.GetString("from_person"), "from_name": itemDataString(r, "from_name"),
 		"from_session": omniVisibleSession(app, r.GetString("from_session")), "from_label": omniTruncateRunes(itemDataString(r, "from_label"), omniEventTitle),
-		"room": firstNonEmpty(itemDataString(r, "room_id"), r.GetString("project")), "from_self": r.GetString("from_person") == recipient}
+		"room": cmp.Or(itemDataString(r, "room_id"), r.GetString("project")), "from_self": r.GetString("from_person") == recipient}
 	if r.GetString("kind") == itemAsk {
 		data["kind"] = "request"
 	}
@@ -487,7 +488,7 @@ func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any
 	kind, value := itemAddress(r)
 	item := omniWithSender(map[string]any{
 		"id": r.Id, "request_id": itemRequestID(r), "title": r.GetString("title"), "body": r.GetString("body"),
-		"status": itemWireState(itemAsk, r.GetString("state")), "result": result, "project_id": r.GetString("project"),
+		"status": askWireState(r.GetString("state")), "result": result, "project_id": r.GetString("project"),
 		"from_session": omniVisibleRequestSession(app, r.GetString("from_session"), viewer), "from_device": r.GetString("from_device"),
 		"from_owner": r.GetString("from_person"), "from_owner_name": itemDataString(r, "from_name"),
 		"from_label": itemDataString(r, "from_label"),
@@ -514,18 +515,6 @@ func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any
 		item["from_role"] = role
 	}
 	return omniDirectAttachmentItems(item, r)
-}
-
-// omniRelatedRequest reports whether the principal is part of the referenced
-// request (creator or addressee).
-func omniRelatedRequest(s omniScope, agent *core.Record, id string) bool {
-	request, err := itemFindKind(s.app, id, itemAsk)
-	if err != nil {
-		return false
-	}
-	session := agent.GetString("session_id")
-	return request.GetString("from_session") == session ||
-		omniItemAddressed(request, session, s.device.Id, s.user.Id, agent.GetString("project"))
 }
 
 // omniReplyMayAnswer: a threaded reply completes the request only when the

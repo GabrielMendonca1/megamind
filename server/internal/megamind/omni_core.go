@@ -175,7 +175,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	result := map[string]any{"people": people}
 	if project != "" {
 		result["org"] = GitHubOrg(s.app)
-		result["maintainers"] = omniOrgMaintainers(s.app, omniAuthorityRepos(s.app, args, nil), "")
+		result["maintainers"] = omniOrgMaintainers(s.app, project)
 		if access := orgAccess[s.user.Id]; access != nil && access.GetString("error") != "" {
 			result["org_sync_error"] = access.GetString("error")
 		}

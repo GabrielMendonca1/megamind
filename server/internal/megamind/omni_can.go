@@ -16,8 +16,7 @@ import (
 //     person gave it (scopes only narrow); a device credential acts as its
 //     owner unless the device was opted out (mm_devices.operator_off).
 //
-// It returns nil when allowed. The failure codes are the v8 codes; the legacy
-// tool names map them back to forbidden (omniLegacyCode).
+// It returns nil when allowed.
 func omniCan(s omniScope, scope string, target *core.Record) *omniFailure {
 	f, err := omniCanChecked(s, scope, target)
 	if err != nil {
@@ -73,17 +72,6 @@ func omniCanForClient(s omniScope, scope string, target *core.Record, clientID f
 
 // omniCanControl is omniCan as a boolean, for listing decisions.
 func omniCanControl(s omniScope, scope string) bool { return omniCan(s, scope, nil) == nil }
-
-var omniV8LegacyCodes = map[string]string{
-	"not_your_session":    "forbidden",
-	"unknown_session":     "forbidden",
-	"no_desktop_online":   "forbidden",
-	"harness_unsupported": "forbidden",
-	"scope_missing":       "forbidden",
-	"area_claimed":        "conflict",
-	"claim_stale":         "conflict",
-	"unknown_tool":        "invalid_request",
-}
 
 // PUT /devices/{id}/operator {"enabled": bool} — the owner's per-device
 // opt-out of session control through that device credential. Browser login

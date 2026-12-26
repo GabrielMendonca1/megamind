@@ -53,7 +53,7 @@ func boardListRoute(e *core.RequestEvent) error {
 	}
 	items, next, err := boardList(e.App, user.Id, project, q.Get("state"), q.Get("cursor"), limit)
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	var cursor any
 	if next != "" {
@@ -122,7 +122,7 @@ func boardSendRoute(e *core.RequestEvent, user, device *core.Record, raw []byte,
 		return nil
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(http.StatusOK, out)
 }

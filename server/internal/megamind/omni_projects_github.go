@@ -369,11 +369,10 @@ func projectCreate(tx core.App, r githubRepo, actor, source, key string) (string
 	if err != nil {
 		return "", err
 	}
-	col, err := tx.FindCollectionByNameOrId("mm_projects")
+	row, err := newRecord(tx, "mm_projects")
 	if err != nil {
 		return "", err
 	}
-	row := core.NewRecord(col)
 	row.Set("key", project)
 	row.Set("title", r.Name)
 	row.Set("status", "active")
@@ -640,7 +639,7 @@ func (p *companyProjects) webhook(e *core.RequestEvent) error {
 	ctx, cancel := context.WithTimeout(e.Request.Context(), 45*time.Second)
 	defer cancel()
 	if err := p.sync(ctx, e.App, func(core.App) (projectsApp, error) { return c, nil }); err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	p.webhookMu.Lock()
 	if p.webhookSeen == nil {
@@ -686,17 +685,17 @@ func (p *companyProjects) add(e *core.RequestEvent) error {
 	// Reject known duplicates before any network request, including while the
 	// installation is out of service. Check again in the write transaction.
 	if err := projectCheckRepoKey(e.App, key); err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	c, err := activeProjectsApp(e.App)
 	var match *githubRepo
 	if c.org != "" && strings.EqualFold(c.org, owner) {
 		if err != nil {
-			return companyWriteFailure(e, err)
+			return omniDBError(e, err)
 		}
 		repos, err := c.inventory(ctx)
 		if err != nil {
-			return companyWriteFailure(e, err)
+			return omniDBError(e, err)
 		}
 		for _, r := range repos {
 			if r.url() == repoURL {
@@ -707,11 +706,11 @@ func (p *companyProjects) add(e *core.RequestEvent) error {
 	} else if err != nil {
 		var f *omniFailure
 		if !errors.As(err, &f) || (f.Code != githubNotConnected && f.Code != githubTokenExpired) {
-			return companyWriteFailure(e, err)
+			return omniDBError(e, err)
 		}
 	}
 	err = e.App.RunInTransaction(func(tx core.App) error {
-		if f := companyMemberActive(tx, user.Id); f != nil {
+		if f := memberCheck(tx, user.Id); f != nil {
 			return f
 		}
 		if err := projectCheckRepoKey(tx, key); err != nil {
@@ -736,7 +735,7 @@ func (p *companyProjects) add(e *core.RequestEvent) error {
 		return projectRefreshProjection(tx, id)
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, map[string]string{"id": id})
 }
@@ -786,7 +785,7 @@ func projectStatus(e *core.RequestEvent) error {
 		return omniWriteError(e, f)
 	}
 	if _, err := activeProjectsApp(e.App); err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, map[string]string{"status": "ok"})
 }
@@ -817,7 +816,7 @@ func projectDelete(e *core.RequestEvent) error {
 		return tx.Delete(row)
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, map[string]any{"ok": true})
 }
@@ -861,7 +860,7 @@ func projectHide(e *core.RequestEvent) error {
 		return nil
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, map[string]any{"id": id, "hidden": hidden})
 }

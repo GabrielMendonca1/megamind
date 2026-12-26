@@ -68,7 +68,7 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 		}
 		args["body"] = omniChatPlaceholderBody(names)
 	}
-	if !omniValidateArgs("send", args) {
+	if omniCheckArgs("send", args) != nil {
 		return omniError(e, "invalid_request")
 	}
 	out, f := deviceWork(omniScope{app: e.App, user: user, device: device}, func(work omniScope) (any, *omniFailure) { return omniToolSendFiles(work, args, attachments) })

@@ -210,11 +210,9 @@ func (d *omniDevices) start(e *core.RequestEvent) error {
 				return omniFail("conflict")
 			}
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_device_enrollments")
-		if err != nil {
+		if enrollment, err = newRecord(tx, "mm_device_enrollments"); err != nil {
 			return err
 		}
-		enrollment = core.NewRecord(col)
 		enrollment.Set("credential_hash", input.CredentialHash)
 		enrollment.Set("code_hash", omniHash(code))
 		enrollment.Set("label", input.Label)
@@ -322,11 +320,10 @@ func enrollmentStep(e *core.RequestEvent, user *core.Record, action, code string
 			r.Set("status", "denied")
 			response = map[string]any{"status": "denied"}
 		} else {
-			col, err := tx.FindCollectionByNameOrId("mm_devices")
+			device, err := newRecord(tx, "mm_devices")
 			if err != nil {
 				return err
 			}
-			device := core.NewRecord(col)
 			device.Set("owner", user.Id)
 			device.Set("label", r.GetString("label"))
 			device.Set("credential_hash", r.GetString("credential_hash"))

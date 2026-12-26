@@ -71,7 +71,7 @@ func directoryLatestDesktop(app core.App, owner, device string, now time.Time) *
 // Return handled when the recipient has a v2 desktop, even if its prefs or
 // backoff prevent queueing. Never substitute a path-bearing command for it.
 func directoryQueueInboxOpen(tx core.App, item *core.Record, now time.Time) (id string, handled bool, err error) {
-	return directoryQueueInboxOpenFor(tx, item.GetString("to_person"), item.GetString("project"), omniSpawnTitle(item), item.Id, now)
+	return directoryQueueInboxOpenFor(tx, item.GetString("to_person"), item.GetString("project"), omniSpawnTitle(item.GetString("title")), item.Id, now)
 }
 
 // directoryQueueInboxOpenFor asks one of owner's desktops to open a session in
@@ -131,7 +131,7 @@ func directoryQueueInboxOpenFor(tx core.App, owner, project, title, itemID strin
 		if blocked != 0 {
 			continue
 		}
-		cmd, err := omniOperatorNew(tx, omniCommands)
+		cmd, err := newRecord(tx, omniCommands)
 		if err != nil {
 			return "", true, err
 		}

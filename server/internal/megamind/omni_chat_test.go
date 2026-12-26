@@ -3,13 +3,8 @@
 package megamind_test
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -72,74 +67,6 @@ func TestOmniChatRateLimit(t *testing.T) {
 		"session_id": sessionOne, "to": "#omni", "body": "uma a mais", "request_id": omniUUIDn(200)}))
 	// The web surface shares the per-author window.
 	omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{"channel": "omni", "body": "pelo site"}), 429)
-}
-
-// omniRealtime opens a PB realtime connection for a user token and subscribes
-// it to mm_chat_messages, the way the desktop app reads the chat.
-func omniRealtime(t *testing.T, a *omniTestAPI, token string) *syncRecorder {
-	t.Helper()
-	return omniRealtimeSubscriptions(t, a, token, "mm_chat_messages")
-}
-
-func omniRealtimeSubscriptions(t *testing.T, a *omniTestAPI, token string, subscriptions ...string) *syncRecorder {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest("GET", "https://mainframe.example/api/realtime", nil).WithContext(ctx)
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Authorization", "Bearer "+token)
-	recorder := &syncRecorder{header: http.Header{}}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.mux.ServeHTTP(recorder, req)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	var clientID string
-	require.Eventually(t, func() bool {
-		for _, event := range omniRealtimeData(t, recorder) {
-			if id, ok := event["clientId"].(string); ok {
-				clientID = id
-				return true
-			}
-		}
-		return false
-	}, 3*time.Second, 10*time.Millisecond, "realtime never sent PB_CONNECT")
-	require.Equal(t, 204, a.request("POST", "/api/realtime", token, map[string]any{
-		"clientId": clientID, "subscriptions": subscriptions}).Code)
-	return recorder
-}
-
-func omniRealtimeData(t *testing.T, r *syncRecorder) []map[string]any {
-	t.Helper()
-	events := []map[string]any{}
-	for _, line := range strings.Split(r.body(), "\n") {
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		var event map[string]any
-		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data:")), &event) == nil {
-			events = append(events, event)
-		}
-	}
-	return events
-}
-
-// omniRealtimeChannels returns the channels of the chat records delivered to a
-// realtime subscriber so far.
-func omniRealtimeChannels(t *testing.T, r *syncRecorder) []string {
-	t.Helper()
-	channels := []string{}
-	for _, event := range omniRealtimeData(t, r) {
-		record, ok := event["record"].(map[string]any)
-		if !ok {
-			continue
-		}
-		channels = append(channels, record["channel"].(string))
-	}
-	return channels
 }
 
 // TestOmniChatBrowserSurface covers what a human in the desktop app uses: the

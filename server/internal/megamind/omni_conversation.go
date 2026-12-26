@@ -407,7 +407,7 @@ func omniReadSessionThread(s omniScope, self, other string, limit int, since str
 		if r.GetString("kind") == itemAsk {
 			item["kind"] = "ask"
 			item["from"] = omniFrom("agent", omniHandleOfSession(s.app, r.GetString("from_session")), itemDataString(r, "from_label"), r.GetString("from_session"))
-			item["ask"] = map[string]any{"title": r.GetString("title"), "status": itemWireState(itemAsk, r.GetString("state"))}
+			item["ask"] = map[string]any{"title": r.GetString("title"), "status": askWireState(r.GetString("state"))}
 		}
 		omniWithSender(item, r.GetString("from_person"), r.GetString("via"))
 		if value == self {

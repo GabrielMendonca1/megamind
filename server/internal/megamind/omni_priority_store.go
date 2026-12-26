@@ -108,13 +108,12 @@ func omniSavePriorityContext(app core.App, id string, result omniProjectContext,
 		if len(events) == 0 {
 			return nil
 		}
-		c, err := tx.FindCollectionByNameOrId("mm_priority_events")
-		if err != nil {
-			return err
-		}
 		for _, e := range events {
 			e.Project = p.GetString("key")
-			r := core.NewRecord(c)
+			r, err := newRecord(tx, "mm_priority_events")
+			if err != nil {
+				return err
+			}
 			raw, err := json.Marshal(e)
 			if err != nil {
 				return err
@@ -135,14 +134,4 @@ func omniSavePriorityContext(app core.App, id string, result omniProjectContext,
 		}
 		return nil
 	})
-}
-
-type omniPriorityProject struct {
-	omniPriority
-	ProjectID    string              `json:"project_id"`
-	Name         string              `json:"name"`
-	RepoKey      string              `json:"repo_key"`
-	SyncedAt     *string             `json:"synced_at"`
-	Hours7dTotal float64             `json:"hours_7d_total"`
-	RecentEvents []omniPriorityEvent `json:"recent_events"`
 }

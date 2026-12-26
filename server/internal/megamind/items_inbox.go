@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -325,7 +326,7 @@ func inboxMessage(app core.App, r *core.Record, session, owner string) map[strin
 		from = ""
 	}
 	item := omniWithSender(map[string]any{"id": r.Id, "kind": "message",
-		"from": omniFrom(omniOr(itemDataString(r, "author_kind"), "agent"), omniHandleOfSession(app, r.GetString("from_session")), itemDataString(r, "from_label"), from, r.GetString("project")),
+		"from": omniFrom(cmp.Or(itemDataString(r, "author_kind"), "agent"), omniHandleOfSession(app, r.GetString("from_session")), itemDataString(r, "from_label"), from, r.GetString("project")),
 		"to":   session, "body": r.GetString("body"), "created_at": omniStamp(r.GetDateTime("created").Time()), "reply_ref": "direct:" + r.Id},
 		r.GetString("from_person"), r.GetString("via"))
 	return omniDirectAttachmentItems(item, r)
@@ -335,7 +336,7 @@ func inboxAsk(app core.App, r *core.Record, session, owner string) map[string]an
 	item := omniWithSender(map[string]any{"id": r.Id, "kind": "ask",
 		"from": omniFrom("agent", omniHandleOfSession(app, r.GetString("from_session")), itemDataString(r, "from_label"), omniVisibleRequestSession(app, r.GetString("from_session"), owner)),
 		"to":   session, "body": r.GetString("body"), "created_at": omniStamp(r.GetDateTime("created").Time()),
-		"ask":       map[string]any{"title": r.GetString("title"), "status": itemWireState(itemAsk, r.GetString("state"))},
+		"ask":       map[string]any{"title": r.GetString("title"), "status": askWireState(r.GetString("state"))},
 		"reply_ref": "request:" + r.Id, "expires_at": omniStamp(r.GetDateTime("expires_at").Time())},
 		r.GetString("from_person"), r.GetString("via"))
 	if kindIsPerson(r) {
@@ -374,7 +375,7 @@ func inboxAnswer(app core.App, ask, answer *core.Record, session, owner string) 
 	}
 	item := map[string]any{"id": ask.Id, "kind": "reply", "from": from, "to": session, "body": ask.GetString("result"),
 		"created_at": omniStamp(answer.GetDateTime("created").Time()),
-		"ask":        map[string]any{"title": ask.GetString("title"), "status": itemWireState(itemAsk, ask.GetString("state"))},
+		"ask":        map[string]any{"title": ask.GetString("title"), "status": askWireState(ask.GetString("state"))},
 		"reply_ref":  "request:" + ask.Id, "expires_at": omniStamp(ask.GetDateTime("expires_at").Time())}
 	omniWithSelf(item, updater, owner)
 	omniWithSender(item, updater, itemDataString(ask, "reply_from_via"))

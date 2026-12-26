@@ -23,13 +23,11 @@ const (
 	omniIdleWindow   = 10 * time.Minute  // a session that declared itself idle but is still wakeable
 	omniRecentWindow = time.Hour         // agents older than this vanish from list_agents
 	omniMessageTTL   = 7 * 24 * time.Hour
-	omniApprovalTTL  = 24 * time.Hour
 	omniRequestTTL   = 24 * time.Hour // default when ttl_hours is omitted
 	omniQueueLimit   = 100            // undelivered messages per destination
 	// Quantity caps, all answered with rate_limited: a misbehaving (or stolen)
 	// device cannot fill the collections with records nobody asked for.
 	omniOpenRequestLimit  = 100 // open requests (sent/accepted/in_progress) per destination
-	omniPendingApprovals  = 50  // pending approvals per session
 	omniHandoffsPerDay    = 200 // handoffs per session per rolling day
 	omniMCPRequestsPerMin = 120 // MCP calls per device per minute
 	omniInboxPageSize     = 50
@@ -459,11 +457,9 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	}
 
 	if err != nil {
-		col, err := s.app.FindCollectionByNameOrId("mm_agents")
-		if err != nil {
+		if agent, err = newRecord(s.app, "mm_agents"); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
-		agent = core.NewRecord(col)
 		agent.Set("session_id", sessionID)
 		agent.Set("registered_at", now)
 		agent.Set("status_since", now)

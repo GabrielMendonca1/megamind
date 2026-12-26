@@ -15,7 +15,7 @@ import (
 
 const omniCommands = "mm_device_commands"
 
-var omniOperatorTools = map[string]string{"attachment_upload": "attach", "session_open": "open", "session_close": "close", "session_transcript": "read", "operator_command_status": ""}
+var omniOperatorTools = map[string]string{"attachment_upload": "attach", "session_open": "open", "session_close": "close", "session_transcript": "read"}
 var omniCommandScope = map[string]string{"open": "open", "close": "close", "transcript": "read"}
 
 func omniOperatorSession(s omniScope, id string) *core.Record {
@@ -63,9 +63,6 @@ func omniOperatorDesktop(s omniScope, id, project string, worktree bool, now tim
 func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *omniFailure) {
 	if f := omniCan(s, omniOperatorTools[name], nil); f != nil {
 		return nil, f
-	}
-	if name == "operator_command_status" {
-		return omniOperatorStatus(s, omniArgString(args, "command_id"))
 	}
 	now := time.Now()
 	session, device := omniArgString(args, "session_id"), omniArgString(args, "device")
@@ -162,7 +159,7 @@ func omniOperatorCommand(s omniScope, name string, args map[string]any) (any, *o
 				commandArgs["limit"] = omniArgInt(args, "limit", 200)
 			}
 		}
-		r, err := omniOperatorNew(tx, omniCommands)
+		r, err := newRecord(tx, omniCommands)
 		if err != nil {
 			return err
 		}
@@ -432,21 +429,6 @@ func omniReadCommand(s omniScope, id string) (view omniCommandView, kind string,
 		return nil
 	})
 	return view, kind, err
-}
-
-func omniOperatorStatus(s omniScope, id string) (any, *omniFailure) {
-	view, _, err := omniReadCommand(s, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, omniFail("forbidden")
-	}
-	if err != nil {
-		return nil, omniCommandError(err)
-	}
-	out := map[string]any{"status": view.status}
-	if len(view.result) > 0 {
-		out["result"] = view.result
-	}
-	return out, nil
 }
 
 func omniDeviceCommands(e *core.RequestEvent) error {

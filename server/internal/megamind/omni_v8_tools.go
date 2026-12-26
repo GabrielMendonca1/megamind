@@ -108,8 +108,6 @@ func omniV8RequestFrom(r *core.Record) string {
 	return name
 }
 
-var omniTerminalRequest = []string{"done", "failed", "cancelled", "declined", "expired"}
-
 // ---------------------------------------------------------------- status
 
 func omniV8Status(s omniScope, a map[string]any) (any, *omniFailure) {
@@ -202,7 +200,7 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 		return nil, omniFail("upstream_unavailable")
 	}
 	for _, r := range open {
-		item := map[string]any{"id": r.Id, "from": omniV8RequestFrom(r), "title": r.GetString("title"), "state": itemWireState(itemAsk, r.GetString("state")), "at": omniV8Ago(r.GetDateTime("created").Time(), now)}
+		item := map[string]any{"id": r.Id, "from": omniV8RequestFrom(r), "title": r.GetString("title"), "state": askWireState(r.GetString("state")), "at": omniV8Ago(r.GetDateTime("created").Time(), now)}
 		if p := r.GetString("project"); p != "" {
 			item["project"] = p
 		}
@@ -218,7 +216,7 @@ func omniV8StatusMe(s omniScope, sessionID string, detailed bool) (map[string]an
 		if r.GetString("place") == boardPlace && !boardSees(s.app, r, s.user.Id) {
 			continue
 		}
-		item := map[string]any{"id": r.Id, "to": omniV8RequestTo(s.app, r), "title": r.GetString("title"), "state": itemWireState(itemAsk, r.GetString("state"))}
+		item := map[string]any{"id": r.Id, "to": omniV8RequestTo(s.app, r), "title": r.GetString("title"), "state": askWireState(r.GetString("state"))}
 		if res := r.GetString("result"); res != "" {
 			item["result"] = omniV8Trunc(res, 200)
 		}
@@ -705,7 +703,7 @@ func omniV8DelegateFollow(s omniScope, a map[string]any, payload any) any {
 }
 
 func omniV8RequestState(app core.App, r *core.Record, viewer string) map[string]any {
-	out := map[string]any{"id": r.Id, "state": itemWireState(itemAsk, r.GetString("state")), "to": omniV8RequestTo(app, r), "title": r.GetString("title")}
+	out := map[string]any{"id": r.Id, "state": askWireState(r.GetString("state")), "to": omniV8RequestTo(app, r), "title": r.GetString("title")}
 	if res := r.GetString("result"); res != "" {
 		out["result"] = res
 	}
@@ -1206,8 +1204,6 @@ func omniV8SessionStop(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	return map[string]any{"closed": true, "command_id": out.(map[string]any)["command_id"], "session": omniRef(agent.GetString("session_id"))}, nil
 }
-
-// ---------------------------------------------------------------- handoff
 
 // ----------------------------------------------------------------- search
 

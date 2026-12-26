@@ -74,17 +74,15 @@ func omniEnsurePrivateRoom(tx core.App, key, email string) error {
 	if err != nil {
 		return errors.New("no user with that email")
 	}
-	col, err := tx.FindCollectionByNameOrId("mm_projects")
-	if err != nil {
-		return err
-	}
 	r, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": key})
 	if err == nil {
 		if r.GetString("private_owner") != user.Id {
 			return errors.New("room exists and is not this user's private room")
 		}
 	} else {
-		r = core.NewRecord(col)
+		if r, err = newRecord(tx, "mm_projects"); err != nil {
+			return err
+		}
 		r.Set("key", key)
 	}
 	r.Set("title", "Megamind smoke (private)")

@@ -169,27 +169,6 @@ func TestOmniV8StatusCallerSession(t *testing.T) {
 	require.Equal(t, id[:8], implicit["session"])
 }
 
-// startHeldV8 runs a held MCP call while the test drives its desktop or inbox side.
-func (a *omniTestAPI) startHeldV8(t *testing.T, token string, params map[string]any) (*httptest.ResponseRecorder, <-chan struct{}) {
-	t.Helper()
-	raw, err := json.Marshal(omniRPCBody("tools/call", params))
-	require.NoError(t, err)
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(raw))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.mux.ServeHTTP(rec, req)
-	}()
-	t.Cleanup(func() { <-done })
-
-	return rec, done
-}
-
 func TestOmniV8SessionStartLegacyDesktop(t *testing.T) {
 	omniProjectsFile(t, omniProjectsSample)
 	a := newOmniTestAPI(t)

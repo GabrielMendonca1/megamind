@@ -56,13 +56,6 @@ func TestOmniOperatorDeviceRevokesOwnGrantWithDirectory(t *testing.T) {
 	require.Equal(t, 403, a.request("DELETE", path, a.token, nil).Code)
 }
 
-func (a *omniTestAPI) appRecordDeviceForOperator(t *testing.T, id string) string {
-	t.Helper()
-	r, err := a.app.FindRecordById("mm_device_commands", id)
-	require.NoError(t, err)
-	return r.GetString("device")
-}
-
 func TestOmniOperatorUploadRejectsSecretsAndDiscardsStage(t *testing.T) {
 	a := newOmniTestAPI(t)
 	client, approve, _ := operatorConsent(t, a)

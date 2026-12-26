@@ -59,8 +59,7 @@ type omniFailure struct {
 	// explains operator-facing failures such as a rejected projects.json or the
 	// candidate sessions of an ambiguous v6 address.
 	Detail any `json:"detail,omitempty"`
-	// v8 guidance (only the v8 tool names serialize these at top level; the
-	// legacy names carry them inside detail, see omniLegacyCode).
+	// Guidance to correct the call.
 	Field      string `json:"field,omitempty"`
 	Expected   string `json:"expected,omitempty"`
 	Hint       string `json:"hint,omitempty"`
@@ -374,12 +373,8 @@ var (
 	omniArgLimit    = omniInt(1, 100)
 	omniArgUUID     = omniMatch(omniUUID)
 	omniArgRecordID = omniMatch(omniRecordID)
-	omniArgAddress  = omniOneOf(omniArgUUID, omniMatch(omniDeviceAddress), omniMatch(omniActorAddress))
 	omniArgBody     = omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL))
 	omniArgResult   = omniAll(omniText(0, omniMessageBodyLimit), omniStringIs(omniNoNUL))
-	// Chat addressing: the group channel, a person handle or an actor address.
-	omniArgChatTo      = omniOneOf(omniMatch(omniChatHandlePattern), omniMatch(omniActorAddress)) // a slug is a handle too
-	omniArgChatChannel = omniMatch(omniChatHandlePattern)
 	// chat_read cursor: the id of a message already read or an RFC3339 instant.
 	omniArgChatSince = omniOneOf(omniArgRecordID, omniStringIs(func(s string) bool {
 		_, err := time.Parse(time.RFC3339, s)
@@ -465,10 +460,6 @@ var omniInternalArgs = map[string]omniTool{
 		{"session_id", true, omniArgUUID, "string"}, {"kinds", false, omniArgReadKinds, "array"}, {"with", false, omniArgAddress6, "string"},
 		{"cursor", false, omniArgCursor, "string"}, {"since", false, omniArgChatSince, "string"}, {"limit", false, omniArgLimit, "integer"}}},
 }
-
-// omniValidateArgs reports whether a runtime tool or internal call has
-// exactly its known arguments, each valid.
-func omniValidateArgs(name string, a map[string]any) bool { return omniCheckArgs(name, a) == nil }
 
 // omniCheckArgs is omniValidateArgs naming the failing field and the shape it
 // accepts, so the caller can correct one argument instead of guessing.

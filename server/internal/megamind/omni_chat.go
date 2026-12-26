@@ -23,7 +23,6 @@ const (
 	omniChatTTL         = 90 * 24 * time.Hour // messages are pruned by the expiry cron
 	omniChatPostsPerMin = 30                  // posts per author per minute
 	omniChatExplicitMax = 5
-	omniChatDigestMax   = 50
 	omniChatWakeQueue   = 100 // unacked wakes per session (beyond it nobody is woken)
 	omniChatReadDefault = 30  // chat_read page size
 	omniChatDirectory   = 200 // users scanned for handle resolution / chat_members
@@ -301,10 +300,6 @@ func omniChatTarget(app core.App, self *core.Record, to, input string, allowSelf
 	}
 	return omniChatDM(self.Id, partner.Id), partner, nil
 }
-
-// --- MCP tools ---------------------------------------------------------
-
-// --- agent inbox -------------------------------------------------------
 
 // --- web route ---------------------------------------------------------
 

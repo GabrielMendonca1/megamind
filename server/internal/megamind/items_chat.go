@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"slices"
@@ -488,7 +489,7 @@ func omniChatEvents(app core.App, message *core.Record, recipients []*core.Recor
 		if _, _, ok := omniChatMembers(place); ok {
 			kind = "direct"
 		}
-		data := map[string]any{"kind": kind, "id": message.Id, "room": firstNonEmpty(itemDataString(message, "room_id"), message.GetString("project")), "from_self": false}
+		data := map[string]any{"kind": kind, "id": message.Id, "room": cmp.Or(itemDataString(message, "room_id"), message.GetString("project")), "from_self": false}
 		for k, v := range from {
 			data[k] = v
 		}

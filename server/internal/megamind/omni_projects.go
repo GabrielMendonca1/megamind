@@ -213,10 +213,6 @@ func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.Ap
 		if err := allowed(tx); err != nil {
 			return err
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_projects")
-		if err != nil {
-			return err
-		}
 		existing, err := tx.FindAllRecords("mm_projects")
 		if err != nil {
 			return err
@@ -228,7 +224,9 @@ func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.Ap
 		for _, entry := range entries {
 			record := byKey[entry.ID]
 			if record == nil {
-				record = core.NewRecord(col)
+				if record, err = newRecord(tx, "mm_projects"); err != nil {
+					return err
+				}
 				record.Set("key", entry.ID)
 			}
 			delete(byKey, entry.ID)

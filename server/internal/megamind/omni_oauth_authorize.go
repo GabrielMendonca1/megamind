@@ -135,13 +135,11 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 		if len(selected) > 0 && user.GetString("role") == "readonly" {
 			return omniError(e, "forbidden")
 		}
-
-		col, err := e.App.FindCollectionByNameOrId("mm_oauth_codes")
+		code, err := newRecord(e.App, "mm_oauth_codes")
 		if err != nil {
 			return omniOAuthError(e, 500, "server_error")
 		}
 		secret := omniOAuthSecret()
-		code := core.NewRecord(col)
 		code.Set("secret_hash", omniHash(secret))
 		// The browser user grants access; DCR clients can be shared by many users.
 		code.Set("owner", user.Id)

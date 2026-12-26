@@ -3,7 +3,6 @@
 package megamind_test
 
 import (
-	"slices"
 	"testing"
 	"time"
 
@@ -94,15 +93,6 @@ func TestSpaceSessionsHelloLinksAndLocks(t *testing.T) {
 	agent, err = a.app.FindFirstRecordByData("mm_agents", "session_id", s2)
 	require.NoError(t, err)
 	require.Empty(t, agent.GetString("space"))
-}
-
-func mapKeys(m map[string]any) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	slices.Sort(out)
-	return out
 }
 
 func TestSpaceSessionsOffByDefault(t *testing.T) {

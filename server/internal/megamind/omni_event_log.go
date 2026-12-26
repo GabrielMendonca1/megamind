@@ -150,15 +150,6 @@ func omniEventUserName(app core.App, id string) string {
 	return omniOwnerName(user)
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 // omniEventsBind writes the session rows and runs the sweeps.
 func omniEventsBind(app core.App) {
 	app.OnRecordAfterCreateSuccess("mm_agents").BindFunc(func(e *core.RecordEvent) error {

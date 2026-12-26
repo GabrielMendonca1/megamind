@@ -278,7 +278,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			case "handoff":
 				body = r.GetString("body")
 			case "ask", "asked", "reply":
-				title, body, status = r.GetString("title"), r.GetString("body"), itemWireState(itemAsk, r.GetString("state"))
+				title, body, status = r.GetString("title"), r.GetString("body"), askWireState(r.GetString("state"))
 				if source.kind == "reply" {
 					body = r.GetString("result")
 				}

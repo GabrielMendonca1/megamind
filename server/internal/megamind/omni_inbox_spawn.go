@@ -1,7 +1,6 @@
 package megamind
 
 import (
-	"strings"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -64,19 +63,6 @@ func omniEnsureInboxSession(app core.App, r *core.Record, now time.Time) (string
 	}
 	id, _, err := directoryQueueInboxOpen(app, r, now)
 	return id, err
-}
-
-func omniSpawnTitle(r *core.Record) string {
-	title := strings.TrimSpace(r.GetString("title"))
-	if title == "" {
-		title = "Megamind"
-	} else {
-		title = "Megamind: " + title
-	}
-	if runes := []rune(title); len(runes) > 120 {
-		title = string(runes[:120])
-	}
-	return title
 }
 
 // omniSpawnSweep retries the opens of what still waits for a session.

@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"strings"
@@ -310,7 +311,7 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 			if mode == "exclusive" || itemDataString(h.row.record, "mode") == "exclusive" {
 				items := []string{}
 				for _, x := range hits {
-					items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)", x.theirs, omniClaimItem(tx, x.row, now, s.user.Id)["by"], itemDataString(x.row.record, "mode"), omniOr(x.row.record.GetString("title"), "-"), omniV8Ago(omniHeartbeat(x.row), now)))
+					items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)", x.theirs, omniClaimItem(tx, x.row, now, s.user.Id)["by"], itemDataString(x.row.record, "mode"), cmp.Or(x.row.record.GetString("title"), "-"), omniV8Ago(omniHeartbeat(x.row), now)))
 				}
 				f := omniFailHint("area_claimed", "Pick areas outside these claims, claim mode shared, or ask the holder (send to their session) to release.")
 				f.Field, f.Candidates = "areas", items
@@ -320,7 +321,7 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 		}
 		for _, row := range stale {
 			// Taken over: the sender of the new claim ends the stale one.
-			row.record.Set("state", itemStateFromWire(itemClaim, "taken_over"))
+			row.record.Set("state", stateCancelled)
 			row.record.Set("updated", now)
 			if err := tx.Save(row.record); err != nil {
 				return err
@@ -345,7 +346,7 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 			created = append(created, r)
 		}
 		eventsWake(s.app)
-		text := fmt.Sprintf("%s claims %s (%s)", omniOr(task, "work"), strings.Join(areas, ", "), mode)
+		text := fmt.Sprintf("%s claims %s (%s)", cmp.Or(task, "work"), strings.Join(areas, ", "), mode)
 		if len(stale) > 0 {
 			text += fmt.Sprintf("; took over %d stale claim(s)", len(stale))
 		}
@@ -385,13 +386,6 @@ func omniHeartbeat(row omniClaimRow) time.Time {
 	return row.agent.GetDateTime("last_seen").Time()
 }
 
-func omniOr(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
-}
-
 // omniNotifyOverlap tells each holder once per call: an inbox notice from the
 // claiming session plus an `overlap` event to both sides' devices.
 func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode string, areas []string, holders []omniClaimRow, refused bool) {
@@ -423,8 +417,8 @@ func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode stri
 		}
 		seen[session] = true
 		body := fmt.Sprintf("[megamind] overlap in %s: @%s (session %s, task %s) %s %s (%s), overlapping your claim %s (task %s). Coordinate before editing; see status scope project.",
-			project, omniHandleOrName(s.app, s.user.Id, omniOwnerName(s.user)), omniRef(agent.GetString("session_id")), omniOr(task, "-"), verb,
-			strings.Join(areas, ", "), mode, itemDataString(row.record, "area"), omniOr(row.record.GetString("title"), "-"))
+			project, omniHandleOrName(s.app, s.user.Id, omniOwnerName(s.user)), omniRef(agent.GetString("session_id")), cmp.Or(task, "-"), verb,
+			strings.Join(areas, ", "), mode, itemDataString(row.record, "area"), cmp.Or(row.record.GetString("title"), "-"))
 		if err := omniNotice(s, agent, session, project, body, now); err != nil {
 			s.app.Logger().Warn("overlap notice failed", "error", err)
 		}
@@ -466,7 +460,7 @@ func omniReleaseClaims(s omniScope, session, task string, now time.Time) int {
 		return 0
 	}
 	for _, r := range rs {
-		r.Set("state", itemStateFromWire(itemClaim, "released"))
+		r.Set("state", stateDone)
 		r.Set("updated", now)
 		_ = s.app.Save(r)
 	}

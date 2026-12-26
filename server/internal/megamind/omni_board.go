@@ -12,8 +12,6 @@ import (
 // the hub from claim and task transitions; decision, blocker and note are
 // posted by agents (task op=note) or people.
 
-var omniBoardKinds = []string{"claim", "decision", "blocker", "done", "note"}
-
 // omniBoardWrite posts one entry (a note item) to a project's board.
 func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
 	if f := omniSecretScan(map[string]any{"text": text, "task": task}, nil); f != nil {

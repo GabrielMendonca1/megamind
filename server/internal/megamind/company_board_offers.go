@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -105,7 +106,7 @@ func boardOffer(tx core.App, r *core.Record, now time.Time) error {
 }
 
 func boardOfferText(r *core.Record) string {
-	who := omniOr(itemDataString(r, "from_name"), "your owner")
+	who := cmp.Or(itemDataString(r, "from_name"), "your owner")
 	if label := itemDataString(r, "from_label"); label != "" {
 		who += " / " + label
 	}
@@ -216,7 +217,7 @@ func boardOffersRoute(e *core.RequestEvent) error {
 		return err
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	projects := slices.DeleteFunc(offKeys(off), func(key string) bool {
 		owner, err := boardPrivateOwner(e.App, key)

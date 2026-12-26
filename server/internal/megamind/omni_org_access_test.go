@@ -44,18 +44,7 @@ func TestOmniOrgAccessRules(t *testing.T) {
 	a.user.Set("github_login", "valid-login")
 	require.NoError(t, a.app.Save(a.user))
 	t.Setenv("MEGAMIND_GITHUB_TOKEN", "fake-token")
-	authority, reason, _, _ := megamind.OmniAuthorityForTest(a.app, a.user, []string{"github.com/omni-ogtech/repo"}, "push")
-	require.Equal(t, "unknown", authority)
-	require.Contains(t, reason, "github_login")
-	record.Set("github_login", "valid-login")
-	require.NoError(t, a.app.Save(record))
-	authority, reason, _, _ = megamind.OmniAuthorityForTest(a.app, a.user, []string{"github.com/omni-ogtech/repo"}, "push")
-	require.Equal(t, "unknown", authority)
-	require.Contains(t, reason, "sincronizada")
 	require.NoError(t, a.app.Delete(record))
-	authority, reason, _, _ = megamind.OmniAuthorityForTest(a.app, a.user, []string{"github.com/omni-ogtech/repo"}, "push")
-	require.Equal(t, "unknown", authority)
-	require.Contains(t, reason, "sincronizada")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) }))
 	defer server.Close()
 	defer megamind.OmniSetGitHubAPIForTest(server.URL)()
@@ -63,9 +52,7 @@ func TestOmniOrgAccessRules(t *testing.T) {
 	failed := omniAccessRecord(t, a, a.user)
 	require.Equal(t, "valid-login", failed.GetString("github_login"))
 	require.Equal(t, "unknown", failed.GetString("org_role"))
-	authority, reason, _, _ = megamind.OmniAuthorityForTest(a.app, a.user, []string{"github.com/omni-ogtech/repo"}, "push")
-	require.Equal(t, "unknown", authority)
-	require.Contains(t, reason, "403")
+	require.Contains(t, failed.GetString("error"), "403")
 }
 
 func TestOmniOrgAccessDuplicateLogin(t *testing.T) {
@@ -102,9 +89,6 @@ func TestOmniOrgAccessDuplicateLogin(t *testing.T) {
 			var repos map[string]string
 			require.NoError(t, access.UnmarshalJSONField("repos", &repos))
 			require.Empty(t, repos)
-			authority, _, approvers, _ := megamind.OmniAuthorityForTest(a.app, user, []string{"github.com/omni-ogtech/repo"}, "push")
-			require.Equal(t, "unknown", authority)
-			require.Empty(t, approvers)
 		}
 	}
 }

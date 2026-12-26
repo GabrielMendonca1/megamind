@@ -3,6 +3,7 @@
 package megamind
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -68,10 +69,6 @@ func OmniSetOrgSyncSyncForTest(sync bool) func() {
 }
 
 func OmniRunOrgSyncForTest(app core.App) { omniStartOrgSync(app) }
-
-func OmniAuthorityForTest(app core.App, user *core.Record, repos []string, action string) (string, string, []string, bool) {
-	return omniAuthority(app, user, repos, action)
-}
 
 // OmniUserRequestTransitionForTest exercises authorization with stale auth records.
 func OmniUserRequestTransitionForTest(tx core.App, r, user, device *core.Record) string {
@@ -174,16 +171,16 @@ func LegacyRecordForTest(app core.App, table, id string) (*core.Record, error) {
 			if r.GetString("kind") != itemAsk {
 				return nil, errItemNotFound
 			}
-			set("status", itemWireState(itemAsk, r.GetString("state")), "title", r.GetString("title"), "result", r.GetString("result"),
+			set("status", askWireState(r.GetString("state")), "title", r.GetString("title"), "result", r.GetString("result"),
 				"updated_at", r.GetString("updated"), "handled_by_session", r.GetString("assignee"), "handled_by", str("handled_by"),
 				"handled_by_name", str("handled_by_name"), "reply_via", str("reply_via"), "reply_from_owner_id", str("reply_from_owner_id"),
 				"reply_from_via", str("reply_from_via"), "result_owner_id", str("result_owner_id"), "result_via", str("result_via"),
-				"result_session_id", str("result_session_id"), "inbox_handled_by_session", firstNonEmpty(str("inbox_handled_by_session"), map[bool]string{true: rc.Session}[rc.Read != ""]),
+				"result_session_id", str("result_session_id"), "inbox_handled_by_session", cmp.Or(str("inbox_handled_by_session"), map[bool]string{true: rc.Session}[rc.Read != ""]),
 				"space_id", str("space_id"), "from_role", str("from_role"), "browser_origin", itemDataBool(r, "browser_origin"), "board_state", "")
 			var notified string
 			_ = app.DB().NewQuery(`SELECT COALESCE(json_extract(m.data, '$.update'), '') FROM items m JOIN receipts rc ON rc.item = m.id
  WHERE m.reply_to = {:id} AND json_extract(m.data, '$.update') IS NOT NULL AND rc.read_at != '' ORDER BY m.created DESC LIMIT 1`).Bind(map[string]any{"id": r.Id}).Row(&notified)
-			set("notified_status", itemWireState(itemAsk, notified))
+			set("notified_status", askWireState(notified))
 		} else {
 			if r.GetString("kind") != itemMessage {
 				return nil, errItemNotFound
@@ -247,7 +244,7 @@ func SeedLegacyForTest(app core.App, table string, f map[string]any) (*core.Reco
 			if status == "" {
 				status = "sent"
 			}
-			r.Set("state", itemStateFromWire(itemAsk, status))
+			r.Set("state", askStateFromWire(status))
 		}
 		itemSetData(r, "from_name", str("from_owner_name"), "from_label", str("from_label"))
 	case "mm_chat_messages":

@@ -82,11 +82,9 @@ func memberSet(tx core.App, m Member) (string, error) {
 		if user, err = memberCreateUser(tx, m); err != nil {
 			return "", err
 		}
-		members, err := tx.FindCollectionByNameOrId("mm_members")
-		if err != nil {
+		if member, err = newRecord(tx, "mm_members"); err != nil {
 			return "", err
 		}
-		member = core.NewRecord(members)
 		member.Set("account", m.Account)
 		member.Set("user", user.Id)
 		member.Set("rev", "0")
@@ -125,11 +123,10 @@ func memberCreateUser(tx core.App, m Member) (*core.Record, error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	users, err := tx.FindCollectionByNameOrId("users")
+	user, err := newRecord(tx, "users")
 	if err != nil {
 		return nil, err
 	}
-	user := core.NewRecord(users)
 	user.SetEmail(m.Email)
 	user.SetPassword(security.RandomString(48)) // required by the collection; nothing accepts it
 	user.SetVerified(true)
@@ -232,11 +229,10 @@ func (c *Company) AddDevice(account, hash, label string) (Device, error) {
 		if recent >= devicesPerHour {
 			return omniFail("rate_limited")
 		}
-		devices, err := tx.FindCollectionByNameOrId("mm_devices")
+		device, err := newRecord(tx, "mm_devices")
 		if err != nil {
 			return err
 		}
-		device := core.NewRecord(devices)
 		device.Set("owner", out.User)
 		device.Set("label", label)
 		device.Set("credential_hash", hash)

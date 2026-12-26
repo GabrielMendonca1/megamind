@@ -174,7 +174,7 @@ func omniItemProject(explicit, sender string) (project string, explicitHome bool
 	return sender, false
 }
 
-func omniSpawnTitleText(title string) string {
+func omniSpawnTitle(title string) string {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return "Megamind"
@@ -194,52 +194,6 @@ func omniDesktopMapsProject(agent *core.Record, target string) bool {
 		return true
 	}
 	return slices.Contains(omniStringList(agent, "desktop_projects"), strings.TrimPrefix(target, "project:"))
-}
-
-// omniDesktopNoticeRunes bounds what the person's app shows of an item an
-// agent session already has: the text itself stays with the agent.
-const omniDesktopNoticeRunes = 140
-
-// omniDesktopNotice turns an item for the person's app into a short notice
-// with a shortcut to the session that has it ("handling_session_id").
-func omniDesktopNotice(app core.App, item map[string]any, session string) {
-	if session == "" {
-		return
-	}
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
-	if err != nil || omniChatIsDesktop(a) {
-		return
-	}
-	who, _ := item["from_owner_name"].(string)
-	if from, ok := item["from"].(map[string]any); ok && who == "" {
-		who, _ = from["handle"].(string)
-	}
-	if who == "" {
-		who = "Alguém"
-	}
-	about, _ := item["title"].(string)
-	if about == "" {
-		about, _ = item["body"].(string)
-	}
-	about = strings.Join(strings.Fields(about), " ")
-	if runes := []rune(about); len(runes) > 60 {
-		about = string(runes[:60]) + "…"
-	}
-	label := a.GetString("label")
-	if label == "" || a.GetBool("hidden") {
-		label = "uma sessão sua"
-	}
-	item["notice"] = who + " sobre \"" + about + "\": " + label + " está cuidando."
-	item["handling_session_id"] = session
-	if a.GetBool("hidden") {
-		delete(item, "handling_session_id")
-	}
-	if body, ok := item["body"].(string); ok {
-		if runes := []rune(body); len(runes) > omniDesktopNoticeRunes {
-			item["body"] = string(runes[:omniDesktopNoticeRunes]) + "…"
-			item["body_truncated"] = true
-		}
-	}
 }
 
 // omniHeldReason says once, in the sender's receipt, why an item for owner in

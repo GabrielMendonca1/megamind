@@ -85,30 +85,17 @@ func (c *Company) connected(conn Connection) (user, device *core.Record, f *omni
 
 func connectionRows(tx core.App, conn Connection, owner, hash string) (*core.Record, error) {
 	now := time.Now()
-	client, err := omniOperatorNew(tx, "mm_oauth_clients")
+	// The address is required; this company never redirects for it, and it is no
+	// audience of this company.
+	client, err := omniOAuthAddClient(tx, conn.ID, omniTruncateRunes(conn.Client, 60), []string{BaseURL(tx)}, false)
 	if err != nil {
 		return nil, err
 	}
-	name := []rune(conn.Client)
-	client.Set("client_id", conn.ID)
-	client.Set("client_name", string(name[:min(len(name), 60)]))
-	client.Set("redirect_uris", []string{BaseURL(tx)}) // required; this company never redirects for it
-	client.Set("registered_at", now)
-	client.Set("last_used_at", now)
-	if err := tx.Save(client); err != nil {
-		return nil, err
-	}
-	device, err := omniOperatorNew(tx, "mm_devices")
+	device, err := omniOAuthDevice(tx, client, owner, connectorLabel(conn.Client), BaseURL(tx), now)
 	if err != nil {
 		return nil, err
 	}
-	device.Set("owner", owner)
-	device.Set("label", connectorLabel(conn.Client))
 	device.Set("credential_hash", hash)
-	device.Set("source", "oauth")
-	device.Set("oauth_audience", BaseURL(tx)) // no address of this company
-	device.Set("oauth_client", client.Id)
-	device.Set("created_at", now)
 	device.Set("expires_at", now.Add(connectionFor))
 	if err := tx.Save(device); err != nil {
 		return nil, err

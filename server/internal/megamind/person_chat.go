@@ -186,7 +186,7 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 			if itemDataBool(r, "browser_origin") {
 				kind = "human"
 			}
-			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": itemWireState(itemAsk, r.GetString("state")),
+			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": askWireState(r.GetString("state")),
 				"project_id": r.GetString("project"), "result": r.GetString("result")}
 			if spaceID := itemDataString(r, "space_id"); spaceID != "" {
 				ask["space_id"] = spaceID
@@ -198,7 +198,7 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 		return nil
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, map[string]any{"channel": channel, "items": items})
 }
@@ -373,7 +373,7 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		return nil
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, item)
 }

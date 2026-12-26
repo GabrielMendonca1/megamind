@@ -31,8 +31,6 @@ func TestItemStateMachine(t *testing.T) {
 		{itemAsk, stateAccepted, stateExpired, roleSweep, "", true, ""},
 		{itemAsk, stateDone, stateFailed, roleRecipient, "x", false, "closed"},
 		{itemAsk, stateExpired, stateDone, roleRecipient, "x", false, "closed"},
-		{itemCommand, stateOpen, stateDone, roleRecipient, "", true, ""},
-		{itemCommand, stateOpen, stateInProgress, roleRecipient, "", true, ""},
 		{itemClaim, stateOpen, stateDone, roleRecipient, "", true, ""},
 		{itemClaim, stateOpen, stateCancelled, roleSender, "", true, ""},
 	}
@@ -44,13 +42,9 @@ func TestItemStateMachine(t *testing.T) {
 	for _, state := range []string{stateDone, stateFailed, stateDeclined, stateCancelled, stateExpired} {
 		require.True(t, itemTerminal(state), state)
 	}
-	require.Equal(t, "sent", itemWireState(itemAsk, stateOpen))
-	require.Equal(t, "queued", itemWireState(itemCommand, stateOpen))
-	require.Equal(t, "taken_over", itemWireState(itemClaim, stateCancelled))
-	for _, kind := range []string{itemAsk, itemCommand, itemClaim} {
-		for _, state := range []string{stateOpen, stateInProgress, stateDone, stateCancelled} {
-			require.Equal(t, state, itemStateFromWire(kind, itemWireState(kind, state)))
-		}
+	require.Equal(t, "sent", askWireState(stateOpen))
+	for _, state := range []string{stateOpen, stateInProgress, stateDone, stateCancelled} {
+		require.Equal(t, state, askStateFromWire(askWireState(state)))
 	}
 }
 

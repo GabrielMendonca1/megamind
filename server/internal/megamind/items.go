@@ -27,7 +27,6 @@ const (
 	itemNote    = "note"
 	itemClaim   = "claim"
 	itemHandoff = "handoff"
-	itemCommand = "command"
 )
 
 // The one state machine. R = the recipient, S = the sender, X = the expiry
@@ -94,43 +93,17 @@ func itemMayTransition(kind, from, to string, by itemRole, result string) (ok bo
 	return true, ""
 }
 
-// The wire names of a state per kind (the clients' contract keeps them).
-func itemWireState(kind, state string) string {
-	switch kind {
-	case itemAsk:
-		if state == stateOpen {
-			return "sent"
-		}
-	case itemCommand:
-		switch state {
-		case stateOpen:
-			return "queued"
-		case stateInProgress:
-			return "running"
-		}
-	case itemClaim:
-		switch state {
-		case stateOpen:
-			return "live"
-		case stateDone:
-			return "released"
-		case stateCancelled:
-			return "taken_over"
-		}
+// The clients' contract calls an open ask "sent".
+func askWireState(state string) string {
+	if state == stateOpen {
+		return "sent"
 	}
 	return state
 }
 
-func itemStateFromWire(kind, wire string) string {
-	switch {
-	case kind == itemAsk && wire == "sent", kind == itemCommand && wire == "queued", kind == itemClaim && wire == "live":
+func askStateFromWire(wire string) string {
+	if wire == "sent" {
 		return stateOpen
-	case kind == itemCommand && wire == "running":
-		return stateInProgress
-	case kind == itemClaim && wire == "released":
-		return stateDone
-	case kind == itemClaim && wire == "taken_over":
-		return stateCancelled
 	}
 	return wire
 }
@@ -330,13 +303,6 @@ func receiptsReadAll(app core.App, item, session string, now time.Time) error {
 	_, err := app.DB().NewQuery(`UPDATE receipts SET read_at = {:now}, delivered_at = CASE WHEN delivered_at = '' THEN {:now} ELSE delivered_at END,
   session = CASE WHEN {:session} != '' THEN {:session} ELSE session END WHERE item = {:item} AND read_at = ''`).
 		Bind(dbx.Params{"item": item, "session": session, "now": omniDate(now)}).Execute()
-	return err
-}
-
-// receiptDelivered stamps the first delivery of an item to person.
-func receiptDelivered(app core.App, item, person string, now time.Time) error {
-	_, err := app.DB().NewQuery(`UPDATE receipts SET delivered_at = {:now} WHERE item = {:item} AND person = {:person} AND delivered_at = ''`).
-		Bind(dbx.Params{"item": item, "person": person, "now": omniDate(now)}).Execute()
 	return err
 }
 

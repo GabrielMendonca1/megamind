@@ -58,10 +58,6 @@ func omniToolTimeReport(s omniScope, args map[string]any) (any, *omniFailure) {
 		if err != nil {
 			return err
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_time_entries")
-		if err != nil {
-			return err
-		}
 		seen := map[string]bool{}
 		for _, value := range days {
 			day := value.(map[string]any)
@@ -90,7 +86,9 @@ func omniToolTimeReport(s omniScope, args map[string]any) (any, *omniFailure) {
 				if !errors.Is(err, sql.ErrNoRows) {
 					return err
 				}
-				r = core.NewRecord(col)
+				if r, err = newRecord(tx, "mm_time_entries"); err != nil {
+					return err
+				}
 			} else if r.GetFloat("seconds") == day["seconds"].(float64) && r.GetString("owner_name") == omniOwnerName(s.user) {
 				continue
 			}

@@ -31,7 +31,7 @@ func TestOmniWaitCoalescesWrites(t *testing.T) {
 		}
 		probe()
 		// The idle poll is past the deadline, so only wakes and the deadline probe.
-		omniWaitBetweenProbes(app, start.Add(time.Minute), start.Add(window), nil, probe)
+		omniWaitWake(app, eventsChanged(app), start.Add(time.Minute), start.Add(window), nil, probe)
 	}()
 	<-first
 	for range 20 {
@@ -53,7 +53,7 @@ func TestOmniWaitKeepsWakeDuringProbe(t *testing.T) {
 	var ready atomic.Bool
 	start := time.Now()
 	probes := 0
-	ok := omniWaitBetweenProbes(app, start.Add(50*time.Millisecond), start.Add(4*time.Second), nil, func() bool {
+	ok := omniWaitWake(app, eventsChanged(app), start.Add(50*time.Millisecond), start.Add(4*time.Second), nil, func() bool {
 		probes++
 		was := ready.Load()
 		if probes == 1 {

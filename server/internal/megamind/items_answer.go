@@ -54,7 +54,7 @@ func omniRequestAllowed(state string) []string {
 	out := []string{}
 	for _, next := range itemTransitions[state] {
 		if next != stateCancelled && next != stateExpired {
-			out = append(out, itemWireState(itemAsk, next))
+			out = append(out, askWireState(next))
 		}
 	}
 	return out
@@ -64,7 +64,7 @@ func omniRequestConflict(r *core.Record, by omniRequestHandler, reason, message 
 	state := r.GetString("state")
 	detail := map[string]any{
 		"reason":  reason,
-		"status":  itemWireState(itemAsk, state),
+		"status":  askWireState(state),
 		"allowed": omniRequestAllowed(state),
 	}
 	if by.session != "" && r.GetString("assignee") == by.session {
@@ -83,7 +83,7 @@ const omniRequestCancelledResult = "Cancelled by the sender."
 func omniRequestCancel(tx core.App, r *core.Record, result string, by omniRequestHandler) *omniFailure {
 	current := r.GetString("state")
 	if ok, _ := itemMayTransition(itemAsk, current, stateCancelled, roleSender, result); !ok {
-		return omniRequestConflict(r, by, "closed", "Request is already "+itemWireState(itemAsk, current)+".")
+		return omniRequestConflict(r, by, "closed", "Request is already "+askWireState(current)+".")
 	}
 	if f := omniSecretScan(result, nil); f != nil {
 		return f
@@ -121,8 +121,8 @@ func itemAnsweredWith(tx core.App, r *core.Record, by omniRequestHandler, save f
 	}
 	recipient := r.GetString("to_person")
 	data := map[string]any{
-		"request_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "status": itemWireState(itemAsk, r.GetString("state")),
-		"previous_status": itemWireState(itemAsk, before), "from_id": r.GetString("from_person"), "from_name": itemDataString(r, "from_name"),
+		"request_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "status": askWireState(r.GetString("state")),
+		"previous_status": askWireState(before), "from_id": r.GetString("from_person"), "from_name": itemDataString(r, "from_name"),
 		"to_id": recipient, "to_name": omniEventUserName(tx, recipient),
 	}
 	if ended := itemDataString(r, "ended_by"); ended != "" {
@@ -219,9 +219,9 @@ func omniRequestTransition(tx core.App, r *core.Record, status, result string, b
 		save = tx.SaveNoValidate
 	}
 	current := r.GetString("state")
-	next := itemStateFromWire(itemAsk, status)
+	next := askStateFromWire(status)
 	if current != stateExpired && itemTerminal(current) {
-		return omniRequestConflict(r, by, "closed", "Request is already "+itemWireState(itemAsk, current)+".")
+		return omniRequestConflict(r, by, "closed", "Request is already "+askWireState(current)+".")
 	}
 	if current == stateExpired || (omniPendingPersonRequest(r) && omniPersonHoldElapsed(r, time.Now()) || !omniPendingPersonRequest(r) && omniExpired(r, "expires_at")) {
 		if current != stateExpired {
@@ -237,7 +237,7 @@ func omniRequestTransition(tx core.App, r *core.Record, status, result string, b
 		return omniRequestConflict(r, by, "transition", "Add result: answering a request in one call ("+status+") carries the answer.")
 	}
 	if !ok || next == stateCancelled || next == stateExpired {
-		return omniRequestConflict(r, by, "transition", "Cannot change request status from "+itemWireState(itemAsk, current)+" to "+status+".")
+		return omniRequestConflict(r, by, "transition", "Cannot change request status from "+askWireState(current)+" to "+status+".")
 	}
 	if f := omniSecretScan(result, nil); f != nil {
 		return f
@@ -366,17 +366,11 @@ func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure)
 	return item, nil
 }
 
-// omniUserRequestBase is the shared item of GET /me/requests and the reply route.
-func omniUserRequestBase(app core.App, r *core.Record, viewer string) map[string]any {
+func omniUserRequestItem(app core.App, r *core.Record, viewer string) map[string]any {
 	item := omniRequestItem(app, r, viewer)
 	if via := itemDataString(r, "reply_via"); via != "" {
 		item["reply_via"] = via
 	}
-	return item
-}
-
-func omniUserRequestItem(app core.App, r *core.Record, viewer string) map[string]any {
-	item := omniUserRequestBase(app, r, viewer)
 	item["to_owner_name"] = ""
 	item["to_label"] = ""
 	if owner := r.GetString("to_person"); owner != "" {
@@ -421,7 +415,7 @@ func omniUserRequestsList(e *core.RequestEvent) error {
 		filter += " && (state = 'declined' || state = 'done' || state = 'failed' || state = 'cancelled' || state = 'expired')"
 	case "sent", "accepted", "in_progress", "declined", "done", "failed", "cancelled", "expired":
 		filter += " && state = {:status}"
-		params["status"] = itemStateFromWire(itemAsk, status)
+		params["status"] = askStateFromWire(status)
 	default:
 		return omniError(e, "invalid_request")
 	}
@@ -539,13 +533,7 @@ func omniUserRequestReply(e *core.RequestEvent) error {
 	var request *core.Record
 	var failure *omniFailure
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		var f *omniFailure
-		if device == nil {
-			f = checkBrowserWrite(e, tx, user)
-		} else {
-			f = checkDeviceWrite(tx, user, device)
-		}
-		if f != nil {
+		if f := companyWriteGuard(e, tx, user, device); f != nil {
 			return f
 		}
 		id := e.Request.PathValue("id")

@@ -47,7 +47,7 @@ func omniOperatorReplace(app core.App, actor string, client *core.Record, scopes
 		if len(scopes) == 0 {
 			return nil
 		}
-		r, err = omniOperatorNew(app, "mm_operator_grants")
+		r, err = newRecord(app, "mm_operator_grants")
 	}
 	if err != nil {
 		return err
@@ -91,7 +91,8 @@ func omniOwnerGrantLive(app core.App, actor, clientID string) bool {
 	return err == nil && omniOperatorLive(grant) && slices.Contains(omniStringList(grant, "scopes"), omniOwnerScope)
 }
 
-func omniOperatorNew(app core.App, name string) (*core.Record, error) {
+// newRecord is an unsaved record of a collection.
+func newRecord(app core.App, name string) (*core.Record, error) {
 	c, err := app.FindCollectionByNameOrId(name)
 	if err != nil {
 		return nil, err
@@ -208,13 +209,7 @@ func omniOperatorRevoke(e *core.RequestEvent) error {
 		return omniError(e, "forbidden")
 	}
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		var f *omniFailure
-		if device != nil {
-			f = checkDeviceWrite(tx, user, device)
-		} else {
-			f = checkBrowserWrite(e, tx, user)
-		}
-		if f != nil {
+		if f := companyWriteGuard(e, tx, user, device); f != nil {
 			return f
 		}
 		return omniOperatorRevokeGrant(tx, user.Id, e.Request.PathValue("id"), time.Now())
@@ -374,7 +369,7 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 	if name == "attachment_upload" && f == nil && out["complete"] != true {
 		return nil
 	}
-	r, err := omniOperatorNew(s.app, "mm_operator_audit")
+	r, err := newRecord(s.app, "mm_operator_audit")
 	if err != nil {
 		return err
 	}
@@ -429,10 +424,6 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 		if c, err := s.app.FindRecordById(omniCommands, cmd); err == nil && c.GetString("actor") == s.user.Id {
 			session = c.GetString("session_id")
 			device = c.GetString("device")
-			if t := omniCommandJSON(c, "result")["transcript"]; name == "operator_command_status" && t != nil {
-				blob, _ := json.Marshal(t)
-				r.Set("size", len(blob))
-			}
 		}
 	}
 	if omniArgUUID(session) {
