@@ -1,7 +1,6 @@
 package megamind
 
 import (
-	"encoding/json"
 	"fmt"
 	"mime"
 	"mime/multipart"
@@ -141,12 +140,8 @@ func omniChatUniqueName(name string, taken map[string]bool) string {
 
 // omniChatStoredAttachments reads attachments_meta back.
 func omniChatStoredAttachments(r *core.Record) []omniChatAttachmentMeta {
-	raw, err := json.Marshal(r.Get("attachments_meta"))
-	if err != nil {
-		return nil
-	}
 	var out []omniChatAttachmentMeta
-	_ = json.Unmarshal(raw, &out)
+	_ = r.UnmarshalJSONField("attachments_meta", &out)
 	return out
 }
 

@@ -53,21 +53,13 @@ func omniChatMessageVisible(app core.App, message *core.Record, userID string) b
 
 // omniChatMessageItem is a post as the conversation and the App see it.
 func omniChatMessageItem(r *core.Record) map[string]any {
-	mentions := []string{}
-	if list, ok := itemData(r)["mentions"].([]any); ok {
-		for _, m := range list {
-			if s, ok := m.(string); ok {
-				mentions = append(mentions, s)
-			}
-		}
-	}
 	session := r.GetString("from_session")
 	return omniWithSender(map[string]any{
 		"from": omniChatFrom(r),
 		"id":   r.Id, "channel": r.GetString("place"), "author_kind": itemDataString(r, "author_kind"),
 		"author_name": itemDataString(r, "author_name"), "author_label": itemDataString(r, "author_label"),
 		"author_session": session, "project": r.GetString("project"),
-		"body": r.GetString("body"), "mentions": mentions, "reply_to": r.GetString("reply_to"),
+		"body": r.GetString("body"), "mentions": append([]string{}, omniArgStrings(itemData(r), "mentions")...), "reply_to": r.GetString("reply_to"),
 		// Always present (empty when the message is pure text): a client detects
 		// attachment support by this key.
 		"attachments": omniChatAttachmentItems(r),

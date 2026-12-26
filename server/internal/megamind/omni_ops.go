@@ -13,9 +13,9 @@ const opsLimits = "\n\nDirect SSH access is reconciled at the next owners-sync u
 
 func opsV1(app core.App) bool { return env(app, "OPS_V1") == "1" }
 func registerCompanyOps(g *router.RouterGroup[*core.RequestEvent]) {
-	g.GET("/ops", opsRead)
+	g.GET("/ops", opsRoute(opsRead))
 	g.PUT("/ops/manual", opsManual)
-	g.GET("/ops/activity", opsActivityRead)
+	g.GET("/ops/activity", opsRoute(opsActivityRead))
 }
 
 func companyWritableMember(e *core.RequestEvent) (*core.Record, *core.Record, *omniFailure) {
@@ -39,13 +39,20 @@ func opsDisabled(e *core.RequestEvent) error {
 		Message: "This company has ops_v1 turned off (" + flag + "=1 enables it).", Detail: map[string]string{"feature": "ops_v1", "flag": flag}}})
 }
 
+// opsRoute is what any member reads while the company has it on.
+func opsRoute(read func(*core.RequestEvent) error) func(*core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		if !opsV1(e.App) {
+			return opsDisabled(e)
+		}
+		if _, _, f := omniPrincipal(e); f != nil {
+			return omniWriteError(e, f)
+		}
+		return read(e)
+	}
+}
+
 func opsRead(e *core.RequestEvent) error {
-	if !opsV1(e.App) {
-		return opsDisabled(e)
-	}
-	if _, _, f := omniPrincipal(e); f != nil {
-		return omniWriteError(e, f)
-	}
 	var manual string
 	if err := e.App.DB().NewQuery(`SELECT manual FROM mm_ops_manual WHERE id=1`).Row(&manual); err != nil {
 		return omniError(e, "upstream_unavailable")
@@ -122,12 +129,6 @@ func (c *Company) RecordCommand(m MachineCommand) error {
 	})
 }
 func opsActivityRead(e *core.RequestEvent) error {
-	if !opsV1(e.App) {
-		return opsDisabled(e)
-	}
-	if _, _, f := omniPrincipal(e); f != nil {
-		return omniWriteError(e, f)
-	}
 	out := []opsActivity{}
 	if err := e.App.DB().NewQuery(`SELECT event_id,user,vm,preview,hmac,created FROM mm_ops_activity ORDER BY created DESC,event_id DESC LIMIT 100`).All(&out); err != nil {
 		return omniError(e, "upstream_unavailable")

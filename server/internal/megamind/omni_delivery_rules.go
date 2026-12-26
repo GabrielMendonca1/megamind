@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -123,27 +122,21 @@ func omniSessionDestination(app core.App, session string, now time.Time) (string
 // name: those of the person's live sessions and of the folders their desktops
 // map, plus the explicit home.
 func omniPersonProjectCandidates(app core.App, owner string, now time.Time) []string {
-	set := map[string]bool{}
+	out := []string{}
 	for _, a := range omniRecentSessions(app, owner, now) {
 		if a.GetBool("hidden") {
 			continue
 		}
 		if omniChatIsDesktop(a) {
-			for _, project := range omniStringList(a, "desktop_projects") {
-				set[project] = true
-			}
+			out = append(out, omniStringList(a, "desktop_projects")...)
 			continue
 		}
 		if project := a.GetString("project"); !omniUnscopedProject(project) {
-			set[project] = true
+			out = append(out, project)
 		}
 	}
-	out := make([]string, 0, len(set)+1)
-	for project := range set {
-		out = append(out, project)
-	}
-	sort.Strings(out)
-	return append(out, omniHomeProject)
+	slices.Sort(out)
+	return append(slices.Compact(out), omniHomeProject)
 }
 
 // omniProjectRequired is the failure of an item for a person without a

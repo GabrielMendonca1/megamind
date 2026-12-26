@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -111,26 +112,19 @@ func omniCandidate(e *core.RequestEvent) string {
 
 // omniDeviceBearer returns the well-formed 32-byte device bearer, or "".
 func omniDeviceBearer(e *core.RequestEvent) string {
-	h := e.Request.Header.Get("Authorization")
-	if !strings.HasPrefix(h, "Bearer ") {
-		return ""
-	}
-	token := strings.TrimPrefix(h, "Bearer ")
-	decoded, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil || len(decoded) != 32 || base64.RawURLEncoding.EncodeToString(decoded) != token {
+	token, ok := strings.CutPrefix(e.Request.Header.Get("Authorization"), "Bearer ")
+	if !ok || !omniOAuthValidSecret(token) {
 		return ""
 	}
 	return token
 }
+
+var omniUserCode = regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{12}$`)
+
 func omniCodeHash(s string) string {
 	s = strings.ToUpper(strings.TrimSpace(s))
-	if len(s) != 12 {
+	if !omniUserCode.MatchString(s) {
 		return ""
-	}
-	for _, c := range s {
-		if !strings.ContainsRune("0123456789ABCDEFGHJKMNPQRSTVWXYZ", c) {
-			return ""
-		}
 	}
 	return omniHash(s)
 }
@@ -181,11 +175,7 @@ func (d *omniDevices) start(e *core.RequestEvent) error {
 		Label          string `json:"label"`
 		CredentialHash string `json:"credential_hash"`
 	}
-	if omniDecode(e, &input) != nil || !omniLabel(input.Label) || len(input.CredentialHash) != 64 {
-		return omniError(e, "invalid_request")
-	}
-	hash, err := hex.DecodeString(input.CredentialHash)
-	if err != nil || len(hash) != 32 || hex.EncodeToString(hash) != input.CredentialHash {
+	if omniDecode(e, &input) != nil || !omniLabel(input.Label) || !CredentialHash(input.CredentialHash) {
 		return omniError(e, "invalid_request")
 	}
 	random := make([]byte, 12)
@@ -199,7 +189,7 @@ func (d *omniDevices) start(e *core.RequestEvent) error {
 	code := string(random)
 	now := time.Now()
 	var enrollment *core.Record
-	err = e.App.RunInTransaction(func(tx core.App) error {
+	err := e.App.RunInTransaction(func(tx core.App) (err error) {
 		if err := omniCleanup(tx); err != nil {
 			return err
 		}
@@ -357,14 +347,7 @@ func devicesOf(app core.App, user *core.Record) ([]map[string]any, error) {
 	}
 	items := make([]map[string]any, 0, len(records))
 	for _, r := range records {
-		var revoked, used any
-		if !r.GetDateTime("revoked_at").IsZero() {
-			revoked = omniStamp(r.GetDateTime("revoked_at").Time())
-		}
-		if !r.GetDateTime("last_used_at").IsZero() {
-			used = omniStamp(r.GetDateTime("last_used_at").Time())
-		}
-		items = append(items, map[string]any{"id": r.Id, "label": r.GetString("label"), "owner_id": r.GetString("owner"), "status": omniDeviceStatus(r), "created_at": omniStamp(r.GetDateTime("created_at").Time()), "expires_at": omniStamp(r.GetDateTime("expires_at").Time()), "revoked_at": revoked, "last_used_at": used})
+		items = append(items, map[string]any{"id": r.Id, "label": r.GetString("label"), "owner_id": r.GetString("owner"), "status": omniDeviceStatus(r), "created_at": omniStamp(r.GetDateTime("created_at").Time()), "expires_at": omniStamp(r.GetDateTime("expires_at").Time()), "revoked_at": omniNullableStamp(r.GetDateTime("revoked_at").Time()), "last_used_at": omniNullableStamp(r.GetDateTime("last_used_at").Time())})
 	}
 	return items, nil
 }

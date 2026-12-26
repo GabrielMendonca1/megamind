@@ -44,14 +44,7 @@ func jsonList(list []string) string {
 
 // boardOffered are the sessions a task was offered to.
 func boardOffered(r *core.Record) []string {
-	out := []string{}
-	list, _ := itemData(r)["offers"].([]any)
-	for _, v := range list {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
+	return omniArgStrings(itemData(r), "offers")
 }
 
 // boardOffer offers an open task to the next session, when it is time.

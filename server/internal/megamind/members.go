@@ -2,7 +2,6 @@ package megamind
 
 import (
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"regexp"
 	"strconv"
@@ -190,10 +189,7 @@ type Device struct {
 var credentialHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // CredentialHash checks the SHA-256 (lowercase hex) of a device credential.
-func CredentialHash(s string) bool {
-	b, err := hex.DecodeString(s)
-	return err == nil && len(b) == 32 && credentialHash.MatchString(s)
-}
+func CredentialHash(s string) bool { return credentialHash.MatchString(s) }
 
 const devicesPerHour = 10
 

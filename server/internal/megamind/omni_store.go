@@ -3,7 +3,6 @@ package megamind
 import (
 	"cmp"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -92,16 +91,11 @@ func omniOwnerFallback(user *core.Record) string {
 	return strings.TrimSpace(user.GetString("username"))
 }
 
-// JSON list fields come back as types.JSONRaw; round-trip them into []string.
+// omniStringList reads a JSON list field.
 func omniStringList(r *core.Record, field string) []string {
-	out := []string{}
-	b, err := json.Marshal(r.Get(field))
-	if err != nil {
-		return out
-	}
-	var parsed []string
-	if json.Unmarshal(b, &parsed) == nil && parsed != nil {
-		out = parsed
+	var out []string
+	if r.UnmarshalJSONField(field, &out) != nil || out == nil {
+		return []string{}
 	}
 	return out
 }
