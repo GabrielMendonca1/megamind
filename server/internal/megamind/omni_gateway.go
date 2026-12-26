@@ -430,6 +430,9 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 				limit = omniDirectAttachmentTotal + (1 << 20)
 			}
 		}
+		if path := e.Request.URL.Path; strings.HasPrefix(path, APIPrefix(se.App)+"/teams/runs/") && strings.HasSuffix(path, "/approvals") {
+			limit = approvalBody
+		}
 		if e.Request.ContentLength > max(limit, 32<<20) {
 			return httpError(e, 413, "payload_too_large", "The request is too large.")
 		}

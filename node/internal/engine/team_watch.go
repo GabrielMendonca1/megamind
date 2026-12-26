@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -172,7 +173,7 @@ func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 // teamRunRefused: the server has the run no more, or has its end already.
 func teamRunRefused(err error) bool {
 	status := remote.HTTPStatus(err)
-	return status == http.StatusConflict || status == http.StatusNotFound
+	return status == http.StatusConflict || status == http.StatusNotFound || errors.Is(err, errTeamElsewhere)
 }
 
 // settleTeamRun closes the session, then measures what it leaves.
@@ -233,8 +234,23 @@ func (e *Engine) teamLog(r *teamRun) string {
 	return resultText(strings.ToValidUTF8(string(raw[max(0, len(raw)-1000):]), ""))
 }
 
-func (e *Engine) tellTeamRun(ctx context.Context, r *teamRun, report remote.TeamRunReport) error {
+var errTeamElsewhere = errors.New("the run came from another enrollment")
+
+// teamLease speaks to the server the run came from, as who it came for.
+func (e *Engine) teamLease(ctx context.Context, r *teamRun) (*HubProxy, error) {
 	lease, err := e.OpenHubProxy(ctx, r.Account, r.Company)
+	if err != nil {
+		return nil, err
+	}
+	if lease.dev.DeviceID != r.Device || lease.Company.Origin() != r.Origin {
+		lease.Close()
+		return nil, errTeamElsewhere
+	}
+	return lease, nil
+}
+
+func (e *Engine) tellTeamRun(ctx context.Context, r *teamRun, report remote.TeamRunReport) error {
+	lease, err := e.teamLease(ctx, r)
 	if err != nil {
 		return err
 	}

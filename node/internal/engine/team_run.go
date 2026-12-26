@@ -77,6 +77,10 @@ type teamRun struct {
 	Command string `json:"command"`
 	Account string `json:"account"`
 	Company string `json:"company"`
+	// The enrollment it came through: a later one, even of the same name, is
+	// another company or another person there.
+	Device string `json:"device"`
+	Origin string `json:"origin"`
 	teamRunArgs
 	Token   string    `json:"token"` // of its session for mm's API
 	Dir     string    `json:"dir"`   // of this run: the Agent's files, none of them in the box
@@ -286,15 +290,15 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now(), starting: true, watch: &teamWatch{}}
 	e.mu.Lock()
 	b, err := e.bindingLocked(r.account, r.slug)
-	server := ""
+	person := ""
 	if err == nil {
-		server = b.dev.Company.MCPURL
+		run.Device, run.Origin, person = b.dev.DeviceID, b.dev.Company.Origin(), b.dev.User
 	}
 	e.mu.Unlock()
 	if err != nil {
 		return fail("company_unavailable")
 	}
-	run.Dir = filepath.Join(e.teamsDir(), r.slug+"-"+teamDirKey(r.account, server), args.Team, "runs", cmd.ID)
+	run.Dir = filepath.Join(e.teamsDir(), r.slug+"-"+teamDirKey(r.account, run.Origin, person), args.Team, "runs", cmd.ID)
 	run.Prompt = "" // it is in the session's file
 	e.teams.mu.Lock()
 	if e.teams.runs[cmd.ID] != nil {

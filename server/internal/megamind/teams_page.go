@@ -167,6 +167,13 @@ func teamsPageSave(tx core.App, user *core.Record, form url.Values, now time.Tim
 		if old != nil {
 			return boardInvalid("name", "a name not already in use")
 		}
+	} else if form.Has("was") {
+		// An old form still holds the memory of the project the team left.
+		if old, err := teamFind(tx, t.Name); err != nil {
+			return omniFail("upstream_unavailable")
+		} else if old == nil || old.Project != form.Get("was") {
+			return boardInvalid("project", "the one the team has now: open this page again, because the team changed since")
+		}
 	}
 	if form.Has("limit_usd") {
 		limit, err := strconv.ParseFloat(form.Get("limit_usd"), 64)
@@ -216,6 +223,7 @@ type pageTeamTask struct {
 type teamEditor struct {
 	team
 	Limit                   string
+	Was                     string // the project when the form was opened
 	Editing, Open, Transfer bool
 	Projects                []string
 	Computers               []teamComputer
@@ -249,7 +257,7 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 		if row.Tasks, err = pageTeamTasks(app, t.Name, user.Id); err != nil {
 			return nil, err
 		}
-		row.Edit = teamEditor{team: t.team, Limit: strconv.FormatFloat(t.LimitUSD, 'f', -1, 64), Editing: true,
+		row.Edit = teamEditor{team: t.team, Limit: strconv.FormatFloat(t.LimitUSD, 'f', -1, 64), Was: t.Project, Editing: true,
 			Transfer: t.Owner != user.Id, Projects: v.New.Projects, Computers: v.New.Computers}
 		if form.Get("name") == t.Name && !form.Has("new") {
 			switch form.Get("action") {
@@ -270,6 +278,9 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 
 func (ed *teamEditor) retry(form url.Values) {
 	ed.team, ed.Limit, ed.Open = teamFromForm(form), form.Get("limit_usd"), true
+	if form.Has("was") { // the rest of the form is as old as this
+		ed.Was = form.Get("was")
+	}
 }
 
 func newTeamEditor(app core.App, user *core.Record, first bool, labels map[string]string, now time.Time) (teamEditor, error) {

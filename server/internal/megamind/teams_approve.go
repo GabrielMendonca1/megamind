@@ -26,6 +26,7 @@ const (
 	approvalPickUp  = 24 * time.Hour // the computer may be asleep when the person approves
 	approvalRunning = time.Hour      // mm gives a command 30 minutes
 	approvalDiffMax = 200 << 10
+	approvalBody    = 2 << 20 // JSON writes a < or a control character as six
 )
 
 type approvalIn struct {

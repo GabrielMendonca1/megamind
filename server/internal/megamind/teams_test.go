@@ -485,7 +485,12 @@ func TestTeamsPrivateProjectChange(t *testing.T) {
 	_, err := c.app.DB().NewQuery("UPDATE teams SET memory = 'private fact'").Execute()
 	require.NoError(t, err)
 	form.Set("memory", "an older private fact")
+	form.Set("was", "mainframe")
+	require.Contains(t, c.page(c.token, nil).Body.String(), `name="was" value="mainframe"`)
 	c.submit(t, form)
+	again := c.page(c.token, form).Body.String() // the same form a second time
+	require.Contains(t, again, "open this page again")
+	require.Contains(t, again, `name="was" value="mainframe"`)
 	require.Equal(t, "", c.text("SELECT project || memory FROM teams"))
 }
 
@@ -511,6 +516,16 @@ func TestTeamsEndOnlyTheirWay(t *testing.T) {
 	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
 	require.Equal(t, "cancelled", c.state(id))
 	require.Equal(t, 409, c.request("POST", "/api/omni/teams/acts/"+id, c.credential, map[string]any{"state": "started"}).Code)
+}
+
+// JSON writes a < as six characters: the largest diff still gets through.
+func TestTeamsApprovalLargestDiff(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	c.message("fixers", "Ship it")
+	run := c.one("fixers", "work")
+	ask := map[string]any{"title": "Merge", "why": "Right", "command": "true", "commit": teamCommit, "files": strings.Repeat("<", 32<<10), "diff": strings.Repeat("<", 200<<10)}
+	require.Equal(t, 200, c.request("POST", "/api/omni/teams/runs/"+run.id+"/approvals", c.credential, ask).Code)
 }
 
 // Stop also holds back what was approved and has not begun.

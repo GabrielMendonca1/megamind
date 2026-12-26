@@ -91,7 +91,7 @@
 
 {{define "editor"}}
 <form method="post">
-  {{if not .Editing}}<input type="hidden" name="new" value="1">{{end}}
+  {{if not .Editing}}<input type="hidden" name="new" value="1">{{else}}<input type="hidden" name="was" value="{{.Was}}">{{end}}
   {{if .Transfer}}<p role="status">If you save, this team will run on your computer with your account.</p>{{end}}
   <label>Name<input name="name" required value="{{.Name}}" {{if .Editing}}readonly{{end}}></label>
   <label>Project<select name="project">

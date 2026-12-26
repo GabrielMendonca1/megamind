@@ -310,7 +310,7 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 		}
 		in.Files, in.Diff = warn+in.Files, cut(in.Diff, teamDiffMax)
 	}
-	lease, err := e.OpenHubProxy(ctx, r.Account, r.Company)
+	lease, err := e.teamLease(ctx, r)
 	if err != nil {
 		return nil, &TeamError{"hub_unavailable", "The server cannot be reached now. Try again in a minute."}
 	}

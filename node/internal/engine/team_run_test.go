@@ -604,6 +604,35 @@ func TestTeamHomeOfEachProject(t *testing.T) {
 	}
 }
 
+// After a new enrollment, also of the same company name, neither the home nor the
+// words of the earlier one go there.
+func TestTeamRunOfAnEarlierEnrollment(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	r := c.live("command1")
+	home := r.home()
+	c.e.mu.Lock()
+	dev := c.e.st.Accounts[r.Account].Devices[r.Company]
+	dev.DeviceID, dev.User = "device-of-another", "user-of-another"
+	c.e.mu.Unlock()
+	c.mu.Lock()
+	c.posts = nil
+	c.mu.Unlock()
+	c.clock.add(time.Minute)
+	c.e.sweepTeams(context.Background())
+	c.e.sweepTeams(context.Background())
+	c.mu.Lock()
+	said := len(c.posts)
+	c.mu.Unlock()
+	if said != 0 || c.live("command1") != nil || c.hosts.Alive(context.Background(), "command1") {
+		t.Fatalf("%d reports, run %v", said, c.live("command1"))
+	}
+	c.begin("command2", nil)
+	if c.live("command2").home() == home {
+		t.Fatal("the home of another person")
+	}
+}
+
 // Both comparisons keep their place, and the server takes the whole of it.
 func TestTeamApprovalLargeOnBothSides(t *testing.T) {
 	c := newTeamFix(t)
