@@ -175,8 +175,9 @@ func inboxPage(s omniScope, agent *core.Record, limit int) ([]map[string]any, []
 		return nil, nil, err
 	}
 	for _, r := range controls {
-		// Only the session owner queues a control: through a granted OAuth
-		// client (oauth) or one of the owner's device credentials (device).
+		// The session's owner queues a control, or another owner of the company
+		// a transcript: through a granted OAuth client (oauth) or a device
+		// credential (device).
 		via := "oauth"
 		if r.GetString("oauth_client_id") == "" {
 			via = "device"

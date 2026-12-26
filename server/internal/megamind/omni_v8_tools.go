@@ -704,8 +704,8 @@ func omniV8AwaitState(s omniScope, t omniAwaitTarget) (map[string]any, bool) {
 
 // ---------------------------------------------------------- read_session
 
-// omniV8Target resolves a session argument; own restricts it to the caller's
-// sessions (control and transcripts).
+// omniV8Target resolves a session argument; own restricts it to the sessions
+// the caller controls, or reads with scope read (omniCan).
 func omniV8Target(s omniScope, value string, own bool, scope string) (*core.Record, *omniFailure) {
 	value = strings.TrimSpace(value)
 	var agent *core.Record
@@ -765,7 +765,7 @@ func omniToolReadSession(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, omniFailHint("harness_unsupported", `Transcripts exist for pi sessions only. Use view: "history".`)
 		}
 		id := agent.GetString("session_id")
-		r, err := newCommand(s, "transcript", agent.GetString("device"), id, map[string]any{"session_id": id, "limit": omniArgInt(a, "limit", 20)}, now, now)
+		r, err := newCommand(s, "transcript", agent.GetString("device"), id, map[string]any{"session_id": id, "limit": omniArgInt(a, "limit", 20), "owner": agent.GetString("owner")}, now, now)
 		if err != nil || s.app.Save(r) != nil {
 			return nil, omniFail("upstream_unavailable")
 		}

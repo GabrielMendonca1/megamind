@@ -11,7 +11,8 @@ import (
 //
 //   - the person's role: readonly never controls a session;
 //   - target ownership: a target session or device must belong to the caller
-//     (checked here when given, and again by each query that loads it);
+//     (checked here when given, and again by each query that loads it), but an
+//     owner may read the sessions of another (omniReadsSessionsOf);
 //   - the credential: an OAuth client acts only within the operator grant the
 //     person gave it (scopes only narrow); a device credential acts as its
 //     owner unless the device was opted out (mm_devices.operator_off).
@@ -31,6 +32,24 @@ func omniScopeMissing(scope string) *omniFailure {
 	return f
 }
 
+// omniReadsSessionsOf: with OWNERS_READ_SESSIONS=1 the owners of the company read
+// each other's conversations. Everybody reads their own.
+func omniReadsSessionsOf(app core.App, reader *core.Record, owner string) bool {
+	if owner == reader.Id {
+		return true
+	}
+	other, err := app.FindRecordById("users", owner)
+	return err == nil && env(app, "OWNERS_READ_SESSIONS") == "1" && memberIsOwner(app, reader) && memberIsOwner(app, other)
+}
+
+// omniReadsSession leaves out what the session's owner keeps private: a hidden
+// session, and one in a project that only they see.
+func omniReadsSession(s omniScope, agent *core.Record) bool {
+	private, err := boardPrivateOwner(s.app, agent.GetString("project"))
+	return err == nil && (private == "" || private == s.user.Id) && !agent.GetBool("hidden") &&
+		omniReadsSessionsOf(s.app, s.user, agent.GetString("owner"))
+}
+
 // omniCanChecked is omniCan with a failed grant read returned as an error
 // instead of a refusal.
 func omniCanChecked(s omniScope, scope string, target *core.Record) (*omniFailure, error) {
@@ -40,7 +59,7 @@ func omniCanChecked(s omniScope, scope string, target *core.Record) (*omniFailur
 	if s.user.GetString("role") == "readonly" {
 		return omniFailHint("forbidden", "Your role is read-only; ask an admin to change it."), nil
 	}
-	if target != nil && target.GetString("owner") != s.user.Id {
+	if target != nil && target.GetString("owner") != s.user.Id && !(scope == "read" && omniReadsSession(s, target)) {
 		return omniFailHint("not_your_session", "You can control only your own sessions. Use send_message to message this session instead."), nil
 	}
 	if s.device.GetString("source") == "oauth" {

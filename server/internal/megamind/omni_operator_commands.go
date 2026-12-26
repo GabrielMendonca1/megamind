@@ -363,6 +363,10 @@ func omniReadCommand(s omniScope, id string) (view omniCommandView, kind string,
 		if r.GetString("actor") != user.Id || r.GetString("oauth_client_id") != client || denied != nil {
 			return omniFail("forbidden")
 		}
+		// Who stopped being an owner no longer reads what they asked for.
+		if owner := omniArgString(omniCommandJSON(r, "args"), "owner"); owner != "" && !omniReadsSessionsOf(tx, user, owner) {
+			return omniFail("forbidden")
+		}
 		status, result := omniCommandState(tx, r)
 		if _, ok := result["transcript"]; ok {
 			purge := r.GetDateTime("transcript_purge_at")
@@ -507,7 +511,7 @@ func omniSaveCommandResult(s omniScope, id, session string, result map[string]an
 			return f
 		}
 		r, err := tx.FindRecordById(omniCommands, id)
-		if err != nil || r.GetString("actor") != s.user.Id || r.GetString("device") != s.device.Id {
+		if err != nil || !omniCommandFor(s, r) {
 			return omniFail("not_found")
 		}
 		kind, status := r.GetString("kind"), r.GetString("status")
@@ -602,7 +606,7 @@ func omniToolCommandResult(s omniScope, args map[string]any) (any, *omniFailure)
 	session := omniArgString(args, "session_id")
 	if session == "" {
 		command, err := s.app.FindRecordById(omniCommands, id)
-		if err != nil || command.GetString("actor") != s.user.Id || command.GetString("device") != s.device.Id {
+		if err != nil || !omniCommandFor(s, command) {
 			return nil, omniFail("not_found")
 		}
 		session = command.GetString("session_id")
@@ -661,9 +665,15 @@ func omniOpenOrigin(app core.App, owner, session string) string {
 	return origin
 }
 
+// omniCommandFor: the caller's computer carries out a command of its person. A
+// transcript may be for another owner, checked when it was asked (omniCan).
+func omniCommandFor(s omniScope, r *core.Record) bool {
+	return r.GetString("device") == s.device.Id && (r.GetString("actor") == s.user.Id || r.GetString("kind") == "transcript")
+}
+
 func omniControlCommands(s omniScope, session string, now time.Time, limit int) ([]*core.Record, error) {
 	p := dbx.Params{"a": s.user.Id, "d": s.device.Id, "s": session, "now": omniDate(now)}
-	filter := "actor = {:a} AND device = {:d} AND session_id = {:s} AND kind IN ('close','transcript') AND status IN ('queued','running') AND expires_at > {:now} AND acked_at = ''"
+	filter := "(actor = {:a} OR kind = 'transcript') AND device = {:d} AND session_id = {:s} AND kind IN ('close','transcript') AND status IN ('queued','running') AND expires_at > {:now} AND acked_at = ''"
 	var rows []*core.Record
 	err := s.app.RecordQuery(omniCommands).Where(dbx.NewExp(filter, p)).OrderBy("created", "id").Limit(int64(limit)).All(&rows)
 	return rows, err
@@ -671,7 +681,7 @@ func omniControlCommands(s omniScope, session string, now time.Time, limit int) 
 
 func omniControlAck(s omniScope, id, session string, now time.Time) (bool, error) {
 	r, err := s.app.FindRecordById(omniCommands, id)
-	if err != nil || r.GetString("actor") != s.user.Id || r.GetString("device") != s.device.Id || r.GetString("session_id") != session || r.GetString("kind") == "open" {
+	if err != nil || !omniCommandFor(s, r) || r.GetString("session_id") != session || r.GetString("kind") == "open" {
 		return false, nil
 	}
 	if !r.GetDateTime("acked_at").IsZero() {
