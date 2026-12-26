@@ -3,6 +3,7 @@ package megamind
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -24,21 +25,11 @@ type omniPriorityEvent struct {
 
 // Task text + blocker identify a blockage; moving lines isn't a new blockage.
 func omniPriorityBlockDiff(a, b []omniPriorityBlocked) []omniPriorityBlocked {
-	out := []omniPriorityBlocked{}
-	for _, x := range a {
-		found := false
-		for _, y := range b {
-			if x.Text == y.Text && x.BlockedBy == y.BlockedBy {
-				found = true
-				break
-			}
-		}
-		if !found {
-			out = append(out, x)
-		}
-	}
-	return out
+	return slices.DeleteFunc(append([]omniPriorityBlocked{}, a...), func(x omniPriorityBlocked) bool {
+		return slices.ContainsFunc(b, func(y omniPriorityBlocked) bool { return x.Text == y.Text && x.BlockedBy == y.BlockedBy })
+	})
 }
+
 func omniDiffPriority(old omniPriority, next *omniPriority, now time.Time) []omniPriorityEvent {
 	events := []omniPriorityEvent{}
 	stamp := now.UTC().Format(time.RFC3339Nano)

@@ -90,61 +90,50 @@ func (b *omniEvents) remove(deviceID string, sub *omniEventSubscription) {
 	}
 }
 
-func (b *omniEvents) disable() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.disabled = true
-	for device, subs := range b.subs {
-		for sub := range subs {
-			b.remove(device, sub)
-		}
-	}
-}
-
-func (b *omniEvents) closeOwner(owner string) {
+// drop ends the streams that gone picks.
+func (b *omniEvents) drop(gone func(device string, sub *omniEventSubscription) bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for device, subs := range b.subs {
 		for sub := range subs {
-			if sub.owner == owner {
+			if gone(device, sub) {
 				b.remove(device, sub)
 			}
 		}
 	}
 }
 
-func (b *omniEvents) unsubscribe(deviceID string, sub *omniEventSubscription) {
+func (b *omniEvents) disable() {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.remove(deviceID, sub)
+	b.disabled = true
+	b.mu.Unlock()
+	b.drop(func(string, *omniEventSubscription) bool { return true })
+}
+
+func (b *omniEvents) closeOwner(owner string) {
+	b.drop(func(_ string, sub *omniEventSubscription) bool { return sub.owner == owner })
+}
+
+func (b *omniEvents) unsubscribe(sub *omniEventSubscription) {
+	b.drop(func(_ string, s *omniEventSubscription) bool { return s == sub })
 }
 
 func (b *omniEvents) deviceChanged(device *core.Record, deleted bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for sub := range b.subs[device.Id] {
-		if deleted || omniDeviceStatus(device) != "active" || sub.hash != device.GetString("credential_hash") || sub.owner != device.GetString("owner") {
-			b.remove(device.Id, sub)
-		}
-	}
+	b.drop(func(id string, sub *omniEventSubscription) bool {
+		return id == device.Id && (deleted || omniDeviceStatus(device) != "active" || sub.hash != device.GetString("credential_hash") || sub.owner != device.GetString("owner"))
+	})
 }
 
 func (b *omniEvents) userChanged(user *core.Record, deleted bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	role := omniEventRole(user)
-	for id, subs := range b.subs {
-		for sub := range subs {
-			if sub.owner != user.Id {
-				continue
-			}
-			if deleted || role < sub.role {
-				b.remove(id, sub)
-			} else {
-				sub.role = role
-			}
+	b.drop(func(_ string, sub *omniEventSubscription) bool {
+		if sub.owner != user.Id {
+			return false
 		}
-	}
+		lost := deleted || role < sub.role
+		sub.role = role
+		return lost
+	})
 }
 
 // omniHint writes a push hint ({kind,id}) for the given audience tokens
@@ -215,7 +204,7 @@ func (b *omniEvents) stream(e *core.RequestEvent) error {
 	if sub == nil {
 		return omniError(e, "rate_limited")
 	}
-	defer b.unsubscribe(device.Id, sub)
+	defer b.unsubscribe(sub)
 	valid := func() bool {
 		current, active, f := omniDeviceUser(e)
 		return f == nil && active.Id == device.Id && current.Id == user.Id && omniEventRole(current) >= omniEventRole(user)

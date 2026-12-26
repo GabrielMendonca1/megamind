@@ -142,15 +142,7 @@ func personConversation(s omniScope, with, since string) (map[string]any, *omniF
 			}
 			items = make([]map[string]any, 0, len(rows))
 			for _, r := range rows {
-				items = append(items, map[string]any{
-					"id":          r.Id,
-					"created_at":  omniStamp(r.GetDateTime("created").Time()),
-					"body":        r.GetString("body"),
-					"author_id":   r.GetString("from_person"),
-					"author_name": itemDataString(r, "author_name"),
-					"author_kind": itemDataString(r, "author_kind"),
-					"reply_to":    r.GetString("reply_to"),
-				})
+				items = append(items, personPost(r))
 			}
 			return nil
 		}
@@ -176,25 +168,21 @@ func personConversation(s omniScope, with, since string) (map[string]any, *omniF
 		}
 		items = make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
-			at := omniStamp(r.GetDateTime("created").Time())
+			item := personPost(r)
+			items = append(items, item)
 			if r.GetString("kind") != itemAsk {
-				items = append(items, map[string]any{"id": r.Id, "created_at": at, "body": r.GetString("body"),
-					"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "author_name"),
-					"author_kind": itemDataString(r, "author_kind"), "reply_to": r.GetString("reply_to")})
 				continue
 			}
-			kind := "agent"
+			item["author_name"], item["author_kind"], item["reply_to"], item["kind"] = itemDataString(r, "from_name"), "agent", "", "ask"
 			if itemDataBool(r, "browser_origin") {
-				kind = "human"
+				item["author_kind"] = "human"
 			}
 			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": askWireState(r.GetString("state")),
 				"project_id": r.GetString("project"), "result": r.GetString("result")}
 			if spaceID := itemDataString(r, "space_id"); spaceID != "" {
 				ask["space_id"] = spaceID
 			}
-			items = append(items, map[string]any{"id": r.Id, "created_at": at, "body": r.GetString("body"),
-				"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "from_name"),
-				"author_kind": kind, "reply_to": "", "kind": "ask", "ask": ask})
+			item["ask"] = ask
 		}
 		return nil
 	})
@@ -202,6 +190,13 @@ func personConversation(s omniScope, with, since string) (map[string]any, *omniF
 		return nil, omniCommandError(err)
 	}
 	return map[string]any{"channel": channel, "items": items}, nil
+}
+
+// personPost is a post as the App shows it.
+func personPost(r *core.Record) map[string]any {
+	return map[string]any{"id": r.Id, "created_at": omniStamp(r.GetDateTime("created").Time()), "body": r.GetString("body"),
+		"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "author_name"),
+		"author_kind": itemDataString(r, "author_kind"), "reply_to": r.GetString("reply_to")}
 }
 
 func personSend(e *core.RequestEvent, s omniScope) error {

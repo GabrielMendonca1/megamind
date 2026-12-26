@@ -430,7 +430,7 @@ func omniV8AddressMiss(s omniScope, field, value string, f *omniFailure) *omniFa
 		return out
 	}
 	options := []string{"#" + Tenant(s.app)}
-	for handle := range omniChatHandleSet(s.app) {
+	for _, handle := range omniChatHandleIndex(s.app, omniChatDirectoryUsers(s.app)) {
 		options = append(options, "@"+handle)
 	}
 	for _, r := range omniAddressCandidates(s.app, now) {
@@ -444,16 +444,6 @@ func omniV8AddressMiss(s omniScope, field, value string, f *omniFailure) *omniFa
 	} else {
 		out.Hint = "Use one of candidates."
 		out.Candidates = near
-	}
-	return out
-}
-
-func omniChatHandleSet(app core.App) map[string]bool {
-	out := map[string]bool{}
-	for _, handle := range omniChatHandleIndex(app, omniChatDirectoryUsers(app)) {
-		if handle != "" {
-			out[handle] = true
-		}
 	}
 	return out
 }
@@ -1054,10 +1044,7 @@ func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 	if len(terms) == 0 {
 		return nil, omniFailField("invalid_request", "query", "text", "Give at least one word.")
 	}
-	in := omniArgString(a, "in")
-	if in == "" {
-		in = "all"
-	}
+	in := cmp.Or(omniArgString(a, "in"), "all")
 	limit := omniArgInt(a, "limit", 20)
 	project := omniArgString(a, "project")
 	since := ""
@@ -1065,116 +1052,80 @@ func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 		t, _ := time.Parse(time.RFC3339, v)
 		since = omniDate(t)
 	}
-	hits := []map[string]any{}
-	add := func(kind, id string, at time.Time, text, project, from string) {
-		hit := map[string]any{"kind": kind, "id": id, "at": omniStamp(at), "snippet": omniSnippet(text, terms)}
-		if project != "" {
-			hit["project"] = project
-		}
-		if from != "" {
-			hit["from"] = from
-		}
-		hits = append(hits, hit)
-	}
-	run := func(collection, filter, field string, params dbx.Params, each func(r *core.Record)) *omniFailure {
-		if project != "" {
-			filter += " && project = {:project}"
-			params["project"] = project
-		}
-		if since != "" {
-			filter += " && " + field + " >= {:since}"
-			params["since"] = since
-		}
-		rs, err := s.app.FindRecordsByFilter(collection, filter, "-"+field, limit, 0, params)
-		if err != nil {
-			return omniFail("upstream_unavailable")
-		}
-		for _, r := range rs {
-			each(r)
-		}
-		return nil
-	}
-	// The record filter grammar has no LIKE ESCAPE; match with raw SQL ids.
-	ids := func(table string, fields []string, scope string, params dbx.Params) []string {
-		clause := omniLikeClause(fields, terms, params)
-		var out []string
-		_ = s.app.DB().NewQuery("SELECT id FROM " + table + " WHERE " + clause + " AND (" + scope + ") LIMIT 500").Bind(params).Column(&out)
-		return out
-	}
-	idFilter := func(list []string, params dbx.Params) string {
-		if len(list) == 0 {
-			return "id = ''"
-		}
-		keys := []string{}
-		for i, id := range list {
-			k := fmt.Sprintf("id%d", i)
-			params[k] = id
-			keys = append(keys, "id = {:"+k+"}")
-		}
-		return "(" + strings.Join(keys, " || ") + ")"
-	}
 	me := s.user.Id
 	hidePrivateRooms := omniHiddenPrivateRoomsSQL("u")
-	if in == "all" || in == "messages" {
-		params := dbx.Params{"u": me, "group": Tenant(s.app), "dm": ":" + me}
-		list := ids("items", []string{"body"}, "kind = 'message' AND place != '' AND (place = {:group} OR instr(place, {:dm}) > 0) AND (COALESCE(json_extract(data, '$.room_id'), '') = '' OR json_extract(data, '$.room_id') NOT IN ("+hidePrivateRooms+"))", params)
-		p2 := dbx.Params{}
-		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
-			add("chat", r.Id, r.GetDateTime("created").Time(), r.GetString("body"), r.GetString("project"), itemDataString(r, "author_name"))
-		}); f != nil {
-			return nil, f
-		}
-		params = dbx.Params{"u": me}
-		list = ids("items", []string{"body"}, "kind = 'message' AND place = '' AND json_extract(data, '$.update') IS NULL AND (from_person = {:u} OR to_person = {:u})", params)
-		p2 = dbx.Params{}
-		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
-			add("message", r.Id, r.GetDateTime("created").Time(), r.GetString("body"), r.GetString("project"), itemDataString(r, "from_name"))
-		}); f != nil {
-			return nil, f
-		}
+	sources := []struct {
+		in, table, at string
+		fields        []string
+		scope         string
+		hit           func(r *core.Record) (kind, text, from string)
+	}{
+		{"messages", omniItems, "created", []string{"body"},
+			"kind = 'message' AND place != '' AND (place = {:group} OR instr(place, {:dm}) > 0) AND (COALESCE(json_extract(data, '$.room_id'), '') = '' OR json_extract(data, '$.room_id') NOT IN (" + hidePrivateRooms + "))",
+			func(r *core.Record) (string, string, string) {
+				return "chat", r.GetString("body"), itemDataString(r, "author_name")
+			}},
+		{"messages", omniItems, "created", []string{"body"},
+			"kind = 'message' AND place = '' AND json_extract(data, '$.update') IS NULL AND (from_person = {:u} OR to_person = {:u})",
+			func(r *core.Record) (string, string, string) {
+				return "message", r.GetString("body"), itemDataString(r, "from_name")
+			}},
+		{"tasks", omniItems, "created", []string{"title", "body", "result"},
+			"kind = 'ask' AND CASE WHEN place = 'board' THEN " + boardSeesSQL("project", "u") + " ELSE from_person = {:u} OR to_person = {:u} END",
+			func(r *core.Record) (string, string, string) {
+				return "task", r.GetString("title") + " — " + r.GetString("body") + " " + r.GetString("result"), itemDataString(r, "from_name")
+			}},
+		{"handoffs", omniItems, "created", []string{"body", "json_extract(data, '$.branch')"},
+			"kind = 'handoff' AND " + boardSeesSQL("project", "u"),
+			func(r *core.Record) (string, string, string) {
+				return "handoff", r.GetString("body"), itemDataString(r, "from_name")
+			}},
+		{"board", omniItems, "created", []string{"title", "body"},
+			"kind = 'note' AND " + boardSeesSQL("project", "u"),
+			func(r *core.Record) (string, string, string) {
+				text := r.GetString("body")
+				if title := r.GetString("title"); title != "" {
+					text = title + " — " + text
+				}
+				return "board:" + itemDataString(r, "note"), text, itemDataString(r, "from_name")
+			}},
+		{"sessions", "mm_agents", "last_seen", []string{"label", "note", "branch"},
+			"harness != 'mcp' AND (hidden = FALSE OR owner = {:u})",
+			func(r *core.Record) (string, string, string) {
+				return "session", r.GetString("label") + " " + r.GetString("note"), r.GetString("owner_name")
+			}},
 	}
-	if in == "all" || in == "tasks" {
-		params := dbx.Params{"u": me}
-		list := ids("items", []string{"title", "body", "result"}, "kind = 'ask' AND CASE WHEN place = 'board' THEN "+boardSeesSQL("project", "u")+" ELSE from_person = {:u} OR to_person = {:u} END", params)
-		p2 := dbx.Params{}
-		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
-			add("task", r.Id, r.GetDateTime("created").Time(), r.GetString("title")+" — "+r.GetString("body")+" "+r.GetString("result"), r.GetString("project"), itemDataString(r, "from_name"))
-		}); f != nil {
-			return nil, f
+	hits := []map[string]any{}
+	for _, src := range sources {
+		if in != "all" && in != src.in {
+			continue
 		}
-	}
-	if in == "all" || in == "handoffs" {
-		params := dbx.Params{"u": me}
-		list := ids("items", []string{"body", "json_extract(data, '$.branch')"}, "kind = 'handoff' AND (project = '' OR project NOT IN ("+hidePrivateRooms+"))", params)
-		p2 := dbx.Params{}
-		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
-			add("handoff", r.Id, r.GetDateTime("created").Time(), r.GetString("body"), r.GetString("project"), itemDataString(r, "from_name"))
-		}); f != nil {
-			return nil, f
+		p := dbx.Params{"u": me, "group": Tenant(s.app), "dm": ":" + me, "project": project, "since": since}
+		// Raw SQL: the filter grammar of records has no LIKE ESCAPE.
+		filter := omniLikeClause(src.fields, terms, p) + " AND (" + src.scope + ")"
+		if project != "" {
+			filter += " AND project = {:project}"
 		}
-	}
-	if in == "all" || in == "board" {
-		params := dbx.Params{"u": me}
-		list := ids("items", []string{"title", "body"}, "kind = 'note' AND (project = '' OR project NOT IN ("+hidePrivateRooms+"))", params)
-		p2 := dbx.Params{}
-		if f := run(omniItems, idFilter(list, p2), "created", p2, func(r *core.Record) {
-			text := r.GetString("body")
-			if title := r.GetString("title"); title != "" {
-				text = title + " — " + text
+		if since != "" {
+			filter += " AND " + src.at + " >= {:since}"
+		}
+		var rows []*core.Record
+		if err := s.app.RecordQuery(src.table).Where(dbx.NewExp(filter, p)).OrderBy(src.at + " DESC").Limit(int64(limit)).All(&rows); err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		for _, r := range rows {
+			kind, text, from := src.hit(r)
+			hit := map[string]any{"kind": kind, "id": r.Id, "at": omniStamp(r.GetDateTime(src.at).Time()), "snippet": omniSnippet(text, terms)}
+			if kind == "session" {
+				hit["id"] = omniRef(r.GetString("session_id"))
 			}
-			add("board:"+itemDataString(r, "note"), r.Id, r.GetDateTime("created").Time(), text, r.GetString("project"), itemDataString(r, "from_name"))
-		}); f != nil {
-			return nil, f
-		}
-	}
-	if in == "all" || in == "sessions" {
-		params := dbx.Params{"u": me}
-		list := ids("mm_agents", []string{"label", "note", "branch"}, "harness != 'mcp' AND (hidden = FALSE OR owner = {:u})", params)
-		p2 := dbx.Params{}
-		if f := run("mm_agents", idFilter(list, p2), "last_seen", p2, func(r *core.Record) {
-			add("session", omniRef(r.GetString("session_id")), r.GetDateTime("last_seen").Time(), r.GetString("label")+" "+r.GetString("note"), r.GetString("project"), r.GetString("owner_name"))
-		}); f != nil {
-			return nil, f
+			if project := r.GetString("project"); project != "" {
+				hit["project"] = project
+			}
+			if from != "" {
+				hit["from"] = from
+			}
+			hits = append(hits, hit)
 		}
 	}
 	sort.SliceStable(hits, func(i, j int) bool { return hits[i]["at"].(string) > hits[j]["at"].(string) })

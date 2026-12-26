@@ -323,13 +323,14 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 		user    *core.Record
 		session *core.Record
 	}
-	targets := []target{}
+	targets, users := []target{}, []*core.Record{}
 	seen := map[string]bool{}
 	add := func(user, session *core.Record) {
 		if user == nil || seen[user.Id] || !omniChatChannelMember(app, message, user.Id) {
 			return
 		}
 		seen[user.Id] = true
+		users = append(users, user)
 		targets = append(targets, target{user, session})
 	}
 	add(partner, direct)
@@ -390,7 +391,7 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 			woken = append(woken, map[string]any{"handle": omniChatHandleOf(app, t.user), "session_id": session, "label": a.GetString("label")})
 		}
 	}
-	omniChatEvents(app, message, targets2users(targets, func(t target) *core.Record { return t.user }))
+	omniChatEvents(app, message, users)
 	for _, t := range targets {
 		if t.session == nil && t.user.Id != author.user.Id {
 			if err := omniEnsureWakeSession(app, message, t.user.Id, now); err != nil {
@@ -399,14 +400,6 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 		}
 	}
 	return woken, nil
-}
-
-func targets2users[T any](list []T, user func(T) *core.Record) []*core.Record {
-	out := make([]*core.Record, 0, len(list))
-	for _, t := range list {
-		out = append(out, user(t))
-	}
-	return out
 }
 
 // omniChatEvents writes the event of a post: push hints for the devices of

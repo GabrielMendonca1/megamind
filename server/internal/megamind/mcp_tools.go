@@ -321,11 +321,7 @@ func omniMCPInstructions(s omniScope) string {
 			listed[def.Name] = true
 		}
 	}
-	return omniMCPInstructionText(s.app, listed)
-}
-
-func omniMCPInstructionText(app core.App, listed map[string]bool) string {
-	parts := []string{"Megamind connects you with your colleagues and their agent sessions in " + Name(app) + ". Your session comes from this connection: never pass session ids."}
+	parts := []string{"Megamind connects you with your colleagues and their agent sessions in " + Name(s.app) + ". Your session comes from this connection: never pass session ids."}
 	if listed["get_status"] {
 		parts = append(parts, "Start with get_status.")
 	}
@@ -552,13 +548,11 @@ func omniMCPStrip(v any) any {
 		}
 		return out
 	case []map[string]any:
-		out := []any{}
-		for _, value := range t {
-			if s := omniMCPStrip(value); !omniMCPEmpty(s) {
-				out = append(out, s)
-			}
+		list := make([]any, len(t))
+		for i, value := range t {
+			list[i] = value
 		}
-		return out
+		return omniMCPStrip(list)
 	case []any:
 		out := []any{}
 		for _, value := range t {
@@ -605,18 +599,10 @@ func omniMCPFit(payload any, limit int) string {
 	if m, ok := v.(map[string]any); ok {
 		if top, ok := payload.(map[string]any); ok {
 			for k, value := range top {
-				if omniMCPInternal[k] {
-					continue
-				}
-				switch l := value.(type) {
-				case []any:
-					if len(l) == 0 {
-						m[k] = []any{}
-					}
-				case []map[string]any:
-					if len(l) == 0 {
-						m[k] = []any{}
-					}
+				list, isList := value.([]any)
+				rows, isRows := value.([]map[string]any)
+				if !omniMCPInternal[k] && (isList || isRows) && len(list)+len(rows) == 0 {
+					m[k] = []any{}
 				}
 			}
 		}

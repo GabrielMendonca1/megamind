@@ -281,7 +281,7 @@ func omniAgentItem(r *core.Record, now time.Time) map[string]any {
 		"last_seen":     omniStamp(r.GetDateTime("last_seen").Time()),
 		"idle":          r.GetBool("idle"), "status": omniAgentStatus(r, now),
 		"cwd": r.GetString("cwd"), "status_since": omniStatusSince(r),
-		"last_prompt": r.GetString("last_prompt"), "last_prompt_at": omniLastPromptAt(r),
+		"last_prompt": r.GetString("last_prompt"), "last_prompt_at": omniNullableStamp(r.GetDateTime("last_prompt_at").Time()),
 	}
 }
 
@@ -301,16 +301,6 @@ func omniStatusSince(r *core.Record) any {
 	// PocketBase persists dates at millisecond precision. Match that precision
 	// even for the first response, before the record is loaded again.
 	return at.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
-}
-
-// omniLastPromptAt is the instant of the stored preview, or nil when the
-// session never published one.
-func omniLastPromptAt(r *core.Record) any {
-	at := r.GetDateTime("last_prompt_at").Time()
-	if at.IsZero() {
-		return nil
-	}
-	return omniStamp(at)
 }
 
 // omniProjectList is a page of the projects the caller sees, with their repos,
@@ -429,19 +419,15 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 	agent.Set("desktop_features", args["features"])
 	agent.Set("desktop_projects", args["mapped_projects"])
 	agent.Set("label", omniArgString(args, "label"))
-	if _, ok := args["note"]; ok {
-		agent.Set("note", strings.TrimSpace(omniArgString(args, "note")))
-	}
-	if _, ok := args["branch"]; ok {
-		agent.Set("branch", strings.TrimSpace(omniArgString(args, "branch")))
+	for _, k := range []string{"note", "branch", "cwd"} {
+		if _, ok := args[k]; ok {
+			agent.Set(k, strings.TrimSpace(omniArgString(args, k)))
+		}
 	}
 	if _, ok := args["paths"]; ok {
 		agent.Set("paths", paths)
 	} else {
 		paths = omniStringList(agent, "paths")
-	}
-	if _, ok := args["cwd"]; ok {
-		agent.Set("cwd", strings.TrimSpace(omniArgString(args, "cwd")))
 	}
 	if idle, ok := args["idle"].(bool); ok {
 		if idle != agent.GetBool("idle") {

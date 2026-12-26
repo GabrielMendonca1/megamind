@@ -440,14 +440,6 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 					continue
 				}
 				origin := r.GetString("origin_session_id")
-				if origin == "" {
-					origin = omniArgString(args, "origin_session_id")
-				}
-				if origin == "" {
-					origin = omniArgString(args, "origin_session")
-				}
-				delete(args, "origin_session_id")
-				delete(args, "origin_session")
 				// mm closes a session when the one that opened it is gone from its
 				// computer. A personal agent, or a session of another computer, was
 				// never there.

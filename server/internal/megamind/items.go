@@ -62,11 +62,11 @@ const (
 	roleSweep
 )
 
-// itemMayTransition is the one rule for every stateful kind: the recipient
+// itemMayTransition is the one rule for asks: the recipient
 // answers (accepted, declined, in_progress, done, failed), the sender
 // cancels, the sweep expires. An ask answered in one call (open -> done or
 // failed) carries its result.
-func itemMayTransition(kind, from, to string, by itemRole, result string) (ok bool, reason string) {
+func itemMayTransition(from, to string, by itemRole, result string) (ok bool, reason string) {
 	if !slices.Contains(itemTransitions[from], to) {
 		if itemTerminal(from) {
 			return false, "closed"
@@ -87,7 +87,7 @@ func itemMayTransition(kind, from, to string, by itemRole, result string) (ok bo
 			return false, "forbidden"
 		}
 	}
-	if kind == itemAsk && from == stateOpen && (to == stateDone || to == stateFailed) && strings.TrimSpace(result) == "" {
+	if from == stateOpen && (to == stateDone || to == stateFailed) && strings.TrimSpace(result) == "" {
 		return false, "result_required"
 	}
 	return true, ""
@@ -315,6 +315,30 @@ func itemUnreadSQL(alias string) string {
 func itemRead(app core.App, r *core.Record) bool {
 	rc, ok := receiptOf(app, r.Id, r.GetString("to_person"))
 	return !ok || rc.Read != ""
+}
+
+// itemSweep does something to each ask that query finds, one transaction each,
+// reading it again there: what is found may have changed meanwhile.
+func itemSweep(app core.App, what, query string, p dbx.Params, do func(tx core.App, r *core.Record) error) {
+	var ids []string
+	if err := app.DB().NewQuery(query).Bind(p).Column(&ids); err != nil {
+		app.Logger().Warn(what+" lookup failed", "collection", omniItems, "error", err)
+		return
+	}
+	for _, id := range ids {
+		if err := app.RunInTransaction(func(tx core.App) error {
+			r, err := itemFindKind(tx, id, itemAsk)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return do(tx, r)
+		}); err != nil {
+			app.Logger().Warn(what+" failed", "item", id, "error", err)
+		}
+	}
 }
 
 var errItemNotFound = errors.New("item not found")

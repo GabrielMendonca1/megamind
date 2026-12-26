@@ -52,9 +52,7 @@ var spaceWorkTasks = omniList(0, spaceWorkMaxTasks, func(v any) bool {
 
 func spaceFailure(code, reason string) *omniFailure {
 	f := omniFail(code)
-	if reason != "" {
-		f.Detail = map[string]any{"reason": reason}
-	}
+	f.Detail = map[string]any{"reason": reason}
 	return f
 }
 
@@ -188,18 +186,12 @@ func spaceHasWork(agent *core.Record) bool {
 // spaceRevalidate runs on every hello of a linked session: a caller who is no
 // longer a member (or a Space that is gone) loses the published work. The
 // link itself stays fixed; it simply stops being visible.
-func spaceRevalidate(s omniScope, agent *core.Record) bool {
-	id := agent.GetString("space")
-	if id == "" {
-		return true
-	}
-	if _, f := spaceForSession(s, id); f != nil {
-		if spaceHasWork(agent) {
+func spaceRevalidate(s omniScope, agent *core.Record) {
+	if id := agent.GetString("space"); id != "" && spaceHasWork(agent) {
+		if _, f := spaceForSession(s, id); f != nil {
 			agent.Set("work", nil)
 		}
-		return false
 	}
-	return true
 }
 
 // spaceWorkAgent is the session whose work is set: the caller's own. An owner

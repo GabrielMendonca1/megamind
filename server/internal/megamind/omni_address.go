@@ -15,8 +15,6 @@ import (
 //
 // Order: #channel, @handle, full session id, hex prefix (>= 6), session label
 // (case-insensitive), and the v5 legacy forms device:<id> / actor:pb:<id>.
-const omniAddressPrefixMin = 6
-
 var omniHexPrefix = regexp.MustCompile(`^[0-9a-fA-F]{6,32}$`)
 
 // omniTarget is a resolved address. Exactly one of channel/user/agent is set,
@@ -252,35 +250,22 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 		}
 		return &omniTarget{kind: "session", agent: agent}, nil
 	}
-	candidates := omniAddressCandidates(s.app, now)
-	if compact := strings.ReplaceAll(address, "-", ""); omniHexPrefix.MatchString(compact) && len(compact) >= omniAddressPrefixMin {
-		matches := []*core.Record{}
-		for _, r := range candidates {
-			if strings.HasPrefix(strings.ReplaceAll(r.GetString("session_id"), "-", ""), strings.ToLower(compact)) {
-				matches = append(matches, r)
-			}
-		}
-		if len(matches) > 1 {
-			return nil, omniAddressConflict(s.app, matches, now)
-		}
-		if len(matches) == 1 {
-			return &omniTarget{kind: "session", agent: matches[0]}, nil
-		}
+	matches := omniAddressCandidates(s.app, now)
+	compact := strings.ToLower(strings.ReplaceAll(address, "-", ""))
+	if omniHexPrefix.MatchString(compact) {
+		matches = slices.DeleteFunc(matches, func(r *core.Record) bool {
+			return !strings.HasPrefix(strings.ReplaceAll(r.GetString("session_id"), "-", ""), compact)
+		})
+	} else {
+		matches = slices.DeleteFunc(matches, func(r *core.Record) bool { return !strings.EqualFold(strings.TrimSpace(r.GetString("label")), address) })
+	}
+	switch len(matches) {
+	case 0:
 		return nil, omniLookupMiss(s.app, "session", address)
-	}
-	matches := []*core.Record{}
-	for _, r := range candidates {
-		if strings.EqualFold(strings.TrimSpace(r.GetString("label")), address) {
-			matches = append(matches, r)
-		}
-	}
-	if len(matches) > 1 {
-		return nil, omniAddressConflict(s.app, matches, now)
-	}
-	if len(matches) == 1 {
+	case 1:
 		return &omniTarget{kind: "session", agent: matches[0]}, nil
 	}
-	return nil, omniLookupMiss(s.app, "session", address)
+	return nil, omniAddressConflict(s.app, matches, now)
 }
 
 // Only a known, addressable closed session can fall back. An unknown or

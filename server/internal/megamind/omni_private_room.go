@@ -28,22 +28,15 @@ func omniRoomVisible(r *core.Record, user string) bool {
 	return owner == "" || owner == user
 }
 
-// omniPrivateRoomOwner extracts the owner id from a private-room channel name.
+// omniPrivateRoomOwner extracts the owner id from a private-room channel name
+// (private:<owner>:<room>).
 func omniPrivateRoomOwner(channel string) (string, bool) {
-	owner, _, ok := omniPrivateRoomChannelParts(channel)
-	return owner, ok
-}
-
-func omniPrivateRoomChannelParts(channel string) (owner, room string, ok bool) {
 	rest, ok := strings.CutPrefix(channel, "private:")
-	if !ok {
-		return "", "", false
-	}
-	owner, room, ok = strings.Cut(rest, ":")
+	owner, room, _ := strings.Cut(rest, ":")
 	if !ok || owner == "" || room == "" {
-		return "", "", false
+		return "", false
 	}
-	return owner, room, true
+	return owner, true
 }
 
 // omniHiddenPrivateRoomsSQL returns a SQL subquery matching keys of private

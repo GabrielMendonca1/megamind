@@ -117,6 +117,16 @@ func omniWriteError(e *core.RequestEvent, f *omniFailure) error {
 	return e.JSON(omniStatuses[f.Code], map[string]any{"error": f})
 }
 
+var omniLookupMessages = map[string]string{
+	"request":        "No request with this id in this Mainframe.",
+	"session":        "No session matches this address in this Mainframe.",
+	"caller_session": "No caller session with this id in this Mainframe.",
+	"handle":         "No partner with this handle in this Mainframe.",
+	"group":          "No group with this name in this Mainframe.",
+	"device":         "No active device matches this address in this Mainframe.",
+	"actor":          "No partner matches this actor address in this Mainframe.",
+}
+
 // omniLookupMiss describes only the caller's lookup, never the records behind it.
 func omniLookupMiss(app core.App, lookup, value string) *omniFailure {
 	value = strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -126,26 +136,8 @@ func omniLookupMiss(app core.App, lookup, value string) *omniFailure {
 		}
 		return r
 	}, value))
-	if chars := []rune(value); len(chars) > 120 {
-		value = strings.TrimSpace(string(chars[:120]))
-	}
-	message := "No matching destination in this Mainframe."
-	switch lookup {
-	case "request":
-		message = "No request with this id in this Mainframe."
-	case "session":
-		message = "No session matches this address in this Mainframe."
-	case "caller_session":
-		message = "No caller session with this id in this Mainframe."
-	case "handle":
-		message = "No partner with this handle in this Mainframe."
-	case "group":
-		message = "No group with this name in this Mainframe."
-	case "device":
-		message = "No active device matches this address in this Mainframe."
-	case "actor":
-		message = "No partner matches this actor address in this Mainframe."
-	}
+	value = strings.TrimSpace(omniTruncateRunes(value, 120))
+	message := cmp.Or(omniLookupMessages[lookup], "No matching destination in this Mainframe.")
 	return &omniFailure{Code: "not_found", Message: message,
 		Detail: map[string]any{"lookup": lookup, "tenant": Tenant(app), "value": value}}
 }
@@ -329,28 +321,17 @@ var omniApprovalActions = []string{"push", "pr", "merge", "deploy", "production"
 // `ask` turns a v6 send into a question that waits for an answer: a request for
 // a session, an approval for a person.
 func omniValidAsk(v any) bool {
-	ask, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	title, ok := ask["title"]
-	if !ok || !omniArgTitle(title) {
-		return false
-	}
-	known := 1
-	if action, ok := ask["action"]; ok {
-		if !omniEnum(omniApprovalActions...)(action) {
+	ask, _ := v.(map[string]any)
+	for k, value := range ask {
+		switch {
+		case k == "title":
+		case k == "action" && omniEnum(omniApprovalActions...)(value):
+		case k == "ttl_hours" && omniInt(1, 168)(value):
+		default:
 			return false
 		}
-		known++
 	}
-	if ttl, ok := ask["ttl_hours"]; ok {
-		if !omniInt(1, 168)(ttl) {
-			return false
-		}
-		known++
-	}
-	return known == len(ask)
+	return omniArgTitle(ask["title"])
 }
 
 // omniRuntimeArgs are the tools called by the runtimes (mm and the desktop

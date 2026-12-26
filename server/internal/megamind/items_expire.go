@@ -1,8 +1,6 @@
 package megamind
 
 import (
-	"database/sql"
-	"errors"
 	"strconv"
 	"time"
 
@@ -134,55 +132,35 @@ func omniDeliveryRulesBind(app core.App) {
 // omniExpireRequests expires open asks past their deadline; a person's ask
 // waits up to omniPersonMaxHold for a session, then expires too.
 func omniExpireRequests(app core.App, now time.Time) {
-	var ids []string
 	// A board task expires only while nobody has it; its taker's silence opens
 	// it again (boardSweep).
-	err := app.DB().NewQuery(`SELECT id FROM items WHERE kind = 'ask' AND state IN ('open','accepted','in_progress') AND NOT (place = 'board' AND state != 'open') AND (
-  (expires_at <= {:now} AND NOT (` + itemPersonAddressed("items") + ` AND state IN ('open','accepted') AND ` + itemUnreadSQL("items") + `))
-  OR (created <= {:cutoff} AND ` + itemPersonAddressed("items") + ` AND state IN ('open','accepted') AND ` + itemUnreadSQL("items") + `))
- ORDER BY expires_at LIMIT 200`).Bind(dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))}).Column(&ids)
-	if err != nil {
-		app.Logger().Warn("omni expiry lookup failed", "collection", omniItems, "error", err)
-		return
-	}
-	for _, id := range ids {
-		// Recheck under the same write transaction boundary as a reply.
-		if err := app.RunInTransaction(func(tx core.App) error {
-			r, err := itemFindKind(tx, id, itemAsk)
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			pending := omniPendingPersonRequest(r) && !itemRead(tx, r)
-			aged := pending && omniPersonHoldElapsed(r, now)
-			if boardTaken(r) && r.GetString("place") == boardPlace {
-				return nil
-			}
-			if !aged && (pending || itemTerminal(r.GetString("state")) || r.GetDateTime("expires_at").Time().After(now)) {
-				return nil
-			}
-			if ok, _ := itemMayTransition(itemAsk, r.GetString("state"), stateExpired, roleSweep, ""); !ok {
-				return nil
-			}
-			r.Set("state", stateExpired)
-			itemSetData(r, "ended_by", nil)
-			if aged {
-				r.Set("expires_at", now)
-			}
-			if r.GetString("place") == boardPlace {
-				boardExpire(r)
-				defer boardChanged(tx, r)
-			}
-			if f := itemAnsweredWith(tx, r, omniRequestHandler{keepPending: true}, nil); f != nil {
-				return f
-			}
+	itemSweep(app, "omni expiry", `SELECT id FROM items WHERE kind = 'ask' AND state IN ('open','accepted','in_progress') AND NOT (place = 'board' AND state != 'open') AND (
+  (expires_at <= {:now} AND NOT (`+itemPersonAddressed("items")+` AND state IN ('open','accepted') AND `+itemUnreadSQL("items")+`))
+  OR (created <= {:cutoff} AND `+itemPersonAddressed("items")+` AND state IN ('open','accepted') AND `+itemUnreadSQL("items")+`))
+ ORDER BY expires_at LIMIT 200`, dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))}, func(tx core.App, r *core.Record) error {
+		pending := omniPendingPersonRequest(r) && !itemRead(tx, r)
+		aged := pending && omniPersonHoldElapsed(r, now)
+		board := r.GetString("place") == boardPlace
+		if boardTaken(r) && board || !aged && (pending || r.GetDateTime("expires_at").Time().After(now)) {
 			return nil
-		}); err != nil {
-			app.Logger().Warn("omni request expiry failed", "id", id, "error", err)
 		}
-	}
+		if ok, _ := itemMayTransition(r.GetString("state"), stateExpired, roleSweep, ""); !ok {
+			return nil
+		}
+		r.Set("state", stateExpired)
+		itemSetData(r, "ended_by", nil)
+		if aged {
+			r.Set("expires_at", now)
+		}
+		if board {
+			boardExpire(r)
+			defer boardChanged(tx, r)
+		}
+		if f := itemAnsweredWith(tx, r, omniRequestHandler{keepPending: true}, nil); f != nil {
+			return f
+		}
+		return nil
+	})
 }
 
 // omniExpire closes the deadlines of asks, closes stale presences and deletes

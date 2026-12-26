@@ -566,37 +566,22 @@ func boardExpire(r *core.Record) {
 	r.Set("result", fmt.Sprintf("Nobody took it in %d days.", int(boardTaskLife.Hours()/24)))
 }
 
-const boardSweepSQL = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
+const (
+	boardSweepSQL   = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
+	boardSweepOrder = " ORDER BY updated LIMIT 500"
+)
 
 // boardSweep runs every minute: tasks whose taker is gone open again, and open
 // ones are offered.
 func boardSweep(app core.App) {
 	now := time.Now()
-	each := func(where string, p dbx.Params, do func(tx core.App, r *core.Record) error) {
-		var ids []string
-		if err := app.DB().NewQuery(boardSweepSQL + where + " ORDER BY updated LIMIT 500").Bind(p).Column(&ids); err != nil {
-			app.Logger().Warn("megamind board sweep failed", "error", err)
-			return
-		}
-		for _, id := range ids {
-			if err := app.RunInTransaction(func(tx core.App) error {
-				r, err := itemFindKind(tx, id, itemAsk)
-				if err != nil {
-					return err
-				}
-				return do(tx, r)
-			}); err != nil {
-				app.Logger().Warn("megamind board sweep failed", "item", id, "error", err)
-			}
-		}
-	}
-	each(boardTakenSQL, dbx.Params{}, func(tx core.App, r *core.Record) error {
+	itemSweep(app, "megamind board sweep", boardSweepSQL+boardTakenSQL+boardSweepOrder, dbx.Params{}, func(tx core.App, r *core.Record) error {
 		if gone := boardTakerGone(tx, r, now); gone != "" {
 			return boardReopen(tx, r, gone, now)
 		}
 		return nil
 	})
-	each(boardOfferDueSQL, dbx.Params{"max": boardOfferMax, "due": omniDate(now.Add(-boardOfferWait))}, func(tx core.App, r *core.Record) error {
+	itemSweep(app, "megamind board sweep", boardSweepSQL+boardOfferDueSQL+boardSweepOrder, dbx.Params{"max": boardOfferMax, "due": omniDate(now.Add(-boardOfferWait))}, func(tx core.App, r *core.Record) error {
 		return boardOffer(tx, r, now)
 	})
 }

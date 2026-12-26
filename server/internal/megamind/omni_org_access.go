@@ -134,27 +134,21 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	if token == "" {
 		roleFailure = omniContextNoToken
 	}
-	owners := map[string]bool{}
-	members := map[string]bool{}
+	owners, members := map[string]bool{}, map[string]bool{}
 	permissions := map[string]map[string]string{}
-	if roleFailure == "" {
-		admins, fetchErr := omniOrgGitHubList(ctx, "/orgs/"+url.PathEscape(GitHubOrg(app))+"/members?role=admin&per_page=100", token)
-		if fetchErr != nil {
-			roleFailure = fetchErr.Error()
-		} else {
-			for _, admin := range admins {
-				owners[strings.ToLower(admin.Login)] = true
-			}
+	for _, list := range []struct {
+		query string
+		into  map[string]bool
+	}{{"role=admin&", owners}, {"", members}} {
+		if roleFailure != "" {
+			break
 		}
-	}
-	if roleFailure == "" {
-		orgMembers, fetchErr := omniOrgGitHubList(ctx, "/orgs/"+url.PathEscape(GitHubOrg(app))+"/members?per_page=100", token)
-		if fetchErr != nil {
-			roleFailure = fetchErr.Error()
-		} else {
-			for _, member := range orgMembers {
-				members[strings.ToLower(member.Login)] = true
-			}
+		people, err := omniOrgGitHubList(ctx, "/orgs/"+url.PathEscape(GitHubOrg(app))+"/members?"+list.query+"per_page=100", token)
+		if err != nil {
+			roleFailure = err.Error()
+		}
+		for _, person := range people {
+			list.into[strings.ToLower(person.Login)] = true
 		}
 	}
 	failure := roleFailure
@@ -164,7 +158,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	if failure == "" {
 		keys := map[string]bool{}
 		for _, project := range projects {
-			for _, key := range omniRecordRepos(project) {
+			for _, key := range omniStringList(project, "repos") {
 				if omniOrgRepo(app, key) {
 					keys[strings.ToLower(key)] = true
 				}
@@ -237,26 +231,22 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 			// SSH export rejects owners with owners_error or expired owners_synced_at.
 			record.Set("error", roleFailure)
 			record.Set("owners_error", roleFailure)
-		case failure != "":
-			// The org role is current; only repo permissions are stale.
-			record.Set("github_login", login)
-			record.Set("org_role", role)
-			record.Set("error", failure)
-			record.Set("owners_synced_at", time.Now())
-			record.Set("owners_error", "")
 		default:
-			repos := permissions[strings.ToLower(login)]
-			if repos == nil {
-				repos = map[string]string{}
-			}
+			// The org role is current, also when the repo permissions are stale.
 			now := time.Now()
 			record.Set("github_login", login)
 			record.Set("org_role", role)
-			record.Set("repos", repos)
-			record.Set("synced_at", now)
-			record.Set("error", "")
+			record.Set("error", failure)
 			record.Set("owners_synced_at", now)
 			record.Set("owners_error", "")
+			if failure == "" {
+				repos := permissions[strings.ToLower(login)]
+				if repos == nil {
+					repos = map[string]string{}
+				}
+				record.Set("repos", repos)
+				record.Set("synced_at", now)
+			}
 		}
 		if err := app.Save(record); err != nil {
 			app.Logger().Warn("omni org access: save failed", "user", user.Id, "error", err)
@@ -268,7 +258,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 func omniOrgMaintainers(app core.App, project string) []string {
 	var repoKeys []string
 	if record, err := projectFind(app, project); err == nil {
-		repoKeys = omniRecordRepos(record)
+		repoKeys = omniStringList(record, "repos")
 	}
 	handles := omniChatHandleIndex(app, omniChatDirectoryUsers(app))
 	result := []string{}

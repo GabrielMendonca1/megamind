@@ -4,10 +4,6 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-func omniTextPart(text, provenance string) map[string]any {
-	return map[string]any{"type": "text", "text": text, "provenance": provenance}
-}
-
 // itemProjection is the typed projection of an item (parts, author, thread)
 // read by a v7 runtime.
 func itemProjection(r *core.Record) map[string]any {
@@ -21,7 +17,7 @@ func itemProjection(r *core.Record) map[string]any {
 	if parts == nil {
 		parts = []map[string]any{}
 		if body := r.GetString("body"); body != "" {
-			parts = append(parts, omniTextPart(body, "data"))
+			parts = append(parts, map[string]any{"type": "text", "text": body, "provenance": "data"})
 		}
 	}
 	for _, f := range omniChatAttachmentItems(r) {

@@ -85,38 +85,34 @@ func omniTelemetryProps(in map[string]any) map[string]any {
 	return out
 }
 
-func omniTelemetryJSON(e *core.RequestEvent, status int, body any) error {
-	return e.JSON(status, body)
-}
-
 // POST /api/omni/telemetry — device Bearer credential. Errors use the flat
 // {"error": "<code>"} shape the desktop app was written against.
 func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 	user, device, f := omniDeviceUser(e)
 	if f != nil {
-		return omniTelemetryJSON(e, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return e.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 	}
 	if !t.rate.allow(time.Now(), []string{device.Id}, []int{omniTelemetryRateLimit}) {
 		e.Response.Header().Set("Retry-After", "3600")
-		return omniTelemetryJSON(e, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+		return e.JSON(http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
 	}
 	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, omniTelemetryBodyLimit)
 	raw, err := io.ReadAll(e.Request.Body)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			return omniTelemetryJSON(e, http.StatusRequestEntityTooLarge, map[string]string{"error": "too_large"})
+			return e.JSON(http.StatusRequestEntityTooLarge, map[string]string{"error": "too_large"})
 		}
-		return omniTelemetryJSON(e, http.StatusBadRequest, map[string]string{"error": "invalid"})
+		return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid"})
 	}
 	var body omniTelemetryBody
 	if json.Unmarshal(raw, &body) != nil || len(body.Events) < 1 || len(body.Events) > omniTelemetryMaxEvents {
-		return omniTelemetryJSON(e, http.StatusBadRequest, map[string]string{"error": "invalid"})
+		return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid"})
 	}
 	omniTouchDevice(e.App, device)
 	collection, err := e.App.FindCachedCollectionByNameOrId(omniTelemetryCollection)
 	if err != nil {
-		return omniTelemetryJSON(e, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+		return e.JSON(http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
 	}
 	common := body.Common
 	dropped := 0
@@ -184,9 +180,9 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 			return omniWriteError(e, f)
 		}
 		e.App.Logger().Warn("omni telemetry: batch not stored", "error", err)
-		return omniTelemetryJSON(e, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
+		return e.JSON(http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
 	}
-	return omniTelemetryJSON(e, http.StatusAccepted, map[string]int{"accepted": accepted, "dropped": dropped})
+	return e.JSON(http.StatusAccepted, map[string]int{"accepted": accepted, "dropped": dropped})
 }
 
 func omniTelemetryCleanup(app core.App) error {

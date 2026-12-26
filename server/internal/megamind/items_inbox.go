@@ -28,14 +28,13 @@ type omniReceiptEntry struct {
 	ID     string `json:"i"`
 	Kind   string `json:"k"`
 	Status string `json:"s,omitempty"`
-	Offer  string `json:"o,omitempty"`
 }
 
 // omniReceiptCursorMax is the longest cursor omniEncodeReceipt can emit.
 var omniReceiptCursorMax = func() int {
 	entries := make([]omniReceiptEntry, omniAckBatch)
 	for i := range entries {
-		entries[i] = omniReceiptEntry{ID: strings.Repeat("x", 15), Kind: "request_update", Status: "i:9223372036854775807:2147483647", Offer: strings.Repeat("x", 22)}
+		entries[i] = omniReceiptEntry{ID: strings.Repeat("x", 15), Kind: "request_update", Status: "i:9223372036854775807:2147483647"}
 	}
 	raw, _ := json.Marshal(entries)
 	return base64.RawURLEncoding.EncodedLen(len(raw)) + 1 + base64.RawURLEncoding.EncodedLen(sha256.Size)

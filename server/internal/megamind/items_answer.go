@@ -82,7 +82,7 @@ const omniRequestCancelledResult = "Cancelled by the sender."
 // omniRequestCancel ends an open request on behalf of the account that sent it.
 func omniRequestCancel(tx core.App, r *core.Record, result string, by omniRequestHandler) *omniFailure {
 	current := r.GetString("state")
-	if ok, _ := itemMayTransition(itemAsk, current, stateCancelled, roleSender, result); !ok {
+	if ok, _ := itemMayTransition(current, stateCancelled, roleSender, result); !ok {
 		return omniRequestConflict(r, by, "closed", "Request is already "+askWireState(current)+".")
 	}
 	if f := omniSecretScan(result, nil); f != nil {
@@ -232,7 +232,7 @@ func omniRequestTransition(tx core.App, r *core.Record, status, result string, b
 		}
 		return omniFailCommit(omniRequestConflict(r, by, "expired", "Request expired at "+omniStamp(r.GetDateTime("expires_at").Time())+"."))
 	}
-	ok, reason := itemMayTransition(itemAsk, current, next, roleRecipient, result)
+	ok, reason := itemMayTransition(current, next, roleRecipient, result)
 	if !ok && reason == "result_required" {
 		return omniRequestConflict(r, by, "transition", "Add result: answering a request in one call ("+status+") carries the answer.")
 	}
