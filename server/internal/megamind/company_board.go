@@ -277,7 +277,7 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 	if err := tx.Save(r); err != nil {
 		return nil, nil, false, omniFail("upstream_unavailable")
 	}
-	boardChanged(tx, r)
+	boardMoved(tx, r, "")
 	if in.Ask {
 		if err := boardOffer(tx, r, now); err != nil {
 			return nil, nil, false, omniFail("upstream_unavailable")
@@ -333,6 +333,28 @@ func boardChanged(app core.App, post *core.Record) {
 		}
 	}
 	eventAppend(app, itemEvent{Item: post.Id, Hint: "board", Audience: audience, Data: map[string]any{"project": project}})
+}
+
+// boardMoved is boardChanged for a post that is new or has another state.
+func boardMoved(app core.App, post *core.Record, was string) {
+	boardChanged(app, post)
+	boardEvent(app, post, was)
+}
+
+// boardEvent tells the agents that follow the board about a task that is no
+// longer as it was ("" when it is new). Who may see it is decided at the read.
+func boardEvent(app core.App, r *core.Record, was string) {
+	state := boardState(r)
+	if r.GetString("kind") != itemAsk || state == was {
+		return
+	}
+	data := map[string]any{"task_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "state": state, "room": r.GetString("project")}
+	for k, v := range map[string]string{"previous_state": was, "assignee_name": itemDataString(r, "taken_name"), "claim_session": r.GetString("assignee")} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	eventAppend(app, itemEvent{Kind: "task.updated", Item: r.Id, Data: data})
 }
 
 // boardTell sends what happened to a post to sessions that take part in it,
@@ -421,6 +443,7 @@ func boardTake(tx core.App, id string, who boardAuthor, state string, now time.T
 	if r, err = boardFresh(tx, r, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
+	was := boardState(r)
 	p := dbx.Params{"id": id, "me": who.user.Id, "session": who.session(), "state": state, "now": omniDate(now), "name": omniOwnerName(who.user), "label": who.label()}
 	mine := "json_extract(data, '$.taken_by') = {:me} AND "
 	if who.agent == nil {
@@ -451,7 +474,7 @@ func boardTake(tx core.App, id string, who boardAuthor, state string, now time.T
 	if err := boardWithdrawOffers(tx, id, who.session(), now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	boardChanged(tx, r)
+	boardMoved(tx, r, was)
 	return r, nil
 }
 
@@ -468,7 +491,7 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 	if who.device != nil {
 		via = "device"
 	}
-	taker := r.GetString("assignee")
+	was, taker := boardState(r), r.GetString("assignee")
 	r.Set("state", state)
 	r.Set("result", result)
 	itemSetData(r, "reply_from_owner_id", who.user.Id, "reply_from_via", omniSenderVia(who.device), "result_owner_id", who.user.Id, "result_via", omniSenderVia(who.device),
@@ -490,7 +513,7 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 			return omniFail("upstream_unavailable")
 		}
 	}
-	boardChanged(tx, r)
+	boardMoved(tx, r, was)
 	return nil
 }
 
@@ -558,7 +581,14 @@ func boardReopen(tx core.App, r *core.Record, reason string, now time.Time) erro
 	if label := itemDataString(r, "taken_label"); label != "" {
 		name += " / " + label
 	}
-	return boardSystem(tx, r, "Open again: "+name+" "+reason+".", now)
+	if err := boardSystem(tx, r, "Open again: "+name+" "+reason+".", now); err != nil {
+		return err
+	}
+	again, err := itemFindKind(tx, r.Id, itemAsk)
+	if err == nil {
+		boardEvent(tx, again, boardState(r))
+	}
+	return err
 }
 
 // boardExpire tells the poster and the board that nobody took a task.

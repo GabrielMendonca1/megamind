@@ -20,6 +20,7 @@ import (
 //   session.status         opened, closed, stalled, lost, resumed
 //   inbox.message          a direct message, request or DM/mention to a person
 //   request.updated        a request changed status (sender and recipient)
+//   task.updated           a task of the board is new or changed state (who sees it)
 //   space.post             a post in a Space (members)
 
 const (
@@ -268,6 +269,8 @@ func (v *omniEventViewer) visible(r omniEventRecord) bool {
 			return false
 		}
 		return r.Item == "" || v.post(r.Item)
+	case "task.updated":
+		return v.post(r.Item)
 	case "space.post":
 		return v.space(strings.TrimPrefix(r.Place, "space:"))
 	}

@@ -147,6 +147,7 @@ func omniExpireRequests(app core.App, now time.Time) {
 		if ok, _ := itemMayTransition(r.GetString("state"), stateExpired, roleSweep, ""); !ok {
 			return nil
 		}
+		was := boardState(r)
 		r.Set("state", stateExpired)
 		itemSetData(r, "ended_by", nil)
 		if aged {
@@ -154,7 +155,7 @@ func omniExpireRequests(app core.App, now time.Time) {
 		}
 		if board {
 			boardExpire(r)
-			defer boardChanged(tx, r)
+			defer boardMoved(tx, r, was)
 		}
 		if f := itemAnsweredWith(tx, r, omniRequestHandler{keepPending: true}, nil); f != nil {
 			return f

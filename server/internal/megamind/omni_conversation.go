@@ -84,9 +84,6 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 		if f := omniSecretScan([]any{in.title, in.body}, nil); f != nil {
 			return nil, f
 		}
-		if in.project == omniHomeProject {
-			in.project = ""
-		}
 		kind, value := target.address()
 		in.to = omniAddress(kind, value)
 		r, replayed, f := askCreate(s, in, kind, value)

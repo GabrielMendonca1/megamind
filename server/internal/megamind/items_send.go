@@ -341,7 +341,9 @@ func askCreate(s omniScope, in sendInput, kind, value string) (r *core.Record, r
 	}
 	itemFromSession(r, s, in.from)
 	itemSetAddress(r, kind, value, omniOwnerOfAddress(s.app, kind, value))
-	r.Set("project", cmp.Or(in.project, in.ownProject(s)))
+	if in.project != omniHomeProject {
+		r.Set("project", cmp.Or(in.project, in.ownProject(s)))
+	}
 	r.Set("title", in.title)
 	r.Set("body", in.body)
 	r.Set("client_id", itemClient(session, in.requestID))

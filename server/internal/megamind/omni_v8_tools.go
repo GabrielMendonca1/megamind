@@ -521,9 +521,6 @@ func omniToolDelegate(s omniScope, a map[string]any) (any, *omniFailure) {
 		if project, f = omniPersonProject(s.app, sender, value, project); f != nil {
 			return nil, f
 		}
-		if project == omniHomeProject {
-			project = ""
-		}
 	}
 	if unknown != nil {
 		return nil, unknown
