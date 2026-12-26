@@ -90,6 +90,7 @@ func decodeValue(raw []byte, out any) error {
 
 func object(m map[string]any, key string) map[string]any { v, _ := m[key].(map[string]any); return v }
 
+// waWriteFields are the arguments of a tool that sends; nil for one that reads.
 func waWriteFields(name string) []string {
 	switch name {
 	case "chat_send_message":

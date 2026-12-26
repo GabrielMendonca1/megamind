@@ -343,10 +343,7 @@ func (t *Targets) run(ctx context.Context, a Actor, target sshTarget, name, tool
 		limit += vmTimeoutGrace
 	}
 	run, cancel := context.WithTimeout(ctx, limit)
-	if supervised {
-		run = context.WithValue(run, supervisedSSHKey{}, true)
-	}
-	result := runSSH(run, target, target.signer, cmd.shell, cmd.limit)
+	result := runSSH(run, target, cmd.shell, cmd.limit, supervised)
 	cancel()
 	if supervised {
 		vmTimeoutResult(&result, cmd.timeout)
