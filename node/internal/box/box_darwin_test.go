@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -83,6 +84,29 @@ func TestDeveloperTools(t *testing.T) {
 	f := setup(t)
 	f.ok(t, "/usr/bin/xcrun", "-f", "clang")
 	f.ok(t, "/usr/bin/clang", "--version")
+}
+
+func TestChosenXcode(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := func(name, to string) string {
+		t.Helper()
+		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(dir, name)
+	}
+	real := filepath.Join(dir, "Xcode_26.1.app")
+	if err := os.MkdirAll(filepath.Join(real, "Contents/Developer"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	short := link("Xcode_26.app", real)
+	chosen := link("chosen", filepath.Join(short, "Contents/Developer"))
+	if got := xcode(filepath.Join(dir, "none"), chosen, link("home", dir)); !slices.Equal(got, []string{short, real}) {
+		t.Fatal(got)
+	}
 }
 
 func TestResolver(t *testing.T) {
