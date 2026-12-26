@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
@@ -19,27 +18,7 @@ func (f *fixture) page(b *browserTest, path string, form url.Values) *httptest.R
 	if form != nil {
 		method = "POST"
 	}
-	r := httptest.NewRequest(method, issuer+path, strings.NewReader(form.Encode()))
-	r.Header.Set("Accept", "text/html")
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Header.Set("Origin", issuer)
-	if b.login != nil {
-		r.AddCookie(b.login)
-	}
-	if b.session != nil {
-		r.AddCookie(b.session)
-	}
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
-	for _, c := range w.Result().Cookies() {
-		switch c.Name {
-		case loginCookie:
-			b.login = c
-		case sessionCookie:
-			b.session = c
-		}
-	}
-	return w
+	return f.request(b, method, path, "", "application/x-www-form-urlencoded", form.Encode(), "Accept", "text/html")
 }
 func pageContains(t *testing.T, w *httptest.ResponseRecorder, parts ...string) {
 	t.Helper()
@@ -126,6 +105,47 @@ func TestBrowserJourney(t *testing.T) {
 	status(t, f.page(user, "/app", nil), 303)
 }
 
+// Every form of the browser proves that it comes from our own pages, also a
+// request the general cross-origin check lets through (it carries a bearer, or
+// says nothing of where it comes from), and nothing happens without a sign-in.
+func TestFormsComeFromOurPages(t *testing.T) {
+	f := newFixture(t)
+	owner := f.signIn(t, founderEmail)
+	f.company(t, "acme", owner, nil)
+	post := func(b *browserTest, path string, headers map[string]string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", issuer+path, nil)
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		if b != nil {
+			r.AddCookie(b.session)
+		}
+		return f.do(r)
+	}
+	resumed := map[string]string{"/invites/x": "/login?next=%2Finvites%2Fx", "/app/invites/x": "/login?next=%2Fapp", "/app/agents/x/disconnect": "/login?next=%2Fapp"}
+	for _, path := range []string{"/companies/acme/invites", "/companies/acme/members/x/remove", "/companies/acme/invites/x/revoke", "/app/password", "/logout-all", "/invites/x", "/app/invites/x", "/app/agents/x/disconnect"} {
+		for name, headers := range map[string]map[string]string{"no origin": {}, "another site with a bearer": {"Authorization": "Bearer x", "Origin": "https://attacker.example"}, "another page": {"Referer": "https://attacker.example/x"}} {
+			errorCode(t, post(owner, path, headers), 403, "forbidden")
+			if f.accountOf(owner).ID == "" {
+				t.Fatalf("%s, %s: signed out", path, name)
+			}
+		}
+		ours := map[string]string{"Origin": issuer}
+		errorCode(t, post(nil, path, ours), 401, "login_required")
+		ours["Accept"] = "text/html"
+		if w := post(nil, path, ours); w.Header().Get("Location") != resumed[path] || resumed[path] == "" && w.Code != 401 {
+			t.Errorf("%s signed out: %d to %q", path, w.Code, w.Header().Get("Location"))
+		}
+	}
+	status(t, post(owner, "/companies/acme/invites/x/other", map[string]string{"Referer": issuer + "/companies/acme"}), 404)
+	status(t, post(owner, "/logout-all", map[string]string{"Sec-Fetch-Site": "same-origin"}), 303)
+	for _, path := range []string{"/app", "/companies/acme", "/invites/x"} {
+		if w := f.page(&browserTest{}, path, nil); w.Code != 303 || w.Header().Get("Location") != "/login?next="+url.QueryEscape(path) {
+			t.Errorf("%s signed out: %d to %q", path, w.Code, w.Header().Get("Location"))
+		}
+	}
+}
+
 func TestWebResendFailurePreservesChallenge(t *testing.T) {
 	f := newFixture(t)
 	b := &browserTest{}
@@ -148,7 +168,7 @@ func TestInvitationMailAndDeliveryEvents(t *testing.T) {
 	status(t, f.request(nil, "POST", "/webhooks/resend", "", "", ""), 404)
 	f.s.MailHookKey = randBytes(32)
 	f.handler = f.s.Handler()
-	inv := f.s.makeInvite("arca", f.s.browser(&http.Request{Header: http.Header{"Cookie": {owner.session.String()}}}).ID, addr, "owner")
+	inv := f.s.makeInvite("arca", f.accountOf(owner).ID, addr, "owner")
 	if fake.calls.Load() != 0 || len(f.s.dueInvites()) != 1 {
 		t.Fatal("invite should commit before mail")
 	}
@@ -160,12 +180,11 @@ func TestInvitationMailAndDeliveryEvents(t *testing.T) {
 		r.Header.Set("svix-timestamp", ts)
 		mac := hmac.New(sha256.New, f.s.MailHookKey)
 		io.WriteString(mac, "msg_test."+ts+"."+body)
-		if valid {
-			r.Header.Set("svix-signature", "v1,wrong v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
+		forged := "v1," + base64.StdEncoding.EncodeToString(make([]byte, sha256.Size))
+		if r.Header.Set("svix-signature", forged); valid {
+			r.Header.Set("svix-signature", forged+" v1,"+base64.StdEncoding.EncodeToString(mac.Sum(nil)))
 		}
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	status(t, hook("email.delivered", 0, false), 403)
 	status(t, hook("email.delivered", -301, true), 403)

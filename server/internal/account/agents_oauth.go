@@ -58,25 +58,27 @@ func (c connector) limits() (clients, consents int) {
 const forgetClients = `DELETE FROM agent_clients WHERE created_at<=? AND ` + unusedClient
 const unusedClient = `NOT EXISTS (SELECT 1 FROM families WHERE client=agent_clients.id) AND NOT EXISTS (SELECT 1 FROM authorize_consents WHERE client=agent_clients.id)`
 
-// minuteRate counts events per key in the current minute.
+// minuteRate counts events per key in the current minute. allow counts one for
+// every key, or none when one of them is at its limit. ClientIP trusts only the
+// private frontend or the TCP peer.
 type minuteRate struct {
 	mu     sync.Mutex
 	minute int64
 	counts map[string]int
 }
 
-func (r *minuteRate) allow(minute int64, limit int, keys ...string) bool {
+func (r *minuteRate) allow(minute int64, limits map[string]int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.minute != minute || r.counts == nil {
 		r.minute, r.counts = minute, map[string]int{}
 	}
-	for _, k := range keys {
+	for k, limit := range limits {
 		if r.counts[k] >= limit || len(r.counts) >= 10000 && r.counts[k] == 0 {
 			return false
 		}
 	}
-	for _, k := range keys {
+	for k := range limits {
 		r.counts[k]++
 	}
 	return true
@@ -116,7 +118,7 @@ func agentName(raw string) string {
 
 func (s *Server) registerAgent(c connector) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.agentRate.allow(s.unix()/60, registerRate, "register "+c.name+" "+megamind.ClientIP(r)) {
+		if !s.agentRate.allow(s.unix()/60, map[string]int{"register " + c.name + " " + megamind.ClientIP(r): registerRate}) {
 			tooMany(w, "Too many registrations")
 		}
 		var in struct {
@@ -150,7 +152,7 @@ func (s *Server) registerAgent(c connector) http.HandlerFunc {
 				exec(tx, `DELETE FROM agent_clients WHERE id IN (SELECT id FROM agent_clients WHERE connector=? AND `+unusedClient+` ORDER BY created_at,rowid LIMIT ?)`, c.name, n) != int64(n) {
 				tooMany(w, "Too many registrations are waiting for approval")
 			}
-			exec(tx, `INSERT INTO agent_clients VALUES(?,?,?,?,?,?)`, id, c.name, name, jsonList(in.Redirects), refresh, now)
+			exec(tx, `INSERT INTO agent_clients VALUES(?,?,?,?,?,?)`, id, c.name, name, jsonText(in.Redirects), refresh, now)
 		})
 		respond(w, 201, map[string]any{"client_id": id, "client_id_issued_at": now, "client_name": name, "redirect_uris": in.Redirects,
 			"token_endpoint_auth_method": "none", "grant_types": in.Grants, "response_types": []string{"code"}})
@@ -220,7 +222,7 @@ func (s *Server) agentAuthorize(w http.ResponseWriter, r *http.Request, c connec
 		if len(page.Remote) == 0 {
 			fail(403, "access_denied", "This account owns no Mac or WhatsApp set up on this server")
 		}
-		if !s.agentRate.allow(s.unix()/60, personalRate, "consent "+megamind.ClientIP(r), "consent "+client) {
+		if !s.agentRate.allow(s.unix()/60, map[string]int{"consent " + megamind.ClientIP(r): personalRate, "consent " + client: personalRate}) {
 			tooMany(w, "Too many requests")
 		}
 	} else {
@@ -280,7 +282,7 @@ func (s *Server) agentApprove(tx *sql.Tx, c connector, a account, form url.Value
 	family, code := secret(16), secret(32)
 	exec(tx, `INSERT INTO families(id,account,client) VALUES(?,?,?)`, family, a.ID, client)
 	exec(tx, `INSERT INTO agent_connections(family,connector,name,redirect,code,companies,later,personal,machines,connected_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		family, c.name, k.Name, redirect, hash(code), jsonList(companies), later, personal, machines, now, now+120)
+		family, c.name, k.Name, redirect, hash(code), jsonText(companies), later, personal, machines, now, now+120)
 	exec(tx, `INSERT INTO auth_codes VALUES(?,?,?,?,?,'',?)`, hash(code), a.ID, client, redirect, challenge, now+120)
 	return url.Values{"code": {code}}
 }

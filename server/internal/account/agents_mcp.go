@@ -5,12 +5,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/henrygd/beszel/internal/remote"
 )
 
 // The MCP endpoint of the agents. It is stateless and speaks two eras of the
@@ -76,35 +79,34 @@ func structuredResult(v any) map[string]any {
 	return out
 }
 
-// agentCalls limits the calls running at once.
-type agentCalls struct {
+// slots counts what runs at once, for each key and in all.
+type slots struct {
 	mu   sync.Mutex
 	all  int
 	each map[string]int
 }
 
-func (c *agentCalls) take(id string) (func(), string) {
+// take answers how to give the slot back; nil when there is none, and whether
+// it is the key's own limit.
+func (c *slots) take(key string, each, all int) (release func(), own bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.each == nil {
 		c.each = map[string]int{}
 	}
-	if c.each[id] >= agentCallsEach {
-		return nil, "Limite de chamadas simultâneas desta conexão atingido."
-	}
-	if c.all >= agentCallsAll {
-		return nil, "Limite global de chamadas simultâneas atingido. Tente novamente em instantes."
+	if own = c.each[key] >= each; own || c.all >= all {
+		return nil, own
 	}
 	c.all++
-	c.each[id]++
+	c.each[key]++
 	return func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.all--
-		if c.each[id]--; c.each[id] == 0 {
-			delete(c.each, id)
+		if c.each[key]--; c.each[key] == 0 {
+			delete(c.each, key)
 		}
-	}, ""
+	}, false
 }
 
 // hold gives a waiting call d to answer.
@@ -131,7 +133,7 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 			return
 		}
 		header := r.Header.Get("MCP-Protocol-Version")
-		if header != "" && header != mcpFirst && header != mcpSecond && header != mcpModern {
+		if header != "" && !slices.Contains(mcpVersions, header) {
 			http.Error(w, "Unsupported MCP protocol version", 400)
 			return
 		}
@@ -173,6 +175,9 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 			s.mcpModern(w, r, rpc, g, c)
 			return
 		}
+		if s.bothEras(w, r, rpc, g, c, func(result any) any { return result }) {
+			return
+		}
 		switch rpc.Method {
 		case "initialize":
 			var p struct {
@@ -198,28 +203,34 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 				result["instructions"] = s.agentInstructions(ctx, g)
 			}
 			rpcResult(w, rpc.ID, result)
-		case "ping":
-			rpcResult(w, rpc.ID, map[string]any{})
-		case "tools/list", "tools/call":
-			result, fault := s.agentTools(w, r, rpc, g, c)
-			if fault != nil {
-				rpcFail(w, 200, rpc.ID, fault)
-				return
-			}
-			rpcResult(w, rpc.ID, result)
 		default:
-			if skillsMethod(rpc.Method) && !c.personal() {
-				result, fault := s.agentSkills(ctx, g, rpc.Method, rpc.Params)
-				if fault != nil {
-					rpcFail(w, 200, rpc.ID, fault)
-					return
-				}
-				rpcResult(w, rpc.ID, result)
-				return
-			}
 			rpcFail(w, 200, rpc.ID, rpcError{-32601, "Method not found", nil})
 		}
 	}
+}
+
+// bothEras answers the methods that mean the same in both, in the shape of one.
+func (s *Server) bothEras(w http.ResponseWriter, r *http.Request, rpc rpcRequest, g agent, c connector, shape func(any) any) bool {
+	var result, fault any
+	switch {
+	case rpc.Method == "ping":
+		result = map[string]any{}
+	case rpc.Method == "tools/list" || rpc.Method == "tools/call":
+		result, fault = s.agentTools(w, r, rpc, g, c)
+	case skillsMethod(rpc.Method) && !c.personal():
+		found, e := s.agentSkills(r.Context(), g, rpc.Method, rpc.Params)
+		if result = found; e != nil {
+			fault = e
+		}
+	default:
+		return false
+	}
+	if fault != nil {
+		rpcFail(w, 200, rpc.ID, fault)
+	} else {
+		rpcResult(w, rpc.ID, shape(result))
+	}
+	return true
 }
 
 // agentCapabilities is what both eras announce; the second adds MCP Events.
@@ -332,6 +343,15 @@ func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 		}
 	}
 	answer := func(result any) { rpcResult(w, rpc.ID, complete(c, result)) }
+	if s.bothEras(w, r, rpc, g, c, func(result any) any {
+		out := complete(c, result)
+		if rpc.Method == "tools/list" { // the catalog follows what the connection reaches
+			out["ttlMs"], out["cacheScope"] = 60000, "private"
+		}
+		return out
+	}) {
+		return
+	}
 	if c.personal() && strings.HasPrefix(rpc.Method, "events/") {
 		refuse(404, -32601, "Method not found", nil)
 		return
@@ -343,30 +363,6 @@ func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 		if !c.personal() {
 			capabilities["extensions"].(map[string]any)[eventsExtension] = map[string]any{"listChanged": true}
 			result["instructions"] = s.agentInstructions(r.Context(), g)
-		}
-		answer(result)
-	case "ping":
-		answer(map[string]any{})
-	case "tools/list", "tools/call":
-		result, fault := s.agentTools(w, r, rpc, g, c)
-		if fault != nil {
-			rpcFail(w, 200, rpc.ID, fault)
-			return
-		}
-		out := complete(c, result)
-		if rpc.Method == "tools/list" { // the catalog follows what the connection reaches
-			out["ttlMs"], out["cacheScope"] = 60000, "private"
-		}
-		rpcResult(w, rpc.ID, out)
-	case "skills/list", "skills/get", "resources/list", "resources/read":
-		if c.personal() {
-			refuse(404, -32601, "Method not found", nil)
-			return
-		}
-		result, fault := s.agentSkills(r.Context(), g, rpc.Method, rpc.Params)
-		if fault != nil {
-			rpcFail(w, 200, rpc.ID, fault)
-			return
 		}
 		answer(result)
 	case "subscriptions/listen":
@@ -409,11 +405,12 @@ func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 // send there says that the list of events changed, which it never does while it
 // runs: the stream acknowledges and stays quiet until the client leaves.
 func (s *Server) listen(w http.ResponseWriter, r *http.Request, rpc rpcRequest, g agent, c connector) {
-	if !s.webhooks.streams.take(g.ID) {
+	release, _ := s.streams.take(g.ID, streamsEach, math.MaxInt)
+	if release == nil {
 		rpcFail(w, 200, rpc.ID, tooManyStreams)
 		return
 	}
-	defer s.webhooks.streams.release(g.ID)
+	defer release()
 	var p struct {
 		Notifications map[string]any `json:"notifications"`
 	}
@@ -451,17 +448,21 @@ func (s *Server) agentTools(w http.ResponseWriter, r *http.Request, rpc rpcReque
 	}
 	ctx := r.Context()
 	if call.Name != "" {
-		switch forThis := isPersonalTool(call.Name) == c.personal(); {
+		switch forThis := remote.PersonalTool(call.Name) == c.personal(); {
 		case !forThis:
 			return textResult("Ferramenta desconhecida.", true), nil
 		case call.Name == awaitToolName: // it holds the call for as long as it was asked to
 			return s.awaitEvent(ctx, w, g, call.Arguments), nil
-		case isMachineTool(call.Name):
+		case remote.PersonalTool(call.Name) || remote.VMTool(call.Name):
 			return s.machineTool(ctx, w, g, call.Name, call.Arguments)
 		}
 	}
-	release, busy := s.agentCalls.take(g.ID)
-	if busy != "" {
+	release, own := s.agentCalls.take(g.ID, agentCallsEach, agentCallsAll)
+	if release == nil {
+		busy := "Limite global de chamadas simultâneas atingido. Tente novamente em instantes."
+		if own {
+			busy = "Limite de chamadas simultâneas desta conexão atingido."
+		}
 		if call.Name == "" {
 			return nil, rpcError{-32603, busy, nil}
 		}
@@ -483,28 +484,30 @@ func (s *Server) agentTools(w http.ResponseWriter, r *http.Request, rpc rpcReque
 
 type agentTrouble struct{ Heading, State, Next, Code string }
 
+const askAgain = "Volte ao seu agente e conecte o Megamind de novo: ele abre um pedido novo."
+
+var agentTroubles = map[string]agentTrouble{
+	"temporarily_unavailable": {"Muitas tentativas agora", "O Megamind recusou este pedido para se proteger de excesso de tentativas.", "Espere um minuto. " + askAgain, ""},
+	"invalid_client":          {"Adicione o conector de novo", "O registro deste agente no Megamind expirou ou não existe mais.", "No agente, remova o conector Megamind, adicione de novo com o mesmo endereço e conecte.", ""},
+	"consent_expired":         {"Este pedido expirou", "Cada pedido vale 15 minutos, neste navegador, e só pode ser usado uma vez.", askAgain, ""},
+	"login_required":          {"Entre de novo", "Sua sessão neste navegador terminou.", askAgain, ""},
+	"nothing_chosen":          {"Escolha o que o agente alcança", "Nenhuma empresa e nenhuma sessão pessoal foi marcada.", "Volte com o botão Voltar do navegador e marque ao menos uma opção.", ""},
+	"access_denied":           {"Esta conta não tem acesso", "Só quem é dono do Mac ou do WhatsApp configurado neste servidor pode conectar um agente aqui.", "Entre com a conta do dono e tente de novo.", ""},
+}
+
 // problemOf explains a refused connection to the person whose browser it
 // opened in.
 func problemOf(f fault) agentTrouble {
-	const again = "Volte ao seu agente e conecte o Megamind de novo: ele abre um pedido novo."
-	switch f.code {
-	case "temporarily_unavailable":
-		return agentTrouble{"Muitas tentativas agora", "O Megamind recusou este pedido para se proteger de excesso de tentativas.", "Espere um minuto. " + again, f.code}
-	case "invalid_client":
-		return agentTrouble{"Adicione o conector de novo", "O registro deste agente no Megamind expirou ou não existe mais.", "No agente, remova o conector Megamind, adicione de novo com o mesmo endereço e conecte.", f.code}
-	case "consent_expired":
-		return agentTrouble{"Este pedido expirou", "Cada pedido vale 15 minutos, neste navegador, e só pode ser usado uma vez.", again, f.code}
-	case "login_required":
-		return agentTrouble{"Entre de novo", "Sua sessão neste navegador terminou.", again, f.code}
-	case "nothing_chosen":
-		return agentTrouble{"Escolha o que o agente alcança", "Nenhuma empresa e nenhuma sessão pessoal foi marcada.", "Volte com o botão Voltar do navegador e marque ao menos uma opção.", f.code}
-	case "access_denied":
-		return agentTrouble{"Esta conta não tem acesso", "Só quem é dono do Mac ou do WhatsApp configurado neste servidor pode conectar um agente aqui.", "Entre com a conta do dono e tente de novo.", f.code}
+	trouble, ok := agentTroubles[f.code]
+	switch {
+	case ok:
+	case f.status >= 500:
+		trouble = agentTrouble{"A conexão não foi concluída", "O Megamind não conseguiu concluir agora.", "Espere alguns minutos. " + askAgain, ""}
+	default:
+		trouble = agentTrouble{"Pedido de conexão inválido", "O agente abriu o Megamind com um pedido que ele não aceita. Nada foi conectado.", "Remova o conector Megamind no agente e adicione de novo. Se continuar, avise quem cuida do servidor.", ""}
 	}
-	if f.status >= 500 {
-		return agentTrouble{"A conexão não foi concluída", "O Megamind não conseguiu concluir agora.", "Espere alguns minutos. " + again, f.code}
-	}
-	return agentTrouble{"Pedido de conexão inválido", "O agente abriu o Megamind com um pedido que ele não aceita. Nada foi conectado.", "Remova o conector Megamind no agente e adicione de novo. Se continuar, avise quem cuida do servidor.", f.code}
+	trouble.Code = f.code
+	return trouble
 }
 
 func originOf(address string) string { u, _ := url.Parse(address); return u.Scheme + "://" + u.Host }

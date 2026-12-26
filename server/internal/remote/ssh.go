@@ -40,8 +40,6 @@ type sshCapture struct {
 	total          int64
 }
 
-func newSSHCapture(max int) *sshCapture { return &sshCapture{left: max} }
-
 type sshWriter struct {
 	capture *sshCapture
 	stderr  bool
@@ -73,9 +71,10 @@ func (c *sshCapture) result() sshResult {
 	return result
 }
 
-func runSSH(ctx context.Context, t sshTarget, signer ssh.Signer, command string, limit int) sshResult {
-	capture := newSSHCapture(limit)
-	exit, err := sshCommand(ctx, t, signer, command, capture)
+// runSSH runs command on t; leased, the target ends it when this server is gone.
+func runSSH(ctx context.Context, t sshTarget, command string, limit int, leased bool) sshResult {
+	capture := &sshCapture{left: limit}
+	exit, err := sshCommand(ctx, t, command, leased, capture)
 	result := capture.result()
 	result.ExitCode = exit
 	var dialErr *sshDialError
@@ -219,8 +218,6 @@ const vmTimeoutMarker = "megamind: tempo limite de "
 // target to report the kill before it drops the connection (and the lease).
 const vmTimeoutGrace = 15 * time.Second
 
-type supervisedSSHKey struct{}
-
 func useSSHLease(ctx context.Context, s *ssh.Session) func() {
 	lease, cancel := context.WithCancel(ctx)
 	read, write := io.Pipe()
@@ -243,14 +240,14 @@ func useSSHLease(ctx context.Context, s *ssh.Session) func() {
 	return func() { cancel(); _ = read.Close(); _ = write.Close() }
 }
 
-func sshCommand(ctx context.Context, t sshTarget, signer ssh.Signer, command string, c *sshCapture) (*int, error) {
-	s, cleanup, err := openSSH(ctx, t, signer)
+func sshCommand(ctx context.Context, t sshTarget, command string, leased bool, c *sshCapture) (*int, error) {
+	s, cleanup, err := openSSH(ctx, t)
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	s.Stdout, s.Stderr = c.writer(false), c.writer(true)
-	if ctx.Value(supervisedSSHKey{}) == true {
+	if leased {
 		defer useSSHLease(ctx, s)()
 	}
 	if err = s.Run(command); err != nil {
@@ -265,7 +262,7 @@ func sshCommand(ctx context.Context, t sshTarget, signer ssh.Signer, command str
 	return &code, nil
 }
 
-func openSSH(ctx context.Context, t sshTarget, signer ssh.Signer) (*ssh.Session, func(), error) {
+func openSSH(ctx context.Context, t sshTarget) (*ssh.Session, func(), error) {
 	hostKeyAlgorithms := pinnedHostKeyAlgorithms(t.hostKey)
 	if len(hostKeyAlgorithms) == 0 {
 		return nil, nil, errors.New("ssh: tipo de chave de host fixada não suportado")
@@ -285,7 +282,7 @@ func openSSH(ctx context.Context, t sshTarget, signer ssh.Signer) (*ssh.Session,
 	}
 	wire, channels, requests, err := ssh.NewClientConn(conn, t.address, &ssh.ClientConfig{
 		User:              t.User,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(t.signer)},
 		HostKeyCallback:   ssh.FixedHostKey(t.hostKey),
 		HostKeyAlgorithms: hostKeyAlgorithms,
 	})

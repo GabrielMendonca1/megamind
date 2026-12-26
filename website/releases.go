@@ -24,12 +24,13 @@ func (s site) appReleases() error {
 	if s.app == "" {
 		return nil
 	}
-	versions, err := folders(s.app + "/app")
-	if err != nil {
+	folders, err := os.ReadDir(s.app + "/app")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	for _, v := range versions {
-		if !version.MatchString(v) {
+	for _, d := range folders {
+		v := d.Name()
+		if !d.IsDir() || !version.MatchString(v) {
 			continue
 		}
 		entries, err := os.ReadDir(s.app + "/app/" + v)
@@ -61,24 +62,6 @@ func (s site) appReleases() error {
 		return nil
 	}
 	return s.write("app-releases/app/latest.json", latest)
-}
-
-// folders lists the folders in dir; a missing dir has none.
-func folders(dir string) ([]string, error) {
-	if dir == "" {
-		return nil, nil
-	}
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() {
-			names = append(names, e.Name())
-		}
-	}
-	return names, err
 }
 
 type desktopManifest struct {

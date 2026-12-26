@@ -6,7 +6,7 @@
 {{else}}<li>O App ainda não está instalado em nenhuma organização que você administra.</li>{{end}}</ul>
 <form method="post" action="/companies/{{.Slug}}/github/select"><input type="hidden" name="state" value="{{.State}}"><input type="hidden" name="org_id" value="new"><button>Instalar em nova organização</button></form>
 <a href="/companies/{{.Slug}}">Voltar à empresa</a>{{template "endTicket"}}{{end}}
-{{define "githubInstall"}}{{template "page" "Instalar o App do GitHub"}}{{template "ticket" "github"}}<h1>Instalar o App do GitHub</h1><p>{{if .Org}}Selecione a organização {{.Org}} no GitHub.{{else}}No GitHub, escolha a organização (você precisa ser Owner) e conclua a instalação. Depois o GitHub confirma sua conta e você volta para cá.{{end}}</p>
+{{define "githubInstall"}}{{template "page" "Instalar o App do GitHub"}}{{template "ticket" "github"}}<h1>Instalar o App do GitHub</h1><p>No GitHub, escolha a organização (você precisa ser Owner) e conclua a instalação. Depois o GitHub confirma sua conta e você volta para cá.</p>
 <a href="{{.URL}}">Instalar App</a> · <a href="/companies/{{.Slug}}">Voltar à empresa</a>{{template "endTicket"}}{{end}}
 {{define "authorizeConfirm"}}{{template "page" "Autorizar acesso ao Megamind"}}{{template "ticket" "authorization"}}
 <h1>Autorizar acesso ao Megamind</h1>

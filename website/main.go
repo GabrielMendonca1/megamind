@@ -178,9 +178,6 @@ func hash(b string) string {
 // release opens a regular file inside dir; never a pipe, a folder or a link
 // that leaves dir.
 func release(dir, name string) (*os.File, os.FileInfo, error) {
-	if dir == "" {
-		return nil, nil, fs.ErrNotExist
-	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, nil, err
@@ -233,8 +230,4 @@ func (s site) copy(dir, name, to string) (string, int64, error) {
 		err = closed
 	}
 	return hex.EncodeToString(h.Sum(nil)), n, err
-}
-
-func (s site) remove(name string) error {
-	return os.RemoveAll(filepath.Join(s.out, filepath.FromSlash(name)))
 }

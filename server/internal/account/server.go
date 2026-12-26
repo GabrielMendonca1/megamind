@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -50,13 +51,14 @@ type Server struct {
 	loginBusy                              *sync.Map          // in-flight requests per browser challenge; no DB lock during mail delivery
 	requestSlots, tokenSlots, webhookSlots chan struct{}
 	downloadSlots                          chan struct{}
-	tokenRate                              *tokenRate
 	wake                                   chan struct{}
 	bodyTimeout                            time.Duration // to receive a request
 	// Personal agents: what is running for each, and their limits.
 	running          running
 	agentRate        minuteRate
-	agentCalls       agentCalls
+	tokenRate        minuteRate // of /token, also for mm
+	agentCalls       slots
+	streams          slots // open ones of events
 	webhooks         webhookWorkers
 	auditPurgeErrors atomic.Uint64
 	companiesMu      sync.Mutex
@@ -102,7 +104,6 @@ func Open(c Config) (*Server, error) {
 	s.tokenSlots = make(chan struct{}, 4)
 	s.webhookSlots = make(chan struct{}, 8)
 	s.downloadSlots = make(chan struct{}, 32)
-	s.tokenRate = &tokenRate{}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -169,29 +170,6 @@ func idTokenKey(seed []byte) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(deriveFrom(seed, "megamind-id-token-v1"))
 }
 
-// A bounded fixed-window limiter. Sources consume a map entry only if the
-// global budget admits them. ipOf trusts only the private frontend or TCP peer.
-type tokenRate struct {
-	mu      sync.Mutex
-	minute  int64
-	total   int
-	sources map[string]int
-}
-
-func (b *tokenRate) allow(minute int64, source string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.sources == nil || b.minute != minute {
-		b.minute, b.total, b.sources = minute, 0, make(map[string]int)
-	}
-	if b.total >= 600 || b.sources[source] >= 120 {
-		return false
-	}
-	b.total++
-	b.sources[source]++
-	return true
-}
-
 func admit(slots chan struct{}) func() {
 	select {
 	case slots <- struct{}{}:
@@ -213,11 +191,7 @@ func (s *Server) writeRequest(ctx context.Context, fn func(*sql.Tx)) {
 			panic(p)
 		}
 	}()
-	tx, err := s.db.BeginTx(ctx, nil)
-	must(err)
-	defer tx.Rollback()
-	fn(tx)
-	must(tx.Commit())
+	s.transact(ctx, fn)
 }
 
 type queryer interface {
@@ -228,8 +202,10 @@ type queryer interface {
 
 // A request either returns normally or aborts with an error. The transaction
 // always rolls back on abort; only successful callbacks commit.
-func (s *Server) write(fn func(*sql.Tx)) {
-	tx, err := s.db.Begin()
+func (s *Server) write(fn func(*sql.Tx)) { s.transact(context.Background(), fn) }
+
+func (s *Server) transact(ctx context.Context, fn func(*sql.Tx)) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	must(err)
 	defer tx.Rollback()
 	fn(tx)
@@ -274,6 +250,12 @@ func rows(q queryer, visit func(*sql.Rows), text string, args ...any) {
 	}
 	must(rs.Err())
 }
+
+// texts is the one column of a query.
+func texts(q queryer, text string, args ...any) (out []string) {
+	rows(q, func(r *sql.Rows) { var v string; scan(r, &v); out = append(out, v) }, text, args...)
+	return
+}
 func count(q queryer, text string, args ...any) (n int) { scan(q.QueryRow(text, args...), &n); return }
 func (s *Server) unix() int64                           { return s.now().Unix() }
 func date(t int64) string                               { return time.Unix(t, 0).UTC().Format(timestamp) }
@@ -282,7 +264,12 @@ func randBytes(n int) []byte                            { b := make([]byte, n); 
 func accountID() string {
 	return "acc_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(randBytes(13))[:20])
 }
-func hash(v string) string  { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
+func hash(v string) string { h := sha256.Sum256([]byte(v)); return hex.EncodeToString(h[:]) }
+func mac(key []byte, message string) []byte {
+	h := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(h, message)
+	return h.Sum(nil)
+}
 func jsonText(v any) string { b, err := json.Marshal(v); must(err); return string(b) }
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -454,9 +441,7 @@ func (s *Server) Handler() http.Handler {
 		// The browser gets a way back; leave API errors alone.
 		if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
 			if _, pattern := mux.Handler(r); pattern == "" {
-				htmlHeaders(w)
-				w.WriteHeader(http.StatusNotFound)
-				render(w, "missing", nil)
+				renderStatus(w, http.StatusNotFound, "missing", nil)
 				return
 			}
 		}

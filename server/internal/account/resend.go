@@ -3,7 +3,6 @@ package account
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -26,20 +25,18 @@ const resendAPIURL = "https://api.resend.com/emails"
 type resendMailer struct {
 	endpoint, from, key string
 	client              *http.Client
-	attempts            int
 	attemptTimeout      time.Duration
 	backoff             time.Duration
 	deadline            time.Duration
 }
 
+// noRedirect: a key or a signed body only goes to the address it is for.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func newResendMailer(endpoint, from, key string) resendMailer {
 	return resendMailer{
 		endpoint: endpoint, from: from, key: key,
-		client: &http.Client{
-			// Refuse redirects: the key must only go to the configured endpoint.
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
-		attempts:       3,
+		client:         &http.Client{CheckRedirect: noRedirect},
 		attemptTimeout: 6 * time.Second,
 		backoff:        500 * time.Millisecond,
 		// Login sends run inside the request; stay well under the server's 30s write timeout.
@@ -48,9 +45,17 @@ func newResendMailer(endpoint, from, key string) resendMailer {
 }
 
 type resendError struct {
-	status    int
-	retryable bool   // worth another try inside the same request
-	name      string // provider error name, only for 409 (never logged)
+	status int
+	name   string // provider error name, only for 409 (never logged)
+}
+
+// again: worth another try inside the same request.
+func (e resendError) again() bool {
+	return e.outcome() == sendAmbiguous || e.status == 429 || e.concurrent()
+}
+
+func (e resendError) concurrent() bool {
+	return e.status == 409 && e.name == "concurrent_idempotent_requests"
 }
 
 // Durable classification. Network failures and 5xx may have been processed;
@@ -61,9 +66,7 @@ func (e resendError) outcome() sendOutcome {
 	switch {
 	case e.status == 0 || e.status >= 500:
 		return sendAmbiguous
-	case e.status == 408 || e.status == 429 || e.status == 401 || e.status == 403 || e.status == 404:
-		return sendTransient
-	case e.status == 409 && e.name == "concurrent_idempotent_requests":
+	case e.status == 408 || e.status == 429 || e.status == 401 || e.status == 403 || e.status == 404 || e.concurrent():
 		return sendTransient
 	case e.status == 409:
 		// The key was already used, possibly with another payload: an earlier
@@ -81,33 +84,17 @@ func (e resendError) Error() string {
 }
 
 func (m resendMailer) Send(to, subject, body string) error {
-	_, err := m.sendWithID(to, subject, body, "")
+	_, err := m.sendKeyed(to, subject, body, hex.EncodeToString(randBytes(16)), 3)
 	return err
 }
 
-// sendOnce makes a single HTTP attempt; the durable worker owns retries.
-func (m resendMailer) sendOnce(to, subject, body, key string) (string, error) {
-	m.attempts = 1
-	return m.sendWithID(to, subject, body, key)
-}
-
-func (m resendMailer) sendWithID(to, subject, body, key string) (string, error) {
-	payload, err := json.Marshal(map[string]any{"from": m.from, "to": []string{to}, "subject": subject, "text": body})
-	if err != nil {
-		return "", errors.New("resend api: cannot encode message")
-	}
-	if key == "" {
-		var idem [16]byte
-		if _, err = rand.Read(idem[:]); err != nil {
-			return "", errors.New("resend api: cannot create idempotency key")
-		}
-		key = hex.EncodeToString(idem[:])
-	}
+func (m resendMailer) sendKeyed(to, subject, body, key string, tries int) (string, error) {
+	payload := []byte(jsonText(map[string]any{"from": m.from, "to": []string{to}, "subject": subject, "text": body}))
 	ctx, cancel := context.WithTimeout(context.Background(), m.deadline)
 	defer cancel()
 
 	var last error
-	for attempt := 1; attempt <= m.attempts; attempt++ {
+	for attempt := 1; attempt <= tries; attempt++ {
 		if attempt > 1 {
 			wait := m.backoff << (attempt - 2)
 			select {
@@ -124,7 +111,7 @@ func (m resendMailer) sendWithID(to, subject, body, key string) (string, error) 
 		}
 		last = err
 		var re resendError
-		if !errors.As(err, &re) || !re.retryable {
+		if !errors.As(err, &re) || !re.again() {
 			break
 		}
 	}
@@ -146,7 +133,7 @@ func (m resendMailer) post(parent context.Context, payload []byte, idempotencyKe
 	resp, err := m.client.Do(req)
 	if err != nil {
 		// Transport errors carry only the URL, never headers; still, keep them out.
-		return "", resendError{retryable: true}
+		return "", resendError{}
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
@@ -163,9 +150,7 @@ func (m resendMailer) post(parent context.Context, payload []byte, idempotencyKe
 	if resp.StatusCode == http.StatusConflict {
 		_ = json.Unmarshal(data, &problem)
 	}
-	retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 ||
-		(resp.StatusCode == http.StatusConflict && problem.Name == "concurrent_idempotent_requests")
-	return "", resendError{status: resp.StatusCode, retryable: retryable, name: problem.Name}
+	return "", resendError{status: resp.StatusCode, name: problem.Name}
 }
 
 func safeID(id string) string {

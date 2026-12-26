@@ -55,10 +55,11 @@ func TestSSHNegotiatesPinnedHostKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	target, _ := serveSSH(t, user, []ssh.Signer{pinned, ecdsaHost})
+	target.signer = user
 	if err := target.validate(); err != nil {
 		t.Fatal(err)
 	}
-	result := runSSH(t.Context(), target, user, "status", sshOutputLimit)
+	result := runSSH(t.Context(), target, "status", sshOutputLimit, false)
 	if result.Problem != "" || result.ExitCode == nil || *result.ExitCode != 0 {
 		t.Fatalf("pin ED25519 com dois algoritmos: %+v", result)
 	}
@@ -67,7 +68,7 @@ func TestSSHNegotiatesPinnedHostKey(t *testing.T) {
 		_, wrong := testKey(t)
 		target := target
 		target.hostKey = wrong.PublicKey()
-		result := runSSH(t.Context(), target, user, "status", sshOutputLimit)
+		result := runSSH(t.Context(), target, "status", sshOutputLimit, false)
 		want := "chave de host não confere com a fixada (esperado " + ssh.FingerprintSHA256(wrong.PublicKey()) + ")"
 		if result.Problem != want || result.ExitCode != nil {
 			t.Fatalf("diagnóstico do pin: %+v", result)
@@ -75,7 +76,9 @@ func TestSSHNegotiatesPinnedHostKey(t *testing.T) {
 	})
 	t.Run("autenticação recusada", func(t *testing.T) {
 		_, wrong := testKey(t)
-		result := runSSH(t.Context(), target, wrong, "status", sshOutputLimit)
+		target := target
+		target.signer = wrong
+		result := runSSH(t.Context(), target, "status", sshOutputLimit, false)
 		if result.Problem != "autenticação recusada para testuser" || result.ExitCode != nil {
 			t.Fatalf("diagnóstico da autenticação: %+v", result)
 		}
@@ -89,11 +92,11 @@ func TestSSHFailureDiagnostics(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		target := sshTarget{address: ln.Addr().String(), hostKey: signer.PublicKey()}
+		target := sshTarget{address: ln.Addr().String(), hostKey: signer.PublicKey(), signer: signer}
 		if err := ln.Close(); err != nil {
 			t.Fatal(err)
 		}
-		result := runSSH(t.Context(), target, signer, "status", sshOutputLimit)
+		result := runSSH(t.Context(), target, "status", sshOutputLimit, false)
 		if !strings.HasPrefix(result.Problem, "conexão TCP falhou: ") || result.ExitCode != nil {
 			t.Fatalf("diagnóstico da conexão: %+v", result)
 		}
@@ -499,5 +502,46 @@ func TestSettings(t *testing.T) {
 				t.Fatal("accepted")
 			}
 		})
+	}
+}
+
+// A command on a company's machine holds the lease of this server, which the
+// machine reads from its input; the Mac's gets no input at all.
+func TestOnlyVMCommandsHoldALease(t *testing.T) {
+	input := make(chan string, 1)
+	settings, _ := TestMachine(t, func(command string, channel ssh.Channel) {
+		first := make([]byte, 1)
+		n, _ := io.ReadFull(channel, first)
+		input <- string(first[:n])
+		_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Code uint32 }{0}))
+	})
+	settings["owners"], settings["id"], settings["empresa"] = []string{"ana@example.com"}, "app", "acme"
+	raw, _ := json.Marshal(settings)
+	var vm VM
+	var mac macConfig
+	if json.Unmarshal(raw, &vm) != nil || json.Unmarshal(raw, &mac) != nil {
+		t.Fatal("settings")
+	}
+	key, err := os.ReadFile(vm.KeyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []*sshTarget{&vm.sshTarget, &mac.sshTarget} {
+		if target.signer, err = ssh.ParsePrivateKey(key); err != nil {
+			t.Fatal(err)
+		}
+		if err := target.validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets, _ := testTargets(t)
+	targets.mac = &mac
+	actor := Actor{Account: "acc_owner", Connection: "conn", Record: func(Command) error { return nil },
+		Admit: func(ctx context.Context) (context.Context, func(), error) { return ctx, func() {}, nil }}
+	if r := targets.RunVM(t.Context(), actor, vm, "vm_exec", map[string]any{"comando": "id"}); r.Failed || <-input != "\n" {
+		t.Fatalf("no lease: %+v", r)
+	}
+	if r := targets.RunMac(t.Context(), actor, "mac_exec", map[string]any{"comando": "id"}); r.Failed || <-input != "" {
+		t.Fatalf("the Mac got input: %+v", r)
 	}
 }

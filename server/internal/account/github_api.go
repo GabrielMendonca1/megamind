@@ -90,9 +90,7 @@ func LoadGitHub() (*githubApp, error) {
 		return nil, errors.New("empty GitHub App secret file")
 	}
 	return &githubApp{id: values[0], slug: values[1], clientID: values[3], key: key, clientSecret: clientSecret, webhookSecret: webhookSecret,
-		apiBase: megamind.GitHubAPI, webBase: "https://github.com", http: &http.Client{Timeout: 8 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}}, nil
+		apiBase: megamind.GitHubAPI, webBase: "https://github.com", http: &http.Client{Timeout: 8 * time.Second, CheckRedirect: noRedirect}}, nil
 }
 
 func (g *githubApp) jwt(now int64) string {
