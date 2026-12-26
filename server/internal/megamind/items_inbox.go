@@ -407,7 +407,7 @@ func omniReadPage(s omniScope, agent *core.Record, limit int) (map[string]any, [
 		return nil, nil, omniFail("upstream_unavailable")
 	}
 	out := map[string]any{"items": items, "cursor": omniEncodeReceipt(s, agent.GetString("session_id"), receipt)}
-	if !omniChatIsDesktop(agent) {
+	if !omniChatIsDesktop(agent) && !isTeamSession(agent) {
 		if held := omniHeldForProjects(s.app, agent.GetString("owner"), time.Now()); len(held) > 0 {
 			out["waiting_for_project"] = held
 		}

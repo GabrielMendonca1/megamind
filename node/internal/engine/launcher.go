@@ -34,6 +34,8 @@ type Launch struct {
 	OwnerName string
 	// Title names the session for the Desktop (optional).
 	Title string
+	// Args and Env are added to the headless Agent's own (a team's session).
+	Args, Env []string
 }
 
 // Launcher starts an Agent without the App.
@@ -112,7 +114,7 @@ func (h *Headless) agentEnv(l Launch) []string {
 		}
 		env = append(env, key+"="+agentHome)
 	}
-	return env
+	return append(env, l.Env...) // the last of a name wins
 }
 
 // env binds the Agent to its command, its opener and its company's files.

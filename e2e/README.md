@@ -36,3 +36,8 @@ used. See [`directory/README.md`](directory/README.md).
 one company, through a real server) run the real Agent and a real mm in a temporary
 home. Only the model is scripted: no account, no network. `AGENT_REPO` is a checkout
 of the Agent; Pi comes from its installed store, so they do not run in CI.
+
+`real-agent/teams.sh` is the acceptance of [teams](../docs/design/teams.md) with **real
+models**: it uses the Agent login of this computer and costs about two dollars, so it is
+run by hand. It keeps the transcripts and every report in `OUT`. Name steps to run only
+those: `teams.sh fix restart`.

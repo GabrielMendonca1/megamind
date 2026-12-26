@@ -1,0 +1,104 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+)
+
+func TestTeamTools(t *testing.T) {
+	for _, tc := range []struct {
+		review bool
+		want   []string
+	}{
+		{false, []string{"delegate_task", "read_board", "reply_request", "request_approval", "send_message"}},
+		{true, []string{"read_board", "reply_request"}},
+	} {
+		team := Team{Review: tc.review}
+		reply := team.dispatch(nil, request{Method: "tools/list"})
+		var list struct{ Tools []struct{ Name string } }
+		if err := json.Unmarshal(reply.Result, &list); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, tool := range list.Tools {
+			names = append(names, tool.Name)
+		}
+		slices.Sort(names)
+		if !slices.Equal(names, tc.want) {
+			t.Errorf("review=%v: %v, want %v", tc.review, names, tc.want)
+		}
+	}
+}
+
+type teamCalls []string
+
+func (c *teamCalls) Report(_ *http.Request, status, result string) (string, string) {
+	*c = append(*c, "report "+status+" "+result)
+	return "", ""
+}
+
+func (c *teamCalls) Approve(_ *http.Request, title, why, command string) (map[string]any, string, string) {
+	*c = append(*c, "approve "+title+" "+why+" "+command)
+	return object{}, "", ""
+}
+
+func TestTeamCalls(t *testing.T) {
+	report := object{"id": "run", "status": "done", "result": "fixed"}
+	approval := object{"title": "ship", "why": "ready", "command": "ship"}
+	cancel := object{"id": "other", "status": "cancelled", "result": "not forwarded"}
+	for _, tc := range []struct {
+		session string
+		review  bool
+		name    string
+		args    object
+		want    string // no call on refusal
+	}{
+		{"", false, "read_board", object{}, ""},
+		{"", false, "reply_request", report, ""},
+		{"", false, "request_approval", approval, ""},
+		{mine, false, "get_status", object{}, ""},
+		{mine, true, "send_message", object{"body": "hi"}, ""},
+		{mine, false, "read_board", object{"session_id": "other"}, ""},
+		{mine, false, "read_board", object{"post": 1}, ""},
+		{mine, false, "send_message", object{}, ""},
+		{mine, false, "send_message", object{"body": "hi", "to": "@team"}, ""},
+		{mine, false, "delegate_task", object{"to": "team", "title": "fix", "body": "it"}, ""},
+		{mine, false, "reply_request", object{"id": "run", "status": "unknown"}, ""},
+		{mine, false, "reply_request", object{"id": "other", "status": "done"}, ""},
+		{mine, true, "reply_request", cancel, ""},
+		{mine, true, "reply_request", object{"id": "run", "status": "cancelled"}, ""},
+		{mine, false, "read_board", object{}, `hub {}`},
+		{mine, true, "read_board", object{"post": "p", "project": "site"}, `hub {"post":"p","project":"site"}`},
+		{mine, false, "send_message", object{"body": " hi ", "reply_to": "p"}, `hub {"body":"hi","reply_to":"p","to":"board"}`},
+		{mine, false, "delegate_task", object{"to": "@team", "title": "fix", "body": "it"}, `hub {"body":"it","title":"fix","to":"@team"}`},
+		{mine, false, "reply_request", cancel, `hub {"id":"other","status":"cancelled"}`},
+		{mine, false, "reply_request", report, "report done fixed"},
+		{mine, true, "reply_request", report, "report done fixed"},
+		{mine, false, "request_approval", approval, "approve ship ready ship"},
+	} {
+		var calls teamCalls
+		team := Team{Company: "blue", Session: tc.session, Run: "run", Review: tc.review, Act: &calls}
+		team.Hub = func(_ context.Context, slug, method string, params any) (Reply, error) {
+			p := params.(CallParams)
+			if slug != "blue" || method != "tools/call" || p.Name != tc.name || string(p.Meta) != string(raw(object{SessionMeta: mine})) {
+				t.Errorf("unexpected hub call: %s %s %s", slug, method, raw(p))
+			}
+			calls = append(calls, "hub "+string(raw(p.Arguments)))
+			return toolResult("ok"), nil
+		}
+		params := object{"name": tc.name, "arguments": tc.args, "_meta": object{SessionMeta: "other"}}
+		reply := team.dispatch(httptest.NewRequest("POST", "/mcp", nil), request{Method: "tools/call", Params: raw(params)})
+		var result struct{ IsError bool }
+		var want []string
+		if tc.want != "" {
+			want = []string{tc.want}
+		}
+		if json.Unmarshal(reply.Result, &result) != nil || result.IsError != (tc.want == "") || !slices.Equal(calls, want) {
+			t.Errorf("%s %v (session=%q review=%v): %v, want %v; reply %s", tc.name, tc.args, tc.session, tc.review, calls, want, reply.Result)
+		}
+	}
+}

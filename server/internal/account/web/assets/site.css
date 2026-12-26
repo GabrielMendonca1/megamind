@@ -211,6 +211,9 @@ summary::after { content: ""; flex: none; width: 12px; height: 12px; background:
   & > :last-child { margin-bottom: 0 }
 }
 .prose h2:target { color: var(--accent) }
+.teams pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: var(--surface) }
+.teams label:has(textarea) { flex-basis: 100% }
+.teams textarea { display: block; width: 100%; margin-top: 6px; resize: vertical; font: 16px/1.5 var(--mono); color: var(--ink); background: var(--bg); border: 1px solid #888; padding: 9px 12px }
 .prose .members { margin-block: 30px 42px }
 .member-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between }
 .prose .member-actions form[action$="/remove"] button { border-color: transparent; text-decoration: underline; text-underline-offset: .25em }

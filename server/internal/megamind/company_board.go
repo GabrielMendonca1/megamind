@@ -171,6 +171,8 @@ type boardInput struct {
 	RequestID string `json:"request_id"`
 	// SessionID signs an upload as one of the caller's sessions.
 	SessionID string `json:"session_id"`
+	// team is the team To names: the post is a task for it (teams_run.go).
+	team string
 }
 
 func boardInvalid(field, expected string) *omniFailure {
@@ -219,6 +221,20 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 	if f := omniChatCheckRate(tx, who.user.Id); f != nil {
 		return nil, nil, false, f
 	}
+	sight, err := teamSees(tx, who.session(), who.user.Id)
+	if err != nil {
+		return nil, nil, false, omniFail("upstream_unavailable")
+	}
+	in.Project = cmp.Or(in.Project, sight.private)
+	stays := func(project string) *omniFailure {
+		if sight.private != "" && project != sight.private {
+			return &omniFailure{Code: "forbidden", Message: "This team works in a private project: what it writes stays there."}
+		}
+		if !sight.sees(project) {
+			return &omniFailure{Code: "forbidden", Message: "This team does not work in that project."}
+		}
+		return nil
+	}
 	now := time.Now()
 	kind := itemNote
 	if in.Ask {
@@ -242,6 +258,12 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 			f.Field = "reply_to"
 			return nil, nil, false, f
 		}
+		if !sight.sees(post.GetString("project")) {
+			return nil, nil, false, boardMiss(tx, in.ReplyTo)
+		}
+		if f := stays(post.GetString("project")); f != nil {
+			return nil, nil, false, f
+		}
 		if f := boardEntry(tx, post, r, now); f != nil {
 			return nil, nil, false, f
 		}
@@ -249,7 +271,7 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		if err := boardTell(tx, post, who, text, now, post.GetString("from_session"), post.GetString("assignee")); err != nil {
 			return nil, nil, false, omniFail("upstream_unavailable")
 		}
-		return r, post, false, nil
+		return r, post, false, teamNudge(tx, post, who, now)
 	}
 	if in.Project != "" {
 		if _, f := omniVisibleProject(tx, who.user, in.Project); f != nil {
@@ -273,11 +295,25 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		}
 		r.Set("state", stateOpen)
 		r.Set("expires_at", now.Add(boardTaskLife))
+		if in.team != "" {
+			if f := teamGive(tx, r, in.team, who); f != nil {
+				return nil, nil, false, f
+			}
+		}
+	}
+	if f := stays(r.GetString("project")); f != nil {
+		return nil, nil, false, f
 	}
 	if err := tx.Save(r); err != nil {
 		return nil, nil, false, omniFail("upstream_unavailable")
 	}
 	boardMoved(tx, r, "")
+	if in.team != "" {
+		if t, err := teamFind(tx, in.team); err != nil || !t.Enabled && boardSystem(tx, r, "@"+in.team+" is off. It starts on this when an owner turns it on.", now) != nil {
+			return nil, nil, false, omniFail("upstream_unavailable")
+		}
+		return r, r, false, teamsStepped(tx, now)
+	}
 	if in.Ask {
 		if err := boardOffer(tx, r, now); err != nil {
 			return nil, nil, false, omniFail("upstream_unavailable")
@@ -440,6 +476,9 @@ func boardTake(tx core.App, id string, who boardAuthor, state string, now time.T
 	if err != nil {
 		return nil, boardMiss(tx, id)
 	}
+	if isTeamTask(r) {
+		return nil, teamTaskFailure(r)
+	}
 	if r, err = boardFresh(tx, r, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -520,13 +559,16 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 // boardAnswers: the answer to a board task goes to the session that posted it
 // only when that session did not end the task itself and still may see it.
 func boardAnswers(app core.App, ask *core.Record, by omniRequestHandler) bool {
+	if itemDataString(ask, "parent") != "" {
+		return false // a team asked: its next session is told (teamSoFar)
+	}
 	return ask.GetString("place") != boardPlace || by.session != ask.GetString("from_session") && boardSees(app, ask, ask.GetString("from_person"))
 }
 
 // boardTakerGone says why the taker lost the task, or "".
 func boardTakerGone(app core.App, r *core.Record, now time.Time) string {
-	if !boardTaken(r) {
-		return ""
+	if !boardTaken(r) || isTeamTask(r) {
+		return "" // a team sleeps between its sessions
 	}
 	user := itemDataString(r, "taken_by")
 	switch {
@@ -704,6 +746,9 @@ func (v *boardView) post(r *core.Record, replies int) map[string]any {
 		return out
 	}
 	out["state"] = boardState(r)
+	if name := teamOf(r); name != "" {
+		out["team"] = name
+	}
 	if itemDataString(r, "taken_by") != "" {
 		out["taken_by"] = v.taker(r)
 	}

@@ -353,13 +353,13 @@
       "mm_props": [
         "company"
       ],
-      "description": "Message a session (on this computer or in a company), @person, #channel or the company board (to: board). ask:true tracks it as a question, on the board as an open task; reply_to threads an answer. Use steer_session to instruct your own session.",
+      "description": "Message a session (here or in a company), @person, @team, #channel or the company board (to: board). ask:true tracks it as a question, on the board as an open task; reply_to threads an answer. Use steer_session to instruct your own session.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "to": {
             "type": "string",
-            "description": "Session id, 6+ hex prefix or label, @person, #channel or board"
+            "description": "Session id, 6+ hex prefix or label, @person, @team, #channel or board"
           },
           "body": {
             "type": "string",
@@ -533,13 +533,13 @@
       "mm_props": [
         "company"
       ],
-      "description": "Give a tracked task to a session, @person or project:<id>, or post it on the company board (to: board) for anyone to take; returns an id for wait_for. Use send_message for a message or a quick question.",
+      "description": "Give a tracked task to a session, @person, @team or project:<id>, or post it on the company board (to: board) for anyone to take; returns an id for wait_for. Use send_message for a message or a quick question.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "to": {
             "type": "string",
-            "description": "Session, @person, project:<id> or board"
+            "description": "Session, @person, @team, project:<id> or board"
           },
           "title": {
             "type": "string",

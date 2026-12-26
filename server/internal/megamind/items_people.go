@@ -16,7 +16,7 @@ import (
 
 // Person presence is independent of project, protocol and directory visibility.
 const omniPersonLive = `a.closed = 0 AND a.last_seen >= {:person_since}
- AND a.harness NOT IN ('desktop','mcp') AND NOT (a.harness = 'pi' AND a.note = {:person_desktop_note})`
+ AND a.harness NOT IN ('desktop','mcp') AND NOT (a.harness = 'pi' AND a.note = {:person_desktop_note}) AND a.directory_spawn_target NOT LIKE 'team:%'`
 
 func omniPersonPresenceParams(app core.App, p dbx.Params, now time.Time) {
 	p["person_now"] = omniDate(now)

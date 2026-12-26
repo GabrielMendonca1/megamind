@@ -209,3 +209,7 @@ func BoardSweepForTest(app core.App) { boardSweep(app) }
 
 // BoardHotSQL is what the board reads every minute or every turn.
 var BoardHotSQL = map[string]string{"counts": boardCountsSQL, "taken": boardSweepSQL + boardTakenSQL, "due": boardSweepSQL + boardOfferDueSQL, "at work": boardAtWorkSQL}
+
+// TeamsSweepForTest is the minute of the teams at now: schedules, approvals and
+// the runs that are missing.
+func TeamsSweepForTest(app core.App, now time.Time) error { return teamsMinute(app, now) }

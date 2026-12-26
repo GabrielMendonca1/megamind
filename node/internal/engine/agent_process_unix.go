@@ -20,6 +20,18 @@ func groupAgent(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }
 
+// killGroup kills what is left of a process group that a process began then. Its
+// number stays taken while one member lives, so only a live leader can be
+// somebody else's.
+func killGroup(ctx context.Context, group int, began time.Time) {
+	if leader, err := lookupProcess(ctx, group); err == nil && leader.birth.Sub(began).Abs() > 5*time.Second {
+		return
+	} else if err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return
+	}
+	_ = syscall.Kill(-group, syscall.SIGKILL)
+}
+
 // BSD and Linux ps both expose the fields used here. Use fixed paths,
 // locale and zone rather than trusting PATH or user-specific formatting.
 func processTable(ctx context.Context, args ...string) ([]byte, error) {
