@@ -23,7 +23,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import shutil
 import sqlite3
 import ssl
-import subprocess
 import tempfile
 import threading
 import time
@@ -257,7 +256,6 @@ def main():
     temp = Path(tempfile.mkdtemp(prefix='mm-upgrade-')).resolve()
     with contextlib.ExitStack() as stack:
         stack.callback(shutil.rmtree, temp, True)
-        stack.callback(lambda: subprocess.run(['pkill', '-f', f'{temp}.*mm agent-host'], check=False))
         Upgrade(temp, stack).scenario()
     print('PASS    mm 0.5.0 goes on after its site became two servers, and the new mm is signed in to both without a browser')
 
