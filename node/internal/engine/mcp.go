@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -40,10 +41,15 @@ func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (m
 		}
 	}
 
+	return e.callLeased(lease, method, params)
+}
+
+// callLeased is one MCP call of a leased company.
+func (e *Engine) callLeased(lease *HubProxy, method string, params any) (mcp.Reply, error) {
 	reply, err := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, method, lease.callParams(params))
 	var status mcp.HubHTTPError
 	if errors.As(err, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
-		e.hubDenied(lease.account, slug, lease.bearer)
+		e.hubDenied(lease.account, lease.slug, lease.bearer)
 	}
 	return reply, err
 }
@@ -153,12 +159,12 @@ func (p *HubProxy) callParams(params any) any {
 	if !ok {
 		return params
 	}
-	out := cloneCallParams(call)
+	out := mcp.CallParams{Name: call.Name, Arguments: maps.Clone(call.Arguments)}
 	if _, ok := out.Arguments["session_id"]; ok {
-		out.Arguments["session_id"], _ = json.Marshal(p.asDevice)
+		out.Arguments["session_id"] = jsonString(p.asDevice)
 	}
-	meta := map[string]any{}
-	_ = json.Unmarshal(out.Meta, &meta)
+	var meta map[string]any
+	_ = json.Unmarshal(call.Meta, &meta)
 	if meta == nil {
 		meta = map[string]any{}
 	}
@@ -196,19 +202,4 @@ func (e *Engine) personalBye(ctx context.Context, s *localSessionState) {
 		}
 		lease.Close()
 	}
-}
-
-// personalHubsOf lists the hubs a personal session has called.
-func (e *Engine) personalHubsOf(ctx context.Context, id string) []string {
-	s, err := e.findSession(ctx, id)
-	if err != nil {
-		return nil
-	}
-	s.op.Lock()
-	defer s.op.Unlock()
-	out := make([]string, 0, len(s.personalHubs))
-	for slug := range s.personalHubs {
-		out = append(out, slug)
-	}
-	return out
 }

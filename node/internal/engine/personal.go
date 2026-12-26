@@ -510,24 +510,15 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 			return nil, "no_desktop"
 		}
 		// A Desk terminal (a linked Desktop space, else Background), headless without one.
-		handle, err := e.launchAgent(ctx, Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt, OwnerInput: true, Title: a.Title})
+		_, err := e.launchAgent(ctx, Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt, OwnerInput: true, Title: a.Title})
 		if err != nil {
 			return nil, "execution_failed"
 		}
-		e.Bus.Publish("agent_launched", map[string]string{"id": commandID, "company": "", "cwd": cwd, "terminal_handle": handle})
 		by = "mm"
 	}
 	out := map[string]any{"state": "launched", "cwd": cwd, "by": by}
-	for range 100 {
-		if s := e.launchedSession(commandID, cwd, started); s != nil {
-			out["state"], out["session"] = "started", s
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return out, ""
-		case <-time.After(200 * time.Millisecond):
-		}
+	if s := e.awaitLaunched(ctx, commandID, cwd, started, 20*time.Second); s != nil {
+		out["state"], out["session"] = "started", s
 	}
 	e.personalChanged()
 	return out, ""

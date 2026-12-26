@@ -66,7 +66,7 @@ func TestDeliverRedeliversUnacknowledgedAndSupersedesWaiters(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		h.e.delivery.mu.Lock()
-		registered := h.e.delivery.waiters[to] != 0
+		registered := h.e.delivery.of(to).waiter != 0
 		h.e.delivery.mu.Unlock()
 		if registered {
 			break
@@ -97,7 +97,7 @@ func TestDeliverRedeliversUnacknowledgedAndSupersedesWaiters(t *testing.T) {
 		t.Fatalf("%+v", d)
 	}
 	h.e.delivery.mu.Lock()
-	h.e.delivery.pending[to].until = time.Now().Add(-time.Second) // lease ran out, never acknowledged
+	h.e.delivery.of(to).pending.until = time.Now().Add(-time.Second) // lease ran out, never acknowledged
 	h.e.delivery.mu.Unlock()
 	if again, _ := h.e.Deliver(ctx, to, 0, false, false); len(again.Items) != 1 || again.Items[0].ID != d.Items[0].ID {
 		t.Fatalf("not handed out again: %+v", again)

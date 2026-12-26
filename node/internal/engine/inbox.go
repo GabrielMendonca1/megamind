@@ -452,7 +452,6 @@ func (rs *runners) launch(r *runner, l Launch) remote.Result {
 		e.logf("mm: %s headless Agent: %v", r.slug, err)
 		return fail("execution_failed")
 	}
-	e.Bus.Publish("agent_launched", map[string]string{"id": l.CommandID, "company": r.slug, "cwd": l.Cwd, "terminal_handle": handle})
 	return remote.Result{OK: true, Terminal: handle}
 }
 

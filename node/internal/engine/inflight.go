@@ -17,8 +17,8 @@ func (e *Engine) InFlight() InFlight {
 	var f InFlight
 	now := time.Now()
 	e.delivery.mu.Lock()
-	for _, p := range e.delivery.pending {
-		if now.Before(p.until) {
+	for _, d := range e.delivery.sessions {
+		if d.pending != nil && now.Before(d.pending.until) {
 			f.Deliveries++
 		}
 	}

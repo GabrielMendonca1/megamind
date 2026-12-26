@@ -172,7 +172,7 @@ func New(opt Options) (*Engine, error) {
 		return nil, fmt.Errorf("read %s: %w", opt.Layout.StateFile(), err)
 	}
 	e := &Engine{opt: opt, files: agentfiles.New(opt.Layout.Root), hub: &remote.Hub{HTTP: opt.HTTP}, st: st,
-		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1), sessions: newSessionStore()}
+		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1), sessions: newSessionStore(), outbox: outboxStore{items: map[string]*outboxEntry{}}}
 	e.runners = newRunners(e)
 	e.gcLocalInboxes()
 	e.loadStartedTasks()

@@ -350,6 +350,14 @@ func taskLabel(item LocalInboxItem) string {
 // start_session, hub open, inbox_open fallback). It returns the terminal
 // handle for the command result.
 func (e *Engine) launchAgent(ctx context.Context, l Launch) (string, error) {
+	handle, err := e.launch(ctx, l)
+	if err == nil {
+		e.Bus.Publish("agent_launched", map[string]string{"id": l.CommandID, "company": l.Company, "cwd": l.Cwd, "terminal_handle": handle})
+	}
+	return handle, err
+}
+
+func (e *Engine) launch(ctx context.Context, l Launch) (string, error) {
 	if e.opt.Desk != nil && l.Harness() == "pi" && !e.personaRoot() {
 		parent := ""
 		if l.OriginSession != "" {

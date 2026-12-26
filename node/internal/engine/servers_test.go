@@ -598,8 +598,8 @@ func TestReportDoesNotOutliveItsHome(t *testing.T) {
 func TestHeldAnswerStaysWithItsServer(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
-	h.e.outbox.items = map[string]*outboxEntry{"out_1": {account: accA, server: a.URL,
-		item: OutboxItem{ID: "out_1", Company: "lumen", RequestID: "req_1", Status: "done", Result: "for the first company"}}}
+	h.e.outbox.items = map[string]*outboxEntry{"out_1": {Account: accA, Server: a.URL,
+		Item: OutboxItem{ID: "out_1", Company: "lumen", RequestID: "req_1", Status: "done", Result: "for the first company"}}}
 	b.Names["lumen"] = "Lumen"
 	b.Lock(func() { b.Members[accB] = []string{"omni", "lumen"} })
 	if err := h.e.Logout(ctx, a.URL); err != nil {

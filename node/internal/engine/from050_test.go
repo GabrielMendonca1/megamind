@@ -257,7 +257,7 @@ func TestFrom050HeldAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.e.restoreOutbox()
-	if got := m.e.outbox.items["out_1"]; got == nil || got.server != m.b.URL {
+	if got := m.e.outbox.items["out_1"]; got == nil || got.Server != m.b.URL {
 		t.Fatalf("%+v", got)
 	}
 }
