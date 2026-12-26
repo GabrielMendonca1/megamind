@@ -54,7 +54,7 @@ func (m *scriptMail) count() int                          { m.mu.Lock(); defer m
 // keyedMail deduplicates by key, like the Resend API.
 type keyedMail struct{ *scriptMail }
 
-func (m keyedMail) sendOnce(to, subject, body, key string) (string, error) {
+func (m keyedMail) sendKeyed(to, subject, body, key string, _ int) (string, error) {
 	if err := m.next(key, body); err != nil {
 		return "", err
 	}
