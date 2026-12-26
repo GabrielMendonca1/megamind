@@ -106,17 +106,6 @@ func EnsurePrivateRoomForTest(app core.App, key, email string) error {
 	return omniEnsurePrivateRoom(app, key, email)
 }
 
-// OmniChatPostToRoomForTest posts body by user on the group channel with room
-// as its room and returns the stored channel, or the failure code.
-func OmniChatPostToRoomForTest(app core.App, user *core.Record, room, body string) (string, string) {
-	author := omniChatAuthor{user: user, kind: "human", stamp: &itemStamp{room: room, suppressWake: true}}
-	out, f := omniChatPostTx(app, author, Tenant(app), Tenant(app), body, "", "", "", nil)
-	if f != nil {
-		return "", f.Code
-	}
-	return out["channel"].(string), ""
-}
-
 // OmniAwaitCommandForTest is one await probe of a command for a caller whose
 // user and device records were loaded before the probe.
 func OmniAwaitCommandForTest(app core.App, user, device *core.Record, id string) (map[string]any, bool) {

@@ -2,7 +2,6 @@ package megamind
 
 import (
 	"cmp"
-	"slices"
 	"strings"
 	"time"
 
@@ -87,110 +86,97 @@ func itemCreated(app core.App, r *core.Record, now time.Time) error {
 	return nil
 }
 
-// omniReplay answers a repeated call with the item the first one created:
-// every write carrying a request_id is idempotent by (session, request_id).
-func omniReplay(s omniScope, session, requestID string, kinds []string, item func(*core.Record) map[string]any) (map[string]any, bool) {
-	existing, err := itemByClient(s.app, s.user.Id, itemClient(session, requestID))
-	if err != nil || !slices.Contains(kinds, existing.GetString("kind")) || existing.GetString("place") != "" {
-		return nil, false
-	}
-	out := item(existing)
-	out["replayed"] = true
-	return out, true
-}
-
-func omniSendMessageFiles(s omniScope, args map[string]any, to string, attachments []*omniChatAttachment) (any, *omniFailure) {
-	var out any
-	err := s.app.RunInTransaction(func(tx core.App) error {
-		s.app = tx
-		var f *omniFailure
-		out, f = omniSendMessageFilesTx(s, args, to, attachments)
-		if f != nil {
-			return f
-		}
+// itemReplay is what the first of a repeated call created: every write carrying
+// a request_id is idempotent by (session, request_id).
+func itemReplay(s omniScope, session, requestID, kind string) *core.Record {
+	r, err := itemByClient(s.app, s.user.Id, itemClient(session, requestID))
+	if err != nil || r.GetString("kind") != kind || r.GetString("place") != "" {
 		return nil
-	})
-	if err != nil {
-		return nil, omniCommandError(err)
 	}
-	return out, nil
+	return r
 }
 
-func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachments []*omniChatAttachment) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "from_session"))
-	if f != nil {
-		return nil, f
+// sendInput is one thing a session says or asks. The caller has a transaction.
+type sendInput struct {
+	from      *core.Record // the sending session
+	to        string       // as the caller wrote it
+	toSession string       // the session of the person in to
+	body      string
+	title     string // of an ask
+	ask       bool
+	ttlHours  int
+	project   string // omniHomeProject is none
+	replyTo   string
+	requestID string
+	hold      bool // keep a message for a person who has no session open
+	human     bool
+	files     []*omniChatAttachment
+	steer     string // how a steered session takes it
+	private   bool   // from a personal session, whose address stays off the wire
+	operator  bool   // the owner's own words, through a granted client
+	repo      string
+}
+
+func (in sendInput) session() string { return in.from.GetString("session_id") }
+
+// ownProject is the project an item gets from its session. The session of an
+// OAuth client (a personal agent) has no project of its work.
+func (in sendInput) ownProject(s omniScope) string {
+	if s.device.GetString("source") == "oauth" {
+		return ""
 	}
-	if agent.GetBool("hidden") && (s.stamp == nil || s.stamp.privateOrigin != agent.GetString("session_id")) {
-		return nil, omniFail("forbidden")
-	}
-	session := agent.GetString("session_id")
-	requestID := omniArgString(args, "request_id")
+	return in.from.GetString("project")
+}
+
+// messageCreate stores a message to a session, a device or a person; one with
+// parent goes where its thread is.
+func messageCreate(s omniScope, in sendInput, kind, value string, parent *core.Record) (*core.Record, *omniFailure) {
+	agent, session := in.from, in.session()
 	now := time.Now()
-	render := func(r *core.Record) map[string]any { return omniMessageItem(s.app, r, s.user.Id) }
-	if replay, ok := omniReplay(s, session, requestID, []string{itemMessage}, render); ok {
-		return replay, nil
+	if r := itemReplay(s, session, in.requestID, itemMessage); r != nil {
+		return r, nil
 	}
-	var parent *core.Record
-	if reply := omniArgString(args, "reply_to"); reply != "" {
-		parent = omniLegacyReplyParent(s.app, reply)
-		if parent == nil {
-			return nil, omniFail("not_found")
-		}
-		if parent.GetString("kind") == itemMessage && !omniOwnPersonalThread(s, parent) {
-			if kind, _ := itemAddress(parent); kind == "actor" || !omniItemAddressed(parent, session, s.device.Id, s.user.Id, agent.GetString("project")) {
-				if f := omniRequireDirectReplyReceipt(s, agent, parent); f != nil {
-					return nil, f
-				}
+	if in.replyTo != "" && parent == nil {
+		return nil, omniFail("not_found")
+	}
+	waitsForHeir := false
+	var f *omniFailure
+	if parent != nil {
+		if parent.GetString("kind") == itemMessage && !omniOwnPersonalThread(s, parent) &&
+			(kindIsPerson(parent) || !omniItemAddressed(parent, session, s.device.Id, s.user.Id, agent.GetString("project"))) {
+			if f := omniRequireDirectReplyReceipt(s, agent, parent); f != nil {
+				return nil, f
 			}
 		}
-	}
-	var kind, value string
-	waitsForHeir := false
-	if parent != nil {
 		if !omniReplyParticipant(s, parent) {
 			return nil, omniFail("not_found")
 		}
-		kind, value, f = omniReplyDestination(parent, agent)
-		if f != nil {
+		if kind, value, f = omniReplyDestination(parent, agent); f != nil {
 			return nil, f
-		}
-		if kind == "session" && s.steerMode == "" {
-			// A reply to a session that has ended goes to its heir.
-			heir, dead, err := omniSessionDestination(s.app, value, now)
-			if err != nil {
-				return nil, omniFail("upstream_unavailable")
-			}
-			value, waitsForHeir = heir, dead
 		}
 		if _, f := omniCurrentUser(s.app, parent.GetString("from_person")); f != nil {
 			return nil, omniFail("not_found")
 		}
 	} else {
-		var ok bool
-		kind, value, ok = omniParseAddress(to)
-		if !ok || (kind == "session" && value == session) {
-			return nil, omniFail("invalid_request")
-		}
-		if f := omniDestination(s.app, kind, value, omniArgString(args, "to")); f != nil {
+		if f := omniDestination(s.app, kind, value, in.to); f != nil {
 			return nil, f
 		}
 		if kind == "session" {
 			if owner, f := omniClosedSessionOwner(s, value); f != nil {
 				return nil, f
-			} else if owner != "" && s.steerMode != "" {
+			} else if owner != "" && in.steer != "" {
 				return nil, omniFailHint("conflict", "That session is closed. Start one with start_session.")
 			}
-			if s.steerMode == "" {
-				// Exactly that session; once it has ended, its heir in the same
-				// project. Never the person's other sessions.
-				heir, dead, err := omniSessionDestination(s.app, value, now)
-				if err != nil {
-					return nil, omniFail("upstream_unavailable")
-				}
-				value, waitsForHeir = heir, dead
-			}
 		}
+	}
+	if kind == "session" && in.steer == "" {
+		// Exactly that session; once it has ended, its heir in the same
+		// project. Never the person's other sessions.
+		heir, dead, err := omniSessionDestination(s.app, value, now)
+		if err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		value, waitsForHeir = heir, dead
 	}
 	var queued int
 	_ = s.app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'message' AND m.place = '' AND " + itemAddressSQL("m", kind, "v") + " AND " + itemUnreadSQL("m")).
@@ -198,28 +184,22 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	if queued >= omniQueueLimit {
 		return nil, omniFail("rate_limited")
 	}
-	project := omniArgString(args, "project_id")
-	if project == "" && s.device.GetString("source") != "oauth" {
-		// An OAuth client's own session (a personal agent) has no project of its
-		// work; without project_id its items have no project context.
-		project = agent.GetString("project")
-	}
 	message, err := itemNew(s.app, itemMessage)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
 	itemFromSession(message, s, agent)
 	itemSetAddress(message, kind, value, omniOwnerOfAddress(s.app, kind, value))
-	if s.stamp != nil {
-		project = s.stamp.room
-		if s.stamp.privateOrigin != "" {
-			itemSetData(message, "private_session", s.stamp.privateOrigin, "from_label", nil)
-			message.Set("from_device", "")
-		}
+	if in.private {
+		itemSetData(message, "private_session", session, "from_label", nil)
+		message.Set("from_device", "")
+	} else if in.operator {
+		itemSetData(message, "repo_key", in.repo, "operator_origin", true)
+	} else {
+		message.Set("project", in.ownProject(s))
 	}
-	message.Set("project", project)
-	message.Set("body", omniArgString(args, "body"))
-	message.Set("client_id", itemClient(session, requestID))
+	message.Set("body", in.body)
+	message.Set("client_id", itemClient(session, in.requestID))
 	if parent != nil {
 		message.Set("reply_to", parent.Id)
 		message.Set("thread", omniReplyThread(parent))
@@ -231,25 +211,16 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 			message.Set("expires_at", now.Add(omniOAuthSessionTTL))
 		}
 	}
-	if s.steerMode != "" {
-		itemSetData(message, "steer_mode", s.steerMode, "steer_sender_device", s.device.Id)
+	if in.steer != "" {
+		itemSetData(message, "steer_mode", in.steer, "steer_sender_device", s.device.Id)
 	}
-	omniStoreStamp(message, s.stamp)
-	omniStoreDirectAttachments(message, attachments)
+	omniStoreDirectAttachments(message, in.files)
 	if kind == "actor" {
 		if f := omniAdmitPersonItem(s.app, value, message); f != nil {
 			return nil, f
 		}
 	}
-	if err := s.app.Save(message); err != nil {
-		// A concurrent replay of the same (session, request_id) loses the
-		// unique index race; the contract still promises the replay.
-		if replay, ok := omniReplay(s, session, requestID, []string{itemMessage}, render); ok {
-			return replay, nil
-		}
-		return nil, omniFail("upstream_unavailable")
-	}
-	if err := itemCreated(s.app, message, now); err != nil {
+	if s.app.Save(message) != nil || itemCreated(s.app, message, now) != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
 	if kind == "session" {
@@ -268,7 +239,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 	}
 	if parent != nil && parent.GetString("kind") == itemAsk && !isSessionTask(parent) && parent.GetString("to_person") == s.user.Id &&
 		omniReplyMayAnswer(parent, agent, s.device.Id, s.user.Id) && !itemTerminal(parent.GetString("state")) {
-		failure := omniRequestTransition(s.app, parent, "done", message.GetString("body"), omniRequestHandler{
+		failure := omniRequestTransition(s.app, parent, "done", in.body, omniRequestHandler{
 			session: session, via: "session", senderOwner: s.user.Id, senderVia: omniSenderVia(s.device),
 			actorSession: !omniChatIsDesktop(agent), threadedAnswer: true,
 		})
@@ -277,9 +248,7 @@ func omniSendMessageFilesTx(s omniScope, args map[string]any, to string, attachm
 			return nil, failure
 		}
 	}
-	item := omniMessageItem(s.app, message, s.user.Id)
-	item["replayed"] = false
-	return item, nil
+	return message, nil
 }
 
 // omniReplyThread is the thread a reply to parent joins: parent's thread, or
@@ -342,144 +311,84 @@ func omniRequireDirectReplyReceipt(s omniScope, agent, message *core.Record) *om
 	return nil
 }
 
-func omniMessageItem(app core.App, r *core.Record, viewer string) map[string]any {
-	kind, value := itemAddress(r)
-	if kind == "session" && omniVisibleRequestSession(app, value, viewer) == "" {
-		kind, value = "actor", r.GetString("to_person")
-	}
-	return map[string]any{
-		"message_id": r.Id, "to": omniAddress(kind, value), "to_kind": kind,
-		"request_id": itemRequestID(r), "status": "queued", "delivery": itemDelivery(app, r, time.Now()),
-		"created_at": omniStamp(r.GetDateTime("created").Time()),
-		"expires_at": omniStamp(r.GetDateTime("expires_at").Time()),
-	}
-}
-
-func omniRequestCreate(s omniScope, args map[string]any, to string) (any, *omniFailure) {
-	return omniRequestCreateFiles(s, args, to, nil)
-}
-
-func omniRequestCreateFiles(s omniScope, args map[string]any, to string, attachments []*omniChatAttachment) (any, *omniFailure) {
-	var out any
-	err := s.app.RunInTransaction(func(tx core.App) error {
-		s.app = tx
-		var f *omniFailure
-		out, f = omniRequestCreateFilesTx(s, args, to, attachments)
-		if f != nil {
-			return f
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, omniCommandError(err)
-	}
-	return out, nil
-}
-
-func omniRequestCreateFilesTx(s omniScope, args map[string]any, to string, attachments []*omniChatAttachment) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "from_session"))
-	if f != nil {
-		return nil, f
-	}
-	session := agent.GetString("session_id")
-	requestID := omniArgString(args, "request_id")
-	render := func(r *core.Record) map[string]any {
-		item := omniRequestItem(s.app, r, s.user.Id)
-		item["delivery"] = itemDelivery(s.app, r, time.Now())
-		return item
-	}
-	if strings.HasPrefix(to, "@") {
-		// A handle can change between retries: replay before resolving it.
-		if replay, ok := omniReplay(s, session, requestID, []string{itemAsk}, render); ok {
-			return replay, nil
-		}
-		target, f := omniResolve(s, to)
-		if f != nil {
-			return nil, f
-		}
-		to = omniChatAddress(s.app, target)
-	}
-	if agent.GetBool("hidden") {
-		return nil, omniFail("forbidden")
-	}
-	kind, value, ok := omniParseAddress(to)
-	if !ok {
-		return nil, omniFail("invalid_request")
+// askCreate stores an ask for a session, a device or a person; replayed is one
+// this request_id made before.
+func askCreate(s omniScope, in sendInput, kind, value string) (r *core.Record, replayed bool, f *omniFailure) {
+	session := in.session()
+	if in.from.GetBool("hidden") {
+		return nil, false, omniFail("forbidden")
 	}
 	// Reject self-addresses. Another session on this device is a valid
 	// destination by UUID, even across projects.
 	if (kind == "session" && value == session) || (kind == "device" && value == s.device.Id) {
-		return nil, omniFail("invalid_request")
+		return nil, false, omniFail("invalid_request")
 	}
-	if replay, ok := omniReplay(s, session, requestID, []string{itemAsk}, render); ok {
-		return replay, nil
+	if r := itemReplay(s, session, in.requestID, itemAsk); r != nil {
+		return r, true, nil
 	}
-	if f := omniDestination(s.app, kind, value, omniArgString(args, "to")); f != nil {
-		return nil, f
+	if f := omniDestination(s.app, kind, value, in.to); f != nil {
+		return nil, false, f
 	}
 	if kind == "session" {
 		if owner, f := omniClosedSessionOwner(s, value); f != nil {
-			return nil, f
+			return nil, false, f
 		} else if owner != "" {
 			kind, value = "actor", owner
 		}
 	}
+	ttl := omniRequestTTL
+	if in.ttlHours > 0 {
+		ttl = time.Duration(in.ttlHours) * time.Hour
+	}
+	r, err := itemNew(s.app, itemAsk)
+	if err != nil {
+		return nil, false, omniFail("upstream_unavailable")
+	}
+	itemFromSession(r, s, in.from)
+	itemSetAddress(r, kind, value, omniOwnerOfAddress(s.app, kind, value))
+	r.Set("project", cmp.Or(in.project, in.ownProject(s)))
+	r.Set("title", in.title)
+	r.Set("body", in.body)
+	r.Set("client_id", itemClient(session, in.requestID))
+	if in.operator {
+		itemSetData(r, "repo_key", in.repo, "operator_origin", true)
+	}
+	omniStoreDirectAttachments(r, in.files)
+	return r, false, askSave(s.app, r, ttl)
+}
+
+// askSave stores a new ask, within the limits of whoever gets it.
+func askSave(app core.App, r *core.Record, ttl time.Duration) *omniFailure {
+	now := time.Now()
+	kind, value := itemAddress(r)
 	var open int
-	_ = s.app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", kind, "v") + " AND m.state IN ('open','accepted','in_progress')").
+	_ = app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", kind, "v") + " AND m.state IN ('open','accepted','in_progress')").
 		Bind(dbx.Params{"v": value}).Row(&open)
 	if open >= omniOpenRequestLimit {
-		return nil, omniFail("rate_limited")
+		return omniFail("rate_limited")
 	}
-	now := time.Now()
-	ttl := omniRequestTTL
-	if hours := omniArgInt(args, "ttl_hours", 0); hours > 0 {
-		ttl = time.Duration(hours) * time.Hour
-	}
-	project := omniArgString(args, "project_id")
-	if project == "" && s.device.GetString("source") != "oauth" {
-		project = agent.GetString("project")
-	}
-	request, err := itemNew(s.app, itemAsk)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
-	itemFromSession(request, s, agent)
-	itemSetAddress(request, kind, value, omniOwnerOfAddress(s.app, kind, value))
-	request.Set("project", project)
-	request.Set("title", omniArgString(args, "title"))
-	request.Set("body", omniArgString(args, "body"))
-	request.Set("state", stateOpen)
-	request.Set("client_id", itemClient(session, requestID))
-	request.Set("expires_at", now.Add(ttl))
-	request.Set("updated", now)
+	r.Set("state", stateOpen)
+	r.Set("expires_at", now.Add(ttl))
+	r.Set("updated", now)
 	if kind == "actor" {
 		// The deadline a read renews (the person's item waits up to omniPersonMaxHold).
-		itemSetData(request, "ttl", int64(ttl.Seconds()))
-	}
-	omniStoreStamp(request, s.stamp)
-	omniStoreDirectAttachments(request, attachments)
-	if kind == "actor" {
-		if f := omniAdmitPersonItem(s.app, value, request); f != nil {
-			return nil, f
+		itemSetData(r, "ttl", int64(ttl.Seconds()))
+		if f := omniAdmitPersonItem(app, value, r); f != nil {
+			return f
 		}
 	}
-	if err := s.app.Save(request); err != nil {
-		if replay, ok := omniReplay(s, session, requestID, []string{itemAsk}, render); ok {
-			return replay, nil
-		}
-		return nil, omniFail("upstream_unavailable")
+	if app.Save(r) != nil {
+		return omniFail("upstream_unavailable")
 	}
 	if kind == "actor" {
-		if f := omniCheckSelfDestination(s.app, request, now); f != nil {
-			return nil, f
+		if f := omniCheckSelfDestination(app, r, now); f != nil {
+			return f
 		}
 	}
-	if err := itemCreated(s.app, request, now); err != nil {
-		return nil, omniFail("upstream_unavailable")
+	if itemCreated(app, r, now) != nil {
+		return omniFail("upstream_unavailable")
 	}
-	item := render(request)
-	item["replayed"] = false
-	return item, nil
+	return nil
 }
 
 // omniRequestItem is the wire of an ask (request) for a viewer.

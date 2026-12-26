@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -446,61 +447,6 @@ func omniV8Inbox(s omniScope, a map[string]any) (any, *omniFailure) {
 
 // ------------------------------------------------------------ send/reply
 
-func omniV8Send(s omniScope, a map[string]any) (any, *omniFailure) {
-	if boardAddress(omniArgString(a, "to")) || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
-		return boardToolMessage(s, a)
-	}
-	session, f := omniCallerSession(s, a)
-	if f != nil {
-		return nil, f
-	}
-	send := map[string]any{"session_id": session}
-	for _, k := range []string{"to", "body", "reply_to", "ask", "request_id", "human", "hold_when_offline", "attachments", "attachment_ids"} {
-		if v, ok := a[k]; ok {
-			send[k] = v
-		}
-	}
-	if send["request_id"] == nil {
-		send["request_id"] = omniDerivedRequestID(s.device.Id, "send", a, time.Now())
-	}
-	target, f := omniResolve(s, omniArgString(a, "to"))
-	if f != nil {
-		return nil, omniV8AddressMiss(s, "to", omniArgString(a, "to"), f)
-	}
-	if ask, ok := a["ask"].(map[string]any); ok && target.kind == "person" {
-		if f := omniPersonProjectArg(s, session, target.user.Id, a, send); f != nil {
-			return nil, f
-		}
-		// A v8 ask to a person is a tracked request (the legacy name keeps its
-		// auto-approved approval shape).
-		create := map[string]any{"from_session": session, "to": "actor:pb:" + target.user.Id, "title": ask["title"], "body": a["body"], "request_id": send["request_id"]}
-		if project, ok := send["project_id"].(string); ok && project != "" && project != omniHomeProject {
-			create["project_id"] = project
-		}
-		if ttl, ok := ask["ttl_hours"]; ok {
-			create["ttl_hours"] = ttl
-		}
-		if f := omniSecretScan(create, nil); f != nil {
-			return nil, f
-		}
-		out, f := omniRequestCreate(s, create, "actor:pb:"+target.user.Id)
-		if f != nil {
-			return nil, f
-		}
-		item, _ := out.(map[string]any)
-		item["kind"] = "request"
-		return item, nil
-	}
-	if target.kind == "person" {
-		// A person without an open session still gets the message when back.
-		send["hold_when_offline"] = true
-		if f := omniPersonProjectArg(s, session, target.user.Id, a, send); f != nil {
-			return nil, f
-		}
-	}
-	return omniToolSend(s, send)
-}
-
 func omniV8Reply(s omniScope, a map[string]any) (any, *omniFailure) {
 	session, f := omniCallerSession(s, a)
 	if f != nil {
@@ -568,21 +514,21 @@ func omniChatHandleSet(app core.App) map[string]bool {
 
 // --------------------------------------------------------------- delegate
 
-// omniV8Recipient resolves the v8 `to` of delegate into a
-// delegate_task address and the project it implies.
-func omniV8Recipient(s omniScope, field, to string) (address, project string, f *omniFailure) {
+// omniV8Recipient resolves the to of delegate_task into the address of the
+// ask and the project it implies.
+func omniV8Recipient(s omniScope, to string) (kind, value, project string, f *omniFailure) {
 	now := time.Now()
 	if strings.HasPrefix(to, "project:") {
 		project = strings.TrimPrefix(to, "project:")
 		if !omniID.MatchString(project) {
 			f := omniFailHint("invalid_request", "Use project:<id>, e.g. project:mainframe.")
-			f.Field, f.Expected = field, "project:<id>"
-			return "", "", f
+			f.Field, f.Expected = "to", "project:<id>"
+			return "", "", "", f
 		}
 		if _, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil {
 			miss := omniV8ProjectMiss(s, project)
-			miss.Field = field
-			return "", "", miss
+			miss.Field = "to"
+			return "", "", "", miss
 		}
 		// Your live session in that project takes it; otherwise it goes to
 		// your inbox for the project (an App or mm with auto-open starts one).
@@ -596,25 +542,19 @@ func omniV8Recipient(s omniScope, field, to string) (address, project string, f 
 			}
 		}
 		if best != nil {
-			return best.GetString("session_id"), project, nil
+			return "session", best.GetString("session_id"), project, nil
 		}
-		return "actor:pb:" + s.user.Id, project, nil
+		return "actor", s.user.Id, project, nil
 	}
-	target, rf := omniResolve(s, to)
-	if rf != nil {
-		return "", "", omniV8AddressMiss(s, field, to, rf)
+	target, f := omniResolve(s, to)
+	if f != nil {
+		return "", "", "", omniV8AddressMiss(s, "to", to, f)
 	}
-	switch target.kind {
-	case "person":
-		return "actor:pb:" + target.user.Id, "", nil
-	case "session":
-		return target.agent.GetString("session_id"), "", nil
-	case "device":
-		return "device:" + target.deviceID, "", nil
+	if kind, value = target.address(); kind == "" {
+		f = omniFailHint("invalid_request", "Delegate to a session, @handle or project:<id>, not a channel.")
+		f.Field, f.Expected = "to", "session ref, @handle or project:<id>"
 	}
-	bad := omniFailHint("invalid_request", "Delegate to a session, @handle or project:<id>, not a channel.")
-	bad.Field, bad.Expected = field, "session ref, @handle or project:<id>"
-	return "", "", bad
+	return kind, value, "", f
 }
 
 func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
@@ -622,62 +562,47 @@ func omniV8Delegate(s omniScope, a map[string]any) (any, *omniFailure) {
 	if f != nil {
 		return nil, f
 	}
-	if requestID := omniArgString(a, "request_id"); requestID != "" {
-		// A retry is the same request even when its address no longer
-		// resolves (a handle renamed, a session gone): replay before lookup.
-		if r, err := itemByClient(s.app, s.user.Id, itemClient(session, requestID)); err == nil && r.GetString("kind") == itemAsk {
-			if !omniAwaitable(s, r) {
-				return nil, boardMiss(s.app, r.Id)
-			}
-			return omniV8RequestState(s.app, r, s.user.Id), nil
+	requestID := omniArgString(a, "request_id")
+	// A retry is the same request even when its address no longer resolves (a
+	// handle renamed, a session gone): replay before lookup.
+	if r, err := itemByClient(s.app, s.user.Id, itemClient(session, requestID)); err == nil && r.GetString("kind") == itemAsk {
+		if !omniAwaitable(s, r) {
+			return nil, boardMiss(s.app, r.Id)
 		}
+		return omniV8RequestState(s.app, r, s.user.Id), nil
 	}
 	if boardAddress(omniArgString(a, "to")) {
 		return boardToolDelegate(s, a)
 	}
-	to, project, f := omniV8Recipient(s, "to", omniArgString(a, "to"))
+	kind, value, project, f := omniV8Recipient(s, omniArgString(a, "to"))
 	if f != nil {
 		return nil, f
 	}
-	if p := omniArgString(a, "project_id"); p != "" {
-		project = p
-	}
-	if strings.HasPrefix(to, "actor:pb:") {
+	project = cmp.Or(omniArgString(a, "project_id"), project)
+	agent, unknown := omniSession(s, session)
+	if kind == "actor" {
 		// A task for a person names its project (or the person's home).
-		caller, _ := omniSession(s, session)
 		sender := ""
-		if caller != nil {
-			sender = caller.GetString("project")
+		if agent != nil {
+			sender = agent.GetString("project")
 		}
-		resolved, home := omniItemProject(project, sender)
-		if resolved == "" && !home {
-			return nil, omniProjectRequired(s.app, strings.TrimPrefix(to, "actor:pb:"), time.Now())
+		if project, f = omniPersonProject(s.app, sender, value, project); f != nil {
+			return nil, f
 		}
-		project = resolved
+		if project == omniHomeProject {
+			project = ""
+		}
 	}
-	requestID := omniArgString(a, "request_id")
 	if requestID == "" {
 		requestID = omniDerivedRequestID(s.device.Id, "delegate", a, time.Now())
 	}
-	args := map[string]any{"from_session": session, "to": to, "title": a["title"], "body": a["body"], "request_id": requestID}
-	if project != "" {
-		args["project_id"] = project
+	if unknown != nil {
+		return nil, unknown
 	}
-	if ttl, ok := a["ttl_hours"]; ok {
-		args["ttl_hours"] = ttl
-	}
-	if f := omniSecretScan(args, nil); f != nil {
-		return nil, f
-	}
-	out, f := omniRequestCreate(s, args, to)
+	r, _, f := askCreate(s, sendInput{from: agent, to: omniAddress(kind, value), title: omniArgString(a, "title"), body: omniArgString(a, "body"),
+		project: project, ttlHours: omniArgInt(a, "ttl_hours", 0), requestID: requestID}, kind, value)
 	if f != nil {
 		return nil, f
-	}
-	item, _ := out.(map[string]any)
-	id, _ := item["id"].(string)
-	r, err := itemFindKind(s.app, id, itemAsk)
-	if err != nil {
-		return map[string]any{"id": id, "state": "sent"}, nil
 	}
 	return omniV8RequestState(s.app, r, s.user.Id), nil
 }
@@ -1148,32 +1073,17 @@ func omniV8SessionSteer(s omniScope, a map[string]any) (any, *omniFailure) {
 	if f != nil {
 		return nil, f
 	}
-	send := map[string]any{"session_id": caller, "to": agent.GetString("session_id"), "body": a["input"],
-		"request_id": omniDerivedRequestID(s.device.Id, "session_steer", a, now)}
-	if a["session_id"] != nil {
-		source, f := omniSession(s, caller)
-		if f != nil {
-			return nil, f
-		}
-		if source.GetBool("hidden") {
-			// Keep the legacy send checks and use the existing v7 projection
-			// to keep the Personal pane's session and device off the wire.
-			if f := omniSecretScan(send, nil); f != nil {
-				return nil, f
-			}
-			s.stamp = &itemStamp{privateOrigin: caller}
-		}
-	}
-	s.steerMode = omniArgString(a, "mode")
-	if s.steerMode == "" {
-		s.steerMode = "queue"
-	}
-	out, f := omniToolSend(s, send)
+	source, f := omniSession(s, caller)
 	if f != nil {
 		return nil, f
 	}
-	item, _ := out.(map[string]any)
-	return map[string]any{"delivered": true, "id": item["id"], "session": omniRef(agent.GetString("session_id")), "state": omniSessionStatus(agent, now)}, nil
+	target := agent.GetString("session_id")
+	sent, f := omniSend(s, sendInput{from: source, to: target, body: omniArgString(a, "input"), steer: cmp.Or(omniArgString(a, "mode"), "queue"),
+		requestID: omniDerivedRequestID(s.device.Id, "session_steer", a, now), private: source.GetBool("hidden")}, &omniTarget{kind: "session", agent: agent})
+	if f != nil {
+		return nil, f
+	}
+	return map[string]any{"delivered": true, "id": sent.(map[string]any)["id"], "session": omniRef(target), "state": omniSessionStatus(agent, now)}, nil
 }
 
 func omniV8SessionStop(s omniScope, a map[string]any) (any, *omniFailure) {
@@ -1397,25 +1307,16 @@ func omniV8Search(s omniScope, a map[string]any) (any, *omniFailure) {
 	return map[string]any{"hits": hits, "more": more}, nil
 }
 
-// omniPersonProjectArg resolves the project of a message or ask to a person
-// (R2: the explicit project_id, "home", or the sender session's project) into
-// send["project_id"]; without any, the sender gets project_required.
-func omniPersonProjectArg(s omniScope, session, recipient string, a, send map[string]any) *omniFailure {
-	if omniArgString(a, "reply_to") != "" {
-		return nil // a reply follows its thread
-	}
-	sender := ""
-	if agent, f := omniSession(s, session); f == nil && s.device.GetString("source") != "oauth" {
-		sender = agent.GetString("project")
-	}
-	project, home := omniItemProject(omniArgString(a, "project_id"), sender)
-	if project == "" && !home {
-		return omniProjectRequired(s.app, recipient, time.Now())
-	}
+// omniPersonProject is the project of a message or ask to a person: the
+// explicit one, "home", or the sender session's; without any, the sender gets
+// project_required.
+func omniPersonProject(app core.App, sender, recipient, explicit string) (string, *omniFailure) {
+	project, home := omniItemProject(explicit, sender)
 	if home {
-		send["project_id"] = omniHomeProject
-	} else {
-		send["project_id"] = project
+		return omniHomeProject, nil
 	}
-	return nil
+	if project == "" {
+		return "", omniProjectRequired(app, recipient, time.Now())
+	}
+	return project, nil
 }

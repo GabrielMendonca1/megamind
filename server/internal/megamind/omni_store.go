@@ -44,9 +44,6 @@ type omniScope struct {
 	app    core.App
 	user   *core.Record
 	device *core.Record
-	stamp  *itemStamp
-	// Set only by steer_session, never by legacy send arguments.
-	steerMode string
 	// guard is set when a non-Pi runtime (the ARCA MCP proxy for Claude Code
 	// or Codex) sent omniGuardHeader: it attests the local intake, turn
 	// origin and tool gate that a v7 declaration requires. A model talking to
@@ -168,18 +165,6 @@ func omniCleanPaths(paths []string) []string {
 	return out
 }
 
-// Addresses: a session uuid, device:<id> or actor:pb:<user id>.
-func omniParseAddress(to string) (string, string, bool) {
-	switch {
-	case omniUUID.MatchString(to):
-		return "session", to, true
-	case omniDeviceAddress.MatchString(to):
-		return "device", strings.TrimPrefix(to, "device:"), true
-	case omniActorAddress.MatchString(to):
-		return "actor", strings.TrimPrefix(to, "actor:pb:"), true
-	}
-	return "", "", false
-}
 func omniAddress(kind, value string) string {
 	switch kind {
 	case "device":

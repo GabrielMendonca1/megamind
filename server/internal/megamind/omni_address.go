@@ -55,6 +55,19 @@ func (t omniTarget) descriptor(app core.App) map[string]any {
 	return out
 }
 
+// address is how a stored item names the target; a channel is a place.
+func (t omniTarget) address() (kind, value string) {
+	switch t.kind {
+	case "person":
+		return "actor", t.user.Id
+	case "session":
+		return "session", t.agent.GetString("session_id")
+	case "device":
+		return "device", t.deviceID
+	}
+	return "", ""
+}
+
 // omniRecentSessions lists the open sessions of one person inside the one-hour
 // presence window, newest first. Shared by list_sessions (v5) and who (v6).
 func omniRecentSessions(app core.App, ownerID string, now time.Time) []*core.Record {

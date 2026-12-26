@@ -127,7 +127,7 @@ func init() {
 		"search_workspace": {in: omniMCPProject, run: omniV8Search},
 		"list_projects":    {in: omniMCPProject, run: omniMCPListProjects},
 		"read_board":       {in: omniMCPTaskOp("board"), run: boardToolRead},
-		"send_message":     {in: omniMCPSendArgs, run: omniV8Send},
+		"send_message":     {in: omniMCPSendArgs, run: omniSendTool},
 		"reply_request":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8Reply},
 		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate, follow: omniV8DelegateFollow, waits: "wait_s"},
 		"start_session":    {in: omniMCPStartArgs, run: omniV8SessionStart, follow: omniV8SessionStartFollow, waits: "wait_s", scope: "open"},

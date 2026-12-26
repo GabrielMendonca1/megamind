@@ -2,8 +2,6 @@ package megamind
 
 import (
 	"cmp"
-	"database/sql"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -119,10 +117,8 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, f
 		}
 	}
-	if author.stamp == nil {
-		if f := omniSecretScan(body, attachments); f != nil {
-			return nil, f
-		}
+	if f := omniSecretScan(body, attachments); f != nil {
+		return nil, f
 	}
 	var channel string
 	var partner *core.Record
@@ -136,22 +132,6 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		channel, partner, f = omniChatTarget(app, author.user, to, input, toSession != "")
 		if f != nil {
 			return nil, f
-		}
-	}
-	if room := author.stamp.chatRoom(); channel == Tenant(app) && room != "" {
-		roomRec, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": room})
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// Not a catalog room: the post stays on the group channel.
-		case err != nil:
-			return nil, omniFail("upstream_unavailable")
-		default:
-			if privOwner := roomRec.GetString("private_owner"); privOwner != "" {
-				if privOwner != author.user.Id {
-					return nil, omniFail("not_found")
-				}
-				channel = omniPrivateRoomChannel(privOwner, room)
-			}
 		}
 	}
 	var direct, ownerCopy *core.Record
@@ -195,7 +175,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	if f := omniChatCheckRate(app, author.user.Id); f != nil {
 		return nil, f
 	}
-	mentions := omniChatParseMentions(omniPartsMentionText(author.stamp, body))
+	mentions := omniChatParseMentions(body)
 	names := make([]string, 0, len(attachments))
 	for _, attachment := range attachments {
 		names = append(names, attachment.name)
@@ -220,12 +200,6 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		"mentions", omniChatHandles(mentions), "room_routed", true)
 	if partner != nil {
 		message.Set("to_person", partner.Id)
-	} else if owner, ok := omniPrivateRoomOwner(channel); ok {
-		message.Set("to_person", owner)
-	}
-	if author.stamp != nil && author.stamp.privateOrigin != "" {
-		itemSetData(message, "private_session", author.stamp.privateOrigin, "author_label", nil)
-		message.Set("from_session", "")
 	}
 	message.Set("body", body)
 	message.Set("client_id", requestID)
@@ -253,7 +227,6 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	if direct != nil {
 		message.Set("to_session", direct.GetString("session_id"))
 	}
-	omniStoreStamp(message, author.stamp)
 	if partner != nil && direct == nil {
 		if f := omniAdmitPersonItem(app, partner.Id, message); f != nil {
 			return nil, f
@@ -261,16 +234,9 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	}
 	message.Set("expires_at", time.Now().Add(omniChatTTL))
 	if err := app.Save(message); err != nil {
-		// A concurrent replay of the same (author, request_id) loses the unique
-		// index race; the contract still promises the replay.
-		if requestID != "" {
-			if existing, err := itemByClient(app, author.user.Id, requestID); err == nil {
-				return omniChatReplay(app, existing, author.user.Id)
-			}
-		}
 		return nil, omniFail("upstream_unavailable")
 	}
-	if author.space != "" || author.stamp != nil && author.stamp.suppressWake {
+	if author.space != "" {
 		omniChatEvents(app, message, nil)
 		return omniChatResponse(app, message, []map[string]any{}), nil
 	}

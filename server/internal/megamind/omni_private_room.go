@@ -28,12 +28,6 @@ func omniRoomVisible(r *core.Record, user string) bool {
 	return owner == "" || owner == user
 }
 
-// omniPrivateRoomChannel returns the dedicated chat channel for a private room,
-// keeping its messages out of the company-wide group channel.
-func omniPrivateRoomChannel(owner, room string) string {
-	return "private:" + owner + ":" + room
-}
-
 // omniPrivateRoomOwner extracts the owner id from a private-room channel name.
 func omniPrivateRoomOwner(channel string) (string, bool) {
 	owner, _, ok := omniPrivateRoomChannelParts(channel)

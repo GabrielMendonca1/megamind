@@ -71,7 +71,14 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 	if omniCheckArgs("send", args) != nil {
 		return omniError(e, "invalid_request")
 	}
-	out, f := deviceWork(omniScope{app: e.App, user: user, device: device}, func(work omniScope) (any, *omniFailure) { return omniToolSendFiles(work, args, attachments) })
+	out, f := deviceWork(omniScope{app: e.App, user: user, device: device}, func(work omniScope) (_ any, f *omniFailure) {
+		in := sendInputOf(args)
+		in.files = attachments
+		if in.from, f = omniSession(work, omniArgString(args, "session_id")); f != nil {
+			return nil, f
+		}
+		return omniSend(work, in, nil)
+	})
 	if f != nil {
 		return omniWriteError(e, f)
 	}

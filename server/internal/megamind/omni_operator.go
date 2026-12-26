@@ -271,78 +271,41 @@ func omniOperatorSendKind(s omniScope, args map[string]any) (self, attach bool) 
 	return
 }
 
-func omniOperatorSend(s omniScope, args map[string]any, self, attach bool) (any, *omniFailure) {
-	var out any
-	err := s.app.RunInTransaction(func(tx core.App) error {
-		scoped := s
-		scoped.app = tx
-		if attach && omniCan(scoped, "attach", nil) != nil {
-			return omniFail("forbidden")
-		}
-		if self && !omniOperatorGranted(scoped, "speak") {
-			return omniFail("invalid_request")
-		}
-		to := omniArgString(args, "to")
-		var destination *core.Record
-		if self {
-			if args["ask"] != nil || args["to_session"] != nil {
-				return omniFail("invalid_request")
-			}
-			project := omniArgString(args, "project_id")
-			if project == omniHomeProject {
-				project = ""
-			}
-			selected := itemPersonPick(tx, s.user.Id, project, time.Now())
-			if selected == nil {
-				return omniFail("no_active_session")
-			}
-			destination = selected
-			to = selected.GetString("session_id")
-		} else {
-			target, f := omniResolve(scoped, to)
-			if f != nil || target.kind != "session" || target.agent.GetString("owner") != s.user.Id {
-				return omniFail("forbidden")
-			}
-			destination = target.agent
-			to = target.agent.GetString("session_id")
-		}
-		forwarded := make(map[string]any, len(args))
-		for k, v := range args {
-			forwarded[k] = v
-		}
-		forwarded["to"] = to
-		var files []*omniChatAttachment
-		if attach {
-			var f *omniFailure
-			files, f = omniLoadOperatorAttachments(scoped, args)
-			if f != nil {
-				return f
-			}
-			if forwarded["body"] == "" {
-				names := []string{}
-				for _, a := range files {
-					names = append(names, a.name)
-				}
-				forwarded["body"] = "[" + strings.Join(names, ", ") + "]"
-			}
-		}
-		if destination.GetString("agent_protocol") == "v7" && omniOperatorGranted(scoped, "speak") {
-			scoped.stamp = &itemStamp{operator: true, repo: destination.GetString("repo_key")}
-			if f := omniStrictScan(forwarded, files); f != nil {
-				return f
-			}
-		}
-		var f *omniFailure
-		out, f = omniToolSendFiles(scoped, forwarded, files)
-		if f != nil {
-			return f
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, omniCommandError(err)
+func omniOperatorSend(s omniScope, in sendInput, args map[string]any, target *omniTarget, self, attach bool) (any, *omniFailure) {
+	if attach && omniCan(s, "attach", nil) != nil {
+		return nil, omniFail("forbidden")
 	}
-	return out, nil
+	speak := omniOperatorGranted(s, "speak")
+	if self {
+		if !speak || in.ask {
+			return nil, omniFail("invalid_request")
+		}
+		project := in.project
+		if project == omniHomeProject {
+			project = ""
+		}
+		selected := itemPersonPick(s.app, s.user.Id, project, time.Now())
+		if selected == nil {
+			return nil, omniFail("no_active_session")
+		}
+		target = &omniTarget{kind: "session", agent: selected}
+	} else if target.kind != "session" || target.agent.GetString("owner") != s.user.Id {
+		return nil, omniFail("forbidden")
+	}
+	in.to = target.agent.GetString("session_id")
+	if attach {
+		var f *omniFailure
+		if in.files, f = omniLoadOperatorAttachments(s, args); f != nil {
+			return nil, f
+		}
+	}
+	if target.agent.GetString("agent_protocol") == "v7" && speak {
+		in.operator, in.repo = true, target.agent.GetString("repo_key")
+		if f := omniStrictScan([]any{in.title, in.body}, in.files); f != nil {
+			return nil, f
+		}
+	}
+	return omniSend(s, in, target)
 }
 
 func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f *omniFailure) error {

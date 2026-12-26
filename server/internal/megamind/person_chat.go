@@ -302,10 +302,9 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		}
 		txScope := omniScope{app: tx, user: s.user, device: s.device}
 		if in.RequestID != "" {
-			if replay, ok := omniReplay(txScope, originSession, requestID, []string{itemAsk}, func(r *core.Record) map[string]any {
-				return omniUserRequestItem(tx, r, s.user.Id)
-			}); ok {
-				item = replay
+			if r := itemReplay(txScope, originSession, requestID, itemAsk); r != nil {
+				item = omniUserRequestItem(tx, r, s.user.Id)
+				item["replayed"] = true
 				return nil
 			}
 		}
@@ -342,18 +341,12 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 				return err
 			}
 		}
-		now := time.Now()
-		var recent, open int
+		var recent int
 		if err := tx.DB().NewQuery("SELECT count(*) FROM items WHERE kind = 'ask' AND from_person = {:u} AND created > {:from}").
-			Bind(dbx.Params{"u": s.user.Id, "from": omniDate(now.Add(-time.Minute))}).Row(&recent); err != nil {
+			Bind(dbx.Params{"u": s.user.Id, "from": omniDate(time.Now().Add(-time.Minute))}).Row(&recent); err != nil {
 			return err
 		}
 		if recent >= omniChatPostsPerMin {
-			return omniFail("rate_limited")
-		}
-		_ = tx.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", "actor", "v") + " AND m.state IN ('open','accepted','in_progress')").
-			Bind(dbx.Params{"v": target.user.Id}).Row(&open)
-		if open >= omniOpenRequestLimit {
 			return omniFail("rate_limited")
 		}
 		r, err := itemNew(tx, itemAsk)
@@ -368,19 +361,10 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		r.Set("project", project)
 		r.Set("title", in.Title)
 		r.Set("body", in.Body)
-		r.Set("state", stateOpen)
 		r.Set("client_id", itemClient(originSession, requestID))
-		r.Set("expires_at", now.Add(ttl))
-		r.Set("updated", now)
-		itemSetData(r, "from_name", omniOwnerName(s.user), "browser_origin", true, "space_id", in.SpaceID, "ttl", int64(ttl.Seconds()))
-		if f := omniAdmitPersonItem(tx, target.user.Id, r); f != nil {
+		itemSetData(r, "from_name", omniOwnerName(s.user), "browser_origin", true, "space_id", in.SpaceID)
+		if f := askSave(tx, r, ttl); f != nil {
 			return f
-		}
-		if err := tx.Save(r); err != nil {
-			return err
-		}
-		if err := itemCreated(tx, r, now); err != nil {
-			return err
 		}
 		item = omniUserRequestItem(tx, r, s.user.Id)
 		return nil
