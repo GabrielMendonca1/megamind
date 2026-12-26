@@ -8,11 +8,13 @@ export default function (pi: any) {
 	const { mm, policy, dir, groups, budget } = JSON.parse(readFileSync(process.env.MEGAMIND_TEAM_SHELL!, "utf8"));
 	// mm closes a session at its limit. While mm is stopped nobody else looks, so
 	// the session holds the same limit itself, after each answer is on disk.
-	pi.on("turn_end", (_event: any, ctx: any) => {
+	const hold = (_event: any, ctx: any) => {
 		let spent = 0; // as mm counts (teamCost), summaries too
 		for (const entry of ctx.sessionManager.getEntries()) spent += (entry.message?.usage?.cost?.total ?? 0) + (entry.usage?.cost?.total ?? 0);
 		if (budget > 0 && spent >= budget) { ctx.abort(); ctx.shutdown(); }
-	});
+	};
+	pi.on("turn_end", hold);
+	pi.on("session_compact", hold);
 	// For mm, which ends with the run what a command left in the background. A
 	// group that is empty is forgotten: its number may become somebody else's.
 	const left = new Map<number, number>();

@@ -572,6 +572,9 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			report = itemDataString(task, "report")
 			if r.GetString("state") != stateDone {
 				findings = text
+				if err := boardSystem(tx, task, "The reviewer did not accept the report:\n"+text, now); err != nil {
+					return err
+				}
 			}
 		}
 		itemSetData(task, "tries", nil, "waits", nil, "findings", findings, "last",

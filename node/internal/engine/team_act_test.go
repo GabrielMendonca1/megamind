@@ -506,7 +506,7 @@ printf '%s' "$MEGAMIND_TEST_SECRET$GIT_DIR$ACT_NORMAL"; echo error >&2; exit 17`
 
 func TestTeamActOutput(t *testing.T) {
 	var out teamActOutput
-	first, last := strings.Repeat("a", 2048), strings.Repeat("z", 4096)
+	first, last := strings.Repeat("a", 2048), strings.Repeat("z", teamActTail)
 	for _, part := range []string{first[:500], first[500:], "discard", strings.Repeat("x", 8000), last[:10], last[10:]} {
 		out.Write([]byte(part))
 	}
@@ -551,12 +551,27 @@ func TestTeamActLocalMerge(t *testing.T) {
 	git("commit", "-q", "--allow-empty", "-m", "two")
 	approved := git("rev-parse", "HEAD")
 	git("reset", "-q", "--hard", "release")
-	c.start(approvedAct("web", approved, "git push -q . HEAD:release HEAD:main"), "")
+	c.start(approvedAct("web", approved, "git push -q . HEAD:release HEAD:main; head -c 9000 /dev/zero | tr '\\0' x; echo LAST"), "")
 	c.post("started")
-	if out := c.post("done")["output"].(string); !strings.Contains(out, "stay as they were") || !strings.Contains(out, "main]") {
-		t.Fatal(out)
+	if out := c.post("done")["output"].(string); !strings.Contains(out, "stay as they were") || !strings.Contains(out, " main]") || !strings.HasSuffix(out, "LAST\n") || len(out) > 6000 {
+		t.Fatal(len(out), out)
 	}
 	if git("rev-parse", "release") != approved || git("rev-parse", "main") == approved {
 		t.Fatal("release must move, and main is checked out")
+	}
+}
+
+// Git refuses a checked-out branch also when the project has that commit already.
+func TestTeamActMergedMeanwhile(t *testing.T) {
+	c := newActCase(t)
+	repo, git := c.project()
+	git("commit", "-q", "--allow-empty", "-m", "one")
+	git("commit", "-q", "--allow-empty", "-m", "two")
+	approved := git("rev-parse", "HEAD")
+	git("reset", "-q", "--hard", "HEAD~1")
+	c.start(approvedAct("web", approved, "git push -q . HEAD:main; git -C '"+repo+"' merge -q --ff-only "+approved), "")
+	c.post("started")
+	if out := c.post("done")["output"].(string); strings.Contains(out, "stay as they were") || git("rev-parse", "main") != approved {
+		t.Fatal(out)
 	}
 }

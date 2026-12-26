@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -250,7 +251,9 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 			e.logf("mm: update project refs after approval %s: %v", r.ID, err)
 		}
 		if len(kept) > 0 {
-			r.Output = "[Megamind: in the project's folder these branches stay as they were, because they are checked out there or have other commits: " + strings.Join(kept, ", ") + "]\n" + r.Output
+			var out teamActOutput
+			fmt.Fprintf(&out, "[Megamind: in the project's folder these branches stay as they were, because they are checked out there or have other commits: %s]\n%s", strings.Join(kept, ", "), r.Output)
+			r.Output = out.String()
 			r.unsaved = !e.saveTeamAct(r)
 		}
 	}
@@ -438,6 +441,13 @@ func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]
 	if specs.Len() > 0 {
 		err = fetch(specs.String())
 	}
+	if len(kept) > 0 {
+		// Git also refuses a branch that is there already.
+		if now, nowErr := teamActRefs(ctx, folder); nowErr == nil {
+			kept = slices.DeleteFunc(kept, func(b string) bool { return now["refs/heads/"+b].id == after["refs/heads/"+b].id })
+		}
+		slices.Sort(kept)
+	}
 	return kept, err
 }
 
@@ -480,7 +490,10 @@ func runTeamShell(ctx context.Context, dir, command string) (string, int, string
 	return "failed", cmd.ProcessState.ExitCode(), out.String()
 }
 
-// Keep the beginning and end even when a command writes for half an hour.
+// Keep the beginning and end even when a command writes for half an hour. Both,
+// and a line of mm's own, fit the 6000 characters the server takes.
+const teamActTail = 3800
+
 type teamActOutput struct {
 	head, tail []byte
 	cut        bool
@@ -491,13 +504,13 @@ func (o *teamActOutput) Write(p []byte) (int, error) {
 	h := min(n, 2048-len(o.head))
 	o.head = append(o.head, p[:h]...)
 	p = p[h:]
-	if len(o.tail)+len(p) > 4096 {
+	if len(o.tail)+len(p) > teamActTail {
 		o.cut = true
 	}
-	if len(p) >= 4096 {
-		o.tail = append(o.tail[:0], p[len(p)-4096:]...)
+	if len(p) >= teamActTail {
+		o.tail = append(o.tail[:0], p[len(p)-teamActTail:]...)
 	} else {
-		if drop := len(o.tail) + len(p) - 4096; drop > 0 {
+		if drop := len(o.tail) + len(p) - teamActTail; drop > 0 {
 			o.tail = o.tail[:copy(o.tail, o.tail[drop:])]
 		}
 		o.tail = append(o.tail, p...)
