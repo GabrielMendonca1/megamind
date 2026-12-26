@@ -9,7 +9,7 @@ import (
 )
 
 // The background work of the accounts: invitation e-mail, the onboarding
-// webhook and cleanup.
+// webhook, cleanup and backups.
 
 type work struct {
 	id  string
@@ -101,6 +101,7 @@ func (s *Server) dueWork(ctx context.Context) (out []work) {
 		out = append(out, work{"invite:" + id, func() { s.deliverInvite(id) }})
 	}
 	out = append(out, s.dueOwnersSync(ctx)...)
+	out = append(out, s.dueBackup(ctx)...)
 	return append(out, s.dueEvents(ctx)...)
 }
 

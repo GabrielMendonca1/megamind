@@ -17,6 +17,7 @@ MEGAMIND_URL=https://megamind.acme.com ./megamind serve
 | `megamind company add <slug> --name "Acme" --owner ana@acme.com` | Creates a company and prints a sign-in link for its owner. |
 | `megamind login-link <email>` | Prints a sign-in link for a person. One use, 15 minutes. |
 | `megamind admin <slug> [--listen 127.0.0.1:8091]` | Opens the database of a company in the browser until Ctrl-C: records, logs, backups. Here the operator makes a person read-only (`users.role`) or sets their GitHub login (`users.github_login`). |
+| `megamind backup` | Makes a backup now and prints its file. |
 | `megamind rotate-key` | Replaces the server's secret. Restart afterwards. Nobody is signed out. |
 | `megamind smoke token\|room\|revoke <slug> [email]` | For a check in production (`e2e/prod-matrix.sh`): a connector token of 15 minutes, its private room, and the end of those tokens. |
 | `megamind health [url]` | Exit 0 if the server answers. |
@@ -32,13 +33,22 @@ server.key                 the server's secret, made at the first start
 server.key.previous        the one before the last rotate-key
 server.db                  accounts, sign-in, companies, members, invites, personal sessions
 companies/<slug>/data.db   one company; its files are in storage/, its log in auxiliary.db
+backups/                   one file a day
 mm/                        mm releases this server offers (docs/mm-releases.md)
 ```
 
-Back up the whole folder. Stop the server and copy it, or, while it runs, copy
-`server.key` and the `storage/` folders and run
-`scripts/backup-hub.sh /data/server.db /backups` and the same for each
-`companies/<slug>/data.db`.
+**Backups.** Once a day, and at the first start, the server writes the whole
+folder except `mm/` to `backups/megamind-<time>.tar.gz`, and checks the copy of
+each database. It keeps the last seven days. A failure is in the log as `BACKUP
+FAILED`; the server tries again in an hour and deletes nothing. `megamind
+backup` makes one now, for example before an update.
+
+A backup has the server's secret and everybody's messages, so keep it private.
+By default it is on the same disk as the data: **copy it to another machine, or
+point `MEGAMIND_BACKUPS` to another disk.**
+
+To go back, stop the server and extract one into an empty data folder that
+belongs to the server's user: `tar -xzf megamind-<time>.tar.gz -C data`.
 
 ## Settings
 
@@ -53,6 +63,7 @@ From the environment. Nothing but `MEGAMIND_URL` is needed.
 | `MAIL_TRANSPORT=resend_api`, `RESEND_API_KEY_FILE`, `RESEND_WEBHOOK_SECRET_FILE` | E-mail through Resend instead, and its delivery reports at `/webhooks/resend`. |
 | `MEGAMIND_MAIL_CAPTURE=1` | Allows a test mail server (Mailpit) on a public address. |
 | `DISABLE_PASSWORD_AUTH=true` | No passwords: only codes and links. |
+| `MEGAMIND_BACKUPS` | Folder of the daily backups, if not `$MEGAMIND_DATA/backups`; `off` for none. |
 | `MEGAMIND_MM_RELEASES` | Folder with the mm releases, if not `$MEGAMIND_DATA/mm`. |
 | `MEGAMIND_MM_MIN_VERSION` | Older mm updates itself at once. |
 | `MEGAMIND_OAUTH_REDIRECT_ALLOWLIST` | Personal agents (`/mcp`) connect from any https address or local program, after the person approves on a page that names the domain. Set this to allow only these addresses, separated by commas (`http://localhost:*` for local programs). It is also the default of the companies' own connectors, below. |

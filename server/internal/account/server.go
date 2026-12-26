@@ -61,6 +61,7 @@ type Server struct {
 	streams          slots // open ones of events
 	webhooks         webhookWorkers
 	auditPurgeErrors atomic.Uint64
+	backupAfter      atomic.Int64 // when to try again after a failed backup
 	companiesMu      sync.Mutex
 	open             map[string]*megamind.Company
 }

@@ -38,12 +38,14 @@ refresh the folder and run it again.
 
 ## Look after it
 
-- **Backup.** Everything is in the `megamind_data` volume: `server.key`,
-  `server.db`, and one folder per company. Stop the container and copy the
-  whole volume, or copy each database while it runs with
-  `server/scripts/backup-hub.sh`.
+- **Backup.** The server makes one a day and keeps seven, in `backups/` of the
+  `megamind_data` volume. That does not survive the loss of the disk, so copy
+  them to another machine, for example every night:
+  `docker compose cp megamind:/data/backups ./`. To go back, stop the server and
+  extract one into the empty volume (`server/README.md`).
 - **Update.** Get the new version and run `docker compose up -d --build`. The
-  databases update themselves at the start. Back up first.
+  databases update themselves at the start. Before it, run
+  `docker compose exec megamind /megamind backup`.
 - **Database page.** `docker compose exec megamind /megamind admin acme
   --listen 0.0.0.0:8091` opens it at `http://127.0.0.1:8091/_/` on the server
   until you stop the command. From your computer:

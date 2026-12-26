@@ -31,6 +31,7 @@ const usage = `megamind: a Megamind server
   megamind admin <slug> [--listen 127.0.0.1:8091]
                                           open the database of a company in the browser: records,
                                           roles, GitHub logins, logs, backups; until Ctrl-C
+  megamind backup                         make a backup now; the server makes one a day
   megamind rotate-key                     replace the server's secret; restart it afterwards
   megamind smoke token|room|revoke <slug> [email]
                                           for a check in production: a connector token (15 minutes),
@@ -40,6 +41,7 @@ const usage = `megamind: a Megamind server
 Settings (environment):
   MEGAMIND_URL       public address, https://megamind.example.com (required)
   MEGAMIND_DATA      data directory (./data)
+  MEGAMIND_BACKUPS   folder of the daily backups ($MEGAMIND_DATA/backups), or off
   MEGAMIND_LISTEN    where to listen (127.0.0.1:8090), behind a proxy that does https;
                      "https" listens on ports 443 and 80 and gets its own certificate
   MEGAMIND_TRUSTED_PROXY_CIDRS   addresses of that proxy (this computer)
@@ -84,6 +86,14 @@ func run(args []string) error {
 			token, err := s.Smoke(args[1], args[0], append(args, "")[2])
 			if err == nil && token != "" {
 				fmt.Println(token)
+			}
+			return err
+		})
+	case "backup":
+		return withServer(func(s *account.Server) error {
+			path, err := s.Backup(context.Background())
+			if err == nil {
+				fmt.Println(path)
 			}
 			return err
 		})
