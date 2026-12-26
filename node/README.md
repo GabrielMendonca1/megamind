@@ -30,7 +30,8 @@ Agent accounts (`anthropic` and `openai-codex`) belong to the local Agent profil
 ## Build and test
 
 ```sh
-GOTOOLCHAIN=go1.26.3 go test -race ./...   # unit tests
+GOTOOLCHAIN=go1.26.3 go test ./...         # unit tests
+./race.sh ./...                             # with the race detector; never plain `go test -race` on a Mac, it can leave children that spin
 ./build.sh                                  # dist/darwin-arm64/mm, dist/windows-amd64/mm.exe, dist/linux-amd64/mm
 MM_TAGS=testing ./build.sh                  # test variant in dist-testing/, honours MEGAMIND_TEST_CA
 ../e2e/directory/mm.sh                      # against the real server

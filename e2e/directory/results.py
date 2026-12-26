@@ -304,15 +304,17 @@ STEPS = [
 
 def main():
     temp = Path(tempfile.mkdtemp(prefix='mm-results-')).resolve()
+    passed = False
     with contextlib.ExitStack() as stack:
-        stack.callback(lambda: subprocess.run(['pkill', '-f', f'{temp}.*mm agent-host'], check=False))
+        # Registered first, so it runs after every process of the test ended.
+        stack.callback(lambda: passed and shutil.rmtree(temp, True))
         try:
             Results(temp, stack).scenario()
         except Exception:
             traceback.print_exc()
             print(f'FAIL    workspace {temp}')
             return 1
-        stack.callback(shutil.rmtree, temp, True)
+        passed = True
     print('PASS    a session opened with a task answers its opener on another computer and in a personal agent')
     return 0
 
