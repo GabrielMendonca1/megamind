@@ -71,9 +71,7 @@ func TestPortedRequestReplyReturnsToAskingSession(t *testing.T) {
 	// both reach the asking session, and no other.
 	reply := a.send(t, bob, sessionTwo, map[string]any{"to": "@omni-user", "reply_to": id, "body": "Checked", "request_id": requestIDTwo})
 	require.Equal(t, sessionOne, reply["delivery"].(map[string]any)["session_id"])
-	r, err := megamind.LegacyRecordForTest(a.app, "mm_messages", reply["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, id, r.GetString("reply_to"))
+	require.Equal(t, id, a.stored(t, "message", reply["id"]).GetString("reply_to"))
 	got := map[string]map[string]any{}
 	for _, item := range pageItems(a.inbox(t, alice, sessionOne)) {
 		got[item["kind"].(string)] = item
@@ -119,9 +117,8 @@ func TestPortedReplyFromOtherSessionDoesNotAnswer(t *testing.T) {
 	created := a.delegate(t, duet, origin, map[string]any{"to": coordinator, "title": "Check", "body": "Please check", "request_id": requestIDOne})
 	id := created["id"].(string)
 	a.send(t, pi, sessionTwo, map[string]any{"to": "@omni-user", "reply_to": id, "body": "Not mine", "request_id": requestIDTwo})
-	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
-	require.NoError(t, err)
-	require.NotEqual(t, "done", r.GetString("status"))
+	r := a.stored(t, "ask", id)
+	require.NotEqual(t, "done", r.GetString("state"))
 	require.Empty(t, r.GetString("result"))
 }
 
@@ -196,11 +193,9 @@ func TestPortedClosedOAuthRequesterKeepsReply(t *testing.T) {
 	omniHello(t, a, pi, map[string]any{"session_id": sessionTwo, "label": "riva-radar-licitacoes", "agent_protocol": "v7", "inbox_pin": true})
 	created := a.delegate(t, duet, origin, map[string]any{"to": coordinator, "title": "Check", "body": "Please check", "request_id": requestIDOne})
 	id := created["id"].(string)
-	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
-	require.NoError(t, err)
-	require.Equal(t, "oauth", r.GetString("from_via"))
+	require.Equal(t, "oauth", a.stored(t, "ask", id).GetString("via"))
 	// Duet does not heartbeat. Model expiry without reopening it for the read below.
-	_, err = a.app.DB().NewQuery(`UPDATE mm_agents SET closed = true,
+	_, err := a.app.DB().NewQuery(`UPDATE mm_agents SET closed = true,
  last_seen = (SELECT created FROM items WHERE id = {:id}) WHERE session_id = {:session}`).
 		Bind(map[string]any{"id": id, "session": origin}).Execute()
 	require.NoError(t, err)
@@ -444,14 +439,11 @@ func TestPortedReplyToEndedOrigin(t *testing.T) {
 	a.tool(t, gabriel, "bye", map[string]any{"session_id": origin, "summary": "Done"})
 	omniChatAge(t, a, origin, 30*time.Minute)
 	early := reply(r1, 1)
-	_, to := matrixStored(t, a, "mm_messages", early)
-	require.Equal(t, origin, to)
+	require.Equal(t, origin, a.stored(t, "message", early).GetString("to_session"))
 	omniChatAge(t, a, origin, 2*time.Hour)
 	omniHello(t, a, gabriel, map[string]any{"session_id": desk, "label": "Gabriel desktop", "harness": "desktop", "features": []string{"inbox_open_v2"}, "mapped_projects": []string{"x", "y"}})
 	late := reply(r2, 2)
-	kind, to := matrixStored(t, a, "mm_messages", late)
-	require.Equal(t, "session", kind)
-	require.Equal(t, origin, to)
+	require.Equal(t, origin, a.stored(t, "message", late).GetString("to_session"))
 	require.Empty(t, matrixInbox(t, a, gabriel, other))
 	commands := matrixCommands(t, a, gabriel)
 	require.Len(t, commands, 1)
@@ -461,7 +453,7 @@ func TestPortedReplyToEndedOrigin(t *testing.T) {
 	require.Empty(t, matrixInbox(t, a, gabriel, other))
 	matrixSession(t, a, gabriel, heir, "x", map[string]any{"last_input_at": matrixInput(0)})
 	direct := reply(r3, 3)
-	_, to = matrixStored(t, a, "mm_messages", direct)
+	to := a.stored(t, "message", direct).GetString("to_session")
 	require.Contains(t, []string{heir, opened}, to)
 	require.NotEqual(t, other, to)
 	explicit := a.send(t, enzo, e, map[string]any{"to": origin, "body": "to the ended id", "request_id": omniUUIDn(802)})
@@ -485,7 +477,7 @@ func TestPortedReplyToEndedOrigin(t *testing.T) {
 	_, err = a.app.DB().NewQuery("UPDATE items SET from_session = {:m} WHERE id = {:id}").Bind(dbx.Params{"m": mcp, "id": root["id"]}).Execute()
 	require.NoError(t, err)
 	m := a.send(t, enzo, e, map[string]any{"to": "@omni-user", "reply_to": root["id"], "body": "to the MCP identity", "request_id": omniUUIDn(800)})
-	_, to = matrixStored(t, a, "mm_messages", m["id"].(string))
+	to = a.stored(t, "message", m["id"]).GetString("to_session")
 	require.Contains(t, []string{heir, opened}, to)
 }
 

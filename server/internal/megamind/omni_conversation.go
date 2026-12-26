@@ -9,9 +9,7 @@ import (
 	"github.com/pocketbase/pocketbase/tools/search"
 )
 
-// v6 send/read: one message surface over the v5 tables. `send` picks the v5
-// write path from the resolved address, `read` turns the v5 inbox and the v5
-// conversations into the same item shape.
+// Sending to any address, and reading a conversation back.
 
 // omniWoke is the wake list of a direct address: a session that is working or
 // idle stops and reads; a closed one leaves the message in its box.
@@ -43,132 +41,149 @@ func omniPickDeviceSession(agents []*core.Record, project string, now time.Time,
 	return nil
 }
 
-func omniFindDeviceSession(app core.App, deviceID, project string, now time.Time, liveOnly, stamped bool) (*core.Record, error) {
-	agents, err := omniDeviceCandidates(app, deviceID, now)
-	if err != nil {
-		return nil, err
-	}
-	return omniPickDeviceSession(agents, project, now, liveOnly, stamped), nil
-}
-
 func omniDeviceSession(app core.App, deviceID, project string, now time.Time, liveOnly, stamped bool) *core.Record {
-	agent, _ := omniFindDeviceSession(app, deviceID, project, now, liveOnly, stamped)
-	return agent
+	agents, _ := omniDeviceCandidates(app, deviceID, now)
+	return omniPickDeviceSession(agents, project, now, liveOnly, stamped)
 }
 
-// omniChatAddress is how a resolved channel/person target is handed to the v5
-// chat: the group channel by name, a person by actor address, so a partner
-// without an addressable handle is still reachable.
-func omniChatAddress(app core.App, target *omniTarget) string {
-	if target.kind == "channel" {
-		return Tenant(app)
+// omniToolSend is send_message. A person gets a message without having a
+// session open, in a project (omniPersonProject), and an ask as a tracked
+// request.
+func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
+	if boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
+		return boardToolMessage(s, a)
 	}
-	return "actor:pb:" + target.user.Id
-}
-
-func omniToolSend(s omniScope, args map[string]any) (any, *omniFailure) {
-	if self, attach := omniOperatorSendKind(s, args); attach || (self && omniOperatorGranted(s, "speak")) {
-		return omniOperatorSend(s, args, self, attach)
-	}
-	return omniToolSendFiles(s, args, nil)
-}
-
-func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChatAttachment) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
+	session, f := omniCallerSession(s)
 	if f != nil {
 		return nil, f
 	}
-	if agent.GetBool("hidden") && (s.stamp == nil || s.stamp.privateOrigin != agent.GetString("session_id")) {
+	in := sendInputOf(a)
+	in.requestID = s.callID("send", a)
+	target, f := omniResolve(s, in.to)
+	if f != nil {
+		return nil, omniV8AddressMiss(s, "to", in.to, f)
+	}
+	project, sender := in.project, ""
+	in.project = ""
+	from, unknown := omniSession(s, session)
+	if in.from = from; unknown == nil {
+		sender = in.ownProject(s)
+	}
+	if target.kind == "person" {
+		in.hold = true
+		if in.replyTo == "" { // a reply follows its thread
+			if in.project, f = omniPersonProject(s.app, sender, target.user.Id, project); f != nil {
+				return nil, f
+			}
+		}
+	}
+	if unknown != nil {
+		return nil, unknown
+	}
+	if in.ask && target.kind == "person" {
+		if f := omniSecretScan([]any{in.title, in.body}, nil); f != nil {
+			return nil, f
+		}
+		kind, value := target.address()
+		in.to = omniAddress(kind, value)
+		r, replayed, f := askCreate(s, in, kind, value)
+		if f != nil {
+			return nil, f
+		}
+		item := omniRequestItem(s.app, r, s.user.Id)
+		item["delivery"], item["replayed"], item["kind"] = itemDelivery(s.app, r, time.Now()), replayed, "request"
+		return item, nil
+	}
+	self, attach := omniOperatorSendKind(s, a)
+	if speak, _ := omniOperatorGranted(s, "speak"); attach || self && speak {
+		return omniOperatorSend(s, in, a, target, self, attach, speak)
+	}
+	return omniSend(s, in, target)
+}
+
+// sendInputOf reads the arguments of send_message and of POST /send. The route
+// and the old send name an ask by its title; the tool takes it from the body.
+func sendInputOf(a map[string]any) sendInput {
+	in := sendInput{to: omniArgString(a, "to"), toSession: omniArgString(a, "to_session"), body: omniArgString(a, "body"),
+		project: omniArgString(a, "project"), replyTo: omniArgString(a, "reply_to"), requestID: omniArgString(a, "request_id"), hold: a["hold_when_offline"] == true, human: a["human"] != nil}
+	var ask map[string]any
+	ask, in.ask = a["ask"].(map[string]any)
+	in.title, in.ttlHours = omniArgString(ask, "title"), omniArgInt(ask, "ttl_hours", 0)
+	if a["ask"] == true {
+		in.ask, in.title = true, omniMCPTitle(in.body)
+	}
+	return in
+}
+
+// omniSend delivers in to target. A nil target is still to be resolved.
+func omniSend(s omniScope, in sendInput, target *omniTarget) (any, *omniFailure) {
+	if in.from.GetBool("hidden") && !in.private {
 		return nil, omniFail("forbidden")
 	}
-	if args["human"] != nil {
+	if in.human {
 		// The old desktop's typed ingress (off on every hub): refused.
 		return nil, omniFail("invalid_request")
 	}
-	if s.stamp == nil {
-		if f := omniSecretScan(args, attachments); f != nil {
+	if !in.operator && !in.private {
+		if f := omniSecretScan([]any{in.to, in.title, in.body}, in.files); f != nil {
 			return nil, f
 		}
 	}
-	// Request/direct refs use the direct-message store even when a legacy
-	// caller supplied a person address. Chat refs keep their chat wire.
-	var parent *core.Record
-	if reply := omniArgString(args, "reply_to"); reply != "" {
-		parent = omniLegacyReplyParent(s.app, reply)
-	}
-	if parent != nil {
-		if args["ask"] != nil || omniArgString(args, "to_session") != "" {
-			return nil, omniFail("invalid_request")
+	now := time.Now()
+	// Request/direct refs use the direct-message store even when the caller
+	// supplied a person address. Chat refs keep their chat wire.
+	if in.replyTo != "" {
+		if parent := omniLegacyReplyParent(s.app, in.replyTo); parent != nil {
+			if in.ask || in.toSession != "" {
+				return nil, omniFail("invalid_request")
+			}
+			r, f := messageCreate(s, in, "", "", parent)
+			if f != nil {
+				return nil, f
+			}
+			kind, value := itemAddress(r)
+			if kind == "session" && omniVisibleRequestSession(s.app, value, s.user.Id) == "" {
+				kind, value = "actor", r.GetString("to_person")
+			}
+			descriptor := map[string]any{"kind": kind}
+			if target, f := omniResolve(s, omniAddress(kind, value)); f == nil {
+				descriptor = target.descriptor(s.app)
+			}
+			delivery := itemDelivery(s.app, r, now)
+			return omniSent(r.Id, descriptor, omniDeliveryWoke(delivery), delivery), nil
 		}
-		message := map[string]any{"from_session": agent.GetString("session_id"), "body": args["body"],
-			"request_id": args["request_id"], "reply_to": parent.Id}
-		sent, f := omniSendMessageFiles(s, message, "", attachments)
-		if f != nil {
+	}
+	if target == nil {
+		var f *omniFailure
+		if target, f = omniResolve(s, in.to); f != nil {
 			return nil, f
 		}
-		item := sent.(map[string]any)
-		descriptor := map[string]any{"kind": item["to_kind"]}
-		if target, f := omniResolve(s, omniArgString(item, "to")); f == nil {
-			descriptor = target.descriptor(s.app)
-		}
-		return omniSent(sent, descriptor, omniDeliveryWoke(item)), nil
 	}
-	to := omniArgString(args, "to")
-	target, f := omniResolve(s, to)
-	if f != nil {
-		return nil, f
-	}
-	if omniArgString(args, "to_session") != "" && (target.kind != "person" || args["ask"] != nil) {
+	if in.toSession != "" && (target.kind != "person" || in.ask) {
 		return nil, omniFail("invalid_request")
 	}
-	ask, asking := args["ask"].(map[string]any)
-	hold, _ := args["hold_when_offline"].(bool)
-	now := time.Now()
-	session := agent.GetString("session_id")
-	project := agent.GetString("project")
-	if s.stamp != nil && s.stamp.room != "" {
-		project = s.stamp.room
-	}
-	if explicit := omniArgString(args, "project_id"); explicit != "" && s.stamp == nil {
-		// Set by v8 send for a person (omniPersonProjectArg); home is none.
-		project = explicit
-		if explicit == omniHomeProject {
-			project = ""
-		}
-	}
-	if agent.GetBool("hidden") {
-		project = ""
-	}
+	session := in.session()
 	if target.kind == "session" && target.agent.GetString("session_id") == session {
 		return nil, omniChatSelfSessionFailure()
 	}
-	body, requestID := omniArgString(args, "body"), omniArgString(args, "request_id")
-	descriptor := target.descriptor(s.app)
-
-	if asking {
-		title := omniArgString(ask, "title")
-		switch target.kind {
-		case "channel":
-			return nil, omniFail("invalid_request") // a channel has nobody to answer
-		}
-		create := map[string]any{"from_session": session, "to": to,
-			"title": title, "body": body, "request_id": requestID}
-		if hours, ok := ask["ttl_hours"].(float64); ok {
-			create["ttl_hours"] = hours
-		}
-		address := omniTargetAddress(s.app, target)
-		request, f := omniRequestCreateFiles(s, create, address, attachments)
-		if f != nil {
-			return nil, f
-		}
-		return omniSent(request, descriptor, omniSendWoke(s.app, request, target, project, now, s.stamp != nil && s.stamp.parts != nil)), nil
+	project := in.from.GetString("project")
+	if in.private || in.project == omniHomeProject {
+		project = ""
+	} else if in.project != "" {
+		project = in.project
 	}
-
-	switch target.kind {
-	case "channel", "person":
+	if target.kind == "channel" && in.ask {
+		return nil, omniFail("invalid_request") // a channel has nobody to answer
+	}
+	descriptor := target.descriptor(s.app)
+	if !in.ask && (target.kind == "channel" || target.kind == "person") {
 		author := omniChatAuthor{user: s.user, device: s.device, kind: "agent", session: session,
-			label: agent.GetString("label"), project: project, stamp: s.stamp, requireOpenDM: !hold && s.stamp == nil}
-		posted, f := omniChatPostFiles(s.app, author, omniChatAddress(s.app, target), to, body, requestID, omniArgString(args, "reply_to"), omniArgString(args, "to_session"), attachments)
+			label: in.from.GetString("label"), project: project, requireOpenDM: !in.hold}
+		to := Tenant(s.app)
+		if target.kind == "person" {
+			to = "actor:pb:" + target.user.Id
+		}
+		posted, f := omniChatPostTx(s.app, author, to, in.to, in.body, in.requestID, in.replyTo, in.toSession, in.files)
 		if f != nil {
 			return nil, f
 		}
@@ -176,68 +191,42 @@ func omniToolSendFiles(s omniScope, args map[string]any, attachments []*omniChat
 		for _, raw := range posted["woken"].([]map[string]any) {
 			woke = append(woke, map[string]any{"session_id": raw["session_id"], "label": raw["label"]})
 		}
-		return map[string]any{"id": posted["message_id"], "to": descriptor, "woke": woke, "held": len(woke) == 0, "delivery": posted["delivery"]}, nil
+		return omniSent(posted["message_id"], descriptor, woke, posted["delivery"]), nil
 	}
-	message := map[string]any{"from_session": session, "to": to,
-		"body": body, "request_id": requestID}
-	if reply := omniArgString(args, "reply_to"); reply != "" {
-		message["reply_to"] = reply
+	kind, value := target.address()
+	var r *core.Record
+	var f *omniFailure
+	if in.ask {
+		in.project = "" // the session's own
+		r, _, f = askCreate(s, in, kind, value)
+	} else {
+		r, f = messageCreate(s, in, kind, value, nil)
 	}
-	address := omniTargetAddress(s.app, target)
-	sent, f := omniSendMessageFiles(s, message, address, attachments)
 	if f != nil {
 		return nil, f
 	}
-	return omniSent(sent, descriptor, omniSendWoke(s.app, sent, target, project, now, s.stamp != nil && s.stamp.parts != nil)), nil
+	delivery := itemDelivery(s.app, r, now)
+	woke := omniDeliveryWoke(delivery)
+	switch stored, _ := itemAddress(r); {
+	case target.kind == "person" || stored == "actor":
+	case target.kind == "device":
+		woke = omniWoke(omniDeviceSession(s.app, target.deviceID, project, now, false, false), now)
+	case len(woke) == 0 || woke[0]["session_id"] == value:
+		woke = omniWoke(target.agent, now)
+	}
+	return omniSent(r.Id, descriptor, woke, delivery), nil
 }
 
-// omniTargetAddress is the v5 address of a session/device target.
-func omniTargetAddress(app core.App, target *omniTarget) string {
-	if target.kind == "person" {
-		return omniChatAddress(app, target)
-	}
-	if target.kind == "device" {
-		return "device:" + target.deviceID
-	}
-	return target.agent.GetString("session_id")
-}
-
-// Actor sends already carry their per-item winner, with hidden IDs removed.
-func omniSendWoke(app core.App, item any, target *omniTarget, project string, now time.Time, stamped bool) []map[string]any {
-	payload, _ := item.(map[string]any)
-	if target.kind == "person" || payload["to_kind"] == "actor" {
-		return omniDeliveryWoke(payload)
-	}
-	if target.kind == "device" {
-		return omniWoke(omniDeviceSession(app, target.deviceID, project, now, stamped, stamped), now)
-	}
-	if delivery, _ := payload["delivery"].(map[string]any); omniArgString(delivery, "session_id") != "" && omniArgString(delivery, "session_id") != target.agent.GetString("session_id") {
-		// An ended session's item went to its heir: report where it went.
-		return omniDeliveryWoke(payload)
-	}
-	return omniWoke(target.agent, now)
-}
-
-func omniDeliveryWoke(payload map[string]any) []map[string]any {
+func omniDeliveryWoke(delivery map[string]any) []map[string]any {
 	out := []map[string]any{}
-	delivery, _ := payload["delivery"].(map[string]any)
 	if id := omniArgString(delivery, "session_id"); id != "" {
 		out = append(out, map[string]any{"session_id": id, "label": delivery["session_label"]})
 	}
 	return out
 }
 
-// omniSent shapes the send response of a v5 message/request/approval payload.
-func omniSent(payload any, descriptor map[string]any, woke []map[string]any) map[string]any {
-	item, _ := payload.(map[string]any)
-	id := item["id"]
-	if id == nil {
-		id = item["message_id"]
-	}
-	delivery := item["delivery"]
-	if delivery == nil {
-		delivery = omniDelivery(nil, time.Now())
-	}
+// omniSent is the answer of a send.
+func omniSent(id any, descriptor map[string]any, woke []map[string]any, delivery any) map[string]any {
 	return map[string]any{"id": id, "to": descriptor, "woke": woke, "held": len(woke) == 0, "delivery": delivery}
 }
 
@@ -258,7 +247,7 @@ func omniOwnedSessionFrom(app core.App, session, owner string) map[string]any {
 	return omniFrom("agent", handle, agent.GetString("label"), session)
 }
 
-// omniFrom is the author of an item, in the v6 vocabulary.
+// omniFrom is the author of an item.
 func omniFrom(kind, handle, label, session string, project ...string) map[string]any {
 	out := map[string]any{"kind": kind}
 	if len(project) > 0 {
@@ -284,7 +273,7 @@ func omniHandleOfSession(app core.App, sessionID string) string {
 	if sessionID == "" {
 		return ""
 	}
-	agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(app, sessionID)
 	if err != nil {
 		return ""
 	}
@@ -295,43 +284,28 @@ func omniHandleOfSession(app core.App, sessionID string) string {
 	return omniChatHandleOf(app, owner)
 }
 
-// omniChatItem converts a chat message (inbox wake or conversation) to a v6 item.
-func omniChatItem(app core.App, item map[string]any, recipient string) map[string]any {
-	to := "#" + Tenant(app)
-	if channel, _ := item["channel"].(string); channel != Tenant(app) {
-		to = recipient
+// omniChatItem is a post as a session reads it, in its inbox or in the
+// conversation. recipient is who a post outside the company channel is to.
+func omniChatItem(app core.App, r *core.Record, recipient string) map[string]any {
+	if r.GetString("place") == Tenant(app) {
+		recipient = "#" + Tenant(app)
 	}
-	id := item["id"]
-	if messageID, ok := item["message_id"]; ok {
-		id = messageID
-	}
-	authorKind, _ := item["author_kind"].(string)
-	attachments, _ := item["attachments"].([]map[string]any)
-	if attachments == nil {
-		attachments = []map[string]any{}
-	}
-	placeholder, _ := item["body_placeholder"].(bool)
-	out := map[string]any{"id": id, "kind": "message", "attachments": attachments,
-		"from":             omniFrom(authorKind, omniArgString(item, "author_name"), omniArgString(item, "author_label"), omniArgString(item, "author_session"), omniArgString(item, "project")),
-		"to":               to,
-		"body":             item["body"],
-		"body_placeholder": placeholder,
-		"created_at":       item["created_at"]}
-	if item["held"] == true {
-		out["held"], out["held_reason"] = true, item["held_reason"]
-	}
-	return omniCopySender(out, item)
+	return omniWithSender(map[string]any{"id": r.Id, "kind": "message", "attachments": omniChatAttachmentItems(r),
+		"from": omniChatFrom(r), "to": recipient, "body": r.GetString("body"), "body_placeholder": omniChatBodyIsPlaceholder(r),
+		"created_at": omniStamp(r.GetDateTime("created").Time())}, r.GetString("from_person"), r.GetString("via"))
+}
+
+func omniChatFrom(r *core.Record) map[string]any {
+	return omniFrom(itemDataString(r, "author_kind"), itemDataString(r, "author_name"), itemDataString(r, "author_label"), r.GetString("from_session"), r.GetString("project"))
 }
 
 // omniReadConversation reads one conversation: a channel, a person (DM) or the
 // messages exchanged with one session.
-func omniReadConversation(s omniScope, agent *core.Record, with string, args map[string]any) (any, *omniFailure) {
+func omniReadConversation(s omniScope, agent *core.Record, with, since string, limit int) (map[string]any, *omniFailure) {
 	target, f := omniResolveToRead(s, with)
 	if f != nil {
 		return nil, f
 	}
-	session := agent.GetString("session_id")
-	limit := omniArgInt(args, "limit", omniChatReadDefault)
 	if target.kind == "channel" || target.kind == "person" {
 		channel := Tenant(s.app)
 		self, other := "", ""
@@ -346,33 +320,33 @@ func omniReadConversation(s omniScope, agent *core.Record, with string, args map
 			}
 			self, other = address(s.user.Id), address(target.user.Id)
 		}
-		records, f := omniReadChatRecords(s.app, channel, omniArgString(args, "since"), limit)
-		if f != nil {
-			return nil, f
-		}
-		chatItems, f := omniChatConversationItems(s.app, s.user.Id, records)
+		records, f := omniReadChatRecords(s.app, channel, since, limit)
 		if f != nil {
 			return nil, f
 		}
 		items := make([]map[string]any, 0, len(records))
-		for i, record := range records {
+		for _, record := range records {
 			recipient := self
 			if record.GetString("from_person") == s.user.Id {
 				recipient = other
 			}
-			items = append(items, omniChatItem(s.app, chatItems[i], recipient))
+			item := omniChatItem(s.app, record, recipient)
+			if record.GetString("from_person") == s.user.Id && !slices.ContainsFunc(receiptsOf(s.app, record.Id), func(rc itemReceipt) bool { return rc.Session != "" }) {
+				item["held"], item["held_reason"] = true, "Nenhuma sessão foi acordada; a mensagem está salva na conversa."
+			}
+			items = append(items, item)
 		}
 		return map[string]any{"items": items}, nil
 	}
 	if target.kind != "session" {
 		return nil, omniFail("invalid_request") // a device is not a conversation
 	}
-	return omniReadSessionThread(s, session, target.agent.GetString("session_id"), limit, omniArgString(args, "since"))
+	return omniReadSessionThread(s, agent.GetString("session_id"), target.agent.GetString("session_id"), limit, since)
 }
 
 // omniReadSessionThread is the direct exchange between two sessions: messages
 // and asks, in both directions, oldest first.
-func omniReadSessionThread(s omniScope, self, other string, limit int, since string) (any, *omniFailure) {
+func omniReadSessionThread(s omniScope, self, other string, limit int, since string) (map[string]any, *omniFailure) {
 	params := dbx.Params{"me": self, "them": other}
 	filter := "place = '' && (kind = 'message' || kind = 'ask') && ((from_session = {:me} && to_session = {:them}) || (from_session = {:them} && to_session = {:me}))"
 	var page dbx.Expression = dbx.NewExp("json_extract(items.data, '$.update') IS NULL")
@@ -407,7 +381,7 @@ func omniReadSessionThread(s omniScope, self, other string, limit int, since str
 		if r.GetString("kind") == itemAsk {
 			item["kind"] = "ask"
 			item["from"] = omniFrom("agent", omniHandleOfSession(s.app, r.GetString("from_session")), itemDataString(r, "from_label"), r.GetString("from_session"))
-			item["ask"] = map[string]any{"title": r.GetString("title"), "status": itemWireState(itemAsk, r.GetString("state"))}
+			item["ask"] = map[string]any{"title": r.GetString("title"), "status": askWireState(r.GetString("state"))}
 		}
 		omniWithSender(item, r.GetString("from_person"), r.GetString("via"))
 		if value == self {

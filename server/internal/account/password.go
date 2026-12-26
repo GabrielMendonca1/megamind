@@ -34,7 +34,7 @@ func (s *Server) passwordRoutes(m *http.ServeMux) {
 		return
 	}
 	m.HandleFunc("POST /login/password", s.passwordLogin)
-	m.HandleFunc("POST /app/password", s.setPassword)
+	s.page(m, "POST /app/password", false, s.setPassword)
 }
 
 func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) {
@@ -75,12 +75,7 @@ func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) {
 
 // setPassword also ends the person's other browser sessions: changing the
 // password is what one does after losing control of it.
-func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
-	a, ok := s.signedIn(w, r)
-	if !ok {
-		return
-	}
-	webForm(r)
+func (s *Server) setPassword(w http.ResponseWriter, r *http.Request, a account) {
 	password := r.PostForm.Get("password")
 	if len(password) < passwordMin || len(password) > passwordMax {
 		fail(400, "bad_password", "Use 8 to 72 characters")

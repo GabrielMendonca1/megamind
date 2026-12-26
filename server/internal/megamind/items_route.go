@@ -57,9 +57,7 @@ func itemWinnerSQL(row, owner string) string {
 	eligible += " AND NOT (" + row + ".kind = 'message' AND " + row + ".place = '' AND (" + row + ".reply_to != '' OR " + row + ".thread != ''))"
 	return "CASE WHEN " + eligible + " THEN COALESCE((" + receipt +
 		" AND rc.lease_until > {:person_now} AND EXISTS (SELECT 1" + live + " AND a.session_id = rc.session)), " +
-		"(SELECT a.session_id" + live + " AND a.session_id = " + itemOriginSQL(row, owner) + "), (SELECT a.session_id" + live + " AND " + scope + " AND " + omniPersonMayTake(owner, others) + ` ORDER BY
-  a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pinned_at ELSE '' END DESC,
-  CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id ASC LIMIT 1), (` +
+		"(SELECT a.session_id" + live + " AND a.session_id = " + itemOriginSQL(row, owner) + "), (SELECT a.session_id" + live + " AND " + scope + " AND " + omniPersonMayTake(owner, others) + " ORDER BY " + omniPersonFirst + "), (" +
 		receipt + " AND rc.lease_until = '' AND EXISTS (SELECT 1" + live + " AND " + scope + " AND a.session_id = rc.session AND " + omniPersonMayTake(owner, others) + "))) END"
 }
 
@@ -85,7 +83,7 @@ func itemPersonSession(app core.App, item *core.Record, owner string, now time.T
 func itemRoute(app core.App, item *core.Record, person string, now time.Time) (*core.Record, bool, error) {
 	switch kind, value := itemAddress(item); kind {
 	case "session":
-		a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value})
+		a, err := sessionFind(app, value)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, true, nil
 		}
@@ -127,7 +125,7 @@ func itemDelivery(app core.App, item *core.Record, now time.Time) map[string]any
 	}
 	if kind == "session" && held {
 		// Waiting for an heir in that project.
-		if dead, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value}); err == nil {
+		if dead, err := sessionFind(app, value); err == nil {
 			delivery = omniDelivery(dead, now)
 			if delivery["state"] != "held" {
 				delivery = map[string]any{"state": "held"}
@@ -193,12 +191,11 @@ func itemPersonPick(app core.App, owner, project string, now time.Time) *core.Re
 	var session string
 	err := app.DB().NewQuery(`SELECT a.session_id FROM mm_agents a WHERE a.owner = {:person_owner} AND ` + omniPersonLive + ` AND a.hidden = 0
   AND ` + scope + ` AND ` + omniPersonMayTake("{:person_owner}", strings.NewReplacer("a.", "b.").Replace(scope)) + `
- ORDER BY a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pinned_at ELSE '' END DESC,
-  CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id ASC LIMIT 1`).Bind(p).Row(&session)
+ ORDER BY ` + omniPersonFirst).Bind(p).Row(&session)
 	if err != nil {
 		return nil
 	}
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	a, err := sessionFind(app, session)
 	if err != nil {
 		return nil
 	}

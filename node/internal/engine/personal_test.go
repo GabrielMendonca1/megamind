@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"megamind/node/internal/mcp"
 	"os"
 	"strings"
 	"testing"
@@ -11,18 +12,11 @@ import (
 // mm reports personal sessions (no company) to the site, never company ones,
 // and runs the owner's commands from the personal queue.
 func TestPersonalReportAndOwnerCommands(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	ctx := context.Background()
-	if err := h.e.SetHome(ctx, site.URL); err != nil {
-		t.Fatal(err)
-	}
-	personal := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, site.URL))
+	personal := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"})
 	company := openMappedSession(t, h)
 	runDaemon(t, h)
 	var report map[string]any
@@ -74,13 +68,9 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	ctx := context.Background()
-	if err := h.e.SetHome(ctx, site.URL); err != nil {
-		t.Fatal(err)
-	}
-	personal := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, site.URL))
+	personal := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"})
 	runDaemon(t, h)
 	busy := func(want bool) func() bool {
 		return func() bool {
@@ -99,14 +89,10 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	}
 	eventually(t, "first report", busy(false))
 	yes, no := true, false
-	if err := h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &yes}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &yes}))
 	began := time.Now()
 	eventually(t, "busy reported", busy(true))
-	if err := h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &no}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &no}))
 	eventually(t, "idle reported", busy(false))
 	if time.Since(began) >= personalReportEvery {
 		t.Fatalf("turn end took %v, the periodic interval", time.Since(began))

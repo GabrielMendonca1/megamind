@@ -1,7 +1,6 @@
 package megamind
 
 import (
-	"encoding/json"
 	"fmt"
 	"mime"
 	"mime/multipart"
@@ -67,13 +66,9 @@ func omniChatIsMultipart(e *core.RequestEvent) bool {
 func omniChatAttachmentName(raw string) string {
 	raw = strings.TrimSpace(raw)
 	raw = raw[strings.LastIndexAny(raw, `/\`)+1:]
-	if raw == "" || raw == "." || raw == ".." || !utf8.ValidString(raw) || utf8.RuneCountInString(raw) > omniChatFileNameMax {
+	if raw == "" || raw == "." || raw == ".." || !utf8.ValidString(raw) || utf8.RuneCountInString(raw) > omniChatFileNameMax ||
+		strings.ContainsFunc(raw, unicode.IsControl) {
 		return ""
-	}
-	for _, r := range raw {
-		if unicode.IsControl(r) {
-			return ""
-		}
 	}
 	return raw
 }
@@ -145,13 +140,17 @@ func omniChatUniqueName(name string, taken map[string]bool) string {
 
 // omniChatStoredAttachments reads attachments_meta back.
 func omniChatStoredAttachments(r *core.Record) []omniChatAttachmentMeta {
-	raw, err := json.Marshal(r.Get("attachments_meta"))
-	if err != nil {
-		return nil
-	}
 	var out []omniChatAttachmentMeta
-	_ = json.Unmarshal(raw, &out)
+	_ = r.UnmarshalJSONField("attachments_meta", &out)
 	return out
+}
+
+func omniChatAttachmentNames(files []*omniChatAttachment) []string {
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		names = append(names, file.name)
+	}
+	return names
 }
 
 // omniChatPlaceholderBody is the body stored for an attachment-only post, so a

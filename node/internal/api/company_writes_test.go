@@ -29,9 +29,7 @@ func TestAccountBoundCompanyWrites(t *testing.T) {
 			URL string `json:"authorize_url"`
 		}
 		sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": false}, &in)
-		if err := hub.Authorize(account, in.URL); err != nil {
-			t.Fatal(err)
-		}
+		must(t, hub.Authorize(account, in.URL))
 		for {
 			var st engine.StatusView
 			sessionCall(t, c, "GET", "/v1/status", nil, &st)
@@ -50,28 +48,20 @@ func TestAccountBoundCompanyWrites(t *testing.T) {
 		if body != nil {
 			var err error
 			data, err = json.Marshal(body)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 		}
 		r, err := http.NewRequestWithContext(ctx, method, c.Endpoint.URL+path, bytes.NewReader(data))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		r.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
 		r.Header.Set("Content-Type", "application/json")
 		if account != nil {
 			r.Header.Set("Megamind-Account", *account)
 		}
 		res, err := c.HTTP.Do(r)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		defer res.Body.Close()
 		raw, err := io.ReadAll(res.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		var failure Error
 		if code != "" {
 			_ = json.Unmarshal(raw, &failure)
@@ -79,9 +69,7 @@ func TestAccountBoundCompanyWrites(t *testing.T) {
 		if res.StatusCode != statusCode || failure.Code != code {
 			t.Errorf("%s %s: got %d %s, want %d %s", method, path, res.StatusCode, raw, statusCode, code)
 		} else if out != nil {
-			if err := json.Unmarshal(raw, out); err != nil {
-				t.Fatal(err)
-			}
+			must(t, json.Unmarshal(raw, out))
 		}
 	}
 	ptr := func(s string) *string { return &s }
@@ -102,9 +90,7 @@ func TestAccountBoundCompanyWrites(t *testing.T) {
 	ready := make(chan struct{})
 	traced := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{Got100Continue: func() { close(ready) }})
 	r, err := http.NewRequestWithContext(traced, "PUT", c.Endpoint.URL+prefs, reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	r.Header.Set("Expect", "100-continue")
 	r.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
 	r.Header.Set("Content-Type", "application/json")
@@ -141,9 +127,7 @@ func TestAccountBoundCompanyWrites(t *testing.T) {
 	base := t.TempDir()
 	mapped := t.TempDir()
 	canonical, err := engine.CanonicalFolder(mapped)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var companies []engine.CompanyView
 	sessionCall(t, c, "GET", "/v1/companies", nil, &companies)
 	if len(companies) != 1 || companies[0].AutoOpen != "projects" {

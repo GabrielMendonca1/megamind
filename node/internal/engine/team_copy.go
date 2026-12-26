@@ -257,29 +257,38 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 		if _, err := gitInProject(ctx, r.Folder, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err == nil {
 			base = "refs/remotes/origin/HEAD"
 		}
-		if out, err := gitInProject(ctx, r.Folder, "merge-base", base, commit); err == nil {
-			in.Base = strings.TrimSpace(string(out))
-			main, _ := gitInProject(ctx, r.Folder, "rev-parse", base+"^{commit}")
-			newer, _ := gitInProject(ctx, r.Folder, "rev-list", "--count", commit+".."+base)
-			warn := ""
-			switch n := strings.TrimSpace(string(newer)); {
-			case n == "0" || n == "":
-			case in.Base == commit: // an older version of the main line: show what it takes back
-				in.Base = strings.TrimSpace(string(main))
-				warn = "This version is older than the main line by " + n + " commits. Below is what it takes back.\n"
-			default:
-				warn = "The main line has " + n + " newer commits that this version does not have.\n"
-			}
-			plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
-			stat, _ := gitInProject(ctx, r.Folder, append(slices.Clone(plain), "--stat=100", in.Base, commit)...)
-			diff, err := gitInProject(ctx, r.Folder, append(slices.Clone(plain), in.Base, commit)...)
-			if err != nil {
-				return nil, &TeamError{"copy_failed", "Megamind could not read the changes of your commit."}
-			}
-			in.Files, in.Diff = warn+strings.ToValidUTF8(string(stat[max(0, len(stat)-16<<10):]), "?"), strings.ToValidUTF8(string(diff), "?")
-			if len(in.Diff) > teamDiffMax {
-				in.Diff, in.Cut = strings.ToValidUTF8(in.Diff[:teamDiffMax], ""), true
-			}
+		unread := &TeamError{"copy_failed", "Megamind could not read the changes of your commit."}
+		main, err := gitInProject(ctx, r.Folder, "rev-parse", base+"^{commit}")
+		if err != nil {
+			return nil, unread
+		}
+		newer, err := gitInProject(ctx, r.Folder, "rev-list", "--count", commit+".."+base)
+		if err != nil {
+			return nil, unread
+		}
+		shared, _ := gitInProject(ctx, r.Folder, "merge-base", base, commit) // fails when there is none
+		in.Base = strings.TrimSpace(string(shared))
+		warn, n := "", strings.TrimSpace(string(newer))
+		switch {
+		case in.Base == "":
+			in.Base = strings.TrimSpace(string(main))
+			warn = "This version shares no history with the main line. Below is all that differs.\n"
+		case n == "0":
+		case in.Base == commit: // an older version of the main line: show what it takes back
+			in.Base = strings.TrimSpace(string(main))
+			warn = "This version is older than the main line by " + n + " commits. Below is what it takes back.\n"
+		default:
+			warn = "The main line has " + n + " newer commits that this version does not have.\n"
+		}
+		plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+		stat, statErr := gitInProject(ctx, r.Folder, append(slices.Clone(plain), "--stat=100", in.Base, commit)...)
+		diff, err := gitInProject(ctx, r.Folder, append(slices.Clone(plain), in.Base, commit)...)
+		if err != nil || statErr != nil {
+			return nil, unread
+		}
+		in.Files, in.Diff = warn+strings.ToValidUTF8(string(stat[max(0, len(stat)-16<<10):]), "?"), strings.ToValidUTF8(string(diff), "?")
+		if len(in.Diff) > teamDiffMax {
+			in.Diff, in.Cut = strings.ToValidUTF8(in.Diff[:teamDiffMax], ""), true
 		}
 	}
 	lease, err := e.OpenHubProxy(ctx, r.Account, r.Company)

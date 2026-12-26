@@ -26,9 +26,7 @@ func TestBoardEventOnTheLocalStream(t *testing.T) {
 	} {
 		site.Hint(accA, "lumen", "board", tc.data)
 		var got map[string]string
-		if err := json.Unmarshal(nextEvent(t, app, "board"), &got); err != nil {
-			t.Fatal(err)
-		}
+		must(t, json.Unmarshal(nextEvent(t, app, "board"), &got))
 		want := map[string]string{"company": "lumen", "account": accA, "project": tc.project, "id": tc.id}
 		if len(got) != 4 || got["company"] != want["company"] || got["account"] != want["account"] || got["project"] != want["project"] || got["id"] != want["id"] {
 			t.Fatalf("%s: %v", tc.data, got)

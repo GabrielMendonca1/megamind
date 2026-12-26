@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"megamind/node/internal/engine"
@@ -22,30 +21,20 @@ func (s *Server) team(w http.ResponseWriter, r *http.Request, team engine.TeamSe
 		writeJSON(w, 200, map[string]any{"features": []string{engine.SessionResultsFeature}, "version": engine.Version})
 	case path == "/v1/sessions" && r.Method == http.MethodPost:
 		var in engine.SessionOpen
-		if !sessionBody(w, r, &in) {
+		if err := sessionBody(w, r, &in); err != nil {
+			answer(w, nil, err)
 			return
 		}
-		id := strings.ToLower(in.ID)
-		if in.Command != team.Command || in.Origin != "" || team.Session != "" && team.Session != id {
-			fail(w, 403, "forbidden", nil)
-			return
-		}
-		in.Space, in.Terminal = "", ""
-		// First, so that whatever the server sends finds the run's session.
-		if !s.E.TeamOpened(team.Command, id) {
-			fail(w, 403, "forbidden", nil)
-			return
-		}
-		out, err := s.E.OpenSession(r.Context(), in)
+		out, err := s.E.OpenTeamSession(r.Context(), team, in)
 		if err != nil {
-			sessionFailure(w, err)
+			answer(w, nil, err, append([]refusal{on(engine.ErrTeamSession, 403, "forbidden")}, sessionRefusals...)...)
 			return
 		}
-		out.Context.Static = engine.ContextText{} // it names the person's other companies and folders
 		writeJSON(w, 200, out)
 	case team.Session != "" && path == own+"/result" && r.Method == http.MethodPost:
 		var in engine.SessionResult
-		if !sessionBody(w, r, &in) {
+		if err := sessionBody(w, r, &in); err != nil {
+			answer(w, nil, err)
 			return
 		}
 		if in.Outcome == "ended" || in.Outcome == "interrupted" || in.Outcome == "error" {

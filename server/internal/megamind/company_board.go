@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -84,7 +85,7 @@ func boardPrivateOwner(app core.App, project string) (string, error) {
 	if project == "" {
 		return "", nil
 	}
-	r, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project})
+	r, err := projectFind(app, project)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -175,9 +176,7 @@ type boardInput struct {
 }
 
 func boardInvalid(field, expected string) *omniFailure {
-	f := omniFailHint("invalid_request", "Fix "+field+".")
-	f.Field, f.Expected = field, expected
-	return f
+	return omniFailField("invalid_request", field, expected, "Fix "+field+".")
 }
 
 func (in *boardInput) check() *omniFailure {
@@ -222,6 +221,17 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 	if f := omniChatCheckRate(tx, who.user.Id); f != nil {
 		return nil, nil, false, f
 	}
+	sight, err := teamSees(tx, who.session(), who.user.Id)
+	if err != nil {
+		return nil, nil, false, omniFail("upstream_unavailable")
+	}
+	in.Project = cmp.Or(in.Project, sight.private)
+	stays := func(project string) *omniFailure {
+		if sight.private == "" || project == sight.private {
+			return nil
+		}
+		return &omniFailure{Code: "forbidden", Message: "This team works in a private project: what it writes stays there."}
+	}
 	now := time.Now()
 	kind := itemNote
 	if in.Ask {
@@ -245,6 +255,9 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 			f.Field = "reply_to"
 			return nil, nil, false, f
 		}
+		if f := stays(post.GetString("project")); f != nil {
+			return nil, nil, false, f
+		}
 		if f := boardEntry(tx, post, r, now); f != nil {
 			return nil, nil, false, f
 		}
@@ -255,8 +268,7 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		return r, post, false, teamNudge(tx, post, who, now)
 	}
 	if in.Project != "" {
-		if p, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": in.Project}); err != nil || !omniRoomVisible(p, who.user.Id) {
-			f := omniV8ProjectMiss(omniScope{app: tx, user: who.user}, in.Project)
+		if _, f := omniVisibleProject(tx, who.user, in.Project); f != nil {
 			f.Field = "project"
 			return nil, nil, false, f
 		}
@@ -283,10 +295,13 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 			}
 		}
 	}
+	if f := stays(r.GetString("project")); f != nil {
+		return nil, nil, false, f
+	}
 	if err := tx.Save(r); err != nil {
 		return nil, nil, false, omniFail("upstream_unavailable")
 	}
-	boardChanged(tx, r)
+	boardMoved(tx, r, "")
 	if in.team != "" {
 		return r, r, false, teamsStepped(tx, now)
 	}
@@ -347,6 +362,28 @@ func boardChanged(app core.App, post *core.Record) {
 	eventAppend(app, itemEvent{Item: post.Id, Hint: "board", Audience: audience, Data: map[string]any{"project": project}})
 }
 
+// boardMoved is boardChanged for a post that is new or has another state.
+func boardMoved(app core.App, post *core.Record, was string) {
+	boardChanged(app, post)
+	boardEvent(app, post, was)
+}
+
+// boardEvent tells the agents that follow the board about a task that is no
+// longer as it was ("" when it is new). Who may see it is decided at the read.
+func boardEvent(app core.App, r *core.Record, was string) {
+	state := boardState(r)
+	if r.GetString("kind") != itemAsk || state == was {
+		return
+	}
+	data := map[string]any{"task_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "state": state, "room": r.GetString("project")}
+	for k, v := range map[string]string{"previous_state": was, "assignee_name": itemDataString(r, "taken_name"), "claim_session": r.GetString("assignee")} {
+		if v != "" {
+			data[k] = v
+		}
+	}
+	eventAppend(app, itemEvent{Kind: "task.updated", Item: r.Id, Data: data})
+}
+
 // boardTell sends what happened to a post to sessions that take part in it,
 // except the one that did it. Only a session that is still there (or the heir
 // of one that ended) is told: everybody else reads the thread. who with no
@@ -402,7 +439,7 @@ func boardMessage(tx core.App, post *core.Record, session, owner, text string, e
 }
 
 func boardTitle(post *core.Record) string {
-	return omniTruncateRunes(omniOr(post.GetString("title"), omniMCPTitle(post.GetString("body"))), omniEventTitle)
+	return omniTruncateRunes(cmp.Or(post.GetString("title"), omniMCPTitle(post.GetString("body"))), omniEventTitle)
 }
 
 // --- the life of a task ---
@@ -436,6 +473,7 @@ func boardTake(tx core.App, id string, who boardAuthor, state string, now time.T
 	if r, err = boardFresh(tx, r, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
+	was := boardState(r)
 	p := dbx.Params{"id": id, "me": who.user.Id, "session": who.session(), "state": state, "now": omniDate(now), "name": omniOwnerName(who.user), "label": who.label()}
 	mine := "json_extract(data, '$.taken_by') = {:me} AND "
 	if who.agent == nil {
@@ -466,7 +504,7 @@ func boardTake(tx core.App, id string, who boardAuthor, state string, now time.T
 	if err := boardWithdrawOffers(tx, id, who.session(), now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	boardChanged(tx, r)
+	boardMoved(tx, r, was)
 	return r, nil
 }
 
@@ -483,7 +521,7 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 	if who.device != nil {
 		via = "device"
 	}
-	taker := r.GetString("assignee")
+	was, taker := boardState(r), r.GetString("assignee")
 	r.Set("state", state)
 	r.Set("result", result)
 	itemSetData(r, "reply_from_owner_id", who.user.Id, "reply_from_via", omniSenderVia(who.device), "result_owner_id", who.user.Id, "result_via", omniSenderVia(who.device),
@@ -505,7 +543,7 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 			return omniFail("upstream_unavailable")
 		}
 	}
-	boardChanged(tx, r)
+	boardMoved(tx, r, was)
 	return nil
 }
 
@@ -531,7 +569,7 @@ func boardTakerGone(app core.App, r *core.Record, now time.Time) string {
 		return "does not see this project any more"
 	}
 	if session := r.GetString("assignee"); session != "" {
-		a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+		a, err := sessionFind(app, session)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return ""
 		}
@@ -572,11 +610,18 @@ func boardReopen(tx core.App, r *core.Record, reason string, now time.Time) erro
 	if n, err := done.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	name := omniOr(itemDataString(r, "taken_name"), "The person who had it")
+	name := cmp.Or(itemDataString(r, "taken_name"), "The person who had it")
 	if label := itemDataString(r, "taken_label"); label != "" {
 		name += " / " + label
 	}
-	return boardSystem(tx, r, "Open again: "+name+" "+reason+".", now)
+	if err := boardSystem(tx, r, "Open again: "+name+" "+reason+".", now); err != nil {
+		return err
+	}
+	again, err := itemFindKind(tx, r.Id, itemAsk)
+	if err == nil {
+		boardEvent(tx, again, boardState(r))
+	}
+	return err
 }
 
 // boardExpire tells the poster and the board that nobody took a task.
@@ -584,37 +629,22 @@ func boardExpire(r *core.Record) {
 	r.Set("result", fmt.Sprintf("Nobody took it in %d days.", int(boardTaskLife.Hours()/24)))
 }
 
-const boardSweepSQL = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
+const (
+	boardSweepSQL   = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
+	boardSweepOrder = " ORDER BY updated LIMIT 500"
+)
 
 // boardSweep runs every minute: tasks whose taker is gone open again, and open
 // ones are offered.
 func boardSweep(app core.App) {
 	now := time.Now()
-	each := func(where string, p dbx.Params, do func(tx core.App, r *core.Record) error) {
-		var ids []string
-		if err := app.DB().NewQuery(boardSweepSQL + where + " ORDER BY updated LIMIT 500").Bind(p).Column(&ids); err != nil {
-			app.Logger().Warn("megamind board sweep failed", "error", err)
-			return
-		}
-		for _, id := range ids {
-			if err := app.RunInTransaction(func(tx core.App) error {
-				r, err := itemFindKind(tx, id, itemAsk)
-				if err != nil {
-					return err
-				}
-				return do(tx, r)
-			}); err != nil {
-				app.Logger().Warn("megamind board sweep failed", "item", id, "error", err)
-			}
-		}
-	}
-	each(boardTakenSQL, dbx.Params{}, func(tx core.App, r *core.Record) error {
+	itemSweep(app, "megamind board sweep", boardSweepSQL+boardTakenSQL+boardSweepOrder, dbx.Params{}, func(tx core.App, r *core.Record) error {
 		if gone := boardTakerGone(tx, r, now); gone != "" {
 			return boardReopen(tx, r, gone, now)
 		}
 		return nil
 	})
-	each(boardOfferDueSQL, dbx.Params{"max": boardOfferMax, "due": omniDate(now.Add(-boardOfferWait))}, func(tx core.App, r *core.Record) error {
+	itemSweep(app, "megamind board sweep", boardSweepSQL+boardOfferDueSQL+boardSweepOrder, dbx.Params{"max": boardOfferMax, "due": omniDate(now.Add(-boardOfferWait))}, func(tx core.App, r *core.Record) error {
 		return boardOffer(tx, r, now)
 	})
 }
@@ -656,7 +686,7 @@ func (v *boardView) name(user, stored string) string {
 		}
 		v.names[user] = name
 	}
-	return omniOr(name, stored)
+	return cmp.Or(name, stored)
 }
 
 func (v *boardView) by(r *core.Record) map[string]any {
@@ -703,7 +733,7 @@ func (v *boardView) post(r *core.Record, replies int) map[string]any {
 		out["attachments"] = files
 	}
 	if r.GetString("kind") == itemNote {
-		out["kind"] = omniOr(itemDataString(r, "note"), "note")
+		out["kind"] = cmp.Or(itemDataString(r, "note"), "note")
 		return out
 	}
 	out["state"] = boardState(r)

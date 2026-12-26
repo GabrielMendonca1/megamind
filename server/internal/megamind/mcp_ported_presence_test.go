@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,9 +63,7 @@ func TestPortedAgentLastPrompt(t *testing.T) {
 	credential, _ := a.enroll(t)
 	hello := func(args map[string]any) map[string]any {
 		full := map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work", "branch": "feat/anexos"}
-		for k, v := range args {
-			full[k] = v
-		}
+		maps.Copy(full, args)
 		return a.tool(t, credential, "hello", full)["session"].(map[string]any)
 	}
 	item := hello(nil)
@@ -135,9 +134,7 @@ func TestPortedPresenceOverlaps(t *testing.T) {
 	require.Equal(t, "forbidden", a.toolError(t, tokenTwo, "hello", map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Stolen session id"}))
 	for _, bad := range []map[string]any{{"paths": []any{"/etc/passwd"}}, {"paths": []any{"../secrets"}}, {"branch": strings.Repeat("b", 121)}} {
 		args := map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Gateway rewrite work"}
-		for k, v := range bad {
-			args[k] = v
-		}
+		maps.Copy(args, bad)
 		require.Equal(t, "invalid_request", a.toolError(t, tokenOne, "hello", args))
 	}
 }

@@ -62,9 +62,7 @@ func TestCachedVaultBehavior(t *testing.T) {
 	v := NewCached(inner)
 	exercise(t, v)
 
-	if err := v.Set("device.acc_1.arca", "tok-1"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, v.Set("device.acc_1.arca", "tok-1"))
 	start := time.Now()
 	for i := 0; i < 100; i++ {
 		got, err := v.Get("device.acc_1.arca")

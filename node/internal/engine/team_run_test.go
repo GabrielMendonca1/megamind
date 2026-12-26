@@ -499,7 +499,43 @@ func TestTeamApprovalOfAnOlderVersion(t *testing.T) {
 	if out, err := c.shell(c.live("command1"), "git checkout -q --detach "+old); err != nil {
 		t.Fatalf("%s %v", out, err)
 	}
-	var ask remote.TeamApproval
+	ask := c.asks("command1")
+	if ask.Commit != old || !strings.Contains(ask.Files, "older than the main line by 1") || !strings.Contains(ask.Diff, "-two") {
+		t.Fatalf("%+v", ask)
+	}
+}
+
+func TestTeamApprovalWithoutSharedHistory(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	if out, err := c.shell(c.live("command1"), "git checkout -q --orphan alone && git rm -qrf . && echo new > n.txt && git add . && git commit -qm alone"); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	ask := c.asks("command1")
+	if !strings.Contains(ask.Files, "shares no history") || !strings.Contains(ask.Diff, "+new") || !strings.Contains(ask.Diff, "-one") {
+		t.Fatalf("%+v", ask)
+	}
+}
+
+// What a run the server gave up cost is said until the server has it.
+func TestTeamRunGivenUpSaysItsCost(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	r := c.live("command1")
+	c.spends(r, "0.3")
+	c.e.giveUpTeamRun(r)
+	c.status = 503
+	c.end("closed")
+	c.e.loadTeamRuns()
+	c.status = 409
+	if got := c.end("closed"); got.Cost != 0.3 || c.live("command1") != nil {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// asks is what the person would see of an approval the session asks for now.
+func (c *teamFix) asks(command string) (ask remote.TeamApproval) {
+	c.t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&ask)
 		w.Header().Set("Content-Type", "application/json")
@@ -507,10 +543,33 @@ func TestTeamApprovalOfAnOlderVersion(t *testing.T) {
 	}))
 	defer server.Close()
 	c.e.hub.HTTP = &http.Client{Transport: teamTransport{server.URL, http.DefaultTransport}}
-	if _, err := c.e.TeamApproval(context.Background(), "command1", "Go back", "it broke", "true"); err != nil {
+	if _, err := c.e.TeamApproval(context.Background(), command, "Go", "it is right", "true"); err != nil {
+		c.t.Fatal(err)
+	}
+	return ask
+}
+
+// A session that names another folder or its own presence is still the team's:
+// anywhere else it would be one of the person's, with all the person may read.
+func TestTeamSessionOpensInItsRun(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	r := c.live("command1")
+	team, ok := c.e.TeamByToken(r.Token)
+	if !ok {
+		t.Fatal("no run for its token")
+	}
+	self := "self"
+	in := SessionOpen{ID: c.child, Cwd: t.TempDir(), PID: os.Getpid(), Harness: "pi", Command: "command2", HubPresence: &self}
+	if _, err := c.e.OpenTeamSession(context.Background(), team, in); !errors.Is(err, ErrTeamSession) {
 		t.Fatal(err)
 	}
-	if ask.Commit != old || !strings.Contains(ask.Files, "older than the main line by 1") || !strings.Contains(ask.Diff, "-two") {
-		t.Fatalf("%+v", ask)
+	in.Command = "command1"
+	if _, err := c.e.OpenTeamSession(context.Background(), team, in); err != nil {
+		t.Fatal(err)
+	}
+	s := c.e.sessions.all[c.child]
+	if s.in.Cwd != r.Work || *s.in.HubPresence != "mm" || s.company != r.Company || s.project != "web" {
+		t.Fatalf("%q %q %q %q", s.in.Cwd, *s.in.HubPresence, s.company, s.project)
 	}
 }

@@ -66,7 +66,7 @@ func requireMember(q queryer, slug, id string, owner bool) string {
 }
 
 func (s *Server) companyRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, s.bearer(r).account) })
+	m.HandleFunc("GET /api/me", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, s.bearer(r)) })
 	m.HandleFunc("GET /api/me/companies", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, s.companies(s.bearer(r).ID)) })
 	m.HandleFunc("POST /api/me/companies/{slug}/devices", s.addDevice)
 	m.HandleFunc("GET /api/companies/{slug}/members", func(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +107,7 @@ func (s *Server) companyRoutes(m *http.ServeMux) {
 		w.WriteHeader(204)
 	})
 	m.HandleFunc("POST /api/invites/{code}/accept", func(w http.ResponseWriter, r *http.Request) {
-		s.acceptInvite(s.bearer(r).account, r.PathValue("code"))
+		s.acceptInvite(s.bearer(r), r.PathValue("code"))
 		w.WriteHeader(204)
 	})
 	m.HandleFunc("DELETE /api/companies/{slug}", func(w http.ResponseWriter, r *http.Request) {

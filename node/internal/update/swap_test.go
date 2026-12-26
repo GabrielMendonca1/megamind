@@ -2,8 +2,8 @@ package update
 
 import (
 	"os"
-	"runtime"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -11,17 +11,13 @@ import (
 
 func write(t *testing.T, path, body string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(path, []byte(body), 0o755))
 }
 
 func read(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return string(b)
 }
 
@@ -38,9 +34,7 @@ func TestSwapAndRestore(t *testing.T) {
 		staged := filepath.Join(dir, ".mm-update-1")
 		write(t, staged, "v2")
 		prev, err := Swap(exe, staged, windows)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		if prev != Previous(exe, windows) || read(t, exe) != "v2" || read(t, prev) != "v1" {
 			t.Fatalf("windows=%v: exe %q previous %q (%s)", windows, read(t, exe), read(t, prev), prev)
 		}
@@ -60,9 +54,7 @@ func TestSwapAndRestore(t *testing.T) {
 			t.Fatalf("windows=%v second swap: %q %q", windows, read(t, exe), read(t, prev))
 		}
 		// Roll back: the previous binary is the binary again.
-		if err := Restore(exe, prev, windows); err != nil {
-			t.Fatal(err)
-		}
+		must(t, Restore(exe, prev, windows))
 		if read(t, exe) != "v2" {
 			t.Fatalf("windows=%v rollback: %q", windows, read(t, exe))
 		}
@@ -160,15 +152,11 @@ func TestMarkerRoundTrip(t *testing.T) {
 		t.Fatal("missing marker is not zero")
 	}
 	m := Marker{From: "0.3.7", To: "0.4.0", Exe: "/x/mm", Previous: "/x/mm.previous", Starts: 2, At: time.Now().UTC().Truncate(time.Second), Bad: "0.3.9"}
-	if err := WriteMarker(path, m); err != nil {
-		t.Fatal(err)
-	}
+	must(t, WriteMarker(path, m))
 	if got := ReadMarker(path); got != m {
 		t.Fatalf("round trip %+v", got)
 	}
-	if err := WriteMarker(path, Marker{}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, WriteMarker(path, Marker{}))
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("an empty marker stays on disk")
 	}
@@ -193,5 +181,13 @@ func TestSafeToRestart(t *testing.T) {
 		if ok || why != c.want {
 			t.Errorf("%+v: %v %q, want %q", c.a, ok, why, c.want)
 		}
+	}
+}
+
+// must ends the test on an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

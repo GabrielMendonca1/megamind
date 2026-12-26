@@ -19,14 +19,6 @@ var whatsappTools = map[string]string{
 	"whatsapp_chat_send_message": "chat_send_message", "whatsapp_account_send_message": "whatsapp_account_send_message", "whatsapp_message_reply": "message_reply", "whatsapp_message_react": "message_react",
 }
 
-func whatsappWrites(name string) bool {
-	switch name {
-	case "chat_send_message", "whatsapp_account_send_message", "message_reply", "message_react":
-		return true
-	}
-	return false
-}
-
 type waCatalog struct {
 	mu      sync.Mutex
 	tools   []json.RawMessage
@@ -66,7 +58,7 @@ func (t *Targets) WhatsAppTools(ctx context.Context, account string) []map[strin
 			if name != upstream {
 				continue
 			}
-			write := whatsappWrites(name)
+			write := waWriteFields(name) != nil
 			if write {
 				tool["description"] = "Envia diretamente pelo WhatsApp pessoal do dono. Confira a conta remetente e o destino antes de chamar."
 			}
@@ -279,7 +271,7 @@ func (t *Targets) RunWhatsApp(ctx context.Context, a Actor, tool string, args ma
 	if name == "" {
 		return refuse("Ferramenta desconhecida.")
 	}
-	write := whatsappWrites(name)
+	write := waWriteFields(name) != nil
 	if write {
 		var err error
 		if args, err = canonicalWA(name, args); err != nil {

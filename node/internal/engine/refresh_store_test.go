@@ -38,9 +38,7 @@ func TestRefreshSurvivesAStoreThatFails(t *testing.T) {
 		t.Helper()
 		v := vault.NewCached(vault.NewDurable(store, filepath.Join(layout.State, "vault-pending.json")))
 		e, err := New(Options{Layout: layout, Vault: v, HTTP: site.Client(), Site: site.URL, Hostname: "test-host", Browser: h.e.opt.Browser, Logf: t.Logf})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		return e
 	}
 	h.e = start()
@@ -79,9 +77,7 @@ func TestStartSignsInWithAKeptToken(t *testing.T) {
 		t.Fatalf("sync %v, signed in %v", err, h.e.Status().SignedIn)
 	}
 
-	if err := h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"))
 	for range 2 {
 		h.e.serverSignedOut(accA, site.URL, ErrSignedOut)
 		h.e.restoreSignIns()

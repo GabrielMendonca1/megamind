@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"strings"
 	"testing"
@@ -22,9 +23,7 @@ func setActive(h *harness, account string) {
 func openAs(t *testing.T, h *harness, account, id, cwd string) {
 	t.Helper()
 	setActive(h, account)
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Label: "pi · " + account}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Label: "pi · " + account})
 }
 
 // Plain messages reach a live session of any account, labelled as coming
@@ -49,7 +48,7 @@ func TestLocalSendAcrossAccounts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, newSite(t), accA)
 			ctx := context.Background()
-			from, to := uuid4(), uuid4()
+			from, to := mcp.NewUUID(), mcp.NewUUID()
 			sender := accA
 			if tc.target == "" {
 				sender = ""
@@ -111,15 +110,13 @@ func TestLocalSendEndedSessionAcrossAccounts(t *testing.T) {
 			h := newHarness(t, newSite(t), accA)
 			ctx := context.Background()
 			shared := t.TempDir()
-			target, from := uuid4(), uuid4()
+			target, from := mcp.NewUUID(), mcp.NewUUID()
 			openAs(t, h, accA, target, shared)
-			if err := h.e.CloseSession(ctx, target); err != nil {
-				t.Fatal(err)
-			}
+			must(t, h.e.CloseSession(ctx, target))
 			var heirs []string
 			heirOf := map[string]string{}
 			for _, account := range tc.heirs {
-				id := uuid4()
+				id := mcp.NewUUID()
 				openAs(t, h, account, id, shared)
 				heirs = append(heirs, id)
 				heirOf[id] = account
@@ -163,12 +160,10 @@ func TestLocalTranscriptAcrossAccounts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, newSite(t), accA)
 			ctx := context.Background()
-			from, to := uuid4(), uuid4()
+			from, to := mcp.NewUUID(), mcp.NewUUID()
 			openAs(t, h, accA, from, t.TempDir())
 			openAs(t, h, tc.target, to, t.TempDir())
-			if err := h.e.PublishTranscript(ctx, to, []TranscriptTurn{{Role: "user", At: time.Now(), Text: "private plan"}}); err != nil {
-				t.Fatal(err)
-			}
+			must(t, h.e.PublishTranscript(ctx, to, []TranscriptTurn{{Role: "user", At: time.Now(), Text: "private plan"}}))
 			out, err := h.e.LocalTranscript(ctx, LocalTranscriptRequest{From: from, To: to, MaxChars: 1000})
 			if !errors.Is(err, tc.err) || (tc.err == nil) != strings.Contains(out.Text, "private plan") {
 				t.Fatalf("%+v %v", out, err)
@@ -196,13 +191,13 @@ func TestLocalStopAcrossAccounts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, desk, _ := lineageHarness(t)
 			ctx := context.Background()
-			origin := uuid4()
+			origin := mcp.NewUUID()
 			openAs(t, h, accA, origin, t.TempDir())
 			setActive(h, tc.child)
 			child, _ := startChild(t, h, desk, origin, "work")
 			caller := origin
 			if !tc.origin {
-				caller = uuid4()
+				caller = mcp.NewUUID()
 				openAs(t, h, tc.caller, caller, t.TempDir())
 			}
 			if tc.person {
@@ -224,14 +219,12 @@ func TestLocalStopAcrossAccounts(t *testing.T) {
 func TestLocalSessionListMarksOtherAccounts(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	ctx := context.Background()
-	mine, same, other := uuid4(), uuid4(), uuid4()
+	mine, same, other := mcp.NewUUID(), mcp.NewUUID(), mcp.NewUUID()
 	openAs(t, h, accA, mine, t.TempDir())
 	openAs(t, h, accA, same, t.TempDir())
 	openAs(t, h, accB, other, t.TempDir())
 	list, err := h.e.LocalSessionListFor(ctx, mine)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	marked := map[string]bool{}
 	for _, s := range list.Items {
 		marked[s.ID] = s.OtherAccount
@@ -244,7 +237,7 @@ func TestLocalSessionListMarksOtherAccounts(t *testing.T) {
 			t.Fatalf("unmarked list marks %s", s.ID)
 		}
 	}
-	if _, err := h.e.LocalSessionListFor(ctx, uuid4()); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := h.e.LocalSessionListFor(ctx, mcp.NewUUID()); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("unknown viewer: %v", err)
 	}
 }

@@ -3,11 +3,9 @@
 package megamind_test
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,20 +20,10 @@ import (
 // extra headers) and returns the decoded envelope.
 func (a *omniTestAPI) rpcV8(t *testing.T, token, protocol, method string, params any, headers ...string) map[string]any {
 	t.Helper()
-	raw, _ := json.Marshal(omniRPCBody(method, params))
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(raw))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
 	if protocol != "" {
-		req.Header.Set("MCP-Protocol-Version", protocol)
+		headers = append(headers, "MCP-Protocol-Version", protocol)
 	}
-	for i := 0; i+1 < len(headers); i += 2 {
-		req.Header.Set(headers[i], headers[i+1])
-	}
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
-	return omniJSON(t, rec, 200)
+	return omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniRPCBody(method, params), headers...), 200)
 }
 
 // modelCall is a tools/call as a model's client makes it through mm: the
@@ -167,27 +155,6 @@ func TestOmniV8StatusCallerSession(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, id, 36)
 	require.Equal(t, id[:8], implicit["session"])
-}
-
-// startHeldV8 runs a held MCP call while the test drives its desktop or inbox side.
-func (a *omniTestAPI) startHeldV8(t *testing.T, token string, params map[string]any) (*httptest.ResponseRecorder, <-chan struct{}) {
-	t.Helper()
-	raw, err := json.Marshal(omniRPCBody("tools/call", params))
-	require.NoError(t, err)
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(raw))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
-	rec := httptest.NewRecorder()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.mux.ServeHTTP(rec, req)
-	}()
-	t.Cleanup(func() { <-done })
-
-	return rec, done
 }
 
 func TestOmniV8SessionStartLegacyDesktop(t *testing.T) {

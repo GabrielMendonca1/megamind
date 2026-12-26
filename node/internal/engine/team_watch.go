@@ -118,7 +118,7 @@ func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 	busy, known := false, false
 	e.sessions.mu.Lock()
 	if s := e.sessions.all[session]; s != nil {
-		known, busy = true, s.view.Busy
+		known, busy = true, s.busy
 	}
 	e.sessions.mu.Unlock()
 	alive := host.Alive(ctx, r.Command)
@@ -163,10 +163,7 @@ func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 		if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
 			return // the next look tries again
 		}
-		r.watch.cost.read(r.sessionsDir())
-		_ = e.tellTeamRun(ctx, r, remote.TeamRunReport{State: "ended", EndedBy: endedClosed, Cost: r.watch.cost.usd}) // refused too, but the cost counts
-		e.dropTeamRun(r)
-		e.teamGone(ctx, session)
+		e.giveUpTeamRun(r)
 	}
 }
 
@@ -192,7 +189,7 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 			report.Text = e.teamLog(r)
 		}
 	}
-	if r.Kind == "work" {
+	if r.Kind == "work" && !r.GivenUp {
 		if memory, ok := e.readTeamMemory(r); ok {
 			report.Memory = &memory
 		}

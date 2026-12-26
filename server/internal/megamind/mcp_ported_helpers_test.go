@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -51,18 +52,14 @@ func pageItems(page map[string]any) []map[string]any {
 func (a *omniTestAPI) send(t *testing.T, token, session string, args map[string]any) map[string]any {
 	t.Helper()
 	call := map[string]any{"session_id": session}
-	for k, v := range args {
-		call[k] = v
-	}
+	maps.Copy(call, args)
 	return a.tool(t, token, "send_message", call)
 }
 
 func (a *omniTestAPI) sendError(t *testing.T, token, session string, args map[string]any) string {
 	t.Helper()
 	call := map[string]any{"session_id": session}
-	for k, v := range args {
-		call[k] = v
-	}
+	maps.Copy(call, args)
 	return a.toolError(t, token, "send_message", call)
 }
 
@@ -70,9 +67,7 @@ func (a *omniTestAPI) sendError(t *testing.T, token, session string, args map[st
 func (a *omniTestAPI) delegate(t *testing.T, token, session string, args map[string]any) map[string]any {
 	t.Helper()
 	call := map[string]any{"session_id": session}
-	for k, v := range args {
-		call[k] = v
-	}
+	maps.Copy(call, args)
 	return a.tool(t, token, "delegate_task", call)
 }
 

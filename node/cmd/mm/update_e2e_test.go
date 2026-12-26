@@ -52,9 +52,7 @@ func buildMM(t *testing.T, dir, version string) []byte {
 		t.Fatalf("build %s: %v\n%s", version, err, msg)
 	}
 	data, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return data
 }
 
@@ -91,24 +89,16 @@ func TestSelfUpdateEndToEnd(t *testing.T) {
 	t.Cleanup(rel.Close)
 	rel.Publish("1.0.0", "testing", map[string][]byte{asset: builds["1.0.0"]})
 	key := filepath.Join(work, "release.pub.pem")
-	if err := os.WriteFile(key, rel.PublicKeyPEM(), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(key, rel.PublicKeyPEM(), 0o600))
 	ca := filepath.Join(work, "ca.pem")
-	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rel.Certificate().Raw}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rel.Certificate().Raw}), 0o600))
 	bin := filepath.Join(work, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(bin, 0o755))
 	exe := filepath.Join(bin, "mm")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
-	if err := os.WriteFile(exe, builds["1.0.0"], 0o755); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(exe, builds["1.0.0"], 0o755))
 	home := filepath.Join(work, "home")
 	layout := paths.New(home)
 	env := append(os.Environ(),
@@ -118,9 +108,7 @@ func TestSelfUpdateEndToEnd(t *testing.T) {
 	logs := &syncBuffer{}
 	daemon := exec.Command(exe, "daemon")
 	daemon.Env, daemon.Stdout, daemon.Stderr = env, logs, logs
-	if err := daemon.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, daemon.Start())
 	exited := make(chan struct{})
 	go func() { _ = daemon.Wait(); close(exited) }()
 	t.Cleanup(func() {

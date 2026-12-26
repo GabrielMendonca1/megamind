@@ -2,11 +2,9 @@ package account
 
 import (
 	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"log"
-	"net/http"
 	"net/textproto"
 	"os"
 	"path/filepath"
@@ -54,7 +52,7 @@ func (m *scriptMail) count() int                          { m.mu.Lock(); defer m
 // keyedMail deduplicates by key, like the Resend API.
 type keyedMail struct{ *scriptMail }
 
-func (m keyedMail) sendOnce(to, subject, body, key string) (string, error) {
+func (m keyedMail) sendKeyed(to, subject, body, key string, _ int) (string, error) {
 	if err := m.next(key, body); err != nil {
 		return "", err
 	}
@@ -69,8 +67,7 @@ func inviteFixture(t *testing.T, m mailer) (*fixture, *browserTest, newInvite) {
 	owner := f.signIn(t, founderEmail)
 	f.company(t, "arca", owner, nil)
 	f.s.Mail = m
-	actor := f.s.browser(&http.Request{Header: http.Header{"Cookie": {owner.session.String()}}}).ID
-	return f, owner, f.s.makeInvite("arca", actor, invitee, "creator")
+	return f, owner, f.s.makeInvite("arca", f.accountOf(owner).ID, invitee, "creator")
 }
 
 // runMail runs the invitation jobs that are due now, as the worker would.
@@ -284,28 +281,10 @@ func TestInviteMailConcurrentRunsSendOnce(t *testing.T) {
 	wantReceipt(t, f, inv.ID, "accepted", 1)
 }
 
-// reopen simulates a restart on the same database.
-func reopen(t *testing.T, f *fixture, m mailer) *Server {
+// eventuallyReceipt waits for the running worker.
+func eventuallyReceipt(t *testing.T, f *fixture, id, want string) {
 	t.Helper()
-	f.s.Mail = m
-	f.restart(t)
-	return f.s
-}
-
-func waitState(t *testing.T, s *Server, id, want string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var state string
-		scan(s.readDB.QueryRow(`SELECT state FROM mail_receipts WHERE ref=?`, "invite:"+id), &state)
-		if state == want {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("state = %q, want %q", state, want)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	eventually(t, func() bool { state, _, _ := receipt(t, f, id); return state == want })
 }
 
 func TestInviteMailRecoversAfterRestart(t *testing.T) {
@@ -322,25 +301,22 @@ func TestInviteMailRecoversAfterRestart(t *testing.T) {
 		if keyed {
 			m = keyedMail{next}
 		}
-		s := reopen(t, f, m)
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() { defer close(done); s.Work(ctx) }()
+		f.s.Mail = m
+		f.restart(t)
+		f.start(t)
 		if keyed {
 			// Same key as the interrupted attempt: the provider deduplicates.
-			waitState(t, s, inv.ID, "accepted")
+			eventuallyReceipt(t, f, inv.ID, "accepted")
 			if next.count() != 1 || next.keys[0] != crash.keys[0] {
 				t.Fatalf("keys %v vs %v", next.keys, crash.keys)
 			}
 		} else {
 			// Plain SMTP: the earlier attempt may have left; never send twice.
-			waitState(t, s, inv.ID, "uncertain")
+			eventuallyReceipt(t, f, inv.ID, "uncertain")
 			if next.count() != 0 {
 				t.Fatal("resent through a transport without idempotency")
 			}
 		}
-		cancel()
-		<-done
 	}
 }
 
@@ -349,14 +325,11 @@ func TestQueuedInviteSurvivesRestart(t *testing.T) {
 	f, _, inv := inviteFixture(t, m)
 	runMail(f)
 	next := keyedMail{&scriptMail{}}
-	s := reopen(t, f, next)
+	f.s.Mail = next
+	f.restart(t)
 	f.clock.Add(30)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); s.Work(ctx) }()
-	waitState(t, s, inv.ID, "accepted")
-	cancel()
-	<-done
+	f.start(t)
+	eventuallyReceipt(t, f, inv.ID, "accepted")
 	if next.count() != 1 || next.keys[0] != m.keys[0] {
 		t.Fatal("retry after restart changed the key or duplicated the send")
 	}
@@ -394,7 +367,7 @@ func TestSandboxReceiptsForCaptureServices(t *testing.T) {
 	owner := f.signIn(t, founderEmail)
 	f.company(t, "arca", owner, nil)
 	f.s.Mail = smtpMailer{host: "127.0.0.1", port: "1"} // unreachable loopback: classified, not sent
-	actor := f.s.browser(&http.Request{Header: http.Header{"Cookie": {owner.session.String()}}}).ID
+	actor := f.accountOf(owner).ID
 	inv := f.s.makeInvite("arca", actor, invitee, "creator")
 	runMail(f)
 	wantReceipt(t, f, inv.ID, "retrying", 1)

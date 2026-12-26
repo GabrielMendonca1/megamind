@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // a schedule is in the team's time zone, also in a bare container
@@ -53,16 +54,15 @@ func teamsAll(app core.App) (out []team, err error) {
 	return out, err
 }
 
-// teamsSeen are the teams without a private project, those of viewer's private
-// projects and those of project.
-func teamsSeen(app core.App, viewer, project string) (out []team, err error) {
+// teamsSeen are the teams without a private project and those of viewer's.
+func teamsSeen(app core.App, viewer string) (out []team, err error) {
 	teams, err := teamsAll(app)
 	for _, t := range teams {
 		owner, ownerErr := boardPrivateOwner(app, t.Project)
 		if ownerErr != nil {
 			return nil, ownerErr
 		}
-		if owner == "" || owner == viewer || t.Project == project {
+		if owner == "" || owner == viewer {
 			out = append(out, t)
 		}
 	}
@@ -96,6 +96,20 @@ var (
 	teamModel = regexp.MustCompile(`^[A-Za-z0-9][\w.-]{0,63}/[A-Za-z0-9][\w.:/-]{0,127}$`)
 )
 
+// teamHandleTaken: a person already answers to @name.
+func teamHandleTaken(app core.App, name string) bool {
+	users := omniChatDirectoryUsers(app)
+	return slices.ContainsFunc(users, func(u *core.Record) bool {
+		return omniChatExplicitHandle(u) == name || omniChatDerivedHandle(app, u) == name
+	})
+}
+
+// teamSeenBy: a team of somebody's private project is theirs alone, also to change.
+func teamSeenBy(app core.App, t *team, user *core.Record) bool {
+	owner, err := boardPrivateOwner(app, t.Project)
+	return err == nil && (owner == "" || owner == user.Id)
+}
+
 // teamSave writes the settings of a team. user, an owner of the company who is
 // signed in with a browser, becomes who runs it: a team works on that person's
 // own computer and AI account, so nobody can point one at somebody else's.
@@ -103,7 +117,7 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 	invalid := func(field, expected string) *omniFailure { return boardInvalid(field, expected) }
 	t.Job, t.ScheduleText = strings.TrimSpace(t.Job), strings.TrimSpace(t.ScheduleText)
 	switch {
-	case !teamName.MatchString(t.Name) || t.Name == Tenant(tx) || t.Name == boardPlace || t.Name == approvalPlace || omniChatHandleSet(tx)[t.Name]:
+	case !teamName.MatchString(t.Name) || t.Name == Tenant(tx) || t.Name == boardPlace || t.Name == approvalPlace || teamHandleTaken(tx, t.Name):
 		return invalid("name", "a name nobody else has: small letters, numbers and -")
 	case t.Job == "" || len(t.Job) > teamJobMax || !omniNoNUL(t.Job):
 		return invalid("job", fmt.Sprintf("what the team is for, up to %d characters", teamJobMax))
@@ -147,6 +161,17 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 	old, err := teamFind(tx, t.Name)
 	if err != nil {
 		return omniFail("upstream_unavailable")
+	}
+	if old != nil {
+		if !teamSeenBy(tx, old, user) {
+			return invalid("name", "a name nobody else has: small letters, numbers and -")
+		}
+		if tasks, err := teamTasks(tx, t.Name); err != nil {
+			return omniFail("upstream_unavailable")
+		} else if len(tasks) > 0 && old.Project != t.Project {
+			// They were given for the old project, and may be private to it.
+			return invalid("project", "the same one until the team's open tasks end or are cancelled")
+		}
 	}
 	fired := omniDate(now) // a new schedule starts now, never in the past
 	if old != nil && old.Schedule == t.Schedule && old.TZ == t.TZ && old.Enabled {
@@ -303,7 +328,7 @@ func teamsSchedule(tx core.App, now time.Time) error {
 		if err := tx.Save(r); err != nil {
 			return err
 		}
-		boardChanged(tx, r)
+		boardMoved(tx, r, "")
 	}
 	return nil
 }

@@ -90,8 +90,10 @@ type teamRun struct {
 	SaidAt  time.Time `json:"said_at,omitzero"`
 
 	// Over is why mm ended it; from then on only the report is missing.
-	Over   string                `json:"over,omitempty"`
-	Report *remote.TeamRunReport `json:"report,omitempty"`
+	Over string `json:"over,omitempty"`
+	// GivenUp: the server ended it. Only what it cost still counts there.
+	GivenUp bool                  `json:"given_up,omitempty"`
+	Report  *remote.TeamRunReport `json:"report,omitempty"`
 
 	starting bool // its host is not there yet: nobody may take that for an end
 	watch    *teamWatch
@@ -293,7 +295,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 			e.logf("mm: team @%s: its last session does not end: %v", args.Team, err)
 			return fail("last_session_still_runs")
 		}
-		e.dropTeamRun(o)
+		e.giveUpTeamRun(o) // and sweepTeams says what it cost
 	}
 	if code := e.prepareTeamRun(ctx, run, args.Prompt); code != "" {
 		return fail(code)
@@ -330,6 +332,15 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 	return remote.Result{OK: true, Terminal: "team:" + args.Team}
 }
 
+func (e *Engine) giveUpTeamRun(r *teamRun) {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	if r.Over == "" {
+		r.Over, r.GivenUp = endedClosed, true
+		e.saveTeamRunsLocked()
+	}
+}
+
 func (e *Engine) dropTeamRun(r *teamRun) {
 	e.teams.mu.Lock()
 	defer e.teams.mu.Unlock()
@@ -342,7 +353,7 @@ func (e *Engine) dropTeamRun(r *teamRun) {
 }
 
 // TeamSession is who holds a team token.
-type TeamSession struct{ Run, Command, Company, Session, Kind, Team string }
+type TeamSession struct{ Run, Command, Company, Session, Kind, Team, Work string }
 
 // TeamByToken finds the live run of a token, for the local API.
 func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
@@ -353,10 +364,32 @@ func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
 	defer e.teams.mu.Unlock()
 	for _, r := range e.teams.runs {
 		if sameSecret(r.Token, token) && r.Over == "" {
-			return TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team}, true
+			return TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work}, true
 		}
 	}
 	return TeamSession{}, false
+}
+
+// ErrTeamSession: what a run may not open.
+var ErrTeamSession = errors.New("not the session of this run")
+
+// OpenTeamSession opens the session of a run. Where it works and who speaks for
+// it are the run's, never its own word: a session in another folder would be
+// one of the person's.
+func (e *Engine) OpenTeamSession(ctx context.Context, team TeamSession, in SessionOpen) (SessionOpened, error) {
+	in.ID = strings.ToLower(in.ID)
+	if in.Command != team.Command || in.Origin != "" || team.Session != "" && team.Session != in.ID {
+		return SessionOpened{}, ErrTeamSession
+	}
+	mm := "mm"
+	in.Cwd, in.HubPresence, in.Space, in.Terminal = team.Work, &mm, "", ""
+	// First, so that whatever the server sends finds the run's session.
+	if !e.TeamOpened(team.Command, in.ID) {
+		return SessionOpened{}, ErrTeamSession
+	}
+	out, err := e.OpenSession(ctx, in)
+	out.Context.Static = ContextText{} // it names the person's other companies and folders
+	return out, err
 }
 
 // TeamOpened ties the run to the session its Agent opened: one, and never one
@@ -383,13 +416,13 @@ func (e *Engine) TeamOpened(command, session string) bool {
 
 // teamFolder is the company and project of a team's copy: no person mapped it.
 func (e *Engine) teamFolder(account, cwd string) (company, project string, ok bool) {
-	if !pathWithin(e.teamsDir(), cwd) {
+	if !within(cwd, e.teamsDir()) {
 		return "", "", false
 	}
 	e.teams.mu.Lock()
 	defer e.teams.mu.Unlock()
 	for _, r := range e.teams.runs {
-		if r.Account == account && r.Over == "" && pathWithin(r.Work, cwd) {
+		if r.Account == account && r.Over == "" && within(cwd, r.Work) {
 			return r.Company, r.Project, true
 		}
 	}

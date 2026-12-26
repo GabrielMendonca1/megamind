@@ -21,6 +21,7 @@ import (
 
 	"megamind/node/internal/agentfiles"
 	"megamind/node/internal/fsx"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/remote"
 	"megamind/node/internal/vault"
@@ -102,15 +103,11 @@ type Engine struct {
 	// access caches the short-lived access token of each account at each
 	// server, by refreshKey. It is never persisted.
 	access map[string]remote.Tokens
-	// syncErrors holds the last company sync failure per account and slug
-	// (route, status, hub code), cleared by a good sync. Not persisted.
-	syncErrors map[string]map[string]string
-	// retries holds the retry schedule of failing companies per account and
-	// slug (company_sync.go). Not persisted.
-	retries map[string]map[string]*companyRetry
+	// status is what mm saw of each company, by account and slug
+	// (company_sync.go). Not persisted.
+	status map[[2]string]*companyStatus
 
 	sessions   sessionStore
-	features   hubFeatures
 	delivery   deliveryState
 	proxies    hubProxies
 	outbox     outboxStore
@@ -172,7 +169,7 @@ func New(opt Options) (*Engine, error) {
 		return nil, fmt.Errorf("read %s: %w", opt.Layout.StateFile(), err)
 	}
 	e := &Engine{opt: opt, files: agentfiles.New(opt.Layout.Root), hub: &remote.Hub{HTTP: opt.HTTP}, st: st,
-		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1)}
+		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, Bus: NewBus(), kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1), status: map[[2]string]*companyStatus{}, sessions: newSessionStore(), outbox: outboxStore{items: map[string]*outboxEntry{}}}
 	e.runners = newRunners(e)
 	e.gcLocalInboxes()
 	e.loadStartedTasks()
@@ -192,13 +189,28 @@ func (e *Engine) saveLocked() error {
 
 func (e *Engine) logf(format string, args ...any) { e.opt.Logf(format, args...) }
 
-// Kick asks the daemon loop to sync soon.
-func (e *Engine) Kick() {
+// wake sends on a channel of one place without waiting.
+func wake(ch chan struct{}) {
 	select {
-	case e.kick <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
 }
+
+// pause waits d, or less when wake fires. It reports whether ctx goes on.
+func pause(ctx context.Context, d time.Duration, wake <-chan struct{}) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-wake:
+	case <-timer.C:
+	}
+	return ctx.Err() == nil
+}
+
+// Kick asks the daemon loop to sync soon.
+func (e *Engine) Kick() { wake(e.kick) }
 
 func osName() string {
 	if runtime.GOOS == "windows" {
@@ -209,21 +221,8 @@ func osName() string {
 
 func randomHex(n int) string {
 	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
+	rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-func uuid4() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		panic(err)
-	}
-	b[6] = b[6]&0x0f | 0x40
-	b[8] = b[8]&0x3f | 0x80
-	h := hex.EncodeToString(b)
-	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 // retryable reports a network failure or a 5xx.
@@ -482,8 +481,7 @@ func (e *Engine) Logout(ctx context.Context, address string) error {
 	defer e.op.Unlock()
 	if address != "" {
 		e.mu.Lock()
-		account := e.st.Active
-		a := e.st.Accounts[account]
+		account, a := e.st.active()
 		known := a != nil && a.server(address) != nil
 		others := known && len(a.present()) > 1
 		e.mu.Unlock()
@@ -538,8 +536,7 @@ func (e *Engine) SwitchAccount(ctx context.Context, account string) error {
 // deactivate is the App's deactivate(): op must be held.
 func (e *Engine) deactivate(ctx context.Context, forget bool, switchingTo string) {
 	e.mu.Lock()
-	account := e.st.Active
-	a := e.st.Accounts[account]
+	account, a := e.st.active()
 	if a != nil {
 		a.leaving = true
 		a.epoch++
@@ -549,10 +546,7 @@ func (e *Engine) deactivate(ctx context.Context, forget bool, switchingTo string
 	e.closeBoundSessions(ctx, func(*localSessionState) bool { return true })
 	if a != nil {
 		e.mu.Lock()
-		slugs := make([]string, 0, len(a.Devices))
-		for slug := range a.Devices {
-			slugs = append(slugs, slug)
-		}
+		slugs := a.devicesOf("")
 		e.mu.Unlock()
 		for _, slug := range slugs {
 			e.dropDevice(account, slug, true)
@@ -609,7 +603,7 @@ func (e *Engine) dropDevice(account, slug string, revoke bool) {
 	// A dropped device is enrolled again at the next sync, not after the
 	// retry schedule of an earlier failure of the old device.
 	e.mu.Lock()
-	delete(e.retries[account], slug)
+	e.statusLocked(account, slug).retry = companyRetry{}
 	e.mu.Unlock()
 	if err := e.files.Remove(account, slug); err != nil {
 		e.logf("mm: could not remove %s files: %v", slug, err)
@@ -671,13 +665,7 @@ func (e *Engine) queueRevoke(c remote.Company, bearer string) string {
 func (e *Engine) forgetPending(key string) {
 	_ = e.opt.Vault.Delete(key)
 	e.mu.Lock()
-	kept := e.st.Pending[:0]
-	for _, p := range e.st.Pending {
-		if p.Key != key {
-			kept = append(kept, p)
-		}
-	}
-	e.st.Pending = kept
+	e.st.Pending = slices.DeleteFunc(e.st.Pending, func(p *Pending) bool { return p.Key == key })
 	e.saveLocked()
 	e.mu.Unlock()
 }
@@ -729,8 +717,7 @@ func (e *Engine) Sync(ctx context.Context) error {
 func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) error {
 	e.revokePending(ctx)
 	e.mu.Lock()
-	account := e.st.Active
-	a := e.st.Accounts[account]
+	account, a := e.st.active()
 	var asked []*Server
 	if a != nil {
 		asked = a.signedIn()
@@ -744,12 +731,11 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 	}
 	// Each server answers for its own companies. One that does not answer
 	// keeps them as they are and never holds back another.
-	listings := make([]listing, len(asked))
-	var waiting sync.WaitGroup
+	addresses := make([]string, len(asked))
 	for i, s := range asked {
-		waiting.Go(func() { listings[i] = e.list(ctx, account, s.Site) })
+		addresses[i] = s.Site
 	}
-	waiting.Wait()
+	listings := gather(addresses, func(address string) listing { return e.list(ctx, account, address) })
 	answered := map[string]listing{}
 	var errs []error
 	e.mu.Lock()
@@ -813,9 +799,7 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 		}
 		e.mu.Lock()
 		if e.deferCompanyLocked(account, c, force, e.opt.Now()) {
-			if prev := e.syncErrors[account][c.Slug]; prev != "" {
-				causes[c.Slug] = prev
-			}
+			causes[c.Slug] = e.statusLocked(account, c.Slug).syncError
 			e.mu.Unlock()
 			continue
 		}
@@ -825,7 +809,7 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 		if err != nil {
 			e.noteCompanyFailureLocked(account, c, err, e.opt.Now())
 		} else {
-			delete(e.retries[account], c.Slug)
+			e.statusLocked(account, c.Slug).retry = companyRetry{}
 		}
 		e.mu.Unlock()
 		if err != nil {
@@ -835,11 +819,17 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 		}
 	}
 	e.mu.Lock()
-	if e.syncErrors == nil {
-		e.syncErrors = map[string]map[string]string{}
+	for key, status := range e.status {
+		if key[0] == account {
+			status.syncError = causes[key[1]]
+			if _, listed := a.company(key[1]); !listed {
+				status.retry = companyRetry{}
+			}
+		}
 	}
-	e.syncErrors[account] = causes
-	e.pruneRetriesLocked(account, companies)
+	for slug, cause := range causes {
+		e.statusLocked(account, slug).syncError = cause
+	}
 	e.mu.Unlock()
 	e.revokePending(ctx)
 	e.Bus.Publish("companies", e.Companies())
@@ -851,7 +841,7 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 		// Announcements never apply changes and must not fail sign-in or sync.
 		planCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		if plan, err := e.onboardPlanLocked(planCtx, ""); err == nil {
+		if plan, err := e.onboardPlanLocked(planCtx, "", false); err == nil {
 			e.Bus.Publish("onboard", plan)
 			e.logf("mm: onboarding plan ready for %d companies; run mm onboard to review", len(plan.Companies))
 		} else if planCtx.Err() == nil {
@@ -890,10 +880,14 @@ func (e *Engine) ensureDevice(ctx context.Context, site *remote.Site, access, ac
 	dev.Company = c
 	e.saveLocked()
 	e.mu.Unlock()
-	if err := e.files.Write(account, agentfiles.Company{Slug: c.Slug, Name: c.DisplayName(), MCPURL: c.MCPURL, EventsURL: c.EventsURL}, bearer); err != nil {
+	if err := e.writeFiles(account, c, bearer); err != nil {
 		return err
 	}
 	return e.pushPrefs(ctx, account, c.Slug)
+}
+
+func (e *Engine) writeFiles(account string, c remote.Company, bearer string) error {
+	return e.files.Write(account, agentfiles.Company{Slug: c.Slug, Name: c.DisplayName(), MCPURL: c.MCPURL, EventsURL: c.EventsURL}, bearer)
 }
 
 // enroll registers this computer: the bearer is saved for revocation first, so
@@ -917,7 +911,7 @@ func (e *Engine) enroll(ctx context.Context, site *remote.Site, access, account 
 	}
 	e.mu.Lock()
 	a := e.st.Accounts[account]
-	dev := &Device{Company: c, DeviceID: info.DeviceID, User: info.User, Role: info.Role, Session: uuid4(), Created: e.opt.Now()}
+	dev := &Device{Company: c, DeviceID: info.DeviceID, User: info.User, Role: info.Role, Session: mcp.NewUUID(), Created: e.opt.Now()}
 	a.Devices[c.Slug] = dev
 	a.prefs(c.Slug).Dirty = true
 	a.prefs(c.Slug).SyncedLabel = ""
@@ -925,17 +919,7 @@ func (e *Engine) enroll(ctx context.Context, site *remote.Site, access, account 
 	e.mu.Unlock()
 	// The device is now owned by state; drop the revocation entry but keep
 	// the vault copy under the device key.
-	e.mu.Lock()
-	kept := e.st.Pending[:0]
-	for _, p := range e.st.Pending {
-		if p.Key != pending {
-			kept = append(kept, p)
-		}
-	}
-	e.st.Pending = kept
-	e.saveLocked()
-	e.mu.Unlock()
-	_ = e.opt.Vault.Delete(pending)
+	e.forgetPending(pending)
 	return dev, nil
 }
 
@@ -999,9 +983,9 @@ func (e *Engine) Rotate(ctx context.Context, slug string) error {
 	e.op.Lock()
 	defer e.op.Unlock()
 	e.mu.Lock()
-	account := e.st.Active
+	account, a := e.st.active()
 	var dev *Device
-	if a := e.st.Accounts[account]; a != nil {
+	if a != nil {
 		dev = a.Devices[slug]
 	}
 	retired := dev != nil && dev.Retired
@@ -1054,7 +1038,7 @@ func (e *Engine) Rotate(ctx context.Context, slug string) error {
 	e.mu.Unlock()
 	e.endBindings(account, slug)
 	c := dev.Company
-	err = e.files.Write(account, agentfiles.Company{Slug: c.Slug, Name: c.DisplayName(), MCPURL: c.MCPURL, EventsURL: c.EventsURL}, fresh)
+	err = e.writeFiles(account, c, fresh)
 	e.runners.reconcile()
 	return err
 }
@@ -1091,27 +1075,16 @@ func (e *Engine) Run(ctx context.Context) {
 	e.restoreSignIns()
 	e.runners.enable()
 	e.restoreOutbox()
-	sweepDone := make(chan struct{})
-	go func() { defer close(sweepDone); e.runSessionSweep(ctx) }()
-	defer func() { <-sweepDone }()
-	personalDone := make(chan struct{})
-	go func() { defer close(personalDone); e.runPersonal(ctx) }()
-	defer func() { <-personalDone }()
+	var loops sync.WaitGroup
+	defer loops.Wait()
+	loops.Go(func() { e.runSessionSweep(ctx) })
+	loops.Go(func() { e.runPersonal(ctx) })
 	defer e.bg.Wait()
 	defer e.stopOutboxTimers()
 	defer e.runners.stopAll()
 	delay := time.Duration(0)
 	failures := 0
-	for {
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-e.kick:
-			timer.Stop()
-		case <-timer.C:
-		}
+	for pause(ctx, delay, e.kick) {
 		if err := e.Sync(ctx); err != nil && ctx.Err() == nil {
 			e.logf("mm: sync: %v", err)
 			failures++

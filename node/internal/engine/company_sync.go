@@ -24,12 +24,51 @@ const (
 	forcedRetryGap = 10 * time.Second
 )
 
-// companyRetry is the retry schedule of one company of one account. It is
-// not persisted: a restart retries once at once.
+// companyStatus is what mm saw of one company of one account.
+type companyStatus struct {
+	// syncError is the last sync failure (route, status, hub code), "" after a
+	// good sync.
+	syncError string
+	retry     companyRetry
+	// features is what its hub announced in hello, once greeted.
+	features []string
+	greeted  bool
+}
+
+// companyRetry is the retry schedule of a failing company. A restart retries
+// once at once.
 type companyRetry struct {
 	attempts int
 	last     time.Time
 	next     time.Time
+}
+
+// statusLocked is the status of a company, made now if needed. e.mu must be
+// held.
+func (e *Engine) statusLocked(account, slug string) *companyStatus {
+	key := [2]string{account, slug}
+	if e.status[key] == nil {
+		e.status[key] = &companyStatus{}
+	}
+	return e.status[key]
+}
+
+// noteFeatures records what a hub announced in the answer to a hello.
+func (e *Engine) noteFeatures(account, slug string, payload map[string]any) {
+	list, ok := payload["features"].([]any)
+	if !ok {
+		return
+	}
+	features := []string{}
+	for _, v := range list {
+		if s, ok := v.(string); ok && plainSessionField(s, 64) {
+			features = append(features, s)
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	status := e.statusLocked(account, slug)
+	status.features, status.greeted = features, true
 }
 
 // SyncNow is an explicit sync request (POST /v1/sync, mm sync): companies
@@ -43,8 +82,8 @@ func (e *Engine) SyncNow(ctx context.Context) error {
 // deferCompany reports whether the company is still waiting for its retry.
 // e.mu must be held.
 func (e *Engine) deferCompanyLocked(account string, c remote.Company, force bool, now time.Time) bool {
-	r := e.retries[account][c.Slug]
-	if r == nil {
+	r := e.statusLocked(account, c.Slug).retry
+	if r.attempts == 0 {
 		return false
 	}
 	if force {
@@ -55,17 +94,7 @@ func (e *Engine) deferCompanyLocked(account string, c remote.Company, force bool
 
 // noteCompanyFailure schedules the next try. e.mu must be held.
 func (e *Engine) noteCompanyFailureLocked(account string, c remote.Company, err error, now time.Time) {
-	if e.retries == nil {
-		e.retries = map[string]map[string]*companyRetry{}
-	}
-	if e.retries[account] == nil {
-		e.retries[account] = map[string]*companyRetry{}
-	}
-	r := e.retries[account][c.Slug]
-	if r == nil {
-		r = &companyRetry{}
-		e.retries[account][c.Slug] = r
-	}
+	r := &e.statusLocked(account, c.Slug).retry
 	r.attempts++
 	first, most := refusedRetryFirst, refusedRetryMax
 	if status := remote.HTTPStatus(err); status == 0 || status >= 500 || status == http.StatusTooManyRequests {
@@ -75,24 +104,6 @@ func (e *Engine) noteCompanyFailureLocked(account string, c remote.Company, err 
 	r.last, r.next = now, now.Add(min(wait, most))
 }
 
-// pruneRetriesLocked keeps schedules only for the listed companies.
-// e.mu must be held.
-func (e *Engine) pruneRetriesLocked(account string, companies []remote.Company) {
-	m := e.retries[account]
-	if m == nil {
-		return
-	}
-	listed := map[string]bool{}
-	for _, c := range companies {
-		listed[c.Slug] = true
-	}
-	for slug := range m {
-		if !listed[slug] {
-			delete(m, slug)
-		}
-	}
-}
-
 // nextRetry is how long until the earliest scheduled company retry of the
 // active account, or 0 when none is scheduled.
 func (e *Engine) nextRetry() time.Duration {
@@ -100,8 +111,11 @@ func (e *Engine) nextRetry() time.Duration {
 	defer e.mu.Unlock()
 	now := e.opt.Now()
 	var best time.Duration
-	for _, r := range e.retries[e.st.Active] {
-		d := max(r.next.Sub(now), 0)
+	for key, status := range e.status {
+		if key[0] != e.st.Active || status.retry.attempts == 0 {
+			continue
+		}
+		d := max(status.retry.next.Sub(now), 0)
 		if best == 0 || d < best {
 			best = d
 		}

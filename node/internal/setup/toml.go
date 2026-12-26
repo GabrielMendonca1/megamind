@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -277,37 +276,110 @@ type tomlBlock struct {
 	owned                     bool
 }
 
+// editTOML writes the megamind table.
 func editTOML(before []byte, command string) (change, error) {
-	return editTOMLEntry(before, command, false)
+	blocks, c, err := scanTOML(before)
+	if err != nil {
+		return change{}, err
+	}
+	quotedPath, err := quoteTOMLPath(command)
+	if err != nil {
+		return change{}, err
+	}
+	text := string(before)
+	nl := tomlLineBreak(text)
+	entry := strings.Join([]string{"[mcp_servers.megamind]", "command = " + quotedPath, `args = ["mcp", "--harness", "codex"]`, `env_vars = ["HOME", "USERPROFILE", "MEGAMIND_HOME"]`, ""}, nl)
+	c.preview = entry
+	if !c.replaced {
+		if strings.TrimSpace(text) == "" {
+			text = ""
+		} else if !strings.HasSuffix(text, "\n") {
+			text += nl
+		}
+		if text != "" && !strings.HasSuffix(text, nl+nl) {
+			text += nl
+		}
+		c.data = []byte(text + entry)
+		return c, nil
+	}
+	var out strings.Builder
+	pos := 0
+	for _, block := range blocks {
+		if !block.owned {
+			continue
+		}
+		out.WriteString(text[pos:block.start] + entry)
+		entry = "" // once
+		// Comments and blank lines after the last setting lead into the
+		// next table, even if its header follows with no blank separator.
+		out.WriteString(text[block.lastStatement:block.end])
+		pos = block.end
+	}
+	c.data = []byte(out.String() + text[pos:])
+	return c, nil
 }
 
-// editTOMLEntry writes the megamind table, or removes it when remove is set.
-func editTOMLEntry(before []byte, command string, remove bool) (change, error) {
+// removeTOML removes the megamind table.
+func removeTOML(before []byte) (change, error) {
+	blocks, c, err := scanTOML(before)
+	if err != nil {
+		return change{}, err
+	}
+	if !c.replaced {
+		return change{data: before}, nil
+	}
+	text := string(before)
+	var out strings.Builder
+	pos := 0
+	for _, block := range blocks {
+		if !block.owned {
+			continue
+		}
+		out.WriteString(text[pos:block.start])
+		// Keep comments leading into the next table; blank lines
+		// already separate it.
+		if trivia := text[block.lastStatement:block.end]; strings.TrimSpace(trivia) != "" {
+			out.WriteString(trivia)
+		}
+		pos = block.end
+	}
+	left := out.String() + text[pos:]
+	for nl := tomlLineBreak(text); strings.HasSuffix(left, nl+nl); {
+		left = strings.TrimSuffix(left, nl)
+	}
+	c.data = []byte(left)
+	return c, nil
+}
+
+func tomlLineBreak(text string) string {
+	if n := strings.Index(text, "\n"); n > 0 && text[n-1] == '\r' {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+// scanTOML finds the tables of a file. The change says whether one is mm's
+// and the command it had.
+func scanTOML(before []byte) (blocks []tomlBlock, c change, err error) {
 	bad := errors.New("unsupported or invalid TOML")
 	if !utf8.Valid(before) {
-		return change{}, bad
+		return nil, c, bad
 	}
 	for i, b := range before {
 		switch b {
 		case '\r':
 			if i+1 == len(before) || before[i+1] != '\n' {
-				return change{}, bad
+				return nil, c, bad
 			}
 		case '\n', '\t':
 		default:
 			if b < 0x20 || b == 0x7f {
-				return change{}, bad
+				return nil, c, bad
 			}
 		}
 	}
 	text := string(before)
 	p := tomlScan{text: text}
-	nl := "\n"
-	if n := strings.Index(text, "\n"); n > 0 && text[n-1] == '\r' {
-		nl = "\r\n"
-	}
-	var c change
-	var blocks []tomlBlock
 	var active *tomlBlock
 	var rootPath []string
 	seenTables := map[string]bool{}
@@ -325,7 +397,7 @@ func editTOMLEntry(before []byte, command string, remove bool) (change, error) {
 		if p.at("#") || p.at("\n") || p.at("\r") {
 			p.comment()
 			if p.pos < len(text) && !p.nl() {
-				return change{}, bad
+				return nil, c, bad
 			}
 
 			continue
@@ -337,22 +409,22 @@ func editTOMLEntry(before []byte, command string, remove bool) (change, error) {
 			array := p.take("[")
 			path, ok := p.key()
 			if !ok || !p.take("]") || (array && !p.take("]")) {
-				return change{}, bad
+				return nil, c, bad
 			}
 			// A top-level server array is not the table the editor manages.
 			if array && (owned(path) || (len(path) == 1 && path[0] == "mcp_servers")) {
-				return change{}, bad
+				return nil, c, bad
 			}
 			indexedRoot = nil
 			for i, component := range path {
 				indexedRoot = append(indexedRoot, component)
 				id := tomlKeyID(indexedRoot)
 				if seenValues[id] {
-					return change{}, bad
+					return nil, c, bad
 				}
 				if i == len(path)-1 {
 					if seenTables[id] || dottedParents[id] || (!array && arrayCount[id] > 0) {
-						return change{}, bad
+						return nil, c, bad
 					}
 					if array {
 						arrayCount[id]++
@@ -373,25 +445,25 @@ func editTOMLEntry(before []byte, command string, remove bool) (change, error) {
 		} else {
 			key, ok := p.key()
 			if !ok || !p.take("=") {
-				return change{}, bad
+				return nil, c, bad
 			}
 			p.space()
 			startValue := p.pos
 			// Refuse alternate inline/dotted definitions of the managed entry; the
 			// line editor cannot replace those without rewriting another key.
 			if !owned(rootPath) && (owned(append(slices.Clone(rootPath), key...)) || (len(rootPath) == 0 && key[0] == "mcp_servers" && len(key) == 1)) {
-				return change{}, bad
+				return nil, c, bad
 			}
 			path := slices.Clone(indexedRoot)
 			for i, component := range key {
 				path = append(path, component)
 				id := tomlKeyID(path)
 				if seenValues[id] || seenTables[id] || arrayCount[id] > 0 {
-					return change{}, bad
+					return nil, c, bad
 				}
 				if i == len(key)-1 {
 					if dottedParents[id] {
-						return change{}, bad
+						return nil, c, bad
 					}
 					seenValues[id] = true
 				} else {
@@ -399,7 +471,7 @@ func editTOMLEntry(before []byte, command string, remove bool) (change, error) {
 				}
 			}
 			if !p.value(0) {
-				return change{}, bad
+				return nil, c, bad
 			}
 			if owned(rootPath) && len(rootPath) == 2 && len(key) == 1 && key[0] == "command" {
 				prior := tomlScan{text: text[startValue:p.pos]}
@@ -409,75 +481,13 @@ func editTOMLEntry(before []byte, command string, remove bool) (change, error) {
 		p.space()
 		p.comment()
 		if p.pos < len(text) && !p.nl() {
-			return change{}, bad
+			return nil, c, bad
 		}
 		if active != nil && active.owned {
 			active.lastStatement = p.pos
 		}
 	}
-	if remove {
-		if !c.replaced {
-			return change{data: before}, nil
-		}
-		var out bytes.Buffer
-		pos := 0
-		for _, block := range blocks {
-			if !block.owned {
-				continue
-			}
-			out.WriteString(text[pos:block.start])
-			// Keep comments leading into the next table; blank lines
-			// already separate it.
-			if trivia := text[block.lastStatement:block.end]; strings.TrimSpace(trivia) != "" {
-				out.WriteString(trivia)
-			}
-			pos = block.end
-		}
-		out.WriteString(text[pos:])
-		data := out.Bytes()
-		for bytes.HasSuffix(data, []byte(nl+nl)) {
-			data = data[:len(data)-len(nl)]
-		}
-		c.data = data
-		return c, nil
-	}
-	quotedPath, err := quoteTOMLPath(command)
-	if err != nil {
-		return change{}, err
-	}
-	entry := strings.Join([]string{"[mcp_servers.megamind]", "command = " + quotedPath, `args = ["mcp", "--harness", "codex"]`, `env_vars = ["HOME", "USERPROFILE", "MEGAMIND_HOME"]`, ""}, nl)
-	c.preview = entry
-	var out bytes.Buffer
-	pos := 0
-	wrote := false
-	for _, block := range blocks {
-		if !block.owned {
-			continue
-		}
-		out.WriteString(text[pos:block.start])
-		if !wrote {
-			out.WriteString(entry)
-			wrote = true
-		}
-		// Comments and blank lines after the last setting lead into the
-		// next table, even if its header follows with no blank separator.
-		out.WriteString(text[block.lastStatement:block.end])
-		pos = block.end
-	}
-	out.WriteString(text[pos:])
-	if !wrote {
-		if strings.TrimSpace(out.String()) == "" {
-			out.Reset()
-		} else if !strings.HasSuffix(out.String(), "\n") {
-			out.WriteString(nl)
-		}
-		if out.Len() != 0 && !strings.HasSuffix(out.String(), nl+nl) {
-			out.WriteString(nl)
-		}
-		out.WriteString(entry)
-	}
-	c.data = out.Bytes()
-	return c, nil
+	return blocks, c, nil
 }
 
 func quoteTOMLPath(path string) (string, error) {

@@ -93,10 +93,8 @@ func (e *Engine) gcLocalInboxes() {
 			continue
 		}
 		if data.PID > 0 && data.PID <= math.MaxInt32 && data.Account == e.st.Active {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			birth, lookupErr := e.sessionProcessBirth(ctx, data.PID)
-			cancel()
-			if !errors.Is(lookupErr, os.ErrProcessDone) && (lookupErr != nil || birth.IsZero() || data.Birth.IsZero() || birth.Equal(data.Birth)) {
+			p, err := e.process(context.Background(), data.PID)
+			if !errors.Is(err, os.ErrProcessDone) && (err != nil || p.birth.IsZero() || data.Birth.IsZero() || p.birth.Equal(data.Birth)) {
 				continue
 			}
 		}

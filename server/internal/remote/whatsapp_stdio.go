@@ -35,7 +35,7 @@ type stdioMCP struct {
 
 func (t *Targets) openWhatsApp(ctx context.Context) (*stdioMCP, func(), error) {
 	wa := t.whatsapp
-	session, close, err := openSSH(ctx, wa.sshTarget, wa.signer)
+	session, close, err := openSSH(ctx, wa.sshTarget)
 	if err != nil {
 		return nil, nil, errWhatsApp
 	}

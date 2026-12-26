@@ -3,7 +3,6 @@ package account
 import (
 	"bytes"
 	"encoding/json"
-	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,11 +66,7 @@ func testResend(t *testing.T, f *fakeResend) (resendMailer, *bytes.Buffer) {
 	m.backoff = time.Millisecond
 	m.attemptTimeout = 200 * time.Millisecond
 	m.deadline = 2 * time.Second
-	var logs bytes.Buffer
-	prev, flags := log.Writer(), log.Flags()
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
-	return m, &logs
+	return m, captureLogs(t)
 }
 
 func assertNoSecrets(t *testing.T, where string, text string) {
@@ -108,45 +103,34 @@ func TestResendSendsJSON(t *testing.T) {
 	assertNoSecrets(t, "log", logs.String())
 }
 
-func TestResendRetriesTransientWithSameIdempotencyKey(t *testing.T) {
-	f := &fakeResend{statuses: []int{500, 429, 200}}
-	m, logs := testResend(t, f)
-	if err := m.Send("user@example.test", "s", "code 123456"); err != nil {
-		t.Fatal(err)
-	}
-	if f.calls.Load() != 3 || f.idem[0] != f.idem[1] || f.idem[1] != f.idem[2] {
-		t.Fatalf("calls=%d idem=%v", f.calls.Load(), f.idem)
-	}
-	// A new message gets a new idempotency key.
-	if err := m.Send("user@example.test", "s", "code 123456"); err != nil {
-		t.Fatal(err)
-	}
-	if f.idem[3] == f.idem[0] {
-		t.Fatal("reused idempotency key across messages")
-	}
-	assertNoSecrets(t, "log", logs.String())
-}
-
-func TestResendRetryIsBounded(t *testing.T) {
-	f := &fakeResend{statuses: []int{503}}
-	m, logs := testResend(t, f)
-	err := m.Send("user@example.test", "s", "code 123456")
-	if err == nil || f.calls.Load() != 3 {
-		t.Fatalf("err=%v calls=%d", err, f.calls.Load())
-	}
-	assertNoSecrets(t, "error", err.Error())
-	assertNoSecrets(t, "log", logs.String())
-}
-
-func TestResendDoesNotRetryClientErrors(t *testing.T) {
-	for _, status := range []int{400, 401, 403, 422} {
-		f := &fakeResend{statuses: []int{status}}
+// Inside one request: again on what may pass, three times at most, with one key
+// for a message; never on a refusal.
+func TestResendRetries(t *testing.T) {
+	for _, tc := range []struct {
+		statuses []int
+		calls    int
+		ok       bool
+	}{
+		{[]int{500, 429, 200}, 3, true}, {[]int{503}, 3, false}, {[]int{400}, 1, false}, {[]int{401}, 1, false}, {[]int{403}, 1, false}, {[]int{422}, 1, false},
+	} {
+		f := &fakeResend{statuses: tc.statuses}
 		m, logs := testResend(t, f)
 		err := m.Send("user@example.test", "s", "code 123456")
-		if err == nil || f.calls.Load() != 1 {
-			t.Fatalf("status %d: err=%v calls=%d", status, err, f.calls.Load())
+		if (err == nil) != tc.ok || int(f.calls.Load()) != tc.calls {
+			t.Fatalf("%v: err=%v calls=%d", tc.statuses, err, f.calls.Load())
 		}
-		assertNoSecrets(t, "error", err.Error())
+		for _, key := range f.idem {
+			if key != f.idem[0] {
+				t.Fatalf("%v: keys %v", tc.statuses, f.idem)
+			}
+		}
+		if tc.ok { // a new message gets a new key
+			if err := m.Send("user@example.test", "s", "code 123456"); err != nil || f.idem[3] == f.idem[0] {
+				t.Fatalf("%v: keys %v", err, f.idem)
+			}
+		} else {
+			assertNoSecrets(t, "error", err.Error())
+		}
 		assertNoSecrets(t, "log", logs.String())
 	}
 }

@@ -2,25 +2,25 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/mcp"
+	"megamind/node/internal/remote"
 )
 
 const defaultOutboxHold = 30 * time.Second
@@ -58,13 +58,23 @@ type OutboxSettingsView struct {
 	HoldSeconds int  `json:"hold_seconds"`
 }
 
+// outboxEntry is one held draft. Its exported fields are on disk (outbox.json,
+// mode 0600), so held replies survive an mm restart or crash.
 type outboxEntry struct {
-	item    OutboxItem
-	account string
-	server  string // of the company: another server's company may get its name
-	call    mcp.CallParams
+	Item    OutboxItem     `json:"item"`
+	Account string         `json:"account"`
+	Server  string         `json:"server"` // of the company: another server's company may get its name
+	Call    mcp.CallParams `json:"call"`
 	timer   Timer
 	sending bool
+}
+
+// stop ends the countdown.
+func (entry *outboxEntry) stop() {
+	if entry.timer != nil {
+		entry.timer.Stop()
+		entry.timer = nil
+	}
 }
 
 type outboxStore struct {
@@ -79,22 +89,21 @@ func (e *Engine) outboxHoldDuration() time.Duration {
 	return defaultOutboxHold
 }
 
-// outboxAfter schedules the auto-send of draft id after d.
-func (e *Engine) outboxAfter(d time.Duration, id string) Timer {
+// countDown schedules the auto-send of a draft after d.
+func (e *Engine) countDown(entry *outboxEntry, d time.Duration) {
+	send := func() { e.autoSendOutbox(entry.Item.ID) }
 	if e.opt.OutboxTimer != nil {
-		return e.opt.OutboxTimer(d, func() { e.autoSendOutbox(id) })
+		entry.timer = e.opt.OutboxTimer(d, send)
+	} else {
+		entry.timer = time.AfterFunc(d, send)
 	}
-	return time.AfterFunc(d, func() { e.autoSendOutbox(id) })
 }
 
-func (e *Engine) outboxHoldSeconds() int {
-	d := e.outboxHoldDuration()
-	secs := int(d / time.Second)
-	if secs <= 0 {
-		return 1
-	}
-	return secs
+func (e *Engine) outboxChanged(company string) {
+	e.Bus.Publish("outbox", map[string]string{"company": company})
 }
+
+func (e *Engine) outboxHoldSeconds() int { return max(1, int(e.outboxHoldDuration()/time.Second)) }
 
 func (e *Engine) outboxAutoEnabled() bool {
 	e.mu.Lock()
@@ -122,12 +131,6 @@ func (e *Engine) outboxOwnerLabel(account string) string {
 	return "the user"
 }
 
-func newOutboxID() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return "out_" + hex.EncodeToString(b[:])
-}
-
 // Outbox returns the current auto-reply setting and queued drafts.
 func (e *Engine) Outbox() OutboxView { return e.outboxFor("") }
 
@@ -145,10 +148,10 @@ func (e *Engine) outboxFor(account string) OutboxView {
 	e.outbox.mu.Lock()
 	items := make([]OutboxItem, 0, len(e.outbox.items))
 	for _, entry := range e.outbox.items {
-		if entry.sending || (account != "" && entry.account != account) {
+		if entry.sending || (account != "" && entry.Account != account) {
 			continue
 		}
-		items = append(items, cloneOutboxItem(entry.item))
+		items = append(items, entry.Item)
 	}
 	e.outbox.mu.Unlock()
 	sort.Slice(items, func(i, j int) bool {
@@ -164,147 +167,103 @@ func (e *Engine) outboxFor(account string) OutboxView {
 	}
 }
 
-func cloneOutboxItem(in OutboxItem) OutboxItem {
-	out := in
-	if in.SendAt != nil {
-		t := *in.SendAt
-		out.SendAt = &t
-	}
-	return out
-}
-
 // SetOutboxAuto updates and persists whether cross-person replies auto-send.
 // Turning auto off cancels active countdowns so nothing leaves automatically.
 func (e *Engine) SetOutboxAuto(auto bool) (OutboxSettingsView, error) {
 	e.mu.Lock()
-	val := auto
-	e.st.OutboxAuto = &val
+	e.st.OutboxAuto = &auto
 	err := saveState(e.opt.Layout.StateFile(), e.st)
 	e.mu.Unlock()
 	if err != nil {
 		return OutboxSettingsView{}, err
 	}
-	companies := map[string]struct{}{}
+	companies := map[string]bool{}
 	if !auto {
 		e.outbox.mu.Lock()
 		for _, entry := range e.outbox.items {
-			if entry.timer != nil {
-				entry.timer.Stop()
-				entry.timer = nil
-			}
-			if entry.item.SendAt != nil {
-				entry.item.SendAt = nil
-				companies[entry.item.Company] = struct{}{}
+			entry.stop()
+			if entry.Item.SendAt != nil {
+				entry.Item.SendAt = nil
+				companies[entry.Item.Company] = true
 			}
 		}
 		e.saveOutboxLocked()
 		e.outbox.mu.Unlock()
 	}
 	if len(companies) == 0 {
-		e.Bus.Publish("outbox", map[string]string{"company": ""})
-	} else {
-		for company := range companies {
-			e.Bus.Publish("outbox", map[string]string{"company": company})
-		}
+		companies[""] = true
+	}
+	for company := range companies {
+		e.outboxChanged(company)
 	}
 	return OutboxSettingsView{Auto: auto, HoldSeconds: e.outboxHoldSeconds()}, nil
+}
+
+// takeOutbox stops the countdown of a draft, changes it and saves. A draft
+// being sent is not there any more.
+func (e *Engine) takeOutbox(id string, change func(*outboxEntry)) (*outboxEntry, error) {
+	e.outbox.mu.Lock()
+	defer e.outbox.mu.Unlock()
+	entry := e.outbox.items[id]
+	if entry == nil || entry.sending {
+		return nil, ErrOutboxNotFound
+	}
+	entry.stop()
+	change(entry)
+	e.saveOutboxLocked()
+	taken := *entry
+	return &taken, nil
 }
 
 // HoldOutbox stops the auto-send countdown for an item; it remains a draft until
 // explicitly sent or discarded.
 func (e *Engine) HoldOutbox(id string) (OutboxItem, error) {
-	e.outbox.mu.Lock()
-	entry := e.outbox.items[id]
-	if entry == nil || entry.sending {
-		e.outbox.mu.Unlock()
-		return OutboxItem{}, ErrOutboxNotFound
+	entry, err := e.takeOutbox(id, func(entry *outboxEntry) { entry.Item.SendAt = nil })
+	if err != nil {
+		return OutboxItem{}, err
 	}
-	if entry.timer != nil {
-		entry.timer.Stop()
-		entry.timer = nil
-	}
-	entry.item.SendAt = nil
-	out := cloneOutboxItem(entry.item)
-	company := entry.item.Company
-	e.saveOutboxLocked()
-	e.outbox.mu.Unlock()
-	e.Bus.Publish("outbox", map[string]string{"company": company})
-	return out, nil
+	e.outboxChanged(entry.Item.Company)
+	return entry.Item, nil
 }
 
 // DiscardOutbox drops a held draft without sending anything to the hub.
 func (e *Engine) DiscardOutbox(id string) error {
-	e.outbox.mu.Lock()
-	entry := e.outbox.items[id]
-	if entry == nil || entry.sending {
-		e.outbox.mu.Unlock()
-		return ErrOutboxNotFound
+	entry, err := e.takeOutbox(id, func(*outboxEntry) { delete(e.outbox.items, id) })
+	if err == nil {
+		e.outboxChanged(entry.Item.Company)
 	}
-	if entry.timer != nil {
-		entry.timer.Stop()
-		entry.timer = nil
-	}
-	company := entry.item.Company
-	delete(e.outbox.items, id)
-	e.saveOutboxLocked()
-	e.outbox.mu.Unlock()
-	e.Bus.Publish("outbox", map[string]string{"company": company})
-	return nil
+	return err
 }
 
 // SendOutbox flushes a held draft to the hub immediately, optionally replacing
 // its result text, and returns the hub's reply payload.
 func (e *Engine) SendOutbox(ctx context.Context, id string, editedResult *string) (json.RawMessage, error) {
-	e.outbox.mu.Lock()
-	entry := e.outbox.items[id]
-	if entry == nil || entry.sending {
-		e.outbox.mu.Unlock()
-		return nil, ErrOutboxNotFound
-	}
-	if entry.timer != nil {
-		entry.timer.Stop()
-		entry.timer = nil
-	}
-	entry.sending = true
-	if editedResult != nil {
-		entry.item.Result = *editedResult
-		if entry.call.Arguments == nil {
-			entry.call.Arguments = map[string]json.RawMessage{}
+	entry, err := e.takeOutbox(id, func(entry *outboxEntry) {
+		entry.sending = true
+		if editedResult != nil {
+			entry.Item.Result = *editedResult
+			args := map[string]json.RawMessage{}
+			maps.Copy(args, entry.Call.Arguments)
+			args["result"] = jsonString(*editedResult)
+			entry.Call.Arguments = args
 		}
-		if raw, err := json.Marshal(*editedResult); err == nil {
-			entry.call.Arguments["result"] = raw
-		}
-	}
-	e.saveOutboxLocked()
-	snapshot := outboxEntry{
-		item:    cloneOutboxItem(entry.item),
-		account: entry.account,
-		server:  entry.server,
-		call:    cloneCallParams(entry.call),
-	}
-	e.outbox.mu.Unlock()
-
-	reply, err := e.flushOutboxEntry(ctx, snapshot)
+	})
 	if err != nil {
-		// Keep the draft safely held so the user never loses their text on a
-		// transient hub failure.
-		e.outbox.mu.Lock()
-		if cur := e.outbox.items[id]; cur == entry {
-			cur.sending = false
-			cur.item.SendAt = nil
-		}
-		e.saveOutboxLocked()
-		e.outbox.mu.Unlock()
-		e.Bus.Publish("outbox", map[string]string{"company": snapshot.item.Company})
 		return nil, err
 	}
-
+	reply, err := e.flushOutboxEntry(ctx, entry)
 	e.outbox.mu.Lock()
-	delete(e.outbox.items, id)
+	if err == nil {
+		delete(e.outbox.items, id)
+	} else if held := e.outbox.items[id]; held != nil {
+		// Keep the draft safely held so the user never loses their text on a
+		// transient hub failure.
+		held.sending, held.Item.SendAt = false, nil
+	}
 	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
-	e.Bus.Publish("outbox", map[string]string{"company": snapshot.item.Company})
-	return reply, nil
+	e.outboxChanged(entry.Item.Company)
+	return reply, err
 }
 
 func (e *Engine) autoSendOutbox(id string) {
@@ -332,106 +291,55 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 	if !found {
 		return mcp.Reply{}, false
 	}
-	fromOwner := strings.TrimSpace(req.FromOwner)
-	if fromOwner == "" {
-		fromOwner = strings.TrimSpace(req.FromOwnerID)
-	}
+	owner := cmp.Or(strings.TrimSpace(req.FromOwner), strings.TrimSpace(req.FromOwnerID))
 	// Requests from yourself (your own account or your own agents) never enter
 	// the outbox.
-	if fromOwner == "" || fromOwner == myUser {
+	if owner == "" || owner == myUser {
 		return mcp.Reply{}, false
 	}
 
-	toName := strings.TrimSpace(req.FromOwnerName)
-	if toName == "" {
-		toName = fromOwner
-	}
-	canonicalReqID := req.ID
-	if canonicalReqID == "" {
-		canonicalReqID = reqID
-	}
-
 	now := e.opt.Now().UTC()
-	auto := e.outboxAutoEnabled()
-	hold := e.outboxHoldDuration()
-	var sendAt *time.Time
-	if auto {
-		t := now.Add(hold)
-		sendAt = &t
-	}
-
-	callCopy := cloneCallParams(p)
-	var item OutboxItem
+	auto, hold := e.outboxAutoEnabled(), e.outboxHoldDuration()
+	requestID := cmp.Or(req.ID, reqID)
 
 	e.outbox.mu.Lock()
-	if e.outbox.items == nil {
-		e.outbox.items = map[string]*outboxEntry{}
-	}
-	var existing *outboxEntry
+	var entry *outboxEntry
 	for _, cur := range e.outbox.items {
-		if !cur.sending && cur.account == lease.account && cur.item.Company == slug && cur.item.RequestID == canonicalReqID {
-			existing = cur
+		if !cur.sending && cur.Account == lease.account && cur.Item.Company == slug && cur.Item.RequestID == requestID {
+			entry = cur
 			break
 		}
 	}
-	if existing != nil {
-		if existing.timer != nil {
-			existing.timer.Stop()
-			existing.timer = nil
-		}
-		existing.item.Title = req.Title
-		existing.item.ToName = toName
-		existing.item.Status = status
-		existing.item.Result = result
-		existing.item.SendAt = sendAt
-		existing.account = lease.account
-		existing.call = callCopy
-		if auto {
-			id := existing.item.ID
-			existing.timer = e.outboxAfter(hold, id)
-		}
-		item = cloneOutboxItem(existing.item)
-	} else {
-		id := newOutboxID()
-		entry := &outboxEntry{
-			item: OutboxItem{
-				ID:        id,
-				Company:   slug,
-				RequestID: canonicalReqID,
-				Title:     req.Title,
-				ToName:    toName,
-				Status:    status,
-				Result:    result,
-				SendAt:    sendAt,
-				CreatedAt: now,
-			},
-			account: lease.account,
-			server:  lease.Company.Origin(),
-			call:    callCopy,
-		}
-		if auto {
-			entry.timer = e.outboxAfter(hold, id)
-		}
-		e.outbox.items[id] = entry
-		item = cloneOutboxItem(entry.item)
+	if entry == nil {
+		entry = &outboxEntry{Item: OutboxItem{ID: "out_" + randomHex(8), Company: slug, RequestID: requestID, CreatedAt: now}, Account: lease.account, Server: lease.Company.Origin()}
+		e.outbox.items[entry.Item.ID] = entry
 	}
+	entry.stop()
+	entry.Call = p
+	item := &entry.Item
+	item.Title, item.ToName, item.Status, item.Result, item.SendAt = req.Title, cmp.Or(strings.TrimSpace(req.FromOwnerName), owner), status, result, nil
+	if auto {
+		at := now.Add(hold)
+		item.SendAt = &at
+		e.countDown(entry, hold)
+	}
+	held := *item
 	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
+	e.outboxChanged(slug)
 
-	e.Bus.Publish("outbox", map[string]string{"company": slug})
-
-	owner := e.outboxOwnerLabel(lease.account)
+	person := e.outboxOwnerLabel(lease.account)
 	secs := e.outboxHoldSeconds()
-	msg := fmt.Sprintf("held: sends in %d s unless %s stops it", secs, owner)
+	msg := fmt.Sprintf("held: sends in %d s unless %s stops it", secs, person)
 	if !auto {
-		msg = fmt.Sprintf("held: waiting for %s to send (auto-reply is off)", owner)
+		msg = fmt.Sprintf("held: waiting for %s to send (auto-reply is off)", person)
 	}
 	structured := map[string]any{
 		"held":         true,
-		"outbox_id":    item.ID,
-		"request_id":   item.RequestID,
-		"status":       item.Status,
-		"send_at":      item.SendAt,
+		"outbox_id":    held.ID,
+		"request_id":   held.RequestID,
+		"status":       held.Status,
+		"send_at":      held.SendAt,
 		"hold_seconds": secs,
 	}
 	resBytes, _ := json.Marshal(map[string]any{
@@ -460,29 +368,9 @@ func parseOutboxCandidate(p mcp.CallParams) (reqID, status, result string, ok bo
 	return reqID, status, result, true
 }
 
-func jsonStringArg(args map[string]json.RawMessage, key string) string {
-	raw, ok := args[key]
-	if !ok || len(raw) == 0 {
-		return ""
-	}
-	var s string
-	if json.Unmarshal(raw, &s) != nil {
-		return ""
-	}
+func jsonStringArg(args map[string]json.RawMessage, key string) (s string) {
+	_ = json.Unmarshal(args[key], &s)
 	return s
-}
-
-func cloneCallParams(p mcp.CallParams) mcp.CallParams {
-	out := mcp.CallParams{Name: p.Name, Meta: append(json.RawMessage(nil), p.Meta...)}
-	if len(p.Arguments) > 0 {
-		out.Arguments = make(map[string]json.RawMessage, len(p.Arguments))
-		for k, v := range p.Arguments {
-			cp := make(json.RawMessage, len(v))
-			copy(cp, v)
-			out.Arguments[k] = cp
-		}
-	}
-	return out
 }
 
 func (e *Engine) deviceUser(account, slug string) string {
@@ -510,20 +398,8 @@ func (e *Engine) lookupOpenHubRequest(ctx context.Context, lease *HubProxy, id s
 	if apiBase == "" {
 		return hubInboxRequest{}, false
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/me/requests?box=inbox&status=open&limit=100", nil)
-	if err != nil {
-		return hubInboxRequest{}, false
-	}
-	resp, err := lease.Do(req)
-	if err != nil {
-		return hubInboxRequest{}, false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return hubInboxRequest{}, false
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
+	status, raw, err := lease.request(ctx, http.MethodGet, apiBase+"/me/requests?box=inbox&status=open&limit=100", nil)
+	if err != nil || status != http.StatusOK {
 		return hubInboxRequest{}, false
 	}
 	var doc struct {
@@ -538,6 +414,33 @@ func (e *Engine) lookupOpenHubRequest(ctx context.Context, lease *HubProxy, id s
 		}
 	}
 	return hubInboxRequest{}, false
+}
+
+// request sends JSON to the company's server as this device and reads the
+// answer, up to 1 MiB.
+func (p *HubProxy) request(ctx context.Context, method, address string, body any) (int, []byte, error) {
+	var in io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		in = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, address, in)
+	if err != nil {
+		return 0, nil, err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := p.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, raw, err
 }
 
 // OutboxHubError is a hub refusal of a held reply (MCP tool error or non-2xx
@@ -555,183 +458,105 @@ func (e *OutboxHubError) Error() string {
 	return "hub refused the reply: " + e.Code
 }
 
-// toolError extracts a hub tool failure from an MCP tools/call result.
-func toolError(raw json.RawMessage) *OutboxHubError {
-	var env struct {
-		IsError           bool            `json:"isError"`
-		StructuredContent json.RawMessage `json:"structuredContent"`
-		Content           []struct {
-			Text string `json:"text"`
-		} `json:"content"`
+// refusalIn reads the error of a hub's answer, or nil.
+func refusalIn(answer []byte) *OutboxHubError {
+	var doc struct {
+		Error json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(raw, &env) != nil {
+	if json.Unmarshal(answer, &doc) != nil || len(doc.Error) == 0 || string(doc.Error) == "null" {
 		return nil
 	}
-	parse := func(b []byte) *OutboxHubError {
-		var doc struct {
-			Error json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(b, &doc) != nil || len(doc.Error) == 0 || string(doc.Error) == "null" {
-			return nil
-		}
-		var detail struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			Detail  struct {
-				Allowed []string `json:"allowed"`
-			} `json:"detail"`
-		}
-		if json.Unmarshal(doc.Error, &detail) != nil {
-			var code string
-			_ = json.Unmarshal(doc.Error, &code)
-			return &OutboxHubError{Code: code}
-		}
-		return &OutboxHubError{Code: detail.Code, Message: detail.Message, Allowed: detail.Detail.Allowed}
+	var refused struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+		Detail  struct {
+			Allowed []string `json:"allowed"`
+		} `json:"detail"`
 	}
-	if len(env.StructuredContent) > 0 {
-		if he := parse(env.StructuredContent); he != nil {
-			return he
-		}
+	if json.Unmarshal(doc.Error, &refused) != nil {
+		var code string
+		_ = json.Unmarshal(doc.Error, &code)
+		return &OutboxHubError{Code: code}
 	}
-	for _, c := range env.Content {
-		if he := parse([]byte(c.Text)); he != nil {
-			return he
-		}
-	}
-	if env.IsError {
-		msg := ""
-		if len(env.Content) > 0 {
-			msg = env.Content[0].Text
-		}
-		return &OutboxHubError{Code: "tool_error", Message: msg}
-	}
-	return nil
+	return &OutboxHubError{Code: refused.Code, Message: refused.Message, Allowed: refused.Detail.Allowed}
 }
 
-func (e *Engine) flushOutboxEntry(ctx context.Context, entry outboxEntry) (json.RawMessage, error) {
+func (e *Engine) flushOutboxEntry(ctx context.Context, entry *outboxEntry) (json.RawMessage, error) {
 	// Prefer replaying the original MCP tool call while the originating agent
 	// session is still live so session provenance is preserved.
-	if lease, err := e.mcpLease(ctx, entry.item.Company, "tools/call", entry.call); err == nil {
+	lease, err := e.mcpLease(ctx, entry.Item.Company, "tools/call", entry.Call)
+	if err == nil {
 		defer lease.Close()
-		call := func(p mcp.CallParams) (json.RawMessage, error) {
-			reply, callErr := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", lease.callParams(p))
-			var status mcp.HubHTTPError
-			if errors.As(callErr, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
-				e.hubDenied(lease.account, entry.item.Company, lease.bearer)
-			}
-			if callErr != nil {
-				return nil, callErr
-			}
-			if len(reply.Error) > 0 {
-				return nil, fmt.Errorf("hub rpc error: %s", string(reply.Error))
-			}
-			if he := toolError(reply.Result); he != nil {
-				return nil, he
-			}
-			return unwrapMCPReply(reply.Result), nil
+		reply, err := e.callLeased(lease, "tools/call", entry.Call)
+		if err != nil {
+			return nil, err
 		}
-		return call(entry.call)
-	} else if !errors.Is(err, mcp.ErrSessionClosed) {
+		if len(reply.Error) > 0 {
+			return nil, fmt.Errorf("hub rpc error: %s", string(reply.Error))
+		}
+		payload, failed, _ := remote.ToolPayload(reply.Result)
+		if refused := refusalIn(payload); refused != nil {
+			return nil, refused
+		}
+		if failed {
+			return nil, &OutboxHubError{Code: "tool_error", Message: string(payload)}
+		}
+		if !json.Valid(payload) {
+			payload = reply.Result
+		}
+		return payload, nil
+	}
+	if !errors.Is(err, mcp.ErrSessionClosed) {
 		return nil, err
 	}
 
 	// If the local agent session already exited, send via the user's enrolled
 	// device on POST /me/requests/{id}/reply so auto-reply still succeeds.
-	lease, err := e.OpenHubProxy(ctx, entry.account, entry.item.Company)
+	lease, err = e.OpenHubProxy(ctx, entry.Account, entry.Item.Company)
 	if err != nil {
 		return nil, err
 	}
 	defer lease.Close()
-	if lease.Company.Origin() != entry.server {
-		return nil, fmt.Errorf("this answer is for %s of %s, not of %s", entry.item.Company, entry.server, lease.Company.Origin())
+	if lease.Company.Origin() != entry.Server {
+		return nil, fmt.Errorf("this answer is for %s of %s, not of %s", entry.Item.Company, entry.Server, lease.Company.Origin())
 	}
-	post := func(status, result string) (json.RawMessage, error) {
-		body := map[string]string{"status": status}
-		if result != "" {
-			body["result"] = result
-		}
-		payload, _ := json.Marshal(body)
-		dest := lease.Company.API() + "/me/requests/" + url.PathEscape(entry.item.RequestID) + "/reply"
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, dest, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := lease.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			if he := toolError(json.RawMessage(`{"content":[{"text":` + strconv.Quote(string(raw)) + `}]}`)); he != nil {
-				return nil, he
-			}
-			return nil, &OutboxHubError{Code: fmt.Sprintf("http_%d", resp.StatusCode), Message: strings.TrimSpace(string(raw))}
-		}
-		if len(raw) == 0 {
-			return json.RawMessage(`{"ok":true}`), nil
-		}
-		return json.RawMessage(raw), nil
+	body := map[string]string{"status": entry.Item.Status}
+	if entry.Item.Result != "" {
+		body["result"] = entry.Item.Result
 	}
-	return post(entry.item.Status, entry.item.Result)
-}
-
-func unwrapMCPReply(raw json.RawMessage) json.RawMessage {
-	var envelope struct {
-		StructuredContent json.RawMessage `json:"structuredContent"`
-		Content           []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
+	status, raw, err := lease.request(ctx, http.MethodPost, lease.Company.API()+"/me/requests/"+url.PathEscape(entry.Item.RequestID)+"/reply", body)
+	if err != nil {
+		return nil, err
 	}
-	if json.Unmarshal(raw, &envelope) == nil {
-		if len(envelope.StructuredContent) > 0 && string(envelope.StructuredContent) != "null" {
-			return envelope.StructuredContent
+	if status < 200 || status >= 300 {
+		if refused := refusalIn(raw); refused != nil {
+			return nil, refused
 		}
-		if len(envelope.Content) > 0 && json.Valid([]byte(envelope.Content[0].Text)) {
-			return json.RawMessage(envelope.Content[0].Text)
-		}
+		return nil, &OutboxHubError{Code: fmt.Sprintf("http_%d", status), Message: strings.TrimSpace(string(raw))}
 	}
-	if len(raw) > 0 {
-		return raw
+	if len(raw) == 0 {
+		return json.RawMessage(`{"ok":true}`), nil
 	}
-	return json.RawMessage(`{"ok":true}`)
+	return raw, nil
 }
 
 // stopOutboxTimers cancels pending auto-send timers during daemon shutdown.
 func (e *Engine) stopOutboxTimers() {
 	e.outbox.mu.Lock()
 	for _, entry := range e.outbox.items {
-		if entry.timer != nil {
-			entry.timer.Stop()
-			entry.timer = nil
-		}
+		entry.stop()
 	}
 	e.outbox.mu.Unlock()
-}
-
-// persistedOutboxEntry is one held draft on disk (outbox.json, mode 0600), so
-// held replies survive an mm restart or crash.
-type persistedOutboxEntry struct {
-	Item    OutboxItem     `json:"item"`
-	Account string         `json:"account"`
-	Server  string         `json:"server"`
-	Call    mcp.CallParams `json:"call"`
 }
 
 func (e *Engine) outboxFile() string { return filepath.Join(e.opt.Layout.State, "outbox.json") }
 
 // saveOutboxLocked writes the queue; e.outbox.mu must be held.
 func (e *Engine) saveOutboxLocked() {
-	items := make([]persistedOutboxEntry, 0, len(e.outbox.items))
-	for _, entry := range e.outbox.items {
-		items = append(items, persistedOutboxEntry{Item: entry.item, Account: entry.account, Server: entry.server, Call: entry.call})
+	items := []*outboxEntry{}
+	for _, id := range sortedKeys(e.outbox.items) {
+		items = append(items, e.outbox.items[id])
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Item.ID < items[j].Item.ID })
 	data, err := json.MarshalIndent(items, "", "  ")
 	if err == nil {
 		err = fsx.WriteFile(e.outboxFile(), data)
@@ -752,45 +577,37 @@ func (e *Engine) restoreOutbox() {
 		}
 		return
 	}
-	var items []persistedOutboxEntry
+	var items []*outboxEntry
 	if err := json.Unmarshal(data, &items); err != nil {
 		e.opt.Logf("mm: could not parse outbox: %v", err)
 		return
 	}
 	auto := e.outboxAutoEnabled()
 	now := e.opt.Now()
-	companies := map[string]struct{}{}
+	companies := map[string]bool{}
 	e.outbox.mu.Lock()
-	if e.outbox.items == nil {
-		e.outbox.items = map[string]*outboxEntry{}
-	}
-	for _, p := range items {
-		if p.Item.ID == "" || e.outbox.items[p.Item.ID] != nil {
+	for _, entry := range items {
+		if entry == nil || entry.Item.ID == "" || e.outbox.items[entry.Item.ID] != nil {
 			continue
 		}
-		if p.Server == "" { // written by mm 0.5.0
-			p.Server = e.companyServer(p.Account, p.Item.Company)
+		if entry.Server == "" { // written by mm 0.5.0
+			entry.Server = e.companyServer(entry.Account, entry.Item.Company)
 		}
-		entry := &outboxEntry{item: p.Item, account: p.Account, server: p.Server, call: p.Call}
 		if !auto {
-			entry.item.SendAt = nil
+			entry.Item.SendAt = nil
 		}
-		if entry.item.SendAt != nil {
-			wait := entry.item.SendAt.Sub(now)
-			if wait < outboxRestoreDelay {
-				wait = outboxRestoreDelay
-			}
-			t := now.Add(wait).UTC()
-			entry.item.SendAt = &t
-			id := entry.item.ID
-			entry.timer = e.outboxAfter(wait, id)
+		if entry.Item.SendAt != nil {
+			wait := max(entry.Item.SendAt.Sub(now), outboxRestoreDelay)
+			at := now.Add(wait).UTC()
+			entry.Item.SendAt = &at
+			e.countDown(entry, wait)
 		}
-		e.outbox.items[entry.item.ID] = entry
-		companies[entry.item.Company] = struct{}{}
+		e.outbox.items[entry.Item.ID] = entry
+		companies[entry.Item.Company] = true
 	}
 	e.saveOutboxLocked()
 	e.outbox.mu.Unlock()
 	for company := range companies {
-		e.Bus.Publish("outbox", map[string]string{"company": company})
+		e.outboxChanged(company)
 	}
 }

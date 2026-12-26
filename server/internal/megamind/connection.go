@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -38,8 +39,7 @@ const connectionFor = 100 * 365 * 24 * time.Hour // the server ends it
 
 func connectorLabel(client string) string {
 	const prefix, suffix = "OAuth connector: ", " (não verificado)"
-	name := []rune(client)
-	return prefix + string(name[:min(len(name), 80-len([]rune(prefix+suffix)))]) + suffix
+	return prefix + omniTruncateRunes(client, 80-utf8.RuneCountInString(prefix+suffix)) + suffix
 }
 
 // connected is the member behind conn and its device row, made on first use. A
@@ -85,30 +85,17 @@ func (c *Company) connected(conn Connection) (user, device *core.Record, f *omni
 
 func connectionRows(tx core.App, conn Connection, owner, hash string) (*core.Record, error) {
 	now := time.Now()
-	client, err := omniOperatorNew(tx, "mm_oauth_clients")
+	// The address is required; this company never redirects for it, and it is no
+	// audience of this company.
+	client, err := omniOAuthAddClient(tx, conn.ID, omniTruncateRunes(conn.Client, 60), []string{BaseURL(tx)}, false)
 	if err != nil {
 		return nil, err
 	}
-	name := []rune(conn.Client)
-	client.Set("client_id", conn.ID)
-	client.Set("client_name", string(name[:min(len(name), 60)]))
-	client.Set("redirect_uris", []string{BaseURL(tx)}) // required; this company never redirects for it
-	client.Set("registered_at", now)
-	client.Set("last_used_at", now)
-	if err := tx.Save(client); err != nil {
-		return nil, err
-	}
-	device, err := omniOperatorNew(tx, "mm_devices")
+	device, err := omniOAuthDevice(tx, client, owner, connectorLabel(conn.Client), BaseURL(tx), now)
 	if err != nil {
 		return nil, err
 	}
-	device.Set("owner", owner)
-	device.Set("label", connectorLabel(conn.Client))
 	device.Set("credential_hash", hash)
-	device.Set("source", "oauth")
-	device.Set("oauth_audience", BaseURL(tx)) // no address of this company
-	device.Set("oauth_client", client.Id)
-	device.Set("created_at", now)
 	device.Set("expires_at", now.Add(connectionFor))
 	if err := tx.Save(device); err != nil {
 		return nil, err
@@ -282,8 +269,7 @@ func (c Connection) label() string {
 		}
 		return r
 	}, c.Client)
-	runes := []rune(strings.Join(strings.Fields(name), " "))
-	return string(runes[:min(len(runes), 60)]) + " (personal agent)"
+	return omniTruncateRunes(strings.Join(strings.Fields(name), " "), 60) + " (personal agent)"
 }
 
 // Call runs a tool of the catalog and returns its answer for the model. A

@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -30,7 +31,7 @@ const (
 	teamMinUSD      = 0.05 // less than this buys no useful session
 	teamPromptMax   = 14 << 10
 	teamClosing     = 2 * time.Minute // for mm to close a cancelled run and say its cost
-	teamResultMax   = 8 << 10 // as any answer
+	teamResultMax   = 8 << 10         // as any answer
 )
 
 var gitCommit = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
@@ -180,7 +181,7 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	if runs >= teamRunsMax {
 		return teamEnd(tx, task, "", stateFailed, fmt.Sprintf("@%s worked on this in %d sessions and did not finish it.", t.Name, runs), now)
 	}
-	cmd, err := omniOperatorNew(tx, omniCommands)
+	cmd, err := newRecord(tx, omniCommands)
 	if err != nil {
 		return err
 	}
@@ -232,13 +233,14 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	if err := tx.Save(cmd); err != nil {
 		return err
 	}
+	was := boardState(task)
 	task.Set("state", stateInProgress)
 	task.Set("updated", now)
 	itemSetData(task, "runs", runs+1, "nudged", nil, "next_at", nil, "taken_by", t.Owner, "taken_name", "@"+t.Name, "taken_label", "@"+t.Name)
 	if err := tx.Save(task); err != nil {
 		return err
 	}
-	boardChanged(tx, task)
+	boardMoved(tx, task, was)
 	return nil
 }
 
@@ -262,7 +264,7 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 			fmt.Fprintf(&b, "<%s>\n%s\n</%s>\n\n", name, text, name)
 		}
 	}
-	from := omniOr(itemDataString(task, "from_name"), "the schedule")
+	from := cmp.Or(itemDataString(task, "from_name"), "the schedule")
 	if by := itemDataString(task, "by_team"); by != "" {
 		from = "@" + by
 	}
@@ -275,8 +277,16 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	}
 	fmt.Fprintf(&b, "You are the team @%s of %s. A message woke you.\n\n", t.Name, Name(app))
 	section("job", t.Job)
-	section("memory", omniOr(t.Memory, "Empty: this is your first task."))
-	others, err := teamsBrief(app, t.Name, "", t.Project)
+	section("memory", cmp.Or(t.Memory, "Empty: this is your first task."))
+	owner, err := boardPrivateOwner(app, t.Project)
+	if err != nil {
+		return "", err
+	}
+	sight := teamSight{app: app, team: true}
+	if owner != "" {
+		sight.viewer, sight.private = owner, t.Project
+	}
+	others, err := teamsBrief(app, t.Name, sight)
 	if err != nil {
 		return "", err
 	}
@@ -302,27 +312,39 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	return b.String(), nil
 }
 
-// teamViewer is whose eyes a session reads the board with. A team's session has
-// its owner's credential but reads as the company does: what it writes goes to
-// everybody. Only a team of a private project, whose posts stay in it (private),
-// sees what its owner sees.
-func teamViewer(app core.App, session, user string) (viewer, private string, err error) {
+// teamSight is what a session may read of the board, and the private project
+// it works in. A team's session has its owner's credential but reads as the
+// whole company does: what it writes goes to everybody. In a private project it
+// sees that one too, and no other of its owner's; what it writes stays there.
+type teamSight struct {
+	app     core.App
+	viewer  string // for the reads by person
+	private string
+	team    bool
+}
+
+func teamSees(app core.App, session, user string) (teamSight, error) {
 	run, err := teamRunOf(app, session)
 	if err != nil || run == nil {
-		return user, "", err
+		return teamSight{app: app, viewer: user}, err
 	}
 	owner, err := boardPrivateOwner(app, run.GetString("project"))
 	if err != nil || owner == "" {
-		return "", "", err
+		return teamSight{app: app, team: true}, err
 	}
-	return user, run.GetString("project"), nil
+	return teamSight{app: app, viewer: user, private: run.GetString("project"), team: true}, nil
+}
+
+func (t teamSight) sees(project string) bool {
+	owner, err := boardPrivateOwner(t.app, project)
+	return err == nil && (owner == "" || owner == t.viewer && (!t.team || project == t.private))
 }
 
 // teamsBrief is a line for each team that is on and seen, but the one named except.
-func teamsBrief(app core.App, except, viewer, project string) (out []string, err error) {
-	teams, err := teamsSeen(app, viewer, project)
+func teamsBrief(app core.App, except string, sight teamSight) (out []string, err error) {
+	teams, err := teamsAll(app)
 	for _, t := range teams {
-		if t.Enabled && t.Name != except {
+		if t.Enabled && t.Name != except && sight.sees(t.Project) {
 			out = append(out, fmt.Sprintf("@%s: %s", t.Name, omniV8Trunc(strings.Join(strings.Fields(t.Job), " "), 160)))
 		}
 	}
@@ -439,7 +461,7 @@ func teamRunOver(tx core.App, r *core.Record, in teamRunIn, now time.Time) (any,
 			return nil, f
 		}
 	}
-	return &omniFailure{Code: "conflict", Message: "This run already ended."}, nil
+	return nil, &omniFailure{Code: "conflict", Message: "This run already ended.", commit: true}
 }
 
 func teamRunReport(tx core.App, r *core.Record, in teamRunIn, now time.Time) *omniFailure {
@@ -501,7 +523,7 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 	if err != nil || t == nil {
 		return err
 	}
-	by, text, session := itemDataString(r, "ended_by"), omniOr(r.GetString("result"), itemDataString(r, "reason")), r.GetString("to_session")
+	by, text, session := itemDataString(r, "ended_by"), cmp.Or(r.GetString("result"), itemDataString(r, "reason")), r.GetString("to_session")
 	reported := by == endedReported
 	if commit := itemDataString(r, "commit"); commit != "" && kind == runWork {
 		itemSetData(task, "commit", commit, "branch", itemDataString(r, "branch"))
@@ -522,13 +544,13 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			// Its end would cancel them. It is woken when they are answered.
 			itemSetData(task, "last", "It reported while something it had asked for was still open, so the report was not used: "+omniV8Trunc(text, 1500))
 		case kind == runWork:
-			itemSetData(task, "report", text, "author", omniOr(itemDataString(r, "ran"), itemDataString(r, "model")))
+			itemSetData(task, "report", text, "author", cmp.Or(itemDataString(r, "ran"), itemDataString(r, "model")))
 			if t.Reviewer == "" {
 				return teamEnd(tx, task, session, stateDone, teamResult(tx, task, ""), now)
 			}
 			itemSetData(task, "review", true)
 		case done:
-			reviewer := omniOr(itemDataString(r, "ran"), itemDataString(r, "model"))
+			reviewer := cmp.Or(itemDataString(r, "ran"), itemDataString(r, "model"))
 			if teamSameModel(reviewer, itemDataString(task, "author")) {
 				return teamEnd(tx, task, session, stateFailed, "The review ran on the same model as the work, so it does not count.\n\n"+itemDataString(task, "report"), now)
 			}
@@ -768,7 +790,7 @@ func teamGive(tx core.App, r *core.Record, name string, who boardAuthor) *omniFa
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
-	if owner != "" && (owner != who.user.Id || run != nil && run.GetString("project") != t.Project) {
+	if owner != "" && (owner != who.user.Id || run != nil && run.GetString("project") != t.Project) { // out of a private one: boardSubmit
 		return omniLookupMiss(tx, "team", name)
 	}
 	if run == nil {

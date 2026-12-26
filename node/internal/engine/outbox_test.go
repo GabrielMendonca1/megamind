@@ -17,15 +17,13 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	opt := Options{Layout: layout, Hostname: "test-host", Logf: t.Logf, Now: func() time.Time { return now }}
 	e, err := New(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	past := now.Add(-time.Minute)
 	call := mcp.CallParams{Name: "reply", Arguments: map[string]json.RawMessage{"id": json.RawMessage(`"req_1"`), "status": json.RawMessage(`"done"`), "result": json.RawMessage(`"ok"`)}}
 	e.outbox.items = map[string]*outboxEntry{
-		"out_due":  {item: OutboxItem{ID: "out_due", Company: "omni", RequestID: "req_1", Status: "done", Result: "ok", SendAt: &past, CreatedAt: past}, account: "acc_1", call: call},
-		"out_held": {item: OutboxItem{ID: "out_held", Company: "arca", RequestID: "req_2", Status: "failed", Result: "no", CreatedAt: past}, account: "acc_1", call: call},
-		"out_gone": {item: OutboxItem{ID: "out_gone", Company: "arca", RequestID: "req_3", Status: "done", Result: "x", CreatedAt: past}, account: "acc_1", call: call},
+		"out_due":  {Item: OutboxItem{ID: "out_due", Company: "omni", RequestID: "req_1", Status: "done", Result: "ok", SendAt: &past, CreatedAt: past}, Account: "acc_1", Call: call},
+		"out_held": {Item: OutboxItem{ID: "out_held", Company: "arca", RequestID: "req_2", Status: "failed", Result: "no", CreatedAt: past}, Account: "acc_1", Call: call},
+		"out_gone": {Item: OutboxItem{ID: "out_gone", Company: "arca", RequestID: "req_3", Status: "done", Result: "x", CreatedAt: past}, Account: "acc_1", Call: call},
 	}
 	e.outbox.mu.Lock()
 	e.saveOutboxLocked()
@@ -36,9 +34,7 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 	if got := e.outboxFor("acc_1"); len(got.Items) != 3 {
 		t.Fatal("missing own drafts")
 	}
-	if err := e.DiscardOutbox("out_gone"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, e.DiscardOutbox("out_gone"))
 	info, err := os.Stat(filepath.Join(layout.State, "outbox.json"))
 	// Windows has no Unix permission bits; fsx applies its own ACL there.
 	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
@@ -46,9 +42,7 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 	}
 
 	restarted, err := New(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	restarted.restoreOutbox()
 	defer restarted.stopOutboxTimers()
 	v := restarted.Outbox()
@@ -67,7 +61,7 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("held draft must stay held: %+v", held)
 	}
 	restarted.outbox.mu.Lock()
-	args := restarted.outbox.items["out_due"].call.Arguments
+	args := restarted.outbox.items["out_due"].Call.Arguments
 	restarted.outbox.mu.Unlock()
 	if string(args["id"]) != `"req_1"` {
 		t.Fatalf("call not restored: %s", args)
@@ -78,9 +72,7 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	again, err := New(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	again.restoreOutbox()
 	defer again.stopOutboxTimers()
 	for _, it := range again.Outbox().Items {

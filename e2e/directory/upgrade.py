@@ -146,6 +146,10 @@ class Upgrade(acc.Team):
             h.server_env = {k: v for k, v in self.server_env.items() if not k.endswith('_PUBLIC_URL')} | {
                 'MEGAMIND_URL': h.site, 'MEGAMIND_LISTEN': addr, 'MEGAMIND_DATA': str(h.data)}
             h.start_server()
+            with contextlib.closing(sqlite3.connect(h.data / 'companies' / slug / 'data.db')) as db:
+                ran = {name[:4] for name, in db.execute('SELECT file FROM _migrations')}
+                require({'0002', '0003', '0004'} <= ran, f'{slug} is not a company from before the baseline: {ran}')
+                require(db.execute("SELECT 1 FROM sqlite_master WHERE name = 'teams'").fetchone(), f'{slug} has no teams table')
         self.end('site-tls')
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(self.cert, self.key)

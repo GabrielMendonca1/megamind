@@ -61,17 +61,20 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 	if boardAddress(omniArgString(args, "to")) {
 		return boardSendRoute(e, user, device, []byte(raw), attachments)
 	}
-	if args["v7"] == nil && args["body"] == "" {
-		names := make([]string, 0, len(attachments))
-		for _, file := range attachments {
-			names = append(names, file.name)
-		}
-		args["body"] = omniChatPlaceholderBody(names)
+	if args["body"] == "" {
+		args["body"] = omniChatPlaceholderBody(omniChatAttachmentNames(attachments))
 	}
-	if !omniValidateArgs("send", args) {
+	if omniCheckArgs("send", omniSendArgs, args) != nil {
 		return omniError(e, "invalid_request")
 	}
-	out, f := deviceWork(omniScope{app: e.App, user: user, device: device}, func(work omniScope) (any, *omniFailure) { return omniToolSendFiles(work, args, attachments) })
+	out, f := deviceWork(omniScope{app: e.App, user: user, device: device}, func(work omniScope) (_ any, f *omniFailure) {
+		in := sendInputOf(args)
+		in.files = attachments
+		if in.from, f = omniSession(work, omniArgString(args, "session_id")); f != nil {
+			return nil, f
+		}
+		return omniSend(work, in, nil)
+	})
 	if f != nil {
 		return omniWriteError(e, f)
 	}

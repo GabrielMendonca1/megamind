@@ -30,9 +30,7 @@ func TestLocalMessagesToEndedSessionOfAnotherAccount(t *testing.T) {
 		URL string `json:"authorize_url"`
 	}
 	sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": false}, &login)
-	if err := hub.Authorize(other, login.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, hub.Authorize(other, login.URL))
 	deadline := time.Now().Add(15 * time.Second) // slow Windows runners (CI 47660710065)
 	for {
 		var st struct {

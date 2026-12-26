@@ -123,7 +123,7 @@ func (h *Headless) start(l Launch, startupTimeout time.Duration) (string, error)
 	cmd := exec.Command(self, "agent-host")
 	cmd.Stdin = bytes.NewReader(data)
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	detach(cmd)
+	Detach(cmd)
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}

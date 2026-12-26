@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -44,17 +45,14 @@ type sessionCompanyBlock struct {
 func (e *Engine) sessionRouting(cwd string) (account, company, project string, snapshot []sessionCompanyMap) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	account = e.st.Active
-	a := e.st.Accounts[account]
+	account, a := e.st.active()
 	if a == nil || !a.SignedIn {
 		return
 	}
 	for _, c := range a.Companies {
-		m := sessionCompanyMap{slug: c.Slug, name: c.DisplayName(), folders: map[string]string{}}
+		m := sessionCompanyMap{slug: c.Slug, name: c.DisplayName()}
 		if p := a.Prefs[c.Slug]; p != nil {
-			for id, folder := range p.Projects {
-				m.folders[id] = folder
-			}
+			m.folders = maps.Clone(p.Projects)
 		}
 		snapshot = append(snapshot, m)
 	}
@@ -66,21 +64,14 @@ func (e *Engine) sessionRouting(cwd string) (account, company, project string, s
 	for _, m := range snapshot {
 		for _, id := range sortedKeys(m.folders) {
 			folder := m.folders[id]
-			if len(folder) > len(best) && pathWithin(folder, cwd) {
+			if len(folder) > len(best) && within(cwd, folder) {
 				best, company, project = folder, m.slug, id
 			}
 		}
 	}
 	return
 }
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 
 func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, slug string) sessionCompanyBlock {
 	lease, err := e.OpenHubProxy(ctx, s.account, slug)
@@ -89,17 +80,16 @@ func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, 
 	}
 	defer lease.Close()
 	ctx = lease.ctx
-	cred := lease.credential()
-	account, bearer := cred.account, cred.bearer
-	key := sessionCompanyKey{account, slug, cred.company.API()}
+	company, bearer := lease.Company, lease.bearer
+	key := sessionCompanyKey{lease.account, slug, company.API()}
 	var ops remote.OpsView
 	var opsErr error
 	var waiting sync.WaitGroup
-	waiting.Go(func() { ops, opsErr = e.hub.Ops(ctx, cred.company, bearer) })
-	catalog, catErr := e.hub.Projects(ctx, cred.company, bearer)
+	waiting.Go(func() { ops, opsErr = e.hub.Ops(ctx, company, bearer) })
+	catalog, catErr := e.hub.Projects(ctx, company, bearer)
 	waiting.Wait()
 	if remote.Denied(catErr) {
-		e.hubDenied(account, slug, bearer)
+		e.hubDenied(lease.account, slug, bearer)
 		return sessionCompanyBlock{}
 	}
 	e.sessions.mu.Lock()
@@ -111,9 +101,6 @@ func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, 
 	if opsErr == nil || remote.HTTPStatus(opsErr) == 404 || remote.HTTPStatus(opsErr) == 501 || remote.Denied(opsErr) {
 		block.ops = ops
 	}
-	if e.sessions.company == nil {
-		e.sessions.company = map[sessionCompanyKey]sessionCompanyBlock{}
-	}
 	e.sessions.company[key] = block
 	return block
 }
@@ -122,9 +109,6 @@ func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, 
 func (e *Engine) rememberOnboardMissing(account string, companies []OnboardCompany) {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if e.sessions.onboardMissing == nil {
-		e.sessions.onboardMissing = make(map[string]map[string]map[string]bool)
-	}
 	if e.sessions.onboardMissing[account] == nil {
 		e.sessions.onboardMissing[account] = make(map[string]map[string]bool)
 	}
@@ -171,11 +155,11 @@ func (e *Engine) buildStaticContext(ctx context.Context, s *localSessionState, s
 	if s.in.Command != "" {
 		fmt.Fprintf(&b, "Open command: %s\n", s.in.Command)
 	}
-	var maps, rules strings.Builder
+	var folders, rules strings.Builder
 	for i, m := range snapshot {
-		fmt.Fprintf(&maps, "%s:\n", m.slug)
+		fmt.Fprintf(&folders, "%s:\n", m.slug)
 		if m.slug == "lumen" {
-			fmt.Fprintf(&maps, "  Display name: %s\n", m.name)
+			fmt.Fprintf(&folders, "  Display name: %s\n", m.name)
 		}
 		block := blocks[i]
 		projects := map[string]string{}
@@ -185,11 +169,9 @@ func (e *Engine) buildStaticContext(ctx context.Context, s *localSessionState, s
 				projects[p.ID] = "(not cloned)"
 			}
 		}
-		for id, folder := range m.folders {
-			projects[id] = folder
-		}
+		maps.Copy(projects, m.folders)
 		for _, id := range sortedKeys(projects) {
-			fmt.Fprintf(&maps, "  %s → %s\n", id, projects[id])
+			fmt.Fprintf(&folders, "  %s → %s\n", id, projects[id])
 		}
 		if m.slug != s.company {
 			continue
@@ -207,7 +189,7 @@ func (e *Engine) buildStaticContext(ctx context.Context, s *localSessionState, s
 			fmt.Fprintf(&rules, "Company rules:\n%s\n", manual)
 		}
 	}
-	b.WriteString(clipChars(maps.String(), max(0, 5800-utf8.RuneCountInString(b.String())-utf8.RuneCountInString(rules.String()))))
+	b.WriteString(clipChars(folders.String(), max(0, 5800-utf8.RuneCountInString(b.String())-utf8.RuneCountInString(rules.String()))))
 	b.WriteString(rules.String())
 	return contextText(strings.TrimSpace(b.String()))
 }
@@ -231,7 +213,7 @@ func (e *Engine) SessionStatic(ctx context.Context, id string) (ContextText, err
 	if err != nil {
 		return ContextText{}, err
 	}
-	return s.opened.Context.Static, nil
+	return s.static, nil
 }
 
 type sessionGit struct {
@@ -286,7 +268,7 @@ func (e *Engine) readSessionGit(ctx context.Context, cwd string) sessionGit {
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	var g sessionGit
-	if pathWithin(e.teamsDir(), cwd) {
+	if within(cwd, e.teamsDir()) {
 		return g // a team writes the settings of its copy, and git status runs them
 	}
 	root, common, ok := lookupGitRoot(ctx, cwd)
@@ -335,21 +317,15 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 		return ContextText{}, false, ErrSessionNotFound
 	}
 	// Keep git state for local listings and collision matching (mirror uses its own refresh).
-	s.view.Branch = git.branch
+	s.branch = git.branch
 	localIDs := map[string]bool{}
-	for _, sid := range sortedKeys(e.sessions.all) {
-		other := e.sessions.all[sid]
-		select {
-		case <-other.ready:
-		default:
-			continue
-		}
-		localIDs[sid] = true
-		if sid == id {
+	for _, other := range e.readyLocked() {
+		localIDs[other.in.ID] = true
+		if other == s {
 			continue
 		}
 		if samePath(git.common, other.git.common) || samePath(git.root, other.git.root) || samePath(s.in.Cwd, other.in.Cwd) {
-			alerts = append(alerts, collision(other.view.Label, other.view.Note, other.view.Branch, other.view.Busy))
+			alerts = append(alerts, collision(other.label, other.note, other.branch, other.busy))
 		}
 	}
 	for _, item := range s.inbox {
@@ -449,14 +425,13 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		return
 	}
 	defer lease.Close()
-	cred := lease.credential()
 	ctx, cancel := context.WithTimeout(lease.ctx, 1200*time.Millisecond)
 	defer cancel()
 	var wg sync.WaitGroup
 	call := func(name string, args map[string]any) map[string]any {
-		data, err := e.hub.CallToolAs(ctx, cred.company, cred.bearer, s.in.ID, name, args)
+		data, err := e.hub.CallToolAs(ctx, lease.Company, lease.bearer, s.in.ID, name, args)
 		if remote.Denied(err) {
-			e.hubDenied(s.account, s.company, cred.bearer)
+			e.hubDenied(s.account, s.company, lease.bearer)
 		}
 		return data
 	}
@@ -471,10 +446,10 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 			out.openTasks = int(n)
 		}
 		for _, item := range objects(inbox["asks_for_me"]) {
-			if p := stringField(item, "project"); p != "" && p != s.project {
+			if p := str(item["project"]); p != "" && p != s.project {
 				continue
 			}
-			if title := oneLine(stringField(item, "title"), 60); title != "" {
+			if title := oneLine(str(item["title"]), 60); title != "" {
 				out.titles = append(out.titles, title)
 			}
 		}
@@ -483,7 +458,7 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		data := call("get_status", map[string]any{"scope": "project", "project": s.project})
 		seen := map[string]bool{}
 		for _, item := range objects(data["board"]) {
-			task := oneLine(stringField(item, "task"), 60)
+			task := oneLine(str(item["task"]), 60)
 			if task == "" {
 				continue
 			}
@@ -491,7 +466,7 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 				continue
 			}
 			seen[task] = true
-			if stringField(item, "kind") != "done" {
+			if str(item["kind"]) != "done" {
 				out.board = append(out.board, task)
 			}
 			if len(out.board) == 3 {
@@ -503,11 +478,11 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		data := call("list_sessions", map[string]any{"project": s.project})
 		for _, person := range objects(data["people"]) {
 			for _, item := range objects(person["sessions"]) {
-				id, status := stringField(item, "session_id"), stringField(item, "status")
+				id, status := str(item["session_id"]), str(item["status"])
 				if id == "" || id == s.in.ID || (status != "working" && status != "active" && status != "idle") {
 					continue
 				}
-				out.peers = append(out.peers, deltaPeer{id, stringField(item, "label"), stringField(item, "note"), stringField(item, "branch"), status})
+				out.peers = append(out.peers, deltaPeer{id, str(item["label"]), str(item["note"]), str(item["branch"]), status})
 			}
 		}
 		sort.Slice(out.peers, func(i, j int) bool { return out.peers[i].id < out.peers[j].id })
@@ -524,43 +499,4 @@ func objects(value any) []map[string]any {
 		}
 	}
 	return out
-}
-func stringField(m map[string]any, key string) string { s, _ := m[key].(string); return s }
-
-type sessionLaunch struct {
-	account, company, cwd, origin, text string
-	until                               time.Time
-}
-
-func (e *Engine) rememberSessionLaunch(account, company, id string, open OpenArgs, until time.Time) {
-	if open.OriginSession == "" {
-		return
-	}
-	text := strings.TrimSpace(open.Title + "\n" + open.Skill + "\n" + open.Prompt)
-	if text == "" || localSecret(text) {
-		return
-	}
-	e.sessions.mu.Lock()
-	defer e.sessions.mu.Unlock()
-	if e.sessions.launches == nil {
-		e.sessions.launches = make(map[string]sessionLaunch)
-	}
-	for k, l := range e.sessions.launches {
-		if !l.until.After(e.opt.Now()) {
-			delete(e.sessions.launches, k)
-		}
-	}
-	if len(e.sessions.launches) < 256 {
-		e.sessions.launches[id] = sessionLaunch{account, company, open.Cwd, open.OriginSession, oneLine(text, 190), until}
-	}
-}
-func (e *Engine) takeSessionLaunch(s *localSessionState) string {
-	e.sessions.mu.Lock()
-	defer e.sessions.mu.Unlock()
-	l, ok := e.sessions.launches[s.in.Command]
-	if !ok || !l.until.After(e.opt.Now()) || l.account != s.account || l.company != s.company || l.origin != s.in.Origin || !samePath(l.cwd, s.in.Cwd) {
-		return ""
-	}
-	delete(e.sessions.launches, s.in.Command)
-	return l.text
 }

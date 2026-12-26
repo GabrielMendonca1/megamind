@@ -440,6 +440,45 @@ func TestTeamsPrivateProject(t *testing.T) {
 	require.Contains(t, mustJSON(t, c.tool(t, c.credential, "read_board", map[string]any{"session_id": secret})), "private note")
 	c.tool(t, c.credential, "send_message", map[string]any{"session_id": secret, "to": "board", "body": "what I learned"})
 	require.Equal(t, "mainframe", c.text("SELECT project FROM items WHERE body = 'what I learned'"))
+
+	// What it writes stays in its project, and it sees no other of its owner's.
+	c.private("pi")
+	for project, body := range map[string]string{"": "open note", "pi": "other note"} {
+		require.Equal(t, 200, c.request("POST", "/api/omni/send", c.credential, map[string]any{"to": "board", "body": body, "project": project}).Code)
+	}
+	board := mustJSON(t, c.tool(t, c.credential, "read_board", map[string]any{"session_id": secret}))
+	require.Contains(t, board, "open note")
+	require.NotContains(t, board, "other note")
+	require.True(t, c.refused(secret, "read_board", map[string]any{"project": "pi"}))
+	require.True(t, c.refused(secret, "read_board", map[string]any{"id": c.text("SELECT id FROM items WHERE body = 'other note'")}))
+	require.True(t, c.refused(secret, "send_message", map[string]any{"to": "board", "reply_to": c.text("SELECT id FROM items WHERE body = 'open note'"), "body": "leak"}))
+	require.True(t, c.refused(secret, "send_message", map[string]any{"to": "board", "project": "pi", "body": "leak"}))
+	require.True(t, c.refused(secret, "delegate_task", map[string]any{"to": "@lead", "title": "Tell", "body": "leak"}))
+	require.Equal(t, "0", c.text("SELECT count(*) FROM items WHERE body LIKE '%leak%'"))
+}
+
+// A private team is its owner's to change, and its open tasks do not follow it
+// to another project.
+func TestTeamsPrivateProjectChange(t *testing.T) {
+	c := newTeamCase(t)
+	c.private("mainframe")
+	c.team("secret")
+	task := c.message("secret", "Private work")
+	form := c.lead()
+	form.Del("new")
+	form.Set("name", "secret")
+	form.Set("project", "")
+	require.Contains(t, c.page(c.token, form).Body.String(), "open tasks end or are cancelled")
+	require.Equal(t, "mainframe", c.text("SELECT project FROM teams"))
+	setMember(t, c.omniTestAPI, c.user, "owner", true)
+	bob, token, _ := omniChatPartner(t, c.omniTestAPI, "bob@example.com", "bob", "Bob laptop")
+	setMember(t, c.omniTestAPI, bob, "owner", true)
+	c.page(token, form)
+	c.page(token, url.Values{"action": {"remove"}, "name": {"secret"}})
+	require.Equal(t, "mainframe", c.text("SELECT project FROM teams"))
+	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
+	c.submit(t, form)
+	require.Equal(t, "", c.text("SELECT project FROM teams"))
 }
 
 // Stop also holds back what was approved and has not begun.

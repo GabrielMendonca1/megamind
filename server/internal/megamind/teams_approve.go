@@ -169,7 +169,7 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	if want := itemDataString(r, "digest"); digest != want || want != approvalDigest(Tenant(tx), r.GetString("project"), t.Device, commit, command) {
 		return &omniFailure{Code: "conflict", Message: "This is not the version you saw. Look at it again."}
 	}
-	cmd, err := omniOperatorNew(tx, omniCommands)
+	cmd, err := newRecord(tx, omniCommands)
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}

@@ -36,7 +36,7 @@ type teamView struct {
 // teamViews are the teams viewer may know of: one of a private project is seen
 // by its owner.
 func teamViews(app core.App, viewer string, now time.Time) ([]teamView, error) {
-	teams, err := teamsSeen(app, viewer, "")
+	teams, err := teamsSeen(app, viewer)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +95,7 @@ func teamsStopRoute(e *core.RequestEvent) error {
 		return err
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(http.StatusOK, map[string]any{"stopped": stopped})
 }
@@ -111,21 +111,8 @@ func teamDeviceWrite(e *core.RequestEvent, in any, write func(tx core.App, devic
 	if d.Decode(in) != nil || d.Decode(new(any)) != io.EOF {
 		return omniError(e, "invalid_request")
 	}
-	var out any
-	err := e.App.RunInTransaction(func(tx core.App) error {
-		f := checkDeviceWrite(tx, user, device)
-		if f == nil {
-			out, f = write(tx, device)
-		}
-		if f != nil {
-			return f
-		}
-		return nil
-	})
-	if err != nil {
-		return companyWriteFailure(e, err)
-	}
-	if f, ok := out.(*omniFailure); ok { // refused, and something was still written
+	out, f := deviceWork(omniScope{app: e.App, user: user, device: device}, func(s omniScope) (any, *omniFailure) { return write(s.app, device) })
+	if f != nil {
 		return omniWriteError(e, f)
 	}
 	if out == nil {

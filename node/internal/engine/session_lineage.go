@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -56,12 +57,50 @@ type ClosedSession struct {
 	Resume   []string  `json:"resume"`
 }
 
+// launched is what mm keeps of an Agent it starts, by command id, until the
+// Agent's session opens and takes it.
+type launched struct {
+	at      time.Time
+	handoff *sessionHandoff
+	task    *pendingTask
+	// terminal is the Desk terminal the Agent runs in.
+	terminal string
+}
+
+// sessionHandoff is one line about what the opener asked, for the session's
+// context.
+type sessionHandoff struct {
+	account, company, cwd, origin, text string
+	until                               time.Time
+}
+
 type pendingTask struct {
 	account, company, origin, text, title string
 	ownerInput                            bool
 	ownerName                             string
 	id                                    string // of a tracked task (session_results.go)
 	until                                 time.Time
+}
+
+// launchedLocked is the entry of a command, made now if needed: the oldest one
+// leaves a full store. Store lock held.
+func (e *Engine) launchedLocked(command string) *launched {
+	store := e.sessions.launched
+	if l := store[command]; l != nil {
+		return l
+	}
+	if len(store) >= maxLocalSessions {
+		oldest := ""
+		for id, l := range store {
+			if oldest == "" || l.at.Before(store[oldest].at) {
+				oldest = id
+			}
+		}
+		delete(store, oldest)
+	}
+	l := &launched{at: e.opt.Now()}
+	store[command] = l
+	return l
 }
 
 func (e *Engine) childIdleClose() time.Duration {
@@ -116,7 +155,7 @@ func (s *localSessionState) openedBy() string {
 // activity is working, idle or done (a task session that worked and stopped).
 func (s *localSessionState) activity() string {
 	switch {
-	case s.view.Busy:
+	case s.busy:
 		return "working"
 	case (s.isChild() || s.shellChild()) && s.everBusy:
 		return "done"
@@ -124,25 +163,21 @@ func (s *localSessionState) activity() string {
 	return "idle"
 }
 
-// The caller holds the store lock.
-func (e *Engine) refreshLineageLocked(s *localSessionState) {
-	v := &s.view
-	v.Origin, v.Command, v.OpenedBy = s.in.Origin, s.in.Command, s.openedBy()
-	if s.shellChild() {
-		v.Origin = s.opener.origin
-	}
-	v.Terminal = s.terminal
+// viewLocked is the session as mm lists it. Store lock held.
+func (e *Engine) viewLocked(s *localSessionState) LocalSession {
+	v := LocalSession{ID: s.in.ID, Harness: s.in.Harness, Label: s.label, Cwd: s.in.Cwd, Project: s.project, Branch: s.branch,
+		Busy: s.busy, State: "idle", Note: s.note, LastSeen: s.lastSeen.UTC(),
+		Origin: s.originSession(), Command: s.in.Command, OpenedBy: s.openedBy(), Visibility: VisibilityOther, Terminal: s.terminal,
+		Activity: s.activity(), Kept: s.kept}
 	switch {
 	case s.terminal != "":
 		v.Visibility = VisibilityDesk
 	case s.background:
 		v.Visibility = VisibilityBackground
-	default:
-		v.Visibility = VisibilityOther
 	}
-	v.Activity = s.activity()
-	v.IdleSince, v.AutoCloseAt, v.Kept = nil, nil, s.kept
-	if !s.view.Busy && !s.idleSince.IsZero() {
+	if s.busy {
+		v.State = "busy"
+	} else if !s.idleSince.IsZero() {
 		idle := s.idleSince.UTC()
 		v.IdleSince = &idle
 		if at, ok := e.autoCloseAt(s); ok {
@@ -150,35 +185,38 @@ func (e *Engine) refreshLineageLocked(s *localSessionState) {
 			v.AutoCloseAt = &at
 		}
 	}
+	return v
+}
+
+// originSession is the session that opened s, when known. Store lock held.
+func (s *localSessionState) originSession() string {
+	if s.shellChild() {
+		return s.opener.origin
+	}
+	return s.in.Origin
 }
 
 // autoCloseAt is when mm closes s on its own, if ever. Store lock held.
-func (e *Engine) autoCloseAt(s *localSessionState) (time.Time, bool) {
-	if s.shellChild() {
+func (e *Engine) autoCloseAt(s *localSessionState) (at time.Time, ok bool) {
+	idle := e.childIdleClose()
+	switch {
+	case s.busy || s.kept || s.closing || s.idleSince.IsZero():
+	case s.shellChild():
 		// Only Pi reports when it works; another client may look idle in the
 		// middle of a turn. mm gave it no task, so it need not have worked.
-		idle := e.childIdleClose()
-		if s.in.Harness != "pi" || s.view.Busy || s.kept || s.closing || s.idleSince.IsZero() || s.knownBirth().IsZero() || idle <= 0 {
-			return time.Time{}, false
-		}
-		return s.idleSince.Add(idle), true
-	}
-	if !s.isChild() || s.view.Busy || s.kept || s.closing || s.idleSince.IsZero() || !(s.closable()) {
-		return time.Time{}, false
-	}
-	if s.orphan && (s.everBusy || e.opt.Now().Sub(s.opening) > 10*time.Minute) {
+		return s.idleSince.Add(idle), s.in.Harness == "pi" && !s.knownBirth().IsZero() && idle > 0
+	case !s.isChild() || s.terminal == "" && !s.background: // mm cannot close it
+	case s.orphan && (s.everBusy || e.opt.Now().Sub(s.opening) > 10*time.Minute):
 		return s.idleSince, true
-	}
-	if idle := e.childIdleClose(); idle > 0 && s.everBusy {
-		return s.idleSince.Add(idle), true
+	default:
+		return s.idleSince.Add(idle), idle > 0 && s.everBusy
 	}
 	return time.Time{}, false
 }
 
-func (s *localSessionState) closable() bool { return s.terminal != "" || s.background }
-
-// noteBusy records a heartbeat for the life cycle. Store lock held.
+// noteBusyLocked records a heartbeat for the life cycle. Store lock held.
 func (e *Engine) noteBusyLocked(s *localSessionState, busy bool) {
+	s.busy = busy
 	if busy {
 		s.everBusy = true
 		s.idleSince = time.Time{}
@@ -191,18 +229,9 @@ func (e *Engine) noteBusyLocked(s *localSessionState, busy bool) {
 // worked, even when its turn ended before mm saw it busy (a headless Agent
 // answers its stdin prompt while it registers). Store lock held.
 func (e *Engine) noteTranscriptLocked(s *localSessionState) {
-	if s.everBusy || s.view.Busy {
-		return
-	}
-	for _, t := range s.transcript {
-		if t.Role == "assistant" {
-			s.everBusy = true
-			if s.idleSince.IsZero() {
-				s.idleSince = e.opt.Now()
-			}
-			e.refreshLineageLocked(s)
-			return
-		}
+	if !s.everBusy && slices.ContainsFunc(s.transcript, func(t TranscriptTurn) bool { return t.Role == "assistant" }) {
+		e.noteBusyLocked(s, false)
+		s.everBusy = true
 	}
 }
 
@@ -214,92 +243,88 @@ func (e *Engine) rememberTask(l Launch) {
 	}
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if e.sessions.tasks == nil {
-		e.sessions.tasks = map[string]pendingTask{}
+	e.launchedLocked(l.CommandID).task = &pendingTask{
+		account: l.Account, company: l.Company, origin: l.OriginSession,
+		text: text, title: oneLine(l.Title, 80), ownerInput: l.OwnerInput, ownerName: l.OwnerName, id: l.Task, until: e.opt.Now().Add(30 * time.Minute),
 	}
-	now := e.opt.Now()
-	for k, t := range e.sessions.tasks {
-		if !t.until.After(now) {
-			delete(e.sessions.tasks, k)
-		}
+}
+
+// rememberHandoff keeps what a session asked of the one it opens.
+func (e *Engine) rememberHandoff(account, company, id string, open OpenArgs, until time.Time) {
+	text := strings.TrimSpace(open.Title + "\n" + open.Skill + "\n" + open.Prompt)
+	if open.OriginSession == "" || text == "" || localSecret(text) {
+		return
 	}
-	if len(e.sessions.tasks) < maxLocalSessions {
-		e.sessions.tasks[l.CommandID] = pendingTask{
-			account: l.Account, company: l.Company, origin: l.OriginSession,
-			text: text, title: oneLine(l.Title, 80), ownerInput: l.OwnerInput, ownerName: l.OwnerName, id: l.Task, until: now.Add(30 * time.Minute),
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
+	e.launchedLocked(id).handoff = &sessionHandoff{account, company, open.Cwd, open.OriginSession, oneLine(text, 190), until}
+}
+
+// takeLaunchedLocked gives a session that opened what mm kept for it: the
+// handoff line of its context, and the prompt as its first message. Store lock
+// held.
+func (e *Engine) takeLaunchedLocked(s *localSessionState) {
+	if s.in.Command == "" {
+		return
+	}
+	s.handoff = "Open command " + s.in.Command
+	if s.in.Origin != "" {
+		s.handoff += " from session " + s.in.Origin
+	}
+	l := e.sessions.launched[s.in.Command]
+	if l == nil {
+		return
+	}
+	if h := l.handoff; h != nil && h.until.After(e.opt.Now()) && h.account == s.account && h.company == s.company && h.origin == s.in.Origin && samePath(h.cwd, s.in.Cwd) {
+		s.handoff, l.handoff = h.text, nil
+	}
+	if t := l.task; t != nil {
+		l.task = nil
+		if t.until.After(e.opt.Now()) && t.account == s.account && t.origin == s.in.Origin {
+			e.takeTaskLocked(s, t)
 		}
 	}
 }
 
-// takeTaskLocked hands the remembered prompt to the session that opened for
-// it, as its first local message. Store lock held.
-func (e *Engine) takeTaskLocked(s *localSessionState) {
-	if s.in.Command == "" {
-		return
-	}
-	t, ok := e.sessions.tasks[s.in.Command]
-	if !ok {
-		return
-	}
-	delete(e.sessions.tasks, s.in.Command)
-	if !t.until.After(e.opt.Now()) || t.account != s.account || t.origin != s.in.Origin {
-		return
-	}
+// takeTaskLocked puts the remembered prompt in the session's inbox. Store lock
+// held.
+func (e *Engine) takeTaskLocked(s *localSessionState, t *pendingTask) {
 	// The title the opener gave names the child unless its Agent named it.
-	if t.title != "" && plainSessionField(t.title, 80) && !localSecret(t.title) && s.view.Label == defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd) {
-		s.view.Label = t.title
+	if t.title != "" && plainSessionField(t.title, 80) && !localSecret(t.title) && s.label == defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd) {
+		s.label = t.title
 	}
 	if t.text == "" {
 		return
 	}
-	// Only personalStart creates these launches. Never promote a session's
-	// or a hub's task to owner input, even if it has no live origin.
-	if t.ownerInput && t.company == "" && t.origin == "" && s.company == "" {
-		if err := e.enqueueOwnerLocked(s, LocalInboxItem{ID: rand.Text(), Body: t.text}); err != nil {
-			e.logf("mm: session %s personal prompt: %v", s.in.ID, err)
-		}
-		return
-	}
-	// The owner opened this company session through their own agent, and the
-	// server says so: it reads like any message they send to it.
-	if t.ownerName != "" && t.company != "" && t.company == s.company {
-		item := LocalInboxItem{ID: t.id, Body: t.text, FromLabel: t.ownerName}
-		if item.ID != "" {
-			item.Label = labels.OwnerTask(item.ID, t.ownerName, s.company, s.project)
-		} else {
-			item.ID = rand.Text()
-			item.Label, _, _ = labels.Hub(map[string]any{"kind": "message", "id": item.ID, "author_kind": "person", "author_name": t.ownerName, "project_id": s.project}, s.company)
-		}
-		if err := e.enqueuePersonLocked(s, item); err != nil {
-			e.logf("mm: session %s owner prompt: %v", s.in.ID, err)
-		}
-		return
-	}
-	item := LocalInboxItem{ID: t.id, Body: t.text, Task: &LocalTask{Company: t.company}}
+	item := LocalInboxItem{ID: t.id, Body: t.text}
 	if item.ID == "" {
 		item.ID = rand.Text()
 	}
-	if origin := e.sessions.all[t.origin]; origin != nil && t.origin != "" {
-		if err := e.enqueueLocalLocked(origin, s, item); err != nil {
-			e.logf("mm: session %s task: %v", s.in.ID, err)
+	origin := e.sessions.all[t.origin]
+	switch {
+	case t.ownerInput && t.company == "" && t.origin == "" && s.company == "":
+		// Only personalStart creates these launches. Never promote a session's
+		// or a hub's task to owner input, even if it has no live origin.
+		item = fromOwner(item)
+	case t.ownerName != "" && t.company != "" && t.company == s.company:
+		// The owner opened this company session through their own agent, and the
+		// server says so: it reads like any message they send to it.
+		item.FromLabel, item.FromHarness = t.ownerName, ownerHarness
+		if t.id != "" {
+			item.Label = labels.OwnerTask(item.ID, t.ownerName, s.company, s.project)
+		} else {
+			item.Label, _, _ = labels.Hub(map[string]any{"kind": "message", "id": item.ID, "author_kind": "person", "author_name": t.ownerName, "project_id": s.project}, s.company)
 		}
-		return
+	default:
+		item.Task = &LocalTask{Company: t.company}
+		item.From = t.origin
+		if origin != nil {
+			item = origin.signed(item)
+		}
 	}
-	s.nextItem++
-	item.seq = s.nextItem
-	item.From, item.CreatedAt = t.origin, e.opt.Now().UTC()
-	s.inbox = append(s.inbox, item)
-	if s.cursorKey == "" {
-		s.cursorKey = rand.Text()
-	}
-	if err := e.saveLocalInbox(s, s.inbox, s.issued, s.acked); err != nil {
-		s.inbox = s.inbox[:len(s.inbox)-1]
-		s.nextItem--
+	if err := e.pushLocked(s, item); err != nil {
 		e.logf("mm: session %s task: %v", s.in.ID, err)
-		return
 	}
-	s.signalInbox()
-	e.Bus.Publish("local_message", LocalMessageEvent{item.ID, s.in.ID})
 }
 
 // launchTaskLabel is taskLabel for a task that goes in as the launch prompt.
@@ -325,6 +350,14 @@ func taskLabel(item LocalInboxItem) string {
 // start_session, hub open, inbox_open fallback). It returns the terminal
 // handle for the command result.
 func (e *Engine) launchAgent(ctx context.Context, l Launch) (string, error) {
+	handle, err := e.launch(ctx, l)
+	if err == nil {
+		e.Bus.Publish("agent_launched", map[string]string{"id": l.CommandID, "company": l.Company, "cwd": l.Cwd, "terminal_handle": handle})
+	}
+	return handle, err
+}
+
+func (e *Engine) launch(ctx context.Context, l Launch) (string, error) {
 	if e.opt.Desk != nil && l.Harness() == "pi" && !e.personaRoot() {
 		parent := ""
 		if l.OriginSession != "" {
@@ -386,15 +419,7 @@ func (e *Engine) startInDesk(ctx context.Context, l Launch, parent string, extra
 	if path, err := exec.LookPath(exe); err == nil {
 		exe = path
 	}
-	env := map[string]string{"MEGAMIND_CONFIG": l.ConfigPath, "MEGAMIND_COMPANY": l.Company, "MEGAMIND_ACCOUNT": l.Account}
-	if l.Operator {
-		env["MEGAMIND_OPEN_COMMAND_ID"] = l.CommandID
-		if l.OriginSession != "" {
-			env["MEGAMIND_ORIGIN_SESSION"] = l.OriginSession
-		}
-	} else {
-		env["MEGAMIND_SPAWN_COMMAND"] = l.CommandID
-	}
+	env := l.env()
 	if home := os.Getenv("MEGAMIND_HOME"); home != "" {
 		env["MEGAMIND_HOME"] = home
 	}
@@ -415,27 +440,18 @@ func (e *Engine) startInDesk(ctx context.Context, l Launch, parent string, extra
 		e.rememberTask(l)
 	}
 	address, err := e.opt.Desk.Run(ctx, DeskRun{Argv: argv, Cwd: l.Cwd, Env: env, Labels: labels, Parent: parent, OutliveParent: parent != ""})
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
 	if err != nil {
-		e.sessions.mu.Lock()
-		delete(e.sessions.tasks, l.CommandID)
-		e.sessions.mu.Unlock()
+		e.launchedLocked(l.CommandID).task = nil
 		return "", err
 	}
-	e.sessions.mu.Lock()
-	if e.sessions.deskLaunches == nil {
-		e.sessions.deskLaunches = map[string]string{}
-	}
-	if len(e.sessions.deskLaunches) >= maxLocalSessions {
-		clear(e.sessions.deskLaunches)
-	}
-	e.sessions.deskLaunches[l.CommandID] = address
+	e.launchedLocked(l.CommandID).terminal = address
 	for _, s := range e.sessions.all {
 		if s.in.Command == l.CommandID && s.terminal == "" {
 			s.terminal = address
-			e.refreshLineageLocked(s)
 		}
 	}
-	e.sessions.mu.Unlock()
 	return address, nil
 }
 
@@ -499,24 +515,18 @@ func (e *Engine) sessionTerminal(ctx context.Context, id string) string {
 // finds who opened the rest.
 func (e *Engine) classifySessions(ctx context.Context, now bool) {
 	if owner, ok := e.opt.Launcher.(launchOwner); ok {
-		type check struct {
-			s     *localSessionState
-			pid   int
-			birth time.Time
-		}
-		var todo []check
+		var todo []*localSessionState
 		e.sessions.mu.Lock()
 		for _, s := range e.sessions.all {
 			if s.in.Command != "" && !s.background && s.terminal == "" && !s.knownBirth().IsZero() {
-				todo = append(todo, check{s, s.in.PID, s.knownBirth()})
+				todo = append(todo, s)
 			}
 		}
 		e.sessions.mu.Unlock()
-		for _, c := range todo {
-			if e.ownsProcess(ctx, owner, c.pid, c.birth) {
+		for _, s := range todo {
+			if e.ownsProcess(ctx, owner, s.in.PID, s.knownBirth()) {
 				e.sessions.mu.Lock()
-				c.s.background = true
-				e.refreshLineageLocked(c.s)
+				s.background = true
 				e.sessions.mu.Unlock()
 			}
 		}
@@ -535,22 +545,11 @@ func (e *Engine) ownsProcess(ctx context.Context, owner launchOwner, pid int, bi
 		if owner.Owns(ctx, pid, birth) {
 			return true
 		}
-		if e.opt.ProcessParent != nil {
-			pid, birth = e.opt.ProcessParent(pid), time.Time{}
-			if e.opt.SessionProcessBirth != nil {
-				birth, _ = e.opt.SessionProcessBirth(ctx, pid)
-			}
-			continue
-		}
-		check, cancel := context.WithTimeout(ctx, time.Second)
-		p, err := lookupProcess(check, pid)
-		cancel()
+		p, err := e.process(ctx, pid)
 		if err != nil || p.parent <= 1 {
 			return false
 		}
-		check, cancel = context.WithTimeout(ctx, time.Second)
-		parent, err := lookupProcess(check, p.parent)
-		cancel()
+		parent, err := e.process(ctx, p.parent)
 		if err != nil {
 			return false
 		}
@@ -560,32 +559,19 @@ func (e *Engine) ownsProcess(ctx context.Context, owner launchOwner, pid int, bi
 }
 
 // resolveTerminals finds the Desk terminal of each session that has none:
-// the terminal mm started for its command, its client's hint, or the
-// terminal whose program is the session's process or one of its parents.
-// Unresolved sessions are retried at most once a minute unless now is set.
+// the terminal mm started for its command, or the terminal whose program is
+// the session's process or one of its parents. Unresolved sessions are retried at most once a minute unless now is set.
 func (e *Engine) resolveTerminals(ctx context.Context, now bool) {
 	if e.opt.Desk == nil {
 		return
 	}
-	type pending struct {
-		s       *localSessionState
-		pid     int
-		hint    string
-		command string
-	}
-	var todo []pending
+	var todo []*localSessionState
 	e.sessions.mu.Lock()
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
-		default:
-			continue
+	for _, s := range e.readyLocked() {
+		if s.terminal == "" && (now || e.opt.Now().Sub(s.deskChecked) >= time.Minute) {
+			s.deskChecked = e.opt.Now()
+			todo = append(todo, s)
 		}
-		if s.terminal != "" || (!now && e.opt.Now().Sub(s.deskChecked) < time.Minute) {
-			continue
-		}
-		s.deskChecked = e.opt.Now()
-		todo = append(todo, pending{s, s.in.PID, s.in.Terminal, s.in.Command})
 	}
 	e.sessions.mu.Unlock()
 	if len(todo) == 0 {
@@ -615,19 +601,21 @@ func (e *Engine) resolveTerminals(ctx context.Context, now bool) {
 			byCommand[c] = t.Address
 		}
 	}
-	for _, p := range todo {
-		address := byCommand[p.command]
-		if address == "" || p.command == "" {
-			address = e.terminalOfProcess(ctx, p.pid, byPID, e.otherAgents(p.s))
+	for _, s := range todo {
+		address := ""
+		if s.in.Command != "" {
+			address = byCommand[s.in.Command]
+		}
+		if address == "" {
+			address = e.terminalOfProcess(ctx, s.in.PID, byPID, e.otherAgents(s))
 		}
 		if address == "" {
 			continue
 		}
 		e.sessions.mu.Lock()
-		if e.sessions.all[p.s.in.ID] == p.s && p.s.terminal == "" {
-			p.s.terminal = address
-			p.s.kept = deskKept(byAddress[address])
-			e.refreshLineageLocked(p.s)
+		if e.sessions.all[s.in.ID] == s && s.terminal == "" {
+			s.terminal = address
+			s.kept = deskKept(byAddress[address])
 		}
 		e.sessions.mu.Unlock()
 	}
@@ -644,17 +632,11 @@ func (e *Engine) terminalOfProcess(ctx context.Context, pid int, byPID map[int]s
 		if address, ok := byPID[pid]; ok {
 			return address
 		}
-		if e.opt.ProcessParent == nil {
-			check, cancel := context.WithTimeout(ctx, time.Second)
-			p, err := lookupProcess(check, pid)
-			cancel()
-			if err != nil {
-				return ""
-			}
-			pid = p.parent
-		} else {
-			pid = e.opt.ProcessParent(pid)
+		p, err := e.process(ctx, pid)
+		if err != nil {
+			return ""
 		}
+		pid = p.parent
 	}
 	return ""
 }
@@ -671,35 +653,26 @@ func (e *Engine) refreshKept(ctx context.Context) {
 	if e.opt.Desk == nil {
 		return
 	}
-	any := false
+	children := false
 	e.sessions.mu.Lock()
 	for _, s := range e.sessions.all {
-		if s.terminal != "" && s.isChild() {
-			any = true
-			break
-		}
+		children = children || s.terminal != "" && s.isChild()
 	}
 	e.sessions.mu.Unlock()
-	if !any {
+	if !children {
 		return
 	}
 	list, err := e.opt.Desk.List(ctx)
 	if err != nil {
 		return
 	}
-	byAddress := map[string]DeskTerminal{}
-	for _, t := range list {
-		byAddress[t.Address] = t
-	}
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	for _, s := range e.sessions.all {
-		if s.terminal == "" {
-			continue
-		}
-		if t, ok := byAddress[s.terminal]; ok {
-			s.kept = deskKept(t)
-			e.refreshLineageLocked(s)
+	for _, t := range list {
+		for _, s := range e.sessions.all {
+			if s.terminal != "" && s.terminal == t.Address {
+				s.kept = deskKept(t)
+			}
 		}
 	}
 }
@@ -707,22 +680,14 @@ func (e *Engine) refreshKept(ctx context.Context) {
 // sweepChildren closes the children whose time came. Called by the sweep.
 func (e *Engine) sweepChildren(ctx context.Context) {
 	now := e.opt.Now()
-	var due []*localSessionState
 	reasons := map[*localSessionState]string{}
 	e.sessions.mu.Lock()
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
-		default:
-			continue
-		}
-		if s.in.Origin != "" && !s.orphan && e.sessions.all[s.in.Origin] == nil && now.Sub(s.opening) > 5*time.Second {
+	for _, s := range e.readyLocked() {
+		if s.in.Origin != "" && e.sessions.all[s.in.Origin] == nil && now.Sub(s.opening) > 5*time.Second {
 			s.orphan = true
 		}
-		e.refreshLineageLocked(s)
 		if at, ok := e.autoCloseAt(s); ok && !now.Before(at) {
 			s.closing = true
-			due = append(due, s)
 			reasons[s] = "idle"
 			if s.orphan {
 				reasons[s] = "origin_closed"
@@ -730,8 +695,8 @@ func (e *Engine) sweepChildren(ctx context.Context) {
 		}
 	}
 	e.sessions.mu.Unlock()
-	for _, s := range due {
-		if err := e.closeChild(ctx, s, reasons[s]); err != nil {
+	for s, reason := range reasons {
+		if err := e.closeChild(ctx, s, reason); err != nil {
 			e.logf("mm: close child session %s: %v", s.in.ID, err)
 			e.sessions.mu.Lock()
 			s.closing = false
@@ -824,8 +789,7 @@ func (e *Engine) CloseLocalSession(ctx context.Context, id, from string) (Closed
 			return ClosedSession{}, ErrNotYourSession
 		}
 		e.sessions.mu.Lock()
-		e.refreshLineageLocked(s)
-		origin := s.view.Origin
+		origin := s.originSession()
 		e.sessions.mu.Unlock()
 		if !strings.EqualFold(origin, from) {
 			return ClosedSession{}, ErrNotYourChild

@@ -2,11 +2,8 @@ package account
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -63,11 +60,8 @@ func (s *Server) queueMailEvent(tx *sql.Tx, messageHash string) {
 	var slug, id string
 	var phase int
 	if scan(tx.QueryRow(`SELECT i.company,i.id,e.phase FROM mail_events e JOIN mail_receipts r ON r.message_hash=e.message_hash JOIN invites i ON r.ref='invite:'||i.id WHERE e.message_hash=? AND r.message_hash<>''`, messageHash), &slug, &id, &phase) {
-		switch phase {
-		case 2:
-			s.queueEvent(tx, slug, id, "email.delivered")
-		case 3:
-			s.queueEvent(tx, slug, id, "email.failed")
+		if kind := map[int]string{2: "email.delivered", 3: "email.failed"}[phase]; kind != "" {
+			s.queueEvent(tx, slug, id, kind)
 		}
 	}
 }
@@ -94,17 +88,13 @@ func (s *Server) dueEvents(ctx context.Context) (out []work) {
 }
 
 func (s *Server) sendEvent(ctx context.Context, e onboardingEvent, attempts int) {
-	body, err := json.Marshal(e)
-	must(err)
+	body := jsonText(e)
 	ts := strconv.FormatInt(s.unix(), 10)
-	mac := hmac.New(sha256.New, s.Events.key)
-	mac.Write([]byte(ts + "."))
-	mac.Write(body)
-	req, err := http.NewRequestWithContext(ctx, "POST", s.Events.endpoint, strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, "POST", s.Events.endpoint, strings.NewReader(body))
 	must(err)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Megamind-Timestamp", ts)
-	req.Header.Set("Megamind-Signature", "v1="+hex.EncodeToString(mac.Sum(nil)))
+	req.Header.Set("Megamind-Signature", "v1="+hex.EncodeToString(mac(s.Events.key, ts+"."+body)))
 	req.Header.Set("Idempotency-Key", e.ID)
 	res, err := s.Events.client.Do(req)
 	status := 0
@@ -213,5 +203,5 @@ func publicClient(lookup lookupIP, dial dialContext) *http.Client {
 		}
 		return nil, err
 	}
-	return &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: tr, Timeout: 8 * time.Second, CheckRedirect: noRedirect}
 }

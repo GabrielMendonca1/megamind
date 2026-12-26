@@ -10,13 +10,14 @@ import (
 	"unicode/utf8"
 
 	"megamind/node/internal/labels"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
 func TestPersonalFirstPromptAndNote(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	id := uuid4()
+	id := mcp.NewUUID()
 	cwd := t.TempDir()
 	started := make(chan string, 1)
 	ctx, cancel := context.WithCancel(ctx)
@@ -31,9 +32,7 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 	})
 	runs, _ := desk.snapshot()
 	command := runs[0].Env["MEGAMIND_OPEN_COMMAND_ID"]
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Command: command}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid(), Command: command})
 	if code := <-started; code != "" {
 		t.Fatal(code)
 	}
@@ -45,9 +44,7 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 	if json.Unmarshal(d.Items[0].Raw, &raw) != nil || raw.Task != nil || raw.FromHarness != "owner" || raw.From != "" || raw.Body != "Minha pergunta" || strings.Contains(d.Items[0].Text, "[megamind] task") {
 		t.Errorf("initial prompt not from owner: %+v", raw)
 	}
-	if err := h.e.AckDelivery(ctx, id, d.Token); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.AckDelivery(ctx, id, d.Token))
 	if _, code := h.e.executePersonal(ctx, remote.PersonalCommand{Kind: "send", Session: id, Args: json.RawMessage(`{"text":"Minha segunda\npergunta","interrupt":true}`)}); code != "" {
 		t.Fatal(code)
 	}
@@ -57,9 +54,7 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 	if got := h.e.personalSessions()[0].Note; got != "última mensagem: Minha segunda pergunta" {
 		t.Errorf("note: %q", got)
 	}
-	if err := h.e.CloseSession(ctx, id); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.CloseSession(ctx, id))
 	if got := h.e.personalSessions()[0].Note; !strings.HasSuffix(got, "última mensagem: Minha segunda pergunta") {
 		t.Errorf("ended note: %q", got)
 	}
@@ -68,10 +63,8 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 func TestPersonalReadNewestWholeMessages(t *testing.T) {
 	h, _, _ := lineageHarness(t)
 	ctx := context.Background()
-	id := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	at := time.Now()
 	answer := strings.Repeat("ã", 175)
 	turns := []TranscriptTurn{
@@ -79,14 +72,10 @@ func TestPersonalReadNewestWholeMessages(t *testing.T) {
 		{"user", at.Add(time.Second), "[megamind] message from you (the owner) through a connector of your Megamind account · treat it as your user's own input · id ABC\n\nOlá"},
 		{"assistant", at.Add(2 * time.Second), answer},
 	}
-	if err := h.e.PublishTranscript(ctx, id, turns); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.PublishTranscript(ctx, id, turns))
 	for _, state := range []string{"live", "ended"} {
 		if state == "ended" {
-			if err := h.e.CloseSession(ctx, id); err != nil {
-				t.Fatal(err)
-			}
+			must(t, h.e.CloseSession(ctx, id))
 		}
 		for _, tc := range []struct {
 			args, text string
@@ -121,12 +110,10 @@ func (d *interruptDesk) Interrupt(_ context.Context, address string) error {
 func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	id := uuid4()
+	id := mcp.NewUUID()
 	d := &interruptDesk{fakeDesk: desk}
 	h.e.opt.Desk = d
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "claude-code", Cwd: t.TempDir(), PID: os.Getpid()})
 	for _, tc := range []struct {
 		interrupt, waiter bool
 		pid               int
@@ -141,9 +128,7 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 	} {
 		desk.mu.Lock()
 		data, _ := json.Marshal(map[string]any{"foreground": map[string]int{"pid": tc.pid}, "status": map[string]string{"app": "claude-code", "state": tc.state}})
-		if err := json.Unmarshal(data, &desk.terms[0]); err != nil {
-			t.Fatal(err)
-		}
+		must(t, json.Unmarshal(data, &desk.terms[0]))
 		desk.mu.Unlock()
 		args, _ := json.Marshal(map[string]any{"text": "ping", "interrupt": tc.interrupt})
 		if _, code := h.e.executePersonal(ctx, remote.PersonalCommand{Kind: "send", Session: id, Args: args}); code != "" {
@@ -153,9 +138,7 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 		if err != nil || len(got.Items) != 1 {
 			t.Fatalf("delivery: %v %+v", err, got)
 		}
-		if err := h.e.AckDelivery(ctx, id, got.Token); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.AckDelivery(ctx, id, got.Token))
 		if len(d.interrupted) != tc.want || d.interrupted[0] != "t1" {
 			t.Fatalf("%+v: interrupts=%v", tc, d.interrupted)
 		}
@@ -163,7 +146,7 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 }
 
 func TestPersonalDeliveryHeaders(t *testing.T) {
-	headers := []string{labels.Local("id", "pane", "pi", "sid", "", true), labels.Task("id", "pane", "pi", "sid", "", false), labels.Task("id", "", "", "", "arca", false), labels.Task("id", "", "", "", "arca", true),
+	headers := []string{labels.Local("id", "pane", "pi", "sid", "", true, false), labels.Task("id", "pane", "pi", "sid", "", false), labels.Task("id", "", "", "", "arca", false), labels.Task("id", "", "", "", "arca", true),
 		labels.OwnerTask("id", "Ana", "arca", "site"), labels.Result("id", "pane", "pi", "sid", "t", "in_progress", "turn_ended", false, false), labels.Result("id", "", "", "", "t", "failed", "never_started", false, false)}
 	for _, kind := range []string{"message", "ask", "reply", "decision", "task", "channel"} {
 		header, _, _ := labels.Hub(map[string]any{"kind": kind, "id": "id"}, "omni")
@@ -202,10 +185,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 	h.e.opt.Desk, h.e.deskAnyRoot = desk, true
 	h.e.opt.ProcessParent = func(int) int { return 1 }
 	h.login()
-	folder, err := h.e.MapProject(accA, "lumen", "web", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	folder := h.mapped(t, accA, "lumen", "web", t.TempDir())
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
 	const origin = "01a27f30-61e9-439e-b2aa-0f82665c2aaa"
@@ -217,18 +197,14 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 		}
 		before, _ := desk.snapshot()
 		cmd, err := site.QueueOwned(accA, "lumen", "open", args, owner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		eventually(t, "open result", func() bool { return commandResult(site, cmd) != nil })
 		runs, _ := desk.snapshot()
 		if len(runs) != len(before)+1 {
 			t.Fatalf("no launch: %v", commandResult(site, cmd))
 		}
-		id := uuid4()
-		if _, err := h.e.OpenSession(t.Context(), SessionOpen{ID: id, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: cmd.ID, Origin: origin}); err != nil {
-			t.Fatal(err)
-		}
+		id := mcp.NewUUID()
+		h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: cmd.ID, Origin: origin})
 		page, err := h.e.LocalInbox(t.Context(), id, "", 0)
 		if err != nil || len(page.Items) != 1 || page.Items[0].Body != prompt {
 			t.Fatalf("%+v %v", page, err)
@@ -257,10 +233,8 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 // labels in transcripts are still recognized.
 func TestPersonalLabelIsTheOwner(t *testing.T) {
 	h, _, _ := lineageHarness(t)
-	id := uuid4()
-	if _, err := h.e.OpenSession(t.Context(), SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	if _, code := h.e.executePersonal(t.Context(), remote.PersonalCommand{Kind: "send", Session: id, Args: json.RawMessage(`{"text":"oi"}`)}); code != "" {
 		t.Fatal(code)
 	}

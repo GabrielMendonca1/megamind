@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"slices"
@@ -114,10 +115,15 @@ func sessionTaskBind(tx core.App, command *core.Record, session string) error {
 }
 
 // sessionTaskNeverStarted ends the task of a command that opened no session.
-func sessionTaskNeverStarted(tx core.App, r *core.Record, reason string) error {
-	if r == nil || r.GetString("state") != stateOpen {
-		return nil // no task, or its session did say hello
+func sessionTaskNeverStarted(tx core.App, command *core.Record, reason string) error {
+	r, err := sessionTaskOf(tx, command)
+	if err != nil || r == nil || r.GetString("state") != stateOpen {
+		return err // no task, or its session did say hello
 	}
+	return sessionTaskNotStarted(tx, r, reason)
+}
+
+func sessionTaskNotStarted(tx core.App, r *core.Record, reason string) error {
 	itemSetData(r, "reason", reason)
 	return sessionTaskFail(tx, r, endedNeverStarted)
 }
@@ -184,7 +190,7 @@ func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end s
 		if state == next && before == ended {
 			return nil // the same end, said again
 		}
-		return omniRequestConflict(r, by, "closed", "Request is already "+itemWireState(itemAsk, state)+".")
+		return omniRequestConflict(r, by, "closed", "Request is already "+askWireState(state)+".")
 	}
 	if report && strings.TrimSpace(result) == "" {
 		return omniRequestConflict(r, by, "transition", "Add result: done and failed carry the answer or the reason.")
@@ -244,14 +250,16 @@ func itemAnswerUnread(app core.App, ask *core.Record) (unread bool, err error) {
 	return unread, err
 }
 
+// sessionTasksAtWork are the tasks person gave to session that it is at.
+func sessionTasksAtWork(app core.App, person, session string) ([]*core.Record, error) {
+	return app.FindRecordsByFilter(omniItems, "to_session = {:s} && kind = 'ask' && from_person = {:p} && state = 'in_progress' && client_id ~ {:task}", "", 0, 0,
+		dbx.Params{"s": session, "p": person, "task": sessionTaskPrefix + "%"})
+}
+
 // sessionTasksResume: a message of its person puts the session to work again,
 // so wait_for waits for what it says next.
 func sessionTasksResume(tx core.App, person, session string) error {
-	rows, err := tx.FindRecordsByFilter(omniItems, "to_session = {:s} && kind = 'ask' && from_person = {:p} && state = 'in_progress' && client_id ~ {:task}", "", 0, 0,
-		dbx.Params{"s": session, "p": person, "task": sessionTaskPrefix + "%"})
-	if err != nil {
-		return err
-	}
+	rows, err := sessionTasksAtWork(tx, person, session)
 	for _, r := range rows {
 		if itemDataString(r, "ended_by") == "" {
 			continue
@@ -261,23 +269,22 @@ func sessionTasksResume(tx core.App, person, session string) error {
 			return err
 		}
 	}
-	return nil
+	return err
 }
 
 // sessionTaskStopped notes that the opener asked for the close of its session.
 func sessionTaskStopped(app core.App, person, opener, session string) error {
-	rows, err := app.FindRecordsByFilter(omniItems, "to_session = {:s} && kind = 'ask' && from_person = {:p} && from_session = {:o} && state = 'in_progress' && client_id ~ {:task}", "", 0, 0,
-		dbx.Params{"s": session, "p": person, "o": opener, "task": sessionTaskPrefix + "%"})
-	if err != nil {
-		return err
-	}
+	rows, err := sessionTasksAtWork(app, person, session)
 	for _, r := range rows {
+		if r.GetString("from_session") != opener {
+			continue
+		}
 		itemSetData(r, "stopped", true)
 		if err := app.Save(r); err != nil {
 			return err
 		}
 	}
-	return nil
+	return err
 }
 
 // sessionTaskEnd adds to out how the task ended, from the data of the ask or of
@@ -324,39 +331,21 @@ const sessionTaskSweepSQL = `SELECT m.id FROM items m WHERE m.kind = 'ask' AND m
 // sessionTaskSweep ends the tasks nobody else will: their command opened no
 // session, or the computer of their session has been silent for a day.
 func sessionTaskSweep(app core.App, now time.Time) {
-	var ids []string
-	err := app.DB().NewQuery(sessionTaskSweepSQL).
-		Bind(dbx.Params{"now": omniDate(now), "silent": omniDate(now.Add(-sessionTaskSilence))}).Column(&ids)
-	if err != nil {
-		app.Logger().Warn("megamind task sweep failed", "error", err)
-		return
-	}
-	for _, id := range ids {
-		if err := app.RunInTransaction(func(tx core.App) error {
-			// Read again: the session may have said hello, or answered, meanwhile.
-			r, err := itemFindKind(tx, id, itemAsk)
-			if err != nil {
-				return err
+	itemSweep(app, "megamind task sweep", sessionTaskSweepSQL, dbx.Params{"now": omniDate(now), "silent": omniDate(now.Add(-sessionTaskSilence))}, func(tx core.App, r *core.Record) error {
+		switch r.GetString("state") {
+		case stateOpen:
+			reason := "no session opened in 10 minutes"
+			if c, err := tx.FindRecordById(omniCommands, strings.TrimPrefix(r.GetString("client_id"), sessionTaskPrefix)); err == nil {
+				reason = cmp.Or(omniArgString(omniCommandJSON(c, "result"), "error_code"), reason)
 			}
-			switch r.GetString("state") {
-			case stateOpen:
-				reason := "no session opened in 10 minutes"
-				if c, err := tx.FindRecordById(omniCommands, strings.TrimPrefix(r.GetString("client_id"), sessionTaskPrefix)); err == nil {
-					if code := omniArgString(omniCommandJSON(c, "result"), "error_code"); code != "" {
-						reason = code
-					}
-				}
-				return sessionTaskNeverStarted(tx, r, reason)
-			case stateInProgress:
-				a, err := tx.FindFirstRecordByData("mm_agents", "session_id", r.GetString("to_session"))
-				if err == nil && a.GetDateTime("last_seen").Time().After(now.Add(-sessionTaskSilence)) {
-					return nil
-				}
-				return sessionTaskFail(tx, r, endedClosed)
+			return sessionTaskNotStarted(tx, r, reason)
+		case stateInProgress:
+			a, err := sessionFind(tx, r.GetString("to_session"))
+			if err == nil && a.GetDateTime("last_seen").Time().After(now.Add(-sessionTaskSilence)) {
+				return nil
 			}
-			return nil
-		}); err != nil {
-			app.Logger().Warn("megamind task sweep failed", "item", id, "error", err)
+			return sessionTaskFail(tx, r, endedClosed)
 		}
-	}
+		return nil
+	})
 }

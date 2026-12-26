@@ -1,8 +1,8 @@
 package account
 
 import (
+	"cmp"
 	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -31,29 +32,34 @@ func LoadMailHook(path string) ([]byte, error) {
 	return key, nil
 }
 
+// send hands one message to the transport. ref names it: the same key on every
+// try, also after a restart. It answers the state of its receipt and the hash
+// of the provider's ID, to find it when the provider tells of the delivery.
+func (s *Server) send(ref string, tries int, to, subject, body string) (state, messageHash string, err error) {
+	var id string
+	if m, ok := s.Mail.(idempotentMailer); ok {
+		id, err = m.sendKeyed(to, subject, body, hash(ref)[:32], tries)
+	} else {
+		err = s.Mail.Send(to, subject, body)
+	}
+	if err != nil {
+		return "failed", "", err
+	}
+	if safeID(id) != "unknown" {
+		messageHash = hash(id)
+	}
+	if sandboxMailer(s.Mail) {
+		return "sandbox", messageHash, nil
+	}
+	return "accepted", messageHash, nil
+}
+
 // Only provider-signed events can advance beyond 'accepted'. The provider can
 // notify before the HTTP send completes, so keep events separate from receipts.
 // Used for login codes: the person waits for the result, nothing is retried
 // in the background and a failure is reported in the same request.
 func (s *Server) sendTracked(ref string, expires int64, to, subject, body string) error {
-	var err error
-	var messageHash string
-	state := "accepted"
-	if m, ok := s.Mail.(resendMailer); ok {
-		var id string
-		id, err = m.sendWithID(to, subject, body, hash(ref)[:32])
-		if err == nil && safeID(id) != "unknown" {
-			messageHash = hash(id)
-		}
-	} else {
-		err = s.Mail.Send(to, subject, body)
-	}
-	if err == nil && sandboxMailer(s.Mail) {
-		state = "sandbox"
-	}
-	if err != nil {
-		state = "failed"
-	}
+	state, messageHash, err := s.send(ref, 3, to, subject, body)
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `INSERT OR REPLACE INTO mail_receipts(ref,message_hash,state,expires_at) VALUES(?,?,?,?)`, ref, messageHash, state, expires)
 		s.queueMailEvent(tx, messageHash)
@@ -74,38 +80,28 @@ func (s *Server) sendTracked(ref string, expires int64, to, subject, body string
 //	uncertain the message may have left; retrying could duplicate it
 //	cancelled the invitation stopped being valid before any send
 //	failed    login code send failed (reported in the request) or internal mismatch
+var mailStates = map[string]string{
+	"cancelled": "Envio cancelado.",
+	"queued":    "Convite na fila de envio.",
+	"sending":   "Enviando ao serviço de e-mail.",
+	"retrying":  "Falha temporária no envio. Nova tentativa automática agendada.",
+	"sandbox":   "Modo de teste: o e-mail fica retido no serviço de captura local.",
+	"accepted":  "Envio aceito pelo serviço de e-mail. Entrega não confirmada.",
+	"rejected":  "O serviço de e-mail recusou o envio. Confira o endereço.",
+	"gave_up":   "Envio não concluído após várias tentativas automáticas.",
+	"uncertain": "Não foi possível confirmar se o e-mail saiu. Confira com o destinatário antes de reenviar.",
+	"failed":    "Não foi possível confirmar o envio.",
+}
+
+// mailPhases are what the provider tells later, and says more than the receipt.
+var mailPhases = map[int]string{
+	1: "Entrega atrasada. Aguarde antes de reenviar.",
+	2: "Entregue ao servidor do destinatário.",
+	3: "O provedor informou falha na entrega. Confira o endereço.",
+}
+
 func mailLabel(state string, phase int) string {
-	switch phase {
-	case 3:
-		return "O provedor informou falha na entrega. Confira o endereço."
-	case 2:
-		return "Entregue ao servidor do destinatário."
-	case 1:
-		return "Entrega atrasada. Aguarde antes de reenviar."
-	}
-	switch state {
-	case "cancelled":
-		return "Envio cancelado."
-	case "queued":
-		return "Convite na fila de envio."
-	case "sending":
-		return "Enviando ao serviço de e-mail."
-	case "retrying":
-		return "Falha temporária no envio. Nova tentativa automática agendada."
-	case "sandbox":
-		return "Modo de teste: o e-mail fica retido no serviço de captura local."
-	case "accepted":
-		return "Envio aceito pelo serviço de e-mail. Entrega não confirmada."
-	case "rejected":
-		return "O serviço de e-mail recusou o envio. Confira o endereço."
-	case "gave_up":
-		return "Envio não concluído após várias tentativas automáticas."
-	case "uncertain":
-		return "Não foi possível confirmar se o e-mail saiu. Confira com o destinatário antes de reenviar."
-	case "failed":
-		return "Não foi possível confirmar o envio."
-	}
-	return "Sem confirmação de envio."
+	return cmp.Or(mailPhases[phase], mailStates[state], "Sem confirmação de envio.")
 }
 func (s *Server) deliveryLabel(ref string) string {
 	var state string
@@ -126,21 +122,12 @@ func (s *Server) receiveMailEvent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(400, "invalid_webhook", "Invalid body")
 	}
-	mac := hmac.New(sha256.New, s.MailHookKey)
-	io.WriteString(mac, id+"."+stamp+".")
-	mac.Write(body)
-	expected := mac.Sum(nil)
-	valid := false
-	for _, sig := range strings.Fields(r.Header.Get("svix-signature")) {
-		if v, ok := strings.CutPrefix(sig, "v1,"); ok {
-			got, err := base64.StdEncoding.DecodeString(v)
-			if err == nil && hmac.Equal(got, expected) {
-				valid = true
-				break
-			}
-		}
-	}
-	if !valid {
+	expected := mac(s.MailHookKey, id+"."+stamp+"."+string(body))
+	if !slices.ContainsFunc(strings.Fields(r.Header.Get("svix-signature")), func(sig string) bool {
+		v, ok := strings.CutPrefix(sig, "v1,")
+		got, err := base64.StdEncoding.DecodeString(v)
+		return ok && err == nil && hmac.Equal(got, expected)
+	}) {
 		forbidden()
 	}
 	var event struct {
@@ -180,9 +167,7 @@ func (s *Server) receiveMailEvent(w http.ResponseWriter, r *http.Request) {
 // recipient. This lets the worker resume after restart without persisting the
 // link or a reversible secret in SQLite. Existing links still verify by hash.
 func (s *Server) inviteCode(id, email string) string {
-	h := hmac.New(sha256.New, s.derive("megamind-invite-subkey-v1"))
-	io.WriteString(h, s.URL+"\n"+id+"\n"+email)
-	return raw64.EncodeToString(h.Sum(nil)[:16])
+	return raw64.EncodeToString(mac(s.derive("megamind-invite-subkey-v1"), s.URL+"\n"+id+"\n"+email)[:16])
 }
 
 // Outcome of one transport attempt, as far as the sender can know it.
@@ -212,7 +197,7 @@ func mailOutcome(err error) sendOutcome {
 // for 24 hours). Plain SMTP has no such mechanism: once the final reply to
 // DATA is lost, nobody can tell whether the relay accepted the message.
 type idempotentMailer interface {
-	sendOnce(to, subject, body, key string) (string, error)
+	sendKeyed(to, subject, body, key string, tries int) (string, error)
 }
 
 const (
@@ -282,10 +267,8 @@ func (s *Server) deliverInvite(id string) {
 			finish("failed", "code_mismatch")
 		case maybeSent && !(keyed && previous == "keyed" && first.Valid && now-first.Int64 < idempotencyWindow):
 			finish("uncertain", "not_idempotent")
-		case attempts >= inviteMailAttempts && maybeSent:
+		case attempts >= inviteMailAttempts: // it stopped in the middle of the last one
 			finish("uncertain", "exhausted")
-		case attempts >= inviteMailAttempts:
-			finish("gave_up", "exhausted")
 		default:
 			attempt = attempts + 1
 			exec(tx, `UPDATE mail_receipts SET state='sending' WHERE ref=?`, ref)
@@ -300,14 +283,7 @@ func (s *Server) deliverInvite(id string) {
 	}
 	link := s.URL + "/invites/" + s.inviteCode(id, email)
 	subject, body := "Megamind invitation", "Abra o convite para entrar no Megamind: "+link+"\r\nEntre com este e-mail até "+date(expires)+". Não compartilhe o link.\r\n"
-	var messageID string
-	var err error
-	if m, ok := s.Mail.(idempotentMailer); ok {
-		// The same key on every attempt, including after restart.
-		messageID, err = m.sendOnce(email, subject, body, hash(ref)[:32])
-	} else {
-		err = s.Mail.Send(email, subject, body)
-	}
+	sent, messageHash, err := s.send(ref, 1, email, subject, body)
 	now = s.unix()
 	s.write(func(tx *sql.Tx) {
 		// Only the holder of this exact claim may record its outcome.
@@ -320,17 +296,9 @@ func (s *Server) deliverInvite(id string) {
 			log.Printf("invite mail: %s attempt %d -> %s (%s)", hash(ref)[:12], attempt, state, reason)
 		}
 		if err == nil {
-			state := "accepted"
-			if sandboxMailer(s.Mail) {
-				state = "sandbox"
-			}
-			messageHash := ""
-			if safeID(messageID) != "unknown" {
-				messageHash = hash(messageID)
-			}
 			exec(tx, `UPDATE mail_receipts SET message_hash=? WHERE ref=?`, messageHash, ref)
 			s.queueMailEvent(tx, messageHash)
-			set(state, "accepted", true, now)
+			set(sent, "accepted", true, now)
 			return
 		}
 		outcome := mailOutcome(err)
@@ -339,15 +307,11 @@ func (s *Server) deliverInvite(id string) {
 			set("rejected", outcome.String(), false, now)
 		case outcome == sendUncertain, outcome == sendAmbiguous && !keyed:
 			set("uncertain", outcome.String(), true, now)
-		case attempt >= inviteMailAttempts && outcome == sendAmbiguous:
-			set("uncertain", "exhausted", true, now)
 		case attempt >= inviteMailAttempts:
 			// Earlier ambiguous attempts were idempotent retries of the same key;
 			// keep reporting them truthfully.
-			var earlier bool
-			scan(tx.QueryRow(`SELECT maybe_sent FROM mail_outbox WHERE ref=?`, ref), &earlier)
-			if earlier {
-				set("uncertain", "exhausted", false, now)
+			if outcome == sendAmbiguous || count(tx, `SELECT maybe_sent FROM mail_outbox WHERE ref=?`, ref) == 1 {
+				set("uncertain", "exhausted", true, now)
 			} else {
 				set("gave_up", "exhausted", false, now)
 			}

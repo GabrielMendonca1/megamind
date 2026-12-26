@@ -3,6 +3,7 @@ package megamind
 import (
 	"database/sql"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,11 @@ func omniPersonPresenceParams(app core.App, p dbx.Params, now time.Time) {
 // input win a person's item. Among sessions that may take the item, an
 // explicit pin ("receive here") still ranks first.
 const omniPersonHasInput = `(a.last_input_at != '' AND a.last_input_at <= {:person_future})`
+
+// omniPersonFirst is the order of preference among sessions (a) that may take
+// an item: pinned, then the latest human input, then the last seen.
+const omniPersonFirst = `a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pinned_at ELSE '' END DESC,
+  CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id ASC LIMIT 1`
 
 // omniPersonMayTake: a session with input always qualifies; a session without
 // input yet qualifies only while none of the owner's other live sessions (in
@@ -63,23 +69,18 @@ func omniSavePersonPresence(app core.App, agent *core.Record, now time.Time) err
 	if omniChatIsDesktop(agent) || agent.GetString("harness") == "mcp" {
 		return app.Save(agent)
 	}
-	return app.RunInTransaction(func(tx core.App) error {
-		online, err := omniPersonOnline(tx, agent.GetString("owner"), now)
-		if err != nil {
-			return err
-		}
-		if err := tx.Save(agent); err != nil {
-			return err
-		}
-		if online {
-			return nil
-		}
-		_, err = tx.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
+	online, err := omniPersonOnline(app, agent.GetString("owner"), now)
+	if err != nil {
+		return err
+	}
+	if err := app.Save(agent); err != nil || online {
+		return err
+	}
+	_, err = app.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
  AND item IN (SELECT m.id FROM items m WHERE m.to_session = '' AND m.to_device = '' AND m.to_person = {:owner} AND (m.place = '' OR m.place != {:channel})
   AND (m.kind = 'message' OR (m.kind = 'ask' AND m.state IN ('open','accepted'))) AND NOT (m.kind = 'message' AND m.place = '' AND (m.reply_to != '' OR m.thread != '')))`).
-			Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": Tenant(app)}).Execute()
-		return err
-	})
+		Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": Tenant(app)}).Execute()
+	return err
 }
 
 func omniPersonDelivery(agent *core.Record, now time.Time) map[string]any {
@@ -101,7 +102,7 @@ func omniVisibleRequestSession(app core.App, session, viewer string) string {
 	if session == "" {
 		return ""
 	}
-	r, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	r, err := sessionFind(app, session)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) || err == nil && r.GetBool("hidden") && r.GetString("owner") != viewer {
 		return ""
 	}
@@ -137,7 +138,7 @@ const omniGuardHeader = "Megamind-Runtime-Guard"
 // omniAgentHarness reports the harnesses that can hold a v7 declaration. Only
 // omniGuardedRuntime decides whether a hello may make that declaration.
 func omniAgentHarness(harness string) bool {
-	return harness == "pi" || harness == "claude-code" || harness == "codex" || harness == "gemini" || harness == "antigravity"
+	return slices.Contains([]string{"pi", "claude-code", "codex", "gemini", "antigravity"}, harness)
 }
 
 // A Pi declares v7 itself (Agent runtime). Other v7 harnesses reach the hub

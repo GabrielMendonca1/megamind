@@ -121,6 +121,11 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 			if !teamName.MatchString(name) {
 				return omniFail("invalid_request")
 			}
+			if t, err := teamFind(tx, name); err != nil {
+				return err
+			} else if t == nil || !teamSeenBy(tx, t, user) {
+				return omniLookupMiss(tx, "team", name)
+			}
 			return teamRemove(tx, name, now)
 		case "approve", "decline":
 			f = approvalDecide(tx, user, form.Get("id"), form.Get("digest"), action == "approve", now)
@@ -239,7 +244,7 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 	retry := form.Get("action") == "save"
 	for _, t := range teams {
 		v.AnyOn = v.AnyOn || t.Enabled
-		row := pageTeam{teamView: t, Computer: omniSessionDeviceLabel(app, labels, t.Device)}
+		row := pageTeam{teamView: t, Computer: teamDeviceLabel(app, labels, t.Device)}
 		row.State = teamStates[t.State]
 		if row.Tasks, err = pageTeamTasks(app, t.Name, user.Id); err != nil {
 			return nil, err
@@ -313,6 +318,17 @@ func newTeamEditor(app core.App, user *core.Record, first bool, labels map[strin
 	return ed, nil
 }
 
+// teamDeviceLabel is the name of a computer, looked up once a page.
+func teamDeviceLabel(app core.App, labels map[string]string, id string) string {
+	if _, ok := labels[id]; !ok {
+		labels[id] = ""
+		if d, err := app.FindRecordById("mm_devices", id); err == nil {
+			labels[id] = d.GetString("label")
+		}
+	}
+	return labels[id]
+}
+
 func pageTeamTasks(app core.App, name, user string) ([]pageTeamTask, error) {
 	rows, err := teamItems(app, `items.id IN (SELECT id FROM items WHERE kind = 'ask' AND place = 'board'
  AND json_extract(data, '$.team') = {:team} AND `+boardSeesSQL("project", "viewer")+`
@@ -348,7 +364,7 @@ func pageApprovals(app core.App, user *core.Record, owner bool, labels map[strin
 			}
 		} else {
 			a.ID, a.Digest, a.Why = r.Id, omniArgString(data, "digest"), r.GetString("body")
-			a.Computer = omniSessionDeviceLabel(app, labels, omniArgString(data, "device"))
+			a.Computer = teamDeviceLabel(app, labels, omniArgString(data, "device"))
 			a.Command, a.Commit = omniArgString(data, "command"), omniArgString(data, "commit")
 			a.Reviewed = approvalReviewed(app, r)
 			a.Files, a.Diff = omniArgString(data, "files"), omniArgString(data, "diff")

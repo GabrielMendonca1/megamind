@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"megamind/node/internal/fake"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -128,9 +129,7 @@ func TestLoginAddsOrSwitches(t *testing.T) {
 		if st := h.e.Status(); st.Account.ID != accC || len(st.Servers) != 1 || st.Home != "" {
 			t.Fatalf("%+v", st)
 		}
-		if err := h.e.SwitchAccount(ctx, accA); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.SwitchAccount(ctx, accA))
 		if got := h.slugs(); !slices.Equal(got, []string{"lumen", "omni"}) {
 			t.Fatalf("switching back brought %v", got)
 		}
@@ -138,12 +137,8 @@ func TestLoginAddsOrSwitches(t *testing.T) {
 	t.Run("somebody signed in here as another account switches", func(t *testing.T) {
 		h, a, b := twoServers(t)
 		h.loginAt(b, accC) // a second person, at the second server only
-		if err := h.e.SwitchAccount(ctx, accA); err != nil {
-			t.Fatal(err)
-		}
-		if err := h.e.Logout(ctx, b.URL); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.SwitchAccount(ctx, accA))
+		must(t, h.e.Logout(ctx, b.URL))
 		h.loginAt(b, accC)
 		if st := h.e.Status(); st.Account.ID != accC || st.Site != b.URL {
 			t.Fatalf("joined two persons: %+v", st)
@@ -152,9 +147,7 @@ func TestLoginAddsOrSwitches(t *testing.T) {
 	})
 	t.Run("after mm logout the next person has an account of their own", func(t *testing.T) {
 		h, a, _ := twoServers(t)
-		if err := h.e.Logout(ctx, ""); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.Logout(ctx, ""))
 		h.loginAt(a, accC)
 		if st := h.e.Status(); st.Account.ID != accC || len(st.Servers) != 1 {
 			t.Fatalf("%+v", st)
@@ -162,9 +155,7 @@ func TestLoginAddsOrSwitches(t *testing.T) {
 	})
 	t.Run("an account id of another server is only a name", func(t *testing.T) {
 		h, a, b := twoServers(t)
-		if err := h.e.Logout(ctx, ""); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.Logout(ctx, ""))
 		before, _ := json.Marshal(h.e.st.Accounts[accA])
 		b.Members[accA] = []string{"omni"}
 		h.loginAt(b, accA) // the second server calls its person as the first calls Ana
@@ -222,9 +213,7 @@ func TestOneServerFailingLeavesTheOther(t *testing.T) {
 				h.loginAt(b, accB)
 			} else {
 				b.Lock(func() { tc.fix(h, b) })
-				if err := h.e.SyncNow(context.Background()); err != nil {
-					t.Fatal(err)
-				}
+				must(t, h.e.SyncNow(context.Background()))
 			}
 			if v := h.serverView(b.URL); v.Error != "" || !v.SignedIn {
 				t.Fatalf("not back: %+v", v)
@@ -242,9 +231,7 @@ func TestRemovalTouchesOnlyItsServer(t *testing.T) {
 	h, a, b := twoServers(t)
 	same := untouched(t, a)
 	b.Lock(func() { b.Members[accB] = nil })
-	if err := h.e.Sync(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Sync(context.Background()))
 	same()
 	if h.companyFile(accA, "omni") != nil || h.companyFile(accA, "lumen") == nil || !slices.Equal(h.slugs(), []string{"lumen"}) {
 		t.Fatalf("companies %v", h.slugs())
@@ -261,9 +248,7 @@ func TestLogoutOfOneServer(t *testing.T) {
 		t.Fatalf("unknown server: %v", err)
 	}
 	same := untouched(t, a)
-	if err := h.e.Logout(ctx, b.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(ctx, b.URL))
 	same()
 	if h.companyFile(accA, "omni") != nil || h.companyFile(accA, "lumen") == nil || h.active() != `{"account":"`+accA+`"}` {
 		t.Fatal("logout of the second server touched the first")
@@ -279,9 +264,7 @@ func TestLogoutOfOneServer(t *testing.T) {
 		t.Fatalf("still asks the server left: %v", err)
 	}
 	h.loginAt(b, accB)
-	if err := h.e.Logout(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(ctx, ""))
 	if st := h.e.Status(); st.SignedIn || h.active() != `{"signed_out":true}` || h.companyFile(accA, "lumen") != nil || h.companyFile(accA, "omni") != nil {
 		t.Fatalf("mm logout left something: %+v", st)
 	}
@@ -295,15 +278,11 @@ func TestSecondServerCannotTakeAName(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
 	folder := t.TempDir()
-	if _, err := h.e.MapProject(accA, "lumen", "site", folder); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "lumen", "site", folder)
 	b.Names["lumen"] = "Lumen"
 	b.Lock(func() { b.Members[accB] = []string{"omni", "lumen"} })
 	same := untouched(t, a)
-	if err := h.e.Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Sync(ctx))
 	refused := func(when string) {
 		t.Helper()
 		if f := h.companyFile(accA, "lumen"); f["mcp_url"] != a.URL+"/api/lumen/mcp" || !slices.Equal(h.slugs(), []string{"lumen", "omni"}) {
@@ -320,9 +299,7 @@ func TestSecondServerCannotTakeAName(t *testing.T) {
 	}
 	refused("both up")
 	a.Lock(func() { a.Down = 503 })
-	if err := h.e.Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Sync(ctx))
 	refused("first down")
 	a.Lock(func() { a.Down = 0 })
 	same()
@@ -333,12 +310,8 @@ func TestSecondServerCannotTakeAName(t *testing.T) {
 	}
 	// Once the person leaves the first, the name is free, and nothing of the
 	// first company's folders goes with it.
-	if err := h.e.Logout(ctx, a.URL); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.e.Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(ctx, a.URL))
+	must(t, h.e.Sync(ctx))
 	if f := h.companyFile(accA, "lumen"); f["mcp_url"] != b.URL+"/api/lumen/mcp" || h.serverView(b.URL).Error != "" {
 		t.Fatalf("%v %+v", f, h.serverView(b.URL))
 	}
@@ -361,9 +334,7 @@ func TestServerListsOnlyItsOwnAddress(t *testing.T) {
 		if name == "other prefix" {
 			b.Lock(func() { b.Rows = func(string) []map[string]string { return []map[string]string{row} } })
 		}
-		if err := h.e.Sync(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.Sync(context.Background()))
 		same()
 		if v := h.serverView(b.URL); !strings.Contains(v.Error, "address") {
 			t.Fatalf("%s accepted: %+v", name, v)
@@ -397,19 +368,11 @@ func TestCredentialsStayWithTheirServer(t *testing.T) {
 	})
 	a.Lock(a.ExpireAllAccess)
 	b.Lock(b.ExpireAllAccess)
-	if err := h.e.SyncNow(ctx); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SyncNow(ctx))
 	ofA, ofB = append(ofA, secrets(a, "lumen")...), append(ofB, secrets(b, "omni")...)
-	if err := h.e.Rotate(ctx, "omni"); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.e.Logout(ctx, b.URL); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.e.Logout(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Rotate(ctx, "omni"))
+	must(t, h.e.Logout(ctx, b.URL))
+	must(t, h.e.Logout(ctx, ""))
 	for _, c := range []struct {
 		site    *fake.Server
 		foreign []string
@@ -452,10 +415,8 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 	personalStartDelay = 0
 	ctx := context.Background()
 	h, a, b := twoServers(t)
-	id := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "personal work"}); err != nil {
-		t.Fatal(err)
-	}
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "personal work"})
 	send := func(site *fake.Server, cmd string) {
 		site.Lock(func() {
 			site.PersonalQueue = []map[string]any{{"id": cmd, "kind": "send", "session_id": id, "args": map[string]any{"text": cmd}}}
@@ -480,9 +441,7 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 	if h.e.Status().Home != "" || reported(a) || reported(b) || locked(a, func() bool { return len(a.PersonalQueue) != 1 }) {
 		t.Fatal("mm chose a home by itself")
 	}
-	if err := h.e.SetHome(ctx, a.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, a.URL))
 	eventually(t, "the report at home", func() bool { return reported(a) })
 	send(a, "from-a")
 	eventually(t, "the command from home", func() bool { return locked(a, func() bool { return a.PersonalResults["from-a"]["ok"] == true }) })
@@ -490,9 +449,7 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 		t.Fatal("the second server got personal sessions or commands")
 	}
 	// Leaving home stops the reports and says so. Nobody else gets them.
-	if err := h.e.Logout(ctx, a.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(ctx, a.URL))
 	if st := h.e.Status(); st.Home != "" || !st.SignedIn {
 		t.Fatalf("%+v", st)
 	}
@@ -505,16 +462,12 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 		t.Fatalf("a server that was left became home: %v", err)
 	}
 	// The person chooses.
-	if err := h.e.SetHome(ctx, b.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, b.URL))
 	eventually(t, "the report at the new home", func() bool { return reported(b) })
 	if h.e.Status().Home != b.URL {
 		t.Fatalf("%+v", h.e.Status())
 	}
-	if err := h.e.SetHome(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, ""))
 	if h.e.Status().Home != "" || reported(b) {
 		t.Fatal("mm home none left the sessions at the server")
 	}
@@ -530,13 +483,9 @@ func TestHomeWithoutCompanies(t *testing.T) {
 	t.Cleanup(c.Close)
 	first, second := untouched(t, a), untouched(t, b)
 	h.loginAt(c, own)
-	if err := h.e.SetHome(ctx, c.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, c.URL))
 	for range 2 {
-		if err := h.e.SyncNow(ctx); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.SyncNow(ctx))
 	}
 	st := h.e.Status()
 	if len(st.Servers) != 3 || st.Home != c.URL || st.Site != a.URL || st.Servers[2].Companies != 0 || st.Servers[2].Error != "" || !slices.Equal(h.slugs(), []string{"lumen", "omni"}) {
@@ -545,9 +494,7 @@ func TestHomeWithoutCompanies(t *testing.T) {
 	if h.active() != `{"account":"`+accA+`"}` {
 		t.Fatal(h.active())
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: uuid4(), Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	runDaemon(t, h)
 	eventually(t, "the report at the person's own server", func() bool {
 		return locked(c, func() bool {
@@ -575,17 +522,11 @@ func TestHomeWithoutCompanies(t *testing.T) {
 func TestReportDoesNotOutliveItsHome(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
-	if err := h.e.SetHome(ctx, a.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, a.URL))
 	target, err := h.e.personalTarget(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, home := range []string{b.URL, ""} {
-		if err := h.e.SetHome(ctx, home); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.SetHome(ctx, home))
 		if err := h.e.personalReport(ctx, target, nil); !errors.Is(err, errNoHome) || locked(a, func() int { return len(a.PersonalReports) }) != 0 {
 			t.Fatalf("home %q: a late report reached the old one: %v", home, err)
 		}
@@ -597,13 +538,11 @@ func TestReportDoesNotOutliveItsHome(t *testing.T) {
 func TestHeldAnswerStaysWithItsServer(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
-	h.e.outbox.items = map[string]*outboxEntry{"out_1": {account: accA, server: a.URL,
-		item: OutboxItem{ID: "out_1", Company: "lumen", RequestID: "req_1", Status: "done", Result: "for the first company"}}}
+	h.e.outbox.items = map[string]*outboxEntry{"out_1": {Account: accA, Server: a.URL,
+		Item: OutboxItem{ID: "out_1", Company: "lumen", RequestID: "req_1", Status: "done", Result: "for the first company"}}}
 	b.Names["lumen"] = "Lumen"
 	b.Lock(func() { b.Members[accB] = []string{"omni", "lumen"} })
-	if err := h.e.Logout(ctx, a.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(ctx, a.URL))
 	if err := h.e.Sync(ctx); err != nil || h.companyFile(accA, "lumen")["mcp_url"] != b.URL+"/api/lumen/mcp" {
 		t.Fatalf("%v", err)
 	}
@@ -616,22 +555,16 @@ func TestHomeMovesAndTheOldOneForgets(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
 	device, err := h.e.personalDevice(accA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	a.PersonalReports = map[string]map[string]any{accA + "/" + device: {"sessions": []any{}}}
 	for _, address := range []string{a.URL, b.URL} {
-		if err := h.e.SetHome(ctx, address); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.SetHome(ctx, address))
 	}
 	if locked(a, func() int { return len(a.PersonalReports) }) != 0 {
 		t.Fatal("the old home still lists this computer")
 	}
 	// Coming back to a server does not make it home again by itself.
-	if err := h.e.Logout(ctx, a.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(ctx, a.URL))
 	h.loginAt(a, accA)
 	if st := h.e.Status(); st.Home != b.URL {
 		t.Fatalf("%+v", st)
@@ -643,23 +576,13 @@ func TestHomeMovesAndTheOldOneForgets(t *testing.T) {
 func TestFoldersOfALeftCompanyAreNotReported(t *testing.T) {
 	ctx := context.Background()
 	h, a, b := twoServers(t)
-	if err := h.e.SetHome(ctx, a.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, a.URL))
 	folder := t.TempDir()
-	if _, err := h.e.MapProject(accA, "omni", "plan", folder); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.e.Logout(ctx, b.URL); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: uuid4(), Harness: "pi", Cwd: folder, PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
-	own := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: own, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "omni", "plan", folder)
+	must(t, h.e.Logout(ctx, b.URL))
+	h.open(t, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: folder, PID: os.Getpid()})
+	own := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: own, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	if got := h.e.personalSessions(); len(got) != 1 || got[0].ID != own {
 		t.Fatalf("%+v", got)
 	}
@@ -674,18 +597,13 @@ func TestSecondServerCannotSpeakAsOwnerInTheFirst(t *testing.T) {
 	h, a, b := twoServers(t)
 	folders := map[string]string{}
 	for slug, project := range map[string]string{"lumen": "site", "omni": "plan"} {
-		folder, err := h.e.MapProject(accA, slug, project, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
+		folder := h.mapped(t, accA, slug, project, t.TempDir())
 		folders[slug] = folder
 	}
 	birth := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	h.e.opt.SessionProcessBirth = func(context.Context, int) (time.Time, error) { return birth, nil }
-	id := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: folders["lumen"], PID: 4242}); err != nil {
-		t.Fatal(err)
-	}
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: folders["lumen"], PID: 4242})
 	runDaemon(t, h)
 	eventually(t, "both streams", func() bool {
 		s := h.e.Status().Streams
@@ -694,9 +612,7 @@ func TestSecondServerCannotSpeakAsOwnerInTheFirst(t *testing.T) {
 	run := func(site *fake.Server, account, slug, kind string, args, owner map[string]any) map[string]any {
 		t.Helper()
 		cmd, err := site.QueueOwned(account, slug, kind, args, owner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		eventually(t, kind+" result", func() bool { return commandResult(site, cmd) != nil })
 		return commandResult(site, cmd)
 	}
@@ -742,9 +658,7 @@ func TestAgentsAndSkillsPerServer(t *testing.T) {
 		list.Others[0].Site != b.URL || list.Others[0].Address != b.URL+"/mcp" || len(list.Others[0].Agents) != 1 {
 		t.Fatalf("%+v %v", list, err)
 	}
-	if err := h.e.AgentDisconnect(ctx, b.URL, "one"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.AgentDisconnect(ctx, b.URL, "one"))
 	if list, _ = h.e.Agents(ctx); len(list.Agents) != 1 || len(list.Others[0].Agents) != 0 {
 		t.Fatalf("ended the wrong one: %+v", list)
 	}

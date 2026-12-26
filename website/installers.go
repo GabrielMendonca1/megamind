@@ -133,7 +133,7 @@ func (s site) checkInstaller(pin, platform, ext string) (string, error) {
 		return "", err
 	}
 	if got != digest || size != pkg.Size {
-		return "", errors.Join(errors.New("the package is not the pinned one"), s.remove("baixar/instalador/"+digest))
+		return "", errors.Join(errors.New("the package is not the pinned one"), os.RemoveAll(filepath.Join(s.out, "baixar", "instalador", digest)))
 	}
 	return "/" + link, nil
 }

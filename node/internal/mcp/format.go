@@ -3,9 +3,9 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -15,23 +15,14 @@ import (
 // fail with the name of the key.
 func validate(schema object, args map[string]json.RawMessage) Reply {
 	props, _ := schema["properties"].(map[string]any)
-	names := make([]string, 0, len(props))
-	for k := range props {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	keys := make([]string, 0, len(args))
-	for k := range args {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(args))
 	for _, k := range keys {
 		if props[k] == nil {
 			hint := "Remove " + k + "."
 			if k == "session_id" || k == "from_session_id" || k == "to_session_id" {
 				hint = "Remove " + k + ": this connection is your session; address others with to or session."
 			}
-			return invalid(k, "Unknown argument "+k+".", "one of: "+strings.Join(names, ", "), hint)
+			return invalid(k, "Unknown argument "+k+".", "one of: "+strings.Join(slices.Sorted(maps.Keys(props)), ", "), hint)
 		}
 	}
 	required, _ := schema["required"].([]any)
@@ -67,9 +58,6 @@ func expectedOf(v any) string {
 		}
 		return "one of: " + strings.Join(values, ", ")
 	}
-	if enum, ok := schema["enum"].([]string); ok {
-		return "one of: " + strings.Join(enum, ", ")
-	}
 	t, _ := schema["type"].(string)
 	if t == "integer" {
 		return fmt.Sprintf("integer %v to %v", schema["minimum"], schema["maximum"])
@@ -82,29 +70,32 @@ func schemaProblem(schema object, v any) string {
 	if schema == nil {
 		return "not allowed"
 	}
-	num := func(k string) (float64, bool) { f, ok := schema[k].(float64); return f, ok }
+	// outside says how n breaks the limits the schema has under low and high.
+	outside := func(n float64, low, high, under, over string) string {
+		if limit, ok := schema[low].(float64); ok && n < limit {
+			return fmt.Sprintf(under, limit)
+		}
+		if limit, ok := schema[high].(float64); ok && n > limit {
+			return fmt.Sprintf(over, limit)
+		}
+		return ""
+	}
 	switch schema["type"] {
 	case "string":
 		s, ok := v.(string)
 		if !ok {
 			return "expected a string"
 		}
-		if n, ok := num("maxLength"); ok && float64(utf8.RuneCountInString(s)) > n {
-			return fmt.Sprintf("longer than %v characters", n)
-		}
-		if n, ok := num("minLength"); ok && float64(utf8.RuneCountInString(s)) < n {
-			return fmt.Sprintf("shorter than %v characters", n)
+		if p := outside(float64(utf8.RuneCountInString(s)), "minLength", "maxLength", "shorter than %v characters", "longer than %v characters"); p != "" {
+			return p
 		}
 	case "integer":
 		f, ok := v.(float64)
 		if !ok || f != math.Trunc(f) {
 			return "expected an integer"
 		}
-		if n, ok := num("minimum"); ok && f < n {
-			return fmt.Sprintf("below %v", n)
-		}
-		if n, ok := num("maximum"); ok && f > n {
-			return fmt.Sprintf("above %v", n)
+		if p := outside(f, "minimum", "maximum", "below %v", "above %v"); p != "" {
+			return p
 		}
 	case "boolean":
 		if _, ok := v.(bool); !ok {
@@ -115,11 +106,8 @@ func schemaProblem(schema object, v any) string {
 		if !ok {
 			return "expected an array"
 		}
-		if n, ok := num("minItems"); ok && float64(len(list)) < n {
-			return fmt.Sprintf("fewer than %v items", n)
-		}
-		if n, ok := num("maxItems"); ok && float64(len(list)) > n {
-			return fmt.Sprintf("more than %v items", n)
+		if p := outside(float64(len(list)), "minItems", "maxItems", "fewer than %v items", "more than %v items"); p != "" {
+			return p
 		}
 		for _, item := range list {
 			if p := schemaProblem(asObject(schema["items"]), item); p != "" {
@@ -144,15 +132,8 @@ func schemaProblem(schema object, v any) string {
 			}
 		}
 	}
-	switch enum := schema["enum"].(type) {
-	case []any:
-		if !slices.Contains(enum, v) {
-			return "not one of the allowed values"
-		}
-	case []string:
-		if s, _ := v.(string); !slices.Contains(enum, s) {
-			return "not one of the allowed values"
-		}
+	if enum, ok := schema["enum"].([]any); ok && !slices.Contains(enum, v) {
+		return "not one of the allowed values"
 	}
 	return ""
 }

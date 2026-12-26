@@ -17,5 +17,5 @@ func init() {
   memory TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0,
   fired_at TEXT NOT NULL DEFAULT '', created TEXT NOT NULL, updated TEXT NOT NULL) WITHOUT ROWID`).Execute()
 		return err
-	}, nil, "0002_teams.go")
+	}, nil, "0005_teams.go")
 }

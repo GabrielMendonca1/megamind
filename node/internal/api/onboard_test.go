@@ -1,10 +1,8 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"io/fs"
 	"net/http"
 	"os"
@@ -24,21 +22,12 @@ func TestOnboardAPIAuthPlanApplyAndAnnouncements(t *testing.T) {
 	defer cancel()
 	path := "/v1/onboard/plan"
 	resp, err := http.Get(c.Endpoint.URL + path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	resp.Body.Close()
 	if resp.StatusCode != 401 {
 		t.Fatalf("unauthenticated status: %d", resp.StatusCode)
 	}
-	req, _ := http.NewRequestWithContext(ctx, "GET", c.Endpoint.URL+"/v1/events", nil)
-	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-	events, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer events.Body.Close()
-	sc := bufio.NewScanner(events.Body)
+	sc := subscribe(t, c, ctx, "")
 	readPlan := func() map[string]json.RawMessage {
 		t.Helper()
 		for sc.Scan() {
@@ -49,17 +38,13 @@ func TestOnboardAPIAuthPlanApplyAndAnnouncements(t *testing.T) {
 				break
 			}
 			var plan map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(sc.Text(), "data: ")), &plan); err != nil {
-				t.Fatal(err)
-			}
+			must(t, json.Unmarshal([]byte(strings.TrimPrefix(sc.Text(), "data: ")), &plan))
 			return plan
 		}
 		t.Fatalf("missing onboard event: %v", sc.Err())
 		return nil
 	}
-	if err := c.Do(ctx, "POST", "/v1/account/login", map[string]bool{"open_browser": true}, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, "POST", "/v1/account/login", map[string]bool{"open_browser": true}, nil))
 	announced := readPlan()
 	for _, key := range []string{"plan_id", "generated_at", "partial", "companies"} {
 		if _, ok := announced[key]; !ok {
@@ -73,9 +58,7 @@ func TestOnboardAPIAuthPlanApplyAndAnnouncements(t *testing.T) {
 		ID        string `json:"plan_id"`
 		Companies []map[string]json.RawMessage
 	}
-	if err := c.Do(ctx, "GET", path+"?company=lumen", nil, &plan); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, "GET", path+"?company=lumen", nil, &plan))
 	if plan.ID == "" || len(plan.Companies) != 1 {
 		t.Fatalf("plan: %+v", plan)
 	}
@@ -88,34 +71,21 @@ func TestOnboardAPIAuthPlanApplyAndAnnouncements(t *testing.T) {
 	apply := func(id string) error {
 		return c.Do(ctx, "POST", "/v1/onboard/apply", map[string]any{"plan_id": id, "accept": []string{}, "layout": map[string]string{"lumen": "keep"}, "clone": []string{}}, &result)
 	}
-	if err := apply(plan.ID); err != nil {
-		t.Fatal(err)
-	}
+	must(t, apply(plan.ID))
 	for _, key := range []string{"applied", "moved", "cloned", "failed"} {
 		if string(result[key]) != "[]" {
 			t.Fatalf("result %q: %s", key, result[key])
 		}
 	}
-	assertError := func(err error, status int, code string) {
-		t.Helper()
-		var apiErr *Error
-		if !errors.As(err, &apiErr) || apiErr.Status != status || apiErr.Code != code {
-			t.Fatalf("want %d %s: %v", status, code, err)
-		}
-	}
-	assertError(apply("unknown"), 404, "not_found")
-	assertError(c.Do(ctx, "GET", path+"?company=missing", nil, nil), 404, "not_found")
-	if err := c.Do(ctx, "GET", path, nil, &plan); err != nil {
-		t.Fatal(err)
-	}
+	sessionError(t, apply("unknown"), 404, "not_found")
+	sessionError(t, c.Do(ctx, "GET", path+"?company=missing", nil, nil), 404, "not_found")
+	must(t, c.Do(ctx, "GET", path, nil, &plan))
 	site.Lock(func() {
 		site.Projects["lumen"] = []map[string]any{{"id": "new", "repos": []string{"github.com/org/new"}}}
 	})
-	assertError(apply(plan.ID), 409, "plan_stale")
+	sessionError(t, apply(plan.ID), 409, "plan_stale")
 	site.Lock(func() { site.Names["second"] = "Second"; site.Members[acc] = []string{"lumen", "second"} })
-	if err := c.Do(ctx, "POST", "/v1/sync", nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, "POST", "/v1/sync", nil, nil))
 	if got := string(readPlan()["companies"]); !strings.Contains(got, `"slug":"second"`) {
 		t.Fatalf("company-added event: %s", got)
 	}
@@ -125,9 +95,7 @@ func TestOnboardScanRootsEndpoint(t *testing.T) {
 	c, _, _, layout := start(t)
 	root := t.TempDir()
 	canonical, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	ctx := context.Background()
 	path := "/v1/onboard/scan-roots"
 	var result struct {
@@ -136,9 +104,7 @@ func TestOnboardScanRootsEndpoint(t *testing.T) {
 	if err := c.Do(ctx, "PUT", path, map[string][]string{"roots": {"relative"}}, &result); err == nil {
 		t.Fatal("relative root accepted")
 	}
-	if err := c.Do(ctx, "PUT", path, map[string][]string{"roots": {root}}, &result); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, "PUT", path, map[string][]string{"roots": {root}}, &result))
 	if len(result.Roots) != 1 || result.Roots[0] != canonical {
 		t.Fatalf("roots: %v", result.Roots)
 	}

@@ -23,15 +23,20 @@ var webFiles embed.FS
 
 var pages = template.Must(template.ParseFS(webFiles, "web/*.html"))
 
-// Set before WriteHeader on error pages too. Only HTML can load the local
+// Only HTML can load the local
 // stylesheet and artwork; scripts, inline styles and external assets stay blocked.
 func htmlHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
 }
 
-func render(w http.ResponseWriter, page string, data any) {
+func render(w http.ResponseWriter, page string, data any) { renderStatus(w, 200, page, data) }
+
+func renderStatus(w http.ResponseWriter, status int, page string, data any) {
 	htmlHeaders(w)
+	if status != 200 {
+		w.WriteHeader(status)
+	}
 	if err := pages.ExecuteTemplate(w, page, data); err != nil {
 		panic(err)
 	}
@@ -49,22 +54,36 @@ func localNext(v string) string {
 	}
 	return "/"
 }
-func (s *Server) loginPage(w http.ResponseWriter, d loginData) {
+func (s *Server) loginPage(w http.ResponseWriter, status int, d loginData) {
 	d.Issuer, d.NoMail, d.Password = s.URL, s.Mail == nil, !s.NoPasswords
 	d.Invite = strings.HasPrefix(d.Next, "/invites/")
-	render(w, "login", d)
+	renderStatus(w, status, "login", d)
 }
-func (s *Server) signedIn(w http.ResponseWriter, r *http.Request) (account, bool) {
-	a := s.browser(r)
-	if a.ID == "" {
-		if r.Method == http.MethodGet {
-			http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), 303)
-		} else {
-			fail(401, "login_required", "Sign in again")
+
+// page serves a page or a form to the person signed in. A form comes from our
+// own pages. Signed out, a page is opened again after the login, and so are,
+// with resume, a link of an invitation and the actions of /app; the action
+// itself is not performed.
+func (s *Server) page(m *http.ServeMux, pattern string, resume bool, serve func(http.ResponseWriter, *http.Request, account)) {
+	m.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		a, next := s.browser(r), r.URL.RequestURI()
+		if a.ID != "" {
+			if r.Method == http.MethodPost {
+				webForm(r)
+			}
+			serve(w, r, a)
+			return
 		}
-		return a, false
-	}
-	return a, true
+		if r.Method != http.MethodGet {
+			if !resume || !strings.Contains(r.Header.Get("Accept"), "text/html") {
+				fail(401, "login_required", "Sign in again")
+			}
+			if next = localNext(r.URL.Path); strings.HasPrefix(r.URL.Path, "/app/") {
+				next = "/app"
+			}
+		}
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), 303)
+	})
 }
 func webForm(r *http.Request) {
 	// Same-origin forms may send Origin: null under our no-referrer policy.
@@ -101,90 +120,58 @@ func (s *Server) webError(w http.ResponseWriter, r *http.Request, f fault) bool 
 	if !strings.Contains(r.Header.Get("Accept"), "text/html") {
 		return false
 	}
-	if r.URL.Path == "/login/send" || r.URL.Path == "/login/verify" || r.URL.Path == "/login/password" {
+	path := r.URL.Path
+	if text := loginMessages[f.code]; text != "" && (path == "/login/send" || path == "/login/verify" || path == "/login/password") {
 		d := s.loginStep(r, localNext(r.PostForm.Get("next")))
+		d.Message = text
 		switch f.code {
-		case "login_busy":
-			d.Message = "Aguarde o envio em andamento. Depois, atualize a página para continuar."
 		case "invalid_email":
-			d.Message = "Confira o endereço de e-mail."
 			d.Sent = false
-		case "invalid_code":
-			d.Message = "Código inválido ou expirado. Confira o último e-mail ou solicite outro código."
 		case "invalid_password":
 			d.Email, d.Sent = r.PostForm.Get("email"), false
-			d.Message = "E-mail ou senha incorretos."
-		case "mail_not_configured":
-			d.Message = "Este servidor não envia e-mail."
-		case "mail_unavailable":
-			d.Message = "Não foi possível enviar. Tente novamente em instantes."
-		case "rate_limited":
-			d.Message = "Limite de tentativas atingido. Aguarde antes de tentar novamente."
-		default:
-			return false
 		}
-		htmlHeaders(w)
-		w.WriteHeader(f.status)
-		s.loginPage(w, d)
+		s.loginPage(w, f.status, d)
 		return true
 	}
-	if strings.HasSuffix(r.URL.Path, "/authorize") {
-		htmlHeaders(w)
-		w.WriteHeader(f.status)
-		render(w, "agentProblem", problemOf(f))
+	if strings.HasSuffix(path, "/authorize") {
+		renderStatus(w, f.status, "agentProblem", problemOf(f))
 		return true
 	}
-	if f.code == "bad_password" {
-		htmlHeaders(w)
-		w.WriteHeader(f.status)
-		render(w, "notice", "Use uma senha de 8 a 72 caracteres.")
-		return true
+	notice := notices[f.code]
+	if strings.HasPrefix(path, "/app/invites/") && (f.code == "invite_invalid" || f.code == "company_inactive") {
+		notice = "Este convite não está mais disponível. Atualize seus convites ou peça outro ao administrador."
 	}
-	if f.code == "link_expired" {
-		htmlHeaders(w)
-		w.WriteHeader(f.status)
-		render(w, "notice", "Este link de entrada já foi usado ou expirou. Peça outro a quem cuida do servidor.")
-		return true
+	if notice == "" || strings.HasPrefix(path, "/api/") {
+		return false
 	}
-	if strings.HasPrefix(r.URL.Path, "/invites/") || strings.HasPrefix(r.URL.Path, "/app/invites/") || strings.HasPrefix(r.URL.Path, "/companies/") {
-		msg := map[string]string{
-			"owner_email_required": "Para convidar um administrador, informe o e-mail dele. Convites apenas por link são para membros.",
-			"invite_role_conflict": "Há convites com permissões diferentes para este endereço. Peça ao administrador para revisar e revogar os convites incorretos antes de continuar.",
-		}[f.code]
-		if msg != "" {
-			htmlHeaders(w)
-			w.WriteHeader(f.status)
-			render(w, "notice", msg)
-			return true
-		}
-	}
-	if strings.HasPrefix(r.URL.Path, "/invites/") && (f.code == "invite_invalid" || f.code == "email_mismatch" || f.code == "company_inactive") {
-		htmlHeaders(w)
-		w.WriteHeader(f.status)
-		render(w, "notice", "Não foi possível aceitar. Verifique a conta ou solicite outro convite.")
-		return true
-	}
-	if strings.HasPrefix(r.URL.Path, "/app/invites/") && (f.code == "invite_invalid" || f.code == "company_inactive") {
-		htmlHeaders(w)
-		w.WriteHeader(f.status)
-		render(w, "notice", "Este convite não está mais disponível. Atualize seus convites ou peça outro ao administrador.")
-		return true
-	}
-	if strings.HasPrefix(r.URL.Path, "/companies/") && strings.Contains(r.URL.Path, "/invites/") {
-		message := map[string]string{
-			"invite_used":     "Este convite já foi aceito. Nada foi alterado.",
-			"invite_replaced": "Este link já foi revogado ou substituído. Para outro link, crie um novo convite.",
-			"already_member":  "Esta pessoa já participa da organização. Nada foi alterado.",
-		}[f.code]
-		if message == "" {
-			return false
-		}
-		htmlHeaders(w)
-		w.WriteHeader(f.status)
-		render(w, "notice", message)
-		return true
-	}
-	return false
+	renderStatus(w, f.status, "notice", notice)
+	return true
+}
+
+var loginMessages = map[string]string{
+	"login_busy":          "Aguarde o envio em andamento. Depois, atualize a página para continuar.",
+	"invalid_email":       "Confira o endereço de e-mail.",
+	"invalid_code":        "Código inválido ou expirado. Confira o último e-mail ou solicite outro código.",
+	"invalid_password":    "E-mail ou senha incorretos.",
+	"mail_not_configured": "Este servidor não envia e-mail.",
+	"mail_unavailable":    "Não foi possível enviar. Tente novamente em instantes.",
+	"rate_limited":        "Limite de tentativas atingido. Aguarde antes de tentar novamente.",
+}
+
+const inviteRefused = "Não foi possível aceitar. Verifique a conta ou solicite outro convite."
+
+// notices are the refusals a person reads on a page of the browser.
+var notices = map[string]string{
+	"bad_password":         "Use uma senha de 8 a 72 caracteres.",
+	"link_expired":         "Este link de entrada já foi usado ou expirou. Peça outro a quem cuida do servidor.",
+	"owner_email_required": "Para convidar um administrador, informe o e-mail dele. Convites apenas por link são para membros.",
+	"invite_role_conflict": "Há convites com permissões diferentes para este endereço. Peça ao administrador para revisar e revogar os convites incorretos antes de continuar.",
+	"invite_invalid":       inviteRefused,
+	"email_mismatch":       inviteRefused,
+	"company_inactive":     inviteRefused,
+	"invite_used":          "Este convite já foi aceito. Nada foi alterado.",
+	"invite_replaced":      "Este link já foi revogado ou substituído. Para outro link, crie um novo convite.",
+	"already_member":       "Esta pessoa já participa da organização. Nada foi alterado.",
 }
 
 func (s *Server) webRoutes(m *http.ServeMux) {
@@ -213,19 +200,13 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 				d.Message = "Este código expirou ou já foi usado. Solicite outro para continuar."
 			}
 		}
-		s.loginPage(w, d)
+		s.loginPage(w, 200, d)
 	})
 	m.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/app", 303) })
-	m.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
-		if a, ok := s.signedIn(w, r); ok {
-			s.accountPage(w, a, r.URL.Query().Get("password") == "1")
-		}
+	s.page(m, "GET /app", false, func(w http.ResponseWriter, r *http.Request, a account) {
+		s.accountPage(w, a, r.URL.Query().Get("password") == "1")
 	})
-	m.HandleFunc("GET /companies/{slug}", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.signedIn(w, r)
-		if !ok {
-			return
-		}
+	s.page(m, "GET /companies/{slug}", false, func(w http.ResponseWriter, r *http.Request, a account) {
 		slug := r.PathValue("slug")
 		people, owner := s.members(slug, a.ID)
 		var name string
@@ -247,20 +228,10 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 			GitHub                       *githubView
 		}{slug, a.ID, name, s.URL, r.URL.Query().Get("joined") == "1", owner, s.GitHub != nil, people, recent, events, viewGitHub(org, connected)})
 	})
-	m.HandleFunc("POST /companies/{slug}/invites", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.signedIn(w, r)
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /companies/{slug}/invites", false, func(w http.ResponseWriter, r *http.Request, a account) {
 		render(w, "newInvite", s.makeInvite(r.PathValue("slug"), a.ID, r.PostForm.Get("email"), r.PostForm.Get("role")))
 	})
-	m.HandleFunc("POST /companies/{slug}/members/{account}/{action}", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.signedIn(w, r)
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /companies/{slug}/members/{account}/{action}", false, func(w http.ResponseWriter, r *http.Request, a account) {
 		next := ""
 		switch r.PathValue("action") {
 		case "remove":
@@ -280,11 +251,7 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 		}
 		http.Redirect(w, r, dst, 303)
 	})
-	m.HandleFunc("GET /invites/{code}", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.signedIn(w, r)
-		if !ok {
-			return
-		}
+	s.page(m, "GET /invites/{code}", false, func(w http.ResponseWriter, r *http.Request, a account) {
 		l, found := s.inviteByCode(a, r.PathValue("code"))
 		if found && l.Member {
 			// Returning to a used (or any) link of a company the account already
@@ -293,9 +260,7 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 			return
 		}
 		if !found || !l.Valid {
-			htmlHeaders(w)
-			w.WriteHeader(http.StatusGone)
-			render(w, "inviteGone", struct {
+			renderStatus(w, http.StatusGone, "inviteGone", struct {
 				Email, Next string
 				Pending     int
 			}{a.Email, r.URL.Path, len(s.pendingInvites(a))})
@@ -311,12 +276,7 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 			Pending                          int
 		}{l.Name, a.Email, l.Role, r.URL.Path, l.Expires, mismatch, len(s.pendingInvites(a))})
 	})
-	m.HandleFunc("POST /invites/{code}", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.browserPost(w, r, r.URL.Path)
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /invites/{code}", true, func(w http.ResponseWriter, r *http.Request, a account) {
 		if l, found := s.inviteByCode(a, r.PathValue("code")); found && l.Member {
 			// Repeated submit or back button after acceptance: same destination,
 			// no second consumption. Other accounts still go through acceptInvite.
@@ -328,21 +288,11 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 	})
 	// Explicit acceptance from the private list in /app. The ID alone is not a
 	// capability: the invitation must be addressed to the session's email.
-	m.HandleFunc("POST /app/invites/{id}", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.browserPost(w, r, "/app")
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /app/invites/{id}", true, func(w http.ResponseWriter, r *http.Request, a account) {
 		slug := s.acceptInviteID(a, r.PathValue("id"))
 		http.Redirect(w, r, "/companies/"+slug+"?joined=1", 303)
 	})
-	m.HandleFunc("POST /companies/{slug}/invites/{id}/{action}", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.signedIn(w, r)
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /companies/{slug}/invites/{id}/{action}", false, func(w http.ResponseWriter, r *http.Request, a account) {
 		slug, id := r.PathValue("slug"), r.PathValue("id")
 		switch r.PathValue("action") {
 		case "revoke":
@@ -365,12 +315,7 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 		setCookie(w, sessionCookie, "", -1)
 		http.Redirect(w, r, "/login?next=/app", 303)
 	})
-	m.HandleFunc("POST /logout-all", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.signedIn(w, r)
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /logout-all", false, func(w http.ResponseWriter, r *http.Request, a account) {
 		s.signOutEverywhere(a)
 		setCookie(w, sessionCookie, "", -1)
 		http.Redirect(w, r, "/login", 303)
@@ -388,7 +333,7 @@ func (s *Server) signOutEverywhere(a account) {
 		for _, table := range []string{"browser_sessions", "auth_codes", "login_links"} {
 			exec(tx, `DELETE FROM `+table+` WHERE account=?`, a.ID)
 		}
-		rows(tx, func(r *sql.Rows) { var slug string; scan(r, &slug); slugs = append(slugs, slug) }, `SELECT c.slug FROM companies c JOIN memberships m ON c.slug=m.company WHERE m.account=? AND m.state='active' AND c.state='active'`, a.ID)
+		slugs = texts(tx, `SELECT c.slug FROM companies c JOIN memberships m ON c.slug=m.company WHERE m.account=? AND m.state='active' AND c.state='active'`, a.ID)
 	})
 	s.running.end(a.ID)
 	var failed error
@@ -401,17 +346,6 @@ func (s *Server) signOutEverywhere(a account) {
 		}
 	}
 	companyFailure(failed)
-}
-
-// browserPost resumes a browser form after the session expired: back to the
-// login with the same destination, without performing the action.
-func (s *Server) browserPost(w http.ResponseWriter, r *http.Request, next string) (account, bool) {
-	a := s.browser(r)
-	if a.ID == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
-		http.Redirect(w, r, "/login?next="+url.QueryEscape(localNext(next)), 303)
-		return a, false
-	}
-	return s.signedIn(w, r)
 }
 
 func (s *Server) accountPage(w http.ResponseWriter, a account, passwordSet bool) {

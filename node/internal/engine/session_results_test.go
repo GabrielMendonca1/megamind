@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"strings"
 	"testing"
@@ -24,15 +25,13 @@ func openPi(t *testing.T, h *harness, in SessionOpen) {
 	if in.Cwd == "" {
 		in.Cwd = t.TempDir()
 	}
-	if _, err := h.e.OpenSession(context.Background(), in); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, in)
 }
 
 // newResultCase opens a session that starts a child with a task.
 func newResultCase(t *testing.T, results bool) *resultCase {
 	h, desk, clock := lineageHarness(t)
-	c := &resultCase{harness: h, t: t, desk: desk, clock: clock, from: uuid4(), child: uuid4()}
+	c := &resultCase{harness: h, t: t, desk: desk, clock: clock, from: mcp.NewUUID(), child: mcp.NewUUID()}
 	openPi(t, h, SessionOpen{ID: c.from})
 	command := c.start()
 	openPi(t, h, SessionOpen{ID: c.child, Command: command, Origin: c.from, Results: results})
@@ -109,19 +108,13 @@ func TestResultReported(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].ID != c.task || !strings.Contains(page.Items[0].Label, "reply_request") {
 		t.Fatalf("child inbox %+v: %v", page, err)
 	}
-	if err := c.report("done", c.task, "PR 12 is open"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("done", c.task, "PR 12 is open"))
 	if it := c.one("done", "reported", "PR 12"); !strings.Contains(it.Label, "is done") {
 		t.Fatal(it.Label)
 	}
 	// The turn that reported also ends: nothing more, and one final state.
-	if err := c.report("ended", "", "I reported."); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.report("done", c.task, "PR 12 is open"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("ended", "", "I reported."))
+	must(t, c.report("done", c.task, "PR 12 is open"))
 	if err := c.report("failed", c.task, "no"); !errors.Is(err, ErrTaskEnded) {
 		t.Fatalf("second end: %v", err)
 	}
@@ -132,9 +125,7 @@ func TestResultReported(t *testing.T) {
 // still ends it.
 func TestResultTurnEnded(t *testing.T) {
 	c := newResultCase(t, true)
-	if err := c.report("ended", "", "Which database?"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("ended", "", "Which database?"))
 	if it := c.one("in_progress", "turn_ended", "Which database?"); !strings.Contains(it.Label, "not a confirmed result") {
 		t.Fatal(it.Label)
 	}
@@ -144,9 +135,7 @@ func TestResultTurnEnded(t *testing.T) {
 	if v := c.view(); v.EndedBy != "" {
 		t.Fatalf("still ended after an answer: %+v", v)
 	}
-	if err := c.report("done", c.task, "Done with Postgres"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("done", c.task, "Done with Postgres"))
 	c.one("done", "reported", "Postgres")
 }
 
@@ -156,24 +145,18 @@ func TestResultReplacesUnread(t *testing.T) {
 	for _, text := range []string{"first", "second"} {
 		beat(t, c.harness, c.child, true)
 		beat(t, c.harness, c.child, false)
-		if err := c.report("ended", "", text); err != nil {
-			t.Fatal(err)
-		}
+		must(t, c.report("ended", "", text))
 	}
 	c.one("in_progress", "turn_ended", "second")
 }
 
 func TestResultErrorAndInterrupt(t *testing.T) {
 	c := newResultCase(t, true)
-	if err := c.report("interrupted", "", "half"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("interrupted", "", "half"))
 	if it := c.one("in_progress", "turn_ended", "half"); !strings.Contains(it.Label, "a person interrupted it") {
 		t.Fatal(it.Label)
 	}
-	if err := c.report("error", "", "model error"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("error", "", "model error"))
 	if it := c.one("in_progress", "error", "model error"); !strings.Contains(it.Label, "still open") {
 		t.Fatal(it.Label)
 	}
@@ -182,9 +165,7 @@ func TestResultErrorAndInterrupt(t *testing.T) {
 	if v := c.view(); v.EndedBy != "" {
 		t.Fatalf("still ended while it works: %+v", v)
 	}
-	if err := c.report("done", c.task, "second try worked"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("done", c.task, "second try worked"))
 	c.one("done", "reported", "second try worked")
 }
 
@@ -192,20 +173,14 @@ func TestResultErrorAndInterrupt(t *testing.T) {
 // gets it. One the opener stopped cannot.
 func TestResultLateReport(t *testing.T) {
 	c := newResultCase(t, true)
-	if err := c.e.CloseSession(context.Background(), c.child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(context.Background(), c.child))
 	c.clock.add(taskGoneGrace)
 	c.e.sweepResults()
 	c.one("failed", "closed", "")
 	openPi(t, c.harness, SessionOpen{ID: c.child, Results: true})
-	if err := c.report("ended", "", "just a turn"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("ended", "", "just a turn"))
 	c.none()
-	if err := c.report("done", c.task, "finished after all"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("done", c.task, "finished after all"))
 	c.one("done", "reported", "finished after all")
 	if err := c.report("failed", c.task, "no"); !errors.Is(err, ErrTaskEnded) {
 		t.Fatalf("second report: %v", err)
@@ -215,9 +190,7 @@ func TestResultLateReport(t *testing.T) {
 // Finished tasks never stop a session from starting another.
 func TestResultFinishedTasksMakeRoom(t *testing.T) {
 	c := newResultCase(t, true)
-	if err := c.report("done", c.task, "ok"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("done", c.task, "ok"))
 	c.answers()
 	c.e.sessions.mu.Lock()
 	origin := c.e.sessions.all[c.from]
@@ -239,18 +212,14 @@ func TestResultFinishedTasksMakeRoom(t *testing.T) {
 func TestResultClosedAndReloaded(t *testing.T) {
 	c := newResultCase(t, true)
 	ctx := context.Background()
-	if err := c.e.CloseSession(ctx, c.child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(ctx, c.child))
 	c.clock.add(5 * time.Second)
 	c.e.sweepResults()
 	openPi(t, c.harness, SessionOpen{ID: c.child, Results: true})
 	c.clock.add(time.Hour)
 	c.e.sweepResults()
 	c.none()
-	if err := c.e.CloseSession(ctx, c.child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(ctx, c.child))
 	c.clock.add(taskGoneGrace)
 	c.e.sweepResults()
 	c.one("failed", "closed", "")
@@ -261,13 +230,9 @@ func TestResultClosedAndReloaded(t *testing.T) {
 // The opener that already has the last message is not woken by the close.
 func TestResultClosedAfterLastMessage(t *testing.T) {
 	c := newResultCase(t, true)
-	if err := c.report("ended", "", "All good."); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("ended", "", "All good."))
 	c.one("in_progress", "turn_ended", "All good.")
-	if err := c.e.CloseSession(context.Background(), c.child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(context.Background(), c.child))
 	c.clock.add(taskGoneGrace)
 	c.e.sweepResults()
 	c.none()
@@ -304,9 +269,7 @@ func TestResultFromOldClient(t *testing.T) {
 	c := newResultCase(t, false)
 	beat(t, c.harness, c.child, true)
 	beat(t, c.harness, c.child, false)
-	if err := c.e.PublishTranscript(context.Background(), c.child, []TranscriptTurn{{Role: "assistant", At: time.Now(), Text: "Finished."}}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.PublishTranscript(context.Background(), c.child, []TranscriptTurn{{Role: "assistant", At: time.Now(), Text: "Finished."}}))
 	c.clock.add(taskQuiet / 2)
 	c.e.sweepResults()
 	c.none()
@@ -333,12 +296,8 @@ func TestResultClientIsNotGuessed(t *testing.T) {
 func TestResultSurvivesRestart(t *testing.T) {
 	c := newResultCase(t, true)
 	ctx := context.Background()
-	if err := c.e.CloseSession(ctx, c.from); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.report("done", c.task, "ready"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(ctx, c.from))
+	must(t, c.report("done", c.task, "ready"))
 	c.e.sessions.mu.Lock()
 	c.e.sessions.started = nil
 	c.e.sessions.mu.Unlock()
@@ -389,20 +348,14 @@ func TestResultText(t *testing.T) {
 func TestResultRetryIsQuiet(t *testing.T) {
 	c := newResultCase(t, true)
 	for range 2 {
-		if err := c.report("ended", "", "Which database?"); err != nil {
-			t.Fatal(err)
-		}
+		must(t, c.report("ended", "", "Which database?"))
 	}
 	c.one("in_progress", "turn_ended", "Which database?")
-	if err := c.report("ended", "", "Which database?"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("ended", "", "Which database?"))
 	c.none()
 	// The same words after more work are a new answer.
 	beat(t, c.harness, c.child, true)
 	beat(t, c.harness, c.child, false)
-	if err := c.report("ended", "", "Which database?"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.report("ended", "", "Which database?"))
 	c.one("in_progress", "turn_ended", "Which database?")
 }

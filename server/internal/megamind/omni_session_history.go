@@ -15,7 +15,7 @@ import (
 )
 
 // This is a view of retained records, not an audit log. Requests retain only
-// their latest reply; closed sessions have no dedicated close timestamp in v6.
+// their latest reply; closed sessions have no dedicated close timestamp.
 type omniSessionHistoryItem struct {
 	Kind        string            `json:"kind"`
 	At          string            `json:"at"`
@@ -111,9 +111,7 @@ func omniSessionHistory(app core.App, user *core.Record, sessionID string, limit
 	if cursor != "" {
 		var ok bool
 		if at, kind, id, ok = omniParseHistoryCursor(cursor); !ok {
-			f := omniFailHint("invalid_request", "Pass next_cursor exactly as returned.")
-			f.Field, f.Expected = "cursor", "next_cursor from a previous answer"
-			return nil, f
+			return nil, omniFailField("invalid_request", "cursor", "next_cursor from a previous answer", "Pass next_cursor exactly as returned.")
 		}
 	}
 	return omniSessionHistoryQuery(app, user, sessionID, limit, time.Time{}, at, kind, id, true)
@@ -122,7 +120,7 @@ func omniSessionHistory(app core.App, user *core.Record, sessionID string, limit
 func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, limit int, before, cursorAt time.Time, cursorKind, cursorID string, attestOwner bool) (map[string]any, *omniFailure) {
 	items := make([]omniSessionHistoryItem, 0)
 	var sessionOwner string
-	add := func(kind string, r *core.Record, at time.Time, title, body, status, channel string) {
+	add := func(kind string, r *core.Record, at time.Time) {
 		if at.IsZero() || (!before.IsZero() && !at.Before(before)) {
 			return
 		}
@@ -130,15 +128,26 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			(kind < cursorKind || (kind == cursorKind && r.Id >= cursorID)))) {
 			return
 		}
-		item := omniSessionHistoryItem{Kind: kind, At: at.UTC().Format(time.RFC3339Nano),
-			ID: r.Id, Title: title, Body: body, Status: status, Channel: channel}
-		var owner string
+		item := omniSessionHistoryItem{Kind: kind, At: at.UTC().Format(time.RFC3339Nano), ID: r.Id, Body: r.GetString("body")}
+		owner := r.GetString("from_person")
+		switch kind {
+		case "closed":
+			item.Status = "closed"
+		case "chat":
+			item.Channel = r.GetString("place")
+		case "handoff", "report", "steer":
+			if via := r.GetString("via"); omniKnownSender(owner, via) {
+				item.FromOwnerID, item.FromVia = owner, via
+			}
+		default:
+			item.Title, item.Status = r.GetString("title"), askWireState(r.GetString("state"))
+		}
+		own := attestOwner && sessionOwner == user.Id
 		switch kind {
 		case "report", "steer":
-			owner = r.GetString("from_person")
 			session := r.GetString("from_session")
 			item.From = omniFrom("agent", omniHandleOfSession(app, session), itemDataString(r, "from_label"), session)
-			item.Ref = r.Id
+			item.Ref, item.ReplyRef = r.Id, r.GetString("thread")
 			toKind, toValue := itemAddress(r)
 			if toKind == "session" {
 				item.ToSessionID = toValue
@@ -155,43 +164,30 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 					item.ToSessionID = omniVisibleSession(app, rc.Session)
 				}
 			}
-			item.ReplyRef = r.GetString("thread")
-			if via := r.GetString("via"); omniKnownSender(owner, via) {
-				item.FromOwnerID, item.FromVia = owner, via
-			}
 			if kind == "steer" {
 				item.Steer = map[string]any{"mode": itemDataString(r, "steer_mode")}
 			}
-		case "handoff":
-			owner = r.GetString("from_person")
-			if via := r.GetString("via"); omniKnownSender(owner, via) {
-				item.FromOwnerID, item.FromVia = owner, via
-			}
 		case "ask", "asked":
-			owner = r.GetString("from_person")
-			if attestOwner && owner == user.Id && sessionOwner == user.Id {
+			if own && owner == user.Id {
 				item.From = omniFrom("agent", "", itemDataString(r, "from_label"), r.GetString("from_session"))
 			}
 		case "reply":
+			item.Body = r.GetString("result")
+			owner = omniRequestUpdateOwner(r)
 			authorSession := r.GetString("assignee")
-			if body != "" {
-				owner = itemDataString(r, "result_owner_id")
+			if item.Body != "" {
 				// Older results have no author session; don't infer it from the latest handler.
-				authorSession = itemDataString(r, "result_session_id")
-			} else {
-				owner = omniRequestUpdateOwner(r)
+				owner, authorSession = itemDataString(r, "result_owner_id"), itemDataString(r, "result_session_id")
 			}
-			if attestOwner && owner == user.Id && sessionOwner == user.Id {
+			if own && owner == user.Id {
 				item.From = omniOwnedSessionFrom(app, authorSession, owner)
 			}
-		case "chat":
-			owner = r.GetString("from_person")
 		}
 		item.FromSelf = omniSameOwner(owner, sessionOwner)
 		items = append(items, item)
 	}
 	var session any
-	agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(app, sessionID)
 	if err == nil {
 		if agent.GetBool("hidden") && agent.GetString("owner") != user.Id {
 			return nil, omniFail("not_found")
@@ -200,11 +196,11 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			sessionOwner = agent.GetString("owner")
 		}
 		session = omniAgentItem(agent, time.Now())
-		add("registered", agent, agent.GetDateTime("registered_at").Time(), "", "", "", "")
+		add("registered", agent, agent.GetDateTime("registered_at").Time())
 		if agent.GetBool("closed") {
 			// bye saves the agent after setting closed. updated is the best
 			// available close time on the base schema (not last_seen).
-			add("closed", agent, agent.GetDateTime("updated").Time(), "", "", "closed", "")
+			add("closed", agent, agent.GetDateTime("updated").Time())
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, omniFail("upstream_unavailable")
@@ -238,21 +234,12 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 		params := dbx.Params{"s": sessionID, "u": user.Id, "group": Tenant(app), "dm": ":" + user.Id}
 		if !before.IsZero() {
 			filter += " AND " + source.field + " < {:before}"
-			// PB stores milliseconds. Round the exclusive bound up so a
-			// fractional RFC3339 cursor never drops a matching stored row.
-			bound := before.Truncate(time.Millisecond)
-			if bound.Before(before) {
-				bound = bound.Add(time.Millisecond)
-			}
-			params["before"] = omniDate(bound)
+			params["before"] = omniDate(ceilMilli(before))
 		}
 		if !cursorAt.IsZero() {
 			// Each source must apply the full keyset before LIMIT, including
 			// the constant kind, or ties can hide the next eligible records.
-			bound := cursorAt.Truncate(time.Millisecond)
-			if bound.Before(cursorAt) {
-				bound = bound.Add(time.Millisecond)
-			}
+			bound := ceilMilli(cursorAt)
 			params["cursor_at"] = omniDate(bound)
 			tie := ""
 			if cursorAt.Equal(bound) {
@@ -271,21 +258,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			return nil, omniFail("upstream_unavailable")
 		}
 		for _, r := range records {
-			title, body, status, channel := "", "", "", ""
-			switch source.kind {
-			case "report", "steer":
-				body = r.GetString("body")
-			case "handoff":
-				body = r.GetString("body")
-			case "ask", "asked", "reply":
-				title, body, status = r.GetString("title"), r.GetString("body"), itemWireState(itemAsk, r.GetString("state"))
-				if source.kind == "reply" {
-					body = r.GetString("result")
-				}
-			case "chat":
-				body, channel = r.GetString("body"), r.GetString("place")
-			}
-			add(source.kind, r, r.GetDateTime(source.field).Time(), title, body, status, channel)
+			add(source.kind, r, r.GetDateTime(source.field).Time())
 		}
 	}
 	// Parse instead of comparing RFC3339 strings: fractional seconds have
@@ -311,13 +284,19 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 	return map[string]any{"session": session, "items": items, "next_before": nextBefore, "next_cursor": nextCursor}, nil
 }
 
+// ceilMilli rounds an exclusive bound up to what PocketBase stores, so that a
+// fractional RFC3339 cursor never drops a matching row.
+func ceilMilli(t time.Time) time.Time {
+	return t.Add(time.Millisecond - 1).Truncate(time.Millisecond)
+}
+
 // omniVisibleSession returns id only when it names a known, non-hidden pane:
 // handler metadata must never reveal a private pane.
 func omniVisibleSession(app core.App, id string) string {
 	if id == "" {
 		return ""
 	}
-	agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
+	agent, err := sessionFind(app, id)
 	if err != nil || agent.GetBool("hidden") {
 		return ""
 	}

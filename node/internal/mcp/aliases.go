@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,114 +45,131 @@ type legacyCall struct {
 	// local is set for an old name with no current tool whose local route
 	// still exists: method and path on mm's local API, and the body.
 	local func(session string) (method, path string, body any)
+	// refusal answers an old name that has nothing to run.
+	refusal Reply
 }
 
 type alias struct {
 	// session is the old argument that named the caller session.
 	session string
-	to      func(a map[string]json.RawMessage) (legacyCall, Reply)
+	to      func(a oldArgs) legacyCall
 }
+
+type oldArgs map[string]json.RawMessage
 
 const unboundSessionHit = "session_id (unbound /mcp)"
 
-func renamed(name string, pairs ...string) alias {
-	return alias{to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{name: name, args: pick(a, pairs...), company: arg(a, "company")}, Reply{}
-	}}
+// call is a call of the current tool name in the company the old call named.
+func (a oldArgs) call(name string, args map[string]json.RawMessage) legacyCall {
+	return legacyCall{name: name, args: args, company: arg(a, "company")}
 }
 
-func removed(hint string) alias {
-	return alias{to: func(map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{}, toolError("removed", "This tool was removed. "+hint, object{"hint": hint})
-	}}
-}
-
-// pick copies old arguments onto their current names (old, new, old, new...).
-func pick(a map[string]json.RawMessage, pairs ...string) map[string]json.RawMessage {
+// pick copies old arguments; "old:new" gives one its current name.
+func (a oldArgs) pick(names ...string) map[string]json.RawMessage {
 	out := map[string]json.RawMessage{}
-	for i := 0; i+1 < len(pairs); i += 2 {
-		if v, ok := a[pairs[i]]; ok && string(v) != "null" {
-			out[pairs[i+1]] = v
+	for _, name := range names {
+		old, now, moved := strings.Cut(name, ":")
+		if !moved {
+			now = old
+		}
+		if v, ok := a[old]; ok && string(v) != "null" {
+			out[now] = v
 		}
 	}
 	return out
+}
+
+func renamed(name string, args ...string) alias {
+	return alias{to: func(a oldArgs) legacyCall { return a.call(name, a.pick(args...)) }}
+}
+
+func removed(hint string) alias {
+	return alias{to: func(oldArgs) legacyCall {
+		return legacyCall{refusal: toolError("removed", "This tool was removed. "+hint, object{"hint": hint})}
+	}}
+}
+
+// localRoute is an old name with no current tool whose local route still exists.
+func localRoute(method string, route func(a oldArgs, session string) (path string, body any)) alias {
+	return alias{to: func(a oldArgs) legacyCall {
+		return legacyCall{local: func(session string) (string, string, any) {
+			path, body := route(a, session)
+			return method, path, body
+		}}
+	}}
+}
+
+// inboxPage is an old inbox read by a hub's cursor.
+func inboxPage(a oldArgs, args ...string) legacyCall {
+	c := a.call("read_inbox", a.pick(args...))
+	c.cursor = "hub"
+	return c
 }
 
 var aliases = map[string]alias{
 	// mm's own local tools (0.5.0 and older)
 	"local_list":   renamed("list_sessions"),
 	"session_info": renamed("get_status"),
-	"local_send": {session: "from_session_id", to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
+	"local_send": {session: "from_session_id", to: func(a oldArgs) legacyCall {
 		var steer struct{ Mode string }
 		if json.Unmarshal(a["steer"], &steer) == nil && steer.Mode != "" {
-			return legacyCall{name: "steer_session", args: map[string]json.RawMessage{"session": a["to_session_id"], "input": a["body"], "mode": raw(steer.Mode)}}, Reply{}
+			return legacyCall{name: "steer_session", args: map[string]json.RawMessage{"session": a["to_session_id"], "input": a["body"], "mode": raw(steer.Mode)}}
 		}
-		out := pick(a, "to_session_id", "to", "body", "body", "reply_to", "reply_to")
+		out := a.pick("to_session_id:to", "body", "reply_to")
 		if string(a["ask"]) == "true" {
 			out["ask"] = raw(true)
 		}
-		return legacyCall{name: "send_message", args: out}, Reply{}
+		return legacyCall{name: "send_message", args: out}
 	}},
-	"local_read": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{name: "read_inbox", args: pick(a, "cursor", "cursor", "wait_s", "wait_s"), cursor: "local"}, Reply{}
+	"local_read": {to: func(a oldArgs) legacyCall {
+		return legacyCall{name: "read_inbox", args: a.pick("cursor", "wait_s"), cursor: "local"}
 	}},
-	"local_transcript": {session: "from_session_id", to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
+	"local_transcript": {session: "from_session_id", to: func(a oldArgs) legacyCall {
 		out := map[string]json.RawMessage{"session": a["to_session_id"], "view": raw("transcript")}
-		var n int
-		if json.Unmarshal(a["max_chars"], &n) == nil && n > 0 {
+		if n, err := jsonInt(a["max_chars"]); err == nil && n > 0 {
 			out["max_chars"] = raw(min(max(n, 500), 24000))
 		}
-		return legacyCall{name: "read_session", args: out}, Reply{}
+		return legacyCall{name: "read_session", args: out}
 	}},
-	"local_close": renamed("stop_session", "target_session_id", "session"),
-	"context_static": {to: func(map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{local: func(id string) (string, string, any) {
-			return http.MethodGet, sessionPath(id) + "/context/static", nil
-		}}, Reply{}
-	}},
-	"context_delta": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{local: func(id string) (string, string, any) {
-			return http.MethodGet, sessionPath(id) + "/context/delta?since=" + url.QueryEscape(arg(a, "since")), nil
-		}}, Reply{}
-	}},
-	"onboard_plan": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{local: func(string) (string, string, any) {
-			return http.MethodGet, "/v1/onboard/plan?company=" + url.QueryEscape(arg(a, "company")), nil
-		}}, Reply{}
-	}},
-	"onboard_undo": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{local: func(string) (string, string, any) {
-			return http.MethodPost, "/v1/onboard/undo", object{"plan_id": arg(a, "plan_id")}
-		}}, Reply{}
-	}},
+	"local_close":    renamed("stop_session", "target_session_id:session"),
+	"context_static": localRoute(http.MethodGet, func(_ oldArgs, id string) (string, any) { return sessionPath(id) + "/context/static", nil }),
+	"context_delta": localRoute(http.MethodGet, func(a oldArgs, id string) (string, any) {
+		return sessionPath(id) + "/context/delta?since=" + url.QueryEscape(arg(a, "since")), nil
+	}),
+	"onboard_plan": localRoute(http.MethodGet, func(a oldArgs, _ string) (string, any) {
+		return "/v1/onboard/plan?company=" + url.QueryEscape(arg(a, "company")), nil
+	}),
+	"onboard_undo": localRoute(http.MethodPost, func(a oldArgs, _ string) (string, any) {
+		return "/v1/onboard/undo", object{"plan_id": arg(a, "plan_id")}
+	}),
 	"onboard_apply": removed("Run mm onboard in a terminal: the user reviews and applies the plan there."),
-	"spaces_list":   renamed("list_spaces", "project", "project"),
-	"space_read":    renamed("read_space", "space_id", "space", "since", "since"),
+	"spaces_list":   renamed("list_spaces", "project"),
+	"space_read":    renamed("read_space", "space_id:space", "since"),
 
 	// The hub tools mm proxied (v8 names)
-	"status": renamed("get_status", "scope", "scope", "project_id", "project"),
-	"who":    renamed("list_sessions", "project_id", "project"),
-	"send": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		out := pick(a, "to", "to", "body", "body", "reply_to", "reply_to", "to_session", "to", "project_id", "project")
+	"status": renamed("get_status", "scope", "project_id:project"),
+	"who":    renamed("list_sessions", "project_id:project"),
+	"send": {to: func(a oldArgs) legacyCall {
+		out := a.pick("to", "body", "reply_to", "to_session:to", "project_id:project")
 		if v := a["ask"]; len(v) > 0 && (v[0] == '{' || string(v) == "true") {
 			out["ask"] = raw(true)
 		}
-		return legacyCall{name: "send_message", args: out, company: arg(a, "company")}, Reply{}
+		return a.call("send_message", out)
 	}},
-	"reply":    renamed("reply_request", "id", "id", "status", "status", "result", "result"),
-	"delegate": renamed("delegate_task", "to", "to", "title", "title", "body", "body", "project_id", "project"),
-	"await": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
+	"reply":    renamed("reply_request", "id", "status", "result"),
+	"delegate": renamed("delegate_task", "to", "title", "body", "project_id:project"),
+	"await": {to: func(a oldArgs) legacyCall {
 		if a["ids"] == nil {
-			return legacyCall{name: "read_inbox", args: pick(a, "timeout_s", "wait_s"), company: arg(a, "company")}, Reply{}
+			return a.call("read_inbox", a.pick("timeout_s:wait_s"))
 		}
-		return legacyCall{name: "wait_for", args: pick(a, "ids", "ids", "timeout_s", "timeout_s"), company: arg(a, "company")}, Reply{}
+		return a.call("wait_for", a.pick("ids", "timeout_s"))
 	}},
-	"search":        renamed("search_workspace", "query", "query", "in", "in", "project_id", "project"),
-	"session_read":  renamed("read_session", "session", "session", "view", "view"),
-	"session_steer": renamed("steer_session", "session", "session", "input", "input", "mode", "mode"),
-	"session_stop":  renamed("stop_session", "session", "session", "summary", "summary"),
-	"session_start": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		out := pick(a, "cwd", "cwd", "project_id", "project", "prompt", "prompt", "harness", "harness")
+	"search":        renamed("search_workspace", "query", "in", "project_id:project"),
+	"session_read":  renamed("read_session", "session", "view"),
+	"session_steer": renamed("steer_session", "session", "input", "mode"),
+	"session_stop":  renamed("stop_session", "session", "summary"),
+	"session_start": {to: func(a oldArgs) legacyCall {
+		out := a.pick("cwd", "project_id:project", "prompt", "harness")
 		var worktree struct{ Branch string }
 		switch w := a["worktree"]; {
 		case string(w) == "true":
@@ -163,61 +180,51 @@ var aliases = map[string]alias{
 				out["branch"] = raw(worktree.Branch)
 			}
 		}
-		return legacyCall{name: "start_session", args: out, company: arg(a, "company")}, Reply{}
+		return a.call("start_session", out)
 	}},
-	"board":    renamed("read_board", "project_id", "project"),
-	"projects": renamed("list_projects", "project_id", "project"),
-	"task": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		c := legacyCall{company: arg(a, "company")}
-		switch arg(a, "op") {
+	"board":    renamed("read_board", "project_id:project"),
+	"projects": renamed("list_projects", "project_id:project"),
+	"task": {to: func(a oldArgs) legacyCall {
+		op := arg(a, "op")
+		switch op {
 		case "claim":
-			c.name, c.args = "claim_area", pick(a, "task", "task", "areas", "areas", "mode", "mode", "takeover", "takeover", "project_id", "project")
-			if string(a["exclusive"]) == "true" && c.args["mode"] == nil {
-				c.args["mode"] = raw("exclusive")
+			args := a.pick("task", "areas", "mode", "takeover", "project_id:project")
+			if string(a["exclusive"]) == "true" && args["mode"] == nil {
+				args["mode"] = raw("exclusive")
 			}
+			return a.call("claim_area", args)
 		case "release":
-			c.name, c.args = "release_area", pick(a, "task", "task", "project_id", "project")
+			return a.call("release_area", a.pick("task", "project_id:project"))
 		case "done":
-			c.name, c.args = "release_area", pick(a, "task", "task", "text", "note", "project_id", "project")
-			c.args["done"] = raw(true)
+			args := a.pick("task", "text:note", "project_id:project")
+			args["done"] = raw(true)
+			return a.call("release_area", args)
 		case "note", "decision", "blocker":
-			c.name, c.args = "post_note", pick(a, "kind", "kind", "text", "text", "task", "task", "project_id", "project")
-			if c.args["kind"] == nil {
-				c.args["kind"] = raw(arg(a, "op"))
+			args := a.pick("kind", "text", "task", "project_id:project")
+			if args["kind"] == nil {
+				args["kind"] = raw(op)
 			}
-		default:
-			c.name, c.args = "read_board", pick(a, "project_id", "project")
+			return a.call("post_note", args)
 		}
-		return c, Reply{}
+		return a.call("read_board", a.pick("project_id:project"))
 	}},
-	"inbox": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{name: "read_inbox", args: pick(a, "cursor", "cursor"), company: arg(a, "company"), cursor: "hub"}, Reply{}
-	}},
-	"read": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
-		return legacyCall{name: "read_inbox", args: pick(a, "with", "with", "cursor", "cursor"), company: arg(a, "company"), cursor: "hub"}, Reply{}
-	}},
-	"acknowledge": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
+	"inbox": {to: func(a oldArgs) legacyCall { return inboxPage(a, "cursor") }},
+	"read":  {to: func(a oldArgs) legacyCall { return inboxPage(a, "with", "cursor") }},
+	"acknowledge": {to: func(a oldArgs) legacyCall {
 		if arg(a, "cursor") == "" {
-			return legacyCall{}, invalid("cursor", "Missing cursor.", "the cursor of the page read", "Add cursor.")
+			return legacyCall{refusal: invalid("cursor", "Missing cursor.", "the cursor of the page read", "Add cursor.")}
 		}
-		return legacyCall{name: "read_inbox", args: pick(a, "cursor", "cursor"), company: arg(a, "company"), cursor: "hub"}, Reply{}
+		return inboxPage(a, "cursor")
 	}},
 	// The old name took either field alone and cleared the other
 	// (docs/space-sessions.md); the current tool asks for both.
-	"space_work": {to: func(a map[string]json.RawMessage) (legacyCall, Reply) {
+	"space_work": {to: func(a oldArgs) legacyCall {
 		args := map[string]json.RawMessage{"goal": json.RawMessage(`""`), "tasks": json.RawMessage(`[]`)}
-		maps.Copy(args, pick(a, "goal", "goal", "tasks", "tasks"))
-		return legacyCall{name: "set_space_work", args: args, company: arg(a, "company")}, Reply{}
+		maps.Copy(args, a.pick("goal", "tasks"))
+		return a.call("set_space_work", args)
 	}},
-	"space_work_list": renamed("read_space", "space_id", "space"),
+	"space_work_list": renamed("read_space", "space_id:space"),
 	"fetch":           removed("Attachments arrive with their message; read it with read_inbox."),
-}
-
-func (a alias) sessionKey() string {
-	if a.session != "" {
-		return a.session
-	}
-	return "session_id"
 }
 
 // callAlias runs one call by an old name: the caller session comes from the
@@ -227,15 +234,19 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 	if args == nil {
 		args = map[string]json.RawMessage{}
 	}
+	key := a.session
+	if key == "" {
+		key = "session_id"
+	}
 	id := c.session
-	if named := strings.ToLower(arg(args, a.sessionKey())); id == "" {
+	if named := strings.ToLower(arg(args, key)); id == "" {
 		id = named
 	} else if named != "" && named != id {
 		return toolError("not_your_session", "This connection can only act for its own session.", nil)
 	}
-	lc, r := a.to(args)
-	if r.Result != nil {
-		return r
+	lc := a.to(args)
+	if lc.refusal.Result != nil {
+		return lc.refusal
 	}
 	if id == "" {
 		return unbound()
@@ -246,8 +257,7 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 	}
 	if lc.local != nil {
 		method, path, body := lc.local(me.ID)
-		t := &turn{s: s, me: me, v: v, limit: outputCap}
-		return t.local(ctx, method, path, body)
+		return newTurn(s, me, v, "", nil).local(ctx, method, path, body)
 	}
 	if old == "space_work_list" && arg(lc.args, "space") == "" {
 		// Without a Space the old call listed the session's own.
@@ -277,10 +287,7 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 	if lc.company != "" {
 		lc.args["company"] = raw(lc.company)
 	}
-	t := &turn{s: s, me: me, v: v, args: lc.args, name: lc.name, limit: outputCap}
-	if n, err := jsonInt(lc.args["max_chars"]); err == nil {
-		t.limit = n
-	}
+	t := newTurn(s, me, v, lc.name, lc.args)
 	if cursor := arg(lc.args, "cursor"); cursor != "" && lc.cursor != "" {
 		lc.args["cursor"] = raw(t.legacyCursor(cursor, lc.cursor))
 	}
@@ -304,7 +311,7 @@ func (t *turn) waitDelegated(ctx context.Context, sent Reply, seconds int) Reply
 		json.Unmarshal([]byte(result.Content[0].Text), &task) != nil || task.ID == "" {
 		return sent
 	}
-	waited, r := t.firstHub(ctx, "wait_for", object{"ids": []string{task.ID}, "timeout_s": seconds})
+	_, waited, r := t.firstHub(ctx, t.candidates(), "wait_for", object{"ids": []string{task.ID}, "timeout_s": seconds})
 	if r.Result != nil {
 		return sent
 	}
@@ -353,10 +360,7 @@ func withSessionArg(v view) view {
 		schema["required"] = append(required, "session_id")
 		name := t["name"].(string)
 		v.schemas[name] = schema
-		tool := object{}
-		for k, val := range t {
-			tool[k] = val
-		}
+		tool := maps.Clone(t)
 		tool["inputSchema"] = schema
 		v.tools[i] = tool
 	}
@@ -372,28 +376,25 @@ type aliasHit struct {
 }
 
 type aliasHits struct {
-	mu     sync.Mutex
-	loaded bool
-	Since  time.Time            `json:"since"`
-	Names  map[string]*aliasHit `json:"names"`
-	saved  time.Time
+	mu    sync.Mutex
+	saved time.Time
+	// aliasCounts is what the file holds; no names before the first load.
+	aliasCounts
+}
+
+type aliasCounts struct {
+	Since time.Time            `json:"since"`
+	Names map[string]*aliasHit `json:"names"`
 }
 
 func (s *Server) loadHits() {
 	h := &s.hits
-	if h.loaded {
+	if h.Names != nil {
 		return
 	}
-	h.loaded, h.Since, h.Names = true, time.Now().UTC(), map[string]*aliasHit{}
-	if s.AliasFile == "" {
-		return
-	}
-	var stored struct {
-		Since time.Time            `json:"since"`
-		Names map[string]*aliasHit `json:"names"`
-	}
-	if b, err := os.ReadFile(s.AliasFile); err == nil && json.Unmarshal(b, &stored) == nil && stored.Names != nil {
-		h.Since, h.Names = stored.Since, stored.Names
+	b, err := os.ReadFile(s.AliasFile)
+	if err != nil || json.Unmarshal(b, &h.aliasCounts) != nil || h.Names == nil {
+		h.aliasCounts = aliasCounts{time.Now().UTC(), map[string]*aliasHit{}}
 	}
 }
 
@@ -429,11 +430,8 @@ func (s *Server) saveHitsLocked() {
 
 // AliasNames lists every old name still served, sorted.
 func AliasNames() []string {
-	names := []string{unboundSessionHit}
-	for name := range aliases {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := append(slices.Collect(maps.Keys(aliases)), unboundSessionHit)
+	slices.Sort(names)
 	return names
 }
 

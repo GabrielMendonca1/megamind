@@ -127,21 +127,17 @@ func runSync(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	var syncErr error
+	n, err := reach(layout)
+	if err != nil {
+		return err
+	}
+	defer n.close()
+	syncErr := n.do(ctx, http.MethodPost, "/v1/sync", nil, nil, func(e *engine.Engine) error { return e.SyncNow(ctx) })
 	var in doctorInput
-	if c, err := api.Dial(layout); err == nil {
-		syncErr = c.Do(ctx, http.MethodPost, "/v1/sync", nil, nil)
-		if in, err = daemonDoctorInput(ctx, c); err != nil {
-			return err
-		}
-	} else {
-		l, err := inProcess(layout)
-		if err != nil {
-			return err
-		}
-		defer l.close()
-		syncErr = l.e.SyncNow(ctx)
-		in = doctorInput{status: l.e.Status(), companies: l.e.Companies()}
+	if n.daemon == nil {
+		in = doctorInput{status: n.e.Status(), companies: n.e.Companies()}
+	} else if in, err = daemonDoctorInput(ctx, n.daemon); err != nil {
+		return err
 	}
 	in.company = *company
 	r := diagnose(in)
@@ -195,13 +191,9 @@ func daemonDoctorInput(ctx context.Context, c *api.Client) (doctorInput, error) 
 }
 
 func emitDoctor(out io.Writer, r doctorReport, asJSON bool) error {
-	var err error
-	if asJSON {
-		err = writeJSON(out, r)
-	} else {
-		err = printDoctor(out, r)
-	}
-	if err != nil {
+	if !asJSON {
+		printDoctor(out, r)
+	} else if err := writeJSON(out, r); err != nil {
 		return err
 	}
 	if r.State != stateReady && r.State != statePersonal {
@@ -336,7 +328,7 @@ var stateLabel = map[string]string{
 	stateFailed: "failed", stateNotEnrolled: "not connected", stateDaemonStopped: "mm not running", stateSignedOut: "signed out",
 }
 
-func printDoctor(out io.Writer, r doctorReport) error {
+func printDoctor(out io.Writer, r doctorReport) {
 	mark := "!"
 	if r.State == stateReady || r.State == statePersonal {
 		mark = "✓"
@@ -372,5 +364,4 @@ func printDoctor(out io.Writer, r doctorReport) error {
 	if r.State != stateReady && r.State != statePersonal && r.State != stateSignedOut {
 		fmt.Fprintln(out, "\nDetails for support: mm doctor --json")
 	}
-	return nil
 }

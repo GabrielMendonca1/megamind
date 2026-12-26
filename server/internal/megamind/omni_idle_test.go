@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,9 +30,7 @@ func TestOmniIdleOmittedPreserves(t *testing.T) {
 	register := func(args map[string]any) map[string]any {
 		full := map[string]any{"session_id": sessionOne, "project_id": "mainframe",
 			"harness": "pi", "label": "Waiting at the prompt"}
-		for k, v := range args {
-			full[k] = v
-		}
+		maps.Copy(full, args)
 		return a.register(t, token, full)
 	}
 

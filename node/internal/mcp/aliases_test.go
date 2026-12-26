@@ -31,8 +31,8 @@ func TestAliasTable(t *testing.T) {
 		for k, v := range samples[name] {
 			args[k] = raw(v)
 		}
-		lc, r := a.to(args)
-		if r.Result != nil || lc.local != nil {
+		lc := a.to(args)
+		if lc.refusal.Result != nil || lc.local != nil {
 			continue // removed, or a local route with no current tool
 		}
 		if definition(lc.name) == nil {
@@ -55,7 +55,7 @@ func TestOldSpaceWorkTakesEitherField(t *testing.T) {
 		if err := json.Unmarshal([]byte(in), &args); err != nil {
 			t.Fatal(err)
 		}
-		call, _ := aliases["space_work"].to(args)
+		call := aliases["space_work"].to(args)
 		if got, _ := json.Marshal(call.args); call.name != "set_space_work" || string(got) != want {
 			t.Errorf("%s became %s %s", in, call.name, got)
 		}

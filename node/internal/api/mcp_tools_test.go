@@ -159,9 +159,7 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 		out.Buffer(make([]byte, 1<<20), 1<<22)
 		rpc = func(method string, params any) json.RawMessage {
 			t.Helper()
-			if err := json.NewEncoder(writeStdin).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}); err != nil {
-				t.Fatal(err)
-			}
+			must(t, json.NewEncoder(writeStdin).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
 			if !out.Scan() {
 				t.Fatalf("stdio: %v", out.Err())
 			}
@@ -172,9 +170,7 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 		rpc = func(method string, params any) json.RawMessage {
 			t.Helper()
 			var envelope json.RawMessage
-			if err := c.Do(ctx, "POST", "/mcp?session="+sessionA+mode.query, map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, &envelope); err != nil {
-				t.Fatal(err)
-			}
+			must(t, c.Do(ctx, "POST", "/mcp?session="+sessionA+mode.query, map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, &envelope))
 			return envelope
 		}
 	}
@@ -193,9 +189,7 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 			}
 		}
 	}
-	if err := json.Unmarshal(rpc("tools/list", map[string]any{}), &list); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(rpc("tools/list", map[string]any{}), &list))
 	names := []string{}
 	for _, tool := range list.Result.Tools {
 		names = append(names, tool.Name)
@@ -317,9 +311,7 @@ func TestMCPTaskResult(t *testing.T) {
 	call := func(session, name string, args map[string]any) (string, bool) {
 		t.Helper()
 		var envelope json.RawMessage
-		if err := c.Do(context.Background(), "POST", "/mcp?session="+session, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &envelope); err != nil {
-			t.Fatal(err)
-		}
+		must(t, c.Do(context.Background(), "POST", "/mcp?session="+session, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &envelope))
 		return toolText(t, envelope)
 	}
 	text, isError := call(sessionA, "start_session", map[string]any{"cwd": t.TempDir(), "prompt": "count the files"})

@@ -30,11 +30,7 @@ func proxyFixture(t *testing.T) (*Client, *fake.Server) {
 }
 func proxyRequest(t *testing.T, c *Client, ctx context.Context, method, path string, body io.Reader) *http.Request {
 	t.Helper()
-	r, err := http.NewRequestWithContext(ctx, method, c.Endpoint.URL+path, body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
+	r := request(t, c, ctx, method, path, body)
 	r.Header.Set("Megamind-Account", acc)
 	return r
 }
@@ -42,40 +38,38 @@ func proxyRequest(t *testing.T, c *Client, ctx context.Context, method, path str
 func TestHubProxyMCPAndBoundaries(t *testing.T) {
 	c, hub := proxyFixture(t)
 	var calls atomic.Int32
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls.Add(1)
-			auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if auth == c.Endpoint.Token || auth == "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Client-Only") != "" {
-				t.Error("client headers reached the hub")
-			}
-			if r.URL.Query().Has("redirect") {
-				http.Redirect(w, r, "/api/lumen/mcp?followed=1", http.StatusTemporaryRedirect)
-				return
-			}
-			if r.URL.Query().Has("echo") {
-				fmt.Fprint(w, auth)
-				return
-			}
-			if r.URL.Query().Has("followed") {
-				t.Error("followed hub redirect")
-			}
-			if r.Method == "POST" && (r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" || r.Header.Get("Mcp-Session-Id") != "local-fixture" || r.Header.Get("Accept") != "application/json" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Last-Event-Id") != "7" || r.ContentLength < 1) {
-				t.Error("allowed request header missing")
-			}
-			w.Header().Set("Mcp-Session-Id", "hub-fixture")
-			w.Header().Set("Mcp-Protocol-Version", "2025-06-18")
-			w.Header().Set("Retry-After", "3")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Set-Cookie", "do-not-forward=1")
-			w.Header().Set("X-Hub-Only", "1")
-			body, _ := io.ReadAll(r.Body)
-			if r.Method == "GET" {
-				body = []byte(`{"get":true}`)
-			}
-			w.Write(body)
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if auth == c.Endpoint.Token || auth == "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Client-Only") != "" {
+			t.Error("client headers reached the hub")
+		}
+		if r.URL.Query().Has("redirect") {
+			http.Redirect(w, r, "/api/lumen/mcp?followed=1", http.StatusTemporaryRedirect)
+			return
+		}
+		if r.URL.Query().Has("echo") {
+			fmt.Fprint(w, auth)
+			return
+		}
+		if r.URL.Query().Has("followed") {
+			t.Error("followed hub redirect")
+		}
+		if r.Method == "POST" && (r.Header.Get("Mcp-Protocol-Version") != "2025-06-18" || r.Header.Get("Mcp-Session-Id") != "local-fixture" || r.Header.Get("Accept") != "application/json" || r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Last-Event-Id") != "7" || r.ContentLength < 1) {
+			t.Error("allowed request header missing")
+		}
+		w.Header().Set("Mcp-Session-Id", "hub-fixture")
+		w.Header().Set("Mcp-Protocol-Version", "2025-06-18")
+		w.Header().Set("Retry-After", "3")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Set-Cookie", "do-not-forward=1")
+		w.Header().Set("X-Hub-Only", "1")
+		body, _ := io.ReadAll(r.Body)
+		if r.Method == "GET" {
+			body = []byte(`{"get":true}`)
+		}
+		w.Write(body)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -87,12 +81,7 @@ func TestHubProxyMCPAndBoundaries(t *testing.T) {
 		for k, v := range map[string]string{"Cookie": "client=1", "X-Client-Only": "1", "Mcp-Protocol-Version": "2025-06-18", "Mcp-Session-Id": "local-fixture", "Accept": "application/json", "Content-Type": "application/json", "Last-Event-Id": "7"} {
 			req.Header.Set(k, v)
 		}
-		res, err := c.HTTP.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, _ := io.ReadAll(res.Body)
-		res.Body.Close()
+		res, got := fetch(t, c, req)
 		if res.StatusCode != 200 || string(got) != body || res.Header.Get("Mcp-Session-Id") != "hub-fixture" || res.Header.Get("Mcp-Protocol-Version") != "2025-06-18" || res.Header.Get("Retry-After") != "3" || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Set-Cookie") != "" || res.Header.Get("X-Hub-Only") != "" {
 			t.Fatalf("proxy MCP: status=%d headers=%v body=%s", res.StatusCode, res.Header, got)
 		}
@@ -104,11 +93,7 @@ func TestHubProxyMCPAndBoundaries(t *testing.T) {
 		{"/hub/lumen/mcp", 200}, {"/hub/lumen/mcp?redirect=1", 307}, {"/hub/lumen/mcp?echo=1", 502},
 		{"/hub/lumen/unknown", 404}, {"/hub/foreign/mcp", 404}, {"/hub/lumen/messages/a/attachments/%2E%2E", 404}, {"/hub/lumen/messages/a/attachments/a%2fb", 404}, {"/hub/lumen/../lumen/mcp", 404},
 	} {
-		res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", tc.path, nil))
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
+		res, _ := fetch(t, c, proxyRequest(t, c, ctx, "GET", tc.path, nil))
 		if res.StatusCode != tc.code || res.Header.Get("Location") != "" {
 			t.Errorf("%s: HTTP %d (want %d)", tc.path, res.StatusCode, tc.code)
 		}
@@ -124,27 +109,25 @@ func TestHubProxyStreamsMultipartAndDownloadsAttachment(t *testing.T) {
 	const contentType = "multipart/form-data; boundary=fixture"
 	const first = "--fixture\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\n"
 	const last = "abc\r\n--fixture--\r\n"
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == "GET" {
-				w.Header().Set("Content-Disposition", `attachment; filename="fixture.txt"`)
-				fmt.Fprint(w, "download")
-				return
-			}
-			if r.Header.Get("Content-Type") != contentType {
-				t.Error("multipart boundary lost")
-			}
-			prefix := make([]byte, len(first))
-			if _, err := io.ReadFull(r.Body, prefix); err != nil || string(prefix) != first {
-				t.Error("initial multipart chunk lost")
-			}
-			arrived <- struct{}{}
-			rest, err := io.ReadAll(r.Body)
-			if err != nil || string(rest) != last {
-				t.Error("multipart tail lost")
-			}
-			w.WriteHeader(http.StatusCreated)
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			w.Header().Set("Content-Disposition", `attachment; filename="fixture.txt"`)
+			fmt.Fprint(w, "download")
+			return
+		}
+		if r.Header.Get("Content-Type") != contentType {
+			t.Error("multipart boundary lost")
+		}
+		prefix := make([]byte, len(first))
+		if _, err := io.ReadFull(r.Body, prefix); err != nil || string(prefix) != first {
+			t.Error("initial multipart chunk lost")
+		}
+		arrived <- struct{}{}
+		rest, err := io.ReadAll(r.Body)
+		if err != nil || string(rest) != last {
+			t.Error("multipart tail lost")
+		}
+		w.WriteHeader(http.StatusCreated)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
@@ -175,17 +158,10 @@ func TestHubProxyStreamsMultipartAndDownloadsAttachment(t *testing.T) {
 		}
 		_, _ = io.WriteString(writer, last)
 		writer.Close()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
+		must(t, <-done)
 	}
 	for _, route := range []string{"chat", "messages", "requests"} {
-		res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/lumen/"+route+"/item/attachments/fixture.txt", nil))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(res.Body)
-		res.Body.Close()
+		res, b := fetch(t, c, proxyRequest(t, c, ctx, "GET", "/hub/lumen/"+route+"/item/attachments/fixture.txt", nil))
 		if res.StatusCode != 200 || string(b) != "download" || res.Header.Get("Content-Disposition") != `attachment; filename="fixture.txt"` {
 			t.Fatalf("download %s: HTTP %d %q", route, res.StatusCode, b)
 		}
@@ -196,25 +172,23 @@ func TestHubProxySSEFlushCapacityAndBearerRefusal(t *testing.T) {
 	c, hub := proxyFixture(t)
 	leak := make(chan struct{})
 	protected := make(chan struct{}, 1)
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "event: fixture\ndata: ready\n\n")
-			w.(http.Flusher).Flush()
-			if r.URL.Query().Has("echo") {
-				select {
-				case <-leak:
-					fmt.Fprintf(w, "data: %s\n\n", strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-					w.(http.Flusher).Flush()
-				case <-r.Context().Done():
-					return
-				}
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "event: fixture\ndata: ready\n\n")
+		w.(http.Flusher).Flush()
+		if r.URL.Query().Has("echo") {
+			select {
+			case <-leak:
+				fmt.Fprintf(w, "data: %s\n\n", strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+				w.(http.Flusher).Flush()
+			case <-r.Context().Done():
+				return
 			}
-			<-r.Context().Done()
-			if r.URL.Query().Has("echo") {
-				protected <- struct{}{}
-			}
-		})
+		}
+		<-r.Context().Done()
+		if r.URL.Query().Has("echo") {
+			protected <- struct{}{}
+		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
@@ -230,9 +204,7 @@ func TestHubProxySSEFlushCapacityAndBearerRefusal(t *testing.T) {
 			path += "?echo=1"
 		}
 		res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", path, nil))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		bodies = append(bodies, res.Body)
 		if res.StatusCode != 200 {
 			t.Fatalf("SSE %d: HTTP %d", i, res.StatusCode)
@@ -256,20 +228,14 @@ func TestHubProxySSEFlushCapacityAndBearerRefusal(t *testing.T) {
 			}
 			// Replace the closed secret-bearing stream in the capacity count.
 			res2, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/lumen/events", nil))
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			bodies = append(bodies, res2.Body)
 			if res2.StatusCode != 200 {
 				t.Fatalf("replacement stream: %d", res2.StatusCode)
 			}
 		}
 	}
-	res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/lumen/events", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
+	res, _ := fetch(t, c, proxyRequest(t, c, ctx, "GET", "/hub/lumen/events", nil))
 	if res.StatusCode != 429 || res.Header.Get("Megamind-Proxy") != "mm" {
 		t.Fatalf("SSE capacity: HTTP %d, marker %q", res.StatusCode, res.Header.Get("Megamind-Proxy"))
 	}
@@ -280,29 +246,9 @@ func TestHubProxyEventStreamsEndOnAccountSwitch(t *testing.T) {
 	c, _, hub, _ := start(t)
 	hub.Lock(func() { hub.Members[other] = []string{"lumen"} })
 	signInMappedSession(t, c, t.TempDir())
-	var login struct {
-		URL string `json:"authorize_url"`
-	}
-	sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": false}, &login)
-	if err := hub.Authorize(other, login.URL); err != nil {
-		t.Fatal(err)
-	}
+	signInOther(t, c, hub, other)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	for {
-		var st struct {
-			Account struct{ ID string }
-			Login   struct{ State string }
-		}
-		sessionCall(t, c, "GET", "/v1/status", nil, &st)
-		if st.Account.ID == other && st.Login.State == "done" {
-			break
-		}
-		if ctx.Err() != nil || st.Login.State == "failed" {
-			t.Fatalf("fixture login: %+v", st)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	folder := t.TempDir()
 	mapSessionProject(t, c, other, "site", folder)
 	openSession(t, c, sessionA, folder, "pi", os.Getpid())
@@ -310,33 +256,29 @@ func TestHubProxyEventStreamsEndOnAccountSwitch(t *testing.T) {
 	byeStarted, finishBye := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(finishBye) })
 	defer release()
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/api/lumen/mcp" {
-				var call struct{ Params struct{ Name string } }
-				_ = json.NewDecoder(r.Body).Decode(&call)
-				if call.Params.Name == "bye" {
-					close(byeStarted)
-					<-finishBye
-				}
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/lumen/mcp" {
+			var call struct{ Params struct{ Name string } }
+			_ = json.NewDecoder(r.Body).Decode(&call)
+			if call.Params.Name == "bye" {
+				close(byeStarted)
+				<-finishBye
 			}
-			if !r.URL.Query().Has("switch_fixture") {
-				fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"items":[]}}}`)
-				return
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: before switch\r\r")
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-			close(closed)
-		})
+		}
+		if !r.URL.Query().Has("switch_fixture") {
+			fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"items":[]}}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: before switch\r\r")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(closed)
 	})
 	open := proxyRequest(t, c, ctx, "GET", "/hub/lumen/events?switch_fixture=1", nil)
 	open.Header.Set("Megamind-Account", other)
 	res, err := c.HTTP.Do(open)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer res.Body.Close()
 	frame := make([]byte, len("data: before switch\r\r"))
 	if _, err := io.ReadFull(res.Body, frame); err != nil || string(frame) != "data: before switch\r\r" {
@@ -361,9 +303,7 @@ func TestHubProxyEventStreamsEndOnAccountSwitch(t *testing.T) {
 		t.Fatal("queued request not sent")
 	}
 	release()
-	if err := <-switched; err != nil {
-		t.Fatal(err)
-	}
+	must(t, <-switched)
 	if result := <-queued; !result.isFailure(409, "account_changed") {
 		t.Errorf("queued request: %+v", result)
 	}
@@ -390,21 +330,17 @@ func TestHubProxySSEGlobalCapacity(t *testing.T) {
 		hub.Members[acc] = companies
 	})
 	signInMappedSession(t, c, t.TempDir())
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: ready\n\n")
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: ready\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	for i := range 32 {
 		res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/"+companies[i/8]+"/events", nil))
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		defer res.Body.Close()
 		if res.StatusCode != 200 {
 			t.Fatalf("event stream %d: HTTP %d", i, res.StatusCode)
@@ -417,18 +353,16 @@ func TestHubProxySSHAndOpsAllowlist(t *testing.T) {
 	c, hub := proxyFixture(t)
 	var calls atomic.Int32
 	const keyBody = `{"public_key":"fixture"}`
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls.Add(1)
-			if r.Method == http.MethodPut {
-				b, err := io.ReadAll(r.Body)
-				if err != nil || r.Header.Get("Content-Type") != "application/json" || string(b) != keyBody {
-					t.Error("SSH key JSON was not forwarded")
-				}
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method == http.MethodPut {
+			b, err := io.ReadAll(r.Body)
+			if err != nil || r.Header.Get("Content-Type") != "application/json" || string(b) != keyBody {
+				t.Error("SSH key JSON was not forwarded")
 			}
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"path": %q}`, r.URL.Path)
-		})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"path": %q}`, r.URL.Path)
 	})
 	for _, tc := range []struct{ method, path string }{{"PUT", "/devices/ssh-key"}, {"GET", "/devices/ssh-profile"}, {"GET", "/devices/ssh-ca"}, {"POST", "/devices/ssh-cert"}, {"GET", "/ops"}} {
 		var body io.Reader
@@ -437,24 +371,16 @@ func TestHubProxySSHAndOpsAllowlist(t *testing.T) {
 		}
 		req := proxyRequest(t, c, context.Background(), tc.method, "/hub/lumen"+tc.path, body)
 		req.Header.Set("Content-Type", "application/json")
-		res, err := c.HTTP.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		res, raw := fetch(t, c, req)
 		var got struct{ Path string }
-		err = json.NewDecoder(res.Body).Decode(&got)
-		res.Body.Close()
+		err := json.Unmarshal(raw, &got)
 		if res.StatusCode != 200 || err != nil || got.Path != "/api/lumen"+tc.path {
 			t.Errorf("%s: status=%d path=%q err=%v", tc.path, res.StatusCode, got.Path, err)
 		}
 	}
 	assertProxyFailure(t, c, proxyRequest(t, c, context.Background(), "GET", "/hub/lumen/sessions/fixture/history", nil), 404, "not_found")
 	req := proxyRequest(t, c, context.Background(), "PUT", "/hub/lumen/devices/ssh-key", strings.NewReader(strings.Repeat("x", (64<<10)+1)))
-	res, err := c.HTTP.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
+	res, _ := fetch(t, c, req)
 	if res.StatusCode != 413 || calls.Load() != 5 {
 		t.Fatalf("oversized SSH key: HTTP %d, hub calls=%d", res.StatusCode, calls.Load())
 	}
@@ -462,24 +388,22 @@ func TestHubProxySSHAndOpsAllowlist(t *testing.T) {
 
 func TestHubProxyMarksOnlyLocalErrors(t *testing.T) {
 	c, hub := proxyFixture(t)
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Has("transport") {
-				conn, _, err := w.(http.Hijacker).Hijack()
-				if err == nil {
-					conn.Close()
-				}
-				return
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("transport") {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
 			}
-			w.Header().Set("Content-Type", "text/plain")
-			if r.URL.Query().Has("echo") {
-				fmt.Fprint(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-				return
-			}
-			w.Header().Set("Megamind-Proxy", "spoof")
-			w.WriteHeader(403)
-			fmt.Fprint(w, "hub body")
-		})
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		if r.URL.Query().Has("echo") {
+			fmt.Fprint(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			return
+		}
+		w.Header().Set("Megamind-Proxy", "spoof")
+		w.WriteHeader(403)
+		fmt.Fprint(w, "hub body")
 	})
 	for _, tc := range []struct {
 		path, code string
@@ -492,13 +416,9 @@ func TestHubProxyMarksOnlyLocalErrors(t *testing.T) {
 		if tc.origin {
 			req.Header.Set("Origin", "https://fixture.test")
 		}
-		res, err := c.HTTP.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		res, raw := fetch(t, c, req)
 		var got map[string]string
-		err = json.NewDecoder(res.Body).Decode(&got)
-		res.Body.Close()
+		err := json.Unmarshal(raw, &got)
 		if res.StatusCode != tc.status || res.Header.Get("Megamind-Proxy") != "mm" || err != nil || len(got) != 2 || got["error"] != tc.code || got["message"] == "" {
 			t.Errorf("%s: status=%d marker=%q body=%v error=%v", tc.path, res.StatusCode, res.Header.Get("Megamind-Proxy"), got, err)
 		}
@@ -506,12 +426,7 @@ func TestHubProxyMarksOnlyLocalErrors(t *testing.T) {
 	missing := proxyRequest(t, c, context.Background(), "GET", "/hub/lumen/mcp", nil)
 	missing.Header.Del("Megamind-Account")
 	assertProxyFailure(t, c, missing, 400, "account_required")
-	res, err := c.HTTP.Do(proxyRequest(t, c, context.Background(), "GET", "/hub/lumen/mcp", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, _ := io.ReadAll(res.Body)
-	res.Body.Close()
+	res, got := fetch(t, c, proxyRequest(t, c, context.Background(), "GET", "/hub/lumen/mcp", nil))
 	if res.StatusCode != 403 || res.Header.Get("Megamind-Proxy") != "" || string(got) != "hub body" {
 		t.Fatalf("hub error not transparent: HTTP %d %q", res.StatusCode, got)
 	}
@@ -520,21 +435,17 @@ func TestHubProxyMarksOnlyLocalErrors(t *testing.T) {
 func TestHubProxyRotationEndsCompanySSE(t *testing.T) {
 	c, hub := proxyFixture(t)
 	stopped := make(chan struct{})
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: ready\n\n")
-			w.(http.Flusher).Flush()
-			<-r.Context().Done()
-			close(stopped)
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: ready\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(stopped)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/lumen/events", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
 		t.Fatalf("events: %d", res.StatusCode)
@@ -557,43 +468,35 @@ func TestHubProxyStreamsBinaryAndBoundsText(t *testing.T) {
 	// prefix is longer than a bearer.
 	first := "binary-prefix" + strings.Repeat("p", 256)
 	const tailSize = 33 << 20
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.Contains(r.URL.Path, "/attachments/") {
-				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, `"`+strings.Repeat("x", 1<<20)+`"`)
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/attachments/") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `"`+strings.Repeat("x", 1<<20)+`"`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		fmt.Fprint(w, first)
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		var block [32 << 10]byte
+		for i := 0; i < tailSize/len(block); i++ {
+			if _, err := w.Write(block[:]); err != nil {
 				return
 			}
-			w.Header().Set("Content-Type", "application/octet-stream")
-			fmt.Fprint(w, first)
-			w.(http.Flusher).Flush()
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return
-			}
-			var block [32 << 10]byte
-			for i := 0; i < tailSize/len(block); i++ {
-				if _, err := w.Write(block[:]); err != nil {
-					return
-				}
-			}
-		})
+		}
 	})
-	res, err := c.HTTP.Do(proxyRequest(t, c, context.Background(), "GET", "/hub/lumen/mcp", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
+	res, _ := fetch(t, c, proxyRequest(t, c, context.Background(), "GET", "/hub/lumen/mcp", nil))
 	if res.StatusCode != 502 {
 		t.Errorf("oversize JSON: HTTP %d", res.StatusCode)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	res, err = c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/lumen/messages/one/attachments/blob.bin", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/lumen/messages/one/attachments/blob.bin", nil))
+	must(t, err)
 	defer res.Body.Close()
 	head := make([]byte, 128)
 	_, err = io.ReadFull(res.Body, head)
@@ -635,18 +538,16 @@ func assertProxyFailure(t *testing.T, c *Client, r *http.Request, status int, co
 
 func TestHubProxyScansAllRepliesExceptSuccessfulDownloads(t *testing.T) {
 	c, hub := proxyFixture(t)
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			if r.URL.Query().Has("large") {
-				fmt.Fprint(w, strings.Repeat("x", (1<<20)+1))
-				return
-			}
-			if r.URL.Query().Has("error") {
-				w.WriteHeader(404)
-			}
-			fmt.Fprint(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if r.URL.Query().Has("large") {
+			fmt.Fprint(w, strings.Repeat("x", (1<<20)+1))
+			return
+		}
+		if r.URL.Query().Has("error") {
+			w.WriteHeader(404)
+		}
+		fmt.Fprint(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	})
 	for _, route := range []string{"/hub/lumen/mcp", "/hub/lumen/ops", "/hub/lumen/devices/ssh-profile", "/hub/lumen/messages/one/attachments/blob.bin?error"} {
 		if got := readProxyResult(c, proxyRequest(t, c, context.Background(), "GET", route, nil)); !got.isFailure(502, "invalid_hub_response") {
@@ -663,23 +564,21 @@ func TestHubProxyScansAllRepliesExceptSuccessfulDownloads(t *testing.T) {
 
 func TestHubProxyStripsConnectionNominatedHeaders(t *testing.T) {
 	c, hub := proxyFixture(t)
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Content-Type") != "" || r.Header.Get("Mcp-Session-Id") != "" || r.ContentLength >= 0 {
-				t.Error("request forwarded connection-specific headers")
-			}
-			if r.Header.Get("Accept") != "application/json" || r.Header.Get("Megamind-Account") != "" {
-				t.Error("request lost Accept or forwarded local account")
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Add("Connection", "mcp-protocol-version, Cache-Control")
-			w.Header().Add("Connection", "retry-after")
-			w.Header().Set("Mcp-Protocol-Version", "fixture")
-			w.Header().Set("Retry-After", "7")
-			w.Header().Set("Cache-Control", "private")
-			w.Header().Set("Mcp-Session-Id", "keep")
-			fmt.Fprint(w, `{}`)
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Content-Type") != "" || r.Header.Get("Mcp-Session-Id") != "" || r.ContentLength >= 0 {
+			t.Error("request forwarded connection-specific headers")
+		}
+		if r.Header.Get("Accept") != "application/json" || r.Header.Get("Megamind-Account") != "" {
+			t.Error("request lost Accept or forwarded local account")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Add("Connection", "mcp-protocol-version, Cache-Control")
+		w.Header().Add("Connection", "retry-after")
+		w.Header().Set("Mcp-Protocol-Version", "fixture")
+		w.Header().Set("Retry-After", "7")
+		w.Header().Set("Cache-Control", "private")
+		w.Header().Set("Mcp-Session-Id", "keep")
+		fmt.Fprint(w, `{}`)
 	})
 	req := proxyRequest(t, c, context.Background(), "POST", "/hub/lumen/mcp", strings.NewReader(`{}`))
 	req.Header.Add("Connection", "Content-Type, McP-SeSsIoN-iD")
@@ -687,11 +586,7 @@ func TestHubProxyStripsConnectionNominatedHeaders(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Mcp-Session-Id", "drop")
 	req.Header.Set("Accept", "application/json")
-	res, err := c.HTTP.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
+	res, _ := fetch(t, c, req)
 	if res.StatusCode != 200 || res.Header.Get("Mcp-Protocol-Version") != "" || res.Header.Get("Retry-After") != "" || res.Header.Get("Cache-Control") != "" || res.Header.Get("Mcp-Session-Id") != "keep" {
 		t.Fatalf("response HTTP %d %v", res.StatusCode, res.Header)
 	}
@@ -701,16 +596,14 @@ func TestHubProxyHeaderDeadlineReleasesSSESlot(t *testing.T) {
 	c, _, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) { opt.HubProxyHeaderTimeout = 300 * time.Millisecond })
 	signInMappedSession(t, c, t.TempDir())
 	entered := make(chan struct{}, 8)
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Query().Has("stall") {
-				entered <- struct{}{}
-				<-r.Context().Done()
-				return
-			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: ok\n\n")
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("stall") {
+			entered <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: ok\n\n")
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -739,11 +632,9 @@ func TestHubProxyHeaderDeadlineReleasesSSESlot(t *testing.T) {
 func TestHubProxyRotationInterruptsBlockedBinaryWrite(t *testing.T) {
 	c, e, hub, layout := start(t)
 	signInMappedSession(t, c, t.TempDir())
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			fmt.Fprint(w, "binary fixture")
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		fmt.Fprint(w, "binary fixture")
 	})
 	req := proxyRequest(t, c, context.Background(), "GET", "/hub/lumen/messages/one/attachments/blob.bin", nil)
 	srv := &Server{E: e, Layout: layout, endpoint: c.Endpoint, host: req.Host}
@@ -817,19 +708,17 @@ func (w *blockedProxyWriter) Write(p []byte) (int, error) {
 // like any other reply (review 2026-12-06).
 func TestHubProxySSEOnlyForSuccessfulSSERoutes(t *testing.T) {
 	c, hub := proxyFixture(t)
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			if r.URL.Query().Has("hide") {
-				w.Header().Set("Connection", "Content-Type")
-			}
-			if !r.URL.Query().Has("ok") {
-				w.WriteHeader(404)
-			}
-			for range 70 {
-				fmt.Fprint(w, "data: "+strings.Repeat("x", 16<<10)+"\n\n")
-			}
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if r.URL.Query().Has("hide") {
+			w.Header().Set("Connection", "Content-Type")
+		}
+		if !r.URL.Query().Has("ok") {
+			w.WriteHeader(404)
+		}
+		for range 70 {
+			fmt.Fprint(w, "data: "+strings.Repeat("x", 16<<10)+"\n\n")
+		}
 	})
 	for _, route := range []string{"/hub/lumen/messages/one/attachments/blob.bin", "/hub/lumen/events", "/hub/lumen/ops?ok", "/hub/lumen/mcp?ok&hide"} {
 		if got := readProxyResult(c, proxyRequest(t, c, context.Background(), "GET", route, nil)); !got.isFailure(502, "upstream_too_large") {
@@ -841,21 +730,19 @@ func TestHubProxySSEOnlyForSuccessfulSSERoutes(t *testing.T) {
 func TestHubProxyV2(t *testing.T) {
 	c, hub := proxyFixture(t)
 	var calls atomic.Int32
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls.Add(1)
-			if r.URL.Query().Has("leak") {
-				fmt.Fprint(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-				return
-			}
-			b, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(500)
-				return
-			}
-			fmt.Fprintf(w, "%s %s %d", r.Method, r.URL.RequestURI(), len(b))
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Query().Has("leak") {
+			fmt.Fprint(w, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			return
+		}
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			return
+		}
+		fmt.Fprintf(w, "%s %s %d", r.Method, r.URL.RequestURI(), len(b))
 	})
 	for _, tc := range []struct{ method, path, wrong string }{
 		{"GET", "/me/requests?box=inbox&cursor=x%2Fy", "POST"}, {"POST", "/me/requests/item-1/reply", "GET"},
@@ -902,9 +789,7 @@ func TestHubProxyV2(t *testing.T) {
 		assertProxyFailure(t, c, proxyRequest(t, c, t.Context(), "DELETE", "/hub/lumen"+path, nil), 404, "not_found")
 	}
 	var status engine.StatusView
-	if err := c.Do(t.Context(), "GET", "/v1/status", nil, &status); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(t.Context(), "GET", "/v1/status", nil, &status))
 	for _, f := range []string{"hub_proxy_v1", "hub_proxy_v2"} {
 		if !slices.Contains(status.Features, f) {
 			t.Fatalf("status lacks %s", f)
@@ -917,20 +802,18 @@ func TestHubProxyBoard(t *testing.T) {
 	c, hub := proxyFixture(t)
 	var got []string
 	var mu sync.Mutex
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			b, _ := io.ReadAll(r.Body)
-			mu.Lock()
-			got = append(got, r.Method+" "+r.URL.RequestURI()+" "+string(b))
-			mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			if r.Method == "POST" {
-				w.WriteHeader(409)
-				io.WriteString(w, `{"error":{"code":"already_taken","message":"bob already has this task.","taken_by":{"id":"u"}}}`)
-				return
-			}
-			io.WriteString(w, `{"items":[],"next_cursor":null}`)
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		got = append(got, r.Method+" "+r.URL.RequestURI()+" "+string(b))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "POST" {
+			w.WriteHeader(409)
+			io.WriteString(w, `{"error":{"code":"already_taken","message":"bob already has this task.","taken_by":{"id":"u"}}}`)
+			return
+		}
+		io.WriteString(w, `{"items":[],"next_cursor":null}`)
 	})
 	for _, tc := range []struct {
 		method, path, body string
@@ -941,12 +824,7 @@ func TestHubProxyBoard(t *testing.T) {
 		{"PUT", "/hub/lumen/board/offers", `{"enabled":false}`, 200},
 		{"POST", "/hub/lumen/me/requests/post00000000001/reply", `{"status":"accepted"}`, 409},
 	} {
-		res, err := c.HTTP.Do(proxyRequest(t, c, t.Context(), tc.method, tc.path, strings.NewReader(tc.body)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _ := io.ReadAll(res.Body)
-		res.Body.Close()
+		res, b := fetch(t, c, proxyRequest(t, c, t.Context(), tc.method, tc.path, strings.NewReader(tc.body)))
 		if res.StatusCode != tc.status || tc.status == 409 && !strings.Contains(string(b), `"taken_by":{"id":"u"}`) {
 			t.Fatalf("%s %s: HTTP %d %s", tc.method, tc.path, res.StatusCode, b)
 		}

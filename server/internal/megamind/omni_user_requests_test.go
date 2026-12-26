@@ -97,7 +97,8 @@ func TestOmniUserRequestHumanReply(t *testing.T) {
 	foreignPath := "/api/omni/me/requests/" + foreign["id"].(string) + "/reply"
 	omniJSON(t, a.request("POST", foreignPath, a.token, map[string]any{"status": "accepted"}), 403)
 	omniJSON(t, a.request("POST", foreignPath, otherToken, map[string]any{"status": "declined", "result": "Not available"}), 200)
-	require.NoError(t, megamind.SetLegacyFieldForTest(a.app, foreign["id"].(string), "reply_via", ""))
+	_, err = a.app.DB().NewQuery("UPDATE items SET data = json_remove(data, '$.reply_via') WHERE id = {:id}").Bind(map[string]any{"id": foreign["id"]}).Execute()
+	require.NoError(t, err)
 	foreignItems := a.tool(t, source, "read_inbox", map[string]any{"session_id": sessionOne})["items"].([]any)
 	found := false
 	for _, item := range foreignItems {
@@ -151,13 +152,9 @@ func TestOmniUserRequestReplyConcurrencyAndExpiry(t *testing.T) {
 	wg.Wait()
 	require.ElementsMatch(t, []int{200, 409}, codes)
 	expired := omniUserRequestCreate(t, a, source, sessionOne, sessionTwo, 2)
-	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", expired["id"].(string))
-	require.NoError(t, err)
-	require.NoError(t, megamind.SetLegacyFieldForTest(a.app, r.Id, "expires_at", time.Now().Add(-time.Minute)))
-	omniJSON(t, a.request("POST", "/api/omni/me/requests/"+r.Id+"/reply", a.token, map[string]any{"status": "accepted"}), 409)
-	r, err = megamind.LegacyRecordForTest(a.app, "mm_requests", r.Id)
-	require.NoError(t, err)
-	require.Equal(t, "expired", r.GetString("status"))
+	a.expire(t, expired["id"], time.Now().Add(-time.Minute))
+	omniJSON(t, a.request("POST", "/api/omni/me/requests/"+expired["id"].(string)+"/reply", a.token, map[string]any{"status": "accepted"}), 409)
+	require.Equal(t, "expired", a.stored(t, "ask", expired["id"]).GetString("state"))
 }
 
 func TestOmniUserRequestsWakeOtherMac(t *testing.T) {
@@ -250,10 +247,9 @@ func TestOmniUserRequestReplyRevalidatesTransaction(t *testing.T) {
 					return nil
 				}))
 			}
-			r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", created["id"].(string))
-			require.NoError(t, err)
-			require.Equal(t, "sent", r.GetString("status"))
-			require.Empty(t, r.GetString("handled_by"))
+			r := a.stored(t, "ask", created["id"])
+			require.Equal(t, "open", r.GetString("state"))
+			require.NotContains(t, itemData(t, r), "handled_by")
 		})
 	}
 }

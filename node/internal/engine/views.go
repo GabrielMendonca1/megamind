@@ -124,21 +124,19 @@ func (e *Engine) Companies() []CompanyView {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	out := []CompanyView{}
-	if a := e.st.Accounts[e.st.Active]; a != nil {
+	if account, a := e.st.active(); a != nil {
 		for _, c := range a.Companies {
+			status := e.statusLocked(account, c.Slug)
 			v := CompanyView{Slug: c.Slug, Name: c.DisplayName(), Role: c.Role, Origin: c.Origin(), APIPrefix: c.APIPrefix, MCPURL: c.MCPURL,
-				EventsURL: c.EventsURL, AutoOpen: "projects", Projects: map[string]string{}, Stream: streams[c.Slug], SyncError: e.syncErrors[e.st.Active][c.Slug],
-				Features: e.hubFeatureList(e.st.Active, c.Slug)}
+				EventsURL: c.EventsURL, AutoOpen: "projects", Projects: map[string]string{}, Stream: streams[c.Slug], SyncError: status.syncError, Features: append([]string{}, status.features...)}
 			if d := a.Devices[c.Slug]; d != nil && !d.Retired {
 				v.Enrolled, v.User, v.DeviceID = true, d.User, d.DeviceID
-				v.ConfigPath = e.files.ConfigPath(e.st.Active, c.Slug)
+				v.ConfigPath = e.files.ConfigPath(account, c.Slug)
 			}
 			if p := a.Prefs[c.Slug]; p != nil {
 				v.AutoOpen, v.BaseFolder = p.AutoOpen, p.BaseFolder
 				v.ScanRoots = append([]string(nil), p.ScanRoots...)
-				for k, f := range p.Projects {
-					v.Projects[k] = f
-				}
+				maps.Copy(v.Projects, p.Projects)
 			}
 			out = append(out, v)
 		}
@@ -193,10 +191,7 @@ func (e *Engine) Projects(ctx context.Context, slug string) ([]ProjectView, erro
 }
 
 func (e *Engine) projects(ctx context.Context, slug string, handleDenial bool) ([]ProjectView, error) {
-	e.mu.Lock()
-	active := e.st.Active
-	e.mu.Unlock()
-	lease, err := e.OpenHubProxy(ctx, active, slug)
+	lease, err := e.OpenHubProxy(ctx, e.activeAccount(), slug)
 	if errors.Is(err, ErrVaultUnavailable) {
 		return nil, fmt.Errorf("company %q: %w", slug, err)
 	}
@@ -204,20 +199,19 @@ func (e *Engine) projects(ctx context.Context, slug string, handleDenial bool) (
 		return nil, fmt.Errorf("company %q is not connected on this computer", slug)
 	}
 	defer lease.Close()
-	cred := lease.credential()
-	catalog, err := e.hub.Projects(lease.ctx, cred.company, cred.bearer)
+	catalog, err := e.hub.Projects(lease.ctx, lease.Company, lease.bearer)
 	if handleDenial && remote.Denied(err) {
-		e.hubDenied(cred.account, slug, cred.bearer)
+		e.hubDenied(lease.account, slug, lease.bearer)
 	}
 	if err != nil {
 		return nil, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.st.Active != cred.account {
+	if e.st.Active != lease.account {
 		return nil, errors.New("the account changed")
 	}
-	prefs := e.st.Accounts[cred.account].Prefs[slug]
+	prefs := e.st.Accounts[lease.account].Prefs[slug]
 	out := make([]ProjectView, 0, len(catalog))
 	for _, p := range catalog {
 		v := ProjectView{Project: p}
@@ -229,51 +223,38 @@ func (e *Engine) projects(ctx context.Context, slug string, handleDenial bool) (
 	return out, nil
 }
 
-// deviceCred is a device credential of the active account with the company
-// copied under mu, which guards Device.Company.
-type deviceCred struct {
-	account string
-	dev     *Device
-	company remote.Company
-	bearer  string
-}
-
 // byeDevice reads the active account's credential for slug so that a
 // closing session can say bye. It refuses a signed-out account, a device
 // being removed, and a bearer read across a sign-out or a replacement of the
 // bearer. Unlike bindingLocked it serves an account being deactivated, whose
 // sessions say bye after its leases ended; every other hub call takes a
 // lease (OpenHubProxy).
-func (e *Engine) byeDevice(slug string) (deviceCred, error) {
-	notConnected := fmt.Errorf("company %q is not connected on this computer", slug)
-	e.mu.Lock()
-	account := e.st.Active
-	a := e.st.Accounts[account]
-	var dev *Device
-	if a != nil && a.SignedIn {
-		dev = a.Devices[slug]
+func (e *Engine) byeDevice(ctx context.Context, slug string) (*HubProxy, error) {
+	current := func() (account string, b binding, company remote.Company) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		account, a := e.st.active()
+		if a == nil || !a.SignedIn {
+			return
+		}
+		if dev := a.Devices[slug]; dev != nil && !dev.Retired && a.serving(dev.Company) != nil {
+			return account, binding{dev: dev, accountEpoch: a.epoch, deviceEpoch: dev.epoch}, dev.Company
+		}
+		return
 	}
-	live := dev != nil && !dev.Retired && a.serving(dev.Company) != nil
-	var accountEpoch, deviceEpoch uint64
-	if live {
-		accountEpoch, deviceEpoch = a.epoch, dev.epoch
-	}
-	e.mu.Unlock()
-	if !live {
-		return deviceCred{}, notConnected
+	account, b, _ := current()
+	if b.dev == nil {
+		return nil, ErrSessionNotFound
 	}
 	bearer, err := e.opt.Vault.Get(deviceKey(account, slug))
 	if err != nil {
-		return deviceCred{}, err
+		return nil, err
 	}
-	e.mu.Lock()
-	live = a.SignedIn && a.epoch == accountEpoch && !dev.Retired && dev.epoch == deviceEpoch
-	company := dev.Company
-	e.mu.Unlock()
-	if !live {
-		return deviceCred{}, notConnected
+	still, now, company := current()
+	if still != account || now != b {
+		return nil, ErrSessionNotFound
 	}
-	return deviceCred{account: account, dev: dev, company: company, bearer: bearer}, nil
+	return &HubProxy{account: account, slug: slug, dev: b.dev, Company: company, bearer: bearer, ctx: ctx}, nil
 }
 
 // PrefsChange updates local routing prefs. Nil fields are unchanged; an
@@ -391,8 +372,7 @@ func (e *Engine) mapProjectLocked(slug, project, folder string) (string, error) 
 func (e *Engine) updatePrefs(slug, folder string, change func(*Prefs)) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	account := e.st.Active
-	a := e.st.Accounts[account]
+	account, a := e.st.active()
 	if a == nil {
 		return "", ErrSignedOut
 	}

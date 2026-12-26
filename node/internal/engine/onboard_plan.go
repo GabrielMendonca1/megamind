@@ -172,20 +172,16 @@ func (e *Engine) onboardFS() OnboardFS {
 func (e *Engine) OnboardPlan(ctx context.Context, slug string) (OnboardPlan, error) {
 	e.op.Lock()
 	defer e.op.Unlock()
-	return e.onboardPlanLocked(ctx, slug)
+	return e.onboardPlanLocked(ctx, slug, false)
 }
 
 func (e *Engine) OnboardDryRun(ctx context.Context, slug string) (OnboardPlan, error) {
 	e.op.Lock()
 	defer e.op.Unlock()
-	return e.buildOnboardPlanLocked(ctx, slug, true)
+	return e.onboardPlanLocked(ctx, slug, true)
 }
 
-func (e *Engine) onboardPlanLocked(ctx context.Context, slug string) (OnboardPlan, error) {
-	return e.buildOnboardPlanLocked(ctx, slug, false)
-}
-
-func (e *Engine) buildOnboardPlanLocked(ctx context.Context, slug string, dry bool) (OnboardPlan, error) {
+func (e *Engine) onboardPlanLocked(ctx context.Context, slug string, dry bool) (OnboardPlan, error) {
 	p := OnboardPlan{GeneratedAt: e.opt.Now().UTC(), Companies: []OnboardCompany{}}
 	if slug != "" && !slices.ContainsFunc(e.Companies(), func(v CompanyView) bool { return v.Slug == slug }) {
 		return p, ErrOnboardNotFound

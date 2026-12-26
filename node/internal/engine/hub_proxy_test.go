@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/vault"
 )
 
@@ -178,9 +179,7 @@ func TestHubProxyOpenedDuringCancellationEnds(t *testing.T) {
 						leases = append(leases, p)
 					}
 				}
-				if err := end.run(h); err != nil {
-					t.Fatal(err)
-				}
+				must(t, end.run(h))
 				for _, p := range leases {
 					if p.Context().Err() == nil && !leaseValid(h, p) {
 						t.Fatal("lease opened during the transition survived it with the old binding")
@@ -209,9 +208,7 @@ func TestHubProxyOpenAcrossTransitionRefused(t *testing.T) {
 					done <- result{p, err}
 				}()
 				<-entered
-				if err := end.run(h); err != nil {
-					t.Fatal(err)
-				}
+				must(t, end.run(h))
 				close(release)
 				r := <-done
 				if r.err == nil && r.p.Context().Err() == nil {
@@ -227,9 +224,7 @@ func TestHubProxyOpenAcrossTransitionRefused(t *testing.T) {
 func TestRotationStoreFailureGrantsNoStaleBearer(t *testing.T) {
 	h, gate, _ := proxyHarness(t)
 	old, err := h.vault.Get(deviceKey(accA, "lumen"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	gate.mu.Lock()
 	gate.failSet = deviceKey(accA, "lumen")
 	gate.mu.Unlock()
@@ -242,7 +237,7 @@ func TestRotationStoreFailureGrantsNoStaleBearer(t *testing.T) {
 	if _, err := h.e.mcpLease(context.Background(), "lumen", "tools/list", nil); err == nil {
 		t.Fatal("MCP lease granted after failed rotation store")
 	}
-	if cred, err := h.e.byeDevice("lumen"); err == nil {
+	if cred, err := h.e.byeDevice(context.Background(), "lumen"); err == nil {
 		t.Fatalf("device credential granted after failed rotation store (stale=%v)", cred.bearer == old)
 	}
 }
@@ -267,9 +262,7 @@ func TestRunnerReconcileAcrossTransition(t *testing.T) {
 				h.e.runners.reconcile()
 			}()
 			<-entered
-			if err := end.run(h); err != nil {
-				t.Fatal(err)
-			}
+			must(t, end.run(h))
 			close(release)
 			<-done
 			current, err := h.vault.Get(deviceKey(accA, "lumen"))
@@ -357,12 +350,8 @@ func TestRotationStopsRunnerBeforeFileWrite(t *testing.T) {
 	h.e.runners.enabled = false
 	h.e.runners.mu.Unlock()
 	token := h.e.files.TokenPath(accA, "lumen")
-	if err := os.Remove(token); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(token, "blocker"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Remove(token))
+	must(t, os.MkdirAll(filepath.Join(token, "blocker"), 0o700))
 	if err := h.e.Rotate(context.Background(), "lumen"); err == nil {
 		t.Fatal("rotation reported success without writing the Agent files")
 	}
@@ -376,9 +365,7 @@ func TestRotationStopsRunnerBeforeFileWrite(t *testing.T) {
 func TestMissingBearerStopsRunnerAtRemoval(t *testing.T) {
 	h, _, _ := proxyHarness(t)
 	old := startRunner(t, h)
-	if err := h.vault.Delete(deviceKey(accA, "lumen")); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.vault.Delete(deviceKey(accA, "lumen")))
 	stopped := false
 	h.e.proxies.stopped = func(account, slug string) {
 		if slug == "lumen" {
@@ -420,22 +407,16 @@ func openMappedSession(t *testing.T, h *harness) string {
 	t.Helper()
 	h.site.Lock(func() { h.site.Projects["lumen"] = []map[string]any{{"id": "site"}} })
 	cwd := t.TempDir()
-	if _, err := h.e.MapProject(accA, "lumen", "site", cwd); err != nil {
-		t.Fatal(err)
-	}
-	id := uuid4()
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "lumen", "site", cwd)
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: os.Getpid()})
 	return id
 }
 
 func withBearer(t *testing.T, h *harness) func(*http.Request) bool {
 	t.Helper()
 	bearer, err := h.vault.Get(deviceKey(accA, "lumen"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return func(r *http.Request) bool { return r.Header.Get("Authorization") == "Bearer "+bearer }
 }
 
@@ -486,9 +467,7 @@ func TestContextDeltaDuringLogoutReachesNoHub(t *testing.T) {
 			during.Store(false)
 		}
 	}
-	if err := h.e.Logout(context.Background(), ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(context.Background(), ""))
 	if !ran {
 		t.Fatal("logout did not end the account's bindings")
 	}
@@ -502,9 +481,7 @@ func TestContextDeltaDuringLogoutReachesNoHub(t *testing.T) {
 func TestRotationStoreFailureRetiresBeforeRevoke(t *testing.T) {
 	h, gate, hold := proxyHarness(t)
 	lease, err := h.e.OpenHubProxy(context.Background(), accA, "lumen")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer lease.Close()
 	gate.mu.Lock()
 	gate.failSet = deviceKey(accA, "lumen")
@@ -530,9 +507,7 @@ func TestRotationStoreFailureRetiresBeforeRevoke(t *testing.T) {
 func TestRotationStoreFailureRetirementSurvivesRestart(t *testing.T) {
 	h, gate, hold := proxyHarness(t)
 	old, err := h.vault.Get(deviceKey(accA, "lumen"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	gate.mu.Lock()
 	gate.failSet = deviceKey(accA, "lumen")
 	gate.mu.Unlock()
@@ -543,12 +518,10 @@ func TestRotationStoreFailureRetirementSurvivesRestart(t *testing.T) {
 
 	// The daemon restarts here: a new engine over the same state and vault.
 	restarted, err := New(h.e.opt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	p, openErr := restarted.OpenHubProxy(context.Background(), accA, "lumen")
 	_, mcpErr := restarted.mcpLease(context.Background(), "lumen", "tools/list", nil)
-	_, byeErr := restarted.byeDevice("lumen")
+	_, byeErr := restarted.byeDevice(context.Background(), "lumen")
 	rotateErr := restarted.Rotate(context.Background(), "lumen")
 	close(release)
 	if err := <-done; err == nil {
@@ -568,9 +541,7 @@ func TestRotationStoreFailureRetirementSurvivesRestart(t *testing.T) {
 	gate.mu.Lock()
 	gate.failSet = ""
 	gate.mu.Unlock()
-	if err := restarted.Sync(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, restarted.Sync(context.Background()))
 	lease, err := restarted.OpenHubProxy(context.Background(), accA, "lumen")
 	if err != nil {
 		t.Fatalf("no lease after re-enrollment: %v", err)
@@ -580,9 +551,7 @@ func TestRotationStoreFailureRetirementSurvivesRestart(t *testing.T) {
 		t.Fatal("lease granted with the stale bearer after re-enrollment")
 	}
 	st, err := loadState(h.e.opt.Layout.StateFile())
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if d := st.Accounts[accA].Devices["lumen"]; d == nil || d.Retired {
 		t.Fatalf("saved device after re-enrollment: %+v", d)
 	}
@@ -605,9 +574,7 @@ func TestProjectsReportsVaultFailure(t *testing.T) {
 	if _, err := h.e.Projects(context.Background(), "nope"); err == nil || !strings.Contains(err.Error(), "is not connected") {
 		t.Fatalf("unknown company reported as %v", err)
 	}
-	if err := h.vault.Delete(deviceKey(accA, "lumen")); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.vault.Delete(deviceKey(accA, "lumen")))
 	if _, err := h.e.Projects(context.Background(), "lumen"); err == nil || !strings.Contains(err.Error(), "is not connected") {
 		t.Fatalf("missing bearer reported as %v", err)
 	}

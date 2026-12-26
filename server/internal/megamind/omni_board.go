@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -12,14 +13,12 @@ import (
 // the hub from claim and task transitions; decision, blocker and note are
 // posted by agents (task op=note) or people.
 
-var omniBoardKinds = []string{"claim", "decision", "blocker", "done", "note"}
-
 // omniBoardWrite posts one entry (a note item) to a project's board.
-func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
+func omniBoardWrite(s omniScope, project, task, kind, text, session, via string) (*core.Record, *omniFailure) {
 	if f := omniSecretScan(map[string]any{"text": text, "task": task}, nil); f != nil {
 		return nil, f
 	}
-	r, err := itemNew(app, itemNote)
+	r, err := itemNew(s.app, itemNote)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -29,7 +28,7 @@ func omniBoardWrite(app core.App, s omniScope, project, task, kind, text, sessio
 	r.Set("from_person", s.user.Id)
 	r.Set("from_session", session)
 	itemSetData(r, "note", kind, "from_name", omniOwnerName(s.user), "via", via)
-	if err := app.Save(r); err != nil {
+	if err := s.app.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
 	eventsWake(s.app)
@@ -61,96 +60,87 @@ func omniBoardEntries(app core.App, project string, limit int, now time.Time) []
 	return out
 }
 
-// ------------------------------------------------------------ task tool
+// ------------------------------------------------------------ the tools
 
-func omniV8Task(s omniScope, a map[string]any) (any, *omniFailure) {
-	op := omniArgString(a, "op")
-	now := time.Now()
-	session, f := omniCallerSession(s, a)
+// omniProjectCaller is the calling session of a board tool and the project it
+// is about: the one named, or the session's.
+func omniProjectCaller(s omniScope, a map[string]any) (*core.Record, string, *omniFailure) {
+	session, f := omniCallerSession(s)
 	if f != nil {
-		return nil, f
+		return nil, "", f
 	}
 	agent, f := omniSession(s, session)
 	if f != nil {
-		return nil, f
+		return nil, "", f
 	}
-	project := omniArgString(a, "project_id")
+	project := omniArgString(a, "project")
 	if project == "" && !omniImplicit(agent) {
 		project = agent.GetString("project")
 	}
 	if project == "" {
-		f := omniFailHint("invalid_request", "Add project_id (this client has no session project).")
-		f.Field, f.Expected = "project_id", "project id (see projects)"
+		return nil, "", omniFailField("invalid_request", "project_id", "project id (see projects)", "Add project_id (this client has no session project).")
+	}
+	_, f = omniVisibleProject(s.app, s.user, project)
+	return agent, project, f
+}
+
+// omniProjectBoard is the notes and claims of one project.
+func omniProjectBoard(s omniScope, a map[string]any) (map[string]any, *omniFailure) {
+	_, project, f := omniProjectCaller(s, a)
+	if f != nil {
 		return nil, f
 	}
-	if r, err := s.app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil || !omniRoomVisible(r, s.user.Id) {
-		return nil, omniV8ProjectMiss(s, project)
+	now := time.Now()
+	claims := omniClaimsOf(s.app, "project = {:v}", project, now, s.user.Id)
+	out := map[string]any{"project": project, "board": omniBoardEntries(s.app, project, omniArgInt(a, "limit", 20), now), "claims": claims}
+	if overlaps := omniClaimOverlaps(claims); len(overlaps) > 0 {
+		out["overlaps"] = overlaps
 	}
-	task := omniArgString(a, "task")
-	need := func(field, expected, hint string) *omniFailure {
-		f := omniFailHint("invalid_request", hint)
-		f.Message = "Missing " + field + " for op " + op + "."
-		f.Field, f.Expected = field, expected
-		return f
+	return out, nil
+}
+
+func omniToolClaim(s omniScope, a map[string]any) (any, *omniFailure) {
+	agent, project, f := omniProjectCaller(s, a)
+	if f != nil {
+		return nil, f
 	}
-	switch op {
-	case "board":
-		limit := omniArgInt(a, "limit", 20)
-		claims := omniClaimsOf(s.app, "project = {:v}", project, now, s.user.Id)
-		out := map[string]any{"project": project, "board": omniBoardEntries(s.app, project, limit, now), "claims": claims}
-		if overlaps := omniClaimOverlaps(claims); len(overlaps) > 0 {
-			out["overlaps"] = overlaps
-		}
-		return out, nil
-	case "claim":
-		raw := omniArgStrings(a, "areas")
-		if len(raw) == 0 {
-			return nil, need("areas", "array of repo-relative paths, globs or path#symbol", `Add areas, e.g. ["server/auth/"].`)
-		}
-		areas := []string{}
-		for _, area := range raw {
-			areas = append(areas, omniNormArea(area))
-		}
-		mode := omniArgString(a, "mode")
-		if mode == "" {
-			mode = "exclusive"
-		}
-		takeover, _ := a["takeover"].(bool)
-		return omniClaim(s, agent, project, omniArgString(a, "repo_key"), task, mode, areas, takeover)
-	case "release":
-		n := omniReleaseClaims(s, session, task, now)
-		return map[string]any{"released": n}, nil
-	case "note":
-		kind, text := omniArgString(a, "kind"), omniArgString(a, "text")
-		if kind == "" {
-			kind = "note"
-		}
-		if text == "" {
-			return nil, need("text", "text, 1 to 4000 characters", "Add text.")
-		}
-		r, f := omniBoardWrite(s.app, s, project, task, kind, text, session, omniBoardVia(s))
-		if f != nil {
-			return nil, f
-		}
-		boardChanged(s.app, r)
-		return map[string]any{"entry": omniBoardItem(s.app, r, now)}, nil
-	case "done":
-		text := omniArgString(a, "text")
-		if text == "" && task == "" {
-			return nil, need("text", "what was finished", "Add text (and task to release its claims).")
-		}
-		if text == "" {
-			text = task + " done"
-		}
-		r, f := omniBoardWrite(s.app, s, project, task, "done", text, session, omniBoardVia(s))
-		if f != nil {
-			return nil, f
-		}
-		released := omniReleaseClaims(s, session, task, now)
-		boardChanged(s.app, r)
-		return map[string]any{"entry": omniBoardItem(s.app, r, now), "released": released}, nil
+	areas := []string{}
+	for _, area := range omniArgStrings(a, "areas") {
+		areas = append(areas, omniNormArea(area))
 	}
-	return nil, omniFail("invalid_request")
+	return omniClaim(s, agent, project, omniArgString(a, "repo_key"), omniArgString(a, "task"), cmp.Or(omniArgString(a, "mode"), "exclusive"), areas, a["takeover"] == true)
+}
+
+// omniToolRelease ends the claims of a task; done also says so on the board.
+func omniToolRelease(s omniScope, a map[string]any) (any, *omniFailure) {
+	agent, project, f := omniProjectCaller(s, a)
+	if f != nil {
+		return nil, f
+	}
+	now, session, task := time.Now(), agent.GetString("session_id"), omniArgString(a, "task")
+	if a["done"] != true {
+		return map[string]any{"released": omniReleaseClaims(s, session, task, now)}, nil
+	}
+	r, f := omniBoardWrite(s, project, task, "done", cmp.Or(omniArgString(a, "note"), task+" done"), session, omniBoardVia(s))
+	if f != nil {
+		return nil, f
+	}
+	released := omniReleaseClaims(s, session, task, now)
+	boardChanged(s.app, r)
+	return map[string]any{"entry": omniBoardItem(s.app, r, now), "released": released}, nil
+}
+
+func omniToolNote(s omniScope, a map[string]any) (any, *omniFailure) {
+	agent, project, f := omniProjectCaller(s, a)
+	if f != nil {
+		return nil, f
+	}
+	r, f := omniBoardWrite(s, project, omniArgString(a, "task"), omniArgString(a, "kind"), omniArgString(a, "text"), agent.GetString("session_id"), omniBoardVia(s))
+	if f != nil {
+		return nil, f
+	}
+	boardChanged(s.app, r)
+	return map[string]any{"entry": omniBoardItem(s.app, r, time.Now())}, nil
 }
 
 func omniBoardVia(s omniScope) string {

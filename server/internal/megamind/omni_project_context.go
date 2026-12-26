@@ -180,7 +180,7 @@ func omniSyncProjectsContext(ctx context.Context, app core.App) {
 		// No token is a deployment gap, not an error: nothing is fetched and the
 		// stored content (if any) stays as it is.
 		for i, record := range records {
-			_, _, key, _ := omniContextRepo(omniRecordRepos(record))
+			_, _, key, _ := omniContextRepo(omniStringList(record, "repos"))
 			results[i] = omniProjectContext{Repo: key, Failure: omniContextNoToken}
 		}
 	} else {
@@ -195,7 +195,7 @@ func omniSyncProjectsContext(ctx context.Context, app core.App) {
 				slots <- struct{}{}
 				defer func() { <-slots }()
 				results[i] = omniFetchProjectContext(passCtx, repos, token)
-			}(i, omniRecordRepos(record))
+			}(i, omniStringList(record, "repos"))
 		}
 		wg.Wait()
 	}
@@ -238,13 +238,4 @@ func omniContextStampStale(record *core.Record, now time.Time) bool {
 		return true
 	}
 	return now.Sub(stamp.Time()) >= omniContextStampMaxAge
-}
-
-// omniRecordRepos reads the json `repos` column as a list of repo keys.
-func omniRecordRepos(record *core.Record) []string {
-	var repos []string
-	if err := record.UnmarshalJSONField("repos", &repos); err != nil {
-		return nil
-	}
-	return repos
 }
