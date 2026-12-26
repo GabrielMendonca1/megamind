@@ -241,7 +241,7 @@ func (e *Engine) executeTeamAct(ctx context.Context, r *teamActRecord, a TeamAct
 		return
 	}
 	if r.Folder != "" && !teamWorktree(ctx, r.Folder, dir, a.Commit) {
-		r.neverRan("mm could not check out a clean copy of the approved commit.")
+		r.neverRan("mm could not check out a clean copy of the approved commit (this needs Git 2.41 or newer).")
 		return
 	}
 	// After this fsync a crash means unknown, even if it preceded exec.

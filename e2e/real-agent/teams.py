@@ -171,6 +171,19 @@ class Teams(results.Results):
         require(not self.agents(), 'a session stayed open')
         self.fixed = d['commit'], d['branch']
 
+    def session(self):
+        """Any Agent session talks to a team by its name, and hears the answer."""
+        self.team('lead', 'You are who the company talks to.')
+        folder = self.work / 'ana-elsewhere'
+        folder.mkdir()
+        sid = self.ana.open(folder, 'Another session of Ana')[0]
+        self.ana.drain(sid)
+        board = self.ana.ok('read_board', {'company': CO}, sid)
+        require('@lead' in json.dumps(board), f'the board names no teams: {board}')
+        self.ana.ok('delegate_task', {'to': '@lead', 'title': 'Count the files', 'body': 'How many files does the shop project have? Look yourself.', 'company': CO}, sid)
+        got = self.ana.wait_item(sid, 'What changed', 240)
+        require(any('What changed' in json.dumps(i) for i in got), f'the session never heard: {got}')
+
     def schedule(self):
         """3. A schedule wakes the team; findings go to the board and it sleeps again."""
         known = {i['id'] for i in self.items()}
@@ -230,7 +243,7 @@ class Teams(results.Results):
         require(not self.agents(), 'a session is alive after stop')
         time.sleep(65)
         require(not self.agents(), 'something began after stop')
-        require(self.page().count('<span class="status">Off</span>') == 3, 'a team is on after stop')
+        require(set(re.findall(r'class="status">([^<]+)<', self.page())) == {'Off'}, 'a team is on after stop')
         for i in self.items():
             if i['data'].get('team') and i['place'] == 'board' and i['state'] in ('open', 'accepted', 'in_progress'):
                 self.page(form={'action': 'cancel', 'id': i['id']}, expected=(303, 409))
@@ -289,7 +302,7 @@ class Teams(results.Results):
 
 
 def main():
-    steps = sys.argv[1:] or ['fix', 'schedule', 'restart', 'limit', 'approval', 'second']
+    steps = sys.argv[1:] or ['fix', 'session', 'schedule', 'restart', 'limit', 'approval', 'second']
     temp = Path(tempfile.mkdtemp(prefix='mm-teams-')).resolve()
     OUT.mkdir(parents=True, exist_ok=True)
     print(f'transcripts and reports: {OUT}', flush=True)

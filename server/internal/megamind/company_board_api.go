@@ -360,6 +360,13 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, omniFail("upstream_unavailable")
 		}
 		out["claims"] = claims
+		teams, err := teamsBrief(s.app, "")
+		if err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		if len(teams) > 0 {
+			out["teams"] = teams
+		}
 	}
 	for key, state := range map[string]string{"open": "open", "taken": "taken", "notes": "note"} {
 		if project != "" && state == "note" {

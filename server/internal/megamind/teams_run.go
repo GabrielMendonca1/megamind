@@ -270,17 +270,11 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	fmt.Fprintf(&b, "You are the team @%s of %s. A message woke you.\n\n", t.Name, Name(app))
 	section("job", t.Job)
 	section("memory", omniOr(t.Memory, "Empty: this is your first task."))
-	teams, err := teamsAll(app)
+	others, err := teamsBrief(app, t.Name)
 	if err != nil {
 		return "", err
 	}
-	others := ""
-	for _, o := range teams {
-		if o.Name != t.Name && o.Enabled {
-			others += fmt.Sprintf("@%s: %s\n", o.Name, omniV8Trunc(strings.Join(strings.Fields(o.Job), " "), 160))
-		}
-	}
-	section("teams", others)
+	section("teams", strings.Join(others, "\n"))
 	section("rules", fmt.Sprintf(teamRules, run))
 	section("task", omniV8Trunc(about, 6000))
 	soFar, err := teamSoFar(app, task)
@@ -300,6 +294,17 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	}
 	section("so_far", soFar)
 	return b.String(), nil
+}
+
+// teamsBrief is a line for each team that is on, but the one named except.
+func teamsBrief(app core.App, except string) (out []string, err error) {
+	teams, err := teamsAll(app)
+	for _, t := range teams {
+		if t.Enabled && t.Name != except {
+			out = append(out, fmt.Sprintf("@%s: %s", t.Name, omniV8Trunc(strings.Join(strings.Fields(t.Job), " "), 160)))
+		}
+	}
+	return out, err
 }
 
 // teamSoFar is what happened to a task since it was given.

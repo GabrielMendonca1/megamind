@@ -129,6 +129,7 @@ func TestTeamsWork(t *testing.T) {
 	require.Contains(t, run.args["prompt"], "@fixers: The job of fixers")
 	require.Empty(t, c.take(), "the same run is given once")
 	lead := c.opens(run)
+	require.Contains(t, c.tool(t, c.credential, "read_board", map[string]any{"session_id": lead})["teams"], "@fixers: The job of fixers")
 	given := c.tool(t, c.credential, "delegate_task", map[string]any{"session_id": lead, "to": "@fixers", "title": "Fix it", "body": "The discount test"})["id"].(string)
 	c.says(run, 204, "text", "I asked @fixers")
 

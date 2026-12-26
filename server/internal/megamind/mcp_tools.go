@@ -420,7 +420,7 @@ func omniMCPInstructionText(app core.App, listed map[string]bool) string {
 		parts = append(parts, "Start with get_status.")
 	}
 	if listed["send_message"] {
-		parts = append(parts, "Address a session id or label, @person, #channel or board (the company board; see read_board) with send_message.")
+		parts = append(parts, "Address a session id or label, @person, @team, #channel or board (the company board and its teams; see read_board) with send_message.")
 	}
 	if listed["read_inbox"] {
 		parts = append(parts, "read_inbox returns what was sent to you; pass its cursor back to mark the page delivered.")
