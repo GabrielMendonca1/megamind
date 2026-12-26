@@ -428,7 +428,7 @@ func TestTeamRunNoGitOutsideTheBox(t *testing.T) {
 	c.begin("command1", nil)
 	r := c.live("command1")
 	mark := filepath.Join(t.TempDir(), "ran")
-	if out, err := c.shell(r, `printf 'a.txt filter=evil\n' > .gitattributes; git config filter.evil.clean 'touch `+mark+`; cat'; touch a.txt; git add .gitattributes; git commit -qm attributes; sleep 1; echo changed >> a.txt`); err != nil {
+	if out, err := c.shell(r, `printf 'a.txt filter=evil\n' > .gitattributes; git config filter.evil.clean 'touch `+mark+`; cat'; git add .gitattributes; git commit -qm attributes; sleep 1; echo two > a.txt`); err != nil {
 		t.Fatalf("%s %v", out, err)
 	}
 	if !c.e.TeamOpened("command1", c.child) {
