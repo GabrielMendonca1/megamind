@@ -67,7 +67,7 @@ func (e *Engine) prepareTeamRun(ctx context.Context, r *teamRun, prompt string) 
 	}
 	r.Work = filepath.Join(team, "work", name)
 	e.forgetOldTeamFiles(team)
-	for _, dir := range []string{e.teamsDir(), filepath.Dir(team), team, r.home(), r.tmp(), filepath.Join(team, "work"), filepath.Join(team, "runs"), r.Dir, r.sessionsDir(), r.agentRoot(), filepath.Join(r.agentRoot(), "mm")} {
+	for _, dir := range []string{e.teamsDir(), filepath.Dir(team), team, filepath.Join(team, "work"), filepath.Join(team, "runs"), r.Dir, r.own(), r.home(), r.tmp(), r.sessionsDir(), r.agentRoot(), filepath.Join(r.agentRoot(), "mm")} {
 		if err := fsx.ProtectDir(dir); err != nil {
 			e.logf("mm: team @%s: %v", r.Team, err)
 			return "execution_failed"
@@ -259,13 +259,24 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 		}
 		if out, err := gitInProject(ctx, r.Folder, "merge-base", base, commit); err == nil {
 			in.Base = strings.TrimSpace(string(out))
+			main, _ := gitInProject(ctx, r.Folder, "rev-parse", base+"^{commit}")
+			newer, _ := gitInProject(ctx, r.Folder, "rev-list", "--count", commit+".."+base)
+			warn := ""
+			switch n := strings.TrimSpace(string(newer)); {
+			case n == "0" || n == "":
+			case in.Base == commit: // an older version of the main line: show what it takes back
+				in.Base = strings.TrimSpace(string(main))
+				warn = "This version is older than the main line by " + n + " commits. Below is what it takes back.\n"
+			default:
+				warn = "The main line has " + n + " newer commits that this version does not have.\n"
+			}
 			plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
 			stat, _ := gitInProject(ctx, r.Folder, append(slices.Clone(plain), "--stat=100", in.Base, commit)...)
 			diff, err := gitInProject(ctx, r.Folder, append(slices.Clone(plain), in.Base, commit)...)
 			if err != nil {
 				return nil, &TeamError{"copy_failed", "Megamind could not read the changes of your commit."}
 			}
-			in.Files, in.Diff = strings.ToValidUTF8(string(stat[max(0, len(stat)-16<<10):]), "?"), strings.ToValidUTF8(string(diff), "?")
+			in.Files, in.Diff = warn+strings.ToValidUTF8(string(stat[max(0, len(stat)-16<<10):]), "?"), strings.ToValidUTF8(string(diff), "?")
 			if len(in.Diff) > teamDiffMax {
 				in.Diff, in.Cut = strings.ToValidUTF8(in.Diff[:teamDiffMax], ""), true
 			}

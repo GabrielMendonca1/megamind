@@ -53,6 +53,22 @@ func teamsAll(app core.App) (out []team, err error) {
 	return out, err
 }
 
+// teamsSeen are the teams without a private project, those of viewer's private
+// projects and those of project.
+func teamsSeen(app core.App, viewer, project string) (out []team, err error) {
+	teams, err := teamsAll(app)
+	for _, t := range teams {
+		owner, ownerErr := boardPrivateOwner(app, t.Project)
+		if ownerErr != nil {
+			return nil, ownerErr
+		}
+		if owner == "" || owner == viewer || t.Project == project {
+			out = append(out, t)
+		}
+	}
+	return out, err
+}
+
 // teamFind is the team of that name, or nil.
 func teamFind(app core.App, name string) (*team, error) {
 	var t team
@@ -95,8 +111,8 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 		return invalid("model", "provider/model")
 	case t.Reviewer != "" && (!teamModel.MatchString(t.Reviewer) || teamSameModel(t.Reviewer, t.Model)):
 		return invalid("reviewer", "provider/model, another model than the team's")
-	case math.IsNaN(t.LimitUSD) || t.LimitUSD < 0 || t.LimitUSD > 100000:
-		return invalid("limit_usd", "US dollars a day, or 0 for no limit")
+	case math.IsNaN(t.LimitUSD) || t.LimitUSD < 0 || t.LimitUSD > 0 && t.LimitUSD < 2*teamMinUSD || t.LimitUSD > 100000:
+		return invalid("limit_usd", "US dollars a day, 0.10 or more, or 0 for no limit")
 	case len(t.Memory) > teamMemoryMax || !omniNoNUL(t.Memory):
 		return invalid("memory", fmt.Sprintf("up to %d characters", teamMemoryMax))
 	case len(t.ScheduleText) > teamJobMax || !omniNoNUL(t.ScheduleText):
@@ -146,7 +162,7 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
-	if !t.Enabled || old != nil && (old.Owner != user.Id || old.Device != t.Device || old.LimitUSD != t.LimitUSD || old.Web != t.Web) {
+	if !t.Enabled || old != nil && (old.Owner != user.Id || old.Device != t.Device || old.LimitUSD != t.LimitUSD || old.Web != t.Web || old.Project != t.Project) {
 		// What runs now was started with the settings that just ended.
 		if err := teamCancelRuns(tx, t.Name, now); err != nil {
 			return omniFail("upstream_unavailable")
@@ -165,6 +181,16 @@ func teamsStop(tx core.App, now time.Time) (int, error) {
 	n, err := done.RowsAffected()
 	if err != nil {
 		return 0, err
+	}
+	// What a person approved and no computer began does not begin any more.
+	approved, err := teamItems(tx, "items.place = 'approval' AND items.state = 'accepted'", dbx.Params{})
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range approved {
+		if err := approvalClose(tx, r, stateFailed, "It was approved but never ran: a person stopped all teams first.", now); err != nil {
+			return 0, err
+		}
 	}
 	return int(n), teamCancelRuns(tx, "", now)
 }

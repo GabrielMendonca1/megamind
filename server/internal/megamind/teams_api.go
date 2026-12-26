@@ -33,8 +33,10 @@ type teamView struct {
 	Task     string  `json:"task,omitempty"`
 }
 
-func teamViews(app core.App, now time.Time) ([]teamView, error) {
-	teams, err := teamsAll(app)
+// teamViews are the teams viewer may know of: one of a private project is seen
+// by its owner.
+func teamViews(app core.App, viewer string, now time.Time) ([]teamView, error) {
+	teams, err := teamsSeen(app, viewer, "")
 	if err != nil {
 		return nil, err
 	}
@@ -68,10 +70,11 @@ func teamViews(app core.App, now time.Time) ([]teamView, error) {
 }
 
 func teamsRoute(e *core.RequestEvent) error {
-	if _, _, f := omniPrincipal(e); f != nil {
+	user, _, f := omniPrincipal(e)
+	if f != nil {
 		return omniWriteError(e, f)
 	}
-	items, err := teamViews(e.App, time.Now())
+	items, err := teamViews(e.App, user.Id, time.Now())
 	if err != nil {
 		return omniError(e, "upstream_unavailable")
 	}
@@ -139,7 +142,7 @@ func teamRunRoute(e *core.RequestEvent) error {
 			return nil, f
 		}
 		if itemTerminal(r.GetString("state")) {
-			return teamRunOver(tx, r, in)
+			return teamRunOver(tx, r, in, time.Now())
 		}
 		return nil, teamRunReport(tx, r, in, time.Now())
 	})

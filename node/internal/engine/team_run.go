@@ -93,12 +93,17 @@ type teamRun struct {
 	Over   string                `json:"over,omitempty"`
 	Report *remote.TeamRunReport `json:"report,omitempty"`
 
-	cost     teamCost
-	gone     time.Time
-	told     time.Time
-	tries    int
-	retry    time.Time
-	reported float64
+	starting bool // its host is not there yet: nobody may take that for an end
+	watch    *teamWatch
+}
+
+// teamWatch belongs to sweepTeams alone.
+type teamWatch struct {
+	cost  teamCost
+	gone  time.Time
+	told  time.Time
+	tries int
+	retry time.Time
 }
 
 type teamStore struct {
@@ -145,10 +150,26 @@ func (h *Headless) StopCommand(ctx context.Context, command string) error {
 	return nil
 }
 
-func (e *Engine) teamsDir() string     { return filepath.Join(e.opt.Layout.State, "teams") }
+// teamsDir is without links, as the folders of sessions are.
+func (e *Engine) teamsDir() string {
+	state := e.opt.Layout.State
+	if real, err := filepath.EvalSymlinks(state); err == nil {
+		state = real
+	}
+	return filepath.Join(state, "teams")
+}
 func (e *Engine) teamRunsPath() string { return filepath.Join(e.opt.Layout.State, "team-runs.json") }
-func (r *teamRun) home() string        { return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "home") }
-func (r *teamRun) tmp() string         { return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "tmp") }
+
+// own is where the home of the team is. A reviewer has another: what the work
+// left in the team's home could change what the check shows.
+func (r *teamRun) own() string {
+	if r.Kind == "review" {
+		return filepath.Join(r.Dir, "own")
+	}
+	return filepath.Dir(filepath.Dir(r.Dir))
+}
+func (r *teamRun) home() string        { return filepath.Join(r.own(), "home") }
+func (r *teamRun) tmp() string         { return filepath.Join(r.own(), "tmp") }
 func (r *teamRun) agentRoot() string   { return filepath.Join(r.Dir, "megamind") }
 func (r *teamRun) sessionsDir() string { return filepath.Join(r.Dir, "sessions") }
 func (r *teamRun) branch() string      { return "team/" + r.Team + "/" + r.Task }
@@ -173,6 +194,7 @@ func (e *Engine) loadTeamRuns() {
 	}
 	for _, r := range list {
 		if r != nil && validCommandID(r.Command) {
+			r.watch = &teamWatch{}
 			e.teams.runs[r.Command] = r
 		}
 	}
@@ -248,7 +270,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		e.logf("mm: team @%s: this computer has no box for its shell: %v", args.Team, err)
 		return fail("no_sandbox_on_this_computer")
 	}
-	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now()}
+	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now(), starting: true, watch: &teamWatch{}}
 	run.Dir = filepath.Join(e.teamsDir(), r.slug, args.Team, "runs", cmd.ID)
 	run.Prompt = "" // it is in the session's file
 	e.teams.mu.Lock()
@@ -294,6 +316,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		_, err = host.Start(launch)
 	}
 	e.teams.mu.Lock()
+	run.starting = false
 	if err == nil && e.teams.stops != stops { // stopped before there was a process to stop
 		err = errors.New("the teams were stopped")
 	}
@@ -336,14 +359,26 @@ func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
 	return TeamSession{}, false
 }
 
-// TeamOpened ties the run to the session its Agent opened.
-func (e *Engine) TeamOpened(command, session string) {
+// TeamOpened ties the run to the session its Agent opened: one, and never one
+// that was here before for something else.
+func (e *Engine) TeamOpened(command, session string) bool {
+	e.sessions.mu.Lock()
+	other := e.sessions.all[session]
+	e.sessions.mu.Unlock()
+	if other != nil && other.in.Command != command {
+		return false
+	}
 	e.teams.mu.Lock()
 	defer e.teams.mu.Unlock()
-	if r := e.teams.runs[command]; r != nil && r.Session != session {
+	r := e.teams.runs[command]
+	if r == nil || r.Session != "" && r.Session != session {
+		return false
+	}
+	if r.Session != session {
 		r.Session = session
 		e.saveTeamRunsLocked()
 	}
+	return true
 }
 
 // teamFolder is the company and project of a team's copy: no person mapped it.

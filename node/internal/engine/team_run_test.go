@@ -159,6 +159,24 @@ func (c *teamFix) spends(r *teamRun, usd string) {
 	_, _ = f.WriteString(`{"type":"message","message":{"role":"assistant","provider":"a","model":"b","usage":{"cost":{"total":` + usd + `}}}}` + "\n")
 }
 
+func TestTeamCostCountsEveryCall(t *testing.T) {
+	dir := t.TempDir()
+	lines := `{"type":"message","message":{"role":"assistant","provider":"a","model":"b","usage":{"cost":{"total":1}}}}
+{"type":"message","message":{"role":"toolResult","usage":{"cost":{"total":2}}}}
+{"type":"compaction","usage":{"cost":{"total":4}}}
+{"type":"usage","kind":"cache_warm","provider":"c","model":"d","usage":{"cost":{"total":8}}}
+{"type":"message","message":{"role":"assistant","usage":{"cost":{"total":16}}`
+	if err := os.WriteFile(filepath.Join(dir, "s.jsonl"), []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var c teamCost
+	c.read(dir)
+	c.read(dir)
+	if c.usd != 15 || c.model != "a/b" {
+		t.Fatalf("%v %s: the line still being written counts later, the others once", c.usd, c.model)
+	}
+}
+
 func (c *teamFix) look() []remote.TeamRunReport {
 	c.t.Helper()
 	c.e.sweepTeams(context.Background())
@@ -349,5 +367,150 @@ echo two > b.txt; git add b.txt; git commit -qm two; rm ~/memory.md; ln -s '` + 
 	}
 	if raw, err := os.ReadFile(filepath.Join(c.live("command2").home(), "memory.md")); err != nil || string(raw) != "remember" {
 		t.Fatalf("%q %v", raw, err)
+	}
+}
+
+// hostsSlow holds a launch until release.
+type hostsSlow struct {
+	*teamHosts
+	waiting, release chan struct{}
+}
+
+func (h *hostsSlow) Start(l Launch) (string, error) {
+	close(h.waiting)
+	<-h.release
+	return h.teamHosts.Start(l)
+}
+
+// A run given up while its Agent is being started leaves no Agent behind.
+func TestTeamRunGivenUpWhileStarting(t *testing.T) {
+	for name, giveUp := range map[string]func(*teamFix){
+		"server": func(c *teamFix) { c.status = 409; c.look() },
+		"stop":   func(c *teamFix) { c.e.TeamsStop(context.Background()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newTeamFix(t)
+			hosts := &hostsSlow{c.hosts, make(chan struct{}), make(chan struct{})}
+			c.e.opt.Launcher = hosts
+			done := make(chan struct{})
+			go func() { defer close(done); c.begin("command1", nil) }()
+			<-hosts.waiting
+			giveUp(c)
+			close(hosts.release)
+			<-done
+			c.look()
+			if c.hosts.Alive(context.Background(), "command1") || c.live("command1") != nil {
+				t.Fatal("its Agent goes on")
+			}
+		})
+	}
+}
+
+func TestTeamRunRace(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	c.spends(c.live("command1"), "0.1")
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 5000 {
+			c.e.teamRunCopy("command1")
+			c.e.TeamByToken("team_x")
+		}
+	}()
+	c.look()
+	<-done
+}
+
+// mm runs no Git of its own in the copy, where the team writes the settings.
+func TestTeamRunNoGitOutsideTheBox(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	r := c.live("command1")
+	mark := filepath.Join(t.TempDir(), "ran")
+	if out, err := c.shell(r, `printf 'a.txt filter=evil\n' > .gitattributes; git config filter.evil.clean 'touch `+mark+`; cat'; touch a.txt; git add .gitattributes; git commit -qm attributes; sleep 1; echo changed >> a.txt`); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	if !c.e.TeamOpened("command1", c.child) {
+		t.Fatal("not opened")
+	}
+	openPi(t, c.harness, SessionOpen{ID: c.child, Cwd: r.Work, Command: "command1"})
+	busy := true
+	if err := c.e.HeartbeatSession(context.Background(), c.child, SessionHeartbeat{Busy: &busy}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("the filter of the team ran as the person")
+	}
+}
+
+func TestTeamRunTakesNoOtherSession(t *testing.T) {
+	c := newTeamFix(t)
+	openPi(t, c.harness, SessionOpen{ID: c.child, Cwd: t.TempDir()})
+	c.begin("command1", nil)
+	if c.e.TeamOpened("command1", c.child) {
+		t.Fatal("a run took a session of the person")
+	}
+}
+
+func TestTeamReviewHasItsOwnHome(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	r := c.live("command1")
+	if out, err := c.shell(r, `echo planted > ~/.bashrc`); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	if err := c.e.TeamReport(context.Background(), "command1", "done", goodReport); err != nil {
+		t.Fatal(err)
+	}
+	got := c.end("reported")
+	if res := c.begin("command2", func(a *teamRunArgs) { a.Kind, a.Commit = "review", got.Commit }); !res.OK {
+		t.Fatalf("%+v", res)
+	}
+	if out, err := c.shell(c.live("command2"), `cat ~/.bashrc '`+r.home()+`/.bashrc'`); err == nil || strings.Contains(out, "planted") {
+		t.Fatalf("the reviewer reads what the work left: %q", out)
+	}
+}
+
+func TestTeamRunCommitsLost(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	if out, err := c.shell(c.live("command1"), `echo two > b.txt && git add . && git commit -qm two`); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	if err := c.e.TeamReport(context.Background(), "command1", "done", goodReport); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(c.repo, c.repo+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Rename(c.repo+"-moved", c.repo)
+	if got := c.end("reported"); got.Status != "failed" || !strings.Contains(got.Text, "could not take the commits") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// What the person sees of an older version is what it takes back.
+func TestTeamApprovalOfAnOlderVersion(t *testing.T) {
+	c := newTeamFix(t)
+	old := c.sh(c.repo, "git rev-parse HEAD")
+	c.sh(c.repo, "echo two > a.txt && git add . && git -c user.name=a -c user.email=a@x commit -qm two")
+	c.begin("command1", nil)
+	if out, err := c.shell(c.live("command1"), "git checkout -q --detach "+old); err != nil {
+		t.Fatalf("%s %v", out, err)
+	}
+	var ask remote.TeamApproval
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&ask)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"abc"}`))
+	}))
+	defer server.Close()
+	c.e.hub.HTTP = &http.Client{Transport: teamTransport{server.URL, http.DefaultTransport}}
+	if _, err := c.e.TeamApproval(context.Background(), "command1", "Go back", "it broke", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if ask.Commit != old || !strings.Contains(ask.Files, "older than the main line by 1") || !strings.Contains(ask.Diff, "-two") {
+		t.Fatalf("%+v", ask)
 	}
 }

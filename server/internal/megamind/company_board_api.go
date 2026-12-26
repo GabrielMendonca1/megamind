@@ -226,6 +226,13 @@ func boardToolSend(s omniScope, a map[string]any, title string, ask bool) (*core
 	}
 	in := boardInput{Body: omniArgString(a, "body"), Title: title, Ask: ask, Project: omniArgString(a, "project_id"),
 		ReplyTo: omniArgString(a, "reply_to"), RequestID: omniArgString(a, "request_id"), team: teamAddress(s.app, omniArgString(a, "to"))}
+	if in.Project == "" {
+		_, private, err := teamViewer(s.app, who.session(), s.user.Id)
+		if err != nil {
+			return nil, nil, false, omniFail("upstream_unavailable")
+		}
+		in.Project = private // what a team learned in a private project stays there
+	}
 	in.Ask = in.Ask || in.team != "" && in.ReplyTo == ""
 	if in.RequestID == "" {
 		in.RequestID = omniDerivedRequestID(s.device.Id, "board", a, time.Now())
@@ -334,18 +341,26 @@ func boardBrief(items []map[string]any) []map[string]any {
 // boardToolRead is read_board: one thread (post), a project's board, or the
 // company's.
 func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
+	session, _ := omniCallerSession(s, a)
+	viewer, private, err := teamViewer(s.app, session, s.user.Id)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
 	if id := omniArgString(a, "post"); id != "" {
-		post, f := boardFind(s.app, id, s.user.Id)
+		post, f := boardFind(s.app, id, viewer)
 		if f != nil {
 			return nil, f
 		}
-		out, err := boardThread(s.app, post, s.user.Id)
+		out, err := boardThread(s.app, post, viewer)
 		if err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 		return out, nil
 	}
 	project := omniArgString(a, "project_id")
+	if owner, err := boardPrivateOwner(s.app, project); err != nil || owner != "" && owner != viewer {
+		return nil, omniLookupMiss(s.app, "project", project)
+	}
 	limit := min(omniArgInt(a, "limit", boardLimit), boardLimitMax)
 	out := map[string]any{}
 	if project != "" {
@@ -355,12 +370,12 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 		out = board.(map[string]any)
 	} else {
-		claims, err := boardClaims(s, time.Now())
+		claims, err := boardClaims(s, viewer, time.Now())
 		if err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 		out["claims"] = claims
-		teams, err := teamsBrief(s.app, "")
+		teams, err := teamsBrief(s.app, "", viewer, private)
 		if err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
@@ -372,7 +387,7 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 		if project != "" && state == "note" {
 			continue
 		}
-		items, next, err := boardList(s.app, s.user.Id, project, state, "", limit)
+		items, next, err := boardList(s.app, viewer, project, state, "", limit)
 		if err != nil {
 			var f *omniFailure
 			if errors.As(err, &f) {
@@ -389,12 +404,12 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 }
 
 // boardClaims are the area claims of every project the caller sees.
-func boardClaims(s omniScope, now time.Time) ([]map[string]any, error) {
+func boardClaims(s omniScope, viewer string, now time.Time) ([]map[string]any, error) {
 	rows, err := omniLiveClaims(s.app, "id != ''", dbx.Params{}, now)
 	if err != nil {
 		return nil, err
 	}
-	rows = slices.DeleteFunc(rows, func(row omniClaimRow) bool { return !boardSees(s.app, row.record, s.user.Id) })
+	rows = slices.DeleteFunc(rows, func(row omniClaimRow) bool { return !boardSees(s.app, row.record, viewer) })
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		item := omniClaimItem(s.app, row, now, s.user.Id)

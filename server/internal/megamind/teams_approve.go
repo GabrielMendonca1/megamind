@@ -65,7 +65,7 @@ func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*
 		return nil, f
 	}
 	t, err := teamFind(tx, teamOf(run))
-	if err != nil || t == nil || t.Owner != run.GetString("from_person") {
+	if err != nil || t == nil || t.Owner != run.GetString("from_person") || t.Project != run.GetString("project") {
 		return nil, omniFail("conflict")
 	}
 	r, err := itemNew(tx, itemAsk)

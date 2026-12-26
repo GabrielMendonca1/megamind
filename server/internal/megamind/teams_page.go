@@ -222,7 +222,7 @@ var teamStates = map[string]string{"working": "Working", "waiting": "Waiting", "
 
 func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPageData, error) {
 	now := time.Now()
-	teams, err := teamViews(app, now)
+	teams, err := teamViews(app, user.Id, now)
 	if err != nil {
 		return nil, err
 	}

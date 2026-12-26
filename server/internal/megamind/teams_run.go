@@ -29,6 +29,7 @@ const (
 	teamChildrenMax = 20   // open tasks one task may wait for
 	teamMinUSD      = 0.05 // less than this buys no useful session
 	teamPromptMax   = 14 << 10
+	teamClosing     = 2 * time.Minute // for mm to close a cancelled run and say its cost
 	teamResultMax   = 8 << 10 // as any answer
 )
 
@@ -120,6 +121,11 @@ func teamStep(tx core.App, t *team, now time.Time) error {
 		return nil
 	}
 	if live, err := teamLiveRuns(tx, t.Name); err != nil || len(live) > 0 {
+		return err
+	}
+	// Its mm still closes a run that was cancelled and has not said its cost.
+	if closing, err := teamItems(tx, "items.state = 'cancelled' AND items.client_id LIKE 'open:%' AND json_extract(items.data, '$.team') = {:t} AND json_extract(items.data, '$.closing') > {:now}",
+		dbx.Params{"t": t.Name, "now": omniDate(now)}); err != nil || len(closing) > 0 {
 		return err
 	}
 	desktop := directoryLatestDesktop(tx, t.Owner, t.Device, now)
@@ -270,7 +276,7 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	fmt.Fprintf(&b, "You are the team @%s of %s. A message woke you.\n\n", t.Name, Name(app))
 	section("job", t.Job)
 	section("memory", omniOr(t.Memory, "Empty: this is your first task."))
-	others, err := teamsBrief(app, t.Name)
+	others, err := teamsBrief(app, t.Name, "", t.Project)
 	if err != nil {
 		return "", err
 	}
@@ -296,9 +302,25 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	return b.String(), nil
 }
 
-// teamsBrief is a line for each team that is on, but the one named except.
-func teamsBrief(app core.App, except string) (out []string, err error) {
-	teams, err := teamsAll(app)
+// teamViewer is whose eyes a session reads the board with. A team's session has
+// its owner's credential but reads as the company does: what it writes goes to
+// everybody. Only a team of a private project, whose posts stay in it (private),
+// sees what its owner sees.
+func teamViewer(app core.App, session, user string) (viewer, private string, err error) {
+	run, err := teamRunOf(app, session)
+	if err != nil || run == nil {
+		return user, "", err
+	}
+	owner, err := boardPrivateOwner(app, run.GetString("project"))
+	if err != nil || owner == "" {
+		return "", "", err
+	}
+	return user, run.GetString("project"), nil
+}
+
+// teamsBrief is a line for each team that is on and seen, but the one named except.
+func teamsBrief(app core.App, except, viewer, project string) (out []string, err error) {
+	teams, err := teamsSeen(app, viewer, project)
 	for _, t := range teams {
 		if t.Enabled && t.Name != except {
 			out = append(out, fmt.Sprintf("@%s: %s", t.Name, omniV8Trunc(strings.Join(strings.Fields(t.Job), " "), 160)))
@@ -347,7 +369,7 @@ func teamSoFar(app core.App, task *core.Record) (string, error) {
 		fmt.Fprintf(&out, "The reviewer did not accept your last report. Fix this, or show why it is wrong:\n%s\n\n", findings)
 	}
 	if last := itemDataString(task, "last"); last != "" {
-		fmt.Fprintf(&out, "Your last session ended without a report. Your copy of the project is as it left it. %s\n", last)
+		fmt.Fprintf(&out, "Your last session did not finish this. Your copy of the project is as it left it. %s\n", last)
 	}
 	return out.String(), nil
 }
@@ -402,11 +424,19 @@ func teamRunFor(tx core.App, id string, device *core.Record) (*core.Record, *omn
 
 // teamRunOver answers a report on a run that is over: it was cancelled, or this
 // came twice. mm ends what still runs. What it cost until then still counts.
-func teamRunOver(tx core.App, r *core.Record, in teamRunIn) (any, *omniFailure) {
-	if was, _ := itemData(r)["cost"].(float64); in.Cost > was {
-		itemSetData(r, "cost", in.Cost)
-		if err := tx.Save(r); err != nil {
-			return nil, omniFail("upstream_unavailable")
+func teamRunOver(tx core.App, r *core.Record, in teamRunIn, now time.Time) (any, *omniFailure) {
+	was, _ := itemData(r)["cost"].(float64)
+	itemSetData(r, "cost", max(was, in.Cost))
+	closed := in.State == "ended" && itemDataString(r, "closing") != ""
+	if closed {
+		itemSetData(r, "closing", nil)
+	}
+	if err := tx.Save(r); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if closed {
+		if f := teamsStepped(tx, now); f != nil {
+			return nil, f
 		}
 	}
 	return &omniFailure{Code: "conflict", Message: "This run already ended."}, nil
@@ -488,6 +518,9 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 		switch {
 		case kind == runWork && !done:
 			return teamEnd(tx, task, session, stateFailed, text, now)
+		case kind == runWork && slices.ContainsFunc(children, func(c *core.Record) bool { return !itemTerminal(c.GetString("state")) }):
+			// Its end would cancel them. It is woken when they are answered.
+			itemSetData(task, "last", "It reported while something it had asked for was still open, so the report was not used: "+omniV8Trunc(text, 1500))
 		case kind == runWork:
 			itemSetData(task, "report", text, "author", omniOr(itemDataString(r, "ran"), itemDataString(r, "model")))
 			if t.Reviewer == "" {
@@ -703,12 +736,17 @@ func teamCancelRuns(tx core.App, name string, now time.Time) error {
 func teamCancelRun(tx core.App, r *core.Record, now time.Time) error {
 	r.Set("state", stateCancelled)
 	r.Set("updated", now)
-	if err := tx.Save(r); err != nil {
+	done, err := tx.DB().NewQuery("UPDATE mm_device_commands SET status = 'failed' WHERE id = {:id} AND status = 'queued'").
+		Bind(dbx.Params{"id": strings.TrimPrefix(r.GetString("client_id"), sessionTaskPrefix)}).Execute()
+	if err != nil {
 		return err
 	}
-	_, err := tx.DB().NewQuery("UPDATE mm_device_commands SET status = 'failed' WHERE id = {:id} AND status = 'queued'").
-		Bind(dbx.Params{"id": strings.TrimPrefix(r.GetString("client_id"), sessionTaskPrefix)}).Execute()
-	return err
+	if n, err := done.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 { // a computer has it
+		itemSetData(r, "closing", omniDate(now.Add(teamClosing)))
+	}
+	return tx.Save(r)
 }
 
 // --- messages to and from teams ---
@@ -725,6 +763,13 @@ func teamGive(tx core.App, r *core.Record, name string, who boardAuthor) *omniFa
 	run, err := teamRunOf(tx, who.session())
 	if err != nil {
 		return omniFail("upstream_unavailable")
+	}
+	owner, err := boardPrivateOwner(tx, t.Project)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if owner != "" && (owner != who.user.Id || run != nil && run.GetString("project") != t.Project) {
+		return omniLookupMiss(tx, "team", name)
 	}
 	if run == nil {
 		return nil
@@ -799,8 +844,19 @@ func teamMayCall(app core.App, session, name string, args map[string]any) *omniF
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
-	if run == nil {
+	if session == "" {
 		return nil
+	}
+	if run == nil {
+		if agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session}); err != nil || !isTeamSession(agent) {
+			return nil
+		}
+		return omniFailHint("forbidden", "The task of this session ended.")
+	}
+	if name == "reply_request" { // its own report goes to mm
+		if item, err := itemFindKind(app, omniArgString(args, "id"), itemAsk); err != nil || omniArgString(args, "status") != stateCancelled || itemDataString(item, "parent") != itemDataString(run, "task") {
+			return omniFailHint("forbidden", "A team cancels only what it asked for in this task.")
+		}
 	}
 	if !slices.Contains(teamTools, name) || itemTerminal(run.GetString("state")) || itemDataString(run, "run") == runReview && name != "read_board" && name != "read_inbox" {
 		return omniFailHint("forbidden", "A team's session does not have this.")

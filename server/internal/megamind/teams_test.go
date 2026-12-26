@@ -226,7 +226,7 @@ func TestTeamsStop(t *testing.T) {
 	require.Len(t, run, 2)
 	c.message("lead", "Another")
 	require.EqualValues(t, 2, omniJSON(t, c.request("POST", "/api/omni/teams/stop", c.credential, map[string]any{}), 200)["stopped"])
-	c.says(run[0], 409, "state", "working", "cost", 2.5)
+	c.says(run[0], 409, "state", "ended", "ended_by", "closed", "cost", 2.5)
 	require.Contains(t, c.page(c.token, nil).Body.String(), "Spent today: $2.50") // what it cost counts all the same
 	c.sweep(time.Now())
 	require.Empty(t, c.take())
@@ -349,4 +349,114 @@ func TestTeamsMemory(t *testing.T) {
 	c.message("fixers", "Three")
 	c.reports(c.one("fixers", "work"), "done", teamReport, "memory", strings.Repeat("x", 9000))
 	require.Equal(t, "the owner knows better", memory())
+}
+
+// call is a tool call of a session as its mm makes it; it reports whether it was refused.
+func (c *teamCase) refused(session, name string, args map[string]any) bool {
+	c.t.Helper()
+	out, _ := c.rpcV8(c.t, c.credential, "", "tools/call", map[string]any{"name": name, "arguments": args, "_meta": map[string]any{"megamind/session_id": session}})["result"].(map[string]any)
+	return out == nil || out["isError"] == true
+}
+
+func (c *teamCase) private(project string) {
+	c.t.Helper()
+	_, err := c.app.DB().NewQuery("UPDATE mm_projects SET private_owner = {:u} WHERE key = {:k}").Bind(dbx.Params{"u": c.user.Id, "k": project}).Execute()
+	require.NoError(c.t, err)
+}
+
+// The next run waits until the cancelled one said what it cost.
+func TestTeamsCancelledRunCounts(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers", "limit_usd", "1")
+	first := c.message("fixers", "One")
+	run := c.one("fixers", "work")
+	c.message("fixers", "Two")
+	c.submit(t, url.Values{"action": {"cancel"}, "id": {first}})
+	c.says(run, 409, "state", "working", "ended_by", "", "cost", 0.2)
+	require.Empty(t, c.take(), "its session is still open")
+	c.says(run, 409, "ended_by", "closed", "cost", 0.7)
+	require.InDelta(t, 0.3, c.one("fixers", "work").args["budget_usd"], 0.001)
+}
+
+// A session that comes after its run was cancelled is not one of the person.
+func TestTeamsLateSessionHasNoTools(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	c.team("lead")
+	task := c.message("fixers", "Work")
+	run := c.one("fixers", "work")
+	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
+	late := c.opens(run)
+	for _, name := range []string{"read_board", "list_sessions", "delegate_task"} {
+		require.True(t, c.refused(late, name, map[string]any{"to": "@lead", "title": "Again", "body": "Again"}), name)
+	}
+}
+
+func TestTeamsCancelOnlyTheirOwn(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	c.team("lead")
+	other := c.message("lead", "Work of the lead")
+	c.message("fixers", "Work of the fixers")
+	runs := c.take()
+	require.Len(t, runs, 2)
+	i := 0
+	if runs[1].args["team"] == "fixers" {
+		i = 1
+	}
+	fixers, lead := c.opens(runs[i]), c.opens(runs[1-i])
+	require.True(t, c.refused(fixers, "reply_request", map[string]any{"id": other, "status": "cancelled"}))
+	require.Equal(t, "in_progress", c.state(other))
+	child := c.tool(t, c.credential, "delegate_task", map[string]any{"session_id": lead, "to": "@fixers", "title": "Part", "body": "A part"})["id"].(string)
+	// A report while the part is open would lose it.
+	c.reports(runs[1-i], "done", teamReport)
+	require.Equal(t, []string{"in_progress", "open"}, []string{c.state(other), c.state(child)})
+	require.Empty(t, c.take())
+}
+
+// A team of a private project is its owner's alone, and an open team does not
+// see through its owner's eyes.
+func TestTeamsPrivateProject(t *testing.T) {
+	c := newTeamCase(t)
+	c.private("mainframe")
+	c.team("secret", "schedule_text", "Private schedule")
+	c.team("lead", "project", "")
+	_, token, bob := omniChatPartner(t, c.omniTestAPI, "bob@example.com", "bob", "Bob laptop")
+	require.NotContains(t, c.request("GET", "/api/omni/teams", bob, nil).Body.String(), "secret")
+	require.NotContains(t, c.page(token, nil).Body.String(), "secret")
+	require.Equal(t, 404, c.page(token, url.Values{"action": {"message"}, "name": {"secret"}, "body": {"From Bob"}}).Code)
+	require.Equal(t, 200, c.request("POST", "/api/omni/send", c.credential, map[string]any{"to": "board", "body": "private note", "project": "mainframe"}).Code)
+
+	c.message("lead", "Tell me all")
+	run := c.one("lead", "work")
+	require.NotContains(t, run.args["prompt"], "secret")
+	lead := c.opens(run)
+	require.NotContains(t, mustJSON(t, c.tool(t, c.credential, "read_board", map[string]any{"session_id": lead})), "private note")
+	require.True(t, c.refused(lead, "read_board", map[string]any{"project": "mainframe"}))
+	require.True(t, c.refused(lead, "delegate_task", map[string]any{"to": "@secret", "title": "Tell", "body": "Tell"}))
+
+	c.message("secret", "Look")
+	secret := c.opens(c.one("secret", "work"))
+	require.Contains(t, mustJSON(t, c.tool(t, c.credential, "read_board", map[string]any{"session_id": secret})), "private note")
+	c.tool(t, c.credential, "send_message", map[string]any{"session_id": secret, "to": "board", "body": "what I learned"})
+	require.Equal(t, "mainframe", c.text("SELECT project FROM items WHERE body = 'what I learned'"))
+}
+
+// Stop also holds back what was approved and has not begun.
+func TestTeamsStopHoldsApproved(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	c.message("fixers", "Ship it")
+	run := c.one("fixers", "work")
+	id := omniJSON(t, c.request("POST", "/api/omni/teams/runs/"+run.id+"/approvals", c.credential, map[string]any{"title": "Merge", "why": "Right", "command": "true", "commit": teamCommit}), 200)["id"].(string)
+	c.submit(t, url.Values{"action": {"approve"}, "id": {id}, "digest": {c.text("SELECT json_extract(data, '$.digest') FROM items WHERE id = '" + id + "'")}})
+	require.Equal(t, 200, c.request("POST", "/api/omni/teams/stop", c.credential, map[string]any{}).Code)
+	require.Equal(t, 409, c.request("POST", "/api/omni/teams/acts/"+id, c.credential, map[string]any{"state": "started"}).Code)
+}
+
+func TestTeamsTinyLimit(t *testing.T) {
+	c := newTeamCase(t)
+	form := c.lead()
+	form.Set("limit_usd", "0.04")
+	require.Equal(t, 400, c.page(c.token, form).Code)
 }

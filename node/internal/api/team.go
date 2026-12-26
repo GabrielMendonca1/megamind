@@ -32,12 +32,16 @@ func (s *Server) team(w http.ResponseWriter, r *http.Request, team engine.TeamSe
 		}
 		in.Space, in.Terminal = "", ""
 		// First, so that whatever the server sends finds the run's session.
-		s.E.TeamOpened(team.Command, id)
+		if !s.E.TeamOpened(team.Command, id) {
+			fail(w, 403, "forbidden", nil)
+			return
+		}
 		out, err := s.E.OpenSession(r.Context(), in)
 		if err != nil {
 			sessionFailure(w, err)
 			return
 		}
+		out.Context.Static = engine.ContextText{} // it names the person's other companies and folders
 		writeJSON(w, 200, out)
 	case team.Session != "" && path == own+"/result" && r.Method == http.MethodPost:
 		var in engine.SessionResult

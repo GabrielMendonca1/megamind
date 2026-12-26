@@ -282,10 +282,13 @@ func lookupGitRoot(ctx context.Context, cwd string) (string, string, bool) {
 	return root, common, true
 }
 
-func readSessionGit(ctx context.Context, cwd string) sessionGit {
+func (e *Engine) readSessionGit(ctx context.Context, cwd string) sessionGit {
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	var g sessionGit
+	if pathWithin(e.teamsDir(), cwd) {
+		return g // a team writes the settings of its copy, and git status runs them
+	}
 	root, common, ok := lookupGitRoot(ctx, cwd)
 	if !ok {
 		return g
@@ -319,7 +322,7 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 	var git sessionGit
 	var hub sessionHubDelta
 	var wg sync.WaitGroup
-	wg.Go(func() { git = readSessionGit(ctx, s.in.Cwd) })
+	wg.Go(func() { git = e.readSessionGit(ctx, s.in.Cwd) })
 	wg.Go(func() { hub = e.deltaHub(ctx, s) })
 	wg.Wait()
 	if err := ctx.Err(); err != nil {

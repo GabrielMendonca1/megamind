@@ -94,19 +94,22 @@ func sessionTaskCreate(s omniScope, command *core.Record, args map[string]any, n
 // sessionTaskBind gives the task to the session that said hello for its command.
 func sessionTaskBind(tx core.App, command *core.Record, session string) error {
 	r, err := sessionTaskOf(tx, command)
-	if err != nil || r == nil || r.GetString("state") != stateOpen {
+	if err != nil || r == nil {
 		return err
 	}
-	itemSetAddress(r, "session", session, r.GetString("to_person"))
-	r.Set("state", stateInProgress)
-	r.Set("assignee", session)
-	r.Set("updated", time.Now())
-	if isTeamRun(r) {
+	if isTeamRun(r) { // also when the run was cancelled meanwhile: it is no session of the person
 		if _, err := tx.DB().NewQuery("UPDATE mm_agents SET directory_spawn_target = {:t} WHERE session_id = {:s}").
 			Bind(dbx.Params{"t": teamSessionTarget + teamOf(r), "s": session}).Execute(); err != nil {
 			return err
 		}
 	}
+	if r.GetString("state") != stateOpen {
+		return nil
+	}
+	itemSetAddress(r, "session", session, r.GetString("to_person"))
+	r.Set("state", stateInProgress)
+	r.Set("assignee", session)
+	r.Set("updated", time.Now())
 	return tx.Save(r)
 }
 

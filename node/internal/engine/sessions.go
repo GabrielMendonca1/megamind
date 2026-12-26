@@ -294,7 +294,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	defer cancel()
 	defer close(s.ready)
 
-	s.git = readSessionGit(ctx, cwd)
+	s.git = e.readSessionGit(ctx, cwd)
 	s.view = LocalSession{ID: in.ID, Harness: in.Harness, Label: in.Label, Cwd: cwd, Project: s.project, Branch: s.git.branch, State: "idle", LastSeen: e.opt.Now().UTC()}
 	s.opened = SessionOpened{ID: in.ID, Company: s.company, Project: s.project}
 	if in.Space != "" {
@@ -399,7 +399,7 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	git := readSessionGit(ctx, s.in.Cwd)
+	git := e.readSessionGit(ctx, s.in.Cwd)
 	e.sessions.mu.Lock()
 	if e.sessions.all[id] != s {
 		e.sessions.mu.Unlock()
