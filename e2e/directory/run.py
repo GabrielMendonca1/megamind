@@ -10,10 +10,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import socket
 import socketserver
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -188,6 +190,20 @@ class Harness:
         self.rows = []
         self.hubs = {}
         self.children = {}
+        # A test that is told to stop still ends what it started: Python does not unwind on these.
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(sig) == signal.SIG_DFL:
+                signal.signal(sig, lambda number, _: sys.exit(128 + number))
+        # Registered first, so it runs after mm stopped and cannot start another.
+        stack.callback(self.end_hosts)
+
+    def end_hosts(self):
+        """The Agents mm starts outlive it by design (node/README.md). End every one of this
+        test's folder, whatever its mm is called (mm, mm060)."""
+        hosts = f'/{self.work.name}/.*agent-host$'
+        subprocess.run(['pkill', '-f', hosts], check=False)
+        until(lambda: subprocess.run(['pgrep', '-f', hosts], stdout=subprocess.DEVNULL).returncode == 1,
+              'the Agents of this test end', 10)
 
     def case(self, name, fn):
         print(f'Running {name}', flush=True)

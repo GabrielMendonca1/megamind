@@ -106,15 +106,17 @@ class Company(results.Results):
 def main():
     faulthandler.dump_traceback_later(560, exit=True)
     temp = Path(tempfile.mkdtemp(prefix='mm-real-company-')).resolve()
+    passed = False
     with contextlib.ExitStack() as stack:
-        stack.callback(lambda: subprocess.run(['pkill', '-f', f'{temp}.*mm agent-host'], check=False))
+        # Registered first, so it runs after every process of the test ended.
+        stack.callback(lambda: passed and shutil.rmtree(temp, True))
         try:
             Company(temp, stack).scenario()
         except Exception:
             traceback.print_exc()
             print(f'FAIL    workspace {temp}')
             return 1
-        stack.callback(shutil.rmtree, temp, True)
+        passed = True
     print('PASS    a real Agent hears from a real Agent on another computer, through the company')
     return 0
 

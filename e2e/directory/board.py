@@ -17,7 +17,6 @@ import contextlib
 import http.client
 import json
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
@@ -271,7 +270,6 @@ def main():
     temp = Path(tempfile.mkdtemp(prefix='mm-board-')).resolve()
     with contextlib.ExitStack() as stack:
         stack.callback(shutil.rmtree, temp, True)
-        stack.callback(lambda: subprocess.run(['pkill', '-f', f'{temp}.*mm agent-host'], check=False))
         h = Board(temp, stack)
         print('Building the servers and the three mm', flush=True)
         h.programs()
