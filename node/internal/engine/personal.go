@@ -161,16 +161,7 @@ func personalEntry(id, harness, label, cwd, branch, state string, busy bool, not
 			label = harness + " session"
 		}
 	}
-	if !plainSessionField(cwd, 1024) || localSecret(cwd) {
-		cwd = ""
-	}
-	if !plainSessionField(note, 280) || localSecret(note) {
-		note = ""
-	}
-	if !plainSessionField(branch, 200) || localSecret(branch) {
-		branch = ""
-	}
-	return remote.PersonalSession{ID: id, Harness: harness, Label: label, Cwd: cwd, Branch: branch, State: state, Busy: busy, Note: note, Origin: origin}
+	return remote.PersonalSession{ID: id, Harness: harness, Label: label, Cwd: showable(cwd, 1024), Branch: showable(branch, 200), State: state, Busy: busy, Note: showable(note, 280), Origin: origin}
 }
 
 // personalDevice returns this computer's id in the account's personal area,

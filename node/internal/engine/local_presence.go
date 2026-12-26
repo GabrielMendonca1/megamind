@@ -38,6 +38,14 @@ func localSecret(text string) bool {
 	return false
 }
 
+// showable is a field that may leave this computer, or "".
+func showable(s string, max int) string {
+	if !plainSessionField(s, max) || localSecret(s) {
+		return ""
+	}
+	return s
+}
+
 type LocalSteer struct {
 	Mode string `json:"mode"`
 }
@@ -89,10 +97,7 @@ type LocalInboxItem struct {
 
 // localLabel is the label of a local message (not a task or a control).
 func localLabel(item LocalInboxItem) string {
-	if item.OtherAccount {
-		return labels.LocalOtherAccount(item.ID, item.FromLabel, item.FromHarness, item.From, item.ReplyTo, item.Ask)
-	}
-	return labels.Local(item.ID, item.FromLabel, item.FromHarness, item.From, item.ReplyTo, item.Ask)
+	return labels.Local(item.ID, item.FromLabel, item.FromHarness, item.From, item.ReplyTo, item.Ask, item.OtherAccount)
 }
 
 // LocalTask is the origin of a launch prompt.

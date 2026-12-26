@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"megamind/node/internal/api"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/setup"
 )
@@ -65,8 +65,7 @@ func setupProbe(path string) ([]string, error) {
 	if json.Unmarshal(snapshot.Data, &ep) != nil || ep.Token == "" {
 		return nil, errors.New("invalid api.json")
 	}
-	u, err := url.Parse(ep.URL)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if !mcp.Loopback(ep.URL) {
 		return nil, errors.New("invalid loopback endpoint in api.json")
 	}
 	client := api.Client{Endpoint: ep, HTTP: &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}

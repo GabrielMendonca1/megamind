@@ -323,11 +323,9 @@ func (e *Engine) serverSignedOut(account, address string, cause error) {
 			s.SignedIn, s.Error = false, "signed out by the server: run mm login "+address
 		}
 		a.settle()
-		for slug, dev := range a.Devices {
-			if dev.Company.Origin() == address {
-				dev.epoch++
-				slugs = append(slugs, slug)
-			}
+		slugs = a.devicesOf(address)
+		for _, slug := range slugs {
+			a.Devices[slug].epoch++
 		}
 	}
 	delete(e.access, refreshKey(account, address))
@@ -379,12 +377,7 @@ func (e *Engine) restoreSignIns() {
 func (e *Engine) leave(ctx context.Context, account, address string) error {
 	e.mu.Lock()
 	a := e.st.Accounts[account]
-	var slugs []string
-	for slug, dev := range a.Devices {
-		if dev.Company.Origin() == address {
-			slugs = append(slugs, slug)
-		}
-	}
+	slugs := a.devicesOf(address)
 	e.mu.Unlock()
 	for _, slug := range slugs {
 		e.dropDevice(account, slug, true)

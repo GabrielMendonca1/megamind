@@ -96,8 +96,7 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		}
 		// One identity per personal session: replies in the threads it opens
 		// come back to it (read, acknowledge and await are its own inbox).
-		lease.asDevice = remote.PersonalSessionIDFor(lease.dev.DeviceID, s.in.ID)
-		lease.personalFolder = personalFolder(s.in.Cwd)
+		lease.actAs(s)
 		if s.personalHubs == nil {
 			s.personalHubs = map[string]bool{}
 		}
@@ -113,6 +112,12 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		}
 	}
 	return lease, nil
+}
+
+// actAs makes the lease speak as a personal session.
+func (p *HubProxy) actAs(s *localSessionState) {
+	p.asDevice = remote.PersonalSessionIDFor(p.dev.DeviceID, s.in.ID)
+	p.personalFolder = personalFolder(s.in.Cwd)
 }
 
 // presenceTool are hub tools that register, describe or end the calling
@@ -174,10 +179,10 @@ func (p *HubProxy) callParams(params any) any {
 // session's path the hub sees (shown to the owner alone).
 func personalFolder(cwd string) string {
 	name := filepath.Base(filepath.Clean(cwd))
-	if name == "." || name == string(filepath.Separator) || !plainSessionField(name, 60) || localSecret(name) {
+	if name == "." || name == string(filepath.Separator) {
 		return ""
 	}
-	return name
+	return showable(name, 60)
 }
 
 // personalBye closes the session's personal identities on the hubs it used.
@@ -189,8 +194,7 @@ func (e *Engine) personalBye(ctx context.Context, s *localSessionState) {
 			continue
 		}
 		if lease.dev != nil && lease.dev.DeviceID != "" {
-			lease.asDevice = remote.PersonalSessionIDFor(lease.dev.DeviceID, s.in.ID)
-			lease.personalFolder = personalFolder(s.in.Cwd)
+			lease.actAs(s)
 			call := mcp.CallParams{Name: "bye", Arguments: map[string]json.RawMessage{"session_id": json.RawMessage(`""`), "summary": json.RawMessage(`"Local session ended."`)}}
 			byeCtx, cancel := context.WithTimeout(lease.ctx, 1500*time.Millisecond)
 			_, _ = mcp.CallHub(byeCtx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", lease.callParams(call))

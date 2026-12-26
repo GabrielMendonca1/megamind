@@ -176,6 +176,17 @@ func (a *Account) prefs(slug string) *Prefs {
 	return p
 }
 
+// devicesOf lists the companies this computer is registered in at one server,
+// or at all of them ("").
+func (a *Account) devicesOf(address string) (slugs []string) {
+	for slug, dev := range a.Devices {
+		if address == "" || dev.Company.Origin() == address {
+			slugs = append(slugs, slug)
+		}
+	}
+	return
+}
+
 // active is the account in use; nil without one.
 func (st *State) active() (string, *Account) { return st.Active, st.Accounts[st.Active] }
 

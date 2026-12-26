@@ -419,15 +419,7 @@ func (e *Engine) startInDesk(ctx context.Context, l Launch, parent string, extra
 	if path, err := exec.LookPath(exe); err == nil {
 		exe = path
 	}
-	env := map[string]string{"MEGAMIND_CONFIG": l.ConfigPath, "MEGAMIND_COMPANY": l.Company, "MEGAMIND_ACCOUNT": l.Account}
-	if l.Operator {
-		env["MEGAMIND_OPEN_COMMAND_ID"] = l.CommandID
-		if l.OriginSession != "" {
-			env["MEGAMIND_ORIGIN_SESSION"] = l.OriginSession
-		}
-	} else {
-		env["MEGAMIND_SPAWN_COMMAND"] = l.CommandID
-	}
+	env := l.env()
 	if home := os.Getenv("MEGAMIND_HOME"); home != "" {
 		env["MEGAMIND_HOME"] = home
 	}

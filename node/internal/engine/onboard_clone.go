@@ -49,7 +49,7 @@ func (e *Engine) cloneOnboard(ctx context.Context, slug string, m OnboardMissing
 		return err
 	}
 	defer os.RemoveAll(dir)
-	env := slices.DeleteFunc(os.Environ(), func(s string) bool { return strings.HasPrefix(strings.ToUpper(s), "GIT_") })
+	env := environWithout(gitVariable)
 	env = append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CEILING_DIRECTORIES="+filepath.Dir(dir), "GIT_TERMINAL_PROMPT=0")
 	// Read only the selected helper settings from the user's global config.
 	// A rebuilt config cannot carry URL rewrites, includes or protocol settings.

@@ -123,7 +123,7 @@ func (e *Engine) endedLocal(id string) (endedLocalSession, bool) {
 // message as its first prompt, labelled like any local message.
 func (e *Engine) openForEnded(ctx context.Context, from *localSessionState, in LocalSend, ended endedLocalSession) (LocalSent, error) {
 	id := rand.Text()
-	prompt := labels.Local(id, from.in.Label, from.in.Harness, from.in.ID, in.ReplyTo, in.Ask) + "\n\n" + in.Body
+	prompt := labels.Local(id, from.in.Label, from.in.Harness, from.in.ID, in.ReplyTo, in.Ask, false) + "\n\n" + in.Body
 	wait := 0
 	started, err := e.StartLocalSession(ctx, LocalStart{From: from.in.ID, Cwd: ended.cwd, Prompt: prompt, Title: "Megamind: message for an ended session", WaitS: &wait, message: true})
 	if err != nil {

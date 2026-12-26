@@ -543,10 +543,7 @@ func (e *Engine) deactivate(ctx context.Context, forget bool, switchingTo string
 	e.closeBoundSessions(ctx, func(*localSessionState) bool { return true })
 	if a != nil {
 		e.mu.Lock()
-		slugs := make([]string, 0, len(a.Devices))
-		for slug := range a.Devices {
-			slugs = append(slugs, slug)
-		}
+		slugs := a.devicesOf("")
 		e.mu.Unlock()
 		for _, slug := range slugs {
 			e.dropDevice(account, slug, true)

@@ -374,16 +374,16 @@ func (rs *runners) execute(ctx context.Context, r *runner, cmd remote.Command, d
 		return fail(code)
 	}
 	config := e.files.ConfigPath(r.account, r.slug)
+	launch := Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account}
 	event := InboxOpenEvent{ID: cmd.ID, Company: r.slug, Account: r.account, Target: args.Target, Title: args.Title,
-		InboxItem: args.InboxItem, Cwd: cwd, ConfigPath: config, ExpiresAt: deadline,
-		Env: map[string]string{"MEGAMIND_CONFIG": config, "MEGAMIND_SPAWN_COMMAND": cmd.ID, "MEGAMIND_COMPANY": r.slug, "MEGAMIND_ACCOUNT": r.account}}
+		InboxItem: args.InboxItem, Cwd: cwd, ConfigPath: config, ExpiresAt: deadline, Env: launch.env()}
 	if res, ok := rs.offer(ctx, cmd.ID, "inbox_open", "inbox_open", event, min(time.Until(deadline), appResultLimit)); ok {
 		return res
 	}
 	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return fail("execution_failed")
 	}
-	return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account})
+	return rs.launch(r, launch)
 }
 
 // offer hands a device command to the App subscribers that take its kind
@@ -521,6 +521,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 		args = json.RawMessage("null")
 	}
 	var open OpenArgs
+	var launch Launch
 	owner := ""
 	if o := cmd.OwnerInput; o != nil && o.Account == e.accountAt(r.account, r.company) && plainSessionField(o.Name, 80) {
 		owner = o.Name
@@ -530,11 +531,8 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 		if open, ok = ParseOpenArgs(args); !ok {
 			return fail("invalid_request")
 		}
-		env["MEGAMIND_OPEN_COMMAND_ID"] = cmd.ID
-		env["MEGAMIND_COMPANY"], env["MEGAMIND_ACCOUNT"] = r.slug, r.account
-		if open.OriginSession != "" {
-			env["MEGAMIND_ORIGIN_SESSION"] = open.OriginSession
-		}
+		launch = Launch{CommandID: cmd.ID, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, OriginSession: open.OriginSession, Title: open.Title, OwnerName: owner}
+		env = launch.env()
 		if open.ProjectID != "" {
 			cwd, code := e.projectFolder(r.account, r.slug, open.ProjectID)
 			if code == "" && open.Worktree != nil {
@@ -575,22 +573,21 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 	}
 	switch cmd.Kind {
 	case "open":
-		a := open
-		if a.Harness != "pi" {
+		if open.Harness != "pi" {
 			return fail("unsupported") // only Pi runs headless
 		}
-		cwd, ok := e.OperatorFolder(r.account, r.slug, a.Cwd)
+		cwd, ok := e.OperatorFolder(r.account, r.slug, open.Cwd)
 		if !ok {
 			return fail("cwd_not_registered")
 		}
-		input := a.Prompt
-		if a.Skill != "" {
-			input = "/skill:" + a.Skill
-			if a.Prompt != "" {
-				input += " " + a.Prompt
+		launch.Cwd, launch.Input, launch.Task = cwd, open.Prompt, cmd.Task
+		if open.Skill != "" {
+			launch.Input = "/skill:" + open.Skill
+			if open.Prompt != "" {
+				launch.Input += " " + open.Prompt
 			}
 		}
-		return rs.launch(r, Launch{CommandID: cmd.ID, Cwd: cwd, ConfigPath: config, Company: r.slug, Account: r.account, Operator: true, Input: input, OriginSession: a.OriginSession, Title: a.Title, OwnerName: owner, Task: cmd.Task})
+		return rs.launch(r, launch)
 	case "close":
 		var a CloseArgs
 		if json.Unmarshal(cmd.Args, &a) != nil || a.SessionID == "" || a.PID < 2 || a.PIDBirth.IsZero() {

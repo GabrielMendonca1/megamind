@@ -800,14 +800,14 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 			label = fmt.Sprintf("%s session", s.in.Harness)
 		}
 		args["label"], args["idle"] = label, !busy
-		if note != "" && !localSecret(note) {
+		if note = showable(note, 120); note != "" {
 			args["note"] = note
 		}
-		if plainSessionField(s.in.Cwd, 512) && !localSecret(s.in.Cwd) {
-			args["cwd"] = s.in.Cwd
+		if cwd := showable(s.in.Cwd, 512); cwd != "" {
+			args["cwd"] = cwd
 		}
-		if s.git.branch != "" && plainSessionField(s.git.branch, 120) && !localSecret(s.git.branch) {
-			args["branch"] = s.git.branch
+		if branch := showable(s.git.branch, 120); branch != "" {
+			args["branch"] = branch
 		}
 		if !s.birth.IsZero() {
 			args["pid"], args["pid_birth"] = s.in.PID, s.birth.UTC().Format(time.RFC3339Nano)

@@ -177,15 +177,7 @@ func personalSpacesAnswer(op string, raw json.RawMessage) (any, string) {
 		if !personalSpaceID.MatchString(s.ID) {
 			return s, false
 		}
-		if !plainSessionField(s.Name, 100) || localSecret(s.Name) {
-			s.Name = ""
-		}
-		if !plainSessionField(s.Folder, 1024) || localSecret(s.Folder) {
-			s.Folder = ""
-		}
-		if !plainSessionField(s.Branch, 200) || localSecret(s.Branch) {
-			s.Branch = ""
-		}
+		s.Name, s.Folder, s.Branch = showable(s.Name, 100), showable(s.Folder, 1024), showable(s.Branch, 200)
 		if !personalSpaceWord.MatchString(s.Machine) {
 			s.Machine = ""
 		}
