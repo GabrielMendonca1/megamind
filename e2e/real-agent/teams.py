@@ -337,7 +337,6 @@ def main():
     failed = 0
     with contextlib.ExitStack() as stack:
         stack.callback(shutil.rmtree, temp, True)
-        stack.callback(lambda: subprocess.run(['pkill', '-f', f'{temp}.*mm agent-host'], check=False))
         h = Teams(temp, stack)
         for name in ('setup', 'settings', *steps):
             began = time.time()
