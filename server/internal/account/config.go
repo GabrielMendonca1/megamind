@@ -24,6 +24,8 @@ type Config struct {
 	Events      *eventHook
 	// MMReleases is the folder with the mm releases this server offers.
 	MMReleases string
+	// Backups is the folder of the daily backups; empty is none.
+	Backups string
 	// NoPasswords turns off signing in with a password.
 	NoPasswords bool
 	// MCPURL is the address of the personal agents (agents.go), and
@@ -39,6 +41,9 @@ type Config struct {
 func LoadConfig() (Config, error) {
 	c := Config{URL: os.Getenv("MEGAMIND_URL"), Data: env("MEGAMIND_DATA", "data"), NoPasswords: os.Getenv("DISABLE_PASSWORD_AUTH") == "true"}
 	c.MMReleases = env("MEGAMIND_MM_RELEASES", filepath.Join(c.Data, "mm"))
+	if c.Backups = env("MEGAMIND_BACKUPS", filepath.Join(c.Data, "backups")); c.Backups == "off" {
+		c.Backups = ""
+	}
 	if err := checkAddress(c.URL); err != nil {
 		return c, fmt.Errorf("MEGAMIND_URL: %w", err)
 	}
