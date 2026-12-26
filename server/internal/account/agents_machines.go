@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -24,7 +25,7 @@ func isMachineTool(name string) bool  { return isPersonalTool(name) || remote.VM
 func (s *Server) companyMachines(slug string) (out []megamind.Machine) {
 	for _, v := range s.Machines.VMs {
 		if v.Company == slug {
-			out = append(out, megamind.Machine{ID: v.Ref(), Label: firstString(v.Label, v.ID)})
+			out = append(out, megamind.Machine{ID: v.Ref(), Label: cmp.Or(v.Label, v.ID)})
 		}
 	}
 	return

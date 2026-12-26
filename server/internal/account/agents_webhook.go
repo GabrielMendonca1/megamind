@@ -243,11 +243,11 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 	if !ok {
 		return nil, invalidParams("delivery.secret must be whsec_ followed by base64 of 24 to 64 bytes")
 	}
-	sub, e := s.newEventSub(ctx, g, p.Name, p.Arguments)
+	sub, e := s.newEventSub(g, p.Name, p.Arguments)
 	if e != nil {
 		return nil, e
 	}
-	cur, resume, e := p.cursor()
+	cur, minAt, e := p.start()
 	if e != nil {
 		return nil, e
 	}
@@ -312,15 +312,8 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 		return result, nil
 	}
 	// New (or lapsed) subscription: start from the client's cursor or now.
-	if !resume {
-		cur = nil
-	}
 	cur = s.heads(ctx, g, sub, cur)
 	encoded := cur.encode()
-	minAt := int64(0)
-	if resume {
-		minAt = p.minAt()
-	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO webhook_subs(id,connection,url,name,args,secret,cursor,expires_at,active,created,failed_since,last_error,last_delivery)
    VALUES(?,?,?,?,?,?,?,?,1,?,0,'',0) ON CONFLICT(id) DO UPDATE SET secret=excluded.secret,cursor=excluded.cursor,expires_at=excluded.expires_at,active=1,failed_since=0,last_error='',old_secret=NULL`,
 		id, g.ID, p.Delivery.URL, p.Name, args, sealed, encoded, expires.Unix(), time.Now().Unix()); err != nil {
@@ -500,7 +493,7 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64, kick <-
 		terminate(eventForbidden("a conexão deste agente terminou"))
 		return
 	}
-	sub, e := s.newEventSub(ctx, g, row.name, json.RawMessage(row.args))
+	sub, e := s.newEventSub(g, row.name, json.RawMessage(row.args))
 	if e != nil {
 		if e.Code == codeForbidden || e.Code == codeNotFound {
 			terminate(e)
@@ -532,7 +525,7 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64, kick <-
 			if time.Now().After(until) {
 				return
 			}
-			if !s.stillAllowed(g.ID, sub) {
+			if !s.stillAllowed(g.ID, sub.sources...) {
 				terminate(eventForbidden("o acesso foi revogado"))
 				return
 			}
@@ -558,14 +551,8 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64, kick <-
 				body, _ := json.Marshal(map[string]any{"type": "gap", "cursor": cur.encode()})
 				_, _, _ = s.webhookPost(ctx, row.url, id, webhookMessageID("gap"), row.keys, body)
 			}
-			for _, ev := range sp.page.Events {
-				if !sub.matches(sp.src, ev) {
-					continue
-				}
-				next := cur.clone()
-				next[sp.src.ID] = ev.Seq
-				encoded := next.encode()
-				body, _ := json.Marshal(sub.occurrence(sp.src, ev, &encoded))
+			for next, ev := range sub.each(sp, cur) {
+				body, _ := json.Marshal(ev)
 				if len(body) > 256<<10 {
 					cur = next
 					continue
