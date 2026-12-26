@@ -114,9 +114,7 @@ func TestLocalSendEndedSessionAcrossAccounts(t *testing.T) {
 			shared := t.TempDir()
 			target, from := mcp.NewUUID(), mcp.NewUUID()
 			openAs(t, h, accA, target, shared)
-			if err := h.e.CloseSession(ctx, target); err != nil {
-				t.Fatal(err)
-			}
+			must(t, h.e.CloseSession(ctx, target))
 			var heirs []string
 			heirOf := map[string]string{}
 			for _, account := range tc.heirs {
@@ -167,9 +165,7 @@ func TestLocalTranscriptAcrossAccounts(t *testing.T) {
 			from, to := mcp.NewUUID(), mcp.NewUUID()
 			openAs(t, h, accA, from, t.TempDir())
 			openAs(t, h, tc.target, to, t.TempDir())
-			if err := h.e.PublishTranscript(ctx, to, []TranscriptTurn{{Role: "user", At: time.Now(), Text: "private plan"}}); err != nil {
-				t.Fatal(err)
-			}
+			must(t, h.e.PublishTranscript(ctx, to, []TranscriptTurn{{Role: "user", At: time.Now(), Text: "private plan"}}))
 			out, err := h.e.LocalTranscript(ctx, LocalTranscriptRequest{From: from, To: to, MaxChars: 1000})
 			if !errors.Is(err, tc.err) || (tc.err == nil) != strings.Contains(out.Text, "private plan") {
 				t.Fatalf("%+v %v", out, err)
@@ -230,9 +226,7 @@ func TestLocalSessionListMarksOtherAccounts(t *testing.T) {
 	openAs(t, h, accA, same, t.TempDir())
 	openAs(t, h, accB, other, t.TempDir())
 	list, err := h.e.LocalSessionListFor(ctx, mine)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	marked := map[string]bool{}
 	for _, s := range list.Items {
 		marked[s.ID] = s.OtherAccount

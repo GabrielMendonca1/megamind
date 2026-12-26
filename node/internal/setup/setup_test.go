@@ -16,9 +16,7 @@ const windowsMM = `C:\Users\x\AppData\Local\Megamind\mm.exe`
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return b
 }
 
@@ -54,12 +52,8 @@ func testPair(t *testing.T, client, relative, command string, before, after []by
 	home := t.TempDir()
 	file := filepath.Join(home, relative)
 	if before != nil {
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, before, 0640); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.MkdirAll(filepath.Dir(file), 0700))
+		must(t, os.WriteFile(file, before, 0640))
 	}
 	opt := Options{FS: OSFS{}, Home: home, Command: command, Now: func() time.Time { return time.Date(2026, 12, 5, 1, 2, 3, 0, time.UTC) }}
 	result, err := opt.Run(client, false)
@@ -140,21 +134,13 @@ func TestSetupDoesNotOverwriteConcurrentSave(t *testing.T) {
 	path := filepath.Join(home, ".claude.json")
 	original := []byte(`{"other":1}`)
 	edited := []byte(`{"other":2}`)
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(path, original, 0600))
 	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	fs := &concurrentSaveFS{edit: func() {
-		if err := os.WriteFile(path, edited, 0600); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.WriteFile(path, edited, 0600))
 		// Size and mtime alone cannot detect this save.
-		if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
 	}}
 	result, err := (Options{FS: fs, Home: home, Command: macMM}).Run("claude-code", false)
 	want := "conflict: " + path + " changed while mm setup ran — close claude-code and run mm setup again"
@@ -199,20 +185,12 @@ func TestSetupConflictsWhenFinalReadPathIsAtomicallyReplaced(t *testing.T) {
 	path := filepath.Join(home, ".claude.json")
 	original := []byte(`{"other":1}`)
 	edited := []byte(`{"other":2}`)
-	if err := os.WriteFile(path, original, 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(path, original, 0600))
 	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	replacement := filepath.Join(home, "client-save")
-	if err := os.WriteFile(replacement, edited, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(replacement, edited, 0600))
+	must(t, os.Chtimes(replacement, info.ModTime(), info.ModTime()))
 	opens := 0
 	fs := OSFS{open: func(name string) (configReader, error) {
 		f, err := os.Open(name)
@@ -225,12 +203,8 @@ func TestSetupConflictsWhenFinalReadPathIsAtomicallyReplaced(t *testing.T) {
 		}
 		return &saveAfterStat{File: f, save: func() {
 			// Close the old handle before replacing the pathname on Windows.
-			if err := f.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Rename(replacement, path); err != nil {
-				t.Fatal(err)
-			}
+			must(t, f.Close())
+			must(t, os.Rename(replacement, path))
 		}}, nil
 	}}
 	result, err := (Options{FS: fs, Home: home, Command: macMM}).Run("claude-code", false)
@@ -286,5 +260,13 @@ func TestCodexRejectsInvalidEncodingAndControls(t *testing.T) {
 				t.Fatalf("results=%+v writes=%d err=%v", results, fs.writes, err)
 			}
 		})
+	}
+}
+
+// must ends the test on an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

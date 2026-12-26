@@ -11,9 +11,7 @@ func TestEditHooksKeepsOthersAndIsIdempotent(t *testing.T) {
 	specs := claude.hooks
 	before := []byte("{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"other\"}]}]\n  }\n}\n")
 	c, err := editHooks(before, "/Users/a b/mm", "claude-code", specs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var doc struct {
 		Model string
 		Hooks map[string][]struct{ Hooks []map[string]any }

@@ -19,12 +19,8 @@ func TestOperatorCloseStopsScanningOnCancellationOrExpiry(t *testing.T) {
 			layout := paths.New(t.TempDir())
 			h := &Headless{Layout: layout}
 			e, err := New(Options{Layout: layout, Launcher: h, Hostname: "test-host"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(h.hosts(), 0700); err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
+			must(t, os.MkdirAll(h.hosts(), 0700))
 			contact := make(chan string, 2)
 			action := make(chan string, 2)
 			release := make(chan struct{})
@@ -34,9 +30,7 @@ func TestOperatorCloseStopsScanningOnCancellationOrExpiry(t *testing.T) {
 				ln, host := listenForHostTest(t)
 				host.CommandID, host.Version = id, 3
 				data, _ := json.Marshal(host)
-				if err := os.WriteFile(h.hostFile(id), data, 0600); err != nil {
-					t.Fatal(err)
-				}
+				must(t, os.WriteFile(h.hostFile(id), data, 0600))
 				go func() {
 					conn, err := ln.Accept()
 					if err != nil {

@@ -21,13 +21,9 @@ import (
 
 func onboardRepo(t *testing.T, path, remote string) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(path, ".git"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(filepath.Join(path, ".git"), 0700))
 	if remote != "" {
-		if err := os.WriteFile(filepath.Join(path, ".git", "config"), []byte("[remote \"origin\"]\n url = \""+remote+"\" # origin\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.WriteFile(filepath.Join(path, ".git", "config"), []byte("[remote \"origin\"]\n url = \""+remote+"\" # origin\n"), 0600))
 	}
 	return path
 }
@@ -38,17 +34,13 @@ func TestOnboardRemoteBeforeNameAndMappedFirst(t *testing.T) {
 	s.Projects["lumen"] = []map[string]any{{"id": "site", "title": "Site", "repos": []string{"https://GitHub.com/Org/Site.git"}}}
 	h := newHarness(t, s, accA)
 	home, err := filepath.EvalSymlinks(h.e.opt.OnboardHome)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	onboardRepo(t, filepath.Join(home, "site"), "")
 	a := onboardRepo(t, filepath.Join(home, "alpha"), "git@GitHub.com:ORG/SITE.git")
 	b := onboardRepo(t, filepath.Join(home, "beta"), "https://github.com/org/site")
 	h.login()
 	p, err := h.e.OnboardPlan(context.Background(), "lumen")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	matched := p.Companies[0].Matched
 	if len(matched) != 1 || matched[0].By != "remote" || matched[0].Folder != a || !reflect.DeepEqual(matched[0].Alternatives, []string{b}) {
 		t.Fatalf("matched: %+v", matched)
@@ -57,9 +49,7 @@ func TestOnboardRemoteBeforeNameAndMappedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err = h.e.OnboardPlan(context.Background(), "lumen")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	matched = p.Companies[0].Matched
 	if len(matched) != 1 || matched[0].By != "already_mapped" || matched[0].Folder != b {
 		t.Fatalf("matched: %+v", matched)
@@ -83,9 +73,7 @@ func TestOnboardApplyListedMovesUndoAndStale(t *testing.T) {
 	h.login()
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	l := p.Companies[0].Layout
 	expected := []OnboardMove{{From: two, To: target}, {From: three, To: filepath.Join(home, "ARCA", "group", "three")}}
 	if !l.Spread || !reflect.DeepEqual(l.Moves, expected) {
@@ -95,9 +83,7 @@ func TestOnboardApplyListedMovesUndoAndStale(t *testing.T) {
 	l.Moves[0].To = filepath.Join(home, "unapproved")
 	req := OnboardSelection{PlanID: p.ID, Accept: []string{"one", "two"}, Layout: map[string]string{"arca-test": "organize"}}
 	res, err := h.e.OnboardApply(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if !reflect.DeepEqual(res.Moved, expected[:1]) || len(res.Applied) != 2 || len(res.Failed) > 0 {
 		t.Fatalf("apply: %+v", res)
 	}
@@ -111,13 +97,9 @@ func TestOnboardApplyListedMovesUndoAndStale(t *testing.T) {
 		}
 	}
 	// The durable journal can undo after restart and after editing the repo.
-	if err := os.WriteFile(filepath.Join(target, "new-file"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(target, "new-file"), nil, 0600))
 	h.e, err = New(h.e.opt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	restored, err := h.e.OnboardUndo(p.ID)
 	if err != nil || len(restored) != 1 || restored[0] != (OnboardMove{From: target, To: two}) {
 		t.Fatalf("undo: %+v %v", restored, err)
@@ -129,9 +111,7 @@ func TestOnboardApplyListedMovesUndoAndStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err = h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	onboardRepo(t, two, "git@github.com:org/different")
 	req.PlanID = p.ID
 	if _, err := h.e.OnboardApply(ctx, req); !errors.Is(err, ErrOnboardStale) {
@@ -152,19 +132,13 @@ func TestOnboardConflictsAndClonePrecedence(t *testing.T) {
 	foreign := onboardRepo(t, filepath.Join(home, "Lumen", "newest"), "git@github.com:org/dup")
 	for i, f := range []string{older, newer, foreign} {
 		head := filepath.Join(f, ".git", "HEAD")
-		if err := os.WriteFile(head, nil, 0600); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.WriteFile(head, nil, 0600))
 		tm := time.Unix(int64(10+i), 0)
-		if err := os.Chtimes(head, tm, tm); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.Chtimes(head, tm, tm))
 	}
 	h.login()
 	p, err := h.e.OnboardPlan(context.Background(), "arca-test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	c := p.Companies[0]
 	if len(c.Matched) != 1 || c.Matched[0].Folder != newer || !reflect.DeepEqual(c.Matched[0].Alternatives, []string{older, foreign}) {
 		t.Fatalf("matches: %+v", c.Matched)
@@ -196,18 +170,14 @@ fi
 [ "$*" = "-c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false -c core.hooksPath=/dev/null clone --template= --no-recurse-submodules -- https://github.com/org/good.git ${14}" ] || exit 1
 /bin/mkdir -p "${14}/.git"
 `
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(bin, "git"), []byte(git), 0700))
 	t.Setenv("PATH", bin)
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "url.https://not-github.invalid/.insteadOf")
 	t.Setenv("GIT_CONFIG_VALUE_0", "https://github.com/")
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, m := range p.Companies[0].Missing {
 		if m.ProjectID == "other-host" && (m.CloneURL != "" || m.Target != "") {
 			t.Fatalf("non-GitHub repo offered for clone: %+v", m)
@@ -277,9 +247,7 @@ func TestOnboardLimitsMarkPlanPartial(t *testing.T) {
 	h.login()
 	home, _ := filepath.EvalSymlinks(h.e.opt.OnboardHome)
 	dir, err := os.Stat(home)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	scanner := &wideOnboardFS{home: home, dir: dir}
 	h.e.opt.OnboardFS = scanner
 	p, err := h.e.OnboardPlan(context.Background(), "")
@@ -308,19 +276,13 @@ func TestOnboardHomeDepthAndExtraRoots(t *testing.T) {
 		onboardRepo(t, filepath.Join(home, skip, "ignored"), "git@github.com:org/ignored")
 	}
 	linked := filepath.Join(home, "linked")
-	if err := os.Mkdir(linked, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: /elsewhere"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(linked, 0700))
+	must(t, os.WriteFile(filepath.Join(linked, ".git"), []byte("gitdir: /elsewhere"), 0600))
 	onboardRepo(t, filepath.Join(linked, "ignored"), "git@github.com:org/ignored")
 	h.login()
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	c := p.Companies[0]
 	if len(c.Matched) != 1 || c.Matched[0].Folder != four || c.Matched[0].By != "name" || c.Layout.Spread {
 		t.Fatalf("home plan: %+v", c)
@@ -330,9 +292,7 @@ func TestOnboardHomeDepthAndExtraRoots(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, err = h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	c = p.Companies[0]
 	if len(c.Matched) != 2 || c.Matched[0].Folder != deep || len(c.Missing) != 1 || c.Missing[0].ProjectID != "ignored" {
 		t.Fatalf("extra root plan: %+v", c)
@@ -347,30 +307,20 @@ func TestOnboardRefusesRunningAgentCwd(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(h.e.opt.OnboardHome)
 	repo := onboardRepo(t, filepath.Join(home, "site"), "git@github.com:org/site")
 	cwd := filepath.Join(repo, "subfolder")
-	if err := os.Mkdir(cwd, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(cwd, 0700))
 	h.login()
 	// Detached hosts hold their command lock while the Agent is running.
 	host := Headless{Layout: h.e.opt.Layout}
-	if err := fsx.ProtectDir(host.hosts()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, fsx.ProtectDir(host.hosts()))
 	lock, err := fsx.TryLock(host.hostLock("running"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer lock.Unlock()
 	rec := hostRecord{Version: hostProtocolVersion, CommandID: "running", Token: strings.Repeat("a", 64), Port: 12345, Cwd: cwd, Agent: agentIdentity{PID: 12345, Birth: time.Now()}}
 	raw, _ := json.Marshal(rec)
-	if err := fsx.WriteFile(host.hostFile("running"), raw); err != nil {
-		t.Fatal(err)
-	}
+	must(t, fsx.WriteFile(host.hostFile("running"), raw))
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	out, err := h.e.OnboardApply(ctx, OnboardSelection{PlanID: p.ID, Accept: []string{"site"}, Layout: map[string]string{"lumen": "organize"}})
 	if err != nil || len(out.Moved) != 0 || len(out.Applied) != 0 || len(out.Failed) != 1 || !strings.Contains(out.Failed[0].Error, "running Agent") {
 		t.Fatalf("apply: %+v %v", out, err)
@@ -428,17 +378,13 @@ func TestOnboardCrossVolumePairsArePreviewedButNeverMoved(t *testing.T) {
 	h.login()
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var moves []struct {
 		From, To, Reason string
 		Movable          *bool
 	}
 	raw, _ := json.Marshal(p.Companies[0].Layout.Moves)
-	if err := json.Unmarshal(raw, &moves); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(raw, &moves))
 	blocked := false
 	for _, m := range moves {
 		if m.From == from && m.To == filepath.Join(p.Companies[0].Base, "one") && m.Movable != nil && !*m.Movable && m.Reason == "cross_volume" {
@@ -463,12 +409,8 @@ func TestOnboardMapDoesNotSucceedWhenStateCannotBeSaved(t *testing.T) {
 	h := newHarness(t, s, accA)
 	h.login()
 	path := h.e.opt.Layout.StateFile()
-	if err := os.Rename(path, path+".bak"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Rename(path, path+".bak"))
+	must(t, os.Mkdir(path, 0700))
 	if _, err := h.e.MapProject(accA, "lumen", "site", t.TempDir()); err == nil {
 		t.Fatal("map reported success without saving prefs")
 	}
@@ -489,9 +431,7 @@ func TestOnboardPlanBlocksReposOwnedBySavedAccount(t *testing.T) {
 	h.e.st.Accounts["other"] = &Account{Prefs: map[string]*Prefs{"lumen": {Projects: map[string]string{"child": filepath.Join(repo, "child")}}}}
 	h.e.mu.Unlock()
 	p, err := h.e.OnboardPlan(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if len(p.Companies[0].Matched) != 0 {
 		t.Fatalf("proposed folder enclosing another account's map: %+v", p.Companies[0].Matched)
 	}
@@ -514,13 +454,9 @@ func TestOnboardCanonicalizesCaseAliasBeforeBuildingMove(t *testing.T) {
 	}
 	h.login()
 	_, err := h.e.SetOnboardScanRoots([]string{alias})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	p, err := h.e.OnboardPlan(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	c := p.Companies[0]
 	for _, move := range c.Layout.Moves {
 		if move.From == from && move.To == filepath.Join(c.Base, "team", "site") {
@@ -559,17 +495,13 @@ func TestOnboardRefusesToMapWhenRenameDestinationIdentityChanges(t *testing.T) {
 			return nil
 		},
 		afterSnapshot: func(_, dst string) {
-			if err := swap(dst); err != nil {
-				t.Fatal(err)
-			}
+			must(t, swap(dst))
 		},
 	}
 	h.login()
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	out, err := h.e.OnboardApply(ctx, OnboardSelection{PlanID: p.ID, Accept: []string{"site"}, Layout: map[string]string{"lumen": "organize"}})
 	if err != nil || len(out.Moved) != 0 || len(out.Applied) != 0 || len(out.Failed) != 1 || !strings.Contains(out.Failed[0].Error, "changed_during_move") {
 		t.Fatalf("applied %s with changed identity: %+v %v", from, out, err)
@@ -595,39 +527,27 @@ func TestOnboardUndoRetriesWhenFolderMapCannotBeSaved(t *testing.T) {
 	h.login()
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	out, err := h.e.OnboardApply(ctx, OnboardSelection{PlanID: p.ID, Accept: []string{"site"}, Layout: map[string]string{"lumen": "organize"}})
 	if err != nil || len(out.Moved) != 1 || len(out.Applied) != 1 {
 		t.Fatalf("apply: %+v %v", out, err)
 	}
 	path := h.e.opt.Layout.StateFile()
-	if err := os.Rename(path, path+".bak"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(path, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Rename(path, path+".bak"))
+	must(t, os.Mkdir(path, 0700))
 	if _, err := h.e.OnboardUndo(p.ID); err == nil {
 		t.Fatal("undo silently lost the map update")
 	}
 	if got := h.e.Companies()[0].Projects["site"]; got != out.Moved[0].To {
 		t.Fatalf("unsaved map exposed: %q", got)
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(path+".bak", path); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Remove(path))
+	must(t, os.Rename(path+".bak", path))
 	if _, err := h.e.OnboardUndo(p.ID); err != nil {
 		t.Fatal(err)
 	}
 	canonical, err := CanonicalFolder(from)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if got := h.e.Companies()[0].Projects["site"]; got != canonical {
 		t.Fatalf("retry did not restore map: %q", got)
 	}
@@ -644,22 +564,14 @@ func TestOnboardShowsOutsideBasePairAsBlocked(t *testing.T) {
 	home, _ := CanonicalFolder(h.e.opt.OnboardHome)
 	from := onboardRepo(t, filepath.Join(home, "site"), "git@github.com:org/site")
 	base := filepath.Join(home, "Lumen")
-	if err := os.Mkdir(base, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(base, 0700))
 	external := filepath.Join(home, "external")
-	if err := os.Mkdir(external, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(external, filepath.Join(base, "site")); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(external, 0700))
+	must(t, os.Symlink(external, filepath.Join(base, "site")))
 	h.login()
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	moves := p.Companies[0].Layout.Moves
 	if len(moves) != 1 || moves[0].From != from || moves[0].Movable == nil || *moves[0].Movable || moves[0].Reason != "outside_base" {
 		t.Fatalf("moves: %+v", moves)

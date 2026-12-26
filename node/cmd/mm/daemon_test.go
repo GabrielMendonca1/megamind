@@ -25,16 +25,10 @@ func TestDaemonExistingLock(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("MEGAMIND_HOME", t.TempDir())
 			layout, err := paths.Resolve()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := fsx.ProtectDir(layout.State); err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
+			must(t, fsx.ProtectDir(layout.State))
 			lock, err := fsx.TryLock(layout.LockFile())
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			defer lock.Unlock()
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != "GET" || r.URL.Path != "/v1/status" || r.Header.Get("Authorization") != "Bearer local-fixture" {
@@ -62,9 +56,7 @@ func TestDaemonExistingLock(t *testing.T) {
 			}))
 			defer s.Close()
 			ep, _ := json.Marshal(api.Endpoint{URL: s.URL, Token: "local-fixture", PID: os.Getpid()})
-			if err := fsx.WriteFile(layout.APIFile(), ep); err != nil {
-				t.Fatal(err)
-			}
+			must(t, fsx.WriteFile(layout.APIFile(), ep))
 			if tc.status == 0 {
 				s.Close()
 			}
@@ -79,5 +71,13 @@ func TestDaemonExistingLock(t *testing.T) {
 				t.Fatalf("stdout=%q error=%v", &out, err)
 			}
 		})
+	}
+}
+
+// must ends the test on an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

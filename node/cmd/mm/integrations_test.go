@@ -27,9 +27,7 @@ func integrationHome(t *testing.T) string {
 func listJSON(t *testing.T) map[string]integrationItem {
 	t.Helper()
 	var out bytes.Buffer
-	if err := run([]string{"integrations", "--json"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, run([]string{"integrations", "--json"}, &out))
 	var list integrationList
 	if err := json.Unmarshal(out.Bytes(), &list); err != nil {
 		t.Fatalf("%v: %s", err, out.String())
@@ -61,16 +59,12 @@ func TestIntegrationsConnectDisconnectCodex(t *testing.T) {
 	if items["agents"].State != "unavailable" || items["agents"].URL != "" {
 		t.Fatalf("agents without the daemon: %+v", items["agents"])
 	}
-	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(filepath.Join(home, ".codex"), 0700))
 	if got := listJSON(t)["codex"]; got.State != "not_connected" || !slices.Equal(got.Actions, []string{"connect"}) {
 		t.Fatalf("codex folder only: %+v", got)
 	}
 	var out bytes.Buffer
-	if err := run([]string{"integrations", "connect", "codex", "--json"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, run([]string{"integrations", "connect", "codex", "--json"}, &out))
 	var res integrationResult
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res.Version != 1 || res.Name != "codex" || res.State != "connected" || res.Message == "" {
 		t.Fatalf("connect: %v %s", err, out.String())
@@ -84,9 +78,7 @@ func TestIntegrationsConnectDisconnectCodex(t *testing.T) {
 		t.Fatalf("again: %v %s", err, out.String())
 	}
 	out.Reset()
-	if err := run([]string{"integrations", "disconnect", "codex", "--json"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, run([]string{"integrations", "disconnect", "codex", "--json"}, &out))
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res.State != "not_connected" {
 		t.Fatalf("disconnect: %v %s", err, out.String())
 	}
@@ -101,9 +93,7 @@ func TestIntegrationsConnectDisconnectCodex(t *testing.T) {
 func TestIntegrationsOlderForms(t *testing.T) {
 	home := integrationHome(t)
 	var out bytes.Buffer
-	if err := run([]string{"integrations", "muse", "--install"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, run([]string{"integrations", "muse", "--install"}, &out))
 	if data, _ := os.ReadFile(filepath.Join(home, ".config", "muse", "settings.json")); !strings.Contains(string(data), "megamind") {
 		t.Fatalf("muse not configured:\n%s", data)
 	}

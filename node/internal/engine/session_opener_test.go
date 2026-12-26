@@ -116,9 +116,7 @@ func sleeper(t *testing.T) int {
 		t.Skip("mm does not end another terminal's Agent on Windows")
 	}
 	cmd := exec.Command("sleep", "120")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, cmd.Start())
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
@@ -304,9 +302,7 @@ func TestFindOpenerRealTmux(t *testing.T) {
 		t.Skip("no tmux")
 	}
 	dir, err := os.MkdirTemp("/tmp", "mm-opener")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	socket := filepath.Join(dir, "s")
 	run := func(args ...string) string {
@@ -327,9 +323,7 @@ func TestFindOpenerRealTmux(t *testing.T) {
 	run("new-session", "-d", "-s", "s", os.Args[0], "-test.run=TestOpenerStandIn", "-test.timeout=120s")
 	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
 	pid, err := strconv.Atoi(run("list-panes", "-a", "-F", "#{pane_pid}"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	e := &Engine{}
 	ctx := context.Background()
 	got, err := e.findOpener(ctx, pid, nil)

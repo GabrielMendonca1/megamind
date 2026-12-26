@@ -19,12 +19,8 @@ func TestRemoveUndoesSetup(t *testing.T) {
 			home := t.TempDir()
 			file := filepath.Join(home, tc.path)
 			before := fixture(t, tc.client+".before."+tc.format)
-			if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(file, before, 0600); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.MkdirAll(filepath.Dir(file), 0700))
+			must(t, os.WriteFile(file, before, 0600))
 			opt := Options{Home: home, Command: macMM, Hooks: true}
 			direct := t.TempDir()
 			_ = os.MkdirAll(filepath.Dir(filepath.Join(direct, tc.path)), 0700)
@@ -37,9 +33,7 @@ func TestRemoveUndoesSetup(t *testing.T) {
 				t.Fatal(err)
 			}
 			results, err := opt.Remove(tc.client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			if results[0].Action != "removed" || results[0].Backup == "" {
 				t.Fatalf("mcp result %+v", results[0])
 			}
@@ -61,9 +55,7 @@ func TestRemoveUndoesSetup(t *testing.T) {
 			}
 			// Nothing of ours left: a second removal changes nothing.
 			again, err := opt.Remove(tc.client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			for _, r := range again {
 				if r.Action != "unchanged" {
 					t.Fatalf("second removal %+v", r)
@@ -76,9 +68,7 @@ func TestRemoveUndoesSetup(t *testing.T) {
 func TestRemoveKeepsOtherHooksAndMuseServers(t *testing.T) {
 	home := t.TempDir()
 	muse := filepath.Join(home, ".config", "muse", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(muse), 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(filepath.Dir(muse), 0700))
 	other := `{
   "schema_version": 1,
   "mcp_servers": {
@@ -89,9 +79,7 @@ func TestRemoveKeepsOtherHooksAndMuseServers(t *testing.T) {
   }
 }
 `
-	if err := os.WriteFile(muse, []byte(other), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(muse, []byte(other), 0600))
 	opt := Options{Home: home, Command: macMM, Hooks: true}
 	if _, err := opt.Run("muse", false); err != nil {
 		t.Fatal(err)

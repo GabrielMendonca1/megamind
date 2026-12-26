@@ -106,9 +106,7 @@ func TestLocalStartWorktree(t *testing.T) {
 	_ = os.Mkdir(sub, 0o755)
 	zero := 0
 	out, err := h.e.StartLocalSession(ctx, LocalStart{From: from, Cwd: sub, Worktree: &WorktreeArgs{}, WaitS: &zero})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	real, _ := CanonicalFolder(repo)
 	if want := filepath.Join(real, ".megamind-worktrees", out.CommandID); out.Cwd != want {
 		t.Fatalf("cwd %s, want %s", out.Cwd, want)

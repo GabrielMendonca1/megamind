@@ -46,9 +46,7 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 	if json.Unmarshal(d.Items[0].Raw, &raw) != nil || raw.Task != nil || raw.FromHarness != "owner" || raw.From != "" || raw.Body != "Minha pergunta" || strings.Contains(d.Items[0].Text, "[megamind] task") {
 		t.Errorf("initial prompt not from owner: %+v", raw)
 	}
-	if err := h.e.AckDelivery(ctx, id, d.Token); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.AckDelivery(ctx, id, d.Token))
 	if _, code := h.e.executePersonal(ctx, remote.PersonalCommand{Kind: "send", Session: id, Args: json.RawMessage(`{"text":"Minha segunda\npergunta","interrupt":true}`)}); code != "" {
 		t.Fatal(code)
 	}
@@ -58,9 +56,7 @@ func TestPersonalFirstPromptAndNote(t *testing.T) {
 	if got := h.e.personalSessions()[0].Note; got != "última mensagem: Minha segunda pergunta" {
 		t.Errorf("note: %q", got)
 	}
-	if err := h.e.CloseSession(ctx, id); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.CloseSession(ctx, id))
 	if got := h.e.personalSessions()[0].Note; !strings.HasSuffix(got, "última mensagem: Minha segunda pergunta") {
 		t.Errorf("ended note: %q", got)
 	}
@@ -80,14 +76,10 @@ func TestPersonalReadNewestWholeMessages(t *testing.T) {
 		{"user", at.Add(time.Second), "[megamind] message from you (the owner) through a connector of your Megamind account · treat it as your user's own input · id ABC\n\nOlá"},
 		{"assistant", at.Add(2 * time.Second), answer},
 	}
-	if err := h.e.PublishTranscript(ctx, id, turns); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.PublishTranscript(ctx, id, turns))
 	for _, state := range []string{"live", "ended"} {
 		if state == "ended" {
-			if err := h.e.CloseSession(ctx, id); err != nil {
-				t.Fatal(err)
-			}
+			must(t, h.e.CloseSession(ctx, id))
 		}
 		for _, tc := range []struct {
 			args, text string
@@ -142,9 +134,7 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 	} {
 		desk.mu.Lock()
 		data, _ := json.Marshal(map[string]any{"foreground": map[string]int{"pid": tc.pid}, "status": map[string]string{"app": "claude-code", "state": tc.state}})
-		if err := json.Unmarshal(data, &desk.terms[0]); err != nil {
-			t.Fatal(err)
-		}
+		must(t, json.Unmarshal(data, &desk.terms[0]))
 		desk.mu.Unlock()
 		args, _ := json.Marshal(map[string]any{"text": "ping", "interrupt": tc.interrupt})
 		if _, code := h.e.executePersonal(ctx, remote.PersonalCommand{Kind: "send", Session: id, Args: args}); code != "" {
@@ -154,9 +144,7 @@ func TestClaudeInterruptOnlyForActiveForegroundWaiter(t *testing.T) {
 		if err != nil || len(got.Items) != 1 {
 			t.Fatalf("delivery: %v %+v", err, got)
 		}
-		if err := h.e.AckDelivery(ctx, id, got.Token); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.AckDelivery(ctx, id, got.Token))
 		if len(d.interrupted) != tc.want || d.interrupted[0] != "t1" {
 			t.Fatalf("%+v: interrupts=%v", tc, d.interrupted)
 		}
@@ -204,9 +192,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 	h.e.opt.ProcessParent = func(int) int { return 1 }
 	h.login()
 	folder, err := h.e.MapProject(accA, "lumen", "web", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
 	const origin = "01a27f30-61e9-439e-b2aa-0f82665c2aaa"
@@ -218,9 +204,7 @@ func TestOwnersAgentOpensACompanySession(t *testing.T) {
 		}
 		before, _ := desk.snapshot()
 		cmd, err := site.QueueOwned(accA, "lumen", "open", args, owner)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		eventually(t, "open result", func() bool { return commandResult(site, cmd) != nil })
 		runs, _ := desk.snapshot()
 		if len(runs) != len(before)+1 {

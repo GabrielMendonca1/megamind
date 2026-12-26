@@ -44,9 +44,7 @@ func newMoved(t *testing.T) *moved {
 	lumen, omni := company(m.a.Row("lumen")), company(m.b.Row("omni"))
 	device := func(site *fake.Server, c remote.Company) map[string]any {
 		bearer, _ := remote.NewBearer()
-		if err := m.vault.Set(deviceKey(accA, c.Slug), bearer); err != nil {
-			t.Fatal(err)
-		}
+		must(t, m.vault.Set(deviceKey(accA, c.Slug), bearer))
 		return map[string]any{"company": c, "device_id": site.Enroll(accA, c.Slug, bearer).ID, "user": "u", "role": "creator", "session": m.session, "created": "2026-12-20T10:00:00Z"}
 	}
 	m.write(t, map[string]any{"version": 1, "site": m.old.URL, "active": accA, "pending": []any{}, "accounts": map[string]any{accA: map[string]any{
@@ -54,9 +52,7 @@ func newMoved(t *testing.T) *moved {
 		"companies": []remote.Company{lumen, omni}, "devices": map[string]any{"lumen": device(m.a, lumen), "omni": device(m.b, omni)},
 		"prefs": map[string]any{"omni": map[string]any{"auto_open": "all", "projects": map[string]string{"plan": m.folder}, "dirty": false}},
 	}}})
-	if err := m.vault.Set(key050(accA), token); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.vault.Set(key050(accA), token))
 	m.start(t)
 	return m
 }
@@ -64,9 +60,7 @@ func newMoved(t *testing.T) *moved {
 func (m *moved) write(t *testing.T, state map[string]any) {
 	t.Helper()
 	raw, _ := json.Marshal(state)
-	if err := os.WriteFile(m.e.opt.Layout.StateFile(), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(m.e.opt.Layout.StateFile(), raw, 0o600))
 }
 
 // start is a new process of mm on the same files.
@@ -75,17 +69,13 @@ func (m *moved) start(t *testing.T) {
 	opt := m.e.opt
 	opt.Site = ""
 	e, err := New(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	m.e = e
 }
 
 func (m *moved) sync(t *testing.T) {
 	t.Helper()
-	if err := m.e.SyncNow(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.e.SyncNow(context.Background()))
 }
 
 // kept: same computers, session files and folders, nothing registered or revoked.
@@ -189,17 +179,11 @@ func TestFrom050OneServerUnreachable(t *testing.T) {
 func TestFrom050InterruptedBeforeSaving(t *testing.T) {
 	m := newMoved(t)
 	before, err := os.ReadFile(m.e.opt.Layout.StateFile())
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	old, _ := m.vault.Get(key050(accA))
 	m.sync(t)
-	if err := os.WriteFile(m.e.opt.Layout.StateFile(), before, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.vault.Set(key050(accA), old); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(m.e.opt.Layout.StateFile(), before, 0o600))
+	must(t, m.vault.Set(key050(accA), old))
 	m.start(t)
 	m.sync(t)
 	m.kept(t)
@@ -241,9 +225,7 @@ func TestFrom050ChoosesNoHome(t *testing.T) {
 	if _, err := m.e.personalTarget(ctx); !errors.Is(err, errNoHome) {
 		t.Fatalf("%v", err)
 	}
-	if err := m.e.SetHome(ctx, m.b.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, m.e.SetHome(ctx, m.b.URL))
 	if target, err := m.e.personalTarget(ctx); err != nil || target.site.Issuer != m.b.URL || target.device != m.device {
 		t.Fatalf("%+v %v", target, err)
 	}
@@ -253,9 +235,7 @@ func TestFrom050ChoosesNoHome(t *testing.T) {
 func TestFrom050HeldAnswer(t *testing.T) {
 	m := newMoved(t)
 	draft := `[{"item":{"id":"out_1","company":"omni","request_id":"r","status":"done","result":"x"},"account":"` + accA + `","call":{"name":"reply_request"}}]`
-	if err := os.WriteFile(m.e.outboxFile(), []byte(draft), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(m.e.outboxFile(), []byte(draft), 0o600))
 	m.e.restoreOutbox()
 	if got := m.e.outbox.items["out_1"]; got == nil || got.Server != m.b.URL {
 		t.Fatalf("%+v", got)

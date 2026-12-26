@@ -17,9 +17,7 @@ func TestPersonalReportAndOwnerCommands(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	ctx := context.Background()
-	if err := h.e.SetHome(ctx, site.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, site.URL))
 	personal := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
 		t.Fatal(err)
@@ -75,9 +73,7 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	ctx := context.Background()
-	if err := h.e.SetHome(ctx, site.URL); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SetHome(ctx, site.URL))
 	personal := mcp.NewUUID()
 	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: personal, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pessoal · teste"}); err != nil {
 		t.Fatal(err)
@@ -100,14 +96,10 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	}
 	eventually(t, "first report", busy(false))
 	yes, no := true, false
-	if err := h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &yes}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &yes}))
 	began := time.Now()
 	eventually(t, "busy reported", busy(true))
-	if err := h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &no}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &no}))
 	eventually(t, "idle reported", busy(false))
 	if time.Since(began) >= personalReportEvery {
 		t.Fatalf("turn end took %v, the periodic interval", time.Since(began))

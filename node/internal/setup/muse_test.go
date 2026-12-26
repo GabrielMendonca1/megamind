@@ -14,9 +14,7 @@ import (
 func TestMuseSettings(t *testing.T) {
 	home := t.TempDir()
 	file := filepath.Join(home, ".config", "muse", "settings.json")
-	if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(filepath.Dir(file), 0700))
 	before := `{
   "schema_version": 1,
   "model": "muse-1",
@@ -26,9 +24,7 @@ func TestMuseSettings(t *testing.T) {
   "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "other", "timeout": 5}]}]}
 }
 `
-	if err := os.WriteFile(file, []byte(before), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(file, []byte(before), 0600))
 	opt := Options{Home: home, Command: macMM, Hooks: true}
 	if _, err := opt.Run("muse", false); err != nil {
 		t.Fatal(err)
@@ -53,9 +49,7 @@ func TestMuseSettings(t *testing.T) {
 		}
 	}
 	results, err := opt.Run("muse", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for _, r := range results {
 		if r.Action != "unchanged" {
 			t.Fatalf("second run: %+v", results)

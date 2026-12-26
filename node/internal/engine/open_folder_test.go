@@ -46,9 +46,7 @@ func TestOpenSessionNotBlockedByHeldFolder(t *testing.T) {
 	}
 	select {
 	case err := <-slow:
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("the held session never opened")
 	}

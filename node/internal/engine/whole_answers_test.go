@@ -27,9 +27,7 @@ func wholeSession(t *testing.T, wait time.Duration) (*harness, string) {
 
 func publish(t *testing.T, h *harness, id, text string) {
 	t.Helper()
-	if err := h.e.PublishTranscript(context.Background(), id, []TranscriptTurn{{"user", time.Now(), "Pergunta"}, {"assistant", time.Now().Add(time.Second), text}}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.PublishTranscript(context.Background(), id, []TranscriptTurn{{"user", time.Now(), "Pergunta"}, {"assistant", time.Now().Add(time.Second), text}}))
 }
 
 // pessoal_ler and read_session return a long answer from its first word.

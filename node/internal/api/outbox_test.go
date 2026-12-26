@@ -1,11 +1,7 @@
 package api
 
 import (
-	"bufio"
-	"bytes"
-	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -15,7 +11,6 @@ import (
 	"time"
 
 	"megamind/node/internal/engine"
-	"megamind/node/internal/fake"
 	"megamind/node/internal/mcp"
 )
 
@@ -80,271 +75,150 @@ func (m *manualTimers) fireAll(t *testing.T) int {
 	return len(live)
 }
 
-func startOutboxFixture(t *testing.T, hold time.Duration) (*Client, *fake.Server, *engine.Engine, string, *manualTimers) {
-	t.Helper()
+// outboxHub plays the company: it lists the open requests, takes the replies
+// and refuses req_reject.
+type outboxHub struct {
+	mu      sync.Mutex
+	open    []map[string]any
+	replies []map[string]any
+}
+
+func (h *outboxHub) serve(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/lumen/me/requests") {
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": h.open})
+		return
+	}
+	if r.Method != http.MethodPost || r.URL.Path != "/api/lumen/mcp" {
+		w.WriteHeader(404)
+		return
+	}
+	var rpc struct {
+		ID     any
+		Method string
+		Params struct {
+			Name      string
+			Arguments map[string]any
+		}
+	}
+	_ = json.NewDecoder(r.Body).Decode(&rpc)
+	result := map[string]any{"ok": true}
+	switch args := rpc.Params.Arguments; {
+	case rpc.Method == "tools/list":
+		result = map[string]any{"tools": mcp.CompanyTools()}
+	case rpc.Method == "tools/call" && rpc.Params.Name == "reply_request":
+		answer := map[string]any{"id": args["id"], "status": args["status"], "result": args["result"]}
+		refused := args["id"] == "req_reject" && args["status"] != "accepted"
+		if refused {
+			answer = map[string]any{"error": map[string]any{"code": "conflict", "message": "Cannot change request status", "detail": map[string]any{"allowed": []string{"done"}}}}
+		} else {
+			h.mu.Lock()
+			h.replies = append(h.replies, args)
+			h.mu.Unlock()
+		}
+		text, _ := json.Marshal(answer)
+		result = map[string]any{"isError": refused, "content": []map[string]any{{"type": "text", "text": string(text)}}}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+}
+
+func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 	timers := &manualTimers{}
-	c, e, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) {
-		opt.OutboxHold = hold
+	c, _, hub, _ := startWithOptions(t, nil, func(opt *engine.Options) {
+		opt.OutboxHold = 30 * time.Second
 		opt.OutboxTimer = timers.after
 	})
 	cwd := t.TempDir()
 	signInMappedSession(t, c, cwd)
 	openSession(t, c, sessionA, cwd, "pi", os.Getpid())
-	return c, hub, e, sessionA, timers
-}
 
-func callMCPReply(t *testing.T, c *Client, sid, reqID, status, result string) (int, map[string]any) {
-	t.Helper()
-	body, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      1,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name": "reply_request",
-			"arguments": map[string]any{
-				"id":     reqID,
-				"status": status,
-				"result": result,
-			},
-		},
-	})
-	req, err := http.NewRequest(http.MethodPost, c.Endpoint.URL+"/mcp?session="+sid, bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
+	// The enrolled device's own user, so req_self_1 is from the same person.
+	var companies []engine.CompanyView
+	sessionCall(t, c, "GET", "/v1/companies", nil, &companies)
+	company := &outboxHub{}
+	for _, r := range [][4]string{
+		{"req_other_1", "Checar deploy", "user_danilo", "Danilo"},
+		{"req_self_1", "Meu proprio pedido", companies[0].User, "Gabriel"},
+		{"req_other_2", "Revisar PR", "user_bernardo", "Bernardo"},
+		{"req_sent", "Ainda nao aceito", "user_danilo", "Danilo"},
+		{"req_reject", "Hub recusa", "user_danilo", "Danilo"},
+		{"req_other_3", "Descartar rascunho", "user_danilo", "Danilo"},
+	} {
+		company.open = append(company.open, map[string]any{"id": r[0], "title": r[1], "from_owner": r[2], "from_owner_name": r[3]})
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		t.Fatalf("bad mcp json (%d): %s", resp.StatusCode, string(raw))
-	}
-	return resp.StatusCode, out
-}
+	onHub(hub, company.serve)
 
-func doAPIJSON(t *testing.T, c *Client, method, path string, body any) (int, []byte) {
-	t.Helper()
-	var r io.Reader
-	if body != nil {
-		b, _ := json.Marshal(body)
-		r = bytes.NewReader(b)
+	reply := func(id, status, result string) string {
+		t.Helper()
+		var out json.RawMessage
+		sessionCall(t, c, "POST", "/mcp?session="+sessionA, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": "reply_request", "arguments": map[string]any{"id": id, "status": status, "result": result}}}, &out)
+		return string(out)
 	}
-	req, err := http.NewRequest(method, c.Endpoint.URL+path, r)
-	if err != nil {
-		t.Fatal(err)
+	// reached is what the hub got, which must be n replies: the last one.
+	reached := func(n int, why string) map[string]any {
+		t.Helper()
+		company.mu.Lock()
+		defer company.mu.Unlock()
+		if len(company.replies) != n {
+			t.Fatalf("%s: the hub has %d replies, want %d: %+v", why, len(company.replies), n, company.replies)
+		}
+		return company.replies[n-1]
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	// drafts is the outbox, which must hold n items.
+	drafts := func(n int) engine.OutboxView {
+		t.Helper()
+		var view engine.OutboxView
+		sessionCall(t, c, "GET", "/v1/outbox", nil, &view)
+		if len(view.Items) != n {
+			t.Fatalf("%d held items, want %d: %+v", len(view.Items), n, view)
+		}
+		return view
 	}
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	// quiet fires what is left of the countdowns: nothing.
+	quiet := func(why string) {
+		t.Helper()
+		if live := timers.live(); len(live) != 0 {
+			t.Fatalf("%s: %d auto-sends scheduled", why, len(live))
+		}
+		timers.fireAll(t)
 	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, raw
-}
 
-func TestOutboxLifecycleAndAutoSend(t *testing.T) {
-	c, hub, _, sid, timers := startOutboxFixture(t, 30*time.Second)
-
-	// 1. /v1/status advertises outbox_v1
-	code, raw := doAPIJSON(t, c, http.MethodGet, "/v1/status", nil)
-	if code != 200 {
-		t.Fatalf("status %d: %s", code, raw)
-	}
 	var st engine.StatusView
-	if err := json.Unmarshal(raw, &st); err != nil || !slices.Contains(st.Features, "outbox_v1") {
+	sessionCall(t, c, "GET", "/v1/status", nil, &st)
+	if !slices.Contains(st.Features, "outbox_v1") {
 		t.Fatalf("expected outbox_v1 in features, got %+v", st.Features)
 	}
-
-	// Subscribe to SSE /v1/events to verify `event: outbox` emissions.
-	sseCtx, sseCancel := context.WithCancel(t.Context())
-	defer sseCancel()
-	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, c.Endpoint.URL+"/v1/events", nil)
-	sseReq.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-	sseResp, err := (&http.Client{}).Do(sseReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sseResp.Body.Close()
+	events := subscribe(t, c, t.Context(), "")
 	outboxEvents := make(chan string, 32)
 	go func() {
-		sc := bufio.NewScanner(sseResp.Body)
-		var ev string
-		for sc.Scan() {
-			line := sc.Text()
-			if name, ok := strings.CutPrefix(line, "event: "); ok {
-				ev = strings.TrimSpace(name)
-			} else if data, ok := strings.CutPrefix(line, "data: "); ok && ev == "outbox" {
-				outboxEvents <- data
-				ev = ""
+		for events.Scan() {
+			if events.Text() == "event: outbox" && events.Scan() {
+				outboxEvents <- events.Text()
 			}
 		}
 	}()
 
-	var mu sync.Mutex
-	var hubReplies []map[string]any
-	openRequests := []map[string]any{
-		{
-			"id":              "req_other_1",
-			"title":           "Checar deploy",
-			"from_owner":      "user_danilo",
-			"from_owner_name": "Danilo",
-		},
-		{
-			"id":              "req_self_1",
-			"title":           "Meu proprio pedido",
-			"from_owner":      "u_1", // fake.Server sets Device.User = "u_1"
-			"from_owner_name": "Gabriel",
-		},
-		{
-			"id":              "req_other_2",
-			"title":           "Revisar PR",
-			"from_owner":      "user_bernardo",
-			"from_owner_name": "Bernardo",
-		},
-		{
-			"id":              "req_sent",
-			"title":           "Ainda nao aceito",
-			"from_owner":      "user_danilo",
-			"from_owner_name": "Danilo",
-		},
-		{
-			"id":              "req_reject",
-			"title":           "Hub recusa",
-			"from_owner":      "user_danilo",
-			"from_owner_name": "Danilo",
-		},
-		{
-			"id":              "req_other_3",
-			"title":           "Descartar rascunho",
-			"from_owner":      "user_danilo",
-			"from_owner_name": "Danilo",
-		},
+	// A request of the same person passes straight through to the hub.
+	reply("req_self_1", "done", "auto ok")
+	if got := reached(1, "own request"); got["id"] != "req_self_1" {
+		t.Fatalf("expected self reply straight to hub, got %+v", got)
+	}
+	// So does a status of another person's request that is not final.
+	reply("req_other_1", "accepted", "")
+	if got := reached(2, "accepted"); got["status"] != "accepted" {
+		t.Fatalf("expected accepted straight to hub, got %+v", got)
 	}
 
-	// Discover the enrolled device's exact user id so req_self_1 matches it.
-	code, compsRaw := doAPIJSON(t, c, http.MethodGet, "/v1/companies", nil)
-	if code != 200 {
-		t.Fatalf("companies %d: %s", code, compsRaw)
+	// A final reply to another person is held: the agent is told, the outbox
+	// lists it, the event stream says so, and it sends itself.
+	if text := reply("req_other_1", "done", "deploy validado"); !strings.Contains(text, "held: sends in") || !strings.Contains(text, "stops it") {
+		t.Fatalf("expected held agent message, got %s", text)
 	}
-	var comps []engine.CompanyView
-	_ = json.Unmarshal(compsRaw, &comps)
-	myUser := comps[0].User
-	openRequests[1]["from_owner"] = myUser
-
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/lumen/me/requests") {
-				_ = json.NewEncoder(w).Encode(map[string]any{"items": openRequests})
-				return
-			}
-			if r.Method == http.MethodPost && r.URL.Path == "/api/lumen/mcp" {
-				var rpc struct {
-					ID     any    `json:"id"`
-					Method string `json:"method"`
-					Params struct {
-						Name      string         `json:"name"`
-						Arguments map[string]any `json:"arguments"`
-					} `json:"params"`
-				}
-				_ = json.NewDecoder(r.Body).Decode(&rpc)
-				if rpc.Method == "tools/list" {
-					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{"tools": mcp.CompanyTools()}})
-					return
-				}
-				if rpc.Method == "tools/call" && rpc.Params.Name == "reply_request" {
-					id, _ := rpc.Params.Arguments["id"].(string)
-					st, _ := rpc.Params.Arguments["status"].(string)
-					conflict := func(allowed []string) {
-						_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{
-							"isError": true,
-							"content": []map[string]any{{"type": "text", "text": mustJSON(map[string]any{"error": map[string]any{"code": "conflict", "message": "Cannot change request status", "detail": map[string]any{"allowed": allowed}}})}},
-						}})
-					}
-					mu.Lock()
-					if id == "req_reject" && st != "accepted" {
-						mu.Unlock()
-						conflict([]string{"done"})
-						return
-					}
-					hubReplies = append(hubReplies, rpc.Params.Arguments)
-					mu.Unlock()
-					_ = json.NewEncoder(w).Encode(map[string]any{
-						"jsonrpc": "2.0",
-						"id":      rpc.ID,
-						"result": map[string]any{
-							"content": []map[string]any{{"type": "text", "text": mustJSON(map[string]any{
-								"id":     rpc.Params.Arguments["id"],
-								"status": rpc.Params.Arguments["status"],
-								"result": rpc.Params.Arguments["result"],
-							})}},
-						},
-					})
-					return
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{"ok": true}})
-				return
-			}
-			w.WriteHeader(404)
-		})
-	})
-
-	// 2. Self-to-self request passes straight through to the hub (NOT held).
-	code, resp := callMCPReply(t, c, sid, "req_self_1", "done", "auto ok")
-	if code != 200 {
-		t.Fatalf("self reply %d: %+v", code, resp)
-	}
-	mu.Lock()
-	if len(hubReplies) != 1 || hubReplies[0]["id"] != "req_self_1" {
-		t.Fatalf("expected self reply straight to hub, got %+v", hubReplies)
-	}
-	mu.Unlock()
-
-	// 3. Cross-person non-final status (accepted) passes straight through.
-	code, _ = callMCPReply(t, c, sid, "req_other_1", "accepted", "")
-	if code != 200 {
-		t.Fatalf("accepted reply %d", code)
-	}
-	mu.Lock()
-	if len(hubReplies) != 2 || hubReplies[1]["status"] != "accepted" {
-		t.Fatalf("expected accepted straight to hub, got %+v", hubReplies)
-	}
-	mu.Unlock()
-
-	// 4. Cross-person final reply (done + result) is HELD, does NOT reach hub yet,
-	//    returns held text to agent, emits `event: outbox`, then AUTO-SENDS!
-	code, resp = callMCPReply(t, c, sid, "req_other_1", "done", "deploy validado")
-	if code != 200 {
-		t.Fatalf("held reply %d: %+v", code, resp)
-	}
-	respText, _ := json.Marshal(resp)
-	if !strings.Contains(string(respText), "held: sends in") || !strings.Contains(string(respText), "stops it") {
-		t.Fatalf("expected held agent message, got %s", respText)
-	}
-	mu.Lock()
-	if len(hubReplies) != 2 {
-		t.Fatalf("draft must NOT hit hub before hold expires, got %+v", hubReplies)
-	}
-	mu.Unlock()
-
-	// Confirm GET /v1/outbox lists the item with send_at != nil
-	code, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
-	if code != 200 {
-		t.Fatalf("outbox %d: %s", code, raw)
-	}
-	var ob engine.OutboxView
-	_ = json.Unmarshal(raw, &ob)
-	if !ob.Auto || len(ob.Items) != 1 || ob.Items[0].RequestID != "req_other_1" || ob.Items[0].ToName != "Danilo" || ob.Items[0].SendAt == nil {
-		t.Fatalf("unexpected outbox view: %+v", ob)
+	reached(2, "draft before its hold ends")
+	view := drafts(1)
+	if item := view.Items[0]; !view.Auto || item.RequestID != "req_other_1" || item.ToName != "Danilo" || item.SendAt == nil {
+		t.Fatalf("unexpected outbox view: %+v", view)
 	}
 	select {
 	case ev := <-outboxEvents:
@@ -354,137 +228,62 @@ func TestOutboxLifecycleAndAutoSend(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for outbox SSE event")
 	}
-
-	// The hold elapses: the draft sends itself (the 30 s hold, fired by hand).
 	if live := timers.live(); len(live) != 1 || live[0].d != 30*time.Second {
 		t.Fatalf("expected one 30 s auto-send scheduled, got %d", len(live))
 	}
 	if n := timers.fireAll(t); n != 1 {
 		t.Fatalf("fired %d auto-sends, want 1", n)
 	}
-	mu.Lock()
-	if len(hubReplies) != 3 || hubReplies[2]["id"] != "req_other_1" || hubReplies[2]["result"] != "deploy validado" {
-		t.Fatalf("expected auto-sent reply on hub, got %+v", hubReplies)
+	if got := reached(3, "hold over"); got["id"] != "req_other_1" || got["result"] != "deploy validado" {
+		t.Fatalf("expected auto-sent reply on hub, got %+v", got)
 	}
-	mu.Unlock()
 
-	// 5. Hold stops countdown -> Edit + Send immediately returns hub reply R
-	callMCPReply(t, c, sid, "req_other_2", "done", "rascunho inicial")
-	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
-	_ = json.Unmarshal(raw, &ob)
-	if len(ob.Items) != 1 {
-		t.Fatalf("expected 1 held item, got %+v", ob)
-	}
-	id2 := ob.Items[0].ID
-
-	code, raw = doAPIJSON(t, c, http.MethodPost, "/v1/outbox/"+id2+"/hold", nil)
-	if code != 200 {
-		t.Fatalf("hold %d: %s", code, raw)
-	}
+	// Hold stops the countdown; then the person edits and sends.
+	reply("req_other_2", "done", "rascunho inicial")
+	draft := "/v1/outbox/" + drafts(1).Items[0].ID
 	var held engine.OutboxItem
-	_ = json.Unmarshal(raw, &held)
+	sessionCall(t, c, "POST", draft+"/hold", nil, &held)
 	if held.SendAt != nil {
 		t.Fatalf("expected send_at null after hold, got %+v", held)
 	}
-	// The countdown is cancelled: nothing is left to fire.
-	if live := timers.live(); len(live) != 0 {
-		t.Fatalf("held draft still has %d auto-sends scheduled", len(live))
+	quiet("held draft")
+	reached(3, "held draft")
+	var sent json.RawMessage
+	sessionCall(t, c, "POST", draft+"/send", map[string]string{"result": "texto editado pelo Gabriel"}, &sent)
+	if got := reached(4, "sent by hand"); got["result"] != "texto editado pelo Gabriel" || !strings.Contains(string(sent), "texto editado pelo Gabriel") {
+		t.Fatalf("expected edited text on hub, got %+v; answer %s", got, sent)
 	}
-	timers.fireAll(t)
-	mu.Lock()
-	if len(hubReplies) != 3 {
-		t.Fatalf("held draft auto-sent unexpectedly: %+v", hubReplies)
-	}
-	mu.Unlock()
 
-	// Send immediately with edited text
-	code, raw = doAPIJSON(t, c, http.MethodPost, "/v1/outbox/"+id2+"/send", map[string]string{"result": "texto editado pelo Gabriel"})
-	if code != 200 || !strings.Contains(string(raw), "texto editado pelo Gabriel") {
-		t.Fatalf("send %d: %s", code, raw)
+	// Without auto a new draft waits for the person, who discards it.
+	var settings engine.OutboxSettingsView
+	sessionCall(t, c, "PUT", "/v1/outbox/settings", map[string]bool{"auto": false}, &settings)
+	reply("req_other_3", "failed", "nao consegui rodar")
+	if view = drafts(1); settings.Auto || view.Auto || view.Items[0].SendAt != nil {
+		t.Fatalf("expected auto=false and send_at=null, got %+v %+v", settings, view)
 	}
-	mu.Lock()
-	if len(hubReplies) != 4 || hubReplies[3]["result"] != "texto editado pelo Gabriel" {
-		t.Fatalf("expected edited text on hub, got %+v", hubReplies)
-	}
-	mu.Unlock()
+	quiet("auto=false")
+	reached(4, "auto=false")
+	sessionCall(t, c, "DELETE", "/v1/outbox/"+view.Items[0].ID, nil, nil)
+	drafts(0)
+	reached(4, "discarded draft")
 
-	// 6. PUT /v1/outbox/settings {"auto":false} -> new item has send_at: null; DELETE discards cleanly
-	code, raw = doAPIJSON(t, c, http.MethodPut, "/v1/outbox/settings", map[string]bool{"auto": false})
-	if code != 200 || !strings.Contains(string(raw), `"auto":false`) {
-		t.Fatalf("settings %d: %s", code, raw)
-	}
-	callMCPReply(t, c, sid, "req_other_3", "failed", "nao consegui rodar")
-	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
-	_ = json.Unmarshal(raw, &ob)
-	if ob.Auto || len(ob.Items) != 1 || ob.Items[0].SendAt != nil {
-		t.Fatalf("expected auto=false and send_at=null, got %+v", ob)
-	}
-	id3 := ob.Items[0].ID
-	if live := timers.live(); len(live) != 0 {
-		t.Fatalf("auto=false scheduled %d auto-sends", len(live))
-	}
-	timers.fireAll(t)
-	mu.Lock()
-	if len(hubReplies) != 4 {
-		t.Fatalf("auto=false item must not auto-send, got %+v", hubReplies)
-	}
-	mu.Unlock()
-
-	// Discard draft -> queue empty, hub never saw req_other_3
-	code, _ = doAPIJSON(t, c, http.MethodDelete, "/v1/outbox/"+id3, nil)
-	if code != 200 {
-		t.Fatalf("delete %d", code)
-	}
-	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
-	_ = json.Unmarshal(raw, &ob)
-	if len(ob.Items) != 0 {
-		t.Fatalf("expected empty outbox after delete, got %+v", ob)
-	}
-	mu.Lock()
-	if len(hubReplies) != 4 {
-		t.Fatalf("discarded draft reached hub: %+v", hubReplies)
-	}
-	mu.Unlock()
-
-	// 7. A final reply to a never-accepted request takes one call: the hub
+	// A final reply to a never-accepted request takes one call: the hub
 	// accepts sent -> done.
-	callMCPReply(t, c, sid, "req_sent", "done", "feito sem aceitar antes")
-	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
-	_ = json.Unmarshal(raw, &ob)
-	if len(ob.Items) != 1 || ob.Items[0].RequestID != "req_sent" {
-		t.Fatalf("expected req_sent held, got %+v", ob)
+	reply("req_sent", "done", "feito sem aceitar antes")
+	view = drafts(1)
+	sessionCall(t, c, "POST", "/v1/outbox/"+view.Items[0].ID+"/send", map[string]any{}, &sent)
+	if got := reached(5, "never accepted"); view.Items[0].RequestID != "req_sent" || got["status"] != "done" || !strings.Contains(string(sent), "feito sem aceitar antes") {
+		t.Fatalf("send of a never-accepted request: %+v %s", got, sent)
 	}
-	code, raw = doAPIJSON(t, c, http.MethodPost, "/v1/outbox/"+ob.Items[0].ID+"/send", map[string]any{})
-	if code != 200 || !strings.Contains(string(raw), "feito sem aceitar antes") {
-		t.Fatalf("send of a never-accepted request %d: %s", code, raw)
-	}
-	mu.Lock()
-	n := len(hubReplies)
-	if n != 5 || hubReplies[4]["status"] != "done" {
-		t.Fatalf("expected one done, got %+v", hubReplies)
-	}
-	mu.Unlock()
 
-	// 8. A hub refusal never loses the reply: 409 and the draft stays held.
-	callMCPReply(t, c, sid, "req_reject", "done", "nao pode")
-	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
-	_ = json.Unmarshal(raw, &ob)
-	if len(ob.Items) != 1 {
-		t.Fatalf("expected req_reject held, got %+v", ob)
+	// A hub refusal never loses the reply: 409 and the draft stays held.
+	reply("req_reject", "done", "nao pode")
+	rejected := drafts(1).Items[0].ID
+	res, body := fetch(t, c, request(t, c, t.Context(), "POST", "/v1/outbox/"+rejected+"/send", strings.NewReader(`{}`)))
+	if res.StatusCode != 409 || !strings.Contains(string(body), `"hub_rejected"`) || !strings.Contains(string(body), `"conflict"`) {
+		t.Fatalf("expected 409 hub_rejected, got %d: %s", res.StatusCode, body)
 	}
-	rid := ob.Items[0].ID
-	code, raw = doAPIJSON(t, c, http.MethodPost, "/v1/outbox/"+rid+"/send", map[string]any{})
-	if code != 409 || !strings.Contains(string(raw), `"hub_rejected"`) || !strings.Contains(string(raw), `"conflict"`) {
-		t.Fatalf("expected 409 hub_rejected, got %d: %s", code, raw)
+	if item := drafts(1).Items[0]; item.ID != rejected || item.SendAt != nil {
+		t.Fatalf("refused draft must stay held, got %+v", item)
 	}
-	_, raw = doAPIJSON(t, c, http.MethodGet, "/v1/outbox", nil)
-	_ = json.Unmarshal(raw, &ob)
-	if len(ob.Items) != 1 || ob.Items[0].ID != rid || ob.Items[0].SendAt != nil {
-		t.Fatalf("refused draft must stay held, got %+v", ob)
-	}
-}
-
-func mustJSON(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
 }

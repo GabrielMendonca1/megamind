@@ -40,9 +40,7 @@ func TestDeliverLabelsOnceAndAcksAfterContext(t *testing.T) {
 	if again, _ := h.e.Deliver(ctx, to, 0, false, false); len(again.Items) != 0 {
 		t.Fatalf("delivered twice: %+v", again)
 	}
-	if err := h.e.AckDelivery(ctx, to, d.Token); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.AckDelivery(ctx, to, d.Token))
 	if after, _ := h.e.Deliver(ctx, to, 0, false, false); len(after.Items) != 0 {
 		t.Fatalf("after ack: %+v", after)
 	}

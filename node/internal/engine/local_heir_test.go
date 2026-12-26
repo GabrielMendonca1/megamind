@@ -29,9 +29,7 @@ func TestLocalSendEndedSessionGoesToHeirInSameProject(t *testing.T) {
 	if err != nil || sent.To != "" {
 		t.Fatalf("%+v %v", sent, err)
 	}
-	if err := h.e.CloseSession(ctx, target); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.CloseSession(ctx, target))
 	// T3: ended and nobody in its project: a session opens in its folder
 	// (launchAgent) with the message as first prompt; never another folder.
 	sent, err = h.e.SendLocal(ctx, LocalSend{From: from, To: target, Body: "two"})

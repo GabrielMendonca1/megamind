@@ -121,9 +121,7 @@ func TestRefreshRejectedSignsOut(t *testing.T) {
 	h.e.mu.Lock()
 	clear(h.e.access)
 	h.e.mu.Unlock()
-	if err := h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"))
 	if _, err := h.e.accessToken(context.Background(), accA, site.URL); err == nil {
 		t.Fatal("a refused refresh token kept the session")
 	}

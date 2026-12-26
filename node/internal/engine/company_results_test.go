@@ -32,13 +32,9 @@ func newCompanyCase(t *testing.T) *companyCase {
 	h.site.Members[accA] = []string{"lumen"}
 	h.login()
 	web, err := h.e.MapProject(accA, "lumen", "web", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	lease, err := h.e.OpenHubProxy(context.Background(), accA, "lumen")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	lease.Close()
 	return &companyCase{harness: h, t: t, desk: desk, clock: clock, child: mcp.NewUUID(), web: web,
 		runner: &runner{account: accA, slug: "lumen", bearer: lease.bearer, company: lease.Company, seen: map[string]time.Time{}}}
@@ -159,9 +155,7 @@ func TestCompanyTaskIsAnsweredThere(t *testing.T) {
 	c.report("error", "model error") // before mm sent the first
 	c.sweep()
 	c.said("in_progress error model error")
-	if err := c.e.ReportResult(context.Background(), c.child, SessionResult{Outcome: "done", Task: hubTask, Text: "PR 12"}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.ReportResult(context.Background(), c.child, SessionResult{Outcome: "done", Task: hubTask, Text: "PR 12"}))
 	c.sweep()
 	c.report("ended", "I reported.")
 	c.sweep()
@@ -179,9 +173,7 @@ func TestCompanyTaskReportedByTheChild(t *testing.T) {
 	if c.task() != nil {
 		t.Fatal("still tracked")
 	}
-	if err := c.e.CloseSession(context.Background(), c.child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(context.Background(), c.child))
 	c.clock.add(taskGoneGrace)
 	c.sweep()
 	c.said("in_progress turn_ended I reported.")
@@ -210,9 +202,7 @@ func TestCompanyTaskRetries(t *testing.T) {
 	c.restart()
 	c.sweep()
 	c.said("in_progress turn_ended first")
-	if err := c.e.CloseSession(context.Background(), c.child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(context.Background(), c.child))
 	c.clock.add(taskRestartGrace)
 	c.sweep()
 	c.restart()
@@ -225,9 +215,7 @@ func TestCompanyTaskGone(t *testing.T) {
 	c.start()
 	ctx := context.Background()
 	// A reload is not an end.
-	if err := c.e.CloseSession(ctx, c.child); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.CloseSession(ctx, c.child))
 	c.sweep()
 	openPi(t, c.harness, SessionOpen{ID: c.child, Cwd: c.web, Results: true})
 	c.clock.add(time.Hour)
@@ -246,9 +234,7 @@ func TestCompanyTaskGone(t *testing.T) {
 	c.report("ended", "a turn")
 	c.sweep()
 	c.said()
-	if err := c.e.ReportResult(ctx, c.child, SessionResult{Outcome: "done", Task: hubTask, Text: "after all"}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.ReportResult(ctx, c.child, SessionResult{Outcome: "done", Task: hubTask, Text: "after all"}))
 	c.sweep()
 	c.said("done reported after all")
 }
@@ -402,9 +388,7 @@ func TestCompanyTaskOverTheWire(t *testing.T) {
 		return
 	})
 	cmd, err := c.site.QueueTask(accA, "lumen", map[string]any{"harness": "pi", "project_id": "web", "prompt": "do it"}, hubTask)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	eventually(t, "the launch", func() bool { return commandResult(c.site, cmd) != nil })
 	openPi(t, c.harness, SessionOpen{ID: c.child, Cwd: c.web, Command: cmd.ID, Results: true})
 	c.report("ended", "from the sweep")
@@ -424,9 +408,7 @@ func TestCompanyTaskOverTheWire(t *testing.T) {
 func TestCompanyTaskOutlivesACredential(t *testing.T) {
 	c := newCompanyCase(t)
 	c.start()
-	if err := c.e.Rotate(context.Background(), "lumen"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.Rotate(context.Background(), "lumen"))
 	if _, err := c.e.findSession(context.Background(), c.child); err == nil {
 		t.Fatal("still registered: this test proves nothing")
 	}
@@ -437,9 +419,7 @@ func TestCompanyTaskOutlivesACredential(t *testing.T) {
 	c.sweep()
 	c.said("in_progress turn_ended Which database?")
 	// One that does not come back is gone.
-	if err := c.e.Rotate(context.Background(), "lumen"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.e.Rotate(context.Background(), "lumen"))
 	c.clock.add(taskRestartGrace)
 	c.sweep()
 	c.said("failed closed Which database?")

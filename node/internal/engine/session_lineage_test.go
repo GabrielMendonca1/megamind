@@ -94,9 +94,7 @@ func startChild(t *testing.T, h *harness, desk *fakeDesk, from, prompt string) (
 	ctx := context.Background()
 	zero := 0
 	out, err := h.e.StartLocalSession(ctx, LocalStart{From: from, Cwd: t.TempDir(), Prompt: prompt, WaitS: &zero})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	runs, _ := desk.snapshot()
 	if len(h.launch.all()) != 0 || len(runs) == 0 {
 		t.Fatalf("not a Desk launch: headless %v, desk %v", h.launch.all(), runs)
@@ -120,9 +118,7 @@ func sessionView(h *harness, id string) (LocalSession, bool) {
 
 func beat(t *testing.T, h *harness, id string, busy bool) {
 	t.Helper()
-	if err := h.e.HeartbeatSession(context.Background(), id, SessionHeartbeat{Busy: &busy}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.HeartbeatSession(context.Background(), id, SessionHeartbeat{Busy: &busy}))
 }
 
 // session_start runs the child as a terminal under its origin's terminal;
@@ -214,9 +210,7 @@ func TestLineageOriginClosesChildren(t *testing.T) {
 	if _, killed := desk.snapshot(); len(killed) != 0 {
 		t.Fatalf("idle close disabled, yet killed %v", killed)
 	}
-	if err := h.e.CloseSession(ctx, from); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.CloseSession(ctx, from))
 	h.e.sweepChildren(ctx)
 	if _, killed := desk.snapshot(); !slices.Equal(killed, []string{"tc1"}) {
 		t.Fatalf("killed %v", killed)

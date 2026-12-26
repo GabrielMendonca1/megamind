@@ -61,16 +61,10 @@ func TestDurableBehavior(t *testing.T) {
 func TestDurableKeepsAFailedWrite(t *testing.T) {
 	store, path, open := durableCase(t)
 	v := open()
-	if err := v.Set("refresh:a", "one"); err != nil {
-		t.Fatal(err)
-	}
-	if err := v.Delete("refresh:a"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, v.Set("refresh:a", "one"))
+	must(t, v.Delete("refresh:a"))
 	store.readonly = true
-	if err := v.Set("refresh:a", "successor"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, v.Set("refresh:a", "successor"))
 	want(t, v, "refresh:a", "successor")
 	raw, err := os.ReadFile(path)
 	if err != nil || strings.Contains(string(raw), "successor") {
@@ -99,23 +93,15 @@ func TestDurableKeptValueIsReplaced(t *testing.T) {
 	fail := func(value string) {
 		t.Helper()
 		store.readonly = true
-		if err := v.Set("k", value); err != nil {
-			t.Fatal(err)
-		}
+		must(t, v.Set("k", value))
 		store.readonly = false
 	}
-	if err := v.Set("other", "x"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, v.Set("other", "x"))
 	fail("old")
-	if err := v.Set("k", "new"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, v.Set("k", "new"))
 	want(t, open(), "k", "new")
 	fail("gone")
-	if err := v.Delete("k"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, v.Delete("k"))
 	if _, err := open().Get("k"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a deleted value came back: %v", err)
 	}
@@ -147,9 +133,7 @@ func TestDurableStoreWasReset(t *testing.T) {
 	store.readonly = true
 	_ = v.Set("k", "value")
 	store.readonly = false
-	if err := store.Delete(sealKey); err != nil {
-		t.Fatal(err)
-	}
+	must(t, store.Delete(sealKey))
 	if _, err := open().Get("k"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Get = %v", err)
 	}

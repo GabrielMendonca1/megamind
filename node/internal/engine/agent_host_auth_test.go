@@ -17,9 +17,7 @@ import (
 func listenForHostTest(t *testing.T) (net.Listener, hostRecord) {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 	return ln, hostRecord{Token: strings.Repeat("1", 64), Port: ln.Addr().(*net.TCPAddr).Port, Agent: agentIdentity{PID: 42, Birth: time.Now()}}
 }
@@ -70,9 +68,7 @@ func TestSlowUnauthenticatedClientDoesNotBlockHost(t *testing.T) {
 	go func() { defer close(done); host.serve(observed, nil) }()
 	defer func() { _ = ln.Close(); <-done }()
 	slow, err := net.Dial("tcp4", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer slow.Close()
 	<-observed.accepted
 	probed := make(chan bool, 1)
@@ -119,22 +115,14 @@ func TestHostRejectsReplayedRequest(t *testing.T) {
 	client := randomHex(32)
 	exchange := func(makeRequest func(string) hostRequest) (hostReply, error) {
 		conn, err := net.Dial("tcp4", ln.Addr().String())
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		defer conn.Close()
 		_ = conn.SetDeadline(time.Now().Add(time.Second))
 		enc, dec := json.NewEncoder(conn), json.NewDecoder(conn)
-		if err := enc.Encode(client); err != nil {
-			t.Fatal(err)
-		}
+		must(t, enc.Encode(client))
 		var challenge hostChallenge
-		if err := dec.Decode(&challenge); err != nil {
-			t.Fatal(err)
-		}
-		if err := enc.Encode(makeRequest(challenge.Nonce)); err != nil {
-			t.Fatal(err)
-		}
+		must(t, dec.Decode(&challenge))
+		must(t, enc.Encode(makeRequest(challenge.Nonce)))
 		var reply hostReply
 		err = dec.Decode(&reply)
 		return reply, err
@@ -205,9 +193,7 @@ func verifyLegacyV3Stop(t *testing.T, slow bool) {
 	if ok, err := host.call(context.Background(), host.Agent); ok != !slow || err != nil {
 		t.Errorf("legacy host: got (%t, %v), want (%t, nil)", ok, err, !slow)
 	}
-	if err := <-legacy; err != nil {
-		t.Fatal(err)
-	}
+	must(t, <-legacy)
 }
 
 func TestHostCancelsAuthenticatedStopOnDisconnect(t *testing.T) {
@@ -252,23 +238,15 @@ func TestHostDoesNotStartExpiredAuthenticatedStop(t *testing.T) {
 	}()
 	defer func() { _ = ln.Close(); <-served }()
 	conn, err := net.Dial("tcp4", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(time.Second))
 	enc, dec := json.NewEncoder(conn), json.NewDecoder(conn)
 	client := stopNonce(time.Now().Add(-time.Second))
-	if err := enc.Encode(client); err != nil {
-		t.Fatal(err)
-	}
+	must(t, enc.Encode(client))
 	var challenge hostChallenge
-	if err := dec.Decode(&challenge); err != nil {
-		t.Fatal(err)
-	}
-	if err := enc.Encode(hostRequest{Stop: host.Agent, Proof: host.proof("request", client, challenge.Nonce, host.Agent, false)}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, dec.Decode(&challenge))
+	must(t, enc.Encode(hostRequest{Stop: host.Agent, Proof: host.proof("request", client, challenge.Nonce, host.Agent, false)}))
 	var reply hostReply
 	if err := dec.Decode(&reply); !errors.Is(err, io.EOF) {
 		t.Fatalf("expected host to close expired connection, reply=%+v error=%v", reply, err)

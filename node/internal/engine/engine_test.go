@@ -79,9 +79,7 @@ func newHarness(t *testing.T, site *fake.Server, account string) *harness {
 			}()
 			return nil
 		}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	h.e = e
 	return h
 }
@@ -147,9 +145,7 @@ func TestExchangeDeviceLabel(t *testing.T) {
 		opt.MachineName = func() string { return tc.name }
 		var err error
 		h.e, err = New(opt)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		h.login()
 		site.Lock(func() {
 			for _, d := range site.Devices {
@@ -173,12 +169,8 @@ func TestSyncRelabelsPreviouslyEnrolledDevice(t *testing.T) {
 	opt := h.e.opt
 	opt.Hostname = "Renamed workstation"
 	restarted, err := New(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := restarted.Sync(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
+	must(t, restarted.Sync(t.Context()))
 	if got := restarted.Companies()[0].DeviceID; got != previous || got == "" {
 		t.Fatalf("device was not reused: %q -> %q", previous, got)
 	}
@@ -252,9 +244,7 @@ func TestRefreshRotatesAndNeverReuses(t *testing.T) {
 	h.login()
 	first, _ := h.vault.Get(refreshKey(accA, site.URL))
 	for range 3 {
-		if err := h.e.Sync(context.Background()); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.Sync(context.Background()))
 	}
 	last, _ := h.vault.Get(refreshKey(accA, site.URL))
 	if first == last || last == "" {
@@ -317,9 +307,7 @@ func TestRejectedRefreshSignsOut(t *testing.T) {
 	site.Members[accA] = []string{"lumen"}
 	h := newHarness(t, site, accA)
 	h.login()
-	if err := h.vault.Set(refreshKey(accA, site.URL), "spent-or-unknown"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.vault.Set(refreshKey(accA, site.URL), "spent-or-unknown"))
 	err := h.e.Sync(context.Background())
 	if !errors.Is(err, ErrSignedOut) {
 		t.Fatalf("sync error %v", err)
@@ -414,9 +402,7 @@ func TestRemovalDeletesFilesAndRevokes(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	site.Lock(func() { site.Members[accA] = []string{"lumen"} })
-	if err := h.e.Sync(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Sync(context.Background()))
 	if h.companyFile(accA, "arca-test") != nil {
 		t.Fatal("removed company file kept")
 	}
@@ -436,9 +422,7 @@ func TestRemovalDeletesFilesAndRevokes(t *testing.T) {
 	}
 	// Last company gone: the Agent runs personal.
 	site.Lock(func() { site.Members[accA] = nil })
-	if err := h.e.Sync(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Sync(context.Background()))
 	if h.active() != `{"personal":true}` {
 		t.Fatalf("active.json = %s", h.active())
 	}
@@ -450,9 +434,7 @@ func TestLogoutKeepsRevocationPendingWithoutHubRoute(t *testing.T) {
 	site.SelfRevokeMissing = true
 	h := newHarness(t, site, accA)
 	h.login()
-	if err := h.e.Logout(context.Background(), ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(context.Background(), ""))
 	if h.active() != `{"signed_out":true}` || h.companyFile(accA, "lumen") != nil {
 		t.Fatal("logout left Agent files")
 	}
@@ -485,9 +467,7 @@ func TestLogoutDropsRevocationForUnknownBearer(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	site.Lock(func() { clear(site.Devices) })
-	if err := h.e.Logout(context.Background(), ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Logout(context.Background(), ""))
 	if st := h.e.Status(); st.PendingRevocations != 0 {
 		t.Fatalf("unknown bearer kept pending: %+v", st)
 	}
@@ -510,9 +490,7 @@ func TestPersonasAreIsolated(t *testing.T) {
 	if b.companyFile(accA, "lumen") != nil || a.companyFile(accB, "lumen") != nil {
 		t.Fatal("persona files leaked across roots")
 	}
-	if err := b.e.Logout(context.Background(), ""); err != nil {
-		t.Fatal(err)
-	}
+	must(t, b.e.Logout(context.Background(), ""))
 	if a.companyFile(accA, "lumen") == nil || a.active() != `{"account":"`+accA+`"}` {
 		t.Fatal("logout of one persona touched the other")
 	}
@@ -525,9 +503,7 @@ func TestMapProjectAndGate(t *testing.T) {
 	h.login()
 	dir := t.TempDir()
 	canonical, err := h.e.MapProject(accA, "lumen", "site", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if _, err := h.e.MapProject(accA, "arca-test", "web", dir); err == nil {
 		t.Fatal("folder of another company accepted")
 	}
@@ -633,9 +609,7 @@ func TestInboxOpenLaunchesHeadlessWithoutApp(t *testing.T) {
 	h.login()
 	dir := t.TempDir()
 	folder, err := h.e.MapProject(accA, "lumen", "site", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
 	eventually(t, "desktop hello", func() bool {
@@ -662,9 +636,7 @@ func TestInboxOpenLaunchesHeadlessWithoutApp(t *testing.T) {
 		}
 	})
 	cmd, err := site.Queue(accA, "lumen", inboxArgs("project:site"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	eventually(t, "command result", func() bool { return commandResult(site, cmd) != nil })
 	res := commandResult(site, cmd)
 	if res["ok"] != true || res["terminal_handle"] != "headless:test" {
@@ -709,9 +681,7 @@ func TestInboxOpenGoesToAppSubscriber(t *testing.T) {
 	if ev.ID != cmd.ID || ev.Env["MEGAMIND_SPAWN_COMMAND"] != cmd.ID || ev.Company != "lumen" || ev.Cwd == "" || ev.Env["MEGAMIND_COMPANY"] != "lumen" || ev.Env["MEGAMIND_ACCOUNT"] != accA || ev.Env["MEGAMIND_CONFIG"] != ev.ConfigPath {
 		t.Fatalf("event %+v", ev)
 	}
-	if err := h.e.AppResult(ev.ID, remote.Result{OK: true, Terminal: "pane-7"}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.AppResult(ev.ID, remote.Result{OK: true, Terminal: "pane-7"}))
 	eventually(t, "command result", func() bool { return commandResult(site, cmd) != nil })
 	if r := commandResult(site, cmd); r["ok"] != true || r["terminal_handle"] != "pane-7" {
 		t.Fatalf("result %v", r)
@@ -743,9 +713,7 @@ func TestRotateReplacesBearer(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	before, _ := h.vault.Get(deviceKey(accA, "lumen"))
-	if err := h.e.Rotate(context.Background(), "lumen"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.Rotate(context.Background(), "lumen"))
 	after, _ := h.vault.Get(deviceKey(accA, "lumen"))
 	token, _ := os.ReadFile(h.companyFile(accA, "lumen")["token_file"])
 	if after == before || string(token) != after+"\n" {
@@ -771,9 +739,7 @@ func TestLoginSyncReportsCausePerCompany(t *testing.T) {
 		return nil
 	}
 	_, done, err := h.e.StartLogin(context.Background(), "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	err = <-done
 	var inc *SyncIncompleteError
 	if !errors.As(err, &inc) {
@@ -802,9 +768,7 @@ func TestNoDefaultServer(t *testing.T) {
 	for _, ReleaseChannel = range []string{"", "testing", "production"} {
 		layout := paths.New(t.TempDir())
 		e, err := New(Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), Hostname: "fixture"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		if _, _, err := e.StartLogin(context.Background(), "", false); !errors.Is(err, ErrNoSite) || !strings.Contains(err.Error(), "mm login <server address>") || e.Status().Site != "" {
 			t.Fatalf("%q build without a server: %v, site %q", ReleaseChannel, err, e.Status().Site)
 		}
@@ -827,9 +791,7 @@ func TestSignedInStaysOnItsServer(t *testing.T) {
 	layout := paths.New(h.root)
 	for _, configured := range []string{"", "https://other.example"} {
 		e, err := New(Options{Layout: layout, Vault: h.vault, HTTP: site.Client(), Site: configured, Hostname: "test-host", Logf: t.Logf})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		if st := e.Status(); st.Site != site.URL || !st.SignedIn {
 			t.Fatalf("configured %q: %+v", configured, st)
 		}
@@ -839,5 +801,13 @@ func TestSignedInStaysOnItsServer(t *testing.T) {
 		if got := e.loginAddress(); got != site.URL {
 			t.Fatalf("configured %q: mm login without an address goes to %s", configured, got)
 		}
+	}
+}
+
+// must ends the test on an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
