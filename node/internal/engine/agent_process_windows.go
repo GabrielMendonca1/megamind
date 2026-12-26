@@ -19,6 +19,8 @@ const processQueryLimitedInformation = 0x1000
 
 func groupAgent(*exec.Cmd) {} // taskkill follows the Windows process tree.
 
+func killGroup(context.Context, int, time.Time) {} // Windows runs no teams.
+
 func lookupProcess(ctx context.Context, pid int) (processInfo, error) {
 	proc, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
 	if err == syscall.Errno(87) { // ERROR_INVALID_PARAMETER: no such PID

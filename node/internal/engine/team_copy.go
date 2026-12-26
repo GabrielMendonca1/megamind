@@ -376,7 +376,7 @@ func (e *Engine) teamLaunch(r *teamRun, prompt string) (Launch, error) {
 		return Launch{}, err
 	}
 	extension, settings := filepath.Join(r.Dir, "team_shell.ts"), filepath.Join(r.Dir, "shell.json")
-	raw, _ := json.Marshal(map[string]string{"mm": self, "policy": string(policy), "dir": r.Work})
+	raw, _ := json.Marshal(map[string]any{"mm": self, "policy": string(policy), "dir": r.Work, "groups": filepath.Join(r.Dir, "groups"), "budget": r.Budget})
 	for path, data := range map[string][]byte{extension: teamShellExtension, settings: raw} {
 		if err := fsx.WriteFile(path, data); err != nil {
 			return Launch{}, err

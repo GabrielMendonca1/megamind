@@ -16,7 +16,14 @@ func (s *Server) team(w http.ResponseWriter, r *http.Request, team engine.TeamSe
 	own := "/v1/sessions/" + team.Session
 	switch {
 	case path == "/mcp":
-		(&mcp.Team{Company: team.Company, Session: team.Session, Run: team.Run, Review: team.Kind == "review", Hub: s.E.MCPHub, Act: teamActs{s.E, team.Command}}).ServeHTTP(w, r)
+		// A run reserves its session id before the open succeeds. The routes below
+		// still answer as for anybody: after a restart of mm the 404 of a session
+		// that is not open yet makes its Agent open it again.
+		session := team.Session
+		if id, err := s.E.SessionIdentity(r.Context(), session); err != nil || id.Company != team.Company {
+			session = ""
+		}
+		(&mcp.Team{Company: team.Company, Session: session, Run: team.Run, Review: team.Kind == "review", Hub: s.E.MCPHub, Act: teamActs{s.E, team.Command}}).ServeHTTP(w, r)
 	case path == "/v1/status" && r.Method == http.MethodGet:
 		writeJSON(w, 200, map[string]any{"features": []string{engine.SessionResultsFeature}, "version": engine.Version})
 	case path == "/v1/sessions" && r.Method == http.MethodPost:

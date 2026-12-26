@@ -28,20 +28,21 @@ type TeamActs interface {
 
 func text(description string) object { return object{"type": "string", "description": description} }
 
-func teamTool(name, description string, required []string, props object) object {
+// validate expects arrays as JSON decodes them: []any, even for strings.
+func teamTool(name, description string, required []any, props object) object {
 	return object{"name": name, "description": description, "inputSchema": object{"type": "object", "properties": props, "required": required, "additionalProperties": false}}
 }
 
 var teamTools = []object{
-	teamTool("read_board", "The company board: open and taken tasks and the notes of others. With post, that post and its whole thread.", []string{}, object{
+	teamTool("read_board", "The company board: open and taken tasks and the notes of others. With post, that post and its whole thread.", []any{}, object{
 		"post": text("id of a post or task"), "project": text("project id: only its posts")}),
-	teamTool("reply_request", "Finish your task with status done or failed and the result. Or cancel a task you gave: its id with status cancelled.", []string{"id", "status"}, object{
-		"id": text("the id your instructions name, or a task you gave"), "status": object{"type": "string", "enum": []string{"done", "failed", "cancelled"}}, "result": text("the report, at most 6 KB")}),
-	teamTool("send_message", "Write a note for the company on the board, or with reply_to an entry in the thread of a post.", []string{"body"}, object{
+	teamTool("reply_request", "Finish your task with status done or failed and the result. Or cancel a task you gave: its id with status cancelled.", []any{"id", "status"}, object{
+		"id": text("the id your instructions name, or a task you gave"), "status": object{"type": "string", "enum": []any{"done", "failed", "cancelled"}}, "result": text("the report, at most 6 KB")}),
+	teamTool("send_message", "Write a note for the company on the board, or with reply_to an entry in the thread of a post.", []any{"body"}, object{
 		"body": text("what others should know, in plain words"), "reply_to": text("id of a post")}),
-	teamTool("delegate_task", "Give a task to another team. Then end your turn: you are woken with the result.", []string{"to", "title", "body"}, object{
+	teamTool("delegate_task", "Give a task to another team. Then end your turn: you are woken with the result.", []any{"to", "title", "body"}, object{
 		"to": text("@name of the team"), "title": text("the outcome in a few words"), "body": text("what must be true at the end, and everything the team needs to know: it has not read your task")}),
-	teamTool("request_approval", "Ask a person to approve something you may not do: merge, deploy, publish, write to anyone outside. The command runs once, as you wrote it, in a fresh checkout of your last commit, with the person's logins. Then end your turn: you are woken with its output.", []string{"title", "why", "command"}, object{
+	teamTool("request_approval", "Ask a person to approve something you may not do: merge, deploy, publish, write to anyone outside. The command runs once, as you wrote it, in a fresh checkout of your last commit, with the person's logins. Then end your turn: you are woken with its output.", []any{"title", "why", "command"}, object{
 		"title": text("what it does, in a few plain words"), "why": text("why it is right to do now, what it changes for people and how to undo it"), "command": text("the exact shell command")}),
 }
 
@@ -105,12 +106,12 @@ func (t *Team) dispatch(r *http.Request, req request) Reply {
 }
 
 func (t *Team) call(r *http.Request, p CallParams) Reply {
+	if t.Session == "" {
+		return toolError("session_unbound", "Open the team's session before using its tools.", nil)
+	}
 	i := slices.IndexFunc(t.offered(), func(d object) bool { return d["name"] == p.Name })
 	if i < 0 {
 		return toolError("not_available", "A team's session does not have "+p.Name+".", nil)
-	}
-	if p.Arguments == nil {
-		p.Arguments = map[string]json.RawMessage{}
 	}
 	if bad := validate(asObject(t.offered()[i]["inputSchema"]), p.Arguments); bad.Result != nil {
 		return bad
@@ -147,14 +148,18 @@ func (t *Team) call(r *http.Request, p CallParams) Reply {
 		out["next"] = "End your turn now. You are woken when a person decided and the command ran."
 		return toolResult(string(raw(out)))
 	}
-	if in("status") == "cancelled" && in("id") != t.Run && !t.Review {
-		return hub(p.Name, object{"id": in("id"), "status": "cancelled"})
+	id, status := in("id"), in("status")
+	if status == "cancelled" {
+		if t.Review || id == t.Run {
+			return invalid("status", "You can only cancel a task you gave.", "done or failed", "Report the result of your own task.")
+		}
+		return hub(p.Name, object{"id": id, "status": status})
 	}
-	if in("id") != t.Run {
+	if id != t.Run {
 		return invalid("id", "This is not your task.", t.Run, "Use the id your instructions name.")
 	}
-	if code, message := t.Act.Report(r, in("status"), in("result")); code != "" {
+	if code, message := t.Act.Report(r, status, in("result")); code != "" {
 		return toolError(code, message, nil)
 	}
-	return toolResult(string(raw(object{"id": t.Run, "state": in("status"), "next": "Your report is taken. End your turn: this session closes now."})))
+	return toolResult(string(raw(object{"id": t.Run, "state": status, "next": "Your report is taken. End your turn: this session closes now."})))
 }

@@ -56,8 +56,9 @@ func profileArgs(p Policy, selectors ...string) []string {
 	b.WriteString(base)
 	if p.Web {
 		// getaddrinfo talks to this root-owned socket even for public DNS.
-		// No general /var/run or Mach lookup grant is needed.
+		// Go checks certificates through trustd, system curl and Python through TrustEvaluationAgent.
 		b.WriteString(`(allow network-outbound (remote ip) (literal "/private/var/run/mDNSResponder"))
+(allow mach-lookup (global-name "com.apple.trustd.agent") (global-name "com.apple.TrustEvaluationAgent"))
 `)
 	} else {
 		// Seatbelt's localhost includes the Mac's own addresses on lo0.

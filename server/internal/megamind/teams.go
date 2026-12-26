@@ -255,11 +255,11 @@ func teamDayStart(t *team, now time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, zone)
 }
 
-// teamSpent is what the team's runs of today cost, as mm measured it. It is
-// asked only when the team has no live run, so every cost is known.
+// teamSpent is what the team's runs of today cost, as mm measured it. One that
+// began yesterday and ended today counts whole on both days. It is asked only when the team has no live run, so every cost is known.
 func teamSpent(app core.App, t *team, now time.Time) (usd float64, err error) {
 	err = app.DB().NewQuery(`SELECT COALESCE(sum(COALESCE(json_extract(data, '$.cost'), 0)), 0) FROM items
- WHERE kind = 'ask' AND client_id LIKE 'open:%' AND json_extract(data, '$.team') = {:t} AND created >= {:day}`).
+ WHERE kind = 'ask' AND client_id LIKE 'open:%' AND json_extract(data, '$.team') = {:t} AND updated >= {:day}`).
 		Bind(dbx.Params{"t": t.Name, "day": omniDate(teamDayStart(t, now))}).Row(&usd)
 	return usd, err
 }
@@ -281,8 +281,11 @@ func teamDue(t *team, now time.Time) (time.Time, bool) {
 	if old := now.Add(-teamCatchUp); fired.Before(old) {
 		fired = old
 	}
+	// By the clock on the wall: the hour that comes twice when clocks go back
+	// does not fire twice.
+	wall := func(at time.Time) string { return at.In(zone).Format("2006-01-02 15:04") }
 	for at := now.Truncate(time.Minute); at.After(fired); at = at.Add(-time.Minute) {
-		if s.IsDue(cron.NewMoment(at.In(zone))) {
+		if wall(at) > wall(fired) && s.IsDue(cron.NewMoment(at.In(zone))) {
 			return at, true
 		}
 	}
@@ -296,45 +299,45 @@ func teamsSchedule(tx core.App, now time.Time) error {
 		return err
 	}
 	for _, t := range teams {
-		if !t.Enabled || t.Schedule == "" {
-			continue
+		if at, due := teamDue(&t, now); due && t.Enabled && t.Schedule != "" {
+			teamAlone(tx, t.Name, func() error { return teamFire(tx, &t, at, now) })
 		}
-		at, due := teamDue(&t, now)
-		if !due {
-			continue
-		}
-		if _, err := tx.DB().NewQuery("UPDATE teams SET fired_at = {:now} WHERE name = {:n}").Bind(dbx.Params{"now": omniDate(now), "n": t.Name}).Execute(); err != nil {
-			return err
-		}
-		tasks, err := teamTasks(tx, t.Name)
-		if err != nil {
-			return err
-		}
-		waiting := false
-		for _, task := range tasks {
-			waiting = waiting || itemDataBool(task, "scheduled")
-		}
-		if waiting {
-			continue // the last one is not done: another would say the same
-		}
-		r, err := itemNew(tx, itemAsk)
-		if err != nil {
-			return err
-		}
-		r.Set("place", boardPlace)
-		r.Set("project", t.Project)
-		r.Set("title", omniMCPTitle(t.ScheduleText))
-		r.Set("body", t.ScheduleText)
-		r.Set("state", stateOpen)
-		r.Set("updated", now)
-		r.Set("expires_at", now.Add(boardTaskLife))
-		r.Set("client_id", fmt.Sprintf("schedule:%s:%d", t.Name, at.Unix()))
-		itemSetData(r, "team", t.Name, "scheduled", true)
-		if err := tx.Save(r); err != nil {
-			return err
-		}
-		boardMoved(tx, r, "")
 	}
+	return nil
+}
+
+func teamFire(tx core.App, t *team, at, now time.Time) error {
+	if _, err := tx.DB().NewQuery("UPDATE teams SET fired_at = {:now} WHERE name = {:n}").Bind(dbx.Params{"now": omniDate(now), "n": t.Name}).Execute(); err != nil {
+		return err
+	}
+	tasks, err := teamTasks(tx, t.Name)
+	if err != nil {
+		return err
+	}
+	waiting := false
+	for _, task := range tasks {
+		waiting = waiting || itemDataBool(task, "scheduled")
+	}
+	if waiting {
+		return nil // the last one is not done: another would say the same
+	}
+	r, err := itemNew(tx, itemAsk)
+	if err != nil {
+		return err
+	}
+	r.Set("place", boardPlace)
+	r.Set("project", t.Project)
+	r.Set("title", omniMCPTitle(t.ScheduleText))
+	r.Set("body", t.ScheduleText)
+	r.Set("state", stateOpen)
+	r.Set("updated", now)
+	r.Set("expires_at", now.Add(boardTaskLife))
+	r.Set("client_id", fmt.Sprintf("schedule:%s:%d", t.Name, at.Unix()))
+	itemSetData(r, "team", t.Name, "scheduled", true)
+	if err := tx.Save(r); err != nil {
+		return err
+	}
+	boardMoved(tx, r, "")
 	return nil
 }
 
@@ -351,9 +354,7 @@ func teamsMinute(app core.App, now time.Time) error {
 		if err := teamsSchedule(tx, now); err != nil {
 			return err
 		}
-		if err := approvalsSweep(tx, now); err != nil {
-			return err
-		}
+		teamAlone(tx, "approvals", func() error { return approvalsSweep(tx, now) })
 		return teamsStep(tx, now)
 	})
 }

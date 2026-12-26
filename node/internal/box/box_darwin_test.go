@@ -25,20 +25,54 @@ func TestLocalhost(t *testing.T) {
 	}
 }
 
+func TestWebHTTPS(t *testing.T) {
+	f := setup(t)
+	const url = "https://example.com/"
+	curl := []string{"/usr/bin/curl", "-q", "-sSI", "--max-time", "10", url}
+	cmd := exec.Command(curl[0], curl[1:]...)
+	cmd.Env = environment()
+	if err := cmd.Run(); err != nil {
+		t.Skip("HTTPS unavailable outside box:", err)
+	}
+	f.p.Web = true
+	f.ok(t, curl...)
+	f.ok(t, f.self, "probe", "https", url)
+}
+
 func TestMacServices(t *testing.T) {
 	f := setup(t)
-	for _, argv := range [][]string{
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := [][]string{
 		{"/usr/bin/osascript", "-e", `tell application "Terminal" to do script "true"`},
 		{"/usr/bin/open", f.work},
-		{"/usr/bin/security", "find-generic-password", "-s", "box.nonexistent.test"},
 		{"/usr/bin/security", "list-keychains"},
+		{"/bin/sh", "-c", `: < "$1"`, "sh", filepath.Join(home, "Library/Keychains/login.keychain-db")},
+		{"/bin/sh", "-c", `: < "$1"`, "sh", filepath.Join(home, "Library/Keychains/login.keychain")},
 		{"/usr/bin/pbpaste"},
 		{"/usr/bin/crontab", "-l"},
 		{"/usr/bin/at", "-l"},
 		{"/usr/bin/sudo", "-V"},
 		{"/bin/ps", "-p", strconv.Itoa(os.Getpid())},
-	} {
-		f.blocked(t, argv...)
+	}
+	t.Setenv("LC_ALL", "C")
+	for _, web := range []bool{false, true} {
+		f.p.Web = web
+		for _, argv := range blocked {
+			f.blocked(t, argv...)
+		}
+		// A missing password would also give a nonzero exit status.
+		for _, argv := range [][]string{
+			{"/usr/bin/security", "find-generic-password", "-s", "box.nonexistent.test"},
+			{"/usr/bin/security", "find-internet-password", "-s", "box.invalid"},
+		} {
+			out, err := f.command(t, argv...).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), "Operation not permitted") {
+				t.Errorf("web=%t: expected denial of %q, got %v", web, argv, err)
+			}
+		}
 	}
 }
 
@@ -82,6 +116,7 @@ func TestLaunchd(t *testing.T) {
 
 func TestDeveloperTools(t *testing.T) {
 	f := setup(t)
+	t.Setenv("DEVELOPER_DIR", f.outside)
 	f.ok(t, "/usr/bin/xcrun", "-f", "clang")
 	f.ok(t, "/usr/bin/clang", "--version")
 }

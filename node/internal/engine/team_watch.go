@@ -163,7 +163,7 @@ func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 	err := e.tellTeamRun(ctx, r, remote.TeamRunReport{State: "working", Cost: r.watch.cost.usd, Model: r.watch.cost.model})
 	if teamRunRefused(err) {
 		// Stopped, cancelled or given up there. mm ends it and has nothing to say.
-		if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
+		if e.stopTeamRun(ctx, host, r) != nil {
 			return // the next look tries again
 		}
 		e.giveUpTeamRun(r)
@@ -178,7 +178,7 @@ func teamRunRefused(err error) bool {
 
 // settleTeamRun closes the session, then measures what it leaves.
 func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
-	if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
+	if e.stopTeamRun(ctx, host, r) != nil {
 		return
 	}
 	e.teamGone(ctx, r.Session)

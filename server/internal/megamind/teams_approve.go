@@ -202,7 +202,7 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	cmd.Set("actor", user.Id)
 	cmd.Set("device", t.Device)
 	cmd.Set("kind", "open")
-	cmd.Set("args", map[string]any{"team_act": map[string]any{"id": r.Id, "team": t.Name, "project": r.GetString("project"), "commit": commit, "command": command, "digest": digest}})
+	cmd.Set("args", map[string]any{"team_act": map[string]any{"id": r.Id, "team": t.Name, "project": r.GetString("project"), "commit": commit, "branch": itemDataString(r, "branch"), "command": command, "digest": digest}})
 	cmd.Set("status", "queued")
 	cmd.Set("created", now)
 	cmd.Set("available_at", now)

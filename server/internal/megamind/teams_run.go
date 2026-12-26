@@ -2,6 +2,8 @@ package megamind
 
 import (
 	"cmp"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -30,6 +32,7 @@ const (
 	teamChildrenMax = 20   // open tasks one task may wait for
 	teamMinUSD      = 0.05 // less than this buys no useful session
 	teamPromptMax   = 14 << 10
+	teamArgsMax     = 32<<10 - 256    // the field takes 32 KB of JSON
 	teamClosing     = 2 * time.Minute // for mm to close a cancelled run and say its cost
 	teamResultMax   = 8 << 10         // as any answer
 )
@@ -102,11 +105,25 @@ func teamsStep(tx core.App, now time.Time) error {
 		return err
 	}
 	for i := range teams {
-		if err := teamStep(tx, &teams[i], now); err != nil {
-			return err
-		}
+		teamAlone(tx, teams[i].Name, func() error { return teamStep(tx, &teams[i], now) })
 	}
 	return nil
+}
+
+// teamAlone undoes and logs what fails for one team, so that it holds back
+// neither the other teams nor whatever woke them.
+func teamAlone(tx core.App, name string, do func() error) {
+	exec := func(q string) error { _, err := tx.DB().NewQuery(q).Execute(); return err }
+	err := exec("SAVEPOINT megamind_team")
+	if err == nil {
+		if err = do(); err != nil {
+			err = errors.Join(err, exec("ROLLBACK TO megamind_team"))
+		}
+		err = errors.Join(err, exec("RELEASE megamind_team"))
+	}
+	if err != nil {
+		tx.Logger().Warn("megamind team failed", "team", name, "error", err)
+	}
 }
 
 func teamsStepped(tx core.App, now time.Time) *omniFailure {
@@ -171,7 +188,7 @@ func teamStep(tx core.App, t *team, now time.Time) error {
 // teamLaunch queues the command and its run, in one transaction.
 func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.Time) error {
 	kind, model := runWork, t.Model
-	if itemDataBool(task, "review") {
+	if itemDataBool(task, "review") && !itemDataBool(task, "nudged") { // what somebody wrote since is work first
 		if kind, model = runReview, t.Reviewer; model == "" {
 			// The reviewer was turned off meanwhile: the report stands as it is.
 			return teamEnd(tx, task, "", stateDone, teamResult(tx, task, ""), now)
@@ -192,11 +209,36 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	cmd.Set("created", now)
 	cmd.Set("available_at", now)
 	cmd.Set("expires_at", now.Add(10*time.Minute))
-	if err := tx.Save(cmd); err != nil {
-		return err
-	}
+	cmd.Id = core.GenerateDefaultRandomId()
 	r, err := itemNew(tx, itemAsk)
 	if err != nil {
+		return err
+	}
+	r.Id = core.GenerateDefaultRandomId()
+	args := map[string]any{"run": kind, "team": t.Name, "task": task.Id, "project": t.Project, "model": model, "web": t.Web, "commit": itemDataString(task, "commit")}
+	if t.LimitUSD > 0 {
+		args["budget_usd"] = left
+	}
+	if kind == runWork {
+		args["memory"] = t.Memory
+	}
+	prompt := ""
+	for room := teamPromptMax; ; room = room * 3 / 4 {
+		if prompt, err = teamPrompt(tx, t, task, kind, r.Id, left, room); err != nil {
+			return err
+		}
+		args["prompt"] = prompt
+		if raw, err := json.Marshal(map[string]any{"team_run": args}); err != nil {
+			return err
+		} else if len(raw) <= teamArgsMax {
+			break
+		}
+		if room < 1<<10 { // only a job or a memory full of characters that JSON writes six times longer
+			return teamEnd(tx, task, "", stateFailed, "The job and the memory of @"+t.Name+" are too long to give to a session. An owner can shorten them on the Teams page.", now)
+		}
+	}
+	cmd.Set("args", map[string]any{"team_run": args})
+	if err := tx.Save(cmd); err != nil {
 		return err
 	}
 	r.Set("from_person", t.Owner)
@@ -208,13 +250,6 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	r.Set("expires_at", now.Add(sessionTaskHold))
 	r.Set("updated", now)
 	itemSetData(r, "team", t.Name, "task", task.Id, "run", kind, "model", model, "memory_was", t.Memory)
-	if err := tx.Save(r); err != nil {
-		return err
-	}
-	prompt, err := teamPrompt(tx, t, task, kind, r.Id, left)
-	if err != nil {
-		return err
-	}
 	r.Set("body", prompt)
 	if err := tx.Save(r); err != nil {
 		return err
@@ -222,21 +257,10 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	if err := receiptRead(tx, r.Id, t.Owner, "", now); err != nil { // the command delivers it
 		return err
 	}
-	args := map[string]any{"run": kind, "team": t.Name, "task": task.Id, "project": t.Project, "model": model, "web": t.Web, "prompt": prompt, "commit": itemDataString(task, "commit")}
-	if t.LimitUSD > 0 {
-		args["budget_usd"] = left
-	}
-	if kind == runWork {
-		args["memory"] = t.Memory
-	}
-	cmd.Set("args", map[string]any{"team_run": args})
-	if err := tx.Save(cmd); err != nil {
-		return err
-	}
 	was := boardState(task)
 	task.Set("state", stateInProgress)
 	task.Set("updated", now)
-	itemSetData(task, "runs", runs+1, "nudged", nil, "next_at", nil, "taken_by", t.Owner, "taken_name", "@"+t.Name, "taken_label", "@"+t.Name)
+	itemSetData(task, "runs", runs+1, "nudged", nil, "review", kind == runReview, "next_at", nil, "taken_by", t.Owner, "taken_name", "@"+t.Name, "taken_label", "@"+t.Name)
 	if err := tx.Save(task); err != nil {
 		return err
 	}
@@ -257,7 +281,9 @@ const reviewRules = `You review work another model did. Take it as wrong until y
 Check: it does what the task asked, all of it; the proof holds when you run it yourself; no test, check or limit became weaker to get there; nothing in the report is untrue or left out; someone who did not follow the work understands the report.
 Finish with reply_request, id %s. status done: it holds, and the result says in two or three sentences what you ran and saw. status failed: it does not hold, and the result lists what is wrong and how you know.`
 
-func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left float64) (string, error) {
+// teamPrompt fits what grows with the work (the task, the report and the thread)
+// into room. mm puts the memory before it, from the same command.
+func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left float64, room int) (string, error) {
 	var b strings.Builder
 	section := func(name, text string) {
 		if text = strings.TrimSpace(text); text != "" {
@@ -269,15 +295,31 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 		from = "@" + by
 	}
 	about := fmt.Sprintf("From %s: %s\n\n%s", from, task.GetString("title"), task.GetString("body"))
+	about = omniV8Trunc(about, min(6000, room/2))
+	soFar, err := teamSoFar(app, task)
+	if err != nil {
+		return "", err
+	}
+	// The newest is at the end: the cut takes the oldest.
+	thread := func() string {
+		if room := max(room-b.Len(), 500); len(soFar) > room {
+			start := len(soFar) - room
+			for !utf8.RuneStart(soFar[start]) {
+				start++
+			}
+			soFar = "[older entries: read_board with post " + task.Id + "]\n" + soFar[start:]
+		}
+		return soFar
+	}
 	if kind == runReview {
 		fmt.Fprintf(&b, reviewRules+"\n\n", run)
-		section("task", omniV8Trunc(about, 6000))
-		section("report", itemDataString(task, "report"))
+		section("task", about)
+		section("report", omniV8Trunc(itemDataString(task, "report"), max(room/2, 500)))
+		section("thread", thread()) // what people wrote since is part of the task
 		return b.String(), nil
 	}
 	fmt.Fprintf(&b, "You are the team @%s of %s. A message woke you.\n\n", t.Name, Name(app))
 	section("job", t.Job)
-	section("memory", cmp.Or(t.Memory, "Empty: this is your first task."))
 	owner, err := boardPrivateOwner(app, t.Project)
 	if err != nil {
 		return "", err
@@ -290,25 +332,13 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	if err != nil {
 		return "", err
 	}
-	section("teams", strings.Join(others, "\n"))
+	section("teams", omniV8Trunc(strings.Join(others, "\n"), 3000))
 	section("rules", fmt.Sprintf(teamRules, run))
-	section("task", omniV8Trunc(about, 6000))
-	soFar, err := teamSoFar(app, task)
-	if err != nil {
-		return "", err
-	}
+	section("task", about)
 	if t.LimitUSD > 0 {
 		soFar += fmt.Sprintf("\nYou may spend $%.2f more today; Megamind closes the session there.", left)
 	}
-	// The newest is at the end: the cut takes the oldest.
-	if room := teamPromptMax - b.Len(); len(soFar) > room && room > 0 {
-		start := len(soFar) - room
-		for !utf8.RuneStart(soFar[start]) {
-			start++
-		}
-		soFar = "[older entries: read_board with post " + task.Id + "]\n" + soFar[start:]
-	}
-	section("so_far", soFar)
+	section("so_far", thread())
 	return b.String(), nil
 }
 
@@ -534,8 +564,16 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 	}
 	asked := slices.ContainsFunc(children, func(c *core.Record) bool { return itemDataString(c, "run_id") == r.Id })
 	switch {
+	case reported && itemDataBool(task, "nudged"):
+		// Neither this session nor the review saw what somebody wrote meanwhile.
+		report := text
+		if kind == runReview {
+			report = itemDataString(task, "report")
+		}
+		itemSetData(task, "tries", nil, "waits", nil, "findings", nil, "last",
+			"Somebody wrote in the thread after it began, so its report is not used yet. Read what they wrote, do what it changes, and report on all of it. The report was: "+omniV8Trunc(report, 1500))
 	case reported:
-		itemSetData(task, "tries", nil, "last", nil, "findings", nil)
+		itemSetData(task, "tries", nil, "waits", nil, "last", nil, "findings", nil)
 		done := r.GetString("state") == stateDone
 		switch {
 		case kind == runWork && !done:
@@ -572,14 +610,26 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			return err
 		}
 	case by == endedTurn && asked && kind == runWork:
-		itemSetData(task, "tries", nil, "last", nil) // it waits for what it asked for
+		itemSetData(task, "tries", nil, "waits", nil, "last", nil) // it waits for what it asked for
 	default:
 		tries := omniArgInt(itemData(task), "tries", 0) + 1
 		last := teamEndedWords(by)
 		if text != "" {
 			last += " It said last: " + omniV8Trunc(text, 1500)
 		}
-		itemSetData(task, "tries", tries, "last", last)
+		itemSetData(task, "last", last)
+		if by == endedError {
+			// No fault of the work: a model that is away, or a login that is used up.
+			waits := omniArgInt(itemData(task), "waits", 0) + 1
+			itemSetData(task, "waits", waits, "next_at", omniDate(now.Add(min(time.Minute<<min(waits, 6), time.Hour))))
+			if waits == teamTriesMax {
+				if err := boardSystem(tx, task, fmt.Sprintf("The AI model of @%s (%s) answers with errors. Megamind keeps trying, at most once an hour. An owner may check the model and its login on that computer.", t.Name, itemDataString(r, "model")), now); err != nil {
+					return err
+				}
+			}
+			break
+		}
+		itemSetData(task, "tries", tries)
 		if tries >= teamTriesMax {
 			return teamEnd(tx, task, session, stateFailed, fmt.Sprintf("@%s stopped %d times without finishing this. %s", t.Name, tries, last), now)
 		}
@@ -795,7 +845,10 @@ func teamGive(tx core.App, r *core.Record, name string, who boardAuthor) *omniFa
 		return omniLookupMiss(tx, "team", name)
 	}
 	if run == nil {
-		return nil
+		return nil // to a team that is off it waits: boardSubmit says so
+	}
+	if !t.Enabled {
+		return &omniFailure{Code: "conflict", Message: "@" + name + " is off, so nobody would answer. Do it here, or report that an owner must turn it on."}
 	}
 	if teamOf(run) == name {
 		return omniFailHint("invalid_request", "This is your own address. Do it in this session.")

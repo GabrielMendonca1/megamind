@@ -1,11 +1,13 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,6 +31,15 @@ import (
 
 // TeamsFeature tells the server that this computer runs teams.
 const TeamsFeature = "teams_v1"
+
+// sessionFeatures are what this computer can do with an open command.
+func sessionFeatures() []string {
+	features := []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature}
+	if _, err := agentExtension("mm.ts"); err == nil && box.Supported() == nil {
+		features = append(features, TeamsFeature)
+	}
+	return features
+}
 
 const (
 	teamRunMax     = 6 * time.Hour
@@ -154,6 +165,23 @@ func (h *Headless) StopCommand(ctx context.Context, command string) error {
 			err = ErrNotLaunched
 		}
 		return err
+	}
+	return nil
+}
+
+// stopTeamRun ends the Agent of r and what its shell left in the background,
+// each in a process group of its own (team_shell.ts).
+func (e *Engine) stopTeamRun(ctx context.Context, host teamHost, r *teamRun) error {
+	if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
+		return err
+	}
+	raw, _ := os.ReadFile(filepath.Join(r.Dir, "groups"))
+	for line := range strings.Lines(string(raw)) {
+		var group int
+		var began int64
+		if n, _ := fmt.Sscan(line, &group, &began); n == 2 && group > 1 {
+			killGroup(ctx, group, time.UnixMilli(began))
+		}
 	}
 	return nil
 }
@@ -310,7 +338,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 	// The server gives a team one run at a time. One that is still here is one it
 	// gave up: it ends before the next begins, so nothing runs twice.
 	for _, o := range old {
-		if err := host.StopCommand(ctx, o.Command); err != nil && host.Alive(ctx, o.Command) {
+		if err := e.stopTeamRun(ctx, host, o); err != nil {
 			e.logf("mm: team @%s: its last session does not end: %v", args.Team, err)
 			return fail("last_session_still_runs")
 		}
@@ -319,7 +347,11 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 	if code := e.prepareTeamRun(ctx, run, args.Prompt); code != "" {
 		return fail(code)
 	}
-	launch, err := e.teamLaunch(run, args.Prompt)
+	prompt := args.Prompt
+	if run.Kind == "work" {
+		prompt = "<memory>\n" + cmp.Or(strings.TrimSpace(run.Memory), "Empty: this is your first task.") + "\n</memory>\n\n" + prompt
+	}
+	launch, err := e.teamLaunch(run, prompt)
 	if err != nil {
 		e.logf("mm: team @%s: %v", args.Team, err)
 		return fail("agent_not_installed")
@@ -344,7 +376,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 	e.teams.mu.Unlock()
 	if err != nil {
 		e.logf("mm: team @%s: %v", args.Team, err)
-		_ = host.StopCommand(context.WithoutCancel(ctx), run.Command)
+		_ = e.stopTeamRun(context.WithoutCancel(ctx), host, run)
 		e.dropTeamRun(run)
 		return fail("execution_failed")
 	}
@@ -561,7 +593,7 @@ func (e *Engine) TeamsStop(ctx context.Context) (sessions int, failed map[string
 		if host == nil {
 			continue
 		}
-		if err := host.StopCommand(ctx, r.Command); err != nil && host.Alive(ctx, r.Command) {
+		if err := e.stopTeamRun(ctx, host, r); err != nil {
 			failed["@"+r.Team] = err.Error()
 			continue
 		}

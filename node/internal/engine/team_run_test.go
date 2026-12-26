@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -685,4 +686,26 @@ func TestTeamRunGivenUpDuringSweep(t *testing.T) {
 	wg.Go(func() { c.e.sweepTeams(context.Background()) })
 	wg.Go(func() { c.e.giveUpTeamRun(r) })
 	wg.Wait()
+}
+
+// The session gets the memory once, before the rest.
+func TestTeamPromptHasTheMemory(t *testing.T) {
+	c := newTeamFix(t)
+	c.begin("command1", nil)
+	l := c.hosts.launches[len(c.hosts.launches)-1]
+	if !strings.HasPrefix(l.Input, "<memory>\nremember\n</memory>\n\n") || !strings.HasSuffix(l.Input, "Fix it") {
+		t.Fatalf("%q", l.Input)
+	}
+}
+
+// Only a computer with the Agent and a box says that it runs teams.
+func TestTeamsFeatureNeedsTheAgent(t *testing.T) {
+	newTeamFix(t)
+	if !slices.Contains(sessionFeatures(), TeamsFeature) {
+		t.Fatal("this computer runs teams")
+	}
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	if slices.Contains(sessionFeatures(), TeamsFeature) {
+		t.Fatal("teams without an Agent")
+	}
 }

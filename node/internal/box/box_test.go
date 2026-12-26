@@ -49,6 +49,13 @@ func probeCommand(args []string) error {
 		defer res.Body.Close()
 		_, err = io.Copy(os.Stdout, res.Body)
 		return err
+	case "https":
+		client := http.Client{Timeout: 10 * time.Second}
+		res, err := client.Head(args[1])
+		if err != nil {
+			return err
+		}
+		return res.Body.Close()
 	case "tcp", "unix":
 		c, err := net.DialTimeout(args[0], args[1], 3*time.Second)
 		if err != nil {

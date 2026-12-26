@@ -309,6 +309,9 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 	}
 	boardMoved(tx, r, "")
 	if in.team != "" {
+		if t, err := teamFind(tx, in.team); err != nil || !t.Enabled && boardSystem(tx, r, "@"+in.team+" is off. It starts on this when an owner turns it on.", now) != nil {
+			return nil, nil, false, omniFail("upstream_unavailable")
+		}
 		return r, r, false, teamsStepped(tx, now)
 	}
 	if in.Ask {

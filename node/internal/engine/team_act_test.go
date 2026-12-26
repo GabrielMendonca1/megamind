@@ -78,9 +78,12 @@ func (c *actCase) serve(w http.ResponseWriter, req *http.Request) {
 	}
 	status := c.resultStatus.Load()
 	if body["state"] == "started" {
-		status = c.startStatus.Load()
+		status = c.startStatus.Swap(http.StatusConflict) // already claimed on retry
 	}
 	c.posts <- body
+	if status == -1 {
+		panic(http.ErrAbortHandler) // lose the reply
+	}
 	if status == 0 {
 		status = http.StatusNoContent
 	}
@@ -135,8 +138,9 @@ func (c *actCase) notRun() {
 	}
 }
 
-func TestTeamActApprovedCommit(t *testing.T) {
-	c := newActCase(t)
+func (c *actCase) project(initArgs ...string) (string, func(...string) string) {
+	t := c.t
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	repo, err := c.e.MapProject(accA, "lumen", "web", t.TempDir())
@@ -151,15 +155,21 @@ func TestTeamActApprovedCommit(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
+	git(append([]string{"init", "-b", "main"}, initArgs...)...)
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.com")
+	return repo, git
+}
+
+func TestTeamActApprovedCommit(t *testing.T) {
+	c := newActCase(t)
+	repo, git := c.project("--object-format=sha256")
 	write := func(name, data string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(data), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	git("init", "-b", "main")
-	git("config", "user.name", "Test")
-	git("config", "user.email", "test@example.com")
 	write("file", "approved")
 	write(".gitattributes", "file filter=surprise\n")
 	git("add", ".")
@@ -168,7 +178,9 @@ func TestTeamActApprovedCommit(t *testing.T) {
 	write("file", "later")
 	git("commit", "-am", "later")
 	write("file", "uncommitted")
+	write(".git/shallow", commit+"\n")
 	write(".git/hooks/post-checkout", "#!/bin/sh\ntouch '"+c.marker+"'\n")
+	git("config", "core.worktree", repo)
 	git("config", "filter.surprise.smudge", "touch '"+c.marker+"'; cat")
 	git("config", "filter.surprise.clean", "touch '"+c.marker+"'; cat")
 	// An unrelated missing worktree must not be pruned during cleanup.
@@ -179,7 +191,8 @@ func TestTeamActApprovedCommit(t *testing.T) {
 	}
 	before := git("worktree", "list", "--porcelain")
 	t.Setenv("GIT_DIR", "not-a-repo")
-	c.start(approvedAct("web", commit, `git rev-parse HEAD; git symbolic-ref -q HEAD && exit 1; cat file; echo changed > file`), "")
+	c.start(approvedAct("web", commit, `test "$(git rev-parse --is-shallow-repository)" = true || exit 1
+		git rev-parse HEAD; git symbolic-ref -q HEAD && exit 1; cat file; echo changed > file`), "")
 	c.post("started")
 	body := c.post("done")
 	if body["exit"] != float64(0) || body["output"] != commit+"\napproved" {
@@ -197,15 +210,107 @@ func TestTeamActApprovedCommit(t *testing.T) {
 	c.notRun() // neither the hook nor the filter
 }
 
+func TestTeamActPush(t *testing.T) {
+	const branch = "team/lead/task1"
+	for _, tc := range []struct {
+		src string
+		ok  bool
+	}{
+		{branch, true}, {"refs/heads/" + branch, true}, {"HEAD", true},
+		{"origin/" + branch, false}, {"team/other/task2", false}, {"team/other/tag", false},
+	} {
+		t.Run(tc.src, func(t *testing.T) {
+			c := newActCase(t)
+			repo, git := c.project()
+			origin := t.TempDir()
+			git("init", "--bare", "-b", "main", origin)
+			git("remote", "add", "origin", origin)
+			git("commit", "--allow-empty", "-m", "base")
+			base := git("rev-parse", "HEAD")
+			git("push", "origin", "main")
+			git("commit", "--allow-empty", "-m", "approved")
+			approved := git("rev-parse", "HEAD")
+			git("commit", "--allow-empty", "-m", "later")
+			later := git("rev-parse", "HEAD")
+			git("branch", branch)
+			git("branch", "team/other/task2")
+			git("tag", "team/other/tag") // must not fall back to a tag
+			git("update-ref", "refs/remotes/origin/"+branch, later)
+			hooks := filepath.Join(repo, ".git/hooks")
+			if tc.src == "HEAD" {
+				hooks = t.TempDir()
+				git("config", "core.hooksPath", hooks)
+			}
+			if err := os.WriteFile(filepath.Join(hooks, "pre-push"), []byte("#!/bin/sh\ntouch '"+c.marker+"'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			a := approvedAct("web", approved, "git tag release && git push origin "+tc.src+":main")
+			a.Branch = branch
+			c.start(a, "")
+			c.post("started")
+			want := base
+			if tc.ok {
+				want = approved
+			}
+			if got := git("-C", origin, "rev-parse", "main"); got != want {
+				t.Fatalf("remote main = %s, want %s (later = %s)", got, want, later)
+			}
+			if _, err := gitInProject(t.Context(), origin, "cat-file", "-e", later); err == nil {
+				t.Fatal("later commit reached the remote")
+			}
+			if git("rev-parse", "origin/main") != want || git("rev-parse", branch) != later {
+				t.Fatal("wrong project refs")
+			}
+			if tc.ok {
+				c.post("done")
+				if _, err := os.Stat(c.marker); err != nil || git("rev-parse", "release") != approved {
+					t.Fatalf("missing pre-push hook or tag: %v", err)
+				}
+			} else {
+				c.post("failed")
+				if git("tag", "--list", "release") != "" {
+					t.Fatal("copied a tag from a failed command")
+				}
+			}
+		})
+	}
+}
+
+func TestTeamActSyncRefs(t *testing.T) {
+	c := newActCase(t)
+	_, git := c.project()
+	git("commit", "--allow-empty", "-m", "approved")
+	approved := git("rev-parse", "HEAD")
+	git("tag", "old")
+	git("commit", "--allow-empty", "-m", "later")
+	later := git("rev-parse", "HEAD")
+	git("update-ref", "refs/remotes/origin/main", later)
+	git("update-ref", "refs/remotes/origin/test", approved)
+	git("update-ref", "refs/remotes/backup/team/lead/task", approved)
+	git("symbolic-ref", "refs/remotes/backup/HEAD", "refs/remotes/backup/team/lead/task")
+	c.start(approvedAct("web", approved, `set -e
+		test "$(git rev-parse old)" = "$(git rev-parse HEAD)"
+		git tag -f old main
+		git update-ref refs/remotes/origin/main HEAD
+		git update-ref refs/remotes/origin/test HEAD^{tree}
+		git update-ref refs/remotes/backup/team/lead/task main
+		git update-ref refs/remotes/backup/HEAD main
+		git update-ref refs/remotes/origin/new HEAD`), "")
+	c.post("started")
+	c.post("done")
+	for ref, want := range map[string]string{
+		"origin/main": later, "origin/new": approved, "origin/test": approved,
+		"backup/team/lead/task": approved, "old": approved,
+	} {
+		if got := git("rev-parse", ref); got != want {
+			t.Errorf("%s = %s, want %s", ref, got, want)
+		}
+	}
+}
+
 func TestTeamActMissingCommit(t *testing.T) {
 	c := newActCase(t)
-	repo, err := c.e.MapProject(accA, "lumen", "web", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gitInProject(t.Context(), repo, "init"); err != nil {
-		t.Fatal(err)
-	}
+	c.project()
 	c.start(approvedAct("web", strings.Repeat("b", 40), "touch '"+c.marker+"'"), "")
 	c.post("started")
 	if body := c.post("failed"); !strings.Contains(body["output"].(string), "never ran") {
@@ -224,7 +329,12 @@ func TestTeamActInvalid(t *testing.T) {
 	a.ID = "../approval0001"
 	c.start(a, "invalid_request")
 	c.start(approvedAct("web", "HEAD", command), "invalid_request")
-	c.start(approvedAct("web", strings.Repeat("f", 40), command), "project_not_mapped")
+	a = approvedAct("web", strings.Repeat("f", 40), command)
+	c.start(a, "project_not_mapped")
+	for _, branch := range []string{"main", "team/other/task", "team/lead/", "team/lead/a/b", "team/lead/A", "team/lead/" + strings.Repeat("a", 41)} {
+		a.Branch = branch
+		c.start(a, "invalid_request")
+	}
 	c.notRun()
 }
 
@@ -309,6 +419,21 @@ func TestTeamActRefused(t *testing.T) {
 		c.post("started")
 		c.restart()
 		c.sweep()
+		c.notRun()
+	}
+}
+
+func TestTeamActLostStart(t *testing.T) {
+	for _, status := range []int32{-1, 503} {
+		c := newActCase(t)
+		c.startStatus.Store(status)
+		c.start(approvedAct("", "", "touch '"+c.marker+"'"), "")
+		c.post("started")
+		c.post("started")
+		body := c.post("failed")
+		if body["exit"] != float64(-1) || !strings.HasPrefix(body["output"].(string), "It never ran: ") {
+			t.Fatalf("wrong result: %v", body)
+		}
 		c.notRun()
 	}
 }

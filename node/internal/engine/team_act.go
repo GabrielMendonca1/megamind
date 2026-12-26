@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,9 +28,12 @@ type TeamAct struct {
 	Team    string `json:"team"`
 	Project string `json:"project"`
 	Commit  string `json:"commit"`
+	Branch  string `json:"branch"`
 	Command string `json:"command"`
 	Digest  string `json:"digest"`
 }
+
+var actTaskID = regexp.MustCompile(`^[a-z0-9]{1,40}$`)
 
 func (a TeamAct) valid() bool {
 	if !hubItemID.MatchString(a.ID) || !teamNameRule.MatchString(a.Team) || strings.TrimSpace(a.Command) == "" ||
@@ -36,7 +41,13 @@ func (a TeamAct) valid() bool {
 		return false
 	}
 	if a.Project == "" {
-		return a.Commit == ""
+		return a.Commit == "" && a.Branch == ""
+	}
+	if a.Branch != "" {
+		task, ok := strings.CutPrefix(a.Branch, "team/"+a.Team+"/")
+		if !ok || !actTaskID.MatchString(task) {
+			return false
+		}
 	}
 	return remote.ProjectID.MatchString(a.Project) && gitCommitRule.MatchString(a.Commit)
 }
@@ -49,11 +60,11 @@ type teamActRecord struct {
 	Slug    string `json:"slug,omitempty"`
 	Device  string `json:"device,omitempty"`
 	Origin  string `json:"origin,omitempty"`
-	Folder  string `json:"folder,omitempty"`
 	Work    string `json:"work,omitempty"`
 	Exit    int    `json:"exit,omitempty"`
 	Output  string `json:"output,omitempty"`
-	unsaved bool   // retry a failed disk write before contacting the server
+	folder  string
+	unsaved bool // retry a failed disk write before contacting the server
 }
 
 func (e *Engine) teamActsDir() string {
@@ -79,7 +90,7 @@ func (e *Engine) startTeamAct(account, slug, device string, a TeamAct) string {
 		if code != "" {
 			return code
 		}
-		r.Folder = folder
+		r.folder = folder
 	}
 	e.mu.Lock()
 	b, err := e.bindingLocked(account, slug)
@@ -190,14 +201,21 @@ func (e *Engine) postTeamAct(ctx context.Context, r teamActRecord, state string)
 func (e *Engine) beginTeamAct(ctx context.Context, r teamActRecord) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	uncertain := false
 	for {
 		err := e.postTeamAct(ctx, r, "started")
 		if err == nil {
 			return ctx.Err()
 		}
-		switch remote.HTTPStatus(err) {
-		case http.StatusConflict, http.StatusNotFound, http.StatusForbidden:
+		status := remote.HTTPStatus(err)
+		switch {
+		case status == http.StatusConflict && uncertain:
+			// The server may have accepted our own earlier claim.
+			return errors.New("unconfirmed start")
+		case status == http.StatusConflict || status == http.StatusNotFound || status == http.StatusForbidden:
 			return err
+		case status == 0 || status/100 == 5:
+			uncertain = true
 		}
 		select {
 		case <-ctx.Done():
@@ -212,8 +230,9 @@ func (r *teamActRecord) neverRan(why string) {
 }
 
 func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
+	var refs map[string]actRef
 	if err := e.beginTeamAct(ctx, r); err == nil {
-		e.executeTeamAct(ctx, &r, a)
+		refs = e.executeTeamAct(ctx, &r, a)
 	} else if remote.HTTPStatus(err) != 0 {
 		// The server refused the claim. There is no result to send.
 		if err := fsx.Remove(filepath.Join(e.teamActsDir(), r.ID+".json")); err != nil {
@@ -225,94 +244,197 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 	}
 	// A slow cleanup must not leave a known result looking unknown on disk.
 	r.unsaved = !e.saveTeamAct(r)
-	e.removeTeamWorktree(r)
+	if r.State == "done" && refs != nil {
+		if err := syncTeamActRefs(ctx, r.folder, filepath.Join(e.teamActsDir(), r.Work), refs); err != nil {
+			e.logf("mm: update project refs after approval %s: %v", r.ID, err)
+		}
+	}
+	e.removeTeamActFolder(r)
 	e.reportTeamAct(ctx, r)
 }
 
-func (e *Engine) executeTeamAct(ctx context.Context, r *teamActRecord, a TeamAct) {
+func (e *Engine) executeTeamAct(ctx context.Context, r *teamActRecord, a TeamAct) map[string]actRef {
 	dir, err := os.MkdirTemp(e.teamActsDir(), r.ID+"-")
 	if err != nil {
 		r.neverRan("mm could not make a temporary folder.")
-		return
+		return nil
 	}
 	r.Work = filepath.Base(dir)
 	if !e.saveTeamAct(*r) {
 		r.neverRan("mm could not save the temporary folder.")
-		return
+		return nil
 	}
-	if r.Folder != "" && !teamWorktree(ctx, r.Folder, dir, a.Commit) {
-		r.neverRan("mm could not check out a clean copy of the approved commit (this needs Git 2.41 or newer).")
-		return
+	var refs map[string]actRef
+	if r.folder != "" {
+		refs, err = checkoutTeamAct(ctx, r.folder, dir, a)
+		if err != nil {
+			e.logf("mm: check out approval %s: %v", r.ID, err)
+			r.neverRan("mm could not check out a clean copy of the approved commit (this needs Git 2.41 or newer).")
+			return nil
+		}
 	}
 	// After this fsync a crash means unknown, even if it preceded exec.
 	r.State = "running"
 	if ctx.Err() != nil || !e.saveTeamAct(*r) {
 		r.neverRan("mm stopped or could not record the start.")
-		return
+		return nil
 	}
 	r.State, r.Exit, r.Output = runTeamShell(ctx, dir, a.Command)
+	return refs
 }
 
-func teamWorktree(ctx context.Context, folder, dir, commit string) bool {
+// A worktree shares branches. Borrow only objects, so taking another run's
+// commits cannot change what the approved branch names.
+func initTeamActRepo(ctx context.Context, folder, dir string) error {
+	if !isGitRoot(ctx, folder) {
+		return errors.New("not a project root")
+	}
+	info, err := gitInProject(ctx, folder, "rev-parse", "--show-object-format", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	format, common, _ := strings.Cut(strings.TrimSuffix(string(info), "\n"), "\n")
+	if !filepath.IsAbs(common) || strings.ContainsAny(common, "\r\n") {
+		return errors.New("invalid Git directory")
+	}
+	if _, err := gitInProject(ctx, dir, "-c", "core.hooksPath="+os.DevNull, "init", "--template=", "--object-format="+format); err != nil {
+		return err
+	}
+	dot := filepath.Join(dir, ".git")
+	objects := filepath.Join(common, "objects") + "\n"
+	if err := os.WriteFile(filepath.Join(dot, "objects/info/alternates"), []byte(objects), 0o600); err != nil {
+		return err
+	}
+	if shallow, err := os.ReadFile(filepath.Join(common, "shallow")); err == nil {
+		if err := os.WriteFile(filepath.Join(dot, "shallow"), shallow, 0o600); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Keep the person's remotes and hooks, but never check out into their folder.
+	path := filepath.Join(dot, "config")
+	config, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	config = fmt.Appendf(config, "\n[include]\n\tpath = %q\n[core]\n\tbare = false\n\tworktree = ..\n", filepath.Join(common, "config"))
+	if _, err := gitInProject(ctx, folder, "config", "--get", "core.hooksPath"); err != nil {
+		config = fmt.Appendf(config, "\thooksPath = %q\n", filepath.Join(common, "hooks"))
+	}
+	return os.WriteFile(path, config, 0o600)
+}
+
+func checkoutTeamAct(ctx context.Context, folder, dir string, a TeamAct) (map[string]actRef, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	top, err := gitInProject(ctx, folder, "rev-parse", "--show-toplevel")
-	if err != nil || !samePath(strings.TrimRight(string(top), "\r\n"), folder) {
-		return false
+	if err := initTeamActRepo(ctx, folder, dir); err != nil {
+		return nil, err
 	}
-	// As in createWorktree, neither checkout nor the clean-tree check may
-	// invoke a filter named by the approved revision.
-	empty, err := gitInProject(ctx, folder, "hash-object", "-t", "tree", "--stdin")
+	refs, err := teamActRefs(ctx, folder)
 	if err != nil {
-		return false
+		return nil, err
 	}
-	git := func(cwd string, args ...string) ([]byte, error) {
+	if a.Branch != "" {
+		refs["refs/heads/"+a.Branch] = actRef{id: a.Commit}
+	}
+	var updates strings.Builder
+	for name, ref := range refs {
+		fmt.Fprintf(&updates, "create %s %s\n", name, ref.id)
+	}
+	if err := actGitInput(ctx, dir, updates.String(), "update-ref", "--stdin"); err != nil {
+		return nil, err
+	}
+	// Neither checkout nor the clean-tree check may invoke a filter named
+	// by the approved revision.
+	empty, err := gitInProject(ctx, dir, "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	git := func(args ...string) ([]byte, error) {
 		config := []string{"--attr-source=" + strings.TrimSpace(string(empty)), "--no-replace-objects",
 			"-c", "core.hooksPath=" + os.DevNull, "-c", "core.attributesFile=" + os.DevNull,
 			"-c", "core.sparseCheckout=false", "-c", "submodule.recurse=false"}
-		return gitInProject(ctx, cwd, append(config, args...)...)
+		return gitInProject(ctx, dir, append(config, args...)...)
 	}
-	if _, err := git(folder, "worktree", "add", "--detach", "--", dir, commit); err != nil {
-		return false
+	if _, err := git("checkout", "--detach", "--force", a.Commit, "--"); err != nil {
+		return nil, err
 	}
-	head, err := git(dir, "rev-parse", "--verify", "HEAD")
-	if err != nil || strings.TrimSpace(string(head)) != commit {
-		return false
+	head, err := git("rev-parse", "--verify", "HEAD")
+	if err != nil || strings.TrimSpace(string(head)) != a.Commit {
+		return nil, errors.New("wrong commit")
 	}
-	status, err := git(dir, "status", "--porcelain", "--untracked-files=all")
-	return err == nil && len(status) == 0
+	status, err := git("status", "--porcelain", "--untracked-files=all")
+	if err != nil || len(status) != 0 {
+		return nil, errors.New("checkout is not clean")
+	}
+	return refs, nil
 }
 
-func (e *Engine) removeTeamWorktree(r teamActRecord) {
+func actGitInput(ctx context.Context, dir, input string, args ...string) error {
+	config := []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull}
+	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
+	cmd.Dir, cmd.Stdin = dir, strings.NewReader(input)
+	cmd.Env = append(environWithout(gitVariable), "GIT_ATTR_NOSYSTEM=1")
+	return cmd.Run()
+}
+
+type actRef struct {
+	id           string
+	directCommit bool
+}
+
+// Git can also resolve a short team branch name through a tag or another ref.
+var actTeamRef = regexp.MustCompile(`^refs/(heads|tags)/team/|^refs/remotes/.+/team/|/team/[^/]+/[^/]+$`)
+
+func teamActRefs(ctx context.Context, dir string) (map[string]actRef, error) {
+	out, err := gitInProject(ctx, dir, "for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(symref)",
+		"refs/heads", "refs/remotes", "refs/tags")
+	if err != nil {
+		return nil, err
+	}
+	refs := make(map[string]actRef)
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Split(strings.TrimSuffix(line, "\n"), " ")
+		if len(fields) == 4 && !actTeamRef.MatchString(fields[0]) {
+			refs[fields[0]] = actRef{id: fields[1], directCommit: fields[2] == "commit" && fields[3] == ""}
+		}
+	}
+	return refs, nil
+}
+
+func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]actRef) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	after, err := teamActRefs(ctx, dir)
+	if err != nil {
+		return err
+	}
+	// Don't restore untouched refs that moved in the project during the act.
+	var specs strings.Builder
+	for name, ref := range after {
+		old := before[name]
+		// Fetch follows symbolic refs and only checks fast-forwards between commits.
+		tracking := strings.HasPrefix(name, "refs/remotes/") && ref.directCommit && (old.id == "" || old.directCommit)
+		newTag := strings.HasPrefix(name, "refs/tags/") && old.id == ""
+		if old.id != ref.id && (tracking || newTag) {
+			fmt.Fprintf(&specs, "%s:%s\n", name, name)
+		}
+	}
+	if specs.Len() == 0 {
+		return nil
+	}
+	return actGitInput(ctx, folder, specs.String(), "fetch", "--stdin", "--no-tags", "--no-prune",
+		"--show-forced-updates", "--no-recurse-submodules", "--no-write-fetch-head", dir)
+}
+
+func (e *Engine) removeTeamActFolder(r teamActRecord) {
 	if !strings.HasPrefix(r.Work, r.ID+"-") || filepath.Base(r.Work) != r.Work {
 		return
 	}
-	dir := filepath.Join(e.teamActsDir(), r.Work)
-	// Git resolves symlinks. Never follow a replacement to another worktree.
-	info, err := os.Lstat(dir)
-	if r.Folder != "" && err == nil && info.IsDir() {
-		if err := removeActTree(r.Folder, dir); err == nil {
-			return
-		}
-	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := os.RemoveAll(filepath.Join(e.teamActsDir(), r.Work)); err != nil {
 		e.logf("mm: remove temporary folder for %s: %v", r.ID, err)
-		return
 	}
-	// remove also prunes a missing tree's registration. worktree prune has
-	// no path argument and could forget somebody else's worktree.
-	if r.Folder != "" {
-		if err := removeActTree(r.Folder, dir); err != nil && info != nil {
-			e.logf("mm: remove worktree for %s: %v", r.ID, err)
-		}
-	}
-}
-
-func removeActTree(folder, dir string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err := gitInProject(ctx, folder, "-c", "core.hooksPath="+os.DevNull, "worktree", "remove", "--force", "--force", "--", dir)
-	return err
 }
 
 func runTeamShell(ctx context.Context, dir, command string) (string, int, string) {
@@ -455,7 +577,7 @@ func (e *Engine) recoverTeamAct(r teamActRecord) {
 	default:
 		return
 	}
-	e.removeTeamWorktree(r)
+	e.removeTeamActFolder(r)
 	e.teamActQueue().add(r)
 }
 

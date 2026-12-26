@@ -207,7 +207,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			payload, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
 				"session_id": r.session, "project_id": "desktop", "harness": "desktop",
 				"label": deviceLabel(runtime.GOOS, e.opt.Hostname), "note": "Desktop inbox; no agent execution",
-				"features":        []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature, TeamsFeature},
+				"features":        sessionFeatures(),
 				"mapped_projects": e.MappedProjects(r.account, r.slug),
 			})
 			if ctx.Err() != nil || denied(err) {

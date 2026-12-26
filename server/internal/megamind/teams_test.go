@@ -598,3 +598,139 @@ func TestTeamsTinyLimit(t *testing.T) {
 	form.Set("limit_usd", "0.04")
 	require.Equal(t, 400, c.page(c.token, form).Code)
 }
+
+// A full memory and long answers still fit in a command, and one team that
+// cannot start holds back nobody else.
+func TestTeamsLongThread(t *testing.T) {
+	c := newTeamCase(t)
+	line := "- The shop's prices are in cents; \"total\" takes per cent, not a fraction. Check: python3 -m unittest\n"
+	c.team("lead", "memory", strings.Repeat(line, 78), "job", strings.Repeat("Understand <what> people want. ", 120))
+	c.team("fixers")
+	task := c.message("lead", strings.Repeat("Please look at \"this\" part. ", 280))
+	run := c.one("lead", "work")
+	lead := c.opens(run)
+	for _, n := range []string{"One", "Two", "Three", "Four"} {
+		c.tool(t, c.credential, "delegate_task", map[string]any{"session_id": lead, "to": "@fixers", "title": n, "body": "A part"})
+	}
+	c.says(run, 204, "text", "I wait")
+	for range 4 {
+		c.reports(c.one("fixers", "work"), "done", teamReport+strings.Repeat("The test printed \"OK\".\n", 120)+"The end.")
+	}
+	run = c.one("lead", "work")
+	require.Contains(t, run.args["prompt"], "The end.")
+	require.NotContains(t, run.args["prompt"], line, "mm adds the memory")
+
+	// The worst text there is: JSON writes each character as six.
+	_, err := c.app.DB().NewQuery("UPDATE teams SET memory = {:m}, schedule = '* * * * *', schedule_text = 'Check', fired_at = '2026-01-01 00:00:00.000Z' WHERE name = 'lead'").Bind(dbx.Params{"m": strings.Repeat("\x01", 8192)}).Execute()
+	require.NoError(t, err)
+	c.reports(run, "failed", teamReport)
+	require.Equal(t, "failed", c.state(task))
+	c.message("fixers", "Small work")
+	c.sweep(time.Now())
+	require.Contains(t, c.text("SELECT result FROM items WHERE json_extract(data, '$.scheduled') = 1"), "too long to give")
+	c.reports(c.one("fixers", "work"), "done", teamReport)
+}
+
+func TestTeamsOneFailsAlone(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("broken")
+	c.team("fixers", "schedule", "* * * * *", "schedule_text", "Check")
+	_, err := c.app.DB().NewQuery("CREATE TRIGGER broken BEFORE INSERT ON items WHEN json_extract(NEW.data, '$.team') = 'broken' AND NEW.client_id LIKE 'open:%' BEGIN SELECT RAISE(ABORT, 'broken'); END").Execute()
+	require.NoError(t, err)
+	stuck := c.message("broken", "Never starts")
+	_, err = c.app.DB().NewQuery("UPDATE teams SET fired_at = '2026-01-01 00:00:00.000Z'").Execute()
+	require.NoError(t, err)
+	c.sweep(time.Now())
+	c.reports(c.one("fixers", "work"), "done", teamReport)
+	require.Equal(t, "open", c.state(stuck))
+	require.Equal(t, "0", c.text("SELECT count(*) FROM mm_device_commands WHERE args LIKE '%\"team\":\"broken\"%'"), "half a start")
+}
+
+// What somebody writes while a session works, or while a review does, is work.
+func TestTeamsNoteDuringRun(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers", "reviewer", teamReviewer)
+	task := c.message("fixers", "Change the discount")
+	write := func(body string) {
+		require.Equal(t, 200, c.request("POST", "/api/omni/send", c.credential, map[string]any{"to": "board", "reply_to": task, "body": body}).Code)
+	}
+	run := c.one("fixers", "work")
+	write("STOP: only the tests")
+	c.reports(run, "done", teamReport)
+	run = c.one("fixers", "work")
+	require.Contains(t, run.args["prompt"], "STOP: only the tests")
+	c.reports(run, "done", teamReport)
+	review := c.one("fixers", "review")
+	require.Contains(t, review.args["prompt"], "STOP: only the tests")
+	write("And the docs")
+	c.reports(review, "done", "It holds")
+	run = c.one("fixers", "work")
+	require.Contains(t, run.args["prompt"], "And the docs")
+	require.Contains(t, run.args["prompt"], "What changed: the discount.")
+	c.reports(run, "done", teamReport)
+	c.reports(c.one("fixers", "review"), "done", "It holds")
+	require.Equal(t, "done", c.state(task))
+}
+
+// A model that is away costs a team no try: it goes on when the model is back.
+func TestTeamsModelAway(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	task := c.message("fixers", "Work")
+	now := time.Now()
+	for range 6 {
+		c.says(c.one("fixers", "work"), 204, "ended_by", "error", "cost", 0)
+		require.Empty(t, c.take())
+		_, err := c.app.DB().NewQuery("UPDATE items SET data = json_remove(data, '$.next_at') WHERE id = '" + task + "' AND json_extract(data, '$.next_at') <= {:max}").Bind(dbx.Params{"max": now.Add(61 * time.Minute).UTC().Format("2006-01-02 15:04:05.000Z")}).Execute()
+		require.NoError(t, err)
+		c.sweep(now)
+	}
+	require.Equal(t, "1", c.text("SELECT count(*) FROM items WHERE place = 'board' AND body LIKE '%answers with errors%'"))
+	c.reports(c.one("fixers", "work"), "done", teamReport)
+	require.Equal(t, "done", c.state(task))
+}
+
+func TestTeamsOffSaysSo(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers")
+	c.team("lead")
+	c.message("lead", "Get it done")
+	lead := c.opens(c.one("lead", "work"))
+	_, err := c.app.DB().NewQuery("UPDATE teams SET enabled = 0 WHERE name = 'fixers'").Execute()
+	require.NoError(t, err)
+	c.message("fixers", "Later")
+	require.Equal(t, "1", c.text("SELECT count(*) FROM items WHERE body LIKE '@fixers is off.%'"))
+	require.True(t, c.refused(lead, "delegate_task", map[string]any{"to": "@fixers", "title": "Part", "body": "Part"}))
+}
+
+// A run that began before midnight counts on the day it ends.
+func TestTeamsLimitAcrossMidnight(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers", "limit_usd", "1")
+	task := c.message("fixers", "One")
+	run := c.one("fixers", "work")
+	_, err := c.app.DB().NewQuery("UPDATE items SET created = '2026-01-01 23:00:00.000Z', updated = '2026-01-01 23:00:00.000Z' WHERE id = '" + run.id + "'").Execute()
+	require.NoError(t, err)
+	c.reports(run, "done", teamReport, "cost", 0.8)
+	require.Equal(t, "done", c.state(task))
+	c.message("fixers", "Two")
+	require.InDelta(t, 0.2, c.one("fixers", "work").args["budget_usd"], 0.001)
+}
+
+func TestTeamsScheduleWhenClocksGoBack(t *testing.T) {
+	c := newTeamCase(t)
+	c.team("fixers", "schedule", "30 1 * * *", "schedule_text", "Check", "tz", "America/New_York", "enabled", "on")
+	posted := func(at string) string {
+		now, err := time.Parse(time.RFC3339, at)
+		require.NoError(t, err)
+		require.NoError(t, megamind.TeamsSweepForTest(c.app, now))
+		_, err = c.app.DB().NewQuery("UPDATE items SET state = 'done' WHERE json_extract(data, '$.scheduled') = 1").Execute()
+		require.NoError(t, err)
+		return c.text("SELECT count(*) FROM items WHERE json_extract(data, '$.scheduled') = 1")
+	}
+	_, err := c.app.DB().NewQuery("UPDATE teams SET fired_at = '2027-11-07 00:00:00.000Z'").Execute()
+	require.NoError(t, err)
+	require.Equal(t, "1", posted("2027-11-07T05:30:20Z"), "1:30 in summer time")
+	require.Equal(t, "1", posted("2027-11-07T06:30:20Z"), "1:30 again")
+	require.Equal(t, "2", posted("2027-11-08T06:30:20Z"), "the next day")
+}

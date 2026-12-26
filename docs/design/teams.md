@@ -38,11 +38,20 @@ Money spent is never stored on the team: it is the sum of today's runs.
      team with the findings, three times at most;
    - it reported and the review passed, or there is no reviewer: the task ends;
    - it stopped without a report: another run continues in the same copy, three
-     times in a row at most, later each time;
+     times in a row at most, later each time. A model that is away is no such try:
+     it is asked again, at most once an hour, and the thread says so;
+   - somebody wrote in the thread while it worked or was reviewed: the report waits,
+     and another run reads that first;
    - it reached the limit: it goes on when there is money again.
 
 A run that is cancelled, by a person or because the settings changed, still costs
 until its mm closed it. The next one waits for that word, two minutes at most.
+
+Each run is a new session with the team's memory. `local_heir.go`, which reopens
+an ended session, is not used: it continues one conversation, whose cost grows with
+everything said before, and a team's work is kept in its memory, thread and copy.
+
+What fails for one team is undone and logged for that team only.
 
 A schedule is a cron line in the team's time zone. Once a minute the server
 posts its text to the team; one missed while the server was down is posted once.
@@ -58,7 +67,8 @@ The limits are outside the Agent, in mm and in the server.
 - **Agent.** It starts with a profile of its own: the person's login and models, and
   none of their extensions, MCP servers, skills or instructions.
 - **Copy, not worktree.** A repository's `.git` holds hooks and settings that run
-  as the person later, so a team gets a clone. mm takes only commits out of it, as
+  as the person later, so a team gets a clone, and an approved
+  command a repository of its own. mm takes only commits out of it, as
   a branch `team/<team>/<task>`, and runs no Git of its own in the copy. A reviewer has
   another copy and another home, so nothing the work left there changes what it sees.
   A team has one home for each project. Leaving a private project also clears its
@@ -71,7 +81,8 @@ The limits are outside the Agent, in mm and in the server.
 - **Settings and approvals** need an owner signed in with a browser. A computer's
   credential, which agents use, is refused.
 - **Stop** is the exception, because it is the safe direction: `mm teams stop`
-  ends the sessions on this computer at once and turns every team off. What was
+  ends the sessions on this computer at once, with what they left in the background,
+  and turns every team off. What was
   approved and has not begun does not begin.
 
 ## Approvals
@@ -79,8 +90,10 @@ The limits are outside the Agent, in mm and in the server.
 Merging, deploying and writing to anyone outside need credentials, which a team
 does not have. It asks with `request_approval`: a command, and why. The owner sees
 the command, the commit, its changes and whether it was reviewed, and approves the
-digest of exactly that. mm, not the team, then runs the command once in a fresh
-checkout of that commit, and the team is woken with the output. If mm stops in the
+digest of exactly that. mm, not the team, then runs the command once in a
+repository made for it: that commit is checked out, the team's branch names that
+commit whatever the team did since, and other teams' branches are not there. The
+person's remotes, settings and hooks apply. The team is woken with the output. If mm stops in the
 middle it is never run again: the team is told that nobody knows how it ended.
 
 ## What a team writes
@@ -95,7 +108,10 @@ A report has three parts, checked by mm: `What changed:`, `Proof:` and `Needs:`.
   browser, and the approved command and commit are checked again before they run.
 - **Services on this computer.** On macOS the box cannot tell a server the team started
   from another one on 127.0.0.1, so a database without a password there can be reached.
-- **The last answer.** The limit is looked at every two seconds, and an answer that has
-  begun is paid: a session can end a little over it.
+- **The last answer.** The limit is looked at every two seconds, and by the session itself
+  after each turn, also while mm is stopped. An answer that has begun is paid: a session
+  can end a little over it.
+- **A process that hides.** Stop ends the process group of every command. A program that
+  makes itself a new session leaves that group and goes on, still in the box.
 - **Systems.** The box needs macOS, or Linux 6.12 or newer with Landlock. Approved
   commands need Git 2.41 or newer. Windows runs no teams.
