@@ -125,93 +125,6 @@ They download from the project's GitHub releases, or only from the server when
 the operator put a release in its folder. They check the signature either way.
 mm updates itself from GitHub in both cases (`docs/mm-releases.md`).
 
-## What each part of `control/` became
-
-### Routes
-
-| Route in `control/` | Now | Why |
-|---|---|---|
-| `GET /health` | merged into `GET /api/health` | The server already had one. |
-| `GET /login`, `POST /login/send`, `POST /login/verify` | moved | The one login. |
-| `POST /logout`, `POST /logout-all` | moved | |
-| `GET /.well-known/openid-configuration`, `/jwks.json`, `GET/POST /authorize`, `POST /token` | moved | How `mm` and personal agents sign in. The `hub-<slug>` clients are gone: there are no hubs to sign in to. |
-| `GET /api/me`, `GET /api/me/companies` | moved | `sync_state` is gone: there is nothing to wait for. |
-| `POST /api/hubs/{slug}/exchange-assertion` | replaced by `POST /api/me/companies/{slug}/devices` | One call registers a computer. |
-| `/api/companies/{slug}/members…`, `/invites…`, `/api/invites/{code}/accept` | moved | |
-| `POST /api/companies/{slug}/external`, `GET …/jobs/{id}` | replaced by `megamind company add` | They registered a second service. |
-| `DELETE /api/companies/{slug}` | moved, answers at once | No remote hub to wait for. Files stay on disk for the operator. |
-| `/companies/{slug}` and its member and invite forms, `/invites/{code}`, `/app/invites/{id}`, `/app` | moved | |
-| `POST /companies/{slug}/members/{account}/sync` | deleted | Retried a push that no longer exists. |
-| `/companies/{slug}/legacy-links…` | deleted | Reviewed links between a hub user and a site account. See "Moving the pilots". |
-| `/api/me/personal…` (devices, commands) | moved | |
-| `/companies/{slug}/github/…`, `/github/oauth/callback`, `/github/setup`, `/github/webhook` | moved | The company asks the server for a token when it needs one, instead of receiving pushes. |
-| `POST /webhooks/resend` | moved | Delivery status of invite e-mails. |
-| `GET /` when signed out | redirects to `/login` | The poster is marketing. |
-| `/install.sh`, `/install.ps1`, `/mm/latest`, `/mm/{version}/{file}` | moved | A team installs mm from its own server. |
-| `GET /docs`, `/baixar`, `/robots.txt`, `/sitemap.xml` | website | |
-| `/baixar/{mode}/megamind.{sh,ps1}`, `/baixar/instalador/…` | website | |
-| `/app-releases/…` | website | |
-
-### Tables
-
-| Table | Now |
-|---|---|
-| `accounts` | `server.db`, plus `signed_out_at` |
-| `companies` | `server.db`: slug, name, state. Origin, prefix, secret, generation, health are gone. |
-| `memberships` | `server.db`, without `rev` |
-| `invites`, `login_codes`, `login_attempts`, `login_limits`, `browser_sessions`, `auth_codes`, `authorize_consents`, `families`, `refresh_tokens`, `access_tokens` | `server.db`, same columns |
-| `mail_receipts`, `mail_outbox`, `mail_events` | `server.db`, same columns |
-| `personal_devices`, `personal_sessions`, `personal_commands`, `personal_events`, `personal_events_meta` | `server.db`, same columns |
-| `company_github`, `github_states`, `github_attempts`, `github_webhook_deliveries` | `server.db` |
-| `github_revisions` | merged into `github_attempts`: a finished or cancelled attempt ends older ones |
-| `github_refresh` | deleted: tokens are fetched when needed |
-| `jobs`, `deliveries`, `logout_clock`, `hub_replacements`, `account_sessions` | deleted: queues and clocks of the push protocol |
-| `legacy_link_reviews`, `legacy_link_audit` | deleted |
-| `onboarding_events` | `server.db`, same columns |
-| new `login_links`, `passwords` | one-time sign-in links; optional passwords (bcrypt) |
-
-### Features
-
-| Feature | Now | Why |
-|---|---|---|
-| Accounts, e-mail codes, attempt and rate limits | moved | |
-| Two signing keys, retired keys directory, rotation by hand | one generated `server.key`; `megamind rotate-key` | The second key signed pushes to hubs. The old public key stays published for 7 days, as before. |
-| `CONTROL_FOUNDERS`, limit of three companies | replaced by `megamind company add` | Only the operator creates companies. |
-| Invite e-mail queue with bounded retries | moved | |
-| SMTP and Resend transports, refusal of capture servers on a public address | moved | |
-| `CONTROL_REQUIRE_PRODUCTION_SMTP` | deleted | The default already refuses capture servers on a public address. |
-| Outbound onboarding webhook (`ONBOARDING_HOOK_*`) | moved | Same settings, events and signature. |
-| Member push, reconcile, clock-skew retry, registration, replacement, deregistration | deleted | One process. |
-| SSRF guard for hub addresses | kept for the webhook | Nobody gives the server an address any more, except the operator. |
-| Personal area | moved | |
-| GitHub connection | moved | |
-| mm installers and releases | moved | |
-| Setup scripts, native installers, Desktop downloads | website | They install the Desktop and the Agent too, which are not part of the server. |
-
-## What the server's own login became
-
-| Before (hub) | Now | Why |
-|---|---|---|
-| Password login | moved to the account | One login for every company. |
-| Forgot and reset password pages | replaced: sign in with a code or a link, then set another | Both proved the same thing, control of the mailbox. |
-| Hub e-mail code login (`auth_email_code.go`) | merged with `control/`'s | `control/`'s was stricter (10 tries per code, limits per e-mail and per address). |
-| Hub as a client of the site (`auth_oidc.go`) | deleted | Same process. |
-| Browser session as a token in `localStorage` | the `__Host-mm_session` cookie | One session for every page. |
-| Pages `/devices` and `/devices/approve` | `/companies/<slug>/devices` | Same content: computers, their sessions, codes. A link may carry `?code=`. |
-| PocketBase's admin page (`/_/`) | `megamind admin <slug>`, on the server's own computer | It was already blocked on the public proxy. Here the operator edits records (a read-only member, a GitHub login), reads logs and makes backups. The password lasts as long as the command. |
-| PocketBase's API for members (`/api/collections`, `/api/realtime`) | not served | Only the hub's own pages used it. It was a second way in, guarded by a separate set of hooks. |
-| Commands `superuser`, `health --url`, `megamind smoke-room`, `oauth-smoke`, `oauth-smoke-revoke` | `megamind admin`, `health`, `smoke` | |
-| Commands `megamind link`, `remove-legacy`, `enforce-directory` | gone with the move they served | See "Moving the pilots". |
-| Import of a project catalog, every 5 minutes and by `POST /projects/sync` | fills a new company by itself; after that an owner calls `POST /projects/sync` | It replaces the whole list, so it refuses once the company connected GitHub or added a project. It was off with `PROJECTS_V1` (both pilots and self-hosting). |
-| Device code enrollment | kept | Used by clients without a browser. Approval page: `/companies/<slug>/devices`. |
-| MCP OAuth for connectors | kept, per company | |
-| `MEGAMIND_ACCOUNT_LOGIN`, `MEMBER_GATE`, `DIRECTORY_*`, `REGISTRATION_*`, `DEVICE_PREFS`, `INBOX_OPEN_V2`, `PROJECTS_V1` | deleted | Each was a step of the move to the site, or implied by it. All are on. |
-| The latch that made every member an operator of the company's machines | `VM_MEMBERS=1` | The latch also turned on the member check, which is now always on. This part widens who can log in to a machine, so the operator chooses. Off in both pilots. |
-| `MEGAMIND_TENANT`, `API_PREFIX`, `DOMAIN`, `PUBLIC_URL`, `APP_URL` | deleted | The slug and name come from `server.db`, the address from `MEGAMIND_URL`. |
-
-A setting can still differ per company: `<COMPANY>_GITHUB_TOKEN` wins over
-`MEGAMIND_GITHUB_TOKEN`.
-
 ## Old clients
 
 The server has no route for them. mm 0.5.0 signs in only to our old site, and it
@@ -328,156 +241,20 @@ a Mac or a WhatsApp. It has its own OAuth issuer (`/pessoal/authorize`, `/token`
 accounts listed as owners can connect an agent there. Ending one does not end the
 other.
 
-### What each part of `broker/` became
+### Limits
 
-| File | Now | Why |
-|---|---|---|
-| `main.go` | routes in `account/agents.go`; the rest deleted | One process already listens, limits, logs and shuts down. |
-| `config.go` | `account/config.go`, `remote/config.go` | See the settings below. |
-| `store.go` | tables in `account/schema.sql` and `remote/audit.go`; sealing deleted, except webhook secrets | No second service's tokens to keep. Schema upgrades of the old file are not needed: its data does not move. |
-| `oauth.go` | `account/agents_oauth.go` | |
-| `flow.go`, `page.go`, `web/` | the consent page of `/authorize` (`account/web/agents.html`) | No companies to sign in to one by one. |
-| `hub.go`, `hub_limits.go` | `megamind/connection.go`; limits in `account/agents_mcp.go` | HTTP client, discovery, client registration, token refresh and cool-down served a second service. |
-| `features.go` | `Company.Profile` | |
-| `mcp.go`, `modern.go` | `account/agents_mcp.go` | |
-| `tools.go` | `account/agents_tools.go` | |
-| `account.go`, `account_spaces.go` | `account/agents_personal.go`; the link, its refresh, lease and rotation deleted | The person signs in once. |
-| `events.go` | `account/agents_events.go` | |
-| `webhook.go` | `account/agents_webhook.go`; its safe HTTP client merged with the one of the onboarding webhook | |
-| `company_ops.go` | `account/agents_machines.go`; the event stream, outbox and service calls deleted | A removal cancels commands with a function call. |
-| `remote_config.go`, `remote_tools.go`, `remote_audit.go`, `ssh_run.go`, `whatsapp*.go` | `remote/` | Same code. |
-| `remote_security.go` | `account/agents_machines.go` | The live identity check is a query. |
-| `Dockerfile`, `deploy/` | deleted | Nothing extra runs. |
-
-| Tool | Now |
+| What | Limit |
 |---|---|
-| The tools of the company catalog, with `empresa`, merged reads and one cursor | same names, arguments and descriptions |
-| `claim_area`, `release_area`, `set_space_work` | still not offered: they belong to a session with a folder |
-| `empresas`, `aguardar_evento` | same |
-| `pessoal_sessoes`, `_ler`, `_enviar`, `_abrir`, `_fechar`, `pessoal_spaces`, `pessoal_space_criar`, `_renomear`, `_apagar`, `_visibilidade` | same |
-| `vms`, `vm_status`, `vm_logs`, `vm_exec` | same, when the person marked them on the consent page |
-| `mac_*`, `whatsapp_*` | same, on the separate address |
-| new `skills` | the companies' skills, for agents without the extension |
-
-| Route of the broker | Now |
-|---|---|
-| `/mcp`, `/pessoal/mcp` | same paths on the server |
-| `/oauth/register`, `/oauth/authorize`, `/oauth/token` | `/register`, `/authorize`, `/token` (and under `/pessoal`). Clients find them by discovery. |
-| `/.well-known/oauth-protected-resource…`, `/oauth-authorization-server…`, `/openid-configuration…` | same documents, for the new addresses |
-| `/oauth/companies` | boxes on `/authorize` |
-| `/oauth/hub-callback`, `/oauth/site-callback` | deleted: nobody signs in to a second service |
-| `/healthz` | `/api/health`, with `audit_purge_errors_total` when it is not zero |
-| `/service/{tenant}/vms` | direct call |
-| `X-Megamind-Route` header | deleted: the path says which address it is |
-
-| Route or setting kept only for it | Now |
-|---|---|
-| `/api/<slug>/broker/members`, `check`, `events`, `activity` | deleted, direct calls |
-| MCP method `megamind/events` of a company | deleted, direct call to the same reader |
-| `GET /api/me/personal/events` | deleted, same |
-| `GET`, `DELETE /api/me/personal/duet` | `/api/me/agents`; deleted |
-| table `mm_directory_outbox` | dropped: it fed `broker/events` |
-| OAuth client `megamind-broker`, `MEGAMIND_BROKER_REDIRECTS` | deleted |
-
-| Table | Now |
-|---|---|
-| `clients`, `client_pending` | `agent_clients` |
-| `grants`, `refreshed_grants` | `families`, `agent_connections` and `refresh_tokens.spent_at` |
-| `codes`, `tokens` | `auth_codes`, `refresh_tokens`, `access_tokens`, hashed as before |
-| `links`, `hub_clients`, `hub_refresh_backoff`, `account_links`, `account_refresh_lease` | deleted: tokens for other services |
-| `webhook_subs`, `webhook_verified` | same |
-| `ssh_audit` | same, by account and connection |
-| `whatsapp_send_audit`, `whatsapp_destination_rate` | `whatsapp_audit`, `whatsapp_sends` |
-| `vm_exec_audit`, `vm_activity_outbox` | the company's own append-only `mm_ops_exec_audit`, written before the command runs |
-| `vm_event_cursor`, `vm_members_removed` | deleted: cursors of the stream |
-| `vm_owners_sync` | `owners_sync` |
-| the old `whatsapp_audit` | deleted: nothing wrote to it any more |
-
-| Setting | Now |
-|---|---|
-| `BROKER_PUBLIC_URL` | `MEGAMIND_MCP_URL`, only if the address must not be `<MEGAMIND_URL>/mcp` |
-| `BROKER_PERSONAL_PUBLIC_URL` | `MEGAMIND_PERSONAL_MCP_URL`, only if not `<MEGAMIND_URL>/pessoal/mcp` |
-| `BROKER_REDIRECT_ALLOWLIST` (Claude's two by default), `BROKER_LOOPBACK_REDIRECTS=1` | nothing to set; to restrict, `MEGAMIND_OAUTH_REDIRECT_ALLOWLIST` |
-| `BROKER_TRUSTED_PROXY_CIDR` | `MEGAMIND_TRUSTED_PROXY_CIDRS` |
-| `BROKER_VMS_JSON`, `BROKER_VM_OPERATORS_JSON`, `BROKER_MAC_JSON`, `BROKER_WHATSAPP_JSON` (or `_FILE`) | the same names with `MEGAMIND_`. People are listed by the e-mail of their account: `owners` instead of `owner_ids` |
-| `BROKER_OWNERS_SYNC_HOOKS_JSON` | `MEGAMIND_OWNERS_SYNC_HOOKS_JSON` |
-| `BROKER_SITE_ISSUER`, `BROKER_PERSONAL_HUB`, `BROKER_COMPANIES_*`, `BROKER_HUB_SERVICE_TOKENS_JSON`, `BROKER_OPS_URL`, `BROKER_SERVICE_TOKEN` | deleted: addresses and passwords between services |
-| `BROKER_ENCRYPTION_KEY`, `BROKER_DB`, `BROKER_LISTEN` | `server.key`, `server.db`, `MEGAMIND_LISTEN` |
-| `BROKER_EVENTS_ONLY_TURN` | deleted: went back to the first version of the event list |
-| `BROKER_WEBHOOK_ALLOW_PRIVATE` | deleted: tests inject the network |
-| `BROKER_SSH_KEY_FILE` | deleted: it only produced an error |
-| `MEGAMIND_DUET_CONNECTOR` of mm | deleted: mm asks the server it is signed in to |
-| `MEGAMIND_SKILLS_DIR` | refused at the start: one folder for every company showed the notes of one to another. `<COMPANY>_SKILLS_DIR`, or `skills/` in the company's data |
-
-| Limit | Now |
-|---|---|
-| Registration: 20 per address a minute; 200 (Mac and WhatsApp 20) waiting, oldest leaves, one hour | same |
-| Consent: 15 minutes; 20 open per client; 900 (124) open in total | same |
-| Consent: 30 open per address | 30 per signed-in browser: the page needs a sign-in now |
-| Consent for the Mac and WhatsApp: 10 a minute per address and per client | same |
-| Code: 2 minutes, one use, PKCE S256 | same |
-| Access token 1 hour, refresh 90 days from the last use, one renewal every 10 s, reuse ends the connection | same |
-| 4 calls at once per connection, 32 in total | same; a merged read counts once |
-| Waits for upstream sign-in, identity and refresh slots, 8 s per company request, 4 MB per answer | deleted with the HTTP between services |
-| A merged read answers without a company that takes more than 50 s | same |
-| Answers of 16,000 characters | same, except the merged inbox: giving a page counts as reading it, so it is never cut |
-| 8 event streams per connection, 200 events per read, 7 days | same, and `subscriptions/listen` counts as a stream (it had no limit) |
-| Webhooks: 20 per connection, 5 attempts, 24 h, 1 h of failures suspends | same |
-| Commands: 2 per target, 4 per person, 20 a minute, 60 to 600 s, 64 KiB (file 256 KiB) | same |
-| WhatsApp: 10 a minute and 100 an hour per destination, 40 s | same |
-| Request of 256 KiB | 512 KiB, as in a company: an upload piece of 256 KiB did not fit |
-
-### The connectors people already have
-
-They point at `https://mainframe.ogtecnologia.com.br/megamind/mcp` and
-`/pessoal/mcp`. Those addresses stay.
-
-- The proxy of that host sends `/megamind/mcp`, `/pessoal/mcp` and
-  `/.well-known/oauth-protected-resource/…` to the server, unchanged.
-- The server gets `MEGAMIND_MCP_URL` and `MEGAMIND_PERSONAL_MCP_URL` with those
-  two addresses. It answers at their paths and announces them. Sign-in happens at
-  the server's own address, which the discovery document names.
-- **Each person reconnects once.** An old connection could be moved only by
-  opening its sealed tokens, guessing the account behind each company link, and
-  serving the old token address for good. And it would skip the question: an old
-  connection covered the companies linked one by one, the new page also asks
-  about the personal sessions and the machines. The client says it must
-  reconnect; if the page says the registration is gone, remove the connector and
-  add the same address again.
-
-## Moving the pilots
-
-Today: one site with the accounts, and two hubs (`arca`, `omni`), each on its
-company's machine. After: **each company runs its own server on its own
-machine**, at the address its hub has today, with its own accounts. Nothing is in
-the middle. The tool and its rehearsals are in the operations repository: they
-are for this one move.
-
-1. Stop signing in at the site, and stop the hub. Copy both databases at the
-   same moment.
-2. Site → the `server.db` of each server: that company, its members with their
-   accounts and sign-ins, and nobody else. Unsent invite e-mails must be issued
-   again. Hub passwords are not copied: people sign in with a code and may set
-   one.
-   Sessions outside the companies go to neither: a company's server must not see
-   them. Who wants them on a server has one of their own, with no company in it.
-3. The hub's data directory → `data/companies/<slug>/`. The new migrations run
-   when the company opens.
-4. People. `mm_members` in the hub says which user belongs to which account; that
-   row is used as it is, so people keep their user, messages and computers. A
-   member of the site without a row gets one when the hub has a user with the
-   same proved e-mail. A hub user without an account is listed, and the operator
-   decides: an account, or no access. What was written with somebody who left
-   stays readable.
-5. Computers. The address of the company does not change, so mm keeps its
-   credential: it registers again when that address changes.
-6. The old site keeps only the website and mm's files, and answers 503 to the
-   rest. mm 0.5.0 goes on with its companies meanwhile, updates itself from
-   there, and the new mm signs in to each server with the sign-in it has.
-7. Personal agents. Same addresses, and each person reconnects once: see "The
-   connectors people already have". Machines, Mac and WhatsApp: copy the settings
-   and write e-mails in place of the ids.
-
-Going back: start the old services on the untouched originals, with the sign-ins
-renewed since the move copied back; otherwise everybody has to sign in again.
-Messages written after the move are not in the old databases.
+| Registration of a client | 20 per address a minute; 200 waiting (Mac and WhatsApp 20), the oldest leaves, one hour |
+| Consent | 15 minutes; 20 open per client, 900 in total (Mac and WhatsApp 124), 30 per signed-in browser |
+| Consent for the Mac and WhatsApp | 10 a minute per address and per client |
+| Code | 2 minutes, one use, PKCE S256 |
+| Tokens | access 1 hour; refresh 90 days from the last use, one renewal every 10 s; using one twice ends the connection |
+| Calls at once | 4 per connection, 32 in total; a merged read counts once |
+| A merged read | answers without a company that takes more than 50 s |
+| An answer | 16,000 characters, except the merged inbox: giving a page counts as reading it, so it is never cut |
+| Events | 8 streams per connection (`subscriptions/listen` counts), 200 events per read, 7 days |
+| Webhooks | 20 per connection, 5 attempts, 24 h; 1 h of failures suspends |
+| Commands on machines | 2 per target, 4 per person, 20 a minute, 60 to 600 s, 64 KiB (file 256 KiB) |
+| WhatsApp | 10 a minute and 100 an hour per destination, 40 s |
+| A request | 512 KiB |

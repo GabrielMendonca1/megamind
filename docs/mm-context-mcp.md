@@ -67,30 +67,8 @@ After local parity is proven in the Agent (two Pi sessions and one Claude Code s
 | Antigravity | `~/.gemini/antigravity/mcp_config.json` → `mcpServers.megamind` | `{command, args:["mcp","--harness","antigravity"]}` |
 | Pi (Agent) | no MCP config. The Agent finds mm through api.json and turns `mcp_v1` on | n/a |
 
-- **Entries that already exist on Gabriel's Mac (checked 2026-12-05):**
-  - Claude Code (`~/.claude.json`) and Codex (`config.toml`) already have a server called `megamind`, pointing at the legacy per-company server `node ~/ARCA/arca/bin/megamind-mcp.mjs --harness <x>`. In Codex it also carries `env_vars` with the legacy tokens.
-  - `mm setup` REPLACES that `megamind` entry. It is ours, not the user's. The tool backs it up and reports what it replaced.
-  - The new Codex entry carries `env_vars = ["HOME","USERPROFILE","MEGAMIND_HOME"]` and no legacy token.
-  - Gemini has no `mcpServers` yet. Antigravity has an empty `mcp_config.json`, which is treated as `{}`.
 - **One client session per stdio process:** each client starts one `mm mcp` per session. That process opens the session in §1 at startup with `harness` from `--harness <client>` (default `gemini`), the process cwd and the parent's pid, and closes it on EOF. So the args are `["mcp","--harness","<client>"]`.
-- **Who owns what:** megamind-read-capability writes the per-client table and the validation (paths confirmed against each client's current docs, plus a fixture test for each). site-resend-api ships it inside the `mm` binary.
 - **Optional context for stdio clients:** a hook or instructions file that calls `mm context` at session start (Claude Code `SessionStart` hook; for the others, an `AGENTS.md`/`GEMINI.md` snippet pointing at the `mm deliver` tool). Only Layer 1 goes there; Layer 2 is fetched on demand through the tool.
-
-## 6. Order and ownership
-1. **Contract:** this file, signed off by both sides, then copied to `site-resend-api/docs/mm-context-mcp.md` together with the JSON schemas.
-2. **mm (site-resend-api):**
-   - sessions, context static and delta, local presence, mcp over HTTP and stdio, `mm setup`;
-   - tests with an injectable FS for setup;
-   - a Windows smoke.
-3. **Agent (megamind-read-capability):**
-   - a) DONE (a417b73): `<megamind_harness>` frozen at the first turn;
-   - b) consume Layer 1 and Layer 2, behind `context_v1`;
-   - c) Pi Megamind traffic goes through mm mcp, behind `mcp_v1`, and the client stops reading company tokens;
-   - d) `peers_*` move to local presence, behind `local_messages_v1`;
-   - e) the per-client setup table and its fixtures.
-4. **e2e on Gabriel's Mac:**
-   - a Pi session and a Claude Code session see each other and exchange a message and a transcript excerpt;
-   - context Layer 1 is present and Layer 2 appears only when something changes (checked through the cache-hit tokens in the usage).
 
 ## Decisions (site-resend-api, 2026-12-05)
 1. **Hub hello in V1:** for a mapped session opened with `hub_presence:"mm"`, mm sends hello/heartbeat/bye using the company's device credential. While the Agent manages its own hub presence, it opens with `hub_presence:"self"` and mm sends none of those calls.
