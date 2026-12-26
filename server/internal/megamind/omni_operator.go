@@ -354,6 +354,8 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 	session := omniArgString(args, "session_id")
 	device := omniArgString(args, "device")
 	switch name {
+	case "steer_session", "stop_session":
+		session = s.session // a close names its own below
 	case "send":
 		if omniArgUUID(session) {
 			r.Set("via_session", session)

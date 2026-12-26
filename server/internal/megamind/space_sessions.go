@@ -249,9 +249,6 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if !spaceSessionsEnabled(s.app) {
 		return nil, omniFail("unknown_tool")
 	}
-	if f := omniSecretScan(args, nil); f != nil {
-		return nil, f
-	}
 	var out any
 	var space *core.Record
 	err := s.app.RunInTransaction(func(tx core.App) error {
@@ -271,7 +268,7 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 }
 
 func spaceSaveWork(s omniScope, args map[string]any) (any, *core.Record, *omniFailure) {
-	agent, f := spaceWorkAgent(s, omniArgString(args, "session_id"))
+	agent, f := spaceWorkAgent(s, s.session)
 	if f != nil {
 		return nil, nil, f
 	}

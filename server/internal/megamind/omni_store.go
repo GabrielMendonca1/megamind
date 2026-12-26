@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -52,12 +53,14 @@ type omniScope struct {
 	// done is closed when the MCP request is cancelled (await, wait_s).
 	done        <-chan struct{}
 	waitLimited *bool
-	// tool is the MCP tool name of the call (audit and derived keys).
-	tool string
+	// session is the caller's own, requestID its idempotency key and task what
+	// the mm of its computer says about the session's task: a runtime sends
+	// them in _meta, never a model as arguments. "" when it sends none.
+	session, requestID string
+	task               any
 	// full: the caller (mm, a runtime, an old client) gets whole payloads,
 	// not the stripped and capped answer for a model.
-	full   bool
-	sizing bool // read_inbox is measuring a page: nothing counts as read yet
+	full bool
 	// readOnly and toolsets narrow the tool list of an MCP connection.
 	readOnly bool
 	toolsets []string
@@ -321,28 +324,9 @@ func omniLastPromptAt(r *core.Record) any {
 	return omniStamp(at)
 }
 
-// omniDispatch executes one runtime tool (omniRuntimeTools). Arguments were
-// already validated by omniCheckArgs, so only cross-record rules are checked
-// here.
-func omniDispatch(s omniScope, name string, args map[string]any) (any, *omniFailure) {
-	switch name {
-	case "attachment_upload":
-		return omniOperatorUpload(s, args)
-	case "command_result":
-		return omniToolCommandResult(s, args)
-	case "time_report":
-		return omniToolTimeReport(s, args)
-	case "hello":
-		return omniToolHello(s, args)
-	case "bye":
-		return omniToolBye(s, args)
-	}
-	return nil, omniFail("not_found")
-}
-
-func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) {
-	limit := omniArgInt(args, "limit", omniListLimit)
-	cursor := omniArgString(args, "cursor")
+// omniProjectList is a page of the projects the caller sees, with their repos,
+// and the cursor of the next one (nil at the end).
+func omniProjectList(s omniScope, cursor string, limit int) ([]map[string]any, any, *omniFailure) {
 	params := dbx.Params{}
 	filter := omniRoomListFilter(s.user.Id, params)
 	if cursor != "" {
@@ -351,7 +335,7 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 	}
 	records, err := s.app.FindRecordsByFilter("mm_projects", filter, "key", limit+1, 0, params)
 	if err != nil {
-		return nil, omniFail("upstream_unavailable")
+		return nil, nil, omniFail("upstream_unavailable")
 	}
 	var next any
 	if len(records) > limit {
@@ -365,10 +349,6 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 		if devices == nil {
 			devices = []map[string]any{}
 		}
-		source := r.GetString("source")
-		if source == "" {
-			source = "github"
-		}
 		repos := omniStringList(r, "repos")
 		repoKeys := make([]string, 0, len(repos))
 		for _, repo := range repos {
@@ -376,10 +356,9 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 				repoKeys = append(repoKeys, key)
 			}
 		}
-
 		item := map[string]any{
 			"id": r.GetString("key"), "title": r.GetString("title"), "status": r.GetString("status"),
-			"repos": repos, "source": source, "repo_keys": repoKeys, "synced_at": omniStamp(r.GetDateTime("synced_at").Time()),
+			"repos": repos, "source": cmp.Or(r.GetString("source"), "github"), "repo_keys": repoKeys, "synced_at": omniStamp(r.GetDateTime("synced_at").Time()),
 			"devices": devices,
 		}
 		if r.GetBool("hidden") {
@@ -387,7 +366,7 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"items": items, "next_cursor": next}, nil
+	return items, next, nil
 }
 
 // omniMappedDevices: for each project, the caller's own online desktops that
@@ -411,9 +390,6 @@ func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 }
 
 func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure) {
-	if f := omniSecretScan(args, nil); f != nil {
-		return nil, f
-	}
 	sessionID := omniArgString(args, "session_id")
 
 	now := time.Now()
@@ -624,11 +600,8 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 // Neither has presence: hello, register_agent and space_work are
 // refused. bye closes a session identity (replies then follow the ended
 // session rule). A non-nil result is the whole answer.
-func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omniMCPMeta) (any, *omniFailure) {
-	if s.device == nil {
-		return nil, nil
-	}
-	id := omniArgString(args, "session_id")
+func omniPersonalCaller(s omniScope, name string, meta omniMCPMeta) (any, *omniFailure) {
+	id := s.session
 	personal, _ := meta[omniPersonalMeta].(map[string]any)
 	device := id != "" && id == omniPersonalSessionID(s.device.Id)
 	if id == "" || !device && personal == nil {

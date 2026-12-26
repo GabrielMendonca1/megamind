@@ -138,9 +138,9 @@ func inboxLease(app core.App, item, person, session string, now time.Time) (int6
 	return generation, err
 }
 
-// inboxPage builds a session's page: the items, their receipt entries, and
-// (lease=true) leases them.
-func inboxPage(s omniScope, agent *core.Record, limit int, lease bool) ([]map[string]any, []omniReceiptEntry, error) {
+// inboxPage builds a session's page: the items, leased to it, and their
+// receipt entries.
+func inboxPage(s omniScope, agent *core.Record, limit int) ([]map[string]any, []omniReceiptEntry, error) {
 	now := time.Now()
 	rows, err := inboxCandidates(s, agent, now, limit, "")
 	if err != nil {
@@ -158,22 +158,18 @@ func inboxPage(s omniScope, agent *core.Record, limit int, lease bool) ([]map[st
 		if item == nil {
 			continue
 		}
-		entry := omniReceiptEntry{ID: r.Id, Kind: kind, Status: "i:0:1"}
-		if lease {
-			generation, err := inboxLease(s.app, r.Id, row.Person, session, now)
-			if err != nil {
+		generation, err := inboxLease(s.app, r.Id, row.Person, session, now)
+		if err != nil {
+			return nil, nil, err
+		}
+		if kindIsPerson(r) && r.GetString("kind") == itemAsk {
+			if err := omniRenewPersonDeadline(s.app, r, now, item); err != nil {
 				return nil, nil, err
 			}
-			if kindIsPerson(r) && r.GetString("kind") == itemAsk {
-				if err := omniRenewPersonDeadline(s.app, r, now, item); err != nil {
-					return nil, nil, err
-				}
-			}
-			entry.Status = "i:" + strconv.FormatInt(generation, 10) + ":1"
-			item["version"], item["generation"] = 1, generation
 		}
+		item["version"], item["generation"] = 1, generation
 		items = append(items, item)
-		receipt = append(receipt, entry)
+		receipt = append(receipt, omniReceiptEntry{ID: r.Id, Kind: kind, Status: "i:" + strconv.FormatInt(generation, 10) + ":1"})
 	}
 	controls, err := omniControlCommands(s, session, now, limit)
 	if err != nil {
@@ -409,37 +405,11 @@ func inboxChat(app core.App, r *core.Record, session string) map[string]any {
 	return omniCopySender(out, item)
 }
 
-// omniToolRead reads the caller's inbox (or one conversation with `with`).
-// A cursor commits the page it came with before the next page is read.
-func omniToolRead(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
-	}
-	session := agent.GetString("session_id")
-	cursor, confirmed := args["cursor"].(string)
-	if with := omniArgString(args, "with"); with != "" {
-		if confirmed {
-			return nil, omniFail("invalid_request")
-		}
-		return omniReadConversation(s, agent, with, args)
-	}
-	var ack map[string]any
-	if cursor != "" {
-		receipt, f := omniDecodeReceipt(s, session, cursor)
-		if f != nil {
-			return nil, f
-		}
-		out, f := omniAckReceipt(s, agent, receipt)
-		if f != nil {
-			return nil, f
-		}
-		ack, _ = out.(map[string]any)
-	}
-	limit := min(omniArgInt(args, "limit", omniInboxPageSize), omniAckBatch)
+// omniReadPage leases the next page of a session's inbox to it. The entries
+// are what the page's cursor commits.
+func omniReadPage(s omniScope, agent *core.Record, limit int) (map[string]any, []omniReceiptEntry, *omniFailure) {
 	var items []map[string]any
 	var receipt []omniReceiptEntry
-	base := s.app
 	err := s.app.RunInTransaction(func(tx core.App) error {
 		scoped := s
 		scoped.app = tx
@@ -447,34 +417,24 @@ func omniToolRead(s omniScope, args map[string]any) (any, *omniFailure) {
 		if err != nil {
 			return err
 		}
-		items, receipt, err = inboxPage(scoped, current, limit, true)
+		items, receipt, err = inboxPage(scoped, current, limit)
 		return err
 	})
 	if err != nil {
-		return nil, omniFail("upstream_unavailable")
+		return nil, nil, omniFail("upstream_unavailable")
 	}
-	if len(receipt) > 0 && s.device.GetString("source") == "oauth" && !s.sizing {
-		// A personal agent reads through the server, which only returns the cursor
-		// to the client: what it was given counts as read.
-		if _, f := omniAckReceipt(s, agent, receipt); f != nil {
-			s.app.Logger().Warn("omni oauth read ack failed", "session_id", session, "error", f.Code)
-		}
-	}
-	out := map[string]any{"items": items, "cursor": omniEncodeReceipt(s, session, receipt)}
+	out := map[string]any{"items": items, "cursor": omniEncodeReceipt(s, agent.GetString("session_id"), receipt)}
 	if !omniChatIsDesktop(agent) {
-		if held := omniHeldForProjects(base, agent.GetString("owner"), time.Now()); len(held) > 0 {
+		if held := omniHeldForProjects(s.app, agent.GetString("owner"), time.Now()); len(held) > 0 {
 			out["waiting_for_project"] = held
 		}
 	}
-	for k, v := range ack {
-		out[k] = v
-	}
-	return out, nil
+	return out, receipt, nil
 }
 
 // omniAckReceipt commits the entries of a page: each item is read when this
 // session still holds the lease it was offered under.
-func omniAckReceipt(s omniScope, agent *core.Record, entries []omniReceiptEntry) (any, *omniFailure) {
+func omniAckReceipt(s omniScope, agent *core.Record, entries []omniReceiptEntry) (map[string]any, *omniFailure) {
 	session := agent.GetString("session_id")
 	acknowledged, unknown := []string{}, []string{}
 	intake := []map[string]any{}
@@ -550,15 +510,8 @@ func inboxCommit(app core.App, person, session string, entry omniReceiptEntry, n
 	return "committed", nil
 }
 
-func omniToolAcknowledge(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
-	}
-	cursor, ok := args["cursor"].(string)
-	if !ok {
-		return nil, omniFail("invalid_request")
-	}
+// omniAcknowledge commits the page a cursor came with.
+func omniAcknowledge(s omniScope, agent *core.Record, cursor string) (map[string]any, *omniFailure) {
 	entries, f := omniDecodeReceipt(s, agent.GetString("session_id"), cursor)
 	if f != nil {
 		return nil, f
@@ -566,9 +519,9 @@ func omniToolAcknowledge(s omniScope, args map[string]any) (any, *omniFailure) {
 	return omniAckReceipt(s, agent, entries)
 }
 
-// omniV8InboxProbe reports whether an item routed to the session arrived
+// omniInboxProbe reports whether an item routed to the session arrived
 // after `after` (read_inbox wait_s).
-func omniV8InboxProbe(s omniScope, agent *core.Record, after string) func() bool {
+func omniInboxProbe(s omniScope, agent *core.Record, after string) func() bool {
 	return func() bool {
 		rows, err := inboxCandidates(s, agent, time.Now(), 1, after)
 		if err == nil && len(rows) > 0 {

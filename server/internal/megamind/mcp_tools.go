@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -69,15 +70,10 @@ func omniMCPDefByName(name string) *omniMCPDef {
 	return nil
 }
 
-// omniRuntimeTools are called by runtimes (mm, the desktop app) and never
-// listed to models. They keep their own argument table (omniTools).
-var omniRuntimeTools = []string{"hello", "bye", "time_report", "command_result", "attachment_upload"}
-
-// omniMCPTool runs one catalog tool: in turns the public arguments into the
-// internal arguments of run; follow is the waiting part (outside any
-// transaction); waits names the internal argument with the seconds it holds.
+// omniMCPTool runs one tool with the arguments as its caller wrote them;
+// follow is the waiting part (outside any transaction); waits names the
+// argument with the seconds it holds.
 type omniMCPTool struct {
-	in     func(a map[string]any) map[string]any
 	run    func(s omniScope, a map[string]any) (any, *omniFailure)
 	follow func(s omniScope, a map[string]any, payload any) any
 	waits  string
@@ -85,89 +81,43 @@ type omniMCPTool struct {
 	scope string
 }
 
-func omniMCPRename(a map[string]any, pairs ...string) map[string]any {
-	out := map[string]any{}
-	for k, v := range a {
-		out[k] = v
-	}
-	for i := 0; i+1 < len(pairs); i += 2 {
-		if v, ok := out[pairs[i]]; ok {
-			delete(out, pairs[i])
-			out[pairs[i+1]] = v
-		}
-	}
-	return out
-}
-
-func omniMCPProject(a map[string]any) map[string]any {
-	return omniMCPRename(a, "project", "project_id")
-}
-
-func omniMCPTaskOp(op string) func(a map[string]any) map[string]any {
-	return func(a map[string]any) map[string]any {
-		out := omniMCPProject(a)
-		out["op"] = op
-		return out
-	}
-}
-
-var omniMCPTools map[string]*omniMCPTool
+var omniMCPTools map[string]omniMCPTool
 
 func init() {
-	omniMCPTools = map[string]*omniMCPTool{
-		"get_status": {in: func(a map[string]any) map[string]any {
-			out := omniMCPProject(a)
-			out["response_format"] = "detailed"
-			return out
-		}, run: omniV8Status},
-		"list_sessions":    {in: omniMCPProject, run: omniToolWho},
-		"read_session":     {in: omniMCPReadSessionArgs, run: omniV8SessionRead, follow: omniV8SessionReadFollow, waits: "wait_s"},
-		"read_inbox":       {in: func(a map[string]any) map[string]any { return a }, run: omniMCPReadInbox, follow: omniMCPReadInboxFollow, waits: "wait_s"},
-		"wait_for":         {in: func(a map[string]any) map[string]any { return a }, run: omniV8Await, follow: omniV8AwaitFollow, waits: "timeout_s"},
-		"search_workspace": {in: omniMCPProject, run: omniV8Search},
-		"list_projects":    {in: omniMCPProject, run: omniMCPListProjects},
-		"read_board":       {in: omniMCPTaskOp("board"), run: boardToolRead},
-		"send_message":     {in: omniMCPSendArgs, run: omniSendTool},
-		"reply_request":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8Reply},
-		"delegate_task":    {in: omniMCPProject, run: omniV8Delegate, follow: omniV8DelegateFollow, waits: "wait_s"},
-		"start_session":    {in: omniMCPStartArgs, run: omniV8SessionStart, follow: omniV8SessionStartFollow, waits: "wait_s", scope: "open"},
-		"steer_session":    {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionSteer, scope: "speak"},
-		"stop_session":     {in: func(a map[string]any) map[string]any { return a }, run: omniV8SessionStop, scope: "close"},
-		"claim_area":       {in: omniMCPTaskOp("claim"), run: omniV8Task},
-		"release_area":     {in: omniMCPReleaseArgs, run: omniV8Task},
-		"post_note":        {in: omniMCPTaskOp("note"), run: omniV8Task},
-		"list_spaces": {in: omniMCPProject, run: func(s omniScope, a map[string]any) (any, *omniFailure) {
-			if f := omniCan(s, omniOwnerScope, nil); f != nil {
-				return nil, f
-			}
-			return spaceView(s, "", omniArgString(a, "project_id"))
-		}, scope: omniOwnerScope},
-		"read_space":     {in: func(a map[string]any) map[string]any { return omniMCPRename(a, "space", "space_id") }, run: omniMCPReadSpace, scope: omniOwnerScope},
-		"set_space_work": {in: func(a map[string]any) map[string]any { return a }, run: omniToolSpaceWork},
-		// Served by the runtime path (omniRuntimeTools) with its own checks;
-		// listed here only for a client that may attach (omniMCPAttach).
-		"attachment_upload": {in: func(a map[string]any) map[string]any { return a }, run: omniOperatorUpload},
+	omniMCPTools = map[string]omniMCPTool{
+		"get_status":       {run: omniToolStatus},
+		"list_sessions":    {run: omniToolWho},
+		"read_session":     {run: omniToolReadSession, follow: omniFollowReadSession, waits: "wait_s"},
+		"read_inbox":       {run: omniToolReadInbox, follow: omniFollowReadInbox, waits: "wait_s"},
+		"wait_for":         {run: omniToolWaitFor, follow: omniFollowWaitFor, waits: "timeout_s"},
+		"search_workspace": {run: omniToolSearch},
+		"list_projects":    {run: omniToolProjects},
+		"read_board":       {run: boardToolRead},
+		"send_message":     {run: omniToolSend},
+		"reply_request":    {run: omniToolReply},
+		"delegate_task":    {run: omniToolDelegate, follow: omniFollowDelegate, waits: "wait_s"},
+		"start_session":    {run: omniToolStartSession, follow: omniFollowStartSession, waits: "wait_s", scope: "open"},
+		"steer_session":    {run: omniToolSteerSession, scope: "speak"},
+		"stop_session":     {run: omniToolStopSession, scope: "close"},
+		"claim_area":       {run: omniToolClaim},
+		"release_area":     {run: omniToolRelease},
+		"post_note":        {run: omniToolNote},
+		"list_spaces":      {run: omniToolSpaces, scope: omniOwnerScope},
+		"read_space":       {run: omniToolReadSpace, scope: omniOwnerScope},
+		"set_space_work":   {run: omniToolSpaceWork},
+		// Those of the runtimes (omniRuntimeArgs). attachment_upload is also in
+		// the catalog, for a client that may attach (omniMCPAttach).
+		"attachment_upload": {run: omniOperatorUpload},
+		"hello":             {run: omniToolHello},
+		"bye":               {run: omniToolBye},
+		"time_report":       {run: omniToolTimeReport},
+		"command_result":    {run: omniToolCommandResult},
 	}
 	for _, def := range omniMCPDefs {
-		if omniMCPTools[def.Name] == nil {
+		if omniMCPTools[def.Name].run == nil {
 			panic("mcp_catalog.json: no hub handler for " + def.Name)
 		}
 	}
-}
-
-func omniMCPReadSessionArgs(a map[string]any) map[string]any {
-	out := omniMCPRename(a)
-	delete(out, "max_chars") // applied to the answer
-	return out
-}
-
-func omniMCPSendArgs(a map[string]any) map[string]any {
-	out := omniMCPRename(a, "project", "project_id")
-	delete(out, "ask")
-	if a["ask"] == true {
-		out["ask"] = map[string]any{"title": omniMCPTitle(omniArgString(a, "body"))}
-	}
-	return out
 }
 
 // omniMCPTitle is the first line of a question, cut to a title.
@@ -176,108 +126,75 @@ func omniMCPTitle(body string) string {
 	if utf8.RuneCountInString(line) > 120 {
 		line = string([]rune(line)[:117]) + "..."
 	}
-	if line == "" {
-		line = "Question"
-	}
-	return line
+	return cmp.Or(line, "Question")
 }
 
-func omniMCPStartArgs(a map[string]any) map[string]any {
-	out := omniMCPRename(a, "project", "project_id")
-	delete(out, "branch")
-	delete(out, "worktree")
-	if a["worktree"] == true {
-		if branch := omniArgString(a, "branch"); branch != "" {
-			out["worktree"] = map[string]any{"branch": branch}
-		} else {
-			out["worktree"] = true
-		}
-	}
-	return out
-}
-
-func omniMCPReleaseArgs(a map[string]any) map[string]any {
-	out := omniMCPRename(a, "project", "project_id", "note", "text")
-	delete(out, "done")
-	out["op"] = "release"
-	if a["done"] == true {
-		out["op"] = "done"
-	}
-	return out
-}
-
-// read_inbox: the caller's inbox page, or one conversation. A cursor is the
-// receipt of the page it came with: that page is marked delivered (for every
+// omniToolReadInbox: the caller's inbox page, or one conversation. A cursor is
+// the receipt of the page it came with: that page is marked delivered (for every
 // kind of session, intake ones included), then the next page is read. The
 // receipt's own answer (acknowledged, intake) rides along. A page is cut by
 // limit, never by dropping items behind its cursor, so it fits the cap.
-func omniMCPReadInbox(s omniScope, a map[string]any) (any, *omniFailure) {
-	read := map[string]any{"session_id": a["session_id"]}
-	for _, k := range []string{"with", "cursor", "kinds", "since", "limit"} {
-		if v, ok := a[k]; ok {
-			read[k] = v
+func omniToolReadInbox(s omniScope, a map[string]any) (any, *omniFailure) {
+	session, f := omniCallerSession(s)
+	if f != nil {
+		return nil, f
+	}
+	with := omniArgString(a, "with")
+	if with != "" {
+		if _, f := omniResolveToRead(s, with); f != nil {
+			return nil, omniV8AddressMiss(s, "with", with, f)
 		}
+	}
+	agent, f := omniSession(s, session)
+	if f != nil {
+		return nil, f
 	}
 	var receipt map[string]any
-	if cursor := omniArgString(a, "cursor"); cursor != "" && a["with"] == nil {
-		session, f := omniCallerSession(s, a)
-		if f != nil {
+	if cursor, given := a["cursor"].(string); given && with != "" {
+		return nil, omniFail("invalid_request")
+	} else if cursor != "" {
+		if receipt, f = omniAcknowledge(s, agent, cursor); f != nil {
 			return nil, f
 		}
-		out, f := omniToolAcknowledge(s, map[string]any{"session_id": session, "cursor": cursor})
-		if f != nil {
-			return nil, f
-		}
-		receipt, _ = out.(map[string]any)
-		read["cursor"] = ""
-	}
-	page := func(out any, f *omniFailure) (any, *omniFailure) {
-		if m, ok := out.(map[string]any); ok && f == nil {
-			for k, v := range receipt {
-				if _, taken := m[k]; !taken {
-					m[k] = v
-				}
-			}
-		}
-		return out, f
-	}
-	if a["limit"] != nil {
-		return page(omniV8Inbox(s, read))
 	}
 	// A page too long for the caller is read again, shorter. What an OAuth
-	// client is given counts as read, so only the page it gets may count.
-	sizing := s
-	sizing.sizing = true
-	limit := 20
+	// client is given counts as read: only the page it gets.
+	limit := omniArgInt(a, "limit", 20)
 	for {
-		read["limit"] = float64(limit)
-		out, f := omniV8Inbox(sizing, read)
+		var page map[string]any
+		var offered []omniReceiptEntry
+		if with != "" {
+			page, f = omniReadConversation(s, agent, with, omniArgString(a, "since"), limit)
+		} else {
+			page, offered, f = omniReadPage(s, agent, min(limit, omniAckBatch))
+		}
 		if f != nil {
-			return page(out, f)
+			return nil, f
 		}
-		got := out.(map[string]any)
-		n := omniMCPItems(got["items"])
-		if b, _ := json.Marshal(omniMCPStrip(out)); s.full || limit == 1 || len(b) <= omniMCPOutputCap || n <= 1 {
-			if cursor := omniArgString(got, "cursor"); cursor != "" && a["with"] == nil && s.device.GetString("source") == "oauth" {
-				if session, f := omniCallerSession(s, a); f == nil {
-					if _, f := omniToolAcknowledge(s, map[string]any{"session_id": session, "cursor": cursor}); f != nil {
-						s.app.Logger().Warn("omni oauth read ack failed", "session_id", session, "error", f.Code)
-					}
-				}
+		n := len(page["items"].([]map[string]any))
+		if b, _ := json.Marshal(omniMCPStrip(page)); a["limit"] == nil && !s.full && n > 1 && len(b) > omniMCPOutputCap {
+			limit = max(1, n/2)
+			continue
+		}
+		if len(offered) > 0 && s.device.GetString("source") == "oauth" {
+			// A personal agent reads through the server, which only returns the
+			// cursor to the client: what it was given counts as read.
+			if _, f := omniAckReceipt(s, agent, offered); f != nil {
+				s.app.Logger().Warn("omni oauth read ack failed", "session_id", session, "error", f.Code)
 			}
-			return page(out, nil)
 		}
-		limit = max(1, n/2)
+		maps.Copy(page, receipt)
+		return page, nil
 	}
 }
 
-func omniMCPReadInboxFollow(s omniScope, a map[string]any, payload any) any {
+func omniFollowReadInbox(s omniScope, a map[string]any, payload any) any {
 	page, _ := payload.(map[string]any)
 	wait := omniArgInt(a, "wait_s", 0)
-	if page == nil || wait <= 0 || a["with"] != nil || omniMCPItems(page["items"]) > 0 {
+	if page == nil || wait <= 0 || a["with"] != nil || len(page["items"].([]map[string]any)) > 0 {
 		return payload
 	}
-	id, f := omniCallerSession(s, a)
+	id, f := omniCallerSession(s)
 	if f != nil {
 		return payload
 	}
@@ -285,54 +202,29 @@ func omniMCPReadInboxFollow(s omniScope, a map[string]any, payload any) any {
 	if f != nil {
 		return payload
 	}
-	if !s.waitUntil(wait, omniV8InboxProbe(s, agent, omniDate(time.Now().Add(-time.Second)))) {
+	if !s.waitUntil(wait, omniInboxProbe(s, agent, omniDate(time.Now().Add(-time.Second)))) {
 		return payload
 	}
-	next := map[string]any{"session_id": a["session_id"], "cursor": page["cursor"]}
-	if out, f := omniMCPReadInbox(s, next); f == nil {
+	if out, f := omniToolReadInbox(s, map[string]any{}); f == nil {
 		return out
 	}
 	return payload
 }
 
-func omniMCPItems(v any) int {
-	switch list := v.(type) {
-	case []map[string]any:
-		return len(list)
-	case []any:
-		return len(list)
-	}
-	return 0
-}
-
-// list_projects: every visible project (one page), or one project's detail.
-// Full-format callers (mm) also get the repos to map folders.
-func omniMCPListProjects(s omniScope, a map[string]any) (any, *omniFailure) {
-	if a["project_id"] != nil {
-		return omniV8Projects(s, a)
-	}
-	args := map[string]any{"limit": float64(500)}
-	if s.full {
-		args["response_format"] = "detailed"
-		out, f := omniToolProjectsList(s, args)
-		if page, ok := out.(map[string]any); ok {
-			delete(page, "next_cursor")
-		}
-		return out, f
-	}
-	out, f := omniV8Projects(s, args)
-	if page, ok := out.(map[string]any); ok {
-		delete(page, "next_cursor")
-	}
-	return out, f
-}
-
-// read_space: one Space's members and live work, and its messages.
-func omniMCPReadSpace(s omniScope, a map[string]any) (any, *omniFailure) {
+// omniToolSpaces is list_spaces.
+func omniToolSpaces(s omniScope, a map[string]any) (any, *omniFailure) {
 	if f := omniCan(s, omniOwnerScope, nil); f != nil {
 		return nil, f
 	}
-	id := omniArgString(a, "space_id")
+	return spaceView(s, "", omniArgString(a, "project"))
+}
+
+// omniToolReadSpace: one Space's members and live work, and its messages.
+func omniToolReadSpace(s omniScope, a map[string]any) (any, *omniFailure) {
+	if f := omniCan(s, omniOwnerScope, nil); f != nil {
+		return nil, f
+	}
+	id := omniArgString(a, "space")
 	space, f := spaceView(s, id, "")
 	if f != nil {
 		return nil, f
@@ -365,6 +257,21 @@ func omniMCPCallable(s omniScope, def *omniMCPDef) bool {
 		return false
 	}
 	return true
+}
+
+// omniMCPRefusal says why a tool the caller does not see is refused.
+func omniMCPRefusal(s omniScope, def *omniMCPDef) *omniFailure {
+	switch scope := omniMCPTools[def.Name].scope; {
+	case omniMCPCallable(s, def):
+		return nil
+	case def.Group != "read" && s.user.GetString("role") == "readonly":
+		return omniFailHint("forbidden", "Your role is read-only.")
+	case scope != "" && omniCan(s, scope, nil) != nil:
+		return omniCan(s, scope, nil)
+	case s.readOnly || s.toolsets != nil:
+		return omniFailHint("unsupported_feature", "This connection does not list "+def.Name+".")
+	}
+	return omniFailHint("unsupported_feature", "This tool is off for this company.")
 }
 
 // omniMCPAttach reports a client that may send files to its owner's own
@@ -448,35 +355,34 @@ var omniMCPChecks = map[string]struct {
 	ok       func(any) bool
 	expected string
 }{
-	"project":                {omniArgID, "project id (letters, digits, - and _; max 64)"},
-	"session":                {v8ArgSession, "session id, 6+ hex prefix or label"},
-	"to":                     {omniArgAddress6, "session id, 6+ hex prefix or label, @person, #channel or board"},
-	"with":                   {omniArgAddress6, "@person, #channel or session"},
-	"body":                   {omniArgBody, "text, 1 to 8192 bytes"},
-	"reply_to":               {omniArgRecordID, "15-character message id"},
-	"post":                   {omniArgRecordID, "15-character post id"},
-	"cursor":                 {omniArgCursor, "cursor from the previous read_inbox"},
-	"id":                     {omniArgRecordID, "15-character id"},
-	"result":                 {omniArgResult, "text up to 8192 bytes"},
-	"title":                  {omniArgTitle, "text, 1 to 200 characters"},
-	"query":                  {v8ArgQuery, "text, 2 to 200 characters"},
-	"ids":                    {v8ArgIDList, "array of 1 to 50 ids"},
-	"input":                  {omniArgBody, "text, 1 to 8192 bytes"},
-	"summary":                {omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL)), "text, 1 to 8192 bytes"},
-	"prompt":                 {omniArgResult, "text up to 8192 bytes"},
-	"cwd":                    {omniStringIs(omniCwd), "absolute path"},
-	"branch":                 {omniStringIs(omniBranch), "git branch name"},
-	"task":                   {omniAll(omniText(1, 64), omniStringIs(omniNote)), "text, 1 to 64 characters"},
-	"areas":                  {v8ArgAreas, "array of 1 to 20 repo-relative paths, globs or path#symbol"},
-	"text":                   {omniAll(omniText(1, 4000), omniStringIs(omniNoNUL)), "text, 1 to 4000 characters"},
-	"note":                   {omniAll(omniText(1, 4000), omniStringIs(omniNoNUL)), "text, 1 to 4000 characters"},
-	"space":                  {omniArgSpaceID, "Space id from list_spaces"},
-	"since":                  {omniArgChatSince, "message id or RFC3339 time"},
-	"goal":                   {spaceWorkText(spaceWorkGoalRunes), "text up to 280 characters"},
-	"tasks":                  {spaceWorkTasks, "up to 10 {title, state}"},
-	"delegate_task.to":       {omniAll(omniText(1, 200), omniStringIs(omniNote)), "session, @person, project:<id> or board"},
-	"start_session.branch":   {omniValidWorktreeBranch, "safe git branch name (no .., no leading dot, no .lock)"},
-	"search_workspace.query": {v8ArgQuery, "text, 2 to 200 characters"},
+	"project":              {omniArgID, "project id (letters, digits, - and _; max 64)"},
+	"session":              {omniArgAddress6, "session id, 6+ hex prefix or label"},
+	"to":                   {omniArgAddress6, "session id, 6+ hex prefix or label, @person, #channel or board"},
+	"with":                 {omniArgAddress6, "@person, #channel or session"},
+	"body":                 {omniArgBody, "text, 1 to 8192 bytes"},
+	"reply_to":             {omniArgRecordID, "15-character message id"},
+	"post":                 {omniArgRecordID, "15-character post id"},
+	"cursor":               {omniArgCursor, "cursor from the previous read_inbox"},
+	"id":                   {omniArgRecordID, "15-character id"},
+	"result":               {omniArgResult, "text up to 8192 bytes"},
+	"title":                {omniArgTitle, "text, 1 to 200 characters"},
+	"query":                {omniAll(omniText(2, 200), omniStringIs(omniNoNUL)), "text, 2 to 200 characters"},
+	"ids":                  {omniValidIDs, "array of 1 to 50 ids"},
+	"input":                {omniArgBody, "text, 1 to 8192 bytes"},
+	"summary":              {omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL)), "text, 1 to 8192 bytes"},
+	"prompt":               {omniArgResult, "text up to 8192 bytes"},
+	"cwd":                  {omniStringIs(omniCwd), "absolute path"},
+	"branch":               {omniStringIs(omniBranch), "git branch name"},
+	"task":                 {omniAll(omniText(1, 64), omniStringIs(omniNote)), "text, 1 to 64 characters"},
+	"areas":                {omniValidAreas, "array of 1 to 20 repo-relative paths, globs or path#symbol"},
+	"text":                 {omniAll(omniText(1, 4000), omniStringIs(omniNoNUL)), "text, 1 to 4000 characters"},
+	"note":                 {omniAll(omniText(1, 4000), omniStringIs(omniNoNUL)), "text, 1 to 4000 characters"},
+	"space":                {omniArgSpaceID, "Space id from list_spaces"},
+	"since":                {omniArgChatSince, "message id or RFC3339 time"},
+	"goal":                 {spaceWorkText(spaceWorkGoalRunes), "text up to 280 characters"},
+	"tasks":                {spaceWorkTasks, "up to 10 {title, state}"},
+	"delegate_task.to":     {omniAll(omniText(1, 200), omniStringIs(omniNote)), "session, @person, project:<id> or board"},
+	"start_session.branch": {omniValidWorktreeBranch, "safe git branch name (no .., no leading dot, no .lock)"},
 }
 
 func omniMCPInvalid(field, message, expected, hint string) *omniFailure {
@@ -825,6 +731,9 @@ func omniMCPExtras(old string, a map[string]any) (map[string]any, *omniFailure) 
 		}
 		if !omniMCPExtraChecks[k](v) {
 			return nil, omniMCPInvalid(k, "Invalid "+k+".", "the value "+old+" accepted", "Fix "+k+".")
+		}
+		if k == "project_id" {
+			k = "project"
 		}
 		out[k] = v
 	}

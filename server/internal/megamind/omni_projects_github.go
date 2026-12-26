@@ -756,28 +756,26 @@ func projectList(e *core.RequestEvent) error {
 	if f != nil {
 		return omniWriteError(e, f)
 	}
-	args := map[string]any{}
-	for _, name := range []string{"limit", "cursor"} {
-		if value := e.Request.URL.Query().Get(name); value != "" {
-			if name == "limit" {
-				n, err := strconv.Atoi(value)
-				if err != nil {
-					return omniError(e, "invalid_request")
-				}
-				args[name] = float64(n)
-			} else {
-				args[name] = value
-			}
+	q := e.Request.URL.Query()
+	limit, cursor := omniListLimit, q.Get("cursor")
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return omniError(e, "invalid_request")
 		}
+		if n < 1 || n > 100 {
+			return omniWriteError(e, boardInvalid("limit", "integer 1 to 100"))
+		}
+		limit = n
 	}
-	if f := omniCheckArgs("projects_list", args); f != nil {
-		return omniWriteError(e, f)
+	if !omniArgCursor(cursor) {
+		return omniWriteError(e, boardInvalid("cursor", "opaque cursor from a previous answer, or empty string"))
 	}
-	result, f := omniToolProjectsList(omniScope{app: e.App, user: user, device: device}, args)
+	items, next, f := omniProjectList(omniScope{app: e.App, user: user, device: device}, cursor, limit)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
-	return e.JSON(200, result)
+	return e.JSON(200, map[string]any{"items": items, "next_cursor": next})
 }
 
 func projectStatus(e *core.RequestEvent) error {

@@ -46,21 +46,19 @@ func omniDeviceSession(app core.App, deviceID, project string, now time.Time, li
 	return omniPickDeviceSession(agents, project, now, liveOnly, stamped)
 }
 
-// omniSendTool is send_message. A person gets a message without having a
+// omniToolSend is send_message. A person gets a message without having a
 // session open, in a project (omniPersonProject), and an ask as a tracked
 // request.
-func omniSendTool(s omniScope, a map[string]any) (any, *omniFailure) {
+func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 	if boardAddress(omniArgString(a, "to")) || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
 		return boardToolMessage(s, a)
 	}
-	session, f := omniCallerSession(s, a)
+	session, f := omniCallerSession(s)
 	if f != nil {
 		return nil, f
 	}
 	in := sendInputOf(a)
-	if in.requestID == "" {
-		in.requestID = omniDerivedRequestID(s.device.Id, "send", a, time.Now())
-	}
+	in.requestID = s.callID("send", a)
 	target, f := omniResolve(s, in.to)
 	if f != nil {
 		return nil, omniV8AddressMiss(s, "to", in.to, f)
@@ -105,13 +103,17 @@ func omniSendTool(s omniScope, a map[string]any) (any, *omniFailure) {
 	return omniSend(s, in, target)
 }
 
-// sendInputOf reads the arguments of send_message and of POST /send.
+// sendInputOf reads the arguments of send_message and of POST /send. The route
+// and the old send name an ask by its title; the tool takes it from the body.
 func sendInputOf(a map[string]any) sendInput {
 	in := sendInput{to: omniArgString(a, "to"), toSession: omniArgString(a, "to_session"), body: omniArgString(a, "body"),
-		project: omniArgString(a, "project_id"), replyTo: omniArgString(a, "reply_to"), requestID: omniArgString(a, "request_id"), hold: a["hold_when_offline"] == true, human: a["human"] != nil}
+		project: omniArgString(a, "project"), replyTo: omniArgString(a, "reply_to"), requestID: omniArgString(a, "request_id"), hold: a["hold_when_offline"] == true, human: a["human"] != nil}
 	var ask map[string]any
 	ask, in.ask = a["ask"].(map[string]any)
 	in.title, in.ttlHours = omniArgString(ask, "title"), omniArgInt(ask, "ttl_hours", 0)
+	if a["ask"] == true {
+		in.ask, in.title = true, omniMCPTitle(in.body)
+	}
 	return in
 }
 
@@ -314,13 +316,11 @@ func omniChatItem(app core.App, item map[string]any, recipient string) map[strin
 
 // omniReadConversation reads one conversation: a channel, a person (DM) or the
 // messages exchanged with one session.
-func omniReadConversation(s omniScope, agent *core.Record, with string, args map[string]any) (any, *omniFailure) {
+func omniReadConversation(s omniScope, agent *core.Record, with, since string, limit int) (map[string]any, *omniFailure) {
 	target, f := omniResolveToRead(s, with)
 	if f != nil {
 		return nil, f
 	}
-	session := agent.GetString("session_id")
-	limit := omniArgInt(args, "limit", omniChatReadDefault)
 	if target.kind == "channel" || target.kind == "person" {
 		channel := Tenant(s.app)
 		self, other := "", ""
@@ -335,7 +335,7 @@ func omniReadConversation(s omniScope, agent *core.Record, with string, args map
 			}
 			self, other = address(s.user.Id), address(target.user.Id)
 		}
-		records, f := omniReadChatRecords(s.app, channel, omniArgString(args, "since"), limit)
+		records, f := omniReadChatRecords(s.app, channel, since, limit)
 		if f != nil {
 			return nil, f
 		}
@@ -356,12 +356,12 @@ func omniReadConversation(s omniScope, agent *core.Record, with string, args map
 	if target.kind != "session" {
 		return nil, omniFail("invalid_request") // a device is not a conversation
 	}
-	return omniReadSessionThread(s, session, target.agent.GetString("session_id"), limit, omniArgString(args, "since"))
+	return omniReadSessionThread(s, agent.GetString("session_id"), target.agent.GetString("session_id"), limit, since)
 }
 
 // omniReadSessionThread is the direct exchange between two sessions: messages
 // and asks, in both directions, oldest first.
-func omniReadSessionThread(s omniScope, self, other string, limit int, since string) (any, *omniFailure) {
+func omniReadSessionThread(s omniScope, self, other string, limit int, since string) (map[string]any, *omniFailure) {
 	params := dbx.Params{"me": self, "them": other}
 	filter := "place = '' && (kind = 'message' || kind = 'ask') && ((from_session = {:me} && to_session = {:them}) || (from_session = {:them} && to_session = {:me}))"
 	var page dbx.Expression = dbx.NewExp("json_extract(items.data, '$.update') IS NULL")

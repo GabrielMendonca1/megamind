@@ -278,14 +278,18 @@ func omniPersonHoldElapsed(r *core.Record, now time.Time) bool {
 	return kindIsPerson(r) && !r.GetDateTime("created").Time().After(now.Add(-omniPersonMaxHold))
 }
 
-func omniToolRequestUpdate(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
+func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
+	session, f := omniCallerSession(s)
+	if f != nil {
+		return nil, f
+	}
+	agent, f := omniSession(s, session)
 	if f != nil {
 		return nil, f
 	}
 	status := omniArgString(args, "status")
 	result := omniArgString(args, "result")
-	end := sessionEndOf(args["session_end"])
+	end := sessionEndOf(s.task)
 	if r, err := itemFindKind(s.app, omniArgString(args, "id"), itemAsk); err == nil && r.GetString("place") == boardPlace {
 		return boardToolUpdate(s, agent, r.Id, status, result)
 	}

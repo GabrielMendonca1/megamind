@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -22,14 +23,6 @@ var omniProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2
 const omniProtocolLegacy = "2025-03-26"
 const omniProtocolStateless = "2026-07-28"
 
-// Value rules shared by the catalog checks (mcp_tools.go).
-var (
-	v8ArgSession = omniAll(omniText(1, 200), omniStringIs(omniNote))
-	v8ArgQuery   = omniAll(omniText(2, 200), omniStringIs(omniNoNUL))
-	v8ArgIDList  = func(v any) bool { return omniValidIDs(v) }
-	v8ArgAreas   = omniValidAreas
-)
-
 // --- implicit caller session and derived idempotency ---
 
 const omniImplicitHarness = "mcp"
@@ -41,12 +34,12 @@ func omniImplicitSessionID(device string) string {
 	return hashUUID("megamind-mcp-implicit:" + device)
 }
 
-// omniCallerSession returns the session_id the caller passed, or the
-// device's implicit session, creating or refreshing its presence row. The
-// implicit row is never listed, addressed by ref or label, or routed to.
-func omniCallerSession(s omniScope, a map[string]any) (string, *omniFailure) {
-	if id := omniArgString(a, "session_id"); id != "" {
-		return id, nil
+// omniCallerSession returns the caller's session, or the device's implicit
+// one, creating or refreshing its presence row. The implicit row is never
+// listed, addressed by ref or label, or routed to.
+func omniCallerSession(s omniScope) (string, *omniFailure) {
+	if s.session != "" {
+		return s.session, nil
 	}
 	return omniEnsureImplicit(s, omniImplicitSessionID(s.device.Id), "MCP client", "mcp/implicit", "")
 }
@@ -102,11 +95,16 @@ func omniImplicit(r *core.Record) bool {
 	return r != nil && r.GetString("harness") == omniImplicitHarness
 }
 
-// omniDerivedRequestID makes a retried call idempotent without a client key:
-// the same caller, tool and arguments inside one 60-second window share it.
-func omniDerivedRequestID(device, tool string, a map[string]any, now time.Time) string {
+// callID is the idempotency key of a call: the client's, or one made here.
+func (s omniScope) callID(tool string, a map[string]any) string {
+	return cmp.Or(s.requestID, s.derivedID(tool, a, time.Now()))
+}
+
+// derivedID makes a retried call idempotent without a client key: the same
+// caller, tool and arguments inside one 60-second window share it.
+func (s omniScope) derivedID(tool string, a map[string]any, now time.Time) string {
 	canonical, _ := json.Marshal(a) // map keys are sorted by encoding/json
-	return hashUUID(fmt.Sprintf("%s|%s|%d|%s", device, tool, now.Unix()/60, canonical))
+	return hashUUID(fmt.Sprintf("%s|%s|%s|%d|%s", s.device.Id, s.session, tool, now.Unix()/60, canonical))
 }
 
 // hashUUID is the UUID that s always gives.

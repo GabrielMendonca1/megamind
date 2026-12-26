@@ -120,7 +120,7 @@ func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
 // session here — it only says the person has the app open.
 func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	now := time.Now()
-	project := omniArgString(args, "project_id")
+	project := omniArgString(args, "project")
 	directory := omniChatDirectoryUsers(s.app)
 	handles := omniChatHandleIndex(s.app, directory)
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
@@ -183,18 +183,9 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	return result, nil
 }
 
-// reply: the same transition machine as request_update, under the name the
-// agent sees.
-func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
-	return omniToolRequestUpdate(s, args)
-}
-
 // bye: the handoff of v5, and the session leaves `who` immediately instead of
 // lingering for the rest of the presence window.
 func omniToolBye(s omniScope, args map[string]any) (any, *omniFailure) {
-	if f := omniSecretScan(args, nil); f != nil {
-		return nil, f
-	}
 	if a, f := omniSession(s, omniArgString(args, "session_id")); f == nil && a.GetBool("hidden") {
 		if err := s.app.RunInTransaction(func(tx core.App) error {
 			return omniMarkSessionClosed(tx, a, time.Now())
