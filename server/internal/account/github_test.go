@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -433,4 +434,67 @@ func TestGitHubStaleStepKeepsNewerAttempt(t *testing.T) {
 		f.s.issueGitHubState(tx, a, "select", nil)
 	})
 	status(t, selectGitHub(f, owner, "alpha", newer, "42"), 303)
+}
+
+// What changed while a step waited for GitHub stops it: neither the state of
+// the next step nor a connection comes out.
+func TestGitHubStepsCheckAgain(t *testing.T) {
+	org := githubOrg{Login: "OctoOrg", ID: 42, Installation: 81}
+	const connected = `INSERT INTO company_github SELECT ?,'x',?,?,id,1,1 FROM accounts LIMIT 1`
+	run := func(name, code string, org githubOrg, connecting bool, change string, args ...any) {
+		t.Helper()
+		f, _, _ := githubFixture(t)
+		owner := f.signIn(t, founderEmail)
+		f.signIn(t, "other@example.com")
+		f.company(t, "alpha", owner, nil)
+		f.company(t, "beta", owner, nil)
+		startGitHub(t, f, owner, "alpha")
+		id := f.accountOf(owner).ID
+		st := githubState{session: hash(owner.session.Value), company: "alpha", expires: f.s.unix() + githubStateAge}
+		scan(f.s.readDB.QueryRow(`SELECT attempt FROM github_attempts`), &st.attempt)
+		f.s.write(func(tx *sql.Tx) { exec(tx, change, args...) })
+		err := func() (err error) {
+			defer caught(&err)
+			if connecting {
+				f.s.connectGitHub(t.Context(), st, id, org)
+			} else {
+				f.s.nextGitHubState(t.Context(), st, id, "verify", org, org)
+			}
+			return nil
+		}()
+		if got := (fault{}); !errors.As(err, &got) || got.code != code {
+			t.Errorf("%s, connecting=%v: %v, want %s", name, connecting, err, code)
+		}
+	}
+	for _, connecting := range []bool{false, true} {
+		run("another person", "github_invalid_state", org, connecting, `UPDATE browser_sessions SET account=(SELECT id FROM accounts WHERE email='other@example.com')`)
+		run("signed out", "github_invalid_state", org, connecting, `UPDATE browser_sessions SET expires_at=1`)
+		run("no longer an owner", "forbidden", org, connecting, `UPDATE memberships SET role='creator'`)
+		run("a newer Connect", "github_invalid_state", org, connecting, `UPDATE github_attempts SET attempt='newer'`)
+		run("another connection since", "github_invalid_state", org, connecting, `INSERT INTO github_revisions VALUES('alpha',1)`)
+		run("connected", "github_already_connected", org, connecting, connected, "alpha", 7, 7)
+		run("the organization is of another company", "github_org_already_bound", org, connecting, connected, "beta", 42, 7)
+		run("the installation is of another company", "github_org_already_bound", org, connecting, connected, "beta", 7, 81)
+	}
+	for _, wrong := range []githubOrg{{Login: "OctoOrg", ID: 41, Installation: 81}, {Login: "NewOrg", ID: 42, Installation: 81}, {Login: "OctoOrg", ID: 42}} {
+		run("another organization", "github_org_mismatch", wrong, true, `SELECT 1`)
+	}
+}
+
+// The person administers the organization and reaches this very installation.
+func TestGitHubAdminProof(t *testing.T) {
+	f, _, _ := githubFixture(t)
+	for org, code := range map[githubOrg]string{
+		{Login: "OctoOrg", ID: 42, Installation: 81}: "", {Login: "OctoOrg", ID: 42, Installation: 99}: "github_not_admin",
+		{Login: "OctoOrg", ID: 43, Installation: 81}: "github_not_admin", {Login: "MemberOrg", ID: 43, Installation: 83}: "github_not_admin",
+	} {
+		err := func() (err error) {
+			defer caught(&err)
+			f.s.requireGitHubAdmin(t.Context(), userCredential, org)
+			return nil
+		}()
+		if got := (fault{}); errors.As(err, &got) != (code != "") || got.code != code {
+			t.Errorf("%+v: %v, want %q", org, err, code)
+		}
+	}
 }
