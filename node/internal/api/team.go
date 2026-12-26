@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -16,14 +17,14 @@ func (s *Server) team(w http.ResponseWriter, r *http.Request, team engine.TeamSe
 	own := "/v1/sessions/" + team.Session
 	switch {
 	case path == "/mcp":
-		// A run reserves its session id before the open succeeds. The routes below
-		// still answer as for anybody: after a restart of mm the 404 of a session
-		// that is not open yet makes its Agent open it again.
+		// A run reserves its session id before the open succeeds, and a call for a
+		// session the server never heard of reads as the owner. One that was open
+		// may go on after a restart of mm, before its Agent opens it here again.
 		session := team.Session
-		if id, err := s.E.SessionIdentity(r.Context(), session); err != nil || id.Company != team.Company {
+		if !team.Opened {
 			session = ""
 		}
-		(&mcp.Team{Company: team.Company, Session: session, Run: team.Run, Review: team.Kind == "review", Hub: s.E.MCPHub, Act: teamActs{s.E, team.Command}}).ServeHTTP(w, r)
+		(&mcp.Team{Company: team.Company, Session: session, Run: team.Run, Review: team.Kind == "review", Hub: s.teamHub(session), Act: teamActs{s.E, team.Command}}).ServeHTTP(w, r)
 	case path == "/v1/status" && r.Method == http.MethodGet:
 		writeJSON(w, 200, map[string]any{"features": []string{engine.SessionResultsFeature}, "version": engine.Version})
 	case path == "/v1/sessions" && r.Method == http.MethodPost:
@@ -54,6 +55,27 @@ func (s *Server) team(w http.ResponseWriter, r *http.Request, team engine.TeamSe
 		fail(w, 403, "forbidden", nil)
 	}
 }
+
+// teamHub waits for the Agent to open its session again after a restart of mm,
+// which it does within some 20 seconds. A model told no may give up its work.
+func (s *Server) teamHub(session string) func(context.Context, string, string, any) (mcp.Reply, error) {
+	return func(ctx context.Context, slug, method string, params any) (mcp.Reply, error) {
+		wait, cancel := context.WithTimeout(ctx, teamReopen)
+		defer cancel()
+		for session != "" && wait.Err() == nil {
+			if _, err := s.E.SessionIdentity(wait, session); !errors.Is(err, engine.ErrSessionNotFound) {
+				break
+			}
+			select {
+			case <-wait.Done():
+			case <-time.After(teamReopen / 100):
+			}
+		}
+		return s.E.MCPHub(ctx, slug, method, params)
+	}
+}
+
+var teamReopen = 25 * time.Second
 
 // teamActs is what a session asks of mm itself.
 type teamActs struct {

@@ -614,7 +614,7 @@ func TestTeamsLongThread(t *testing.T) {
 	}
 	c.says(run, 204, "text", "I wait")
 	for range 4 {
-		c.reports(c.one("fixers", "work"), "done", teamReport+strings.Repeat("The test printed \"OK\".\n", 120)+"The end.")
+		c.reports(c.one("fixers", "work"), "done", teamReport+strings.Repeat("The test printed \"OK\".\n", 200)+"The end.")
 	}
 	run = c.one("lead", "work")
 	require.Contains(t, run.args["prompt"], "The end.")

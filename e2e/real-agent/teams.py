@@ -136,7 +136,8 @@ class Teams(results.Results):
     def setup(self):
         self.make_cert()
         self.build(('megamind',), False)
-        self.build_mm()
+        # With the version of a release: for an older mm the Agent asks in another way.
+        self.build_mm('-ldflags', '-X megamind/node/internal/engine.Version=0.9.0')
         self.server_exe = 'megamind'
         self.boot_server()
         self.owner_link = self.add_company(CO, results.ANA, 'Acme')

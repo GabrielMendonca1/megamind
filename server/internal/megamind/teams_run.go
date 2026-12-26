@@ -408,7 +408,10 @@ func teamSoFar(app core.App, task *core.Record) (string, error) {
 		}
 		text := fmt.Sprintf("You asked %s: %q (id %s). It is %s.", what, boardTitle(c), c.Id, teamState(c))
 		if result := c.GetString("result"); result != "" {
-			text += "\n" + omniV8Trunc(result, 3000)
+			if r := []rune(result); len(r) > 3000 { // a command says how it ended last
+				result = string(r[:1000]) + "\n[...]\n" + string(r[len(r)-2000:])
+			}
+			text += "\n" + result
 		}
 		entries = append(entries, entry{c.GetDateTime("updated").Time(), text})
 	}

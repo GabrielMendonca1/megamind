@@ -7,13 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"megamind/node/internal/engine"
 	"megamind/node/internal/vault"
 )
 
 // Reload runs as mm does after a restart, without starting an Agent.
-func teamClient(t *testing.T) *Client {
+func teamClient(t *testing.T) (*Client, func() *Client) {
 	t.Helper()
 	c, e, hub, layout := start(t)
 	signInOther(t, c, hub, acc)
@@ -35,11 +36,17 @@ func teamClient(t *testing.T) *Client {
 	must(t, err)
 	c = serve(t, &Server{E: e, Layout: layout})
 	c.Endpoint.Token = "team_live"
-	return c
+	return c, func() *Client {
+		e, err := engine.New(engine.Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), HTTP: hub.Client()})
+		must(t, err)
+		c := serve(t, &Server{E: e, Layout: layout})
+		c.Endpoint.Token = "team_live"
+		return c
+	}
 }
 
 func TestTeamToken(t *testing.T) {
-	c := teamClient(t)
+	c, _ := teamClient(t)
 	var status map[string]any
 	sessionCall(t, c, "GET", "/v1/status", nil, &status)
 	features, _ := status["features"].([]any)
@@ -90,7 +97,7 @@ func TestTeamToken(t *testing.T) {
 }
 
 func TestTeamBeforeOpen(t *testing.T) {
-	c := teamClient(t)
+	c, restart := teamClient(t)
 	report := func(wantError bool) {
 		t.Helper()
 		var out json.RawMessage
@@ -108,9 +115,26 @@ func TestTeamBeforeOpen(t *testing.T) {
 	in := engine.SessionOpen{ID: sessionA, Command: "cmd", Harness: "pi"}
 	sessionError(t, c.Do(t.Context(), "POST", "/v1/sessions", in, nil), 400, "invalid_request")
 	report(true)
-	// As after a restart: its Agent opens it again on this answer.
-	sessionError(t, c.Do(t.Context(), "GET", "/v1/sessions/"+sessionA, nil, nil), 404, "not_found")
 	in.PID = os.Getpid()
 	sessionCall(t, c, "POST", "/v1/sessions", in, nil)
+	// mm restarts, and the session reports before its Agent opened it again.
+	c = restart()
 	report(false)
+	// What goes to the server waits until its Agent opened it again.
+	board := make(chan json.RawMessage, 1)
+	go func() {
+		var out json.RawMessage
+		_ = c.Do(t.Context(), "POST", "/mcp", json.RawMessage(`{"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"read_board", "arguments":{}}}`), &out)
+		board <- out
+	}()
+	select {
+	case out := <-board:
+		t.Fatalf("the board did not wait: %s", out)
+	case <-time.After(time.Second):
+	}
+	sessionError(t, c.Do(t.Context(), "GET", "/v1/sessions/"+sessionA, nil, nil), 404, "not_found")
+	sessionCall(t, c, "POST", "/v1/sessions", in, nil)
+	if text, _ := toolText(t, <-board); text == "" || strings.Contains(text, "hub_unavailable") || strings.Contains(text, "session_") {
+		t.Errorf("board after the restart: %s", text)
+	}
 }

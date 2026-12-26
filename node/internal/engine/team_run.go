@@ -100,6 +100,7 @@ type teamRun struct {
 	Base    string    `json:"base,omitempty"` // the commit it began with
 	Started time.Time `json:"started"`
 	Session string    `json:"session,omitempty"`
+	Opened  bool      `json:"opened,omitempty"` // the session, once: a restart of mm does not undo it
 
 	// What the session said, last.
 	Outcome string    `json:"outcome,omitempty"` // ended, error, done or failed
@@ -412,7 +413,10 @@ func (e *Engine) dropTeamRun(r *teamRun) {
 }
 
 // TeamSession is who holds a team token.
-type TeamSession struct{ Run, Command, Company, Session, Kind, Team, Work string }
+type TeamSession struct {
+	Run, Command, Company, Session, Kind, Team, Work string
+	Opened                                           bool
+}
 
 // TeamByToken finds the live run of a token, for the local API.
 func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
@@ -424,7 +428,7 @@ func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
 	e.teams.mu.Lock()
 	for _, r := range e.teams.runs {
 		if sameSecret(r.Token, token) && r.Over == "" {
-			run, out = r, TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work}
+			run, out = r, TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work, Opened: r.Opened}
 		}
 	}
 	e.teams.mu.Unlock()
@@ -466,6 +470,14 @@ func (e *Engine) OpenTeamSession(ctx context.Context, team TeamSession, in Sessi
 	}
 	out, err := e.OpenSession(ctx, in)
 	out.Context.Static = ContextText{} // it names the person's other companies and folders
+	if err == nil && !team.Opened {
+		e.teams.mu.Lock()
+		if r := e.teams.runs[team.Command]; r != nil {
+			r.Opened = true
+			e.saveTeamRunsLocked()
+		}
+		e.teams.mu.Unlock()
+	}
 	return out, err
 }
 
