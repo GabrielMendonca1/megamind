@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
 	"github.com/stretchr/testify/require"
 )
@@ -53,13 +52,6 @@ func matrixInbox(t *testing.T, a *omniTestAPI, token, session string) []string {
 		out = append(out, id)
 	}
 	return out
-}
-
-func matrixStored(t *testing.T, a *omniTestAPI, table, id string) (string, string) {
-	t.Helper()
-	r, err := megamind.LegacyRecordForTest(a.app, table, id)
-	require.NoError(t, err)
-	return r.GetString("to_kind"), r.GetString("to_value")
 }
 
 func matrixCommands(t *testing.T, a *omniTestAPI, token string) []map[string]any {
@@ -262,9 +254,8 @@ func TestAddressingDuetReadsCountAndExpire(t *testing.T) {
 		return status["inbox"].(map[string]any)["unread"].(float64)
 	}
 	sent := a.tool(t, pi, "send_message", map[string]any{"session_id": worker, "to": broker, "body": "Result for the Duet", "request_id": requestIDOne})
-	stored, err := megamind.LegacyRecordForTest(a.app, "mm_messages", sent["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, broker, stored.GetString("to_value"), "the Duet keeps its address")
+	stored := a.stored(t, "message", sent["id"])
+	require.Equal(t, broker, stored.GetString("to_session"), "the Duet keeps its address")
 	require.WithinDuration(t, time.Now().Add(24*time.Hour), stored.GetDateTime("expires_at").Time(), time.Minute)
 	require.Equal(t, float64(1), unread())
 	// The broker reads the conversation with the session it asked.

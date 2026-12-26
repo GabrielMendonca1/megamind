@@ -3,9 +3,7 @@
 package megamind
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -124,178 +122,6 @@ func OmniCatalogTool(name string) bool { return omniMCPDefByName(name) != nil }
 // OmniRehomeForTest runs the per-minute rehome sweep once.
 func OmniRehomeForTest(app core.App) { omniRehome(app, "", time.Now()) }
 
-// LegacyRecordForTest is an item seen with the fields of the table it
-// replaced (mm_requests, mm_messages, mm_chat_messages, mm_handoffs), so the
-// tests that inspected those tables keep their assertions on the new model.
-// The read state comes from the recipient's receipt.
-func LegacyRecordForTest(app core.App, table, id string) (*core.Record, error) {
-	r, err := itemFind(app, id)
-	if err != nil {
-		return nil, err
-	}
-	out := core.NewRecord(core.NewBaseCollection(table))
-	out.Id = r.Id
-	set := func(kv ...any) {
-		for i := 0; i+1 < len(kv); i += 2 {
-			out.Set(kv[i].(string), kv[i+1])
-		}
-	}
-	data := itemData(r)
-	str := func(k string) string { v, _ := data[k].(string); return v }
-	kind, value := itemAddress(r)
-	rc, _ := receiptOf(app, r.Id, r.GetString("to_person"))
-	set("created", r.GetString("created"), "expires_at", r.GetString("expires_at"), "project", r.GetString("project"), "body", r.GetString("body"),
-		"attachments", r.Get("attachments"), "attachments_meta", r.Get("attachments_meta"), "parts", r.GetString("parts"),
-		"thread_id", r.GetString("thread"), "reply_to", r.GetString("reply_to"), "room_id", str("room_id"), "private_session", str("private_session"))
-	switch table {
-	case "mm_requests", "mm_messages":
-		if r.GetString("place") != "" {
-			return nil, errItemNotFound
-		}
-		set("from_session", r.GetString("from_session"), "from_device", r.GetString("from_device"), "from_owner", r.GetString("from_person"),
-			"from_owner_name", str("from_name"), "from_label", str("from_label"), "from_via", r.GetString("via"),
-			"to_kind", kind, "to_value", value, "to_owner", r.GetString("to_person"), "request_id", itemRequestID(r),
-			"delivered_at", rc.Delivered, "acked_at", rc.Read, "handled_at", rc.Read, "steer_mode", str("steer_mode"), "steer_sender_device", str("steer_sender_device"))
-		if table == "mm_requests" {
-			if r.GetString("kind") != itemAsk {
-				return nil, errItemNotFound
-			}
-			set("status", askWireState(r.GetString("state")), "title", r.GetString("title"), "result", r.GetString("result"),
-				"updated_at", r.GetString("updated"), "handled_by_session", r.GetString("assignee"), "handled_by", str("handled_by"),
-				"handled_by_name", str("handled_by_name"), "reply_via", str("reply_via"), "reply_from_owner_id", str("reply_from_owner_id"),
-				"reply_from_via", str("reply_from_via"), "result_owner_id", str("result_owner_id"), "result_via", str("result_via"),
-				"result_session_id", str("result_session_id"), "inbox_handled_by_session", cmp.Or(str("inbox_handled_by_session"), map[bool]string{true: rc.Session}[rc.Read != ""]),
-				"space_id", str("space_id"), "from_role", str("from_role"), "browser_origin", itemDataBool(r, "browser_origin"), "board_state", "")
-			var notified string
-			_ = app.DB().NewQuery(`SELECT COALESCE(json_extract(m.data, '$.update'), '') FROM items m JOIN receipts rc ON rc.item = m.id
- WHERE m.reply_to = {:id} AND json_extract(m.data, '$.update') IS NOT NULL AND rc.read_at != '' ORDER BY m.created DESC LIMIT 1`).Bind(map[string]any{"id": r.Id}).Row(&notified)
-			set("notified_status", askWireState(notified))
-		} else {
-			if r.GetString("kind") != itemMessage {
-				return nil, errItemNotFound
-			}
-			handled := ""
-			if rc.Read != "" {
-				handled = rc.Session
-			}
-			set("handled_by_session", handled)
-		}
-	case "mm_chat_messages":
-		if r.GetString("place") == "" {
-			return nil, errItemNotFound
-		}
-		a, b, _ := omniChatMembers(r.GetString("place"))
-		if owner, ok := omniPrivateRoomOwner(r.GetString("place")); ok {
-			a, b = owner, owner
-		}
-		set("channel", r.GetString("place"), "author", r.GetString("from_person"), "author_kind", str("author_kind"), "author_name", str("author_name"),
-			"author_session", r.GetString("from_session"), "author_label", str("author_label"), "mentions", jsonText(data["mentions"]), "request_id", r.GetString("client_id"),
-			"member_a", a, "member_b", b, "from_via", r.GetString("via"), "from_owner_id", r.GetString("from_person"),
-			"space", strings.TrimPrefix(r.GetString("place"), "space:"), "room_routed", itemDataBool(r, "room_routed"))
-	case "mm_handoffs":
-		if r.GetString("kind") != itemHandoff {
-			return nil, errItemNotFound
-		}
-		set("session", r.GetString("from_session"), "device", r.GetString("from_device"), "owner", r.GetString("from_person"), "owner_name", str("from_name"),
-			"branch", str("branch"), "paths", data["paths"], "summary", r.GetString("body"), "created_at", r.GetString("created"), "from_via", r.GetString("via"))
-	}
-	return out, nil
-}
-
-// SeedLegacyForTest stores an item from the fields of the table it replaced
-// (mm_requests, mm_messages, mm_handoffs), for tests that seeded those
-// tables directly.
-func SeedLegacyForTest(app core.App, table string, f map[string]any) (*core.Record, error) {
-	str := func(k string) string { v, _ := f[k].(string); return v }
-	kind := map[string]string{"mm_requests": itemAsk, "mm_messages": itemMessage, "mm_handoffs": itemHandoff, "mm_chat_messages": itemMessage}[table]
-	r, err := itemNew(app, kind)
-	if err != nil {
-		return nil, err
-	}
-	switch table {
-	case "mm_requests", "mm_messages":
-		toKind, toValue := str("to_kind"), str("to_value")
-		if toKind == "" {
-			toKind = "session"
-		}
-		itemSetAddress(r, toKind, toValue, omniOwnerOfAddress(app, toKind, toValue))
-		r.Set("from_session", str("from_session"))
-		r.Set("from_person", str("from_owner"))
-		r.Set("from_device", str("from_device"))
-		r.Set("via", str("from_via"))
-		r.Set("project", str("project"))
-		r.Set("title", str("title"))
-		r.Set("body", str("body"))
-		r.Set("result", str("result"))
-		r.Set("client_id", itemClient(str("from_session"), str("request_id")))
-		if kind == itemAsk {
-			status := str("status")
-			if status == "" {
-				status = "sent"
-			}
-			r.Set("state", askStateFromWire(status))
-		}
-		itemSetData(r, "from_name", str("from_owner_name"), "from_label", str("from_label"))
-	case "mm_chat_messages":
-		r.Set("place", str("channel"))
-		r.Set("from_person", str("author"))
-		r.Set("from_session", str("author_session"))
-		r.Set("project", str("project"))
-		r.Set("body", str("body"))
-		r.Set("reply_to", str("reply_to"))
-		if owner, ok := omniPrivateRoomOwner(str("channel")); ok {
-			r.Set("to_person", owner)
-		}
-		itemSetData(r, "author_kind", str("author_kind"), "author_name", str("author_name"), "author_label", str("author_label"), "room_id", str("room_id"))
-	case "mm_handoffs":
-		r.Set("from_session", str("session"))
-		r.Set("from_person", str("owner"))
-		r.Set("body", str("summary"))
-		itemSetData(r, "branch", str("branch"))
-	}
-	for _, k := range []string{"expires_at", "updated_at"} {
-		if v, ok := f[k]; ok {
-			r.Set(strings.TrimSuffix(k, "_at"), v)
-			if k == "expires_at" {
-				r.Set("expires_at", v)
-			}
-		}
-	}
-	if err := app.Save(r); err != nil {
-		return nil, err
-	}
-	for _, k := range []string{"created", "created_at"} {
-		if v, ok := f[k]; ok {
-			at := v
-			if t, ok := v.(time.Time); ok {
-				at = omniDate(t)
-			}
-			if _, err := app.DB().NewQuery("UPDATE items SET created = {:at} WHERE id = {:id}").Bind(dbx.Params{"at": at, "id": r.Id}).Execute(); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if person := r.GetString("to_person"); person != "" && kind != itemHandoff && table != "mm_chat_messages" {
-		if err := receiptEnsure(app, r.Id, person, r.GetString("to_session")); err != nil {
-			return nil, err
-		}
-		if acked := str("acked_at"); acked != "" || f["acked_at"] != nil && f["acked_at"] != "" {
-			if err := receiptRead(app, r.Id, person, "", time.Now()); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return itemFind(app, r.Id)
-}
-
-func jsonText(v any) string {
-	if v == nil {
-		return ""
-	}
-	raw, _ := json.Marshal(v)
-	return string(raw)
-}
-
 // ReceiptSeedForTest binds an item to a person (and session) the way a wake
 // did; ReceiptReadForTest is when that person read it ("" while unread).
 func ReceiptSeedForTest(app core.App, item, person, session string) error {
@@ -316,22 +142,6 @@ func ReceiptsForTest(app core.App, item string) [][2]string {
 		out = append(out, [2]string{rc.Delivered, rc.Read})
 	}
 	return out
-}
-
-// SetLegacyFieldForTest writes one field of an item by the name of the table
-// it replaced (expires_at, reply_via).
-func SetLegacyFieldForTest(app core.App, id, field string, value any) error {
-	r, err := itemFind(app, id)
-	if err != nil {
-		return err
-	}
-	switch field {
-	case "expires_at":
-		r.Set("expires_at", value)
-	default:
-		itemSetData(r, field, value)
-	}
-	return app.SaveNoValidate(r)
 }
 
 // AppForTest is the company's PocketBase app.

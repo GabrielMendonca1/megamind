@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -362,7 +361,7 @@ func TestPersonSpaceMembership(t *testing.T) {
 	require.NoError(t, a.app.Save(p))
 	call("DELETE", space, owner, nil, 200)
 	call("GET", space, owner, nil, 404)
-	_, err = megamind.LegacyRecordForTest(a.app, "mm_chat_messages", sent["message_id"].(string))
+	_, err = a.app.FindRecordById("items", sent["message_id"].(string))
 	require.Error(t, err)
 }
 
@@ -476,9 +475,7 @@ func TestPersonChatV2(t *testing.T) {
 	replied := omniJSON(t, a.request("POST", "/api/omni/me/requests/"+reqID+"/reply", other, map[string]any{"status": "done", "result": "Revisado e aprovado."}), 200)
 	require.Equal(t, "done", replied["status"])
 	require.Equal(t, "Revisado e aprovado.", replied["result"])
-	rec, err := megamind.LegacyRecordForTest(a.app, "mm_requests", reqID)
-	require.NoError(t, err)
-	require.False(t, rec.GetDateTime("acked_at").IsZero())
+	require.NotEmpty(t, a.receiptOf(t, a.stored(t, "ask", reqID))["read_at"])
 
 	// Self-request via person API is allowed.
 	selfReq := call("POST", "/requests", owner, map[string]any{"to": "@omni-user", "project_id": "catalog-v2", "title": "Self", "body": "Lembrete pro meu agente"}, 200)

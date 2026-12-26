@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
 	"github.com/stretchr/testify/require"
 )
@@ -271,9 +270,7 @@ func TestOmniCoreBye(t *testing.T) {
 	bye := a.tool(t, tokenOther, "bye", map[string]any{"session_id": sessionTwo,
 		"summary": "deixei o contrato escrito e o deploy pendente", "branch": "release/megamind-chat-desktop"})
 	require.Len(t, bye, 1)
-	handoff, err := megamind.LegacyRecordForTest(a.app, "mm_handoffs", bye["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "release/megamind-chat-desktop", handoff.GetString("branch"))
+	require.Equal(t, "release/megamind-chat-desktop", itemData(t, a.stored(t, "handoff", bye["id"]))["branch"])
 
 	agent, err := a.app.FindFirstRecordByData("mm_agents", "session_id", sessionTwo)
 	require.NoError(t, err)

@@ -105,9 +105,7 @@ func TestPortedOrgAccess(t *testing.T) {
 	omniHello(t, a, token, map[string]any{"session_id": sessionOne, "label": "Organization authority"})
 	// An ask to a maintainer is a tracked request (no approval shape).
 	sent := a.send(t, token, sessionOne, map[string]any{"to": "@maintainer", "body": "Posso fazer push?", "ask": true, "request_id": omniUUIDn(101)})
-	request, err := megamind.LegacyRecordForTest(a.app, "mm_requests", sent["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "sent", request.GetString("status"))
+	require.Equal(t, "open", a.stored(t, "ask", sent["id"]).GetString("state"))
 	who := a.tool(t, token, "list_sessions", map[string]any{"session_id": sessionOne, "project": "mainframe"})
 	require.Equal(t, "owner", omniPersonByHandle(t, who, "omni-user")["org_role"])
 	require.Equal(t, []any{"@maintainer", "@omni-user"}, who["maintainers"])
@@ -519,9 +517,7 @@ func TestPortedDuetAsksAsOwner(t *testing.T) {
 	session := omniHello(t, a, pi, map[string]any{"session_id": sessionOne, "label": "test session"})["session"].(map[string]any)
 	require.Equal(t, "gabriel", session["owner_name"])
 	req := a.delegate(t, duet, sessionTwo, map[string]any{"to": sessionOne, "title": "Check", "body": "Check", "request_id": uuid.NewString()})
-	stored, err := megamind.LegacyRecordForTest(a.app, "mm_requests", req["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "gabriel", stored.GetString("from_owner_name"))
+	require.Equal(t, "gabriel", itemData(t, a.stored(t, "ask", req["id"]))["from_name"])
 
 	// To the owner as a person, about a project with no live session of theirs.
 	a.tool(t, pi, "bye", map[string]any{"session_id": sessionOne, "summary": "done"})

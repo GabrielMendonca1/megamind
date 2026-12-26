@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/stretchr/testify/require"
 )
 
@@ -23,17 +22,12 @@ func TestOmniReplyToEndedSessionGoesToHeir(t *testing.T) {
 	a.tool(t, gabriel, "bye", map[string]any{"session_id": sessionOne, "summary": "Done"})
 	omniChatAge(t, a, sessionOne, 2*time.Hour)
 	reply := a.tool(t, danilo, "send_message", map[string]any{"session_id": sessionTwo, "to": sessionOne, "reply_to": root["id"], "body": "Checked", "request_id": requestIDTwo})
-	stored, err := megamind.LegacyRecordForTest(a.app, "mm_messages", reply["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "session", stored.GetString("to_kind"))
-	require.Equal(t, sessionOne, stored.GetString("to_value"), "no heir yet: it waits on the ended session's address")
+	require.Equal(t, sessionOne, a.stored(t, "message", reply["id"]).GetString("to_session"), "no heir yet: it waits on the ended session's address")
 	require.Equal(t, "held", reply["delivery"].(map[string]any)["state"])
 
 	// The owner's next session of that project inherits it.
 	omniHello(t, a, gabriel, map[string]any{"session_id": coreSessionTwin, "label": "New session"})
-	stored, err = megamind.LegacyRecordForTest(a.app, "mm_messages", reply["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, coreSessionTwin, stored.GetString("to_value"))
+	require.Equal(t, coreSessionTwin, a.stored(t, "message", reply["id"]).GetString("to_session"))
 	items := pageItems(a.inbox(t, gabriel, coreSessionTwin))
 	require.Len(t, items, 1)
 	require.Equal(t, "Checked", items[0]["body"])
