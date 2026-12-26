@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -40,10 +41,15 @@ func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (m
 		}
 	}
 
+	return e.callLeased(lease, method, params)
+}
+
+// callLeased is one MCP call of a leased company.
+func (e *Engine) callLeased(lease *HubProxy, method string, params any) (mcp.Reply, error) {
 	reply, err := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, method, lease.callParams(params))
 	var status mcp.HubHTTPError
 	if errors.As(err, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
-		e.hubDenied(lease.account, slug, lease.bearer)
+		e.hubDenied(lease.account, lease.slug, lease.bearer)
 	}
 	return reply, err
 }
@@ -51,10 +57,7 @@ func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (m
 func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) (*HubProxy, error) {
 	switch method {
 	case "initialize", "tools/list":
-		e.mu.Lock()
-		account := e.st.Active
-		e.mu.Unlock()
-		return e.OpenHubProxy(ctx, account, slug)
+		return e.OpenHubProxy(ctx, e.activeAccount(), slug)
 	}
 	p, ok := params.(mcp.CallParams)
 	if !ok || method != "tools/call" {
@@ -72,7 +75,6 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 	if !ok {
 		return nil, mcp.ErrSessionClosed
 	}
-	cred := lease.credential()
 	s.op.Lock()
 	defer s.op.Unlock()
 	e.sessions.mu.Lock()
@@ -94,8 +96,7 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		}
 		// One identity per personal session: replies in the threads it opens
 		// come back to it (read, acknowledge and await are its own inbox).
-		lease.asDevice = remote.PersonalSessionIDFor(lease.dev.DeviceID, s.in.ID)
-		lease.personalFolder = personalFolder(s.in.Cwd)
+		lease.actAs(s)
 		if s.personalHubs == nil {
 			s.personalHubs = map[string]bool{}
 		}
@@ -103,7 +104,7 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		return lease, nil
 	}
 	if !s.selfPresence() && s.hubs[slug].state.State != "mirrored" {
-		err := e.sendSessionPresence(lease.ctx, s, slug, cred, false, s.hubs[slug].registered)
+		err := e.sendSessionPresence(lease.ctx, s, lease, false, s.hubs[slug].registered)
 		s.recordHello(slug, err)
 		if err != nil {
 			lease.Close()
@@ -111,6 +112,12 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		}
 	}
 	return lease, nil
+}
+
+// actAs makes the lease speak as a personal session.
+func (p *HubProxy) actAs(s *localSessionState) {
+	p.asDevice = remote.PersonalSessionIDFor(p.dev.DeviceID, s.in.ID)
+	p.personalFolder = personalFolder(s.in.Cwd)
 }
 
 // presenceTool are hub tools that register, describe or end the calling
@@ -153,12 +160,12 @@ func (p *HubProxy) callParams(params any) any {
 	if !ok {
 		return params
 	}
-	out := cloneCallParams(call)
+	out := mcp.CallParams{Name: call.Name, Arguments: maps.Clone(call.Arguments)}
 	if _, ok := out.Arguments["session_id"]; ok {
-		out.Arguments["session_id"], _ = json.Marshal(p.asDevice)
+		out.Arguments["session_id"] = jsonString(p.asDevice)
 	}
-	meta := map[string]any{}
-	_ = json.Unmarshal(out.Meta, &meta)
+	var meta map[string]any
+	_ = json.Unmarshal(call.Meta, &meta)
 	if meta == nil {
 		meta = map[string]any{}
 	}
@@ -172,10 +179,10 @@ func (p *HubProxy) callParams(params any) any {
 // session's path the hub sees (shown to the owner alone).
 func personalFolder(cwd string) string {
 	name := filepath.Base(filepath.Clean(cwd))
-	if name == "." || name == string(filepath.Separator) || !plainSessionField(name, 60) || localSecret(name) {
+	if name == "." || name == string(filepath.Separator) {
 		return ""
 	}
-	return name
+	return showable(name, 60)
 }
 
 // personalBye closes the session's personal identities on the hubs it used.
@@ -187,8 +194,7 @@ func (e *Engine) personalBye(ctx context.Context, s *localSessionState) {
 			continue
 		}
 		if lease.dev != nil && lease.dev.DeviceID != "" {
-			lease.asDevice = remote.PersonalSessionIDFor(lease.dev.DeviceID, s.in.ID)
-			lease.personalFolder = personalFolder(s.in.Cwd)
+			lease.actAs(s)
 			call := mcp.CallParams{Name: "bye", Arguments: map[string]json.RawMessage{"session_id": json.RawMessage(`""`), "summary": json.RawMessage(`"Local session ended."`)}}
 			byeCtx, cancel := context.WithTimeout(lease.ctx, 1500*time.Millisecond)
 			_, _ = mcp.CallHub(byeCtx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, "tools/call", lease.callParams(call))
@@ -196,19 +202,4 @@ func (e *Engine) personalBye(ctx context.Context, s *localSessionState) {
 		}
 		lease.Close()
 	}
-}
-
-// personalHubsOf lists the hubs a personal session has called.
-func (e *Engine) personalHubsOf(ctx context.Context, id string) []string {
-	s, err := e.findSession(ctx, id)
-	if err != nil {
-		return nil
-	}
-	s.op.Lock()
-	defer s.op.Unlock()
-	out := make([]string, 0, len(s.personalHubs))
-	for slug := range s.personalHubs {
-		out = append(out, slug)
-	}
-	return out
 }

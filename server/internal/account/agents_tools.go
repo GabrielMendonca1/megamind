@@ -128,7 +128,7 @@ func (s *Server) agentCatalog(ctx context.Context, g agent, c connector) []map[s
 	companies := s.reach(g)
 	ids := companyIDs(companies)
 	tools := []map[string]any{{"name": "empresas", "annotations": map[string]bool{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
-		"description": "Liste as empresas que este conector alcança e a identidade da conta em cada uma.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}}}
+		"description": "Liste as empresas que este conector alcança e a identidade da conta em cada uma.", "inputSchema": closedSchema(map[string]any{})}}
 	tools = append(tools, remote.VMTools(s.agentVMs(g))...)
 	if g.personal {
 		tools = append(tools, personalTools()...)
@@ -201,7 +201,7 @@ func splitCursors(cursor string) (map[string]string, bool) {
 // agentCall runs a company tool, a personal one or empresas.
 func (s *Server) agentCall(ctx context.Context, g agent, name string, input map[string]any) any {
 	fail := func(text string) any { return textResult(text, true) }
-	if isPersonalArea(name) {
+	if strings.HasPrefix(name, "pessoal_") {
 		return s.personalTool(ctx, g, name, input)
 	}
 	if name == "empresas" {

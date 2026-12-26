@@ -9,7 +9,8 @@ import (
 
 const detachedProcess = 0x00000008
 
-func detach(cmd *exec.Cmd) {
+// Detach makes cmd outlive this process.
+func Detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess}
 }
 

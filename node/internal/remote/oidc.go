@@ -122,9 +122,7 @@ func (o *OIDC) Refresh(ctx context.Context, refresh string) (Tokens, error) {
 
 func random() string {
 	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
-	}
+	rand.Read(b[:])
 	return base64.RawURLEncoding.EncodeToString(b[:])
 }
 

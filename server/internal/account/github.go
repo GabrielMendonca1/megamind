@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,11 +66,23 @@ func requireGitHubDisconnected(q queryer, company string) {
 		fail(409, "github_already_connected", "Desconecte a organização atual antes de conectar outra.")
 	}
 }
-func requireGitHubOrgUnbound(q queryer, company string, orgID, installationID int64) {
+func requireGitHubOrgUnbound(q queryer, company string, org githubOrg) {
 	var existing string
-	if scan(q.QueryRow(`SELECT company FROM company_github WHERE company<>? AND (org_id=? OR installation_id=?) LIMIT 1`, company, orgID, installationID), &existing) {
+	if scan(q.QueryRow(`SELECT company FROM company_github WHERE company<>? AND (org_id=? OR installation_id=?) LIMIT 1`, company, org.ID, org.Installation), &existing) {
 		fail(409, "github_org_already_bound", "Esta organização GitHub já está conectada à empresa "+existing+".")
 	}
+}
+
+// nextGitHubState ends one step of a Connect and answers the state of the next.
+// org is the chosen organization, when there is one already.
+func (s *Server) nextGitHubState(ctx context.Context, st githubState, actor, stage string, org githubOrg, data any) (v string) {
+	s.writeRequest(ctx, func(tx *sql.Tx) {
+		s.checkGitHubState(tx, st, actor)
+		requireGitHubDisconnected(tx, st.company)
+		requireGitHubOrgUnbound(tx, st.company, org)
+		v = s.issueGitHubState(tx, st, stage, data)
+	})
+	return
 }
 
 func (s *Server) issueGitHubState(tx *sql.Tx, st githubState, stage string, data any) string {
@@ -99,7 +112,7 @@ func (s *Server) takeGitHubState(r *http.Request, actor, v, stage, slug string, 
 		var wrapped githubStateData
 		must(json.Unmarshal([]byte(body), &wrapped))
 		st.attempt = wrapped.Attempt
-		if data != nil && len(wrapped.Data) > 0 && string(wrapped.Data) != "null" {
+		if data != nil {
 			must(json.Unmarshal(wrapped.Data, data))
 		}
 	})
@@ -146,6 +159,16 @@ func githubErrors(w http.ResponseWriter) {
 	}
 }
 
+func githubMismatch() {
+	fail(403, "github_org_mismatch", "A instalação não corresponde à organização escolhida.")
+}
+
+// authorizeAtGitHub sends the person to GitHub, which answers at the callback.
+func (s *Server) authorizeAtGitHub(w http.ResponseWriter, r *http.Request, state string) {
+	query := url.Values{"client_id": {s.GitHub.clientID}, "redirect_uri": {s.URL + "/github/oauth/callback"}, "state": {state}}
+	http.Redirect(w, r, s.GitHub.webBase+"/login/oauth/authorize?"+query.Encode(), 303)
+}
+
 func (s *Server) githubConnect(w http.ResponseWriter, r *http.Request, a account) {
 	st := githubState{company: r.PathValue("slug"), session: hash(cookieValue(r, sessionCookie)), expires: s.unix() + githubStateAge}
 	var v string
@@ -159,8 +182,7 @@ func (s *Server) githubConnect(w http.ResponseWriter, r *http.Request, a account
 		s.checkGitHubState(tx, st, a.ID)
 		v = s.issueGitHubState(tx, st, "oauth", nil)
 	})
-	query := url.Values{"client_id": {s.GitHub.clientID}, "redirect_uri": {s.URL + "/github/oauth/callback"}, "state": {v}}
-	http.Redirect(w, r, s.GitHub.webBase+"/login/oauth/authorize?"+query.Encode(), 303)
+	s.authorizeAtGitHub(w, r, v)
 }
 
 func (s *Server) githubOAuthCallback(w http.ResponseWriter, r *http.Request, a account) {
@@ -183,7 +205,7 @@ func (s *Server) githubOAuthCallback(w http.ResponseWriter, r *http.Request, a a
 		// JWT at setup; now the user's own token must reach that installation
 		// and administer its org, so a third party's installation_id fails.
 		s.requireGitHubAdmin(ctx, token, target)
-		s.connectGitHub(r.Context(), st, a.ID, target, target.Installation)
+		s.connectGitHub(r.Context(), st, a.ID, target)
 		http.Redirect(w, r, "/companies/"+st.company, 303)
 		return
 	}
@@ -191,11 +213,7 @@ func (s *Server) githubOAuthCallback(w http.ResponseWriter, r *http.Request, a a
 	if err != nil {
 		githubUnavailable()
 	}
-	s.writeRequest(r.Context(), func(tx *sql.Tx) {
-		s.checkGitHubState(tx, st, a.ID)
-		requireGitHubDisconnected(tx, st.company)
-		v = s.issueGitHubState(tx, st, "select", orgs)
-	})
+	v = s.nextGitHubState(r.Context(), st, a.ID, "select", githubOrg{}, orgs)
 	bound := map[int64]string{}
 	rows(s.readDB, func(r *sql.Rows) {
 		var orgID int64
@@ -222,20 +240,16 @@ func githubMembersPermission() {
 	fail(403, "github_members_permission", "O App megamind-app precisa da permissão Organization → Members: Read-only para confirmar que você administra a organização.")
 }
 
+func githubNotAdmin() {
+	fail(403, "github_not_admin", "Você precisa administrar a organização escolhida no GitHub.")
+}
+
 func (s *Server) requireGitHubAdmin(ctx context.Context, token string, org githubOrg) {
-	notAdmin := func() {
-		fail(403, "github_not_admin", "Você precisa administrar a organização escolhida no GitHub.")
-	}
 	installs, err := s.GitHub.userInstallations(ctx, token)
 	if err != nil {
 		githubUnavailable()
 	}
-	reachable := false
-	for _, i := range installs {
-		if i.ID == org.Installation && i.Account.ID == org.ID {
-			reachable = true
-		}
-	}
+	reachable := slices.ContainsFunc(installs, func(i githubInstallation) bool { return i.ID == org.Installation && i.Account.ID == org.ID })
 	admin, _, err := s.GitHub.orgAdmin(ctx, token, org.Login)
 	if errors.Is(err, errGitHubForbidden) {
 		githubMembersPermission()
@@ -244,7 +258,7 @@ func (s *Server) requireGitHubAdmin(ctx context.Context, token string, org githu
 		githubUnavailable()
 	}
 	if !reachable || !admin {
-		notAdmin()
+		githubNotAdmin()
 	}
 }
 
@@ -252,38 +266,18 @@ func (s *Server) githubSelect(w http.ResponseWriter, r *http.Request, a account)
 	var orgs []githubOrg
 	st := s.takeGitHubState(r, a.ID, r.PostForm.Get("state"), "select", r.PathValue("slug"), &orgs)
 	if r.PostForm.Get("org_id") == "new" {
-		var v string
-		s.writeRequest(r.Context(), func(tx *sql.Tx) {
-			s.checkGitHubState(tx, st, a.ID)
-			requireGitHubDisconnected(tx, st.company)
-			v = s.issueGitHubState(tx, st, "install", nil)
-		})
+		v := s.nextGitHubState(r.Context(), st, a.ID, "install", githubOrg{}, nil)
 		link := s.GitHub.webBase + "/apps/" + s.GitHub.slug + "/installations/new?" + url.Values{"state": {v}}.Encode()
-		render(w, "githubInstall", struct{ Slug, Org, URL string }{st.company, "", link})
+		render(w, "githubInstall", struct{ Slug, URL string }{st.company, link})
 		return
 	}
 	id, _ := strconv.ParseInt(r.PostForm.Get("org_id"), 10, 64)
-	for _, o := range orgs {
-		if o.ID != id {
-			continue
-		}
-		if o.Installation > 0 {
-			s.connectGitHub(r.Context(), st, a.ID, o, o.Installation)
-			http.Redirect(w, r, "/companies/"+st.company, 303)
-			return
-		}
-		var v string
-		s.writeRequest(r.Context(), func(tx *sql.Tx) {
-			s.checkGitHubState(tx, st, a.ID)
-			requireGitHubDisconnected(tx, st.company)
-			requireGitHubOrgUnbound(tx, st.company, o.ID, o.Installation)
-			v = s.issueGitHubState(tx, st, "install", o)
-		})
-		link := s.GitHub.webBase + "/apps/" + s.GitHub.slug + "/installations/new?" + url.Values{"state": {v}}.Encode()
-		render(w, "githubInstall", struct{ Slug, Org, URL string }{st.company, o.Login, link})
-		return
+	i := slices.IndexFunc(orgs, func(o githubOrg) bool { return o.ID == id })
+	if i < 0 {
+		githubNotAdmin()
 	}
-	fail(403, "github_not_admin", "Você precisa administrar a organização escolhida no GitHub.")
+	s.connectGitHub(r.Context(), st, a.ID, orgs[i])
+	http.Redirect(w, r, "/companies/"+st.company, 303)
 }
 
 // githubSetup is GitHub's redirect after an install. installation_id comes
@@ -294,7 +288,7 @@ func (s *Server) githubSetup(w http.ResponseWriter, r *http.Request, a account) 
 	st := s.takeGitHubState(r, a.ID, r.URL.Query().Get("state"), "install", "", nil)
 	id, _ := strconv.ParseInt(r.URL.Query().Get("installation_id"), 10, 64)
 	if id <= 0 {
-		fail(403, "github_org_mismatch", "A instalação não corresponde à organização escolhida.")
+		githubMismatch()
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -306,38 +300,27 @@ func (s *Server) githubSetup(w http.ResponseWriter, r *http.Request, a account) 
 		fail(403, "github_personal_account", "Instale o App numa organização do GitHub, não numa conta pessoal.")
 	}
 	org := githubOrg{Login: actual.Account.Login, ID: actual.Account.ID, Installation: actual.ID}
-	var v string
-	s.writeRequest(r.Context(), func(tx *sql.Tx) {
-		s.checkGitHubState(tx, st, a.ID)
-		requireGitHubDisconnected(tx, st.company)
-		requireGitHubOrgUnbound(tx, st.company, org.ID, org.Installation)
-		v = s.issueGitHubState(tx, st, "verify", org)
-	})
-	query := url.Values{"client_id": {s.GitHub.clientID}, "redirect_uri": {s.URL + "/github/oauth/callback"}, "state": {v}}
-	http.Redirect(w, r, s.GitHub.webBase+"/login/oauth/authorize?"+query.Encode(), 303)
+	s.authorizeAtGitHub(w, r, s.nextGitHubState(r.Context(), st, a.ID, "verify", org, org))
 }
 
-func (s *Server) connectGitHub(ctx context.Context, st githubState, actor string, org githubOrg, installation int64) {
-	mismatch := func() {
-		fail(403, "github_org_mismatch", "A instalação não corresponde à organização escolhida.")
+func (s *Server) connectGitHub(ctx context.Context, st githubState, actor string, org githubOrg) {
+	if org.Installation <= 0 {
+		githubMismatch()
 	}
-	if installation <= 0 {
-		mismatch()
-	}
-	actual, err := s.GitHub.installation(ctx, s.unix(), installation)
+	actual, err := s.GitHub.installation(ctx, s.unix(), org.Installation)
 	if err != nil {
 		githubUnavailable()
 	}
 	// The organization is from the server-side, session-bound admin list, never form data.
-	if actual.ID != installation || actual.Account.ID != org.ID || !strings.EqualFold(actual.Account.Login, org.Login) {
-		mismatch()
+	if actual.ID != org.Installation || actual.Account.ID != org.ID || !strings.EqualFold(actual.Account.Login, org.Login) {
+		githubMismatch()
 	}
 	s.writeRequest(ctx, func(tx *sql.Tx) {
 		s.checkGitHubState(tx, st, actor)
 		requireGitHubDisconnected(tx, st.company)
-		requireGitHubOrgUnbound(tx, st.company, org.ID, installation)
+		requireGitHubOrgUnbound(tx, st.company, org)
 		rev := bumpGitHubRevision(tx, st.company)
-		exec(tx, `INSERT INTO company_github VALUES(?,?,?,?,?,?,?)`, st.company, actual.Account.Login, org.ID, installation, actor, s.unix(), rev)
+		exec(tx, `INSERT INTO company_github VALUES(?,?,?,?,?,?,?)`, st.company, actual.Account.Login, org.ID, org.Installation, actor, s.unix(), rev)
 		exec(tx, `DELETE FROM github_attempts WHERE session=? AND company=?`, st.session, st.company)
 	})
 	s.company(st.company).GitHubChanged()
@@ -366,9 +349,7 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		fail(400, "github_invalid_webhook", "Evento do GitHub inválido.")
 	}
-	mac := hmac.New(sha256.New, []byte(s.GitHub.webhookSecret))
-	mac.Write(body)
-	if !hmac.Equal(sig, mac.Sum(nil)) {
+	if !hmac.Equal(sig, mac([]byte(s.GitHub.webhookSecret), string(body))) {
 		invalidSignature()
 	}
 	event := r.Header.Get("X-GitHub-Event")
@@ -418,7 +399,7 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		if exec(tx, `INSERT INTO github_webhook_deliveries VALUES(?,NULLIF(?,''),?) ON CONFLICT DO NOTHING`, fingerprint, delivery, now+7*24*60*60) == 0 {
 			return
 		}
-		rows(tx, func(r *sql.Rows) { var slug string; scan(r, &slug); changed = append(changed, slug) }, `SELECT g.company FROM company_github g JOIN companies c ON c.slug=g.company WHERE g.installation_id=? AND c.state='active'`, payload.Installation.ID)
+		changed = texts(tx, `SELECT g.company FROM company_github g JOIN companies c ON c.slug=g.company WHERE g.installation_id=? AND c.state='active'`, payload.Installation.ID)
 		if confirmed {
 			for _, slug := range changed {
 				disconnectGitHub(tx, slug)

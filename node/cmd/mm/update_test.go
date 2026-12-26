@@ -18,17 +18,13 @@ import (
 func TestStartRollsBackAfterFailedStarts(t *testing.T) {
 	dir := t.TempDir()
 	layout := paths.New(filepath.Join(dir, "home"))
-	if err := os.MkdirAll(layout.State, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(layout.State, 0o700))
 	exe := filepath.Join(dir, "mm")
 	prev := update.Previous(exe, update.IsWindows)
 	os.WriteFile(exe, []byte("bad"), 0o755)
 	os.WriteFile(prev, []byte("good"), 0o755)
 	m := update.Marker{From: "0.3.7", To: engine.Version, Exe: exe, Previous: prev, Starts: update.MaxStarts}
-	if err := update.WriteMarker(markerPath(layout), m); err != nil {
-		t.Fatal(err)
-	}
+	must(t, update.WriteMarker(markerPath(layout), m))
 	var logs bytes.Buffer
 	u := &updater{layout: layout, logf: func(f string, a ...any) { logs.WriteString(f) }}
 	if back := u.atStart(); back != exe {

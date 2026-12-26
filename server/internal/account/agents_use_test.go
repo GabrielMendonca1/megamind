@@ -426,8 +426,7 @@ func (f *fixture) modern(t *testing.T, token, method string, params map[string]a
 	t.Helper()
 	r := modernRequest(issuer, token, method, params, headers)
 	r.TLS = httptest.NewRequest("GET", issuer, nil).TLS
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
+	w := f.do(r)
 	return w.Code, parse[map[string]any](t, w)
 }
 
@@ -535,6 +534,82 @@ func TestAgentEventsPoll(t *testing.T) {
 	exec(f.s.db, `UPDATE personal_events_meta SET pruned_through=1000000`)
 	if late := poll(first["cursor"], nil); late["truncated"] != true {
 		t.Fatalf("%v", late)
+	}
+}
+
+// The filters of a subscription: what each argument lets through, and which
+// ones are refused before anything is read.
+func TestAgentEventFilters(t *testing.T) {
+	f, ana, bob := team(t)
+	anas, bobs := f.computer(t, ana, "acme"), f.computer(t, bob, "acme")
+	f.session(t, "acme", anas, sessionA, true)
+	f.session(t, "acme", bobs, sessionC, true)
+	mm := access(f.authenticate(t, ana, appClient, loopback))
+	token, _ := f.connects(t, ana, "Muse", museCallback, url.Values{"company": {"acme"}, "personal": {"1"}})
+	personal, _ := f.connects(t, ana, "Dots", claudeCallback, url.Values{"personal": {"1"}})
+	const inbox, status, request = "megamind.inbox.message", "megamind.session.status", "megamind.request.updated"
+	poll := func(token, name string, cursor any, args map[string]any) (map[string]any, int) {
+		t.Helper()
+		_, out := f.modern(t, token, "events/poll", map[string]any{"name": name, "cursor": cursor, "arguments": args}, nil)
+		result, _ := out["result"].(map[string]any)
+		return result, codeOf(out)
+	}
+	for _, c := range []struct {
+		name string
+		args map[string]any
+		code int
+	}{
+		{inbox, map[string]any{"empresa": 1}, -32602}, {inbox, map[string]any{"empresa": []any{1}}, -32602}, {inbox, map[string]any{"empresa": []any{"acme", "beta"}}, codeForbidden},
+		{inbox, map[string]any{"kinds": "direct"}, -32602}, {inbox, map[string]any{"kinds": []any{"other"}}, -32602}, {inbox, map[string]any{"session_id": "x"}, -32602},
+		{status, map[string]any{"session_id": ""}, -32602}, {status, map[string]any{"session_id": strings.Repeat("x", 301)}, -32602}, {status, map[string]any{"room": "beta:site"}, codeForbidden},
+		{status, map[string]any{"room": "site", "empresa": "pessoal"}, codeForbidden}, {status, map[string]any{"session_id": "pessoal:x", "empresa": "acme"}, codeForbidden},
+		{inbox, map[string]any{"empresa": "pessoal"}, codeForbidden}, {request, map[string]any{"request_id": "beta:x"}, codeForbidden}, {request, map[string]any{"request_id": 5}, -32602},
+		{status, map[string]any{"empresa": []any{}, "session_id": nil}, 0}, {status, map[string]any{"session_id": "unknown:x"}, codeForbidden}, {status, map[string]any{"session_id": "X:y"}, 0}, {status, map[string]any{"session_id": "acme:"}, 0},
+	} {
+		if _, code := poll(token, c.name, nil, c.args); code != c.code {
+			t.Errorf("%s %v: %d, want %d", c.name, c.args, code, c.code)
+		}
+	}
+	for _, args := range []map[string]any{{"room": "site"}, {"empresa": "acme"}} {
+		if _, code := poll(personal, status, nil, args); code != codeForbidden {
+			t.Errorf("an agent without companies: %v: %d", args, code)
+		}
+	}
+
+	from := map[string]any{}
+	for _, name := range []string{inbox, status, request} {
+		page, _ := poll(token, name, nil, nil)
+		from[name] = page["cursor"]
+	}
+	ask := func(body string) string {
+		var asked struct{ ID string }
+		_ = json.Unmarshal([]byte(f.at(t, "acme", bobs, "send_message", map[string]any{"to": "@ana", "project": "home", "body": body, "ask": true}, sessionC)), &asked)
+		if asked.ID == "" {
+			t.Fatal("no request")
+		}
+		return asked.ID
+	}
+	first, second := ask("one"), ask("two")
+	for _, id := range []string{first, second} {
+		f.at(t, "acme", anas, "reply_request", map[string]any{"id": id, "status": "done", "result": "ok"}, sessionA)
+	}
+	f.session(t, "acme", anas, sessionD, true)
+	f.mac(t, mm, personalAt(sessionB, false))
+	for _, c := range []struct {
+		name string
+		args map[string]any
+		want int
+	}{
+		{inbox, nil, 2}, {inbox, map[string]any{"kinds": []any{"request", "mention"}}, 2}, {inbox, map[string]any{"kinds": []any{"direct"}}, 0},
+		{request, nil, 2}, {request, map[string]any{"request_id": "acme:" + first}, 1}, {request, map[string]any{"request_id": second}, 1}, {request, map[string]any{"request_id": "x"}, 0},
+		{status, nil, 2}, {status, map[string]any{"empresa": "pessoal"}, 1}, {status, map[string]any{"empresa": []any{"pessoal", "acme"}}, 2}, {status, map[string]any{"session_id": "acme:"}, 1},
+		{status, map[string]any{"session_id": "acme:" + sessionD}, 1}, {status, map[string]any{"session_id": sessionB}, 1}, {status, map[string]any{"session_id": "acme:" + sessionB}, 0},
+		{status, map[string]any{"room": "nowhere"}, 0},
+	} {
+		page, code := poll(token, c.name, from[c.name], c.args)
+		if events, _ := page["events"].([]any); code != 0 || len(events) != c.want {
+			t.Errorf("%s %v: %d events, want %d: %v", c.name, c.args, len(events), c.want, page)
+		}
 	}
 }
 
@@ -800,6 +875,11 @@ func TestAgentWebhook(t *testing.T) {
 	subscribe(at+"/hook", secretOf(key2))
 	finish(sessionA)
 	delivery()
+	rc.mu.Lock()
+	rc.key = key2
+	rc.mu.Unlock()
+	finish(sessionA)
+	delivery()
 	unsubscribe := map[string]any{"name": turn, "arguments": args, "delivery": map[string]any{"url": at + "/hook"}}
 	if _, out := f.modern(t, token, "events/unsubscribe", unsubscribe, nil); out["result"] == nil {
 		t.Fatalf("%v", out)
@@ -807,10 +887,13 @@ func TestAgentWebhook(t *testing.T) {
 	if _, out := f.modern(t, token, "events/unsubscribe", unsubscribe, nil); codeOf(out) != codeNotFound {
 		t.Fatalf("%v", out)
 	}
+	finish(sessionA)
+	select {
+	case body := <-rc.got:
+		t.Fatalf("delivered after unsubscribing: %v", body)
+	case <-time.After(300 * time.Millisecond):
+	}
 	// The connection ends: the address is told, and gets nothing after.
-	rc.mu.Lock()
-	rc.key = key2
-	rc.mu.Unlock()
 	subscribe(at+"/hook", secretOf(key2))
 	status(t, f.api("DELETE", "/me/agents/"+f.myAgents(t, mm)[0].ID, mm, ""), 204)
 	finish(sessionA)
@@ -1375,6 +1458,40 @@ func TestAgentPersonalConnector(t *testing.T) {
 	f.tool(t, main, "empresas", nil)
 }
 
+// Between the request and the connection to the Mac or the phone, the agent was
+// disconnected, or its account stopped being the owner's: nothing runs.
+func TestPersonalMachinesCheckAgain(t *testing.T) {
+	f, ana, _ := team(t)
+	mac, commands := machine(t, "owners", []string{"ana@example.com"})
+	wa := remote.TestWhatsApp(t)
+	wa.Target["owners"] = []string{"ana@example.com"}
+	f.with(t, owned{mac: mac, wa: wa.Target})
+	client := f.registerAgent(t, "/pessoal", "Muse", museCallback)
+	status(t, f.agentToken("/pessoal", f.approves(t, ana, "/pessoal", client, museCallback, nil)), 200)
+	g, ok := f.s.liveAgent(count1(f, `SELECT family FROM agent_connections`))
+	if !ok {
+		t.Fatal("not connected")
+	}
+	call := func(when string, refused bool) {
+		t.Helper()
+		for name, args := range map[string]map[string]any{"mac_exec": {"comando": "id"}, "whatsapp_accounts": {}} {
+			if r := f.s.runMachineTool(t.Context(), g, name, args); strings.Contains(r.Text, "não autorizado") != refused {
+				t.Errorf("%s: %s: %+v", when, name, r)
+			}
+		}
+	}
+	call("connected", false)
+	<-commands
+	exec(f.s.db, `UPDATE accounts SET email='new@example.com' WHERE email='ana@example.com'`)
+	call("another address", true)
+	exec(f.s.db, `UPDATE accounts SET email='ana@example.com' WHERE email='new@example.com'`)
+	exec(f.s.db, `UPDATE families SET revoked=1`)
+	call("disconnected", true)
+	if len(commands) != 0 || wa.Prepared.Load() != 1 {
+		t.Fatal("a refused call reached the machine")
+	}
+}
+
 var hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)"`)
 var checkedBox = regexp.MustCompile(`<input type="checkbox" name="([^"]+)" value="([^"]*)" checked`)
 
@@ -1509,13 +1626,7 @@ func TestAgentProblemPages(t *testing.T) {
 		}
 	}
 	f, ana, _ := team(t)
-	r := httptest.NewRequest("POST", issuer+"/authorize", strings.NewReader("consent="+secret(32)+"&decision=connect"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Header.Set("Origin", issuer)
-	r.Header.Set("Accept", "text/html,*/*")
-	r.AddCookie(ana.session)
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
+	w := f.request(ana, "POST", "/authorize", "", "application/x-www-form-urlencoded", "consent="+secret(32)+"&decision=connect", "Accept", "text/html,*/*")
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "Este pedido expirou") || !strings.Contains(w.Header().Get("Content-Type"), "text/html") || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}

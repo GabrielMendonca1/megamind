@@ -52,9 +52,7 @@ func TestRefusalBacksOffAndExplicitSyncRetries(t *testing.T) {
 	h := newHarness(t, site, accA)
 	clock := withClock(h)
 	_, done, err := h.e.StartLogin(context.Background(), "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var inc *SyncIncompleteError
 	if err := <-done; !errors.As(err, &inc) || !strings.Contains(err.Error(), "not_a_member") {
 		t.Fatalf("refusal: login err = %v, want a sync-incomplete warning", err)

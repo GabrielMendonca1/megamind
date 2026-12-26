@@ -1,78 +1,27 @@
 package setup
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"regexp"
-	"runtime"
 	"strings"
-	"unicode/utf8"
 )
 
-// Delivery hooks (§10): each client gets what arrives for its session into
-// the live session by the means it offers, through `mm deliver`.
-//
-//	Claude Code  ~/.claude/settings.json  SessionStart, UserPromptSubmit and
-//	             Stop add context; a background asyncRewake waiter wakes an
-//	             idle session when something arrives.
-//	Codex        $CODEX_HOME/hooks.json    SessionStart, UserPromptSubmit and
-//	             Stop (Codex has no background wake; see the docs).
-//	Gemini CLI   ~/.gemini/settings.json   SessionStart, BeforeAgent, AfterAgent.
-//	Antigravity  none: it offers no hook that can inject; pull path only.
-//	Muse Code    $XDG_CONFIG_HOME/muse/settings.json (else ~/.config/muse):
-//	             SessionStart, UserPromptSubmit and Stop with Codex-style
-//	             JSON output; not on Windows (Muse runs hooks in PowerShell).
-//
-// Only hooks whose command runs `<mm> deliver` are ours; everything else in
-// the file is kept byte for byte.
-
-type hookSpec struct {
-	event   string
-	args    string
-	timeout int
-	rewake  bool
-}
-
-func hookPlan(client string) (file string, specs []hookSpec) {
-	switch client {
-	case "claude-code":
-		return "claude", []hookSpec{
-			{"SessionStart", "start", 15, false}, {"SessionStart", "wait", 43200, true},
-			{"UserPromptSubmit", "prompt", 15, false},
-			{"Stop", "stop", 15, false}, {"Stop", "wait", 43200, true},
+// configureHooks installs the client's delivery hooks. Only hooks whose
+// command runs `<mm> deliver` are ours; everything else in the file is kept
+// byte for byte.
+func (o Options) configureHooks(c client, dry bool) (Result, error) {
+	r, err := o.apply(Result{Client: c.name + " hooks", File: c.hooksFile(o)}, c.name, func(before []byte) (change, error) { return editHooks(before, o.Command, c.name, c.hooks) }, dry)
+	switch r.Action {
+	case "created", "replaced":
+		r.Reason = "installed megamind delivery hooks"
+		if c.name == "codex" {
+			r.Reason += " (Codex asks to review new hooks once at startup)"
 		}
-	case "codex":
-		return "codex", []hookSpec{{"SessionStart", "start", 15, false}, {"UserPromptSubmit", "prompt", 15, false}, {"Stop", "stop", 15, false}}
-	case "gemini":
-		return "gemini", []hookSpec{{"SessionStart", "start", 15, false}, {"BeforeAgent", "prompt", 15, false}, {"AfterAgent", "stop", 15, false}}
-	case "muse":
-		if runtime.GOOS == "windows" {
-			return "", nil
-		}
-		return "muse", []hookSpec{{"SessionStart", "start", 15, false}, {"UserPromptSubmit", "prompt", 15, false}, {"Stop", "stop", 15, false}}
+	case "unchanged":
+		r.Reason = "megamind delivery hooks already installed"
 	}
-	return "", nil
-}
-
-func (o Options) configureHooks(client string, dry bool) (Result, bool, error) {
-	kind, specs := hookPlan(client)
-	if kind == "" {
-		return Result{}, false, nil
-	}
-	r := Result{Client: client + " hooks", Action: "skipped"}
-	r.File = o.hooksFile(kind)
-	res, err := o.apply(r, client, func(before []byte) (change, error) { return editHooks(before, o.Command, client, specs) }, dry)
-	if res.Action == "created" || res.Action == "replaced" {
-		res.Reason = "installed megamind delivery hooks"
-		if client == "codex" {
-			res.Reason += " (Codex asks to review new hooks once at startup)"
-		}
-	} else if res.Action == "unchanged" {
-		res.Reason = "megamind delivery hooks already installed"
-	}
-	return res, true, err
+	return r, err
 }
 
 func shellQuote(s string) string {
@@ -95,13 +44,9 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 	var root jsonObject
 	var member jsonMember
 	hasHooks := false
-	trimmed := len(bytes.TrimSpace(before)) == 0
-	if !trimmed {
-		if !utf8.Valid(before) || !json.Valid(before) {
-			return change{}, errors.New("invalid JSON")
-		}
+	if !blank(before) {
 		var err error
-		if root, err = scanObject(before, 0); err != nil {
+		if root, err = openJSON(before); err != nil {
 			return change{}, err
 		}
 		if member, hasHooks = root.members["hooks"]; hasHooks {
@@ -161,27 +106,20 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 	if err != nil {
 		return change{}, err
 	}
-	c := change{replaced: replaced, preview: string(renderJSON(want, jsonStyle{multiline: true, indent: "  "}, ""))}
-	var a, b any
-	_ = json.Unmarshal(original, &a)
-	_ = json.Unmarshal(want, &b)
-	if hasHooks && reflect.DeepEqual(a, b) {
+	c := change{replaced: replaced, preview: preview(want)}
+	if hasHooks && sameJSON(original, want) {
 		c.data = before
 		return c, nil
 	}
-	if trimmed {
-		c.data = append(renderJSON(append(append([]byte(`{"hooks":`), want...), '}'), jsonStyle{multiline: true, indent: "  ", nl: "\n"}, ""), '\n')
+	if blank(before) {
+		c.data = newJSON(nil, []byte(`{"hooks":`+string(want)+`}`))
 		return c, nil
 	}
-	rootStyle := styleJSON(before, root, "", "")
+	style := styleJSON(before, root, "", "")
 	if !hasHooks {
-		c.data = insertJSON(before, root, rootStyle, "hooks", want)
+		c.data = insertJSON(before, root, style, "hooks", want)
 		return c, nil
 	}
-	base, ok := lineIndent(before, member.key)
-	if !ok {
-		base = rootStyle.indent
-	}
-	c.data = splice(before, member.start, member.end, renderJSON(want, rootStyle, base))
+	c.data = splice(before, member.start, member.end, renderJSON(want, style, indentOf(before, member, style.indent)))
 	return c, nil
 }

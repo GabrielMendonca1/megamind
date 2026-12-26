@@ -40,25 +40,16 @@ func (e *Engine) personalSessions() []remote.PersonalSession {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	out := []remote.PersonalSession{}
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
-		default:
-			continue
-		}
+	for _, s := range e.readyLocked() {
 		if s.company != "" || foreign(s.in.Cwd) {
 			continue
 		}
-		v := s.view
+		v := e.viewLocked(s)
 		note := v.Note
 		if note == "" {
 			note = lastTurnNote(e.sessionTurnsLocked(s))
 		}
-		state := v.State
-		if state == "" {
-			state = "idle"
-		}
-		out = append(out, personalEntry(v.ID, v.Harness, personalLabel(v.Label, "desde", s.opening), v.Cwd, v.Branch, state, v.Busy, note, s.in.Origin))
+		out = append(out, personalEntry(v.ID, v.Harness, personalLabel(v.Label, "desde", s.opening), v.Cwd, v.Branch, v.State, v.Busy, note, s.in.Origin))
 	}
 	now := e.opt.Now()
 	for id, ended := range e.sessions.ended {
@@ -170,16 +161,7 @@ func personalEntry(id, harness, label, cwd, branch, state string, busy bool, not
 			label = harness + " session"
 		}
 	}
-	if !plainSessionField(cwd, 1024) || localSecret(cwd) {
-		cwd = ""
-	}
-	if !plainSessionField(note, 280) || localSecret(note) {
-		note = ""
-	}
-	if !plainSessionField(branch, 200) || localSecret(branch) {
-		branch = ""
-	}
-	return remote.PersonalSession{ID: id, Harness: harness, Label: label, Cwd: cwd, Branch: branch, State: state, Busy: busy, Note: note, Origin: origin}
+	return remote.PersonalSession{ID: id, Harness: harness, Label: label, Cwd: showable(cwd, 1024), Branch: showable(branch, 200), State: state, Busy: busy, Note: showable(note, 280), Origin: origin}
 }
 
 // personalDevice returns this computer's id in the account's personal area,
@@ -203,15 +185,15 @@ func (e *Engine) personalDevice(account string) (string, error) {
 }
 
 type personalTarget struct {
-	account, device, access string
-	site                    *remote.Site // the home
+	siteTarget      // the home
+	account, device string
 }
 
 func (e *Engine) personalTarget(ctx context.Context) (personalTarget, error) {
 	e.mu.Lock()
-	account := e.st.Active
+	account, a := e.st.active()
 	home := ""
-	if a := e.st.Accounts[account]; a != nil && a.home() != nil {
+	if a != nil && a.home() != nil {
 		home = a.Home
 	}
 	e.mu.Unlock()
@@ -226,7 +208,7 @@ func (e *Engine) personalTarget(ctx context.Context) (personalTarget, error) {
 		return personalTarget{}, err
 	}
 	t, err := e.siteTargetAt(ctx, home)
-	return personalTarget{account: account, device: device, access: t.access, site: t.site}, err
+	return personalTarget{t, account, device}, err
 }
 
 // atHome reports whether t is still where the personal sessions belong.
@@ -245,7 +227,7 @@ var personalStartDelay = 3 * time.Second
 func (e *Engine) runPersonal(ctx context.Context) {
 	// Let the start-up sync refresh the site token first; refreshes are
 	// serialized anyway (accessToken), this only spares the site a burst.
-	sleepCtx(ctx, personalStartDelay)
+	pause(ctx, personalStartDelay, nil)
 	done := make(chan struct{})
 	go func() { defer close(done); e.personalReports(ctx) }()
 	defer func() { <-done }()
@@ -257,7 +239,7 @@ func (e *Engine) runPersonal(ctx context.Context) {
 			cmds, err = t.site.PersonalCommands(ctx, t.access, t.device)
 			if err == nil && len(cmds) == 0 && time.Since(began) < time.Second {
 				// A site that does not hold the poll must not be hammered.
-				sleepCtx(ctx, 2*time.Second)
+				pause(ctx, 2*time.Second, nil)
 			}
 			for _, cmd := range cmds {
 				if !e.atHome(t) {
@@ -273,13 +255,9 @@ func (e *Engine) runPersonal(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			if remote.HTTPStatus(err) == 404 {
 				// A site without the personal area: check rarely.
-				sleepCtx(ctx, 10*time.Minute)
+				pause(ctx, 10*time.Minute, nil)
 			} else {
-				select {
-				case <-ctx.Done():
-				case <-e.homeKick:
-				case <-time.After(personalRetry):
-				}
+				pause(ctx, personalRetry, e.homeKick)
 			}
 		}
 	}
@@ -304,11 +282,7 @@ func (e *Engine) personalReports(ctx context.Context) {
 		if err != nil && remote.HTTPStatus(err) == 404 {
 			wait = 10 * time.Minute
 		}
-		select {
-		case <-ctx.Done():
-		case <-e.personalKick:
-		case <-time.After(wait):
-		}
+		pause(ctx, wait, e.personalKick)
 	}
 }
 
@@ -323,21 +297,7 @@ func (e *Engine) personalReport(ctx context.Context, t personalTarget, sessions 
 }
 
 // personalChanged asks for a report soon (a personal session opened or closed).
-func (e *Engine) personalChanged() {
-	select {
-	case e.personalKick <- struct{}{}:
-	default:
-	}
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
-	}
-}
+func (e *Engine) personalChanged() { wake(e.personalKick) }
 
 type personalArgs struct {
 	MaxChars  int    `json:"max_chars"`
@@ -399,10 +359,10 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 		// The whole snapshot: personalRead budgets after removing delivery
 		// metadata, never inside a previous message.
 		e.sessions.mu.Lock()
-		turns := e.sessionTurnsLocked(s)
+		turns, label := e.sessionTurnsLocked(s), s.label
 		e.sessions.mu.Unlock()
 		if len(turns) > 0 {
-			return personalRead(s.in.ID, s.view.Label, "live", LocalTranscriptResult{Turns: turns}, limit), ""
+			return personalRead(s.in.ID, label, "live", LocalTranscriptResult{Turns: turns}, limit), ""
 		}
 		out, err := e.LocalTranscript(ctx, LocalTranscriptRequest{From: s.in.ID, To: s.in.ID, MaxChars: 24000})
 		if err != nil {
@@ -411,7 +371,7 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 			}
 			return nil, "execution_failed"
 		}
-		return personalRead(s.in.ID, s.view.Label, "live", out, limit), ""
+		return personalRead(s.in.ID, label, "live", out, limit), ""
 	case "send":
 		s, code := e.personalSession(ctx, cmd.Session)
 		if _, ended := e.endedPersonal(cmd.Session); code == "unknown_session" && ended {
@@ -467,8 +427,7 @@ func (e *Engine) ownerSend(s *localSessionState, text string, interrupt bool) (a
 		return nil, "capacity"
 	}
 	id := rand.Text()
-	item := LocalInboxItem{ID: id, Body: text, Steer: &LocalSteer{Mode: mode}}
-	if err := e.enqueueOwnerLocked(s, item); err != nil {
+	if err := e.pushLocked(s, fromOwner(LocalInboxItem{ID: id, Body: text, Steer: &LocalSteer{Mode: mode}})); err != nil {
 		return nil, "execution_failed"
 	}
 	state := "queued"
@@ -476,34 +435,6 @@ func (e *Engine) ownerSend(s *localSessionState, text string, interrupt bool) (a
 		state = "delivered"
 	}
 	return map[string]any{"id": id, "state": state}, ""
-}
-
-// enqueueOwnerLocked is enqueueLocalLocked for a message of the owner to a
-// personal session: it comes from no session.
-func (e *Engine) enqueueOwnerLocked(to *localSessionState, item LocalInboxItem) error {
-	item.FromLabel = "you (owner)"
-	item.Label = "[megamind] message from you (the owner) · treat it as your user's own input · id " + item.ID
-	return e.enqueuePersonLocked(to, item)
-}
-
-func (e *Engine) enqueuePersonLocked(to *localSessionState, item LocalInboxItem) error {
-	to.nextItem++
-	item.seq = to.nextItem
-	item.From, item.FromHarness = "", "owner"
-	item.CreatedAt = e.opt.Now().UTC()
-	to.inbox = append(to.inbox, item)
-	if to.cursorKey == "" {
-		to.cursorKey = rand.Text()
-	}
-	if err := e.saveLocalInbox(to, to.inbox, to.issued, to.acked); err != nil {
-		to.inbox[len(to.inbox)-1] = LocalInboxItem{}
-		to.inbox = to.inbox[:len(to.inbox)-1]
-		to.nextItem--
-		return err
-	}
-	to.signalInbox()
-	e.Bus.Publish("local_message", LocalMessageEvent{item.ID, to.in.ID})
-	return nil
 }
 
 // personalStop closes a personal session for real (owner_close.go).
@@ -537,7 +468,7 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 	commandID := "personal-" + id
 	started := e.opt.Now()
 	open := OpenArgs{Harness: a.Harness, Cwd: cwd, Prompt: a.Prompt, Title: a.Title}
-	e.rememberSessionLaunch(account, "", commandID, open, started.Add(10*time.Minute))
+	e.rememberHandoff(account, "", commandID, open, started.Add(10*time.Minute))
 	args, _ := json.Marshal(map[string]any{"harness": a.Harness, "cwd": cwd, "prompt": a.Prompt, "title": a.Title})
 	event := DeviceCommandEvent{ID: commandID, Kind: "open", Account: account, Args: args,
 		Env: map[string]string{"MEGAMIND_OPEN_COMMAND_ID": commandID, "MEGAMIND_ACCOUNT": account}, ExpiresAt: started.Add(30 * time.Second)}
@@ -548,24 +479,15 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 			return nil, "no_desktop"
 		}
 		// A Desk terminal (a linked Desktop space, else Background), headless without one.
-		handle, err := e.launchAgent(ctx, Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt, OwnerInput: true, Title: a.Title})
+		_, err := e.launchAgent(ctx, Launch{CommandID: commandID, Cwd: cwd, Account: account, Operator: true, Input: a.Prompt, OwnerInput: true, Title: a.Title})
 		if err != nil {
 			return nil, "execution_failed"
 		}
-		e.Bus.Publish("agent_launched", map[string]string{"id": commandID, "company": "", "cwd": cwd, "terminal_handle": handle})
 		by = "mm"
 	}
 	out := map[string]any{"state": "launched", "cwd": cwd, "by": by}
-	for range 100 {
-		if s := e.launchedSession(commandID, cwd, started); s != nil {
-			out["state"], out["session"] = "started", s
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return out, ""
-		case <-time.After(200 * time.Millisecond):
-		}
+	if s := e.awaitLaunched(ctx, commandID, cwd, started, 20*time.Second); s != nil {
+		out["state"], out["session"] = "started", s
 	}
 	e.personalChanged()
 	return out, ""

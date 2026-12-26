@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,9 +32,7 @@ func sessionCall(t *testing.T, c *Client, method, path string, body, out any) {
 }
 func mapSessionProject(t *testing.T, c *Client, account, project, folder string) {
 	t.Helper()
-	if err := c.DoForAccount(context.Background(), account, "PUT", "/v1/companies/lumen/projects/"+project+"/folder", map[string]string{"folder": folder}, nil); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.DoForAccount(context.Background(), account, "PUT", "/v1/companies/lumen/projects/"+project+"/folder", map[string]string{"folder": folder}, nil))
 }
 
 func sessionError(t *testing.T, err error, status int, code string) {
@@ -62,9 +59,8 @@ func openSession(t *testing.T, c *Client, id, cwd, harness string, pid int) (out
 func TestClientSessionLifecycle(t *testing.T) {
 	c, e, _, _ := start(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { defer close(done); e.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer cancel()
+	runEngine(t, e)
 	cwd := t.TempDir()
 	a := openSession(t, c, sessionA, cwd, "pi", os.Getpid())
 	if b := openSession(t, c, sessionA, cwd, "pi", os.Getpid()); a != b || a.ID != sessionA || a.Company != "" {
@@ -86,27 +82,16 @@ func TestClientSessionLifecycle(t *testing.T) {
 	sessionCall(t, c, "DELETE", "/v1/sessions/"+sessionA, nil, nil)
 	sessionError(t, c.Do(ctx, "GET", "/v1/sessions/"+sessionA+"/context/static", nil, nil), 404, "not_found")
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	child := exec.Command(exe, "-test.run=^$")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, child.Start())
 	pid := child.Process.Pid
 	_ = child.Wait()
 	openSession(t, c, sessionB, cwd, "codex", pid)
-	deadline := time.Now().Add(15 * time.Second) // slow Windows runners (CI 47660710065)
-	for {
+	eventually(t, "the sweep of a dead pid", func() bool {
 		sessionCall(t, c, "GET", "/v1/local/sessions", nil, &local)
-		if len(local.Items) == 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("dead pid not swept")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return len(local.Items) == 0
+	})
 }
 
 func TestContextStatusAndDelta(t *testing.T) {
@@ -138,12 +123,9 @@ func TestContextStatusAndDelta(t *testing.T) {
 	if !strings.Contains(delta.Text, "context-test") {
 		t.Fatalf("git missing: %+v", delta)
 	}
-	req, _ := http.NewRequest("GET", c.Endpoint.URL+deltaPath+"?since="+delta.Hash, nil)
-	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
+	req := request(t, c, t.Context(), "GET", deltaPath+"?since="+delta.Hash, nil)
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	resp.Body.Close()
 	if resp.StatusCode != 204 {
 		t.Fatalf("unchanged: %d", resp.StatusCode)
@@ -153,9 +135,7 @@ func TestContextStatusAndDelta(t *testing.T) {
 	for range 3 {
 		sessionCall(t, c, "POST", "/v1/local/messages", map[string]any{"from_session_id": sessionB, "to_session_id": sessionA, "body": strings.Repeat("界", 1500)}, nil)
 	}
-	if err := os.WriteFile(filepath.Join(cwd, "untracked"), []byte("x"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(cwd, "untracked"), []byte("x"), 0600))
 	sessionCall(t, c, "GET", deltaPath+"?since="+delta.Hash, nil, &delta)
 	if n := utf8.RuneCountInString(delta.Text); n > 800 || !strings.Contains(delta.Text, "busy peer") || !strings.Contains(delta.Text, "dirty") || !strings.Contains(delta.Text, "3 pending") {
 		t.Fatalf("delta (%d): %s", n, delta.Text)
@@ -174,13 +154,7 @@ func TestLocalMessagesOffline(t *testing.T) {
 	inbox := "/v1/sessions/" + sessionB + "/inbox"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", c.Endpoint.URL+"/v1/events", nil)
-	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	events := subscribe(t, c, ctx, "")
 	type pageWire struct {
 		Items []struct {
 			ID, Body    string
@@ -207,13 +181,10 @@ func TestLocalMessagesOffline(t *testing.T) {
 	if send.ID == "" || send.State != "delivered" {
 		t.Fatalf("send: %+v", send)
 	}
-	if err := <-received; err != nil {
-		t.Fatal(err)
-	}
+	must(t, <-received)
 	if len(page.Items) != 1 || page.Items[0].ID != send.ID || page.Items[0].Body != "ping" || page.Items[0].From != sessionA || !page.Items[0].Ask || page.Items[0].FromHarness != "pi" || page.Items[0].CreatedAt.IsZero() || page.Items[0].Steer.Mode != "interrupt" || page.Cursor == "" {
 		t.Fatalf("page: %+v", page)
 	}
-	events := bufio.NewScanner(resp.Body)
 	for events.Scan() && events.Text() != "event: local_message" {
 	}
 	if events.Text() != "event: local_message" || !events.Scan() || !strings.Contains(events.Text(), send.ID) {
@@ -307,23 +278,10 @@ func TestMappedSessionMirrorsAndFreezesCompanyContext(t *testing.T) {
 		hub.Who = map[string]any{"people": []map[string]any{{"sessions": []map[string]string{{"session_id": sessionB, "project_id": "site", "status": "active", "label": "remote client", "note": "hub peer"}}}}}
 	})
 	sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": true}, nil)
-	deadline := time.Now().Add(15 * time.Second) // slow Windows runners (CI 47660710065)
-	for {
-		var companies []struct{ Enrolled bool }
-		sessionCall(t, c, "GET", "/v1/companies", nil, &companies)
-		if len(companies) == 1 && companies[0].Enrolled {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("not enrolled")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	signedIn(t, c, acc)
 	root := t.TempDir()
 	nested := filepath.Join(root, "nested")
-	if err := os.Mkdir(nested, 0700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Mkdir(nested, 0700))
 	for project, folder := range map[string]string{"site": nested, "outer": root} {
 		mapSessionProject(t, c, acc, project, folder)
 	}
@@ -378,21 +336,11 @@ func TestMappedSessionMirrorsAndFreezesCompanyContext(t *testing.T) {
 
 	// Exercise a session_start handoff through the real desktop command runner.
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	done := make(chan struct{})
-	go func() { defer close(done); e.Run(ctx) }()
-	defer func() { cancel(); <-done }()
-	req, _ := http.NewRequestWithContext(ctx, "GET", c.Endpoint.URL+"/v1/events?handle=open", nil)
-	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
+	defer cancel()
+	runEngine(t, e)
+	events := subscribe(t, c, ctx, "?handle=open")
 	cmd, err := hub.QueueKind(acc, "lumen", "open", map[string]any{"harness": "pi", "project_id": "site", "prompt": "Investigate the release regression", "origin_session_id": sessionA})
-	if err != nil {
-		t.Fatal(err)
-	}
-	events := bufio.NewScanner(resp.Body)
+	must(t, err)
 	for events.Scan() && events.Text() != "event: device_command" {
 	}
 	if events.Text() != "event: device_command" || !events.Scan() {
@@ -438,9 +386,7 @@ func TestPublishedTranscriptReplacesSnapshot(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	req := map[string]any{"from_session_id": sessionA, "to_session_id": sessionB, "max_chars": 4}
-	if err := c.Do(ctx, "POST", "/v1/local/transcript", req, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, "POST", "/v1/local/transcript", req, &out))
 	if out.Text != "assistant: ábcd" || len(out.Turns) != 1 || out.Turns[0].Role != "assistant" || out.Turns[0].At != at || out.Turns[0].Text != "ábcd" {
 		t.Fatalf("excerpt: %+v", out)
 	}
@@ -486,21 +432,7 @@ func TestLocalInboxSurvivesDaemonRestart(t *testing.T) {
 			pending := send("unacked")
 			sessionCall(t, c, "GET", inbox, nil, &page)
 			outstanding := page.Cursor
-			// A fresh daemon loads only persisted state; the original is no longer used.
-			e, err := engine.New(engine.Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), SessionProcessBirth: tc.after})
-			if err != nil {
-				t.Fatal(err)
-			}
-			srv := &Server{E: e, Layout: layout}
-			if _, err := srv.Listen(); err != nil {
-				t.Fatal(err)
-			}
-			go func() { _ = srv.Serve() }()
-			defer srv.Shutdown(context.Background())
-			c, err = Dial(layout)
-			if err != nil {
-				t.Fatal(err)
-			}
+			c = restart(t, layout, tc.after)
 			openSession(t, c, sessionB, cwd, "codex", os.Getpid())
 			sessionCall(t, c, "GET", inbox+"?cursor="+acked, nil, &page)
 			if len(page.Items) != 1 || page.Items[0].ID != pending.ID || page.Cursor != outstanding {
@@ -525,19 +457,7 @@ func TestLocalInboxNotHandedToDifferentPIDOnUnknownBirth(t *testing.T) {
 	openSession(t, c, sessionB, cwd, "codex", os.Getpid())
 	var sent struct{ ID, State string }
 	sessionCall(t, c, "POST", "/v1/local/messages", map[string]any{"from_session_id": sessionA, "to_session_id": sessionB, "body": "private"}, &sent)
-	e, err := engine.New(engine.Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), SessionProcessBirth: unknown})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &Server{E: e, Layout: layout}
-	if _, err := srv.Listen(); err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = srv.Serve() }()
-	defer srv.Shutdown(context.Background())
-	if c, err = Dial(layout); err != nil {
-		t.Fatal(err)
-	}
+	c = restart(t, layout, unknown)
 	openSession(t, c, sessionB, cwd, "codex", os.Getppid())
 	var page struct{ Items []struct{ ID string } }
 	sessionCall(t, c, "GET", "/v1/sessions/"+sessionB+"/inbox", nil, &page)
@@ -603,9 +523,7 @@ func TestInboxGC(t *testing.T) {
 	if len(page.Items) != 0 {
 		t.Fatal("closed inbox replayed")
 	}
-	if err := os.WriteFile(file, []byte(`{"pid":0}`), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(file, []byte(`{"pid":0}`), 0600))
 	if _, err := engine.New(engine.Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile())}); err != nil {
 		t.Fatal(err)
 	}
@@ -617,18 +535,7 @@ func TestInboxGC(t *testing.T) {
 func signInMappedSession(t *testing.T, c *Client, cwd string) {
 	t.Helper()
 	sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": true}, nil)
-	deadline := time.Now().Add(15 * time.Second) // slow Windows runners (CI 47660710065)
-	for {
-		var status struct{ Login struct{ State string } }
-		sessionCall(t, c, "GET", "/v1/status", nil, &status)
-		if status.Login.State == "done" {
-			break
-		}
-		if status.Login.State == "failed" || time.Now().After(deadline) {
-			t.Fatalf("login: %+v", status)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	signedIn(t, c, acc)
 	mapSessionProject(t, c, acc, "site", cwd)
 }
 
@@ -670,28 +577,7 @@ func TestAccountSwitchClosesMappedAndSoloSessions(t *testing.T) {
 	hub.Lock(func() { hub.Members[other] = []string{"lumen"} })
 	cwd := t.TempDir()
 	signInMappedSession(t, c, cwd)
-	var login struct {
-		URL string `json:"authorize_url"`
-	}
-	sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": false}, &login)
-	if err := hub.Authorize(other, login.URL); err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(15 * time.Second) // slow Windows runners (CI 47660710065)
-	for {
-		var st struct {
-			Account struct{ ID string }
-			Login   struct{ State string }
-		}
-		sessionCall(t, c, "GET", "/v1/status", nil, &st)
-		if st.Account.ID == other && st.Login.State == "done" {
-			break
-		}
-		if time.Now().After(deadline) || st.Login.State == "failed" {
-			t.Fatalf("second login: %+v", st)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	signInOther(t, c, hub, other)
 	cwd = t.TempDir()
 	mapSessionProject(t, c, other, "site", cwd)
 	openSession(t, c, sessionA, cwd, "pi", os.Getpid())
@@ -744,19 +630,13 @@ func TestDeadPIDReclaimsInbox(t *testing.T) {
 	sessionCall(t, c, "POST", "/v1/local/messages", map[string]any{"from_session_id": sessionA, "to_session_id": sessionB, "body": "discard on sweep"}, nil)
 	dead.Store(true)
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-	done := make(chan struct{})
-	go func() { defer close(done); e.Run(ctx) }()
-	defer func() { cancel(); <-done }()
+	defer cancel()
+	runEngine(t, e)
 	file := filepath.Join(layout.State, "local-inbox", sessionB+".json")
-	for {
-		if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		if ctx.Err() != nil {
-			t.Fatal("swept inbox file remains")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	eventually(t, "the swept inbox file to go", func() bool {
+		_, err := os.Stat(file)
+		return errors.Is(err, os.ErrNotExist)
+	})
 	sessionError(t, c.Do(ctx, "GET", "/v1/sessions/"+sessionB, nil, nil), 404, "not_found")
 }
 
@@ -769,7 +649,7 @@ func TestHandoffRemembersOnlySixteenDistinctHashes(t *testing.T) {
 	var first, latest contextWire
 	sessionCall(t, c, "GET", path, nil, &first)
 	for range 16 {
-		sessionCall(t, c, "POST", "/v1/local/messages", map[string]string{"from_session_id": sessionB, "to_session_id": sessionA, "body": "ping"}, nil)
+		sessionCall(t, c, "POST", "/v1/local/messages", map[string]any{"from_session_id": sessionB, "to_session_id": sessionA, "body": "ping"}, nil)
 		sessionCall(t, c, "GET", path, nil, &latest)
 	}
 	var delta contextWire

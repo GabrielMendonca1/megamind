@@ -3,7 +3,6 @@ package account
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -88,12 +87,7 @@ func (s *Server) agentRoutes(m *http.ServeMux) {
 		s.disconnectAgent(s.bearer(r).ID, r.PathValue("agent"))
 		w.WriteHeader(204)
 	})
-	m.HandleFunc("POST /app/agents/{agent}/disconnect", func(w http.ResponseWriter, r *http.Request) {
-		a, ok := s.browserPost(w, r, "/app")
-		if !ok {
-			return
-		}
-		webForm(r)
+	s.page(m, "POST /app/agents/{agent}/disconnect", true, func(w http.ResponseWriter, r *http.Request, a account) {
 		s.disconnectAgent(a.ID, r.PathValue("agent"))
 		http.Redirect(w, r, "/app#agentes", 303)
 	})
@@ -280,7 +274,7 @@ func companyError(err error) error {
 // --- what runs for a connection right now ---
 
 // running ends the waits, streams and commands of a connection, an account or
-// a member the moment they lose access. A caller registers first and checks
+// a member the moment they lose access, and the worker of a webhook that ends. A caller registers first and checks
 // the access after, so nothing slips between the two.
 type running struct {
 	mu   sync.Mutex
@@ -321,6 +315,12 @@ func (r *running) end(key string) {
 	for _, cancel := range r.ends[key] {
 		cancel()
 	}
+}
+
+func (r *running) has(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.ends[key]) > 0
 }
 
 func companyKey(slug string) string         { return "company\x00" + slug }
@@ -382,11 +382,6 @@ func (s *Server) agents(account string) []agentView {
 		}
 		out = append(out, v)
 	}
-	defer func() {
-		for i := range out {
-			out[i].Alias = aliasOf(out[i].Domain)
-		}
-	}()
 	for _, c := range s.companies(account) {
 		_ = s.inCompany(c.Slug, func(in *megamind.Company) error {
 			list, err := in.Connectors(account)
@@ -399,6 +394,9 @@ func (s *Server) agents(account string) []agentView {
 			}
 			return err
 		})
+	}
+	for i := range out {
+		out[i].Alias = aliasOf(out[i].Domain)
 	}
 	return out
 }
@@ -414,14 +412,12 @@ func aliasOf(domain string) string {
 	return ""
 }
 
-func isDuet(v agentView) bool { return v.Alias == "duet" }
-
 // disconnectAgent ends one connection of the account by its ID ("duet": all of
 // Claude's). The others stay.
 func (s *Server) disconnectAgent(account, id string) {
 	if id == "duet" {
 		for _, v := range s.agents(account) {
-			if isDuet(v) {
+			if v.Alias == "duet" {
 				s.disconnectAgent(account, v.ID)
 			}
 		}
@@ -472,12 +468,4 @@ func (s *Server) forgetAgents() {
 		}
 		exec(tx, forgetClients, now-clientAge)
 	})
-}
-
-func jsonList(list []string) string {
-	if list == nil {
-		list = []string{}
-	}
-	raw, _ := json.Marshal(list)
-	return string(raw)
 }

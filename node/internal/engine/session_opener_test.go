@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,9 +116,7 @@ func sleeper(t *testing.T) int {
 		t.Skip("mm does not end another terminal's Agent on Windows")
 	}
 	cmd := exec.Command("sleep", "120")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, cmd.Start())
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-done })
@@ -137,10 +136,8 @@ func openerHarness(t *testing.T, harnessName, mark string, idle time.Duration) (
 	h.e.opt.ChildIdleClose = idle
 	pid := sleeper(t)
 	h.processes(table{pid: {parent: 101, tty: "ttys011", path: "node"}, 101: {parent: 1, tty: "ttys011", path: "node", env: mark}}, false, nil)
-	id := uuid4()
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: harnessName, Cwd: t.TempDir(), PID: pid}); err != nil {
-		t.Fatal(err)
-	}
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: harnessName, Cwd: t.TempDir(), PID: pid})
 	h.e.findOpeners(context.Background())
 	return h, clock, id, pid
 }
@@ -207,14 +204,12 @@ func TestPersonSessionNeverCloses(t *testing.T) {
 func TestAttachedTmuxKeepsScriptSession(t *testing.T) {
 	h, _, clock := lineageHarness(t)
 	ctx := context.Background()
-	pid, id := sleeper(t), uuid4()
+	pid, id := sleeper(t), mcp.NewUUID()
 	rows := table{pid: {parent: 101, tty: "ttys011", path: "node"}, 101: {parent: 240, tty: "ttys011", path: "node", env: shellMark + " TMUX=/tmp/x,240,0 "}, 240: {parent: 1, path: "tmux"}}
 	h.processes(rows, false, nil)
 	var attached atomic.Bool
 	h.e.tmuxAttached = func(context.Context, string, string) (bool, error) { return attached.Load(), nil }
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid})
 	h.e.findOpeners(ctx)
 	if v, _ := sessionView(h, id); v.AutoCloseAt == nil {
 		t.Fatalf("view %+v", v)
@@ -234,7 +229,7 @@ func TestAttachedTmuxKeepsScriptSession(t *testing.T) {
 func TestAgentInsideAgentTerminal(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from, id, pid := uuid4(), uuid4(), sleeper(t)
+	from, id, pid := mcp.NewUUID(), mcp.NewUUID(), sleeper(t)
 	h.e.opt.ProcessParent = func(p int) int {
 		if p == pid {
 			return os.Getpid()
@@ -244,9 +239,7 @@ func TestAgentInsideAgentTerminal(t *testing.T) {
 	h.processes(table{pid: {parent: os.Getpid(), path: "node"}, os.Getpid(): {parent: 1, tty: "ttys001", path: "node"}}, false, nil)
 	for _, in := range []SessionOpen{{ID: from, PID: os.Getpid()}, {ID: id, PID: pid}} {
 		in.Harness, in.Cwd = "pi", t.TempDir()
-		if _, err := h.e.OpenSession(ctx, in); err != nil {
-			t.Fatal(err)
-		}
+		h.open(t, in)
 	}
 	h.e.classifySessions(ctx, true)
 	v, _ := sessionView(h, id)
@@ -254,7 +247,7 @@ func TestAgentInsideAgentTerminal(t *testing.T) {
 	if v.Visibility != VisibilityOther || v.OpenedBy != "session" || v.Origin != from || o.Visibility != VisibilityDesk || o.OpenedBy != "person" {
 		t.Fatalf("child %+v origin %+v", v, o)
 	}
-	if _, err := h.e.CloseLocalSession(ctx, id, uuid4()); err == nil {
+	if _, err := h.e.CloseLocalSession(ctx, id, mcp.NewUUID()); err == nil {
 		t.Fatal("a stranger closed it")
 	}
 	if c, err := h.e.CloseLocalSession(ctx, id, from); err != nil || c.ID != id || alive(pid) {
@@ -270,21 +263,17 @@ func TestAgentInsideAgentTerminal(t *testing.T) {
 func TestInheritedOpenCommand(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from, id, pid := uuid4(), uuid4(), sleeper(t)
+	from, id, pid := mcp.NewUUID(), mcp.NewUUID(), sleeper(t)
 	var mark atomic.Value
 	mark.Store("")
 	h.processes(nil, false, nil)
 	h.e.startedProcess = func(context.Context, int) (startedProcess, error) {
 		return startedProcess{parent: 1, tty: "ttys011", path: "node", env: mark.Load().(string)}, nil
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	child, run := startChild(t, h, desk, from, "a")
 	mark.Store(" PI_SESSION_ID=" + child + " ")
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid, Command: run.Labels[deskLabelCommand], Origin: from}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: pid, Command: run.Labels[deskLabelCommand], Origin: from})
 	h.e.classifySessions(ctx, true)
 	v, _ := sessionView(h, id)
 	if v.Terminal != "" || v.Command != "" || v.Origin != child || v.OpenedBy != "session" {
@@ -303,9 +292,7 @@ func TestFindOpenerRealTmux(t *testing.T) {
 		t.Skip("no tmux")
 	}
 	dir, err := os.MkdirTemp("/tmp", "mm-opener")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	socket := filepath.Join(dir, "s")
 	run := func(args ...string) string {
@@ -326,9 +313,7 @@ func TestFindOpenerRealTmux(t *testing.T) {
 	run("new-session", "-d", "-s", "s", os.Args[0], "-test.run=TestOpenerStandIn", "-test.timeout=120s")
 	t.Cleanup(func() { _ = exec.Command(tmux, "-S", socket, "kill-server").Run() })
 	pid, err := strconv.Atoi(run("list-panes", "-a", "-F", "#{pane_pid}"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	e := &Engine{}
 	ctx := context.Background()
 	got, err := e.findOpener(ctx, pid, nil)

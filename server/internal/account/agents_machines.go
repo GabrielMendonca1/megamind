@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -18,13 +19,10 @@ import (
 // owner's Mac and WhatsApp on a connector of their own. They exist only when
 // the operator set them up, for the people the operator listed.
 
-func isPersonalTool(name string) bool { return remote.PersonalTool(name) }
-func isMachineTool(name string) bool  { return isPersonalTool(name) || remote.VMTool(name) }
-
 func (s *Server) companyMachines(slug string) (out []megamind.Machine) {
 	for _, v := range s.Machines.VMs {
 		if v.Company == slug {
-			out = append(out, megamind.Machine{ID: v.Ref(), Label: firstString(v.Label, v.ID)})
+			out = append(out, megamind.Machine{ID: v.Ref(), Label: cmp.Or(v.Label, v.ID)})
 		}
 	}
 	return
@@ -98,29 +96,21 @@ var errNoMachine = errors.New("VM não autorizada para este agente. Consulte 'vm
 func (s *Server) runMachineTool(ctx context.Context, g agent, name string, args map[string]any) remote.Result {
 	refuse := func(text string) remote.Result { return remote.Result{Text: text, Failed: true} }
 	actor := remote.Actor{Account: g.account.ID, Connection: g.ID}
-	still := func(allowed func(string) bool, text string) func(context.Context) (context.Context, func(), error) {
-		return func(ctx context.Context) (context.Context, func(), error) {
-			if now, ok := s.liveAgent(g.ID); !ok || !allowed(now.Email) {
-				return nil, nil, errors.New(text)
+	if remote.PersonalTool(name) {
+		owner, run, no := s.Machines.MacOwner, s.Machines.RunMac, "Mac não autorizado para este agente."
+		if strings.HasPrefix(name, "whatsapp_") {
+			owner, run, no = s.Machines.WhatsAppOwner, s.Machines.RunWhatsApp, "WhatsApp não autorizado para este agente."
+		}
+		if !owner(g.Email) {
+			return refuse(no)
+		}
+		actor.Admit = func(ctx context.Context) (context.Context, func(), error) {
+			if now, ok := s.liveAgent(g.ID); !ok || !owner(now.Email) {
+				return nil, nil, errors.New(no)
 			}
 			return ctx, func() {}, nil // agentTools ends ctx with the connection
 		}
-	}
-	switch {
-	case strings.HasPrefix(name, "mac_"):
-		const no = "Mac não autorizado para este agente."
-		if !s.Machines.MacOwner(g.Email) {
-			return refuse(no)
-		}
-		actor.Admit = still(s.Machines.MacOwner, no)
-		return s.Machines.RunMac(ctx, actor, name, args)
-	case strings.HasPrefix(name, "whatsapp_"):
-		const no = "WhatsApp não autorizado para este agente."
-		if !s.Machines.WhatsAppOwner(g.Email) {
-			return refuse(no)
-		}
-		actor.Admit = still(s.Machines.WhatsAppOwner, no)
-		return s.Machines.RunWhatsApp(ctx, actor, name, args)
+		return run(ctx, actor, name, args)
 	}
 	vms := s.agentVMs(g)
 	if len(vms) == 0 {

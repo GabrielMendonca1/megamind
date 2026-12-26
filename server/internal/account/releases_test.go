@@ -90,8 +90,7 @@ func TestMMReleaseRoutesDoNotRedirect(t *testing.T) {
 		r.URL.Path = path
 		r.Header.Set("If-Modified-Since", "Wed, 01 Jan 2200 00:00:00 GMT")
 		r.Header.Set("If-None-Match", "*")
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
+		w := f.do(r)
 		if w.Code >= 300 && w.Code < 400 {
 			t.Errorf("%s returned %d (Location %q)", path, w.Code, w.Header().Get("Location"))
 		}

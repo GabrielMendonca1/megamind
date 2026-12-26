@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -203,11 +204,7 @@ func readLimits(ctx context.Context, client *http.Client, id string, slot loginS
 }
 
 func Usage(ctx context.Context) ([]Provider, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	dir, err := profile(home)
+	home, dir, err := agentProfile()
 	if err != nil {
 		return nil, err
 	}
@@ -225,11 +222,7 @@ func Usage(ctx context.Context) ([]Provider, error) {
 		provider.Unsaved = p.unsaved(id)
 		provider.Drift = p.drift(id)
 		named := p.Accounts[id]
-		names := make([]string, 0, len(named))
-		for name := range named {
-			names = append(names, name)
-		}
-		slices.Sort(names)
+		names := slices.Sorted(maps.Keys(named))
 		provider.Accounts = make([]Account, 0, len(names)+1)
 		for _, name := range names {
 			provider.Accounts = append(provider.Accounts, Account{Name: name, Active: p.Active[id] == name && !provider.Drift, Switchable: !provider.Drift && !provider.Unsaved && validLabel(name) && named[name].Access != ""})

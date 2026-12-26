@@ -114,7 +114,14 @@ func runDeliver(layout paths.Layout, args []string, out io.Writer) error {
 		return nil // never chain stops; the background waiter takes what comes next
 	}
 	if *event == "wait" {
-		return deliverWait(ctx, client, path, *harness, *maxWait, out)
+		return waitDeliveries(ctx, client, path, *maxWait, func(d engine.Delivery) (bool, error) {
+			// Claude Code passes this output to the model when the hook exits 2.
+			if _, err := fmt.Fprintln(os.Stderr, deliveryText(d.Items)); err != nil {
+				return true, err
+			}
+			_ = ackDelivery(ctx, client, path, d)
+			return true, errWake
+		})
 	}
 	var d engine.Delivery
 	if err := client.Do(ctx, http.MethodGet, path+"?notices=1", nil, &d); err != nil {
@@ -134,7 +141,7 @@ func runDeliver(layout paths.Layout, args []string, out io.Writer) error {
 		return err
 	}
 	if d.Token != "" && text != "" {
-		return quietHook(client.Do(context.WithoutCancel(ctx), http.MethodPost, path+"/ack", map[string]string{"token": d.Token}, nil))
+		return quietHook(ackDelivery(ctx, client, path, d))
 	}
 	return nil
 }
@@ -177,35 +184,36 @@ func writeHook(out io.Writer, harness, event, text string, notices []string) err
 	return err
 }
 
-// deliverWait long-polls as the session's waiter. A newer waiter (re-armed
-// by the next stop) supersedes this one; it then exits quietly.
-func deliverWait(ctx context.Context, client *api.Client, path, harness string, maxWait time.Duration, out io.Writer) error {
+// waitDeliveries long-polls as the session's waiter and gives take each
+// delivery until take is done. A newer waiter (re-armed by the next stop)
+// supersedes this one; it then ends quietly.
+func waitDeliveries(ctx context.Context, client *api.Client, path string, maxWait time.Duration, take func(engine.Delivery) (done bool, err error)) error {
 	end := time.Now().Add(maxWait)
-	for time.Now().Before(end) {
+	for time.Now().Before(end) && ctx.Err() == nil {
 		var d engine.Delivery
 		err := client.Do(ctx, http.MethodGet, path+"?wait_s=25&waiter=1", nil, &d)
 		var apiErr *api.Error
 		if errors.As(err, &apiErr) && (apiErr.Code == "superseded" || apiErr.Code == "not_found") {
 			return nil
 		}
-		if ctx.Err() != nil {
-			return nil
-		}
 		if err != nil {
-			time.Sleep(5 * time.Second)
+			if ctx.Err() == nil {
+				time.Sleep(5 * time.Second)
+			}
 			continue
 		}
 		if len(d.Items) == 0 {
 			continue
 		}
-		// Claude Code passes this output to the model when the hook exits 2.
-		if _, err := fmt.Fprintln(os.Stderr, deliveryText(d.Items)); err != nil {
+		if done, err := take(d); done || err != nil {
 			return err
 		}
-		_ = client.Do(context.WithoutCancel(ctx), http.MethodPost, path+"/ack", map[string]string{"token": d.Token}, nil)
-		return errWake
 	}
 	return nil
+}
+
+func ackDelivery(ctx context.Context, client *api.Client, path string, d engine.Delivery) error {
+	return client.Do(context.WithoutCancel(ctx), http.MethodPost, path+"/ack", map[string]string{"token": d.Token}, nil)
 }
 
 // A hook must never break the client: failures are logged, not raised.

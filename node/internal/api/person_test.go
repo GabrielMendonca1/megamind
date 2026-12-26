@@ -15,22 +15,20 @@ func TestPersonRoutes(t *testing.T) {
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", "/people", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/@enzo/messages?since=abc", ""}, {"POST", "/messages", `{"to":"@enzo","body":"oi"}`}, {"POST", "/requests", `{"to":"@enzo","project_id":"catalog","title":"Check","body":"please check"}`}, {"GET", "/spaces?project=catalog", ""}, {"GET", "/spaces/abc", ""}, {"POST", "/spaces", `{"project":"catalog","name":"test","branch":"main"}`}, {"POST", "/spaces/abc/join", ""}, {"POST", "/spaces/abc/leave", ""}, {"DELETE", "/spaces/abc", ""}} {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
-			hub.Lock(func() {
-				hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if r.URL.RequestURI() != "/api/lumen/person"+tc.path || r.Method != tc.method {
-						t.Errorf("hub route %s %s", r.Method, r.URL.RequestURI())
-					}
-					if got := r.Header.Get("Authorization"); got == "Bearer "+c.Endpoint.Token || !strings.HasPrefix(got, "Bearer ") {
-						t.Error("wrong device authentication")
-					}
-					body, _ := io.ReadAll(r.Body)
-					if string(body) != tc.body {
-						t.Errorf("body %s", body)
-					}
-					w.Header().Set("Megamind-Person-API", "1")
-					w.Header().Set("Megamind-Person-Features", "group_post,person_requests")
-					fmt.Fprint(w, `{"ok":true}`)
-				})
+			onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.RequestURI() != "/api/lumen/person"+tc.path || r.Method != tc.method {
+					t.Errorf("hub route %s %s", r.Method, r.URL.RequestURI())
+				}
+				if got := r.Header.Get("Authorization"); got == "Bearer "+c.Endpoint.Token || !strings.HasPrefix(got, "Bearer ") {
+					t.Error("wrong device authentication")
+				}
+				body, _ := io.ReadAll(r.Body)
+				if string(body) != tc.body {
+					t.Errorf("body %s", body)
+				}
+				w.Header().Set("Megamind-Person-API", "1")
+				w.Header().Set("Megamind-Person-Features", "group_post,person_requests")
+				fmt.Fprint(w, `{"ok":true}`)
 			})
 			r := proxyRequest(t, c, t.Context(), tc.method, base+tc.path, strings.NewReader(tc.body))
 			if tc.method == "GET" {
@@ -61,12 +59,10 @@ func TestPersonRouteErrors(t *testing.T) {
 	check("POST", path, "", 400, "account_required")
 	check("POST", path, "stale-account", 409, "account_changed")
 	check("GET", path+"/%2e%2e", acc, 400, "invalid_request")
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Megamind-Person-API", "1")
-			w.WriteHeader(404)
-			fmt.Fprint(w, `{"error":{"code":"not_found","message":"Not found."}}`)
-		})
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Megamind-Person-API", "1")
+		w.WriteHeader(404)
+		fmt.Fprint(w, `{"error":{"code":"not_found","message":"Not found."}}`)
 	})
 	check("GET", path+"/missing", acc, 404, "not_found")
 }

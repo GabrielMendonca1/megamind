@@ -90,9 +90,7 @@ func (s *Server) companyDir(slug string) string { return filepath.Join(s.Data, "
 // OpenCompanies opens every company, so migrations run at the start. One that
 // fails is reported and does not stop the others.
 func (s *Server) OpenCompanies() {
-	var slugs []string
-	rows(s.readDB, func(r *sql.Rows) { var slug string; scan(r, &slug); slugs = append(slugs, slug) }, `SELECT slug FROM companies WHERE state='active' ORDER BY slug`)
-	for _, slug := range slugs {
+	for _, slug := range texts(s.readDB, `SELECT slug FROM companies WHERE state='active' ORDER BY slug`) {
 		workerSafe(func() { s.company(slug) })
 	}
 }

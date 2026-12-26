@@ -3,10 +3,14 @@ package account
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -146,6 +151,53 @@ func TestWebhookRefusesPrivateAddresses(t *testing.T) {
 		}
 		if e == nil || !strings.Contains(e.Error(), "non-public address") {
 			t.Fatalf("unexpected result for %s: %v", address, e)
+		}
+	}
+}
+
+// A redirect would take a key, a token or a signed body to another address.
+func TestOutgoingRequestsFollowNoRedirect(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for name, text := range map[string]string{"key": string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})), "secret": "fixture"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, v := range map[string]string{"GITHUB_APP_ID": "1", "GITHUB_APP_SLUG": "app", "GITHUB_APP_CLIENT_ID": "id", "GITHUB_APP_PRIVATE_KEY_FILE": filepath.Join(dir, "key"),
+		"GITHUB_APP_CLIENT_SECRET_FILE": filepath.Join(dir, "secret"), "GITHUB_WEBHOOK_SECRET_FILE": filepath.Join(dir, "secret")} {
+		t.Setenv(name, v)
+	}
+	app, err := LoadGitHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var elsewhere atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	defer target.Close()
+	first := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusTemporaryRedirect))
+	defer first.Close()
+	public := publicClient(func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	},
+		func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return new(net.Dialer).DialContext(ctx, network, first.Listener.Addr().String())
+		})
+	for name, c := range map[string]*http.Client{"webhooks": public, "GitHub": app.http, "Resend": newResendMailer("", "", "").client} {
+		at := first.URL
+		if c == public {
+			at = "http://example.com"
+		}
+		res, err := c.Post(at, "text/plain", strings.NewReader("secret"))
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusTemporaryRedirect || elsewhere.Load() != 0 {
+			t.Errorf("%s followed a redirect", name)
 		}
 	}
 }

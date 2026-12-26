@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,8 +38,6 @@ func agentQuery(client, redirect string) url.Values {
 	return url.Values{"client_id": {client}, "redirect_uri": {redirect}, "response_type": {"code"}, "state": {"state +/"}, "scope": {"unknown"},
 		"code_challenge": {challenge}, "code_challenge_method": {"S256"}}
 }
-
-var consentToken = regexp.MustCompile(`name="consent" value="([^"]+)"`)
 
 // asks opens the consent page.
 func (f *fixture) asks(t *testing.T, b *browserTest, prefix string, q url.Values) (page, consent string) {
@@ -287,7 +284,7 @@ func TestDuetIsClaudesAgent(t *testing.T) {
 	mm := access(f.authenticate(t, ana, appClient, loopback))
 	muse, _ := f.connects(t, ana, "Claude Duet", museCallback, everything)
 	connected := func() bool {
-		return slices.ContainsFunc(parse[struct{ Agents []agentView }](t, f.api("GET", "/me/agents", mm, "")).Agents, isDuet)
+		return slices.ContainsFunc(parse[struct{ Agents []agentView }](t, f.api("GET", "/me/agents", mm, "")).Agents, func(v agentView) bool { return v.Alias == "duet" })
 	}
 	if connected() {
 		t.Fatal("a name was believed")
@@ -409,18 +406,12 @@ func TestAgentConsentCannotBeForged(t *testing.T) {
 	errorCode(t, f.decides(bob, "", form), 400, "consent_expired") // another person
 	other := &browserTest{session: ana.session}
 	kind, body := formBody(form)
-	r := httptest.NewRequest("POST", issuer+"/authorize", strings.NewReader(body)) // another site
-	r.Header.Set("Content-Type", kind)
-	r.Header.Set("Origin", "https://evil.example")
-	r.AddCookie(other.session)
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
-	status(t, w, 403)
+	status(t, f.request(other, "POST", "/authorize", "", kind, body, "Origin", "https://evil.example"), 403) // another site
 	errorCode(t, f.decides(nil, "", form), 401, "login_required")
 	// No decision is no approval.
 	none := ask()
 	none.Del("decision")
-	w = f.decides(ana, "", none)
+	w := f.decides(ana, "", none)
 	if status(t, w, 303); strings.Contains(w.Header().Get("Location"), "code=") {
 		t.Fatal("a form without a decision approved")
 	}
@@ -475,10 +466,7 @@ func TestAgentAuthorizeIsNoOpenRedirect(t *testing.T) {
 		t.Fatalf("%s", next)
 	}
 	// The person reads why, on a page.
-	r := httptest.NewRequest("GET", issuer+"/authorize?"+with("client_id", secret(32)).Encode(), nil)
-	r.Header.Set("Accept", "text/html")
-	page := httptest.NewRecorder()
-	f.handler.ServeHTTP(page, r)
+	page := f.request(nil, "GET", "/authorize?"+with("client_id", secret(32)).Encode(), "", "", "", "Accept", "text/html")
 	if page.Code != 400 || !strings.Contains(page.Body.String(), "Adicione o conector de novo") {
 		t.Fatalf("%d %s", page.Code, page.Body)
 	}
@@ -656,9 +644,7 @@ func TestAgentDiscovery(t *testing.T) {
 	get := func(path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", issuer+path, nil)
 		r.Host = "other.example"
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	check := func(path string, want map[string]any) {
 		t.Helper()
@@ -720,9 +706,7 @@ func TestAgentEndpoint(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+token)
 		r.Header.Set("Content-Type", "application/json")
 		change(r)
-		w := httptest.NewRecorder()
-		f.handler.ServeHTTP(w, r)
-		return w
+		return f.do(r)
 	}
 	const ping = `{"jsonrpc":"2.0","id":"a","method":"ping"}`
 	same := func(*http.Request) {}
@@ -774,14 +758,14 @@ func TestAgentEndpoint(t *testing.T) {
 	// Four calls at once for a connection, and 32 in all.
 	var release []func()
 	for range agentCallsEach {
-		done, _ := f.s.agentCalls.take(count1(f, `SELECT family FROM agent_connections`))
+		done, _ := f.s.agentCalls.take(count1(f, `SELECT family FROM agent_connections`), agentCallsEach, agentCallsAll)
 		release = append(release, done)
 	}
 	f.refused(t, token, "list_projects", nil, "Limite de chamadas simultâneas")
 	other, _ := f.connects(t, ana, "Other", claudeCallback, everything)
 	f.tool(t, other, "empresas", nil)
 	for i := range agentCallsAll - agentCallsEach {
-		done, _ := f.s.agentCalls.take("x" + strconv.Itoa(i/4))
+		done, _ := f.s.agentCalls.take("x"+strconv.Itoa(i/4), agentCallsEach, agentCallsAll)
 		release = append(release, done)
 	}
 	f.refused(t, other, "list_projects", nil, "Limite global")

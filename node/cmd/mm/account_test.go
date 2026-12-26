@@ -67,9 +67,7 @@ func TestAgentsWaitForTheAccount(t *testing.T) {
 func TestOverviewAndAccountBlock(t *testing.T) {
 	integrationHome(t)
 	var out bytes.Buffer
-	if err := run(nil, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, run(nil, &out))
 	if lines := strings.Split(strings.TrimSpace(out.String()), "\n"); len(lines) != 2 || !strings.HasPrefix(lines[0], "Sem conta · ") || !strings.Contains(lines[0], "próximo: mm login") {
 		t.Fatalf("overview:\n%s", out.String())
 	}
@@ -78,9 +76,7 @@ func TestOverviewAndAccountBlock(t *testing.T) {
 		t.Fatalf("help: %v %s", err, out.String())
 	}
 	out.Reset()
-	if err := run([]string{"integrations", "--json"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, run([]string{"integrations", "--json"}, &out))
 	var list integrationList
 	if err := json.Unmarshal(out.Bytes(), &list); err != nil || list.Account == nil || list.Account.State != "none" || list.Account.Next != "mm login" {
 		t.Fatalf("%v %s", err, out.String())
@@ -90,8 +86,6 @@ func TestOverviewAndAccountBlock(t *testing.T) {
 func mustLayout(t *testing.T) paths.Layout {
 	t.Helper()
 	l, err := paths.Resolve()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return l
 }

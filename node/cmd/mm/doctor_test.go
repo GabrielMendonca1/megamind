@@ -89,9 +89,7 @@ func startDaemon(t *testing.T, site *fake.Server) (*engine.Engine, paths.Layout)
 	t.Setenv("MEGAMIND_HOME", t.TempDir())
 	t.Setenv("MEGAMIND_VAULT", "file")
 	layout, err := paths.Resolve()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	e, err := engine.New(engine.Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), HTTP: site.Client(), Site: site.URL, Logf: t.Logf,
 		Hostname: "test-host", Browser: func(u string) error {
 			if loginBrowser != nil {
@@ -100,9 +98,7 @@ func startDaemon(t *testing.T, site *fake.Server) (*engine.Engine, paths.Layout)
 			go func() { _ = site.Authorize(docAcc, u) }()
 			return nil
 		}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	srv := &api.Server{E: e, Layout: layout, Context: ctx}
 	if _, err := srv.Listen(); err != nil {
@@ -146,9 +142,7 @@ func TestDoctorAndSyncAgainstDaemon(t *testing.T) {
 	}
 
 	_, done, err := e.StartLogin(context.Background(), "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var incomplete *engine.SyncIncompleteError
 	if err := <-done; !errors.As(err, &incomplete) {
 		t.Fatalf("a refused company is a warning, not a failed sign-in: %v", err)
@@ -184,9 +178,7 @@ func TestDoctorAndSyncAgainstDaemon(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := run([]string{"companies"}, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, run([]string{"companies"}, &out))
 	if s := out.String(); !strings.Contains(s, "arca-test  ARCA  (creator, not enrolled") || !strings.Contains(s, "Ask a company owner to check your access") {
 		t.Fatalf("mm companies: %q", s)
 	}
@@ -233,16 +225,10 @@ func TestDoctorWithoutDaemon(t *testing.T) {
 	site.Members[docAcc] = []string{"lumen"}
 	e, layout := startDaemon(t, site)
 	_, done, err := e.StartLogin(context.Background(), "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
+	must(t, <-done)
 	// Simulate a stopped daemon: no api.json to dial.
-	if err := os.Remove(layout.APIFile()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.Remove(layout.APIFile()))
 	r, err, _ := doctorJSON(t, "doctor")
 	if r.State != stateDaemonStopped || r.Daemon.Running || r.Command != "mm daemon" || !errors.Is(err, errNotReady) {
 		t.Fatalf("stopped daemon: %+v %v", r, err)
@@ -255,9 +241,7 @@ func TestDoctorWithoutDaemon(t *testing.T) {
 // The refusal in a company row, as the daemon sends it.
 func TestDoctorRefusedRow(t *testing.T) {
 	var list []engine.CompanyView
-	if err := json.Unmarshal([]byte(`[{"slug":"acme","name":"Acme","enrolled":false,"sync_error":"register this computer: Megamind request failed: POST /api/me/companies/acme/devices (403 not_a_member)"}]`), &list); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal([]byte(`[{"slug":"acme","name":"Acme","enrolled":false,"sync_error":"register this computer: Megamind request failed: POST /api/me/companies/acme/devices (403 not_a_member)"}]`), &list))
 	r := diagnose(doctorInput{daemonUp: true, status: signedIn(), companies: list})
 	if r.State != stateFailed || r.Companies[0].Reason != "not_a_member" || strings.Contains(r.Message, "403") {
 		t.Fatalf("refused row: %+v", r)
@@ -291,9 +275,7 @@ func TestInviteLinkThenSync(t *testing.T) {
 	site.Members[docAcc] = nil
 	e, _ := startDaemon(t, site)
 	_, done, err := e.StartLogin(t.Context(), "", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if err = <-done; err != nil {
 		t.Fatal(err)
 	}

@@ -74,9 +74,7 @@ func TestCommandsWithTwoServers(t *testing.T) {
 	}
 
 	var list integrationList
-	if err := json.Unmarshal([]byte(said("integrations", "--json")), &list); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal([]byte(said("integrations", "--json")), &list))
 	urls := map[string]string{}
 	for _, it := range list.Integrations {
 		urls[it.Name] = it.URL

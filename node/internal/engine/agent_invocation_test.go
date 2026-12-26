@@ -31,15 +31,9 @@ func writeNpmShim(t *testing.T, dir string) (shim, script string) {
 	t.Helper()
 	shim = filepath.Join(dir, "pi.cmd")
 	script = filepath.Join(dir, "node_modules", "@earendil-works", "pi-coding-agent", "dist", "cli.js")
-	if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(script, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(shim, []byte(strings.ReplaceAll(npmPiShim, "\n", "\r\n")), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.MkdirAll(filepath.Dir(script), 0o700))
+	must(t, os.WriteFile(script, nil, 0o600))
+	must(t, os.WriteFile(shim, []byte(strings.ReplaceAll(npmPiShim, "\n", "\r\n")), 0o600))
 	return shim, script
 }
 
@@ -61,9 +55,7 @@ func TestWindowsNPMShimRunsNodeDirectly(t *testing.T) {
 		node := pathNode
 		if adjacent {
 			node = filepath.Join(dir, "node.exe")
-			if err := os.WriteFile(node, nil, 0o700); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.WriteFile(node, nil, 0o700))
 		}
 		path, args, err := agentInvocation("windows", lookup, "pi", []string{"--mode", "rpc"})
 		if err != nil || path != node || !slices.Equal(args, []string{script, "--mode", "rpc"}) {

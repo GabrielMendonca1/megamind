@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,11 +17,7 @@ import (
 
 // NewBearer returns a §1 device bearer and its credential_hash.
 func NewBearer() (bearer, hash string) {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic(err)
-	}
-	bearer = base64.RawURLEncoding.EncodeToString(b[:])
+	bearer = random()
 	return bearer, CredentialHash(bearer)
 }
 
@@ -148,11 +142,6 @@ func (h *Hub) callTool(ctx context.Context, c Company, bearer string, meta map[s
 		Result json.RawMessage `json:"result"`
 		Error  json.RawMessage `json:"error"`
 	}
-	var result struct {
-		IsError           bool              `json:"isError"`
-		StructuredContent map[string]any    `json:"structuredContent"`
-		Content           []json.RawMessage `json:"content"`
-	}
 	params := map[string]any{"name": name, "arguments": args}
 	if meta != nil {
 		params["_meta"] = meta
@@ -168,25 +157,16 @@ func (h *Hub) callTool(ctx context.Context, c Company, bearer string, meta map[s
 	if len(rpc.Error) > 0 && string(rpc.Error) != "null" {
 		return nil, &ToolError{Code: "rpc_error", RPCError: rpc.Error}
 	}
-	if len(rpc.Result) == 0 || string(rpc.Result) == "null" || json.Unmarshal(rpc.Result, &result) != nil {
+	if len(rpc.Result) == 0 || string(rpc.Result) == "null" {
+		return nil, &ToolError{Code: "rpc_error"}
+	}
+	raw, failed, err := ToolPayload(rpc.Result)
+	if err != nil {
 		return nil, &ToolError{Code: "rpc_error"}
 	}
 	var payload map[string]any
-	if result.StructuredContent != nil {
-		payload = result.StructuredContent
-	}
-	for _, part := range result.Content {
-		if payload != nil {
-			break
-		}
-		var text struct {
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(part, &text) == nil && text.Text != "" {
-			_ = json.Unmarshal([]byte(text.Text), &payload)
-		}
-	}
-	if result.IsError {
+	_ = json.Unmarshal(raw, &payload)
+	if failed {
 		code := "tool_error"
 		if e, ok := payload["error"].(map[string]any); ok {
 			if s, ok := e["code"].(string); ok {
@@ -199,6 +179,28 @@ func (h *Hub) callTool(ctx context.Context, c Company, bearer string, meta map[s
 		payload = map[string]any{}
 	}
 	return payload, nil
+}
+
+// ToolPayload returns the structuredContent of a tool result, or the JSON in
+// its first text item, and whether the tool failed.
+func ToolPayload(result json.RawMessage) (payload []byte, failed bool, err error) {
+	var r struct {
+		IsError    bool            `json:"isError"`
+		Structured json.RawMessage `json:"structuredContent"`
+		Content    []struct{ Text string }
+	}
+	if err := json.Unmarshal(result, &r); err != nil {
+		return nil, false, err
+	}
+	if len(r.Structured) > 0 && string(r.Structured) != "null" {
+		return r.Structured, r.IsError, nil
+	}
+	for _, c := range r.Content {
+		if c.Text != "" {
+			return []byte(c.Text), r.IsError, nil
+		}
+	}
+	return nil, r.IsError, nil
 }
 
 // Project is one visible catalog entry.

@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -69,9 +68,7 @@ func (s *Server) Listen() (Endpoint, error) {
 		return Endpoint{}, err
 	}
 	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return Endpoint{}, err
-	}
+	rand.Read(b[:])
 	s.ln, s.host = ln, ln.Addr().String()
 	s.endpoint = Endpoint{URL: "http://" + s.host, Token: base64.RawURLEncoding.EncodeToString(b[:]), PID: os.Getpid(), Version: engine.Version}
 	if err := fsx.ProtectDir(s.Layout.State); err != nil {
@@ -168,37 +165,25 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
-// companyWrite requires an account before decoding the payload. The engine
+// accountHeader names the account a call is for.
+const accountHeader = "Megamind-Account"
+
+func account(r *http.Request) string { return r.Header.Get(accountHeader) }
+
+// companyWrite requires an account before the payload is decoded. The engine
 // checks that it is still active under the operation lock, not at this boundary.
-func companyWrite(next func(http.ResponseWriter, *http.Request, string)) http.HandlerFunc {
+func companyWrite(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		accounts := r.Header.Values("Megamind-Account")
+		accounts := r.Header.Values(accountHeader)
 		switch {
 		case len(accounts) == 0 || (len(accounts) == 1 && accounts[0] == ""):
 			fail(w, 400, "account_required", engine.ErrAccountRequired)
 		case len(accounts) != 1:
-			fail(w, 400, "invalid_request", errors.New("send exactly one Megamind-Account header"))
+			answer(w, nil, badRequest(errors.New("send exactly one Megamind-Account header")))
 		default:
-			next(w, r, accounts[0])
+			next(w, r)
 		}
 	}
-}
-
-func failCompanyWrite(w http.ResponseWriter, fallback string, err error) {
-	if errors.Is(err, engine.ErrAccountChanged) {
-		fail(w, 409, "account_changed", err)
-	} else {
-		fail(w, 400, fallback, err)
-	}
-}
-
-func decode(r *http.Request, v any) error {
-	if r.ContentLength == 0 {
-		return nil
-	}
-	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
 }
 
 // Handler returns the authenticated mux.
@@ -208,36 +193,121 @@ func (s *Server) Handler() http.Handler {
 	s.personRoutes(m)
 	s.outboxRoutes(m)
 	s.usageRoutes(m)
+	s.accountRoutes(m)
+	s.companyRoutes(m)
+	s.skillRoutes(m)
+	s.daemonRoutes(m)
+	s.onboardRoutes(m)
+	m.HandleFunc("GET /v1/events", s.events)
+	return s.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Check before ServeMux can canonicalize and redirect a traversal path.
+		if isHubProxyPath(r.URL.Path) {
+			s.hubProxy(w, r)
+			return
+		}
+		m.ServeHTTP(w, r)
+	}))
+}
+
+type siteBody struct {
+	Site string `json:"site"`
+}
+
+func (s *Server) accountRoutes(m *http.ServeMux) {
 	e := s.E
-	m.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, e.Status())
-	})
-	m.HandleFunc("GET /v1/integrations/agents", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		defer cancel()
-		out, err := e.Agents(ctx)
-		if err != nil {
-			if remote.HTTPStatus(err) == http.StatusNotFound {
-				err = errors.New("the server is older than this mm")
-			}
-			fail(w, 502, "agents_unavailable", err)
-			return
+	m.HandleFunc("GET /v1/status", ask(func(*http.Request) (any, error) { return e.Status(), nil }))
+	m.HandleFunc("GET /v1/accounts", ask(func(*http.Request) (any, error) { return e.Accounts(), nil }))
+	type login struct {
+		siteBody
+		OpenBrowser *bool `json:"open_browser"`
+	}
+	m.HandleFunc("POST /v1/account/login", tell(looseBody, func(_ *http.Request, in login) (any, error) {
+		url, _, err := e.StartLogin(s.Context, in.Site, in.OpenBrowser == nil || *in.OpenBrowser)
+		return withStatus{202, map[string]string{"authorize_url": url}}, err
+	}, or(409, "login_failed")))
+	unknown := on(engine.ErrUnknownServer, 404, "unknown_server")
+	m.HandleFunc("POST /v1/account/logout", tell(looseBody, func(r *http.Request, in siteBody) (any, error) {
+		err := e.Logout(r.Context(), in.Site)
+		return e.Status(), err
+	}, unknown, or(500, "logout_failed")))
+	type home struct {
+		Site *string `json:"site"` // "" is no server
+	}
+	m.HandleFunc("PUT /v1/account/home", tell(looseBody, func(r *http.Request, in home) (any, error) {
+		if in.Site == nil {
+			return nil, badRequest(nil)
 		}
-		writeJSON(w, 200, out)
-	})
-	m.HandleFunc("DELETE /v1/integrations/agents/{id}", func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		if err := e.AgentDisconnect(ctx, r.URL.Query().Get("server"), r.PathValue("id")); err != nil {
-			status := 502
-			if remote.HTTPStatus(err) == http.StatusNotFound {
-				status = 404
-			}
-			fail(w, status, "agent_not_disconnected", err)
-			return
+		err := e.SetHome(r.Context(), *in.Site)
+		return e.Status(), err
+	}, unknown, or(500, "home_failed")))
+	type choice struct {
+		Account string `json:"account"`
+	}
+	m.HandleFunc("POST /v1/account/switch", tell(looseBody, func(r *http.Request, in choice) (any, error) {
+		if in.Account == "" {
+			return nil, badRequest(nil)
 		}
-		w.WriteHeader(204)
-	})
+		err := e.SwitchAccount(r.Context(), in.Account)
+		st := e.Status()
+		if err != nil && st.Account != nil && st.Account.ID == in.Account && !errors.Is(err, engine.ErrUnknownAccount) && !errors.Is(err, engine.ErrSignInRequired) {
+			e.Kick() // the switch holds; the daemon loop retries the sync
+			err = nil
+		}
+		return st, err
+	}, on(engine.ErrUnknownAccount, 404, "unknown_account"), on(engine.ErrSignInRequired, 409, "sign_in_required"), or(502, "switch_failed")))
+	m.HandleFunc("GET /v1/integrations/agents", limited(15*time.Second, ask(func(r *http.Request) (any, error) {
+		out, err := e.Agents(r.Context())
+		if remote.HTTPStatus(err) == http.StatusNotFound {
+			err = errors.New("the server is older than this mm")
+		}
+		return out, err
+	}, or(502, "agents_unavailable"))))
+	m.HandleFunc("DELETE /v1/integrations/agents/{id}", limited(30*time.Second, ask(func(r *http.Request) (any, error) {
+		err := e.AgentDisconnect(r.Context(), r.URL.Query().Get("server"), r.PathValue("id"))
+		if remote.HTTPStatus(err) == http.StatusNotFound {
+			err = refused{404, "agent_not_disconnected", err}
+		}
+		return nil, err
+	}, or(502, "agent_not_disconnected"))))
+}
+
+func (s *Server) companyRoutes(m *http.ServeMux) {
+	e := s.E
+	m.HandleFunc("POST /v1/sync", ask(func(r *http.Request) (any, error) {
+		err := e.SyncNow(r.Context())
+		return e.Companies(), err
+	}, or(502, "sync_failed")))
+	m.HandleFunc("GET /v1/companies", ask(func(*http.Request) (any, error) { return e.Companies(), nil }))
+	m.HandleFunc("POST /v1/companies/{slug}/rotate", ask(func(r *http.Request) (any, error) {
+		return map[string]bool{"rotated": true}, e.Rotate(r.Context(), r.PathValue("slug"))
+	}, or(502, "rotate_failed")))
+	m.HandleFunc("GET /v1/companies/{slug}/projects", ask(func(r *http.Request) (any, error) {
+		return e.Projects(r.Context(), r.PathValue("slug"))
+	}, or(502, "catalog_failed")))
+	changed := on(engine.ErrAccountChanged, 409, "account_changed")
+	m.HandleFunc("PUT /v1/companies/{slug}/prefs", companyWrite(tell(looseBody, func(r *http.Request, in engine.PrefsChange) (any, error) {
+		return e.SetPrefs(r.Context(), account(r), r.PathValue("slug"), in)
+	}, changed, or(400, "prefs_failed"))))
+	type folder struct {
+		Folder string `json:"folder"`
+	}
+	const folderPath = " /v1/companies/{slug}/projects/{project}/folder"
+	m.HandleFunc("PUT"+folderPath, companyWrite(tell(looseBody, func(r *http.Request, in folder) (any, error) {
+		if in.Folder == "" {
+			return nil, badRequest(nil)
+		}
+		mapped, err := e.MapProject(account(r), r.PathValue("slug"), r.PathValue("project"), in.Folder)
+		return folder{mapped}, err
+	}, changed, or(400, "map_failed"))))
+	m.HandleFunc("DELETE"+folderPath, companyWrite(ask(func(r *http.Request) (any, error) {
+		_, err := e.MapProject(account(r), r.PathValue("slug"), r.PathValue("project"), "")
+		return nil, err
+	}, changed, or(400, "map_failed"))))
+}
+
+// skillRoutes also mounts MCP, which serves the same skills.
+func (s *Server) skillRoutes(m *http.ServeMux) {
+	e := s.E
 	enrolled := func() []string {
 		var slugs []string
 		for _, company := range e.Companies() {
@@ -247,35 +317,6 @@ func (s *Server) Handler() http.Handler {
 		}
 		return slugs
 	}
-	m.HandleFunc("GET /v1/skills", func(w http.ResponseWriter, r *http.Request) {
-		out, err := e.Skills(r.Context(), "skills/list", "", enrolled())
-		if err != nil || out.Error != nil {
-			fail(w, 502, "skills_unavailable", err)
-			return
-		}
-		writeJSON(w, 200, out.Result)
-	})
-	m.HandleFunc("PUT /v1/skills/{company}/{skill}", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Files map[string][]byte `json:"files"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&in); err != nil || in.Files == nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		if err := e.SkillWrite(r.Context(), r.PathValue("company"), r.PathValue("skill"), in.Files); err != nil {
-			fail(w, 502, "skill_not_published", err)
-			return
-		}
-		w.WriteHeader(204)
-	})
-	m.HandleFunc("DELETE /v1/skills/{company}/{skill}", func(w http.ResponseWriter, r *http.Request) {
-		if err := e.SkillWrite(r.Context(), r.PathValue("company"), r.PathValue("skill"), nil); err != nil {
-			fail(w, 502, "skill_not_removed", err)
-			return
-		}
-		w.WriteHeader(204)
-	})
 	mcpServer := &mcp.Server{
 		Local:     mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
 		Companies: enrolled,
@@ -285,157 +326,40 @@ func (s *Server) Handler() http.Handler {
 		AliasFile: AliasFile(s.Layout),
 	}
 	m.Handle("/mcp", mcpServer)
-	m.HandleFunc("GET /v1/mcp/aliases", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, mcpServer.AliasReport())
-	})
-	m.HandleFunc("POST /v1/account/login", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			OpenBrowser *bool  `json:"open_browser"`
-			Site        string `json:"site"`
+	m.HandleFunc("GET /v1/mcp/aliases", ask(func(*http.Request) (any, error) { return mcpServer.AliasReport(), nil }))
+	m.HandleFunc("GET /v1/skills", ask(func(r *http.Request) (any, error) {
+		out, err := e.Skills(r.Context(), "skills/list", "", enrolled())
+		if err == nil && out.Error != nil {
+			err = errors.New("")
 		}
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		open := in.OpenBrowser == nil || *in.OpenBrowser
-		url, _, err := e.StartLogin(s.Context, in.Site, open)
-		if err != nil {
-			fail(w, 409, "login_failed", err)
-			return
-		}
-		writeJSON(w, 202, map[string]string{"authorize_url": url})
-	})
-	m.HandleFunc("POST /v1/account/logout", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Site string `json:"site"`
-		}
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		if err := e.Logout(r.Context(), in.Site); errors.Is(err, engine.ErrUnknownServer) {
-			fail(w, 404, "unknown_server", err)
-			return
-		} else if err != nil {
-			fail(w, 500, "logout_failed", err)
-			return
-		}
-		writeJSON(w, 200, e.Status())
-	})
-	m.HandleFunc("PUT /v1/account/home", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Site *string `json:"site"` // "" is no server
-		}
-		if err := decode(r, &in); err != nil || in.Site == nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		if err := e.SetHome(r.Context(), *in.Site); errors.Is(err, engine.ErrUnknownServer) {
-			fail(w, 404, "unknown_server", err)
-			return
-		} else if err != nil {
-			fail(w, 500, "home_failed", err)
-			return
-		}
-		writeJSON(w, 200, e.Status())
-	})
-	m.HandleFunc("POST /v1/sync", func(w http.ResponseWriter, r *http.Request) {
-		if err := e.SyncNow(r.Context()); err != nil {
-			fail(w, 502, "sync_failed", err)
-			return
-		}
-		writeJSON(w, 200, e.Companies())
-	})
-	m.HandleFunc("GET /v1/companies", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, e.Companies()) })
-	m.HandleFunc("PUT /v1/companies/{slug}/prefs", companyWrite(func(w http.ResponseWriter, r *http.Request, account string) {
-		var in engine.PrefsChange
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		companies, err := e.SetPrefs(r.Context(), account, r.PathValue("slug"), in)
-		if err != nil {
-			failCompanyWrite(w, "prefs_failed", err)
-			return
-		}
-		writeJSON(w, 200, companies)
-	}))
-	m.HandleFunc("POST /v1/companies/{slug}/rotate", func(w http.ResponseWriter, r *http.Request) {
-		if err := e.Rotate(r.Context(), r.PathValue("slug")); err != nil {
-			fail(w, 502, "rotate_failed", err)
-			return
-		}
-		writeJSON(w, 200, map[string]bool{"rotated": true})
-	})
-	m.HandleFunc("GET /v1/companies/{slug}/projects", func(w http.ResponseWriter, r *http.Request) {
-		projects, err := e.Projects(r.Context(), r.PathValue("slug"))
-		if err != nil {
-			fail(w, 502, "catalog_failed", err)
-			return
-		}
-		writeJSON(w, 200, projects)
-	})
-	m.HandleFunc("PUT /v1/companies/{slug}/projects/{project}/folder", companyWrite(func(w http.ResponseWriter, r *http.Request, account string) {
-		var in struct {
-			Folder string `json:"folder"`
-		}
-		if err := decode(r, &in); err != nil || in.Folder == "" {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		folder, err := e.MapProject(account, r.PathValue("slug"), r.PathValue("project"), in.Folder)
-		if err != nil {
-			failCompanyWrite(w, "map_failed", err)
-			return
-		}
-		writeJSON(w, 200, map[string]string{"folder": folder})
-	}))
-	m.HandleFunc("DELETE /v1/companies/{slug}/projects/{project}/folder", companyWrite(func(w http.ResponseWriter, r *http.Request, account string) {
-		if _, err := e.MapProject(account, r.PathValue("slug"), r.PathValue("project"), ""); err != nil {
-			failCompanyWrite(w, "map_failed", err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	result := func(w http.ResponseWriter, r *http.Request) {
-		var in remote.Result
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		if err := e.AppResult(r.PathValue("id"), in); err != nil {
-			fail(w, 404, "not_found", err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		return out.Result, err
+	}, or(502, "skills_unavailable")))
+	type skill struct {
+		Files map[string][]byte `json:"files"`
 	}
+	skillBody := func(w http.ResponseWriter, r *http.Request, v any) error {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(v); err != nil {
+			return badRequest(err)
+		}
+		return nil
+	}
+	m.HandleFunc("PUT /v1/skills/{company}/{skill}", tell(skillBody, func(r *http.Request, in skill) (any, error) {
+		if in.Files == nil {
+			return nil, badRequest(nil)
+		}
+		return nil, e.SkillWrite(r.Context(), r.PathValue("company"), r.PathValue("skill"), in.Files)
+	}, or(502, "skill_not_published")))
+	m.HandleFunc("DELETE /v1/skills/{company}/{skill}", ask(func(r *http.Request) (any, error) {
+		return nil, e.SkillWrite(r.Context(), r.PathValue("company"), r.PathValue("skill"), nil)
+	}, or(502, "skill_not_removed")))
+}
+
+func (s *Server) daemonRoutes(m *http.ServeMux) {
+	result := tell(looseBody, func(r *http.Request, in remote.Result) (any, error) {
+		return nil, s.E.AppResult(r.PathValue("id"), in)
+	}, or(404, "not_found"))
 	m.HandleFunc("POST /v1/inbox-open/{id}/result", result)
 	m.HandleFunc("POST /v1/device-commands/{id}/result", result)
-	m.HandleFunc("GET /v1/accounts", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 200, e.Accounts()) })
-	m.HandleFunc("POST /v1/account/switch", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Account string `json:"account"`
-		}
-		if err := decode(r, &in); err != nil || in.Account == "" {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
-		err := e.SwitchAccount(r.Context(), in.Account)
-		st := e.Status()
-		switch {
-		case errors.Is(err, engine.ErrUnknownAccount):
-			fail(w, 404, "unknown_account", err)
-		case errors.Is(err, engine.ErrSignInRequired):
-			fail(w, 409, "sign_in_required", err)
-		case err != nil && (st.Account == nil || st.Account.ID != in.Account):
-			fail(w, 502, "switch_failed", err)
-		default:
-			if err != nil {
-				e.Kick() // the switch holds; the daemon loop retries the sync
-			}
-			writeJSON(w, 200, st)
-		}
-	})
 	m.HandleFunc("POST /v1/shutdown", func(w http.ResponseWriter, r *http.Request) {
 		if s.Stop == nil {
 			fail(w, 409, "not_a_daemon", nil)
@@ -448,28 +372,12 @@ func (s *Server) Handler() http.Handler {
 		}
 		s.Stop()
 	})
-	m.HandleFunc("POST /v1/update", func(w http.ResponseWriter, r *http.Request) {
+	m.HandleFunc("POST /v1/update", ask(func(r *http.Request) (any, error) {
 		if s.Update == nil {
-			fail(w, 409, "not_a_daemon", nil)
-			return
+			return nil, refused{409, "not_a_daemon", nil}
 		}
-		out, err := s.Update(r.Context())
-		if err != nil {
-			fail(w, 502, "update_failed", err)
-			return
-		}
-		writeJSON(w, 200, out)
-	})
-	s.onboardRoutes(m)
-	m.HandleFunc("GET /v1/events", s.events)
-	return s.guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Check before ServeMux can canonicalize and redirect a traversal path.
-		if isHubProxyPath(r.URL.Path) {
-			s.hubProxy(w, r)
-			return
-		}
-		m.ServeHTTP(w, r)
-	}))
+		return s.Update(r.Context())
+	}, or(502, "update_failed")))
 }
 
 var handleName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)

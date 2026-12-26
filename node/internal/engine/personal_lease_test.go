@@ -17,11 +17,9 @@ import (
 func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 	h, _, _ := proxyHarness(t)
 	ctx := context.Background()
-	id := uuid4()
+	id := mcp.NewUUID()
 	opened, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if opened.Company != "" || opened.Hub.State != "local_only" {
 		t.Fatalf("personal session opened as %+v", opened)
 	}
@@ -63,7 +61,7 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 	} {
 		reply, err := h.e.MCPHub(ctx, "lumen", "tools/call", refused)
 		var te *remote.ToolError
-		if err == nil && !toolFailed(reply.Result) || err != nil && !(errors.As(err, &te) && te.Code == "personal_session") {
+		if _, failed, _ := remote.ToolPayload(reply.Result); err == nil && !failed || err != nil && !(errors.As(err, &te) && te.Code == "personal_session") {
 			t.Fatalf("%s from a personal session was not refused: %v %s", refused.Name, err, reply.Result)
 		}
 	}
@@ -76,9 +74,7 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 		t.Fatalf("delivery hubs: %v", got)
 	}
 	// Closing the session closes its identity on the hubs it used.
-	if err := h.e.CloseSession(ctx, id); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.CloseSession(ctx, id))
 	var byes []map[string]any
 	h.site.Lock(func() {
 		for _, d := range h.site.Devices {

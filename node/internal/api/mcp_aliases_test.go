@@ -29,9 +29,7 @@ func TestMCPOldExtensionReplay(t *testing.T) {
 	unbound := func(name string, args map[string]any) (string, bool) {
 		t.Helper()
 		var envelope json.RawMessage
-		if err := c.Do(ctx, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &envelope); err != nil {
-			t.Fatal(err)
-		}
+		must(t, c.Do(ctx, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}, &envelope))
 		return toolText(t, envelope)
 	}
 	hubCalls := func(name string) []map[string]any {
@@ -190,9 +188,7 @@ func TestMCPOldExtensionReplay(t *testing.T) {
 	}
 	// A bound connection may use an old name only for its own session.
 	var envelope json.RawMessage
-	if err := c.Do(ctx, "POST", "/mcp?session="+sessionA, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "local_list", "arguments": map[string]any{"session_id": sessionB}}}, &envelope); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, "POST", "/mcp?session="+sessionA, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "local_list", "arguments": map[string]any{"session_id": sessionB}}}, &envelope))
 	if text, _ := toolText(t, envelope); !strings.Contains(text, "not_your_session") {
 		t.Fatalf("bound old call for another session: %s", text)
 	}
@@ -211,9 +207,7 @@ func TestMCPOldExtensionReplay(t *testing.T) {
 			}
 		}
 	}
-	if err := c.Do(ctx, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, &list); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, &list))
 	for _, tool := range list.Result.Tools {
 		if !mcp.Known(tool.Name) || slices.Contains(mcp.AliasNames(), tool.Name) {
 			t.Errorf("unbound list shows %s", tool.Name)

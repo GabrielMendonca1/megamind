@@ -27,14 +27,10 @@ func TestOnboardWindowsProfileSkipsAndCase(t *testing.T) {
 		extraRoots = append(extraRoots, onboardRepo(t, filepath.Join(profile, p, "ignored"), "git@github.com:org/ignored"))
 	}
 	visible := onboardRepo(t, filepath.Join(profile, "Projects with spaces", "Local"), "git@github.com:org/local")
-	if err := os.WriteFile(filepath.Join(visible, ".git", "config"), []byte("[remote \"origin\"]\r\n  url = git@github.com:org\\local\r\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(visible, ".git", "config"), []byte("[remote \"origin\"]\r\n  url = git@github.com:org\\local\r\n"), 0600))
 	// Compare to the OS-resolved spelling, not t.TempDir's spelling.
 	want, err := filepath.EvalSymlinks(visible)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	h.login()
 	parent := filepath.Dir(visible)
 	roots := append(extraRoots, strings.ToUpper(parent))
@@ -43,17 +39,13 @@ func TestOnboardWindowsProfileSkipsAndCase(t *testing.T) {
 		roots = append(roots, short)
 	}
 	canonical, err := h.e.SetOnboardScanRoots(roots)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if len(canonical) != len(extraRoots)+1 || !strings.EqualFold(canonical[len(extraRoots)], filepath.Dir(want)) {
 		t.Fatalf("non-canonical or duplicate roots: %v (want %s)", canonical, filepath.Dir(want))
 	}
 	ctx := context.Background()
 	p, err := h.e.OnboardPlan(ctx, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	c := p.Companies[0]
 	if len(c.Matched) != 1 || !strings.EqualFold(c.Matched[0].Folder, want) || len(c.Matched[0].Alternatives) != 0 || len(c.Missing) != 1 || c.Missing[0].ProjectID != "ignored" {
 		t.Fatalf("plan: %+v", c)
@@ -63,9 +55,7 @@ func TestOnboardWindowsProfileSkipsAndCase(t *testing.T) {
 func windowsShortPath(t *testing.T, path string) string {
 	t.Helper()
 	p, err := syscall.UTF16PtrFromString(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	buf := make([]uint16, 32768)
 	n, err := syscall.GetShortPathName(p, &buf[0], uint32(len(buf)))
 	if err != nil || n == 0 || n >= uint32(len(buf)) {
@@ -93,9 +83,7 @@ func TestOnboardWindowsLockedMoveDoesNotBlockOtherMoves(t *testing.T) {
 			h.login()
 			ctx := context.Background()
 			p, err := h.e.OnboardPlan(ctx, "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			req := OnboardSelection{PlanID: p.ID, Accept: []string{"locked", "open"}, Layout: map[string]string{"lumen": "organize"}}
 			out, err := h.e.OnboardApply(ctx, req)
 			if err != nil || len(out.Moved) != 1 || !samePath(out.Moved[0].From, open) || len(out.Failed) != 1 || out.Failed[0].ProjectID != "locked" || !strings.Contains(out.Failed[0].Error, "folder_in_use: "+locked) {

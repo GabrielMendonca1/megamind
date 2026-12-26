@@ -2,7 +2,6 @@ package account
 
 import (
 	"database/sql"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,17 +16,6 @@ const (
 	otherMail = "someone@example.net"
 )
 
-var loginIP atomic.Int32
-
-// signInFrom signs in from a distinct address so tests stay below the
-// per-IP login budget.
-func (f *fixture) signInFrom(t *testing.T, email string) *browserTest {
-	t.Helper()
-	b := &browserTest{ip: fmt.Sprintf("198.51.100.%d", loginIP.Add(1)%250+1)}
-	status(t, f.send(b, email), 200)
-	status(t, f.verify(b, email, f.mail.code(email)), 303)
-	return b
-}
 func (f *fixture) accountOf(b *browserTest) account {
 	return f.s.browser(&http.Request{Header: http.Header{"Cookie": {b.session.String()}}})
 }
@@ -52,20 +40,12 @@ func notContains(t *testing.T, w *httptest.ResponseRecorder, parts ...string) {
 
 // A cross-site browser form: no same-origin proof.
 func (f *fixture) crossSite(b *browserTest, path string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest("POST", issuer+path, strings.NewReader(""))
-	r.Header.Set("Accept", "text/html")
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	r.Header.Set("Origin", "https://attacker.example")
-	r.Header.Set("Sec-Fetch-Site", "cross-site")
-	r.AddCookie(b.session)
-	w := httptest.NewRecorder()
-	f.handler.ServeHTTP(w, r)
-	return w
+	return f.request(b, "POST", path, "", "application/x-www-form-urlencoded", "", "Accept", "text/html", "Origin", "https://attacker.example", "Sec-Fetch-Site", "cross-site")
 }
 
 func TestPendingInvitesListAndAcceptWithoutLink(t *testing.T) {
 	f := newFixture(t)
-	owner := f.signInFrom(t, founderEmail)
+	owner := f.signIn(t, founderEmail)
 	f.company(t, "arca", owner, nil)
 	f.company(t, "omni", owner, nil)
 	ownerID := f.accountOf(owner).ID
@@ -80,7 +60,7 @@ func TestPendingInvitesListAndAcceptWithoutLink(t *testing.T) {
 		exec(tx, `INSERT INTO invites(id,code_hash,company,inviter,email,role,expires_at) VALUES('legacy-1',?,?,?,?,?,?)`, hash(legacyCode), "omni", ownerID, guestMail, "creator", f.s.unix()+86400)
 	})
 
-	guest := f.signInFrom(t, guestMail)
+	guest := f.signIn(t, guestMail)
 	w := f.page(guest, "/app", nil)
 	status(t, w, 200)
 	pageContains(t, w, "Convites para "+guestMail, "arca", "omni", "Aceitar convite para arca", "/app/invites/legacy-1", "/app/invites/"+dup.ID)
@@ -125,7 +105,7 @@ func TestPendingInvitesListAndAcceptWithoutLink(t *testing.T) {
 	notContains(t, w, "/app/invites/")
 
 	// Expired, revoked, inviter demoted and inactive company are revalidated.
-	late := f.signInFrom(t, "late@example.net")
+	late := f.signIn(t, "late@example.net")
 	expired := f.s.makeInvite("arca", ownerID, "late@example.net", "creator")
 	revoked := f.s.makeInvite("omni", ownerID, "late@example.net", "creator")
 	f.s.revokeInvite("omni", ownerID, revoked.ID)
@@ -160,7 +140,7 @@ func TestPendingInvitesListAndAcceptWithoutLink(t *testing.T) {
 
 func TestNoCompanyStateOffersPersonalUseAndInvites(t *testing.T) {
 	f := newFixture(t)
-	b := f.signInFrom(t, "solo@example.net")
+	b := f.signIn(t, "solo@example.net")
 	w := f.page(b, "/app", nil)
 	status(t, w, 200)
 	pageContains(t, w, "ainda não participa", `href="#convites"`, "Nenhum convite pendente", "Trocar de conta", "Sair neste navegador")
@@ -169,15 +149,15 @@ func TestNoCompanyStateOffersPersonalUseAndInvites(t *testing.T) {
 
 func TestInviteLinkReturnResumeAndAccountSwitch(t *testing.T) {
 	f := newFixture(t)
-	owner := f.signInFrom(t, founderEmail)
+	owner := f.signIn(t, founderEmail)
 	f.company(t, "arca", owner, nil)
 	ownerID := f.accountOf(owner).ID
 	inv := f.s.makeInvite("arca", ownerID, guestMail, "creator")
 	path := "/invites/" + inv.Code
 
 	// Wrong account, signed in on two browsers.
-	other := f.signInFrom(t, otherMail)
-	otherAgain := f.signInFrom(t, otherMail)
+	other := f.signIn(t, otherMail)
+	otherAgain := f.signIn(t, otherMail)
 	w := f.page(other, path, nil)
 	status(t, w, 200)
 	pageContains(t, w, "outro e-mail", "Trocar de conta", "/login?next=%2finvites%2f"+inv.Code)
@@ -243,7 +223,7 @@ func TestInviteLinkReturnResumeAndAccountSwitch(t *testing.T) {
 	}
 
 	// A third party holding the used link learns nothing and gets no access.
-	third := f.signInFrom(t, "third@example.net")
+	third := f.signIn(t, "third@example.net")
 	w = f.page(third, path, nil)
 	status(t, w, 410)
 	pageContains(t, w, "não está mais disponível", "Peça um novo convite")
@@ -273,8 +253,8 @@ func TestInviteLinkReturnResumeAndAccountSwitch(t *testing.T) {
 
 func TestOwnerRevokeAndReissueFromHistory(t *testing.T) {
 	f := newFixture(t)
-	owner := f.signInFrom(t, founderEmail)
-	member := f.signInFrom(t, "member@example.net")
+	owner := f.signIn(t, founderEmail)
+	member := f.signIn(t, "member@example.net")
 	f.company(t, "arca", owner, member)
 	f.company(t, "omni", owner, nil)
 	ownerID := f.accountOf(owner).ID
@@ -326,7 +306,7 @@ func TestOwnerRevokeAndReissueFromHistory(t *testing.T) {
 	if sent.n.Load() != 0 || count(f.s.readDB, `SELECT count(*) FROM mail_receipts WHERE ref=? AND state='cancelled'`, "invite:"+inv.ID) != 1 {
 		t.Fatal("revoked invitation was mailed")
 	}
-	guest := f.signInFrom(t, guestMail)
+	guest := f.signIn(t, guestMail)
 	status(t, f.page(guest, "/invites/"+inv.Code, nil), 410)
 	pageContains(t, f.page(guest, "/app", nil), "/app/invites/"+fresh)
 	notContains(t, f.page(guest, "/app", nil), "/app/invites/"+inv.ID)
@@ -405,14 +385,14 @@ func TestInvitationRoleSafety(t *testing.T) {
 	for _, r := range []string{"creator", "owner"} {
 		t.Run(r, func(t *testing.T) {
 			f := newFixture(t)
-			o := f.signInFrom(t, founderEmail)
+			o := f.signIn(t, founderEmail)
 			f.company(t, "arca", o, nil)
 			id := f.accountOf(o).ID
 			other := "creator"
 			if r == other {
 				other = "owner"
 			}
-			guest := f.signInFrom(t, guestMail)
+			guest := f.signIn(t, guestMail)
 			const path = "/companies/arca/invites"
 			status(t, f.page(o, path, url.Values{"role": {"owner"}}), 400)
 			inv := f.s.makeInvite("arca", id, guestMail, r)

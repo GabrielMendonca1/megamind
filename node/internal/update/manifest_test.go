@@ -73,15 +73,11 @@ var bins = map[string][]byte{"mm-darwin-arm64": []byte("mac"), "mm-windows-amd64
 func signed(t *testing.T, version, channel string) (Manifest, *rsa.PrivateKey, []byte, []byte) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 3072)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	sums := fake.Sums(version, channel, bins)
 	sig := fake.Sign(key, sums)
 	m, err := Verify(sums, sig, &key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return m, key, sums, sig
 }
 
@@ -178,9 +174,7 @@ func TestCheckAndDownload(t *testing.T) {
 	}
 	dir := t.TempDir()
 	path, err := src.Download(ctx, r, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if got, _ := os.ReadFile(path); string(got) != "mac" || filepath.Dir(path) != dir {
 		t.Fatalf("downloaded %q to %s", got, path)
 	}
