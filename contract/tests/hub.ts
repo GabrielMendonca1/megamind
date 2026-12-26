@@ -61,6 +61,10 @@ export class Hub {
       const port = await freePort();
       const log = openSync(join(dir, "hub.log"), "a");
       const proc = spawn(bin, ["serve"], { env: { ...env, MEGAMIND_LISTEN: `127.0.0.1:${port}` }, stdio: ["ignore", log, log] });
+      // afterAll does not run when the test is stopped or never got its hub. This one waits
+      // for the end of the test's process, whatever ends it, and then ends the server.
+      spawn("/bin/sh", ["-c", 'cat >/dev/null; case "$(ps -o command= -p "$1")" in "$2 serve") kill -9 "$1";; esac', "sh", String(proc.pid), bin],
+        { stdio: ["pipe", "ignore", "ignore"], detached: true }).unref();
       const base = `http://127.0.0.1:${port}`;
       const deadline = Date.now() + 30_000;
       while (proc.exitCode === null) {

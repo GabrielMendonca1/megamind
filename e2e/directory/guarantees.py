@@ -279,9 +279,6 @@ def main():
     with contextlib.ExitStack() as stack:
         stack.callback(lambda: None if keep or harness_failed else shutil.rmtree(temp, True))
         h = G(Path(temp), stack)
-        # Headless Agents mm starts outlive the daemon by design (node/README.md); stop ours last.
-        stack.callback(lambda: subprocess.run(['pkill', '-f', str(Path(temp).resolve()) + '/mm agent-host'], check=False))
-        stack.callback(lambda: subprocess.run(['pkill', '-f', temp + '/mm agent-host'], check=False))
         try:
             h.case('build the server and mm', lambda: (h.build(ssh_fixture=False), h.build_mm()))
             h.case('boot one server with two companies; Alice, Bob and Carol on their own mm',

@@ -654,8 +654,7 @@ def main():
     temp = str(Path(tempfile.mkdtemp(prefix='mm-acceptance-')).resolve())
     rows = []
     with contextlib.ExitStack() as stack:
-        stack.callback(lambda: None if keep or rows[-1][0] == 'FAIL' else shutil.rmtree(temp, True))
-        stack.callback(lambda: subprocess.run(['pkill', '-f', temp + '.*mm agent-host'], check=False))
+        stack.callback(lambda: None if keep or (rows and rows[-1][0] == 'FAIL') else shutil.rmtree(temp, True))
         h = Team(Path(temp), stack)
         try:
             print('Building the server and mm', flush=True)
