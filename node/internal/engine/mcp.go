@@ -57,10 +57,7 @@ func (e *Engine) callLeased(lease *HubProxy, method string, params any) (mcp.Rep
 func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) (*HubProxy, error) {
 	switch method {
 	case "initialize", "tools/list":
-		e.mu.Lock()
-		account := e.st.Active
-		e.mu.Unlock()
-		return e.OpenHubProxy(ctx, account, slug)
+		return e.OpenHubProxy(ctx, e.activeAccount(), slug)
 	}
 	p, ok := params.(mcp.CallParams)
 	if !ok || method != "tools/call" {
@@ -78,7 +75,6 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 	if !ok {
 		return nil, mcp.ErrSessionClosed
 	}
-	cred := lease.credential()
 	s.op.Lock()
 	defer s.op.Unlock()
 	e.sessions.mu.Lock()
@@ -109,7 +105,7 @@ func (e *Engine) mcpLease(ctx context.Context, slug, method string, params any) 
 		return lease, nil
 	}
 	if !s.selfPresence() && s.hubs[slug].state.State != "mirrored" {
-		err := e.sendSessionPresence(lease.ctx, s, slug, cred, false, s.hubs[slug].registered)
+		err := e.sendSessionPresence(lease.ctx, s, lease, false, s.hubs[slug].registered)
 		s.recordHello(slug, err)
 		if err != nil {
 			lease.Close()

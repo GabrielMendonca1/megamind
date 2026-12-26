@@ -26,9 +26,9 @@ type siteTarget struct {
 // siteTargetAt is an access token for one server of the active account.
 func (e *Engine) siteTargetAt(ctx context.Context, address string) (siteTarget, error) {
 	e.mu.Lock()
-	account := e.st.Active
+	account, a := e.st.active()
 	var s *Server
-	if a := e.st.Accounts[account]; a != nil {
+	if a != nil {
 		s = a.server(address)
 	}
 	signedIn := s != nil && s.SignedIn

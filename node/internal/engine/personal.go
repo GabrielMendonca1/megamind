@@ -194,15 +194,15 @@ func (e *Engine) personalDevice(account string) (string, error) {
 }
 
 type personalTarget struct {
-	account, device, access string
-	site                    *remote.Site // the home
+	siteTarget      // the home
+	account, device string
 }
 
 func (e *Engine) personalTarget(ctx context.Context) (personalTarget, error) {
 	e.mu.Lock()
-	account := e.st.Active
+	account, a := e.st.active()
 	home := ""
-	if a := e.st.Accounts[account]; a != nil && a.home() != nil {
+	if a != nil && a.home() != nil {
 		home = a.Home
 	}
 	e.mu.Unlock()
@@ -217,7 +217,7 @@ func (e *Engine) personalTarget(ctx context.Context) (personalTarget, error) {
 		return personalTarget{}, err
 	}
 	t, err := e.siteTargetAt(ctx, home)
-	return personalTarget{account: account, device: device, access: t.access, site: t.site}, err
+	return personalTarget{t, account, device}, err
 }
 
 // atHome reports whether t is still where the personal sessions belong.
@@ -236,7 +236,7 @@ var personalStartDelay = 3 * time.Second
 func (e *Engine) runPersonal(ctx context.Context) {
 	// Let the start-up sync refresh the site token first; refreshes are
 	// serialized anyway (accessToken), this only spares the site a burst.
-	sleepCtx(ctx, personalStartDelay)
+	pause(ctx, personalStartDelay, nil)
 	done := make(chan struct{})
 	go func() { defer close(done); e.personalReports(ctx) }()
 	defer func() { <-done }()
@@ -248,7 +248,7 @@ func (e *Engine) runPersonal(ctx context.Context) {
 			cmds, err = t.site.PersonalCommands(ctx, t.access, t.device)
 			if err == nil && len(cmds) == 0 && time.Since(began) < time.Second {
 				// A site that does not hold the poll must not be hammered.
-				sleepCtx(ctx, 2*time.Second)
+				pause(ctx, 2*time.Second, nil)
 			}
 			for _, cmd := range cmds {
 				if !e.atHome(t) {
@@ -264,13 +264,9 @@ func (e *Engine) runPersonal(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			if remote.HTTPStatus(err) == 404 {
 				// A site without the personal area: check rarely.
-				sleepCtx(ctx, 10*time.Minute)
+				pause(ctx, 10*time.Minute, nil)
 			} else {
-				select {
-				case <-ctx.Done():
-				case <-e.homeKick:
-				case <-time.After(personalRetry):
-				}
+				pause(ctx, personalRetry, e.homeKick)
 			}
 		}
 	}
@@ -295,11 +291,7 @@ func (e *Engine) personalReports(ctx context.Context) {
 		if err != nil && remote.HTTPStatus(err) == 404 {
 			wait = 10 * time.Minute
 		}
-		select {
-		case <-ctx.Done():
-		case <-e.personalKick:
-		case <-time.After(wait):
-		}
+		pause(ctx, wait, e.personalKick)
 	}
 }
 
@@ -314,21 +306,7 @@ func (e *Engine) personalReport(ctx context.Context, t personalTarget, sessions 
 }
 
 // personalChanged asks for a report soon (a personal session opened or closed).
-func (e *Engine) personalChanged() {
-	select {
-	case e.personalKick <- struct{}{}:
-	default:
-	}
-}
-
-func sleepCtx(ctx context.Context, d time.Duration) {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
-	}
-}
+func (e *Engine) personalChanged() { wake(e.personalKick) }
 
 type personalArgs struct {
 	MaxChars  int    `json:"max_chars"`

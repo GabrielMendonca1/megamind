@@ -243,7 +243,7 @@ func TestRotationStoreFailureGrantsNoStaleBearer(t *testing.T) {
 	if _, err := h.e.mcpLease(context.Background(), "lumen", "tools/list", nil); err == nil {
 		t.Fatal("MCP lease granted after failed rotation store")
 	}
-	if cred, err := h.e.byeDevice("lumen"); err == nil {
+	if cred, err := h.e.byeDevice(context.Background(), "lumen"); err == nil {
 		t.Fatalf("device credential granted after failed rotation store (stale=%v)", cred.bearer == old)
 	}
 }
@@ -549,7 +549,7 @@ func TestRotationStoreFailureRetirementSurvivesRestart(t *testing.T) {
 	}
 	p, openErr := restarted.OpenHubProxy(context.Background(), accA, "lumen")
 	_, mcpErr := restarted.mcpLease(context.Background(), "lumen", "tools/list", nil)
-	_, byeErr := restarted.byeDevice("lumen")
+	_, byeErr := restarted.byeDevice(context.Background(), "lumen")
 	rotateErr := restarted.Rotate(context.Background(), "lumen")
 	close(release)
 	if err := <-done; err == nil {

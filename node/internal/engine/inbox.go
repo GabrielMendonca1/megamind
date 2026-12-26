@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -81,8 +83,8 @@ func (rs *runners) reconcile() {
 	}
 	wanted := map[string]want{}
 	e.mu.Lock()
-	account := e.st.Active
-	if a := e.st.Accounts[account]; a != nil {
+	account, a := e.st.active()
+	if a != nil {
 		for slug := range a.Devices {
 			if b, err := e.bindingLocked(account, slug); err == nil {
 				wanted[slug] = want{b: b, company: b.dev.Company, session: b.dev.Session}
@@ -136,34 +138,23 @@ func (rs *runners) reconcile() {
 	}
 }
 
-func (rs *runners) stop(account, slug string) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if r := rs.active[slug]; r != nil && r.account == account {
-		r.cancel()
-		delete(rs.active, slug)
-	}
-}
-
-func (rs *runners) stopAccount(account string) {
+func (rs *runners) stop(match func(*runner) bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	for slug, r := range rs.active {
-		if r.account == account {
+		if match(r) {
 			r.cancel()
 			delete(rs.active, slug)
 		}
 	}
 }
 
+// stopAll ends the runners for good.
 func (rs *runners) stopAll() {
 	rs.mu.Lock()
-	defer rs.mu.Unlock()
 	rs.enabled = false
-	for slug, r := range rs.active {
-		r.cancel()
-		delete(rs.active, slug)
-	}
+	rs.mu.Unlock()
+	rs.stop(func(*runner) bool { return true })
 }
 
 func (rs *runners) states() map[string]string {
@@ -189,17 +180,7 @@ func (rs *runners) presenceNow(account, slug string) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if r := rs.active[slug]; r != nil && r.account == account {
-		select {
-		case r.present <- struct{}{}:
-		default:
-		}
-	}
-}
-
-func (r *runner) poke() {
-	select {
-	case r.wake <- struct{}{}:
-	default:
+		wake(r.present)
 	}
 }
 
@@ -233,13 +214,10 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			if err != nil {
 				e.logf("mm: %s hello: %v", r.slug, err)
 			} else {
-				e.features.set(r.account, r.slug, payload)
+				e.noteFeatures(r.account, r.slug, payload)
 			}
-			select {
-			case <-ctx.Done():
+			if !pause(ctx, presenceEvery, r.present) {
 				return
-			case <-r.present:
-			case <-time.After(presenceEvery):
 			}
 		}
 	}()
@@ -252,11 +230,8 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 				every = pollSafety
 			}
 			r.mu.Unlock()
-			select {
-			case <-ctx.Done():
+			if !pause(ctx, every, r.wake) {
 				return
-			case <-r.wake:
-			case <-time.After(every):
 			}
 			cmds, err := e.hub.Commands(ctx, r.company, r.bearer)
 			if ctx.Err() != nil || denied(err) {
@@ -298,7 +273,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 		err := e.hub.Events(ctx, r.company, r.bearer, func() {
 			r.setState("sse")
 			backoff = time.Second
-			r.poke()
+			wake(r.wake)
 		}, func(ev remote.Event) {
 			if ev.Kind == "person_chat" && ctx.Err() == nil {
 				e.Bus.Publish("chat", map[string]string{"company": r.slug, "account": r.account})
@@ -308,7 +283,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			}
 			// The hub announces inbox_open as "control" and other commands
 			// as "command"; like the App, poll on any event.
-			r.poke()
+			wake(r.wake)
 			// Inbox events wake the delivery waiters of this company's
 			// sessions at once instead of their next 10 s hub read (§10 push).
 			switch ev.Kind {
@@ -320,17 +295,13 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 			return
 		}
 		r.setState("polling")
-		r.poke()
+		wake(r.wake)
 		wait := backoff + time.Duration(rand.Int64N(int64(backoff/2)+1))
 		backoff = min(backoff*2, maxBackoff)
 		if remote.HTTPStatus(err) == http.StatusTooManyRequests {
 			wait = maxBackoff
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
+		pause(ctx, wait, nil)
 	}
 }
 
@@ -686,34 +657,32 @@ func (e *Engine) InboxFolder(account, slug, target string) (string, string) {
 		return "", "workspace_profile_mismatch"
 	}
 	p := a.Prefs[slug]
-	var stored string
-	code := ""
+	var stored, code string
 	switch {
-	case p == nil || p.AutoOpen == "off":
-		code = "auto_open_off"
-	case target == "home" && p.AutoOpen != "all" && p.BaseFolder != "":
+	case p == nil || p.AutoOpen == "off", target == "home" && p.AutoOpen != "all" && p.BaseFolder != "":
 		code = "auto_open_off"
 	case target == "home":
-		stored = p.BaseFolder
-		if stored == "" {
+		if stored = p.BaseFolder; stored == "" {
 			code = "home_not_set"
 		}
 	default:
-		stored = p.Projects[target[len("project:"):]]
-		if stored == "" {
+		if stored = p.Projects[target[len("project:"):]]; stored == "" {
 			code = "project_not_mapped"
 		}
 	}
-	other := stored != "" && belongsToOther(a, slug, stored)
+	other := belongsToOther(a, slug, stored)
 	e.mu.Unlock()
 	if code != "" {
 		return "", code
 	}
-	if other {
-		return "", "path_rejected"
-	}
+	return mappedFolder(stored, other)
+}
+
+// mappedFolder is a folder of the map, when it is still what it was and no
+// other company has it.
+func mappedFolder(stored string, other bool) (string, string) {
 	real, err := CanonicalFolder(stored)
-	if err != nil || !samePath(real, stored) {
+	if other || err != nil || !samePath(real, stored) {
 		return "", "path_rejected"
 	}
 	return real, ""
@@ -753,16 +722,12 @@ func (e *Engine) projectFolder(account, slug, project string) (string, string) {
 	if p := a.Prefs[slug]; p != nil {
 		stored = p.Projects[project]
 	}
-	other := stored != "" && belongsToOther(a, slug, stored)
+	other := belongsToOther(a, slug, stored)
 	e.mu.Unlock()
 	if stored == "" {
 		return "", "project_not_mapped"
 	}
-	real, err := CanonicalFolder(stored)
-	if other || err != nil || !samePath(real, stored) {
-		return "", "path_rejected"
-	}
-	return real, ""
+	return mappedFolder(stored, other)
 }
 
 // OperatorFolder accepts the cwd of an operator `open` only inside a folder
@@ -781,7 +746,7 @@ func (e *Engine) OperatorFolder(account, slug, cwd string) (string, bool) {
 	}
 	own := false
 	for other, p := range a.Prefs {
-		for _, f := range append([]string{p.BaseFolder}, mapValues(p.Projects)...) {
+		for _, f := range slices.AppendSeq([]string{p.BaseFolder}, maps.Values(p.Projects)) {
 			if !within(real, f) {
 				continue
 			}
@@ -794,25 +759,18 @@ func (e *Engine) OperatorFolder(account, slug, cwd string) (string, bool) {
 	return real, own
 }
 
-func mapValues(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for _, v := range m {
-		out = append(out, v)
-	}
-	return out
-}
-
-// within reports path == dir or path inside dir. Like samePath it folds
-// case on macOS and Windows.
+// within reports path == dir or path inside dir. Walking the parents honors
+// samePath's case policy on macOS and Windows.
 func within(path, dir string) bool {
-	if dir == "" || path == "" {
+	if path == "" {
 		return false
 	}
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		path, dir = strings.ToLower(path), strings.ToLower(dir)
+	for path = filepath.Clean(path); !samePath(path, dir); path = filepath.Dir(path) {
+		if filepath.Dir(path) == path {
+			return false
+		}
 	}
-	rel, err := filepath.Rel(filepath.Clean(dir), filepath.Clean(path))
-	return err == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return true
 }
 
 func parseHubTime(s string) (time.Time, bool) {

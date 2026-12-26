@@ -644,42 +644,34 @@ func (e *Engine) localSessionsFor(viewer *localSessionState) []LocalSession {
 	return sortChildrenAfterParents(out)
 }
 
-// byeCredential returns the credential a session was bound to for slug, for
-// its bye. It never switches a session to a new bearer.
-func (e *Engine) byeCredential(s *localSessionState, slug string) (deviceCred, bool) {
-	generation, ok := s.credentials[slug]
-	if !ok {
-		return deviceCred{}, false
-	}
-	cred, err := e.byeDevice(slug)
-	if err != nil || !generation.matches(s.account, cred) {
-		return deviceCred{}, false
-	}
-	return cred, true
+// byeLease is the credential a session was bound to for slug, for its bye. It
+// never switches a session to a new bearer.
+func (e *Engine) byeLease(ctx context.Context, s *localSessionState, slug string) (*HubProxy, bool) {
+	lease, err := e.byeDevice(ctx, slug)
+	return lease, err == nil && s.credentials[slug].matches(s.account, lease)
 }
 
 // sessionLease leases the credential a session was bound to for slug. It
 // never switches a session to a new bearer.
 func (e *Engine) sessionLease(ctx context.Context, s *localSessionState, slug string) (*HubProxy, bool) {
-	generation, ok := s.credentials[slug]
-	if !ok {
+	if _, ok := s.credentials[slug]; !ok {
 		return nil, false
 	}
 	lease, err := e.OpenHubProxy(ctx, s.account, slug)
 	if err != nil {
 		return nil, false
 	}
-	if !generation.matches(s.account, lease.credential()) {
+	if !s.credentials[slug].matches(s.account, lease) {
 		lease.Close()
 		return nil, false
 	}
 	return lease, true
 }
 
-// matches reports whether cred is the credential generation the session
+// matches reports whether lease is of the credential generation the session
 // was bound to.
-func (g sessionCredential) matches(account string, cred deviceCred) bool {
-	return cred.account == account && cred.dev == g.device && remote.CredentialHash(cred.bearer) == g.hash
+func (g sessionCredential) matches(account string, lease *HubProxy) bool {
+	return g.device != nil && lease.account == account && lease.dev == g.device && remote.CredentialHash(lease.bearer) == g.hash
 }
 
 type sessionHubRegistration struct {
@@ -766,22 +758,17 @@ func (e *Engine) refreshSessionHubs(ctx context.Context, s *localSessionState, b
 	for i := range changes {
 		wg.Go(func() {
 			c := &changes[i]
+			lease, ok := (*HubProxy)(nil), false
 			if bye {
-				cred, ok := e.byeCredential(s, c.slug)
-				if !ok {
-					c.err = &remote.ToolError{Code: "device_unavailable"}
-					return
-				}
-				c.err = e.sendSessionPresence(ctx, s, c.slug, cred, bye, c.registered)
-				return
+				lease, ok = e.byeLease(ctx, s, c.slug)
+			} else if lease, ok = e.sessionLease(ctx, s, c.slug); ok {
+				defer lease.Close()
 			}
-			lease, ok := e.sessionLease(ctx, s, c.slug)
 			if !ok {
 				c.err = &remote.ToolError{Code: "device_unavailable"}
 				return
 			}
-			defer lease.Close()
-			c.err = e.sendSessionPresence(lease.ctx, s, c.slug, lease.credential(), bye, c.registered)
+			c.err = e.sendSessionPresence(lease.ctx, s, lease, bye, c.registered)
 		})
 	}
 	wg.Wait()
@@ -792,7 +779,7 @@ func (e *Engine) refreshSessionHubs(ctx context.Context, s *localSessionState, b
 	}
 }
 
-func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, slug string, cred deviceCred, bye, registered bool) error {
+func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, lease *HubProxy, bye, registered bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	args := map[string]any{"session_id": s.in.ID}
@@ -802,7 +789,7 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 		args["summary"] = "Local client session ended."
 	} else {
 		args["harness"], args["agent_protocol"] = s.in.Harness, "v7"
-		if slug == s.company && s.project != "" {
+		if lease.slug == s.company && s.project != "" {
 			args["project_id"] = s.project
 		}
 		// Not in.Label: a title the opener gave replaces the default one.
@@ -829,68 +816,66 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 			args["last_input_at"] = s.lastInput.UTC().Format(time.RFC3339Nano)
 		}
 		// The hub gets origin_session_id from its linked open command, not a hello argument.
-		if slug == s.company && s.in.Command != "" && !registered {
+		if lease.slug == s.company && s.in.Command != "" && !registered {
 			args["open_command_id"] = s.in.Command
 		}
 	}
 	if bye {
-		_, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, tool, args)
+		_, err := e.hub.CallGuardedTool(ctx, lease.Company, lease.bearer, tool, args)
 		if remote.Denied(err) {
-			e.hubDenied(s.account, slug, cred.bearer)
+			e.hubDenied(s.account, lease.slug, lease.bearer)
 		}
 		return err
 	}
-	return e.sendSessionHello(ctx, s, slug, cred, args)
+	return e.sendSessionHello(ctx, s, lease, args)
 }
 
 // sendSessionHello sends hello and links the session's Space on its own
 // company: space_id goes only to a hub that announced space_sessions_v1, on
 // every hello until the hub refuses it. A refusal never costs the
 // registration: mm records the reason and repeats the hello without it.
-func (e *Engine) sendSessionHello(ctx context.Context, s *localSessionState, slug string, cred deviceCred, args map[string]any) error {
-	wantSpace := slug == s.company && s.space.Company == slug && (s.space.State == spacePending || s.space.State == spaceLinked)
+func (e *Engine) sendSessionHello(ctx context.Context, s *localSessionState, lease *HubProxy, args map[string]any) error {
 	call := func() (map[string]any, error) {
-		payload, err := e.hub.CallGuardedTool(ctx, cred.company, cred.bearer, "hello", args)
+		payload, err := e.hub.CallGuardedTool(ctx, lease.Company, lease.bearer, "hello", args)
 		if remote.Denied(err) {
-			e.hubDenied(s.account, slug, cred.bearer)
+			e.hubDenied(s.account, lease.slug, lease.bearer)
 		}
 		if err == nil {
-			e.features.set(s.account, slug, payload)
+			e.noteFeatures(s.account, lease.slug, payload)
 		}
 		return payload, err
 	}
-	supported := func() (bool, bool) {
-		features, seen := e.features.get(s.account, slug)
-		return slices.Contains(features, SpaceSessionsFeature), seen
-	}
-	if wantSpace {
-		if ok, _ := supported(); ok {
-			args["space_id"] = s.space.SpaceID
-		}
-	}
-	payload, err := call()
-	if !wantSpace {
+	if lease.slug != s.company || s.space.Company != lease.slug || (s.space.State != spacePending && s.space.State != spaceLinked) {
+		_, err := call()
 		return err
 	}
-	if _, sent := args["space_id"]; !sent && err == nil {
+	supported := func() (bool, bool) {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		status := e.statusLocked(s.account, lease.slug)
+		return slices.Contains(status.features, SpaceSessionsFeature), status.greeted
+	}
+	reject := func(reason string) {
+		s.space.State, s.space.Reason = spaceRejected, reason
+		e.logf("mm: session %s space refused by %s: %s", s.in.ID, lease.slug, reason)
+	}
+	if ok, _ := supported(); !ok {
 		// First contact with this hub: learn its features, then link.
-		ok, seen := supported()
-		if !ok {
+		if _, err := call(); err != nil {
+			return err
+		}
+		if ok, seen := supported(); !ok {
 			if seen {
-				s.space = SessionSpace{State: spaceRejected, Company: s.space.Company, SpaceID: s.space.SpaceID, Reason: "unsupported"}
-				e.logf("mm: session %s space: %s hub does not support Space sessions", s.in.ID, slug)
+				reject("unsupported")
 			}
 			return nil
 		}
-		args["space_id"] = s.space.SpaceID
-		payload, err = call()
 	}
-	if _, sent := args["space_id"]; !sent {
-		return err
-	}
+	args["space_id"] = s.space.SpaceID
+	payload, err := call()
 	if err == nil {
 		session, _ := payload["session"].(map[string]any)
-		if linked, _ := session["space_id"].(string); linked == s.space.SpaceID {
+		if str(session["space_id"]) == s.space.SpaceID {
 			s.space.State, s.space.Reason = spaceLinked, ""
 		}
 		return nil
@@ -899,25 +884,10 @@ func (e *Engine) sendSessionHello(ctx context.Context, s *localSessionState, slu
 	if !refused {
 		return err // the outcome is unknown; keep the state and retry on the next hello
 	}
-	s.space = SessionSpace{State: spaceRejected, Company: s.space.Company, SpaceID: s.space.SpaceID, Reason: reason}
-	e.logf("mm: session %s space refused by %s: %s", s.in.ID, slug, reason)
+	reject(reason)
 	delete(args, "space_id")
 	_, err = call()
 	return err
-}
-
-func pathWithin(root, dir string) bool {
-	// Walking the parents also honors samePath's case policy on Mac/Windows.
-	for dir = filepath.Clean(dir); ; {
-		if samePath(root, dir) {
-			return true
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return false
-		}
-		dir = parent
-	}
 }
 
 // defaultSessionLabel names a session that sent no label: the harness plus

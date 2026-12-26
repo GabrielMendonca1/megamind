@@ -141,9 +141,7 @@ func (e *Engine) personalSpaces(ctx context.Context, cmd remote.PersonalCommand)
 		}
 		a.Folder = folder
 	}
-	e.mu.Lock()
-	account := e.st.Active
-	e.mu.Unlock()
+	account := e.activeAccount()
 	if account == "" {
 		return nil, "signed_out"
 	}

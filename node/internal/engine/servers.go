@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -449,10 +450,7 @@ func (e *Engine) SetHome(ctx context.Context, address string) error {
 		}
 	}
 	e.personalChanged()
-	select {
-	case e.homeKick <- struct{}{}:
-	default:
-	}
+	wake(e.homeKick)
 	e.Bus.Publish("account", e.Status())
 	return err
 }
@@ -466,13 +464,13 @@ func (e *Engine) foreignFolders() func(cwd string) bool {
 	if a := e.st.Accounts[e.st.Active]; a != nil {
 		for _, p := range a.Prefs {
 			if p.Server != a.Home {
-				folders = append(folders, mapValues(p.Projects)...)
+				folders = slices.AppendSeq(folders, maps.Values(p.Projects))
 			}
 		}
 	}
 	e.mu.Unlock()
 	return func(cwd string) bool {
-		return slices.ContainsFunc(folders, func(folder string) bool { return pathWithin(folder, cwd) })
+		return slices.ContainsFunc(folders, func(folder string) bool { return within(cwd, folder) })
 	}
 }
 

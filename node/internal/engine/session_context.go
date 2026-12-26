@@ -45,17 +45,14 @@ type sessionCompanyBlock struct {
 func (e *Engine) sessionRouting(cwd string) (account, company, project string, snapshot []sessionCompanyMap) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	account = e.st.Active
-	a := e.st.Accounts[account]
+	account, a := e.st.active()
 	if a == nil || !a.SignedIn {
 		return
 	}
 	for _, c := range a.Companies {
-		m := sessionCompanyMap{slug: c.Slug, name: c.DisplayName(), folders: map[string]string{}}
+		m := sessionCompanyMap{slug: c.Slug, name: c.DisplayName()}
 		if p := a.Prefs[c.Slug]; p != nil {
-			for id, folder := range p.Projects {
-				m.folders[id] = folder
-			}
+			m.folders = maps.Clone(p.Projects)
 		}
 		snapshot = append(snapshot, m)
 	}
@@ -64,7 +61,7 @@ func (e *Engine) sessionRouting(cwd string) (account, company, project string, s
 	for _, m := range snapshot {
 		for _, id := range sortedKeys(m.folders) {
 			folder := m.folders[id]
-			if len(folder) > len(best) && pathWithin(folder, cwd) {
+			if len(folder) > len(best) && within(cwd, folder) {
 				best, company, project = folder, m.slug, id
 			}
 		}
@@ -80,17 +77,16 @@ func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, 
 	}
 	defer lease.Close()
 	ctx = lease.ctx
-	cred := lease.credential()
-	account, bearer := cred.account, cred.bearer
-	key := sessionCompanyKey{account, slug, cred.company.API()}
+	company, bearer := lease.Company, lease.bearer
+	key := sessionCompanyKey{lease.account, slug, company.API()}
 	var ops remote.OpsView
 	var opsErr error
 	var waiting sync.WaitGroup
-	waiting.Go(func() { ops, opsErr = e.hub.Ops(ctx, cred.company, bearer) })
-	catalog, catErr := e.hub.Projects(ctx, cred.company, bearer)
+	waiting.Go(func() { ops, opsErr = e.hub.Ops(ctx, company, bearer) })
+	catalog, catErr := e.hub.Projects(ctx, company, bearer)
 	waiting.Wait()
 	if remote.Denied(catErr) {
-		e.hubDenied(account, slug, bearer)
+		e.hubDenied(lease.account, slug, bearer)
 		return sessionCompanyBlock{}
 	}
 	e.sessions.mu.Lock()
@@ -156,11 +152,11 @@ func (e *Engine) buildStaticContext(ctx context.Context, s *localSessionState, s
 	if s.in.Command != "" {
 		fmt.Fprintf(&b, "Open command: %s\n", s.in.Command)
 	}
-	var maps, rules strings.Builder
+	var folders, rules strings.Builder
 	for i, m := range snapshot {
-		fmt.Fprintf(&maps, "%s:\n", m.slug)
+		fmt.Fprintf(&folders, "%s:\n", m.slug)
 		if m.slug == "lumen" {
-			fmt.Fprintf(&maps, "  Display name: %s\n", m.name)
+			fmt.Fprintf(&folders, "  Display name: %s\n", m.name)
 		}
 		block := blocks[i]
 		projects := map[string]string{}
@@ -170,11 +166,9 @@ func (e *Engine) buildStaticContext(ctx context.Context, s *localSessionState, s
 				projects[p.ID] = "(not cloned)"
 			}
 		}
-		for id, folder := range m.folders {
-			projects[id] = folder
-		}
+		maps.Copy(projects, m.folders)
 		for _, id := range sortedKeys(projects) {
-			fmt.Fprintf(&maps, "  %s → %s\n", id, projects[id])
+			fmt.Fprintf(&folders, "  %s → %s\n", id, projects[id])
 		}
 		if m.slug != s.company {
 			continue
@@ -192,7 +186,7 @@ func (e *Engine) buildStaticContext(ctx context.Context, s *localSessionState, s
 			fmt.Fprintf(&rules, "Company rules:\n%s\n", manual)
 		}
 	}
-	b.WriteString(clipChars(maps.String(), max(0, 5800-utf8.RuneCountInString(b.String())-utf8.RuneCountInString(rules.String()))))
+	b.WriteString(clipChars(folders.String(), max(0, 5800-utf8.RuneCountInString(b.String())-utf8.RuneCountInString(rules.String()))))
 	b.WriteString(rules.String())
 	return contextText(strings.TrimSpace(b.String()))
 }
@@ -425,14 +419,13 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		return
 	}
 	defer lease.Close()
-	cred := lease.credential()
 	ctx, cancel := context.WithTimeout(lease.ctx, 1200*time.Millisecond)
 	defer cancel()
 	var wg sync.WaitGroup
 	call := func(name string, args map[string]any) map[string]any {
-		data, err := e.hub.CallToolAs(ctx, cred.company, cred.bearer, s.in.ID, name, args)
+		data, err := e.hub.CallToolAs(ctx, lease.Company, lease.bearer, s.in.ID, name, args)
 		if remote.Denied(err) {
-			e.hubDenied(s.account, s.company, cred.bearer)
+			e.hubDenied(s.account, s.company, lease.bearer)
 		}
 		return data
 	}
