@@ -75,7 +75,7 @@ func spaceHubReason(err error) (string, bool) {
 			Detail struct{ Reason, Field string }
 		}
 	}
-	payload, _ := toolPayload(toolErr.Result)
+	payload, _, _ := remote.ToolPayload(toolErr.Result)
 	_ = json.Unmarshal(payload, &refused)
 	switch toolErr.Code {
 	case "space_locked":

@@ -63,7 +63,7 @@ func TestPersonalSessionCallsHubAsDeviceWithoutPresence(t *testing.T) {
 	} {
 		reply, err := h.e.MCPHub(ctx, "lumen", "tools/call", refused)
 		var te *remote.ToolError
-		if _, failed := toolPayload(reply.Result); err == nil && !failed || err != nil && !(errors.As(err, &te) && te.Code == "personal_session") {
+		if _, failed, _ := remote.ToolPayload(reply.Result); err == nil && !failed || err != nil && !(errors.As(err, &te) && te.Code == "personal_session") {
 			t.Fatalf("%s from a personal session was not refused: %v %s", refused.Name, err, reply.Result)
 		}
 	}

@@ -15,6 +15,7 @@ import (
 
 	"megamind/node/internal/labels"
 	"megamind/node/internal/mcp"
+	"megamind/node/internal/remote"
 )
 
 // Delivery into live sessions (§10): everything that arrives for a session,
@@ -369,7 +370,7 @@ func (e *Engine) inboxPage(ctx context.Context, id, company, cursor string) (pag
 	if err != nil {
 		return page, err
 	}
-	payload, failed := toolPayload(reply.Result)
+	payload, failed, _ := remote.ToolPayload(reply.Result)
 	if len(reply.Error) > 0 || failed {
 		return page, errors.New("hub refused to read the inbox")
 	}
@@ -383,30 +384,6 @@ type hubInbox struct {
 	Items  []map[string]any `json:"items"`
 	Cursor string           `json:"cursor"`
 	Held   []map[string]any `json:"waiting_for_project"`
-}
-
-// toolPayload returns the structuredContent of a tool result, or the JSON in
-// its first text item, and whether the tool failed.
-func toolPayload(result json.RawMessage) (payload []byte, failed bool) {
-	var r struct {
-		IsError    bool            `json:"isError"`
-		Structured json.RawMessage `json:"structuredContent"`
-		Content    []struct {
-			Type, Text string
-		} `json:"content"`
-	}
-	if json.Unmarshal(result, &r) != nil {
-		return nil, false
-	}
-	if len(r.Structured) > 0 && string(r.Structured) != "null" {
-		return r.Structured, r.IsError
-	}
-	for _, c := range r.Content {
-		if c.Type == "text" {
-			return []byte(c.Text), r.IsError
-		}
-	}
-	return nil, r.IsError
 }
 
 func jsonString(s string) json.RawMessage { b, _ := json.Marshal(s); return b }

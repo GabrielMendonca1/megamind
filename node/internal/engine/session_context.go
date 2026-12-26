@@ -440,10 +440,10 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 			out.openTasks = int(n)
 		}
 		for _, item := range objects(inbox["asks_for_me"]) {
-			if p := stringField(item, "project"); p != "" && p != s.project {
+			if p := str(item["project"]); p != "" && p != s.project {
 				continue
 			}
-			if title := oneLine(stringField(item, "title"), 60); title != "" {
+			if title := oneLine(str(item["title"]), 60); title != "" {
 				out.titles = append(out.titles, title)
 			}
 		}
@@ -452,7 +452,7 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		data := call("get_status", map[string]any{"scope": "project", "project": s.project})
 		seen := map[string]bool{}
 		for _, item := range objects(data["board"]) {
-			task := oneLine(stringField(item, "task"), 60)
+			task := oneLine(str(item["task"]), 60)
 			if task == "" {
 				continue
 			}
@@ -460,7 +460,7 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 				continue
 			}
 			seen[task] = true
-			if stringField(item, "kind") != "done" {
+			if str(item["kind"]) != "done" {
 				out.board = append(out.board, task)
 			}
 			if len(out.board) == 3 {
@@ -472,11 +472,11 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		data := call("list_sessions", map[string]any{"project": s.project})
 		for _, person := range objects(data["people"]) {
 			for _, item := range objects(person["sessions"]) {
-				id, status := stringField(item, "session_id"), stringField(item, "status")
+				id, status := str(item["session_id"]), str(item["status"])
 				if id == "" || id == s.in.ID || (status != "working" && status != "active" && status != "idle") {
 					continue
 				}
-				out.peers = append(out.peers, deltaPeer{id, stringField(item, "label"), stringField(item, "note"), stringField(item, "branch"), status})
+				out.peers = append(out.peers, deltaPeer{id, str(item["label"]), str(item["note"]), str(item["branch"]), status})
 			}
 		}
 		sort.Slice(out.peers, func(i, j int) bool { return out.peers[i].id < out.peers[j].id })
@@ -494,4 +494,3 @@ func objects(value any) []map[string]any {
 	}
 	return out
 }
-func stringField(m map[string]any, key string) string { s, _ := m[key].(string); return s }

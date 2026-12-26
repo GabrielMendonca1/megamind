@@ -207,6 +207,17 @@ func (e *Engine) signedInTo() (out []string) {
 	return
 }
 
+// gather asks every server at once.
+func gather[T any](servers []string, ask func(address string) T) []T {
+	out := make([]T, len(servers))
+	var waiting sync.WaitGroup
+	for i, address := range servers {
+		waiting.Go(func() { out[i] = ask(address) })
+	}
+	waiting.Wait()
+	return out
+}
+
 // listing is what one server answered to a sync.
 type listing struct {
 	address, access string

@@ -20,6 +20,7 @@ import (
 
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/mcp"
+	"megamind/node/internal/remote"
 )
 
 const defaultOutboxHold = 30 * time.Second
@@ -493,7 +494,7 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry *outboxEntry) (json
 		if len(reply.Error) > 0 {
 			return nil, fmt.Errorf("hub rpc error: %s", string(reply.Error))
 		}
-		payload, failed := toolPayload(reply.Result)
+		payload, failed, _ := remote.ToolPayload(reply.Result)
 		if refused := refusalIn(payload); refused != nil {
 			return nil, refused
 		}

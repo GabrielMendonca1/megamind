@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"unicode"
 
 	"megamind/node/internal/mcp"
@@ -51,22 +50,22 @@ func (e *Engine) Agents(ctx context.Context) (remote.AgentList, error) {
 	if len(servers) == 0 {
 		return remote.AgentList{}, ErrSignedOut
 	}
-	lists, errs := make([]remote.AgentList, len(servers)), make([]error, len(servers))
-	var waiting sync.WaitGroup
-	for i, address := range servers {
-		waiting.Go(func() {
-			t, err := e.siteTargetAt(ctx, address)
-			if err == nil {
-				lists[i], err = t.site.Agents(ctx, t.access)
+	var failed error
+	lists := gather(servers, func(address string) (list remote.AgentList) {
+		t, err := e.siteTargetAt(ctx, address)
+		if err == nil {
+			list, err = t.site.Agents(ctx, t.access)
+		}
+		if list.Site = address; err != nil {
+			list.Error = err.Error()
+			if len(servers) == 1 {
+				failed = err
 			}
-			if lists[i].Site, errs[i] = address, err; err != nil {
-				lists[i].Error = err.Error()
-			}
-		})
-	}
-	waiting.Wait()
+		}
+		return
+	})
 	if len(servers) == 1 {
-		return lists[0], errs[0]
+		return lists[0], failed
 	}
 	lists[0].Others = lists[1:]
 	return lists[0], nil
@@ -169,23 +168,25 @@ func (e *Engine) Skills(ctx context.Context, method, uri string, companies []str
 		}
 		return ask(servers[0]) // of none of them: its answer for what does not exist
 	}
-	replies, errs := make([]mcp.Reply, len(servers)), make([]error, len(servers))
-	var waiting sync.WaitGroup
-	for i, address := range servers {
-		waiting.Go(func() { replies[i], errs[i] = ask(address) })
-	}
-	waiting.Wait()
-	return joinSkills(servers, of, replies, errs)
+	return joinSkills(servers, of, gather(servers, func(address string) skillsAnswer {
+		reply, err := ask(address)
+		return skillsAnswer{reply, err}
+	}))
+}
+
+type skillsAnswer struct {
+	reply mcp.Reply
+	err   error
 }
 
 // joinSkills puts the lists of several servers in one. A server only adds
 // skills of its own companies; one that failed is left out.
-func joinSkills(servers []string, of map[string][]string, replies []mcp.Reply, errs []error) (mcp.Reply, error) {
+func joinSkills(servers []string, of map[string][]string, answers []skillsAnswer) (mcp.Reply, error) {
 	var all map[string]json.RawMessage
 	rows := map[string][]json.RawMessage{"skills": nil, "resources": nil}
 	for i, address := range servers {
 		var one map[string]json.RawMessage
-		if errs[i] != nil || replies[i].Error != nil || json.Unmarshal(replies[i].Result, &one) != nil {
+		if answers[i].err != nil || answers[i].reply.Error != nil || json.Unmarshal(answers[i].reply.Result, &one) != nil {
 			continue
 		}
 		if all == nil {
@@ -203,7 +204,7 @@ func joinSkills(servers []string, of map[string][]string, replies []mcp.Reply, e
 		}
 	}
 	if all == nil {
-		return replies[0], errs[0]
+		return answers[0].reply, answers[0].err
 	}
 	for key, list := range rows {
 		if all[key] != nil {

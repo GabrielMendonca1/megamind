@@ -731,12 +731,11 @@ func (e *Engine) syncCompanies(ctx context.Context, afterLogin, force bool) erro
 	}
 	// Each server answers for its own companies. One that does not answer
 	// keeps them as they are and never holds back another.
-	listings := make([]listing, len(asked))
-	var waiting sync.WaitGroup
+	addresses := make([]string, len(asked))
 	for i, s := range asked {
-		waiting.Go(func() { listings[i] = e.list(ctx, account, s.Site) })
+		addresses[i] = s.Site
 	}
-	waiting.Wait()
+	listings := gather(addresses, func(address string) listing { return e.list(ctx, account, address) })
 	answered := map[string]listing{}
 	var errs []error
 	e.mu.Lock()
