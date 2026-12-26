@@ -83,7 +83,7 @@ func TestHeadlessProcessHelper(t *testing.T) {
 		t.Setenv("MM_TEST_PROCESS", "wrapped-agent")
 		cmd := exec.Command(exe, "-test.run=^TestHeadlessProcessHelper$")
 		if os.Getenv("MM_TEST_ESCAPE_GROUP") == "1" {
-			detach(cmd)
+			Detach(cmd)
 		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		_ = cmd.Run()

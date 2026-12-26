@@ -33,28 +33,22 @@ func onboard(layout paths.Layout, args []string, in io.Reader, out, diagnostics 
 		return errors.New("use mm onboard [--company slug] [--json] [--dry-run|--yes] [--scan-root dir] or mm onboard --undo <plan_id>")
 	}
 	ctx := context.Background()
-	c, err := api.Dial(layout)
-	var e *engine.Engine
-	if err != nil {
-		if *dry {
-			return errors.New("mm onboard --dry-run requires a running daemon; start mm daemon first")
-		}
-		l, err := inProcess(layout)
-		if err != nil {
-			return err
-		}
-		defer l.close()
-		e = l.e
+	if _, err := api.Dial(layout); err != nil && *dry {
+		return errors.New("mm onboard --dry-run requires a running daemon; start mm daemon first")
 	}
+	n, err := reach(layout)
+	if err != nil {
+		return err
+	}
+	defer n.close()
 	if *undo != "" {
 		var result struct {
 			Moved []engine.OnboardMove `json:"moved"`
 		}
-		if e != nil {
+		err := n.do(ctx, http.MethodPost, "/v1/onboard/undo", map[string]string{"plan_id": *undo}, &result, func(e *engine.Engine) (err error) {
 			result.Moved, err = e.OnboardUndo(*undo)
-		} else {
-			err = c.Do(ctx, http.MethodPost, "/v1/onboard/undo", map[string]string{"plan_id": *undo}, &result)
-		}
+			return
+		})
 		if err != nil {
 			return err
 		}
@@ -67,32 +61,30 @@ func onboard(layout paths.Layout, args []string, in io.Reader, out, diagnostics 
 		return nil
 	}
 	if len(roots) > 0 {
-		if e != nil {
-			_, err = e.SetOnboardScanRoots(roots)
-		} else {
-			err = c.Do(ctx, http.MethodPut, "/v1/onboard/scan-roots", map[string][]string{"roots": roots}, nil)
-		}
+		err := n.do(ctx, http.MethodPut, "/v1/onboard/scan-roots", map[string][]string{"roots": roots}, nil, func(e *engine.Engine) error {
+			_, err := e.SetOnboardScanRoots(roots)
+			return err
+		})
 		if err != nil {
 			return err
 		}
 	}
 	var plan engine.OnboardPlan
-	if e != nil {
-		plan, err = e.OnboardPlan(ctx, *company)
-	} else {
-		path := "/v1/onboard/plan"
-		q := url.Values{}
-		if *company != "" {
-			q.Set("company", *company)
-		}
-		if *dry {
-			q.Set("dry_run", "true")
-		}
-		if len(q) > 0 {
-			path += "?" + q.Encode()
-		}
-		err = c.Do(ctx, http.MethodGet, path, nil, &plan)
+	path := "/v1/onboard/plan"
+	q := url.Values{}
+	if *company != "" {
+		q.Set("company", *company)
 	}
+	if *dry {
+		q.Set("dry_run", "true")
+	}
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	err = n.do(ctx, http.MethodGet, path, nil, &plan, func(e *engine.Engine) (err error) {
+		plan, err = e.OnboardPlan(ctx, *company)
+		return
+	})
 	if err != nil {
 		return err
 	}
@@ -111,11 +103,10 @@ func onboard(layout paths.Layout, args []string, in io.Reader, out, diagnostics 
 		return err
 	}
 	var result engine.OnboardResult
-	if e != nil {
+	err = n.do(ctx, http.MethodPost, "/v1/onboard/apply", selection, &result, func(e *engine.Engine) (err error) {
 		result, err = e.OnboardApply(ctx, selection)
-	} else {
-		err = c.Do(ctx, http.MethodPost, "/v1/onboard/apply", selection, &result)
-	}
+		return
+	})
 	if err != nil {
 		return err
 	}

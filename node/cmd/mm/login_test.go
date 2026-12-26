@@ -16,9 +16,7 @@ func TestLoginSummary(t *testing.T) {
 	var out bytes.Buffer
 	st := engine.StatusView{SignedIn: true, Companies: 3, Account: &remote.Identity{ID: "acc_x", Email: "g@example.com"},
 		Streams: map[string]string{"omni": "sse", "arca": "sse", "lumen": "sse"}}
-	if err := printSignedIn(&out, st); err != nil {
-		t.Fatal(err)
-	}
+	printSignedIn(&out, st)
 	got := out.String()
 	for _, want := range []string{"Signed in as g@example.com\n", "Companies: arca, lumen, omni\n", "Next: run mm onboard"} {
 		if !strings.Contains(got, want) {
@@ -31,7 +29,7 @@ func TestLoginSummary(t *testing.T) {
 		}
 	}
 	out.Reset()
-	_ = printStatus(&out, st, false)
+	printStatus(&out, st, false)
 	if strings.Contains(out.String(), " <g@example.com>") {
 		t.Fatalf("status shows empty name: %q", out.String())
 	}
