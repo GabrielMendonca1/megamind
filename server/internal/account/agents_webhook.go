@@ -355,9 +355,7 @@ func (s *Server) runWebhooks(ctx context.Context) {
 	defer tick.Stop()
 	for {
 		workerSafe(func() {
-			var ids []string
-			rows(s.readDB, func(r *sql.Rows) { var id string; scan(r, &id); ids = append(ids, id) }, `SELECT id FROM webhook_subs WHERE active=1 AND expires_at>?`, time.Now().Unix())
-			for _, id := range ids {
+			for _, id := range texts(s.readDB, `SELECT id FROM webhook_subs WHERE active=1 AND expires_at>?`, time.Now().Unix()) {
 				if !s.running.has(webhookKey(id)) {
 					s.startWebhook(id, 0)
 				}

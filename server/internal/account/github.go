@@ -399,7 +399,7 @@ func (s *Server) githubWebhook(w http.ResponseWriter, r *http.Request) {
 		if exec(tx, `INSERT INTO github_webhook_deliveries VALUES(?,NULLIF(?,''),?) ON CONFLICT DO NOTHING`, fingerprint, delivery, now+7*24*60*60) == 0 {
 			return
 		}
-		rows(tx, func(r *sql.Rows) { var slug string; scan(r, &slug); changed = append(changed, slug) }, `SELECT g.company FROM company_github g JOIN companies c ON c.slug=g.company WHERE g.installation_id=? AND c.state='active'`, payload.Installation.ID)
+		changed = texts(tx, `SELECT g.company FROM company_github g JOIN companies c ON c.slug=g.company WHERE g.installation_id=? AND c.state='active'`, payload.Installation.ID)
 		if confirmed {
 			for _, slug := range changed {
 				disconnectGitHub(tx, slug)

@@ -183,19 +183,11 @@ func eventForbidden(reason string) *rpcError {
 
 // --- sources ---
 
-// eventSource is a company, or the personal area.
-type eventSource struct {
-	ID, Label string
-	personal  bool
-}
-
-func (s *Server) eventSources(g agent) []eventSource {
-	out := []eventSource{}
-	for _, c := range s.reach(g) {
-		out = append(out, eventSource{ID: c.ID, Label: c.Label})
-	}
+// eventSources are the companies g reaches, and its personal area.
+func (s *Server) eventSources(g agent) []agentCompany {
+	out := s.reach(g)
 	if g.personal {
-		out = append(out, eventSource{ID: personalSource, Label: "Pessoal", personal: true})
+		out = append(out, agentCompany{personalSource, "Pessoal"})
 	}
 	return out
 }
@@ -203,13 +195,13 @@ func (s *Server) eventSources(g agent) []eventSource {
 // fetchFeed reads one source's log after a position (nil: the current head).
 // The connection is checked again after a wait: nothing that happened after it
 // ended comes out.
-func (s *Server) fetchFeed(ctx context.Context, g agent, src eventSource, after *int64, wait time.Duration, minAt int64, limit int) (page megamind.EventPage, err error) {
+func (s *Server) fetchFeed(ctx context.Context, g agent, src agentCompany, after *int64, wait time.Duration, minAt int64, limit int) (page megamind.EventPage, err error) {
 	defer caught(&err)
 	if !s.stillAllowed(g.ID, src) {
 		return page, errAgentGone
 	}
 	q := megamind.EventQuery{After: after, Limit: limit, Wait: wait, MinAt: minAt}
-	if src.personal {
+	if src.ID == personalSource {
 		page = s.personalFeed(ctx, g.account.ID, q)
 	} else if err = s.inCompany(src.ID, func(c *megamind.Company) (err error) { page, err = c.Events(ctx, g.in(), q); return }); err != nil {
 		return megamind.EventPage{}, companyError(err)
@@ -221,10 +213,10 @@ func (s *Server) fetchFeed(ctx context.Context, g agent, src eventSource, after 
 }
 
 // stillAllowed: the connection is live and still reaches every source.
-func (s *Server) stillAllowed(id string, sources ...eventSource) bool {
+func (s *Server) stillAllowed(id string, sources ...agentCompany) bool {
 	g, ok := s.liveAgent(id)
 	now := s.eventSources(g)
-	return ok && !slices.ContainsFunc(sources, func(src eventSource) bool { return !slices.Contains(now, src) })
+	return ok && !slices.ContainsFunc(sources, func(src agentCompany) bool { return !slices.Contains(now, src) })
 }
 
 // --- cursor ---
@@ -261,7 +253,7 @@ func decodeCursor(s string) (eventCursor, bool) {
 
 type eventSub struct {
 	typ     eventType
-	sources []eventSource
+	sources []agentCompany
 	fields  map[string]string // what the event's data must have
 	kinds   []string
 }
@@ -289,7 +281,7 @@ func (s *Server) newEventSub(g agent, name string, rawArgs json.RawMessage) (*ev
 	}
 	all := s.eventSources(g)
 	linked := func(id string) bool {
-		return slices.ContainsFunc(all, func(v eventSource) bool { return v.ID == id })
+		return slices.ContainsFunc(all, func(v agentCompany) bool { return v.ID == id })
 	}
 	var companies []any
 	switch v := args["empresa"].(type) {
@@ -343,7 +335,7 @@ func (s *Server) newEventSub(g agent, name string, rawArgs json.RawMessage) (*ev
 		switch {
 		case len(companies) > 0 && !slices.Contains(companies, any(v.ID)):
 		case slices.ContainsFunc(from, func(id string) bool { return id != v.ID }):
-		case v.personal && (!sub.typ.Personal || sub.fields["room"] != ""):
+		case v.ID == personalSource && (!sub.typ.Personal || sub.fields["room"] != ""):
 		default:
 			sub.sources = append(sub.sources, v)
 		}
@@ -391,12 +383,10 @@ var companyIDFields = []string{"session_id", "task_id", "request_id", "space_id"
 
 // occurrence shapes one event for the client: ids usable with the
 // connector's tools, short sanitized texts, nothing else.
-func (s *eventSub) occurrence(src eventSource, ev megamind.Event) map[string]any {
-	data := map[string]any{"empresa": map[string]string{"id": src.ID, "label": src.Label}, "at": ev.At}
-	if src.personal {
+func (s *eventSub) occurrence(src agentCompany, ev megamind.Event) map[string]any {
+	data := map[string]any{"empresa": map[string]string{"id": src.ID, "label": src.Label}, "at": ev.At, "origem": "empresa"}
+	if src.ID == personalSource {
 		data["origem"] = "pessoal"
-	} else {
-		data["origem"] = "empresa"
 	}
 	for k, v := range ev.Data {
 		switch x := v.(type) {
@@ -404,7 +394,7 @@ func (s *eventSub) occurrence(src eventSource, ev megamind.Event) map[string]any
 			if x = plainText(x); x == "" {
 				continue
 			}
-			if !src.personal && slices.Contains(companyIDFields, k) {
+			if src.ID != personalSource && slices.Contains(companyIDFields, k) {
 				x = src.ID + ":" + x
 			}
 			data[k] = x
@@ -417,7 +407,7 @@ func (s *eventSub) occurrence(src eventSource, ev megamind.Event) map[string]any
 }
 
 type sourceEvent struct {
-	src eventSource
+	src agentCompany
 	ev  megamind.Event
 }
 
@@ -426,7 +416,7 @@ func (s *Server) heads(ctx context.Context, g agent, sub *eventSub, cur eventCur
 	next := eventCursor{}
 	maps.Copy(next, cur)
 	maps.DeleteFunc(next, func(id string, _ int64) bool {
-		return !slices.ContainsFunc(sub.sources, func(src eventSource) bool { return src.ID == id })
+		return !slices.ContainsFunc(sub.sources, func(src agentCompany) bool { return src.ID == id })
 	})
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -602,7 +592,7 @@ func notification(method string, id json.RawMessage, params map[string]any) map[
 }
 
 type sourcePage struct {
-	src  eventSource
+	src  agentCompany
 	page megamind.EventPage
 	err  error
 }

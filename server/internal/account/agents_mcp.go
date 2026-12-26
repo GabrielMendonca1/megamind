@@ -484,28 +484,30 @@ func (s *Server) agentTools(w http.ResponseWriter, r *http.Request, rpc rpcReque
 
 type agentTrouble struct{ Heading, State, Next, Code string }
 
+const askAgain = "Volte ao seu agente e conecte o Megamind de novo: ele abre um pedido novo."
+
+var agentTroubles = map[string]agentTrouble{
+	"temporarily_unavailable": {"Muitas tentativas agora", "O Megamind recusou este pedido para se proteger de excesso de tentativas.", "Espere um minuto. " + askAgain, ""},
+	"invalid_client":          {"Adicione o conector de novo", "O registro deste agente no Megamind expirou ou não existe mais.", "No agente, remova o conector Megamind, adicione de novo com o mesmo endereço e conecte.", ""},
+	"consent_expired":         {"Este pedido expirou", "Cada pedido vale 15 minutos, neste navegador, e só pode ser usado uma vez.", askAgain, ""},
+	"login_required":          {"Entre de novo", "Sua sessão neste navegador terminou.", askAgain, ""},
+	"nothing_chosen":          {"Escolha o que o agente alcança", "Nenhuma empresa e nenhuma sessão pessoal foi marcada.", "Volte com o botão Voltar do navegador e marque ao menos uma opção.", ""},
+	"access_denied":           {"Esta conta não tem acesso", "Só quem é dono do Mac ou do WhatsApp configurado neste servidor pode conectar um agente aqui.", "Entre com a conta do dono e tente de novo.", ""},
+}
+
 // problemOf explains a refused connection to the person whose browser it
 // opened in.
 func problemOf(f fault) agentTrouble {
-	const again = "Volte ao seu agente e conecte o Megamind de novo: ele abre um pedido novo."
-	switch f.code {
-	case "temporarily_unavailable":
-		return agentTrouble{"Muitas tentativas agora", "O Megamind recusou este pedido para se proteger de excesso de tentativas.", "Espere um minuto. " + again, f.code}
-	case "invalid_client":
-		return agentTrouble{"Adicione o conector de novo", "O registro deste agente no Megamind expirou ou não existe mais.", "No agente, remova o conector Megamind, adicione de novo com o mesmo endereço e conecte.", f.code}
-	case "consent_expired":
-		return agentTrouble{"Este pedido expirou", "Cada pedido vale 15 minutos, neste navegador, e só pode ser usado uma vez.", again, f.code}
-	case "login_required":
-		return agentTrouble{"Entre de novo", "Sua sessão neste navegador terminou.", again, f.code}
-	case "nothing_chosen":
-		return agentTrouble{"Escolha o que o agente alcança", "Nenhuma empresa e nenhuma sessão pessoal foi marcada.", "Volte com o botão Voltar do navegador e marque ao menos uma opção.", f.code}
-	case "access_denied":
-		return agentTrouble{"Esta conta não tem acesso", "Só quem é dono do Mac ou do WhatsApp configurado neste servidor pode conectar um agente aqui.", "Entre com a conta do dono e tente de novo.", f.code}
+	trouble, ok := agentTroubles[f.code]
+	switch {
+	case ok:
+	case f.status >= 500:
+		trouble = agentTrouble{"A conexão não foi concluída", "O Megamind não conseguiu concluir agora.", "Espere alguns minutos. " + askAgain, ""}
+	default:
+		trouble = agentTrouble{"Pedido de conexão inválido", "O agente abriu o Megamind com um pedido que ele não aceita. Nada foi conectado.", "Remova o conector Megamind no agente e adicione de novo. Se continuar, avise quem cuida do servidor.", ""}
 	}
-	if f.status >= 500 {
-		return agentTrouble{"A conexão não foi concluída", "O Megamind não conseguiu concluir agora.", "Espere alguns minutos. " + again, f.code}
-	}
-	return agentTrouble{"Pedido de conexão inválido", "O agente abriu o Megamind com um pedido que ele não aceita. Nada foi conectado.", "Remova o conector Megamind no agente e adicione de novo. Se continuar, avise quem cuida do servidor.", f.code}
+	trouble.Code = f.code
+	return trouble
 }
 
 func originOf(address string) string { u, _ := url.Parse(address); return u.Scheme + "://" + u.Host }

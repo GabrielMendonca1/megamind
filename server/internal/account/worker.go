@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"log"
-	"strings"
 	"time"
 )
 
@@ -36,13 +35,8 @@ const (
 
 // dueInvites are the invitations whose e-mail should be tried now. Login codes
 // are never sent in the background.
-func (s *Server) dueInvites() (ids []string) {
-	rows(s.readDB, func(r *sql.Rows) {
-		var ref string
-		scan(r, &ref)
-		ids = append(ids, strings.TrimPrefix(ref, "invite:"))
-	}, `SELECT r.ref`+invitesDue+` AND coalesce(o.due,0)<=? ORDER BY coalesce(o.due,0),r.expires_at LIMIT ?`, s.unix(), s.unix(), mailAtOnce)
-	return
+func (s *Server) dueInvites() []string {
+	return texts(s.readDB, `SELECT substr(r.ref,8)`+invitesDue+` AND coalesce(o.due,0)<=? ORDER BY coalesce(o.due,0),r.expires_at LIMIT ?`, s.unix(), s.unix(), mailAtOnce)
 }
 
 func (s *Server) cleanup() {

@@ -1,6 +1,7 @@
 package account
 
 import (
+	"cmp"
 	"crypto/hmac"
 	"database/sql"
 	"encoding/base64"
@@ -79,38 +80,28 @@ func (s *Server) sendTracked(ref string, expires int64, to, subject, body string
 //	uncertain the message may have left; retrying could duplicate it
 //	cancelled the invitation stopped being valid before any send
 //	failed    login code send failed (reported in the request) or internal mismatch
+var mailStates = map[string]string{
+	"cancelled": "Envio cancelado.",
+	"queued":    "Convite na fila de envio.",
+	"sending":   "Enviando ao serviço de e-mail.",
+	"retrying":  "Falha temporária no envio. Nova tentativa automática agendada.",
+	"sandbox":   "Modo de teste: o e-mail fica retido no serviço de captura local.",
+	"accepted":  "Envio aceito pelo serviço de e-mail. Entrega não confirmada.",
+	"rejected":  "O serviço de e-mail recusou o envio. Confira o endereço.",
+	"gave_up":   "Envio não concluído após várias tentativas automáticas.",
+	"uncertain": "Não foi possível confirmar se o e-mail saiu. Confira com o destinatário antes de reenviar.",
+	"failed":    "Não foi possível confirmar o envio.",
+}
+
+// mailPhases are what the provider tells later, and says more than the receipt.
+var mailPhases = map[int]string{
+	1: "Entrega atrasada. Aguarde antes de reenviar.",
+	2: "Entregue ao servidor do destinatário.",
+	3: "O provedor informou falha na entrega. Confira o endereço.",
+}
+
 func mailLabel(state string, phase int) string {
-	switch phase {
-	case 3:
-		return "O provedor informou falha na entrega. Confira o endereço."
-	case 2:
-		return "Entregue ao servidor do destinatário."
-	case 1:
-		return "Entrega atrasada. Aguarde antes de reenviar."
-	}
-	switch state {
-	case "cancelled":
-		return "Envio cancelado."
-	case "queued":
-		return "Convite na fila de envio."
-	case "sending":
-		return "Enviando ao serviço de e-mail."
-	case "retrying":
-		return "Falha temporária no envio. Nova tentativa automática agendada."
-	case "sandbox":
-		return "Modo de teste: o e-mail fica retido no serviço de captura local."
-	case "accepted":
-		return "Envio aceito pelo serviço de e-mail. Entrega não confirmada."
-	case "rejected":
-		return "O serviço de e-mail recusou o envio. Confira o endereço."
-	case "gave_up":
-		return "Envio não concluído após várias tentativas automáticas."
-	case "uncertain":
-		return "Não foi possível confirmar se o e-mail saiu. Confira com o destinatário antes de reenviar."
-	case "failed":
-		return "Não foi possível confirmar o envio."
-	}
-	return "Sem confirmação de envio."
+	return cmp.Or(mailPhases[phase], mailStates[state], "Sem confirmação de envio.")
 }
 func (s *Server) deliveryLabel(ref string) string {
 	var state string

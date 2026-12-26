@@ -333,7 +333,7 @@ func (s *Server) signOutEverywhere(a account) {
 		for _, table := range []string{"browser_sessions", "auth_codes", "login_links"} {
 			exec(tx, `DELETE FROM `+table+` WHERE account=?`, a.ID)
 		}
-		rows(tx, func(r *sql.Rows) { var slug string; scan(r, &slug); slugs = append(slugs, slug) }, `SELECT c.slug FROM companies c JOIN memberships m ON c.slug=m.company WHERE m.account=? AND m.state='active' AND c.state='active'`, a.ID)
+		slugs = texts(tx, `SELECT c.slug FROM companies c JOIN memberships m ON c.slug=m.company WHERE m.account=? AND m.state='active' AND c.state='active'`, a.ID)
 	})
 	s.running.end(a.ID)
 	var failed error

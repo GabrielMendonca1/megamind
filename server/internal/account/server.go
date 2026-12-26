@@ -250,6 +250,12 @@ func rows(q queryer, visit func(*sql.Rows), text string, args ...any) {
 	}
 	must(rs.Err())
 }
+
+// texts is the one column of a query.
+func texts(q queryer, text string, args ...any) (out []string) {
+	rows(q, func(r *sql.Rows) { var v string; scan(r, &v); out = append(out, v) }, text, args...)
+	return
+}
 func count(q queryer, text string, args ...any) (n int) { scan(q.QueryRow(text, args...), &n); return }
 func (s *Server) unix() int64                           { return s.now().Unix() }
 func date(t int64) string                               { return time.Unix(t, 0).UTC().Format(timestamp) }

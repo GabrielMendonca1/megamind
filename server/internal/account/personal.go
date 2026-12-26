@@ -394,9 +394,7 @@ func (s *Server) personalSend(ctx context.Context, account string, in personalRe
 		}
 		if device == "" {
 			// Start without a computer: the only one online.
-			var online []string
-			rows(tx, func(rs *sql.Rows) { var d string; must(rs.Scan(&d)); online = append(online, d) },
-				`SELECT device FROM personal_devices WHERE account=? AND seen_at>? ORDER BY seen_at DESC`, account, now-personalOnline)
+			online := texts(tx, `SELECT device FROM personal_devices WHERE account=? AND seen_at>? ORDER BY seen_at DESC`, account, now-personalOnline)
 			if len(online) != 1 {
 				fail(409, "device_required", "Choose the computer (device) for the new session")
 			}
