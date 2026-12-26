@@ -7,84 +7,43 @@ import (
 	"megamind/node/internal/engine"
 )
 
-func onboardError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, engine.ErrOnboardNotFound):
-		fail(w, 404, "not_found", err)
-	case errors.Is(err, engine.ErrOnboardStale):
-		fail(w, 409, "plan_stale", err)
-	case errors.Is(err, engine.ErrOnboardRequest):
-		fail(w, 400, "invalid_request", err)
-	default:
-		fail(w, 502, "onboard_failed", err)
-	}
+var onboardRefusals = []refusal{
+	on(engine.ErrOnboardNotFound, 404, "not_found"),
+	on(engine.ErrOnboardStale, 409, "plan_stale"),
+	on(engine.ErrOnboardRequest, 400, "invalid_request"),
+	or(502, "onboard_failed"),
 }
 
 func (s *Server) onboardRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /v1/onboard/scan-roots", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, map[string][]string{"roots": s.E.OnboardScanRoots()})
-	})
-	m.HandleFunc("PUT /v1/onboard/scan-roots", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Roots []string `json:"roots"`
-		}
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
+	type scanRoots struct {
+		Roots []string `json:"roots"`
+	}
+	m.HandleFunc("GET /v1/onboard/scan-roots", ask(func(*http.Request) (any, error) { return scanRoots{s.E.OnboardScanRoots()}, nil }))
+	m.HandleFunc("PUT /v1/onboard/scan-roots", tell(looseBody, func(_ *http.Request, in scanRoots) (any, error) {
 		if in.Roots == nil {
-			fail(w, 400, "invalid_request", errors.New("roots must be an array"))
-			return
+			return nil, badRequest(errors.New("roots must be an array"))
 		}
 		roots, err := s.E.SetOnboardScanRoots(in.Roots)
-		if err != nil {
-			onboardError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string][]string{"roots": roots})
-	})
-	m.HandleFunc("GET /v1/onboard/plan", func(w http.ResponseWriter, r *http.Request) {
+		return scanRoots{roots}, err
+	}, onboardRefusals...))
+	m.HandleFunc("GET /v1/onboard/plan", ask(func(r *http.Request) (any, error) {
 		plan := s.E.OnboardPlan
 		if r.URL.Query().Get("dry_run") == "true" {
 			plan = s.E.OnboardDryRun
 		}
-		p, err := plan(r.Context(), r.URL.Query().Get("company"))
-		if err != nil {
-			onboardError(w, err)
-			return
-		}
-		writeJSON(w, 200, p)
-	})
-	m.HandleFunc("POST /v1/onboard/apply", func(w http.ResponseWriter, r *http.Request) {
-		var in engine.OnboardSelection
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
+		return plan(r.Context(), r.URL.Query().Get("company"))
+	}, onboardRefusals...))
+	m.HandleFunc("POST /v1/onboard/apply", tell(looseBody, func(r *http.Request, in engine.OnboardSelection) (any, error) {
 		if in.PlanID == "" {
-			fail(w, 400, "invalid_request", errors.New("plan_id is required"))
-			return
+			return nil, badRequest(errors.New("plan_id is required"))
 		}
-		out, err := s.E.OnboardApply(r.Context(), in)
-		if err != nil {
-			onboardError(w, err)
-			return
-		}
-		writeJSON(w, 200, out)
-	})
-	m.HandleFunc("POST /v1/onboard/undo", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			PlanID string `json:"plan_id"`
-		}
-		if err := decode(r, &in); err != nil {
-			fail(w, 400, "invalid_request", err)
-			return
-		}
+		return s.E.OnboardApply(r.Context(), in)
+	}, onboardRefusals...))
+	type planID struct {
+		PlanID string `json:"plan_id"`
+	}
+	m.HandleFunc("POST /v1/onboard/undo", tell(looseBody, func(_ *http.Request, in planID) (any, error) {
 		moves, err := s.E.OnboardUndo(in.PlanID)
-		if err != nil {
-			onboardError(w, err)
-			return
-		}
-		writeJSON(w, 200, map[string][]engine.OnboardMove{"moved": moves})
-	})
+		return map[string][]engine.OnboardMove{"moved": moves}, err
+	}, onboardRefusals...))
 }

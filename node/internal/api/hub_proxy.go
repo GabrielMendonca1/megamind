@@ -353,15 +353,11 @@ func (out *proxyStream) WriteNoFlush(p []byte) (n int, err error) {
 	})
 	return n, err
 }
-func (out *proxyStream) Write(p []byte) (n int, err error) {
-	err = out.run(func() error {
-		var e error
-		n, e = out.w.Write(p)
-		if e != nil {
-			return e
-		}
-		return out.controller.Flush()
-	})
+func (out *proxyStream) Write(p []byte) (int, error) {
+	n, err := out.WriteNoFlush(p)
+	if err == nil {
+		err = out.Flush()
+	}
 	return n, err
 }
 
