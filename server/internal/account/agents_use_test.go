@@ -538,6 +538,82 @@ func TestAgentEventsPoll(t *testing.T) {
 	}
 }
 
+// The filters of a subscription: what each argument lets through, and which
+// ones are refused before anything is read.
+func TestAgentEventFilters(t *testing.T) {
+	f, ana, bob := team(t)
+	anas, bobs := f.computer(t, ana, "acme"), f.computer(t, bob, "acme")
+	f.session(t, "acme", anas, sessionA, true)
+	f.session(t, "acme", bobs, sessionC, true)
+	mm := access(f.authenticate(t, ana, appClient, loopback))
+	token, _ := f.connects(t, ana, "Muse", museCallback, url.Values{"company": {"acme"}, "personal": {"1"}})
+	personal, _ := f.connects(t, ana, "Dots", claudeCallback, url.Values{"personal": {"1"}})
+	const inbox, status, request = "megamind.inbox.message", "megamind.session.status", "megamind.request.updated"
+	poll := func(token, name string, cursor any, args map[string]any) (map[string]any, int) {
+		t.Helper()
+		_, out := f.modern(t, token, "events/poll", map[string]any{"name": name, "cursor": cursor, "arguments": args}, nil)
+		result, _ := out["result"].(map[string]any)
+		return result, codeOf(out)
+	}
+	for _, c := range []struct {
+		name string
+		args map[string]any
+		code int
+	}{
+		{inbox, map[string]any{"empresa": 1}, -32602}, {inbox, map[string]any{"empresa": []any{1}}, -32602}, {inbox, map[string]any{"empresa": []any{"acme", "beta"}}, codeForbidden},
+		{inbox, map[string]any{"kinds": "direct"}, -32602}, {inbox, map[string]any{"kinds": []any{"other"}}, -32602}, {inbox, map[string]any{"session_id": "x"}, -32602},
+		{status, map[string]any{"session_id": ""}, -32602}, {status, map[string]any{"session_id": strings.Repeat("x", 301)}, -32602}, {status, map[string]any{"room": "beta:site"}, codeForbidden},
+		{status, map[string]any{"room": "site", "empresa": "pessoal"}, codeForbidden}, {status, map[string]any{"session_id": "pessoal:x", "empresa": "acme"}, codeForbidden},
+		{inbox, map[string]any{"empresa": "pessoal"}, codeForbidden}, {request, map[string]any{"request_id": "beta:x"}, codeForbidden}, {request, map[string]any{"request_id": 5}, -32602},
+		{status, map[string]any{"empresa": []any{}, "session_id": nil}, 0}, {status, map[string]any{"session_id": "unknown:x"}, codeForbidden}, {status, map[string]any{"session_id": "X:y"}, 0}, {status, map[string]any{"session_id": "acme:"}, 0},
+	} {
+		if _, code := poll(token, c.name, nil, c.args); code != c.code {
+			t.Errorf("%s %v: %d, want %d", c.name, c.args, code, c.code)
+		}
+	}
+	for _, args := range []map[string]any{{"room": "site"}, {"empresa": "acme"}} {
+		if _, code := poll(personal, status, nil, args); code != codeForbidden {
+			t.Errorf("an agent without companies: %v: %d", args, code)
+		}
+	}
+
+	from := map[string]any{}
+	for _, name := range []string{inbox, status, request} {
+		page, _ := poll(token, name, nil, nil)
+		from[name] = page["cursor"]
+	}
+	ask := func(body string) string {
+		var asked struct{ ID string }
+		_ = json.Unmarshal([]byte(f.at(t, "acme", bobs, "send_message", map[string]any{"to": "@ana", "project": "home", "body": body, "ask": true}, sessionC)), &asked)
+		if asked.ID == "" {
+			t.Fatal("no request")
+		}
+		return asked.ID
+	}
+	first, second := ask("one"), ask("two")
+	for _, id := range []string{first, second} {
+		f.at(t, "acme", anas, "reply_request", map[string]any{"id": id, "status": "done", "result": "ok"}, sessionA)
+	}
+	f.session(t, "acme", anas, sessionD, true)
+	f.mac(t, mm, personalAt(sessionB, false))
+	for _, c := range []struct {
+		name string
+		args map[string]any
+		want int
+	}{
+		{inbox, nil, 2}, {inbox, map[string]any{"kinds": []any{"request", "mention"}}, 2}, {inbox, map[string]any{"kinds": []any{"direct"}}, 0},
+		{request, nil, 2}, {request, map[string]any{"request_id": "acme:" + first}, 1}, {request, map[string]any{"request_id": second}, 1}, {request, map[string]any{"request_id": "x"}, 0},
+		{status, nil, 2}, {status, map[string]any{"empresa": "pessoal"}, 1}, {status, map[string]any{"empresa": []any{"pessoal", "acme"}}, 2}, {status, map[string]any{"session_id": "acme:"}, 1},
+		{status, map[string]any{"session_id": "acme:" + sessionD}, 1}, {status, map[string]any{"session_id": sessionB}, 1}, {status, map[string]any{"session_id": "acme:" + sessionB}, 0},
+		{status, map[string]any{"room": "nowhere"}, 0},
+	} {
+		page, code := poll(token, c.name, from[c.name], c.args)
+		if events, _ := page["events"].([]any); code != 0 || len(events) != c.want {
+			t.Errorf("%s %v: %d events, want %d: %v", c.name, c.args, len(events), c.want, page)
+		}
+	}
+}
+
 // serve puts the server on a real connection, for streams.
 func (f *fixture) serve(t *testing.T) *httptest.Server {
 	t.Helper()
