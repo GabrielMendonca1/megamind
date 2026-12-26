@@ -5,11 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"unicode/utf8"
 )
 
 const seatbelt = "/usr/bin/sandbox-exec"
@@ -25,8 +25,7 @@ const base = `(version 1)
 (allow sysctl-read)
 (deny sysctl-read (sysctl-name-prefix "kern.proc") (sysctl-name-prefix "kern.file"))
 (allow file-read-metadata (vnode-type DIRECTORY))
-(allow file-read* (literal "/") (literal "/etc") (literal "/tmp") (literal "/var") (literal "/private/var/select/sh")
-  (literal "/private/var/select/developer_dir") (literal "/private/var/db/xcode_select_link"))
+(allow file-read* (literal "/") (literal "/etc") (literal "/tmp") (literal "/var") (literal "/private/var/select/sh"))
 (allow file-read* file-map-executable process-exec*
   (subpath "/bin") (subpath "/sbin") (subpath "/usr") (subpath "/opt")
   (subpath "/nix") (subpath "/System") (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
@@ -48,6 +47,10 @@ const helpers = `(deny file-write-setugid)
 `
 
 func sandboxArgs(p Policy) []string {
+	return profileArgs(p, "/private/var/select/developer_dir", "/private/var/db/xcode_select_link")
+}
+
+func profileArgs(p Policy, selectors ...string) []string {
 	var args []string
 	var b strings.Builder
 	b.WriteString(base)
@@ -61,16 +64,27 @@ func sandboxArgs(p Policy) []string {
 		b.WriteString("(allow network-outbound (remote tcp \"localhost:*\"))\n")
 	}
 	// Paths are data, never source text in the Scheme profile.
-	add := func(path string, write bool) {
+	param := func(path string) string {
 		key := "P" + strconv.Itoa(len(args))
 		args = append(args, "-D", key+"="+path)
-		sub := `(subpath (param "` + key + `"))`
+		return `(param "` + key + `")`
+	}
+	add := func(path string, write bool) {
+		sub := `(subpath ` + param(path) + `)`
 		fmt.Fprintf(&b, "(allow file-read* file-map-executable process-exec* %s)\n", sub)
 		if write {
 			fmt.Fprintf(&b, "(allow file-write* file-link %s)\n", sub)
 		}
 	}
-	for _, path := range append(xcode("/private/var/select/developer_dir", "/private/var/db/xcode_select_link"), p.Read...) {
+	app, links := xcode(selectors...)
+	// Following a link needs only its metadata, not access to its parent app.
+	for _, link := range links {
+		fmt.Fprintf(&b, "(allow file-read-metadata (require-all (vnode-type SYMLINK) (literal %s)))\n", param(link))
+	}
+	if app != "" {
+		add(app, false)
+	}
+	for _, path := range p.Read {
 		add(path, false)
 	}
 	for _, path := range p.Write {
@@ -80,26 +94,69 @@ func sandboxArgs(p Policy) []string {
 	return append(args, "-p", b.String(), "--")
 }
 
-// xcode is the Xcode that xcode-select chose, when it is not the usual one.
-// Only root writes these links; anything that is no Xcode is left out.
-func xcode(links ...string) (out []string) {
-	for _, link := range links {
-		dir, err := os.Readlink(link)
-		if err != nil {
+// Only a missing selector lets the older one take effect. A broken link
+// must not revive a stale selection.
+func xcode(selectors ...string) (string, []string) {
+	for _, selector := range selectors {
+		info, err := os.Lstat(selector)
+		if os.IsNotExist(err) {
 			continue
 		}
-		real, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			continue
+		if err != nil || info.Mode()&os.ModeSymlink == 0 || !filepath.IsAbs(selector) {
+			break
 		}
-		for _, dir := range []string{dir, real} { // the link may name a link
-			app, ok := strings.CutSuffix(filepath.Clean(dir), ".app/Contents/Developer")
-			if ok && filepath.IsAbs(app) && !slices.Contains(out, app+".app") {
-				out = append(out, app+".app")
-			}
+		dir, links := developerDir(selector)
+		if dir == "/Library/Developer/CommandLineTools" {
+			return "", links // The base profile already covers the tools.
 		}
+		app, ok := strings.CutSuffix(dir, "/Contents/Developer")
+		if ok && strings.HasSuffix(app, ".app") && isXcode(app) {
+			return app, links
+		}
+		break
 	}
-	return out
+	return "", nil
+}
+
+// Check the bundle's own plist, not a link to another app's identity.
+// This identifies the bundle but does not verify its signature.
+func isXcode(app string) bool {
+	plist := filepath.Join(app, "Contents/Info.plist")
+	info, err := os.Lstat(plist)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	id, err := exec.Command("/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-expect", "string", "-n", plist).Output()
+	return err == nil && string(id) == "com.apple.dt.Xcode"
+}
+
+// EvalSymlinks would lose the names Seatbelt needs to let xcrun follow
+// each link. Resolve one component at a time, including relative targets.
+func developerDir(path string) (string, []string) {
+	var links []string
+	dir := "/"
+	for path != "" {
+		name, rest, _ := strings.Cut(path, "/")
+		next := filepath.Join(dir, name)
+		info, err := os.Lstat(next)
+		if err != nil || !utf8.ValidString(next) {
+			return "", nil
+		}
+		if info.IsDir() {
+			dir, path = next, rest
+			continue
+		}
+		target, err := os.Readlink(next)
+		if err != nil || len(links) >= 32 { // Darwin's symlink limit.
+			return "", nil
+		}
+		links = append(links, next)
+		if filepath.IsAbs(target) {
+			dir = "/"
+		}
+		path = target + "/" + rest
+	}
+	return dir, links
 }
 
 var probe = sync.OnceValue(func() error {

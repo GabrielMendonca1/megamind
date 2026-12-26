@@ -86,26 +86,88 @@ func TestDeveloperTools(t *testing.T) {
 	f.ok(t, "/usr/bin/clang", "--version")
 }
 
-func TestChosenXcode(t *testing.T) {
+func xcodeTree(t *testing.T) string {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := func(name, to string) string {
+	mkdir := func(name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(name, to string) {
 		t.Helper()
 		if err := os.Symlink(to, filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
-		return filepath.Join(dir, name)
 	}
-	real := filepath.Join(dir, "Xcode_26.1.app")
-	if err := os.MkdirAll(filepath.Join(real, "Contents/Developer"), 0o700); err != nil {
-		t.Fatal(err)
+	app := func(name, id string) {
+		t.Helper()
+		mkdir(name + "/Contents/Developer")
+		write(t, filepath.Join(dir, name, "Contents/Info.plist"), `<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>`+id+`</string></dict></plist>`)
 	}
-	short := link("Xcode_26.app", real)
-	chosen := link("chosen", filepath.Join(short, "Contents/Developer"))
-	if got := xcode(filepath.Join(dir, "none"), chosen, link("home", dir)); !slices.Equal(got, []string{short, real}) {
-		t.Fatal(got)
+	app("Xcode_26.1.app", "com.apple.dt.Xcode")
+	link("Xcode_26.app", "Xcode_26.1.app")
+	link("chosen", filepath.Join(dir, "Xcode_26.app/Contents/Developer"))
+	mkdir("Wrapper.app/Contents")
+	link("Wrapper.app/Contents/Developer", "../../Xcode_26.app/Contents/Developer")
+	link("wrapped", "Wrapper.app/Contents/Developer")
+	app("Other.app", "com.apple.dt.Xcode.other")
+	link("other", "Other.app/Contents/Developer")
+	app("Old.app", "com.apple.dt.Xcode")
+	link("old", "Old.app/Contents/Developer")
+	link("broken", "missing")
+	link("loop", "loop")
+	mkdir("Fake.app/Contents/Developer")
+	link("Fake.app/Contents/Info.plist", "../../Old.app/Contents/Info.plist")
+	link("fake", "Fake.app/Contents/Developer")
+	return dir
+}
+
+func TestChosenXcode(t *testing.T) {
+	dir := xcodeTree(t)
+	path := func(name string) string { return filepath.Join(dir, name) }
+	check := func(first, second, want string, wantLinks ...string) {
+		t.Helper()
+		app, links := xcode(path(first), path(second))
+		if app != want || !slices.Equal(links, wantLinks) {
+			t.Errorf("%s, %s: got %q %q, want %q %q", first, second, app, links, want, wantLinks)
+		}
+	}
+	check("chosen", "old", path("Xcode_26.1.app"), path("chosen"), path("Xcode_26.app"))
+	check("wrapped", "old", path("Xcode_26.1.app"), path("wrapped"), path("Wrapper.app/Contents/Developer"), path("Xcode_26.app"))
+	check("missing", "old", path("Old.app"), path("old"))
+	check("missing", "absent", "")
+	check("other", "old", "")
+	check("broken", "old", "")
+	check("loop", "old", "")
+	check("fake", "old", "")
+}
+
+func TestXcodeSandbox(t *testing.T) {
+	dir := xcodeTree(t)
+	selector := filepath.Join(dir, "wrapped")
+	secret := filepath.Join(dir, "Wrapper.app/Contents/secret")
+	write(t, secret, "private")
+	write(t, filepath.Join(dir, "Xcode_26.1.app/Contents/Developer/tool"), "tool")
+	args := profileArgs(Policy{}, selector, filepath.Join(dir, "old"))
+	cat := func(path string) (string, error) {
+		cmd := exec.Command(seatbelt, append(args, "/bin/cat", path)...)
+		cmd.Env = environment()
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := cat(filepath.Join(selector, "tool")); err != nil || out != "tool" {
+		t.Fatalf("tool through wrapper: %q %v", out, err)
+	}
+	for _, path := range []string{secret, filepath.Join(dir, "Old.app/Contents/Info.plist")} {
+		if out, err := cat(path); err == nil || !strings.Contains(out, "Operation not permitted") {
+			t.Errorf("expected denial of %s: %q %v", path, out, err)
+		}
 	}
 }
 
