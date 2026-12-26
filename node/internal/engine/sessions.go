@@ -49,8 +49,8 @@ type SessionOpen struct {
 	// Space is the launch hint "<company>:<space_id>" (MEGAMIND_SPACE). It
 	// never fails the registration; see SessionOpened.Space.
 	Space string `json:"space,omitempty"`
-	// Terminal is the client's HC_TERMINAL_ID, a hint mm checks against the
-	// Desk before trusting it.
+	// Terminal is the client's HC_TERMINAL_ID. mm takes the field but finds
+	// the terminal in the Desk by itself.
 	Terminal string `json:"terminal,omitempty"`
 	// Results: the client sends POST /v1/sessions/{id}/result when its Agent
 	// stops working, so mm does not guess it from the heartbeat.
@@ -118,37 +118,44 @@ type sessionCredential struct {
 }
 
 type localSessionState struct {
-	credentials map[string]sessionCredential
-	// op orders hello/heartbeat/bye without holding the inbox/store lock over network I/O.
-	op                        sync.Mutex
+	// Fixed once ready is closed.
 	ready                     chan struct{}
 	in                        SessionOpen
 	account, company, project string
-	birth                     time.Time
+	credentials               map[string]sessionCredential
+	birth, inboxBirth         time.Time
 	opening                   time.Time
-	inboxBirth                time.Time
-	opened                    SessionOpened
-	handoff                   string // guarded by the store lock
-	handoffHashes             []string
-	view                      LocalSession
-	git                       sessionGit
-	lastInput                 *time.Time
-	hubs                      map[string]sessionHubRegistration // guarded by op
-	personalHubs              map[string]bool                   // hubs a personal session called; guarded by op
-	space                     SessionSpace                      // guarded by op
-	changed                   chan struct{}
-	inbox                     []LocalInboxItem
-	cursorKey                 string
-	nextItem, issued, acked   uint64
-	waiting                   int
-	transcript                []TranscriptTurn
+	static                    ContextText
+
+	// op orders hello/heartbeat/bye without holding the inbox/store lock over
+	// network I/O. It guards these.
+	op           sync.Mutex
+	git          sessionGit
+	hubs         map[string]sessionHubRegistration
+	personalHubs map[string]bool // hubs a personal session called
+	space        SessionSpace
+
+	// The store lock guards the rest.
+	label, note, branch string
+	busy                bool
+	lastSeen            time.Time
+	lastInput           *time.Time
+	handoff             string
+	handoffHashes       []string
+	// The inbox (local_presence.go).
+	changed                 chan struct{}
+	inbox                   []LocalInboxItem
+	cursorKey               string
+	nextItem, issued, acked uint64
+	waiting                 int
+	transcript              []TranscriptTurn
+	received                []receivedTurn // what mm delivered to it (transcript_merge.go)
 	// settling: the client said its turn ended and mm waits for the turn's
 	// text before it shows that. textSince: a snapshot came since the turn
 	// began. settle numbers the waits, so an old timer ends no later turn.
 	settling, textSince bool
 	settle              uint64
-	received            []receivedTurn // what mm delivered to it (transcript_merge.go)
-	// Life cycle, guarded by the store lock (session_lineage.go).
+	// Life cycle (session_lineage.go).
 	terminal                  string
 	background, kept          bool
 	everBusy, orphan, closing bool
@@ -158,6 +165,15 @@ type localSessionState struct {
 	// Who opened it, for a session that names no opener (session_opener.go).
 	openerChecked bool
 	opener        shellOpener
+}
+
+func (s *localSessionState) isReady() bool {
+	select {
+	case <-s.ready:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *localSessionState) knownBirth() time.Time {
@@ -172,14 +188,17 @@ type sessionStore struct {
 	mu             sync.Mutex
 	all            map[string]*localSessionState
 	company        map[sessionCompanyKey]sessionCompanyBlock
-	launches       map[string]sessionLaunch
+	launched       map[string]*launched // by command id, see session_lineage.go
 	onboardMissing map[string]map[string]map[string]bool
 	transcripts    map[string]*localTranscript
 	ended          map[string]endedLocalSession // see local_heir.go
-	tasks          map[string]pendingTask
-	started        map[string]*startedTask // see session_results.go
-	deskLaunches   map[string]string       // command id -> Desk terminal
+	started        map[string]*startedTask      // see session_results.go
 	closed         []ClosedSession
+}
+
+func newSessionStore() sessionStore {
+	return sessionStore{all: map[string]*localSessionState{}, company: map[sessionCompanyKey]sessionCompanyBlock{}, launched: map[string]*launched{},
+		onboardMissing: map[string]map[string]map[string]bool{}, transcripts: map[string]*localTranscript{}, ended: map[string]endedLocalSession{}, started: map[string]*startedTask{}}
 }
 
 func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState, error) {
@@ -217,9 +236,6 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	default:
 		return SessionOpened{}, ErrSessionInput
 	}
-	if !deskAddress.MatchString(in.Terminal) {
-		in.Terminal = "" // only a hint
-	}
 	e.sessions.mu.Lock()
 	existing := e.sessions.all[in.ID]
 	e.sessions.mu.Unlock()
@@ -229,18 +245,16 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	if canonicalErr != nil {
 		return SessionOpened{}, ErrSessionInput
 	}
-	cwd := canonical
-	in.Cwd = cwd
+	in.Cwd = canonical
 	in.Label = strings.TrimSpace(in.Label)
-	birthCtx, birthCancel := context.WithTimeout(ctx, time.Second)
-	birth, birthErr := e.sessionProcessBirth(birthCtx, in.PID)
+	process, birthErr := e.process(ctx, in.PID)
+	birth := process.birth
 	if birthErr != nil {
 		birth = time.Time{}
 	}
-	birthCancel()
-	account, company, project, snapshot := e.sessionRouting(cwd)
+	account, company, project, snapshot := e.sessionRouting(in.Cwd)
 	if in.Label == "" {
-		in.Label = defaultSessionLabel(in.Harness, project, cwd)
+		in.Label = defaultSessionLabel(in.Harness, project, in.Cwd)
 	}
 	credentials := make(map[string]sessionCredential, len(snapshot))
 	for _, m := range snapshot {
@@ -255,9 +269,9 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	if inherited {
 		in.Command, in.Origin = "", ""
 	}
-	s := &localSessionState{credentials: credentials, birth: birth, opening: e.opt.Now(), account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{})}
-	s.space = e.sessionSpaceFor(in.Space, account, company)
-	s.idleSince = s.opening
+	now := e.opt.Now()
+	s := &localSessionState{credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
+		label: in.Label, lastSeen: now, idleSince: now, space: e.sessionSpaceFor(in.Space, account, company)}
 	if in.Command != "" && !birth.IsZero() {
 		if owner, ok := e.opt.Launcher.(launchOwner); ok {
 			s.background = e.ownsProcess(ctx, owner, in.PID, birth)
@@ -277,16 +291,13 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		e.sessions.mu.Unlock()
 		return SessionOpened{}, ErrSessionCapacity
 	}
-	if e.sessions.all == nil {
-		e.sessions.all = make(map[string]*localSessionState)
-	}
 	if err := e.loadLocalInbox(s, birthErr); err != nil {
 		e.sessions.mu.Unlock()
 		return SessionOpened{}, err
 	}
 	e.sessions.all[in.ID] = s
-	if address := e.sessions.deskLaunches[in.Command]; address != "" && in.Command != "" {
-		s.terminal, s.background = address, false
+	if l := e.sessions.launched[in.Command]; l != nil && l.terminal != "" {
+		s.terminal, s.background = l.terminal, false
 	}
 	e.sessions.mu.Unlock()
 
@@ -295,28 +306,15 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	defer cancel()
 	defer close(s.ready)
 
-	s.git = readSessionGit(ctx, cwd)
-	s.view = LocalSession{ID: in.ID, Harness: in.Harness, Label: in.Label, Cwd: cwd, Project: s.project, Branch: s.git.branch, State: "idle", LastSeen: e.opt.Now().UTC()}
-	s.opened = SessionOpened{ID: in.ID, Company: s.company, Project: s.project}
-	if in.Space != "" {
-		s.opened.Space = &SessionSpace{}
-	}
-	s.opened.Context.Static = e.buildStaticContext(ctx, s, snapshot)
-	s.handoff = e.takeSessionLaunch(s)
-	if s.handoff == "" && in.Command != "" {
-		s.handoff = "Open command " + in.Command
-		if in.Origin != "" {
-			s.handoff += " from session " + in.Origin
-		}
-	}
+	s.git = readSessionGit(ctx, in.Cwd)
+	s.static = e.buildStaticContext(ctx, s, snapshot)
 	// The opener's title names the session before its first hello.
 	e.sessions.mu.Lock()
-	e.refreshLineageLocked(s)
-	e.takeTaskLocked(s)
+	s.branch = s.git.branch
+	e.takeLaunchedLocked(s)
 	e.bindTasksLocked(s)
 	e.sessions.mu.Unlock()
 	e.refreshSessionHubs(ctx, s, false)
-	s.syncOpenedSpace()
 	if s.terminal == "" {
 		// Not tracked in e.bg: it only reads the Desk, host records and the
 		// process table, and must not hold up a daemon shutdown.
@@ -334,16 +332,26 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 			}
 		}()
 	}
-	return s.opened, nil
+	return s.opened(), nil
 }
 
-// syncOpenedSpace mirrors the current Space state into the open response.
-// The caller holds s.op.
-func (s *localSessionState) syncOpenedSpace() {
-	if s.opened.Space != nil {
+// opened is the answer to an open as the session is now. The caller holds s.op.
+func (s *localSessionState) opened() SessionOpened {
+	out := SessionOpened{ID: s.in.ID, Company: s.company, Project: s.project, Hub: s.hubState()}
+	out.Context.Static = s.static
+	if s.in.Space != "" {
 		space := s.space
-		s.opened.Space = &space
+		out.Space = &space
 	}
+	return out
+}
+
+// hubState is the session on its own company's server. The caller holds s.op.
+func (s *localSessionState) hubState() SessionHubState {
+	if reg := s.hubs[s.company]; reg.state.State != "" {
+		return reg.state
+	}
+	return SessionHubState{State: "local_only"}
 }
 
 func awaitOpen(ctx context.Context, s *localSessionState) (SessionOpened, error) {
@@ -351,7 +359,7 @@ func awaitOpen(ctx context.Context, s *localSessionState) (SessionOpened, error)
 	case <-s.ready:
 		s.op.Lock()
 		defer s.op.Unlock()
-		return s.opened, nil
+		return s.opened(), nil
 	case <-ctx.Done():
 		return SessionOpened{}, ctx.Err()
 	}
@@ -384,7 +392,7 @@ func (e *Engine) SessionIdentity(ctx context.Context, id string) (SessionIdentit
 	for slug, registration := range s.hubs {
 		states[slug] = registration.state
 	}
-	return SessionIdentity{Hub: s.opened.Hub, Hubs: states, ID: s.in.ID, Company: s.company, Project: s.project, Space: s.space}, nil
+	return SessionIdentity{Hub: s.hubState(), Hubs: states, ID: s.in.ID, Company: s.company, Project: s.project, Space: s.space}, nil
 }
 
 func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeartbeat) error {
@@ -407,29 +415,21 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 		return ErrSessionNotFound
 	}
 	s.git = git
-	s.view.Branch = git.branch
-	s.view.LastSeen = e.opt.Now().UTC()
-	// A personal session that starts or ends a turn is reported now, not at
-	// the next periodic report: MCP Events wake subscribers on turn ends.
+	s.branch, s.note, s.lastSeen = git.branch, h.Note, e.opt.Now()
 	busy := *h.Busy
 	if busy {
-		if !s.view.Busy || s.settling {
+		if !s.busy || s.settling {
 			s.textSince = false
 			e.resumeTasksLocked(s.in.ID)
 		}
 		s.settling = false
-	} else if s.view.Busy && (s.settling || e.waitForText(s)) {
+	} else if s.busy && (s.settling || e.waitForText(s)) {
 		busy = true
 	}
-	personalTurn := s.company == "" && s.view.Busy != busy
-	s.view.Busy = busy
-	s.view.State = "idle"
-	if s.view.Busy {
-		s.view.State = "busy"
-	}
-	s.view.Note = h.Note
-	e.noteBusyLocked(s, s.view.Busy)
-	e.refreshLineageLocked(s)
+	// A personal session that starts or ends a turn is reported now, not at
+	// the next periodic report: MCP Events wake subscribers on turn ends.
+	personalTurn := s.company == "" && s.busy != busy
+	e.noteBusyLocked(s, busy)
 	if h.LastInput != nil {
 		s.lastInput = h.LastInput
 	}
@@ -438,7 +438,6 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 		e.personalChanged()
 	}
 	e.refreshSessionHubs(ctx, s, false)
-	s.syncOpenedSpace()
 	return nil
 }
 
@@ -466,9 +465,7 @@ func (e *Engine) waitForText(s *localSessionState) bool {
 // finishTurn shows the end of a turn waitForText held. Store lock held.
 func (e *Engine) finishTurn(s *localSessionState) {
 	s.settling = false
-	s.view.Busy, s.view.State = false, "idle"
 	e.noteBusyLocked(s, false)
-	e.refreshLineageLocked(s)
 	if s.company == "" {
 		e.personalChanged()
 		return
@@ -520,7 +517,7 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 		e.logf("mm: local inbox cleanup: %v", err)
 	}
 	e.recordEndedLocked(s)
-	e.logf("mm: session %s ended (%s)", s.in.ID, s.view.Label)
+	e.logf("mm: session %s ended (%s)", s.in.ID, s.label)
 	if s.company == "" {
 		defer e.personalChanged()
 	}
@@ -536,12 +533,21 @@ func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
 	e.sessions.mu.Unlock()
 }
 
-func (e *Engine) sessionProcessBirth(ctx context.Context, pid int) (time.Time, error) {
-	if e.opt.SessionProcessBirth != nil {
-		return e.opt.SessionProcessBirth(ctx, pid)
+// process reads one process of the system, or what a test says of it.
+func (e *Engine) process(ctx context.Context, pid int) (p processInfo, err error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	birth, parent := e.opt.SessionProcessBirth, e.opt.ProcessParent
+	if birth == nil || parent == nil {
+		p, err = lookupProcess(ctx, pid)
 	}
-	p, err := lookupProcess(ctx, pid)
-	return p.birth, err
+	if birth != nil {
+		p.birth, err = birth(ctx, pid)
+	}
+	if parent != nil {
+		p.parent = parent(pid)
+	}
+	return p, err
 }
 
 // op is held by the caller so no open can race account or device replacement.
@@ -588,16 +594,14 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 			}()
 		}
 		type processCheck struct {
-			birth time.Time
-			err   error
+			processInfo
+			err error
 		}
 		checked := map[int]processCheck{}
 		for _, s := range e.readySessions() {
 			result, found := checked[s.in.PID]
 			if !found {
-				check, cancel := context.WithTimeout(ctx, time.Second)
-				result.birth, result.err = e.sessionProcessBirth(check, s.in.PID)
-				cancel()
+				result.processInfo, result.err = e.process(ctx, s.in.PID)
 				checked[s.in.PID] = result
 			}
 			birth := s.knownBirth()
@@ -614,32 +618,28 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 func (e *Engine) readySessions() []*localSessionState {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
+	return e.readyLocked()
+}
+
+// readyLocked are the sessions whose opening finished, by id. Store lock held.
+func (e *Engine) readyLocked() []*localSessionState {
 	out := make([]*localSessionState, 0, len(e.sessions.all))
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
+	for _, id := range sortedKeys(e.sessions.all) {
+		if s := e.sessions.all[id]; s.isReady() {
 			out = append(out, s)
-		default:
 		}
 	}
 	return out
 }
 
-// localSessionsFor lists the sessions; with a viewer, those of another
-// account are marked OtherAccount.
 func (e *Engine) localSessionsFor(viewer *localSessionState) []LocalSession {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	out := make([]LocalSession, 0, len(e.sessions.all))
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
-			e.refreshLineageLocked(s)
-			view := s.view
-			view.OtherAccount = viewer != nil && !sameOwner(viewer, s)
-			out = append(out, view)
-		default:
-		}
+	out := []LocalSession{}
+	for _, s := range e.readyLocked() {
+		view := e.viewLocked(s)
+		view.OtherAccount = viewer != nil && !sameOwner(viewer, s)
+		out = append(out, view)
 	}
 	return sortChildrenAfterParents(out)
 }
@@ -741,16 +741,10 @@ func (s *localSessionState) recordHello(slug string, err error) {
 		reg.state = SessionHubState{State: "mirrored"}
 	}
 	s.hubs[slug] = reg
-	if slug == s.company {
-		s.opened.Hub = reg.state
-	}
 }
 
 // The caller holds s.op while snapshotting registrations and sending presence.
 func (e *Engine) refreshSessionHubs(ctx context.Context, s *localSessionState, bye bool) {
-	if !bye && s.opened.Hub.State == "" {
-		s.opened.Hub = SessionHubState{State: "local_only"}
-	}
 	if s.selfPresence() {
 		return
 	}
@@ -811,13 +805,10 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 		if slug == s.company && s.project != "" {
 			args["project_id"] = s.project
 		}
-		// The view's label: a title the opener gave replaces the default one.
+		// Not in.Label: a title the opener gave replaces the default one.
 		e.sessions.mu.Lock()
-		label, busy, note := s.view.Label, s.view.Busy, s.view.Note
+		label, busy, note := s.label, s.busy, s.note
 		e.sessions.mu.Unlock()
-		if label == "" {
-			label = s.in.Label
-		}
 		if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
 			label = fmt.Sprintf("%s session", s.in.Harness)
 		}

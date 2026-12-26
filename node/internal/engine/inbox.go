@@ -584,7 +584,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 		} else {
 			cmd.Task = ""
 		}
-		e.rememberSessionLaunch(r.account, r.slug, cmd.ID, open, deadline)
+		e.rememberHandoff(r.account, r.slug, cmd.ID, open, deadline)
 		// The frozen App sees only its original open args. mm consumes the
 		// project/worktree fields and passes the origin via env.
 		var fields map[string]json.RawMessage

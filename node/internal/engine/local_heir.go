@@ -36,9 +36,6 @@ type endedLocalSession struct {
 // recordEndedLocked remembers where a closing session worked. Caller holds
 // e.sessions.mu.
 func (e *Engine) recordEndedLocked(s *localSessionState) {
-	if e.sessions.ended == nil {
-		e.sessions.ended = map[string]endedLocalSession{}
-	}
 	if len(e.sessions.ended) >= maxEndedLocal {
 		oldest, at := "", time.Time{}
 		for id, ended := range e.sessions.ended {
@@ -48,9 +45,9 @@ func (e *Engine) recordEndedLocked(s *localSessionState) {
 		}
 		delete(e.sessions.ended, oldest)
 	}
-	ended := endedLocalSession{account: s.account, company: s.company, project: s.project, cwd: s.view.Cwd, at: e.opt.Now()}
+	ended := endedLocalSession{account: s.account, company: s.company, project: s.project, cwd: s.in.Cwd, at: e.opt.Now()}
 	if s.company == "" {
-		ended.personal, ended.harness, ended.label, ended.opened = true, s.in.Harness, s.view.Label, s.opening
+		ended.personal, ended.harness, ended.label, ended.opened = true, s.in.Harness, s.label, s.opening
 		ended.turns = e.sessionTurnsLocked(s)
 	}
 	e.sessions.ended[s.in.ID] = ended
@@ -70,16 +67,11 @@ func (e *Engine) localHeir(id string, from *localSessionState) (*localSessionSta
 		return nil, ErrNotYourSession
 	}
 	var best *localSessionState
-	for sid, s := range e.sessions.all {
-		if sid == from.in.ID || sid == id || s.account != ended.account || s.company != ended.company {
+	for _, s := range e.readyLocked() {
+		if s == from || s.in.ID == id || s.account != ended.account || s.company != ended.company {
 			continue
 		}
-		select {
-		case <-s.ready:
-		default:
-			continue
-		}
-		if ended.project != "" && s.project != ended.project || ended.project == "" && (s.project != "" || s.view.Cwd != ended.cwd) {
+		if ended.project != "" && s.project != ended.project || ended.project == "" && (s.project != "" || s.in.Cwd != ended.cwd) {
 			continue
 		}
 		if best == nil || inputAfter(s, best) {

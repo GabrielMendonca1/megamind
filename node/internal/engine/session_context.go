@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -70,14 +71,7 @@ func (e *Engine) sessionRouting(cwd string) (account, company, project string, s
 	}
 	return
 }
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
+func sortedKeys[V any](m map[string]V) []string { return slices.Sorted(maps.Keys(m)) }
 
 func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, slug string) sessionCompanyBlock {
 	lease, err := e.OpenHubProxy(ctx, s.account, slug)
@@ -108,9 +102,6 @@ func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, 
 	if opsErr == nil || remote.HTTPStatus(opsErr) == 404 || remote.HTTPStatus(opsErr) == 501 || remote.Denied(opsErr) {
 		block.ops = ops
 	}
-	if e.sessions.company == nil {
-		e.sessions.company = map[sessionCompanyKey]sessionCompanyBlock{}
-	}
 	e.sessions.company[key] = block
 	return block
 }
@@ -119,9 +110,6 @@ func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, 
 func (e *Engine) rememberOnboardMissing(account string, companies []OnboardCompany) {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if e.sessions.onboardMissing == nil {
-		e.sessions.onboardMissing = make(map[string]map[string]map[string]bool)
-	}
 	if e.sessions.onboardMissing[account] == nil {
 		e.sessions.onboardMissing[account] = make(map[string]map[string]bool)
 	}
@@ -228,7 +216,7 @@ func (e *Engine) SessionStatic(ctx context.Context, id string) (ContextText, err
 	if err != nil {
 		return ContextText{}, err
 	}
-	return s.opened.Context.Static, nil
+	return s.static, nil
 }
 
 type sessionGit struct {
@@ -329,21 +317,15 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 		return ContextText{}, false, ErrSessionNotFound
 	}
 	// Keep git state for local listings and collision matching (mirror uses its own refresh).
-	s.view.Branch = git.branch
+	s.branch = git.branch
 	localIDs := map[string]bool{}
-	for _, sid := range sortedKeys(e.sessions.all) {
-		other := e.sessions.all[sid]
-		select {
-		case <-other.ready:
-		default:
-			continue
-		}
-		localIDs[sid] = true
-		if sid == id {
+	for _, other := range e.readyLocked() {
+		localIDs[other.in.ID] = true
+		if other == s {
 			continue
 		}
 		if samePath(git.common, other.git.common) || samePath(git.root, other.git.root) || samePath(s.in.Cwd, other.in.Cwd) {
-			alerts = append(alerts, collision(other.view.Label, other.view.Note, other.view.Branch, other.view.Busy))
+			alerts = append(alerts, collision(other.label, other.note, other.branch, other.busy))
 		}
 	}
 	for _, item := range s.inbox {
@@ -520,41 +502,3 @@ func objects(value any) []map[string]any {
 	return out
 }
 func stringField(m map[string]any, key string) string { s, _ := m[key].(string); return s }
-
-type sessionLaunch struct {
-	account, company, cwd, origin, text string
-	until                               time.Time
-}
-
-func (e *Engine) rememberSessionLaunch(account, company, id string, open OpenArgs, until time.Time) {
-	if open.OriginSession == "" {
-		return
-	}
-	text := strings.TrimSpace(open.Title + "\n" + open.Skill + "\n" + open.Prompt)
-	if text == "" || localSecret(text) {
-		return
-	}
-	e.sessions.mu.Lock()
-	defer e.sessions.mu.Unlock()
-	if e.sessions.launches == nil {
-		e.sessions.launches = make(map[string]sessionLaunch)
-	}
-	for k, l := range e.sessions.launches {
-		if !l.until.After(e.opt.Now()) {
-			delete(e.sessions.launches, k)
-		}
-	}
-	if len(e.sessions.launches) < 256 {
-		e.sessions.launches[id] = sessionLaunch{account, company, open.Cwd, open.OriginSession, oneLine(text, 190), until}
-	}
-}
-func (e *Engine) takeSessionLaunch(s *localSessionState) string {
-	e.sessions.mu.Lock()
-	defer e.sessions.mu.Unlock()
-	l, ok := e.sessions.launches[s.in.Command]
-	if !ok || !l.until.After(e.opt.Now()) || l.account != s.account || l.company != s.company || l.origin != s.in.Origin || !samePath(l.cwd, s.in.Cwd) {
-		return ""
-	}
-	delete(e.sessions.launches, s.in.Command)
-	return l.text
-}

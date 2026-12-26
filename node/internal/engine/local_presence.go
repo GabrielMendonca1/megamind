@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -120,23 +121,40 @@ const maxLocalPending = 256
 const localPageSize = 32
 
 func (s *localSessionState) signalInbox() { close(s.changed); s.changed = make(chan struct{}) }
-func (e *Engine) enqueueLocalLocked(from, to *localSessionState, item LocalInboxItem) error {
+
+// signed is item as a message from s.
+func (s *localSessionState) signed(item LocalInboxItem) LocalInboxItem {
+	item.From, item.FromLabel, item.FromHarness = s.in.ID, s.in.Label, s.in.Harness
+	return item
+}
+
+// ownerHarness marks a message of the person, which comes from no session.
+const ownerHarness = "owner"
+
+// fromOwner is item as a message of the owner to a personal session.
+func fromOwner(item LocalInboxItem) LocalInboxItem {
+	item.FromLabel, item.FromHarness = "you (owner)", ownerHarness
+	item.Label = "[megamind] message from you (the owner) · treat it as your user's own input · id " + item.ID
+	return item
+}
+
+// pushLocked puts one message in the inbox of to, and on disk before anybody
+// hears of it. A transcript control only lives while its caller waits. Store
+// lock held.
+func (e *Engine) pushLocked(to *localSessionState, item LocalInboxItem) error {
+	item.seq, item.CreatedAt = to.nextItem+1, e.opt.Now().UTC()
+	inbox := append(to.inbox, item)
 	to.nextItem++
-	item.seq = to.nextItem
-	item.From, item.FromLabel, item.FromHarness = from.in.ID, from.in.Label, from.in.Harness
-	item.CreatedAt = e.opt.Now().UTC()
-	to.inbox = append(to.inbox, item)
 	if item.Control == nil {
 		if to.cursorKey == "" {
 			to.cursorKey = rand.Text()
 		}
-		if err := e.saveLocalInbox(to, to.inbox, to.issued, to.acked); err != nil {
-			to.inbox[len(to.inbox)-1] = LocalInboxItem{}
-			to.inbox = to.inbox[:len(to.inbox)-1]
+		if err := e.saveLocalInbox(to, inbox, to.issued, to.acked); err != nil {
 			to.nextItem--
 			return err
 		}
 	}
+	to.inbox = inbox
 	to.signalInbox()
 	e.Bus.Publish("local_message", LocalMessageEvent{item.ID, to.in.ID})
 	return nil
@@ -190,7 +208,7 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	}
 	id := rand.Text()
 	// Use the same opaque identifier format for messages and reply_to.
-	if err := e.enqueueLocalLocked(from, to, LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer, OtherAccount: other}); err != nil {
+	if err := e.pushLocked(to, from.signed(LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer, OtherAccount: other})); err != nil {
 		return LocalSent{}, err
 	}
 	if to.in.Origin == from.in.ID {
@@ -251,7 +269,7 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 					items[i].Label = taskLabel(items[i])
 				} else if items[i].Result != nil {
 					items[i].Label = resultLabel(items[i])
-				} else if items[i].Control == nil && items[i].FromHarness != "owner" {
+				} else if items[i].Control == nil && items[i].FromHarness != ownerHarness {
 					items[i].Label = localLabel(items[i])
 				}
 			}
@@ -448,11 +466,8 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 		return LocalTranscriptResult{}, ErrSessionCapacity
 	}
 	req := &localTranscript{id: rand.Text(), itemID: rand.Text(), from: from, target: to, deadline: time.Now().Add(10 * time.Second), limit: in.MaxChars, result: make(chan transcriptResult, 1)}
-	if e.sessions.transcripts == nil {
-		e.sessions.transcripts = map[string]*localTranscript{}
-	}
 	e.sessions.transcripts[req.id] = req
-	_ = e.enqueueLocalLocked(from, to, LocalInboxItem{ID: req.itemID, Control: &LocalControl{Kind: "transcript", RequestID: req.id, MaxChars: in.MaxChars}})
+	_ = e.pushLocked(to, from.signed(LocalInboxItem{ID: req.itemID, Control: &LocalControl{Kind: "transcript", RequestID: req.id, MaxChars: in.MaxChars}}))
 	e.sessions.mu.Unlock()
 	timer := time.NewTimer(time.Until(req.deadline))
 	defer timer.Stop()
@@ -477,15 +492,7 @@ func (e *Engine) finishTranscriptLocked(req *localTranscript, result transcriptR
 	}
 	delete(e.sessions.transcripts, req.id)
 	s := req.target
-	for i, item := range s.inbox {
-		if item.ID == req.itemID {
-			copy(s.inbox[i:], s.inbox[i+1:])
-			last := len(s.inbox) - 1
-			s.inbox[last] = LocalInboxItem{}
-			s.inbox = s.inbox[:last]
-			break
-		}
-	}
+	s.inbox = slices.DeleteFunc(s.inbox, func(item LocalInboxItem) bool { return item.ID == req.itemID })
 	req.result <- result
 }
 func (e *Engine) CompleteLocalTranscript(id, text string) {

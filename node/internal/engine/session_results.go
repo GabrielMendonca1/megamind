@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -169,16 +171,24 @@ func (e *Engine) loadStartedTasks() {
 // The store lock is held in every function below named ...Locked.
 
 func (e *Engine) saveStartedLocked() {
-	list := make([]*startedTask, 0, len(e.sessions.started))
-	for _, t := range e.sessions.started {
-		list = append(list, t)
-	}
-	raw, err := json.Marshal(list)
+	raw, err := json.Marshal(slices.AppendSeq([]*startedTask{}, maps.Values(e.sessions.started)))
 	if err == nil {
 		err = fsx.WriteFile(e.startedTasksPath(), raw)
 	}
 	if err != nil {
 		e.logf("mm: started tasks: %v", err)
+	}
+}
+
+// changeTasksLocked runs change on every task and saves them when one said
+// that it changed.
+func (e *Engine) changeTasksLocked(change func(t *startedTask) bool) {
+	changed := false
+	for _, t := range e.sessions.started {
+		changed = change(t) || changed
+	}
+	if changed {
+		e.saveStartedLocked()
 	}
 }
 
@@ -193,9 +203,6 @@ func (e *Engine) addTask(t startedTask) error {
 	defer e.sessions.mu.Unlock()
 	if len(e.sessions.started) >= maxLocalSessions && !e.forgetTaskLocked() {
 		return ErrSessionCapacity
-	}
-	if e.sessions.started == nil {
-		e.sessions.started = map[string]*startedTask{}
 	}
 	t.State, t.Created = taskOpen, e.opt.Now()
 	e.sessions.started[t.ID] = &t
@@ -231,50 +238,43 @@ func (e *Engine) dropTask(id string) {
 // bindTasksLocked ties a session that registers to the task it was opened
 // for, or to the one it already had before a reload or a restart of mm.
 func (e *Engine) bindTasksLocked(s *localSessionState) {
-	changed := false
-	for _, t := range e.sessions.started {
+	e.changeTasksLocked(func(t *startedTask) bool {
 		if t.final() || t.Account != s.account {
-			continue
+			return false
 		}
 		if t.Child == "" && t.Command == s.in.Command && (t.Company != "" || t.Origin == s.in.Origin) {
 			t.Child, t.State = s.in.ID, taskInProgress
 		} else if t.Child != s.in.ID {
-			continue
+			return false
 		}
-		t.Gone, t.GoneAt, t.Label = "", time.Time{}, s.view.Label
-		changed = true
-	}
-	if changed {
-		e.saveStartedLocked()
-	}
+		t.Gone, t.GoneAt, t.Label = "", time.Time{}, s.label
+		return true
+	})
 }
 
 // resumeTasksLocked: the child works again, so what it said when it last
 // stopped is not its answer any more.
 func (e *Engine) resumeTasksLocked(child string) {
-	changed := false
-	for _, t := range e.sessions.started {
-		if t.Child == child && t.stopped() {
-			t.EndedBy, t.Interrupted, t.Unsent, changed = "", false, false, true
-			if t.Company != "" {
-				t.tell() // wait_for there waits again
-			}
+	e.changeTasksLocked(func(t *startedTask) bool {
+		if t.Child != child || !t.stopped() {
+			return false
 		}
-	}
-	if changed {
-		e.saveStartedLocked()
-	}
+		t.EndedBy, t.Interrupted, t.Unsent = "", false, false
+		if t.Company != "" {
+			t.tell() // wait_for there waits again
+		}
+		return true
+	})
 }
 
 // loseTasksLocked: the child is no longer registered. sweepResults decides
 // after the grace period, because a reload opens the same session again.
 func (e *Engine) loseTasksLocked(s *localSessionState) {
-	changed := false
-	for _, t := range e.sessions.started {
+	e.changeTasksLocked(func(t *startedTask) bool {
 		if t.Child != s.in.ID || t.final() {
-			continue
+			return false
 		}
-		t.Gone, t.GoneAt, t.Label = s.gone, e.opt.Now(), s.view.Label
+		t.Gone, t.GoneAt, t.Label = s.gone, e.opt.Now(), s.label
 		if t.Gone == "" {
 			t.Gone = endedClosed
 		}
@@ -291,11 +291,8 @@ func (e *Engine) loseTasksLocked(s *localSessionState) {
 			// The opener did it and knows; a company's server decides that itself.
 			t.Unsent = t.Company != ""
 		}
-		changed = true
-	}
-	if changed {
-		e.saveStartedLocked()
-	}
+		return true
+	})
 }
 
 func (e *Engine) endTaskLocked(t *startedTask, state, by string) {
@@ -400,7 +397,7 @@ func (e *Engine) ReportResult(ctx context.Context, id string, in SessionResult) 
 		if text := resultText(in.Text); text != "" {
 			t.Text, t.Excerpt = text, false
 		}
-		t.Interrupted, t.Label = in.Outcome == "interrupted", s.view.Label
+		t.Interrupted, t.Label = in.Outcome == "interrupted", s.label
 		e.endTaskLocked(t, state, by)
 		e.answerOpenerLocked(t)
 	}
@@ -422,29 +419,20 @@ var ErrTaskEnded = errors.New("that task already ended")
 // unsent and the sweep tries again.
 func (e *Engine) answerOpenerLocked(t *startedTask) {
 	origin := e.sessions.all[t.Origin]
-	if !t.Unsent || origin == nil || origin.account != t.OriginAccount {
-		return
-	}
-	select {
-	case <-origin.ready:
-	default:
+	if !t.Unsent || origin == nil || origin.account != t.OriginAccount || !origin.isReady() {
 		return
 	}
 	// A newer message replaces an older one the opener has not been given.
-	for i, item := range origin.inbox {
-		if item.Result != nil && item.ReplyTo == t.ID && item.seq > origin.issued {
-			origin.inbox = append(origin.inbox[:i:i], origin.inbox[i+1:]...)
-			break
-		}
-	}
+	origin.inbox = slices.DeleteFunc(origin.inbox, func(item LocalInboxItem) bool {
+		return item.Result != nil && item.ReplyTo == t.ID && item.seq > origin.issued
+	})
 	if len(origin.inbox) >= maxLocalPending {
 		return
 	}
-	from := &localSessionState{in: SessionOpen{ID: t.Child, Label: t.Label, Harness: "pi"}}
 	view := t.TaskView
 	view.Text = "" // it is the body
-	item := LocalInboxItem{ID: rand.Text(), Body: t.Text, ReplyTo: t.ID, Result: &view, OtherAccount: t.Account != t.OriginAccount}
-	if err := e.enqueueLocalLocked(from, origin, item); err != nil {
+	item := LocalInboxItem{ID: rand.Text(), From: t.Child, FromLabel: t.Label, FromHarness: "pi", Body: t.Text, ReplyTo: t.ID, Result: &view, OtherAccount: t.Account != t.OriginAccount}
+	if err := e.pushLocked(origin, item); err != nil {
 		e.logf("mm: result of task %s: %v", t.ID, err)
 		return
 	}
@@ -461,46 +449,45 @@ func resultLabel(item LocalInboxItem) string {
 func (e *Engine) sweepResults() {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	now, changed := e.opt.Now(), false
-	for id, t := range e.sessions.started {
-		if t.final() {
+	now := e.opt.Now()
+	e.changeTasksLocked(func(t *startedTask) (changed bool) {
+		s := e.sessions.all[t.Child]
+		switch {
+		case t.final():
 			keep := taskKeepFinished
 			if t.Unsent {
 				keep = taskKeepUnread
 			}
 			if now.Sub(t.Finished) > keep {
-				delete(e.sessions.started, id)
-				changed = true
-				continue
+				delete(e.sessions.started, t.ID)
+				return true
 			}
-		} else if t.Child == "" {
-			if now.Sub(t.Created) > taskStartLimit && t.Company != "" {
-				delete(e.sessions.started, id) // its server says so by itself
-				changed = true
-				continue
+		case t.Child == "":
+			if now.Sub(t.Created) <= taskStartLimit {
+				break
 			}
-			if now.Sub(t.Created) > taskStartLimit {
-				e.endTaskLocked(t, taskFailed, endedNeverStarted)
-				changed = true
-			}
-		} else if t.Gone != "" {
-			if now.Sub(t.GoneAt) >= taskGoneGrace {
-				e.endTaskLocked(t, taskFailed, t.Gone)
-				changed = true
-			}
-		} else if s := e.sessions.all[t.Child]; s != nil && t.EndedBy == "" && !s.in.Results && !s.view.Busy && s.everBusy && !s.idleSince.IsZero() && now.Sub(s.idleSince) >= taskQuiet {
-			t.Text, t.Excerpt, t.Label = resultText(lastAnswer(s.transcript)), true, s.view.Label
-			e.endTaskLocked(t, taskInProgress, endedTurn)
 			changed = true
+			if t.Company != "" {
+				delete(e.sessions.started, t.ID) // its server says so by itself
+				return
+			}
+			e.endTaskLocked(t, taskFailed, endedNeverStarted)
+		case t.Gone != "":
+			if now.Sub(t.GoneAt) >= taskGoneGrace {
+				changed = true
+				e.endTaskLocked(t, taskFailed, t.Gone)
+			}
+		case s != nil && t.EndedBy == "" && !s.in.Results && !s.busy && s.everBusy && !s.idleSince.IsZero() && now.Sub(s.idleSince) >= taskQuiet:
+			changed = true
+			t.Text, t.Excerpt, t.Label = resultText(lastAnswer(s.transcript)), true, s.label
+			e.endTaskLocked(t, taskInProgress, endedTurn)
 		}
 		if t.Unsent {
 			e.answerOpenerLocked(t)
 			changed = changed || !t.Unsent
 		}
-	}
-	if changed {
-		e.saveStartedLocked()
-	}
+		return
+	})
 }
 
 // sendTaskResults tells the companies' servers what they do not know yet about

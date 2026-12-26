@@ -540,8 +540,8 @@ func (e *Engine) interruptClaude(ctx context.Context, id string) {
 		if term.State != "live" || term.Foreground == nil || term.Foreground.PID != s.in.PID || term.Status.App != "claude-code" || term.Status.State != "working" {
 			continue
 		}
-		birth, err := e.sessionProcessBirth(ctx, s.in.PID)
-		if err != nil || !birth.Equal(s.knownBirth()) {
+		p, err := e.process(ctx, s.in.PID)
+		if err != nil || !p.birth.Equal(s.knownBirth()) {
 			return
 		}
 		if err := desk.Interrupt(ctx, term.Address); err != nil {

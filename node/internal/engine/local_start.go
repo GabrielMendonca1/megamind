@@ -110,7 +110,7 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 			return LocalStarted{}, err
 		}
 	}
-	e.rememberSessionLaunch(account, company, id, OpenArgs{Cwd: cwd, Prompt: in.Prompt, Title: in.Title, OriginSession: in.From}, e.opt.Now().Add(10*time.Minute))
+	e.rememberHandoff(account, company, id, OpenArgs{Cwd: cwd, Prompt: in.Prompt, Title: in.Title, OriginSession: in.From}, e.opt.Now().Add(10*time.Minute))
 	started := e.opt.Now()
 	handle, err := e.launchAgent(ctx, Launch{CommandID: id, Cwd: cwd, ConfigPath: config, Company: company, Account: account, Operator: true, OriginSession: in.From, Input: in.Prompt, Title: in.Title, Task: task})
 	if err != nil {
@@ -145,12 +145,7 @@ func (e *Engine) launchedSession(id, cwd string, since time.Time) *LocalStartSes
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	var best *localSessionState
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
-		default:
-			continue
-		}
+	for _, s := range e.readyLocked() {
 		if s.in.Command == id {
 			best = s
 			break
@@ -162,7 +157,7 @@ func (e *Engine) launchedSession(id, cwd string, since time.Time) *LocalStartSes
 	if best == nil {
 		return nil
 	}
-	return &LocalStartSession{ID: best.in.ID, Label: best.view.Label, Cwd: best.in.Cwd}
+	return &LocalStartSession{ID: best.in.ID, Label: best.label, Cwd: best.in.Cwd}
 }
 
 // LocalStartError carries a stable code for the caller.

@@ -65,17 +65,15 @@ func (e *Engine) terminateSession(ctx context.Context, s *localSessionState) err
 		return ErrNotClosable
 	}
 	check := func() (bool, error) {
-		at, err := e.sessionProcessBirth(ctx, pid)
+		p, err := e.process(ctx, pid)
 		if errors.Is(err, os.ErrProcessDone) {
 			return true, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		if !at.Equal(birth) {
-			return true, nil // another process has the pid now: the session's is gone
-		}
-		return false, nil
+		// Another process may have the pid now: then the session's is gone.
+		return !p.birth.Equal(birth), nil
 	}
 	gone, err := check()
 	if err != nil {
@@ -109,7 +107,7 @@ func (e *Engine) terminateSession(ctx context.Context, s *localSessionState) err
 func (e *Engine) recordClosed(s *localSessionState, reason string) ClosedSession {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	closed := ClosedSession{ID: s.in.ID, Label: s.view.Label, Cwd: s.in.Cwd, Origin: s.view.Origin, Reason: reason, ClosedAt: e.opt.Now().UTC(), Resume: resumeArgv(s)}
+	closed := ClosedSession{ID: s.in.ID, Label: s.label, Cwd: s.in.Cwd, Origin: s.originSession(), Reason: reason, ClosedAt: e.opt.Now().UTC(), Resume: resumeArgv(s)}
 	e.sessions.closed = append([]ClosedSession{closed}, e.sessions.closed...)
 	if len(e.sessions.closed) > 32 {
 		e.sessions.closed = e.sessions.closed[:32]

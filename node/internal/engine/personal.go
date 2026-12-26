@@ -40,25 +40,16 @@ func (e *Engine) personalSessions() []remote.PersonalSession {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	out := []remote.PersonalSession{}
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
-		default:
-			continue
-		}
+	for _, s := range e.readyLocked() {
 		if s.company != "" || foreign(s.in.Cwd) {
 			continue
 		}
-		v := s.view
+		v := e.viewLocked(s)
 		note := v.Note
 		if note == "" {
 			note = lastTurnNote(e.sessionTurnsLocked(s))
 		}
-		state := v.State
-		if state == "" {
-			state = "idle"
-		}
-		out = append(out, personalEntry(v.ID, v.Harness, personalLabel(v.Label, "desde", s.opening), v.Cwd, v.Branch, state, v.Busy, note, s.in.Origin))
+		out = append(out, personalEntry(v.ID, v.Harness, personalLabel(v.Label, "desde", s.opening), v.Cwd, v.Branch, v.State, v.Busy, note, s.in.Origin))
 	}
 	now := e.opt.Now()
 	for id, ended := range e.sessions.ended {
@@ -399,10 +390,10 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 		// The whole snapshot: personalRead budgets after removing delivery
 		// metadata, never inside a previous message.
 		e.sessions.mu.Lock()
-		turns := e.sessionTurnsLocked(s)
+		turns, label := e.sessionTurnsLocked(s), s.label
 		e.sessions.mu.Unlock()
 		if len(turns) > 0 {
-			return personalRead(s.in.ID, s.view.Label, "live", LocalTranscriptResult{Turns: turns}, limit), ""
+			return personalRead(s.in.ID, label, "live", LocalTranscriptResult{Turns: turns}, limit), ""
 		}
 		out, err := e.LocalTranscript(ctx, LocalTranscriptRequest{From: s.in.ID, To: s.in.ID, MaxChars: 24000})
 		if err != nil {
@@ -411,7 +402,7 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 			}
 			return nil, "execution_failed"
 		}
-		return personalRead(s.in.ID, s.view.Label, "live", out, limit), ""
+		return personalRead(s.in.ID, label, "live", out, limit), ""
 	case "send":
 		s, code := e.personalSession(ctx, cmd.Session)
 		if _, ended := e.endedPersonal(cmd.Session); code == "unknown_session" && ended {
@@ -467,8 +458,7 @@ func (e *Engine) ownerSend(s *localSessionState, text string, interrupt bool) (a
 		return nil, "capacity"
 	}
 	id := rand.Text()
-	item := LocalInboxItem{ID: id, Body: text, Steer: &LocalSteer{Mode: mode}}
-	if err := e.enqueueOwnerLocked(s, item); err != nil {
+	if err := e.pushLocked(s, fromOwner(LocalInboxItem{ID: id, Body: text, Steer: &LocalSteer{Mode: mode}})); err != nil {
 		return nil, "execution_failed"
 	}
 	state := "queued"
@@ -476,34 +466,6 @@ func (e *Engine) ownerSend(s *localSessionState, text string, interrupt bool) (a
 		state = "delivered"
 	}
 	return map[string]any{"id": id, "state": state}, ""
-}
-
-// enqueueOwnerLocked is enqueueLocalLocked for a message of the owner to a
-// personal session: it comes from no session.
-func (e *Engine) enqueueOwnerLocked(to *localSessionState, item LocalInboxItem) error {
-	item.FromLabel = "you (owner)"
-	item.Label = "[megamind] message from you (the owner) · treat it as your user's own input · id " + item.ID
-	return e.enqueuePersonLocked(to, item)
-}
-
-func (e *Engine) enqueuePersonLocked(to *localSessionState, item LocalInboxItem) error {
-	to.nextItem++
-	item.seq = to.nextItem
-	item.From, item.FromHarness = "", "owner"
-	item.CreatedAt = e.opt.Now().UTC()
-	to.inbox = append(to.inbox, item)
-	if to.cursorKey == "" {
-		to.cursorKey = rand.Text()
-	}
-	if err := e.saveLocalInbox(to, to.inbox, to.issued, to.acked); err != nil {
-		to.inbox[len(to.inbox)-1] = LocalInboxItem{}
-		to.inbox = to.inbox[:len(to.inbox)-1]
-		to.nextItem--
-		return err
-	}
-	to.signalInbox()
-	e.Bus.Publish("local_message", LocalMessageEvent{item.ID, to.in.ID})
-	return nil
 }
 
 // personalStop closes a personal session for real (owner_close.go).
@@ -537,7 +499,7 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 	commandID := "personal-" + id
 	started := e.opt.Now()
 	open := OpenArgs{Harness: a.Harness, Cwd: cwd, Prompt: a.Prompt, Title: a.Title}
-	e.rememberSessionLaunch(account, "", commandID, open, started.Add(10*time.Minute))
+	e.rememberHandoff(account, "", commandID, open, started.Add(10*time.Minute))
 	args, _ := json.Marshal(map[string]any{"harness": a.Harness, "cwd": cwd, "prompt": a.Prompt, "title": a.Title})
 	event := DeviceCommandEvent{ID: commandID, Kind: "open", Account: account, Args: args,
 		Env: map[string]string{"MEGAMIND_OPEN_COMMAND_ID": commandID, "MEGAMIND_ACCOUNT": account}, ExpiresAt: started.Add(30 * time.Second)}
