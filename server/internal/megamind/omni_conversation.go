@@ -80,7 +80,9 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 	if unknown != nil {
 		return nil, unknown
 	}
-	if in.ask && target.kind == "person" {
+	// Files go only to a session of the owner: omniOperatorSend refuses the rest.
+	self, attach := omniOperatorSendKind(s, a)
+	if in.ask && target.kind == "person" && !attach {
 		if f := omniSecretScan([]any{in.title, in.body}, nil); f != nil {
 			return nil, f
 		}
@@ -94,7 +96,6 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 		item["delivery"], item["replayed"], item["kind"] = itemDelivery(s.app, r, time.Now()), replayed, "request"
 		return item, nil
 	}
-	self, attach := omniOperatorSendKind(s, a)
 	if speak, _ := omniOperatorGranted(s, "speak"); attach || self && speak {
 		return omniOperatorSend(s, in, a, target, self, attach, speak)
 	}

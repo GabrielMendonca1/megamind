@@ -620,6 +620,20 @@ func TestPortedDuetAttachments(t *testing.T) {
 	require.Equal(t, len(data), downloaded.Body.Len())
 	require.Equal(t, 403, a.request("GET", path, other, nil).Code)
 	require.Equal(t, "oauth", pageItems(a.inbox(t, pi, sessionOne))[0]["from_via"])
+	// Another person cannot get the file, so an ask with one is refused: it must
+	// not arrive without it.
+	for _, call := range []map[string]any{
+		{"to": "@other", "project": "home", "body": "See the file", "ask": true, "attachment_ids": []any{completed["attachment_id"]}},
+		{"to": "@other", "project": "home", "body": "See the file", "attachment_ids": []any{completed["attachment_id"]}},
+	} {
+		call["session_id"] = sessionTwo
+		require.Equal(t, "forbidden", a.toolError(t, duet, "send_message", call))
+	}
+	require.Equal(t, "forbidden", a.toolError(t, duet, "send", map[string]any{"session_id": sessionTwo, "to": "@other", "project_id": "home", "body": "See the file", "request_id": requestIDTwo,
+		"ask": map[string]any{"title": "Look"}, "attachments": []any{map[string]any{"name": "a.txt", "mime": "text/plain", "data_base64": b64([]byte("a"))}}}))
+	asks, err := a.app.FindRecordsByFilter("items", "kind = 'ask'", "", 0, 0)
+	require.NoError(t, err)
+	require.Empty(t, asks)
 	require.Equal(t, "forbidden", a.toolError(t, plain, "attachment_upload", upload))
 	require.Equal(t, "forbidden", a.sendError(t, plain, coreSessionMate, map[string]any{"to": sessionOne, "body": "x", "attachment_ids": []any{completed["attachment_id"]}, "request_id": requestIDTwo}))
 }
