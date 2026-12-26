@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -253,6 +254,9 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 			return nil, &TeamError{"copy_failed", "Megamind could not take your commit: " + err.Error()}
 		}
 		in.Commit, in.Branch = commit, r.branch()
+		if id := actUnseenCommit(ctx, r.Folder, act, commit); id != "" {
+			return nil, &TeamError{"commit_not_shown", "The command names " + id + ", which is not part of your commit, so the person would not see its changes. Merge that commit into your copy, check the result and ask again. In the command, use HEAD or the name of your branch."}
+		}
 		base := "HEAD"
 		if _, err := gitInProject(ctx, r.Folder, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"); err == nil {
 			base = "refs/remotes/origin/HEAD"
@@ -324,6 +328,35 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 		return nil, &TeamError{"hub_unavailable", "The server cannot be reached now. Try again in a minute."}
 	}
 	return out, nil
+}
+
+var actCommitWord = regexp.MustCompile(`\bg?([0-9a-fA-F]{4,64})\b([:^~]?)`) // also as git describe writes it
+
+// actUnseenCommit is the first commit the command names by its id that is not in
+// the history of the one the person is shown.
+func actUnseenCommit(ctx context.Context, folder, command, commit string) string {
+	for _, m := range actCommitWord.FindAllStringSubmatch(command, -1) {
+		word := m[1]
+		// A short number or word (a port, a year, "face") is an id only where Git reads one.
+		if mixed := strings.ContainsAny(word, "0123456789") && strings.ContainsAny(strings.ToLower(word), "abcdef"); len(word) < 7 && !mixed && m[2] == "" {
+			continue
+		}
+		ids, _ := gitInProject(ctx, folder, "rev-parse", "--disambiguate="+word)
+		var commits []string
+		for id := range strings.Lines(string(ids)) {
+			id = strings.TrimSpace(id)
+			if _, err := gitInProject(ctx, folder, "rev-parse", "--verify", "--quiet", id+"^{commit}"); err == nil {
+				commits = append(commits, id)
+			}
+		}
+		if len(commits) != 1 {
+			continue // not a commit, or Git refuses it as ambiguous
+		}
+		if _, err := gitInProject(ctx, folder, "merge-base", "--is-ancestor", commits[0], commit); err != nil {
+			return word
+		}
+	}
+	return ""
 }
 
 func omniCode(code string) string {

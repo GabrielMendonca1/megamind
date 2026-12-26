@@ -296,12 +296,28 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	}
 	about := fmt.Sprintf("From %s: %s\n\n%s", from, task.GetString("title"), task.GetString("body"))
 	about = omniV8Trunc(about, min(6000, room/2))
-	soFar, err := teamSoFar(app, task)
+	soFar, said, err := teamSoFar(app, task)
 	if err != nil {
 		return "", err
 	}
-	// The newest is at the end: the cut takes the oldest.
+	// The newest is at the end: the cut takes the oldest, but never what others wrote last.
 	thread := func() string {
+		if len(soFar) > room-b.Len() && len(said) > 0 {
+			left, kept := min(2000, room/4), []string{}
+			for _, s := range slices.Backward(said) {
+				if len(s) > left && left < 200 {
+					break
+				}
+				soFar = strings.Replace(soFar, s+"\n\n", "", 1)
+				if len(s) > left { // a long one says what it wants first or last
+					s = strings.ToValidUTF8(s[:left/2], "") + "\n[... read_board with post " + task.Id + "]\n" + strings.ToValidUTF8(s[len(s)-left/2:], "")
+				}
+				kept = append(kept, s)
+				left -= len(s)
+			}
+			slices.Reverse(kept)
+			section("written_in_the_thread", "What others wrote in the thread of this task last. It is part of the task.\n\n"+strings.Join(kept, "\n\n"))
+		}
 		if room := max(room-b.Len(), 500); len(soFar) > room {
 			start := len(soFar) - room
 			for !utf8.RuneStart(soFar[start]) {
@@ -381,8 +397,9 @@ func teamsBrief(app core.App, except string, sight teamSight) (out []string, err
 	return out, err
 }
 
-// teamSoFar is what happened to a task since it was given.
-func teamSoFar(app core.App, task *core.Record) (string, error) {
+// teamSoFar is what happened to a task since it was given, and of that what
+// others wrote in its thread.
+func teamSoFar(app core.App, task *core.Record) (soFar string, said []string, err error) {
 	type entry struct {
 		at   time.Time
 		text string
@@ -390,16 +407,22 @@ func teamSoFar(app core.App, task *core.Record) (string, error) {
 	var entries []entry
 	notes, err := app.FindRecordsByFilter(omniItems, "reply_to = {:id} && place = 'board' && kind = 'note'", "created", 0, 0, dbx.Params{"id": task.Id})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	v := newBoardView(app, "")
 	for _, n := range notes {
 		by := v.by(n)
-		entries = append(entries, entry{n.GetDateTime("created").Time(), fmt.Sprintf("%v wrote: %s", by["name"], n.GetString("body"))})
+		text := fmt.Sprintf("%v wrote: %s", by["name"], n.GetString("body"))
+		entries = append(entries, entry{n.GetDateTime("created").Time(), text})
+		if run, err := teamRunOf(app, n.GetString("from_session")); err != nil {
+			return "", nil, err
+		} else if by["id"] != "" && (run == nil || teamOf(run) != teamOf(task)) {
+			said = append(said, text)
+		}
 	}
 	children, err := teamChildren(app, task.Id, false)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	for _, c := range children {
 		what := "the approval"
@@ -426,7 +449,7 @@ func teamSoFar(app core.App, task *core.Record) (string, error) {
 	if last := itemDataString(task, "last"); last != "" {
 		fmt.Fprintf(&out, "Your last session did not finish this. Your copy of the project is as it left it. %s\n", last)
 	}
-	return out.String(), nil
+	return out.String(), said, nil
 }
 
 // teamState is the state of something a team asked for, in words.
