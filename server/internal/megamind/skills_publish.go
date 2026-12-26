@@ -4,10 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -63,7 +65,7 @@ func (c *Company) PublishSkill(name string, files map[string][]byte) error {
 		return err
 	}
 	defer catalog.Close()
-	for file, data := range files {
+	for _, file := range slices.Sorted(maps.Keys(files)) { // a file comes before what is under it
 		if !fs.ValidPath(file) || strings.Contains(file, `\`) || hiddenPath(file) {
 			return &SkillRefused{"invalid_skill", fmt.Sprintf("%q cannot be a file of a skill.", file)}
 		}
@@ -71,7 +73,7 @@ func (c *Company) PublishSkill(name string, files map[string][]byte) error {
 		if err := catalog.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 			return &SkillRefused{"invalid_skill", fmt.Sprintf("%q is a file and a folder.", file)}
 		}
-		if err := catalog.WriteFile(full, data, 0o600); err != nil {
+		if err := catalog.WriteFile(full, files[file], 0o600); err != nil {
 			return err
 		}
 	}
