@@ -307,7 +307,7 @@ func teamsSchedule(tx core.App, now time.Time) error {
 }
 
 func teamFire(tx core.App, t *team, at, now time.Time) error {
-	if _, err := tx.DB().NewQuery("UPDATE teams SET fired_at = {:now} WHERE name = {:n}").Bind(dbx.Params{"now": omniDate(now), "n": t.Name}).Execute(); err != nil {
+	if _, err := tx.DB().NewQuery("UPDATE teams SET fired_at = {:at} WHERE name = {:n}").Bind(dbx.Params{"at": omniDate(at), "n": t.Name}).Execute(); err != nil {
 		return err
 	}
 	tasks, err := teamTasks(tx, t.Name)

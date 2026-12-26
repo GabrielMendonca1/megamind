@@ -541,3 +541,22 @@ func TestTeamActShutdown(t *testing.T) {
 	c.sweep()
 	c.post("failed")
 }
+
+// A merge on this computer reaches the project, or its report says it did not.
+func TestTeamActLocalMerge(t *testing.T) {
+	c := newActCase(t)
+	_, git := c.project()
+	git("commit", "-q", "--allow-empty", "-m", "one")
+	git("branch", "release")
+	git("commit", "-q", "--allow-empty", "-m", "two")
+	approved := git("rev-parse", "HEAD")
+	git("reset", "-q", "--hard", "release")
+	c.start(approvedAct("web", approved, "git push -q . HEAD:release HEAD:main"), "")
+	c.post("started")
+	if out := c.post("done")["output"].(string); !strings.Contains(out, "stay as they were") || !strings.Contains(out, "main]") {
+		t.Fatal(out)
+	}
+	if git("rev-parse", "release") != approved || git("rev-parse", "main") == approved {
+		t.Fatal("release must move, and main is checked out")
+	}
+}

@@ -93,7 +93,9 @@ the command, the commit, its changes and whether it was reviewed, and approves t
 digest of exactly that. mm, not the team, then runs the command once in a
 repository made for it: that commit is checked out, the team's branch names that
 commit whatever the team did since, and other teams' branches are not there. The
-person's remotes, settings and hooks apply. The team is woken with the output. If mm stops in the
+person's remotes, settings and hooks apply. What it changed
+in branches and tags comes back to the project; a branch that is checked out there or
+has other commits stays, and the output says so. The team is woken with the output. If mm stops in the
 middle it is never run again: the team is told that nobody knows how it ended.
 
 ## What a team writes

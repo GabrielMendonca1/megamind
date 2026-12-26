@@ -663,8 +663,9 @@ func TestTeamsNoteDuringRun(t *testing.T) {
 	review := c.one("fixers", "review")
 	require.Contains(t, review.args["prompt"], "STOP: only the tests")
 	write("And the docs")
-	c.reports(review, "done", "It holds")
+	c.reports(review, "failed", "The proof does not run")
 	run = c.one("fixers", "work")
+	require.Contains(t, run.args["prompt"], "The proof does not run")
 	require.Contains(t, run.args["prompt"], "And the docs")
 	require.Contains(t, run.args["prompt"], "What changed: the discount.")
 	c.reports(run, "done", teamReport)
@@ -713,8 +714,17 @@ func TestTeamsLimitAcrossMidnight(t *testing.T) {
 	require.NoError(t, err)
 	c.reports(run, "done", teamReport, "cost", 0.8)
 	require.Equal(t, "done", c.state(task))
-	c.message("fixers", "Two")
-	require.InDelta(t, 0.2, c.one("fixers", "work").args["budget_usd"], 0.001)
+	two := c.message("fixers", "Two")
+	run = c.one("fixers", "work")
+	require.InDelta(t, 0.2, run.args["budget_usd"], 0.001)
+
+	// Also one that was cancelled before midnight and closed after it.
+	c.submit(t, url.Values{"action": {"cancel"}, "id": {two}})
+	_, err = c.app.DB().NewQuery("UPDATE items SET created = '2026-01-01 23:00:00.000Z', updated = '2026-01-01 23:59:00.000Z' WHERE id = '" + run.id + "'").Execute()
+	require.NoError(t, err)
+	c.says(run, 409, "ended_by", "closed", "cost", 0.1)
+	c.message("fixers", "Three")
+	require.InDelta(t, 0.1, c.one("fixers", "work").args["budget_usd"], 0.001)
 }
 
 func TestTeamsScheduleWhenClocksGoBack(t *testing.T) {
@@ -733,4 +743,10 @@ func TestTeamsScheduleWhenClocksGoBack(t *testing.T) {
 	require.Equal(t, "1", posted("2027-11-07T05:30:20Z"), "1:30 in summer time")
 	require.Equal(t, "1", posted("2027-11-07T06:30:20Z"), "1:30 again")
 	require.Equal(t, "2", posted("2027-11-08T06:30:20Z"), "the next day")
+	_, err = c.app.DB().NewQuery("UPDATE teams SET fired_at = '2027-11-07 00:00:00.000Z'").Execute()
+	require.NoError(t, err)
+	_, err = c.app.DB().NewQuery("DELETE FROM items WHERE json_extract(data, '$.scheduled') = 1").Execute()
+	require.NoError(t, err)
+	require.Equal(t, "1", posted("2027-11-07T06:10:20Z"), "the server was down at the first 1:30")
+	require.Equal(t, "1", posted("2027-11-07T06:30:20Z"), "caught up already")
 }

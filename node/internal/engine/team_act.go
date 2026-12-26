@@ -245,8 +245,13 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 	// A slow cleanup must not leave a known result looking unknown on disk.
 	r.unsaved = !e.saveTeamAct(r)
 	if r.State == "done" && refs != nil {
-		if err := syncTeamActRefs(ctx, r.folder, filepath.Join(e.teamActsDir(), r.Work), refs); err != nil {
+		kept, err := syncTeamActRefs(ctx, r.folder, filepath.Join(e.teamActsDir(), r.Work), refs)
+		if err != nil {
 			e.logf("mm: update project refs after approval %s: %v", r.ID, err)
+		}
+		if len(kept) > 0 {
+			r.Output = "[Megamind: in the project's folder these branches stay as they were, because they are checked out there or have other commits: " + strings.Join(kept, ", ") + "]\n" + r.Output
+			r.unsaved = !e.saveTeamAct(r)
 		}
 	}
 	e.removeTeamActFolder(r)
@@ -403,12 +408,18 @@ func teamActRefs(ctx context.Context, dir string) (map[string]actRef, error) {
 	return refs, nil
 }
 
-func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]actRef) error {
+// syncTeamActRefs brings what the command changed to the project, and names the
+// local branches it could not move there.
+func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]actRef) (kept []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	after, err := teamActRefs(ctx, dir)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	fetch := func(specs string) error {
+		return actGitInput(ctx, folder, specs, "fetch", "--stdin", "--no-tags", "--no-prune",
+			"--show-forced-updates", "--no-recurse-submodules", "--no-write-fetch-head", dir)
 	}
 	// Don't restore untouched refs that moved in the project during the act.
 	var specs strings.Builder
@@ -420,12 +431,14 @@ func syncTeamActRefs(ctx context.Context, folder, dir string, before map[string]
 		if old.id != ref.id && (tracking || newTag) {
 			fmt.Fprintf(&specs, "%s:%s\n", name, name)
 		}
+		if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok && old.id != ref.id && fetch(name+":"+name+"\n") != nil {
+			kept = append(kept, branch)
+		}
 	}
-	if specs.Len() == 0 {
-		return nil
+	if specs.Len() > 0 {
+		err = fetch(specs.String())
 	}
-	return actGitInput(ctx, folder, specs.String(), "fetch", "--stdin", "--no-tags", "--no-prune",
-		"--show-forced-updates", "--no-recurse-submodules", "--no-write-fetch-head", dir)
+	return kept, err
 }
 
 func (e *Engine) removeTeamActFolder(r teamActRecord) {

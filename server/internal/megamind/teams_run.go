@@ -482,6 +482,7 @@ func teamRunOver(tx core.App, r *core.Record, in teamRunIn, now time.Time) (any,
 	closed := in.State == "ended" && itemDataString(r, "closing") != ""
 	if closed {
 		itemSetData(r, "closing", nil)
+		r.Set("updated", now) // it counts on the day it ended
 	}
 	if err := tx.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
@@ -566,11 +567,14 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 	switch {
 	case reported && itemDataBool(task, "nudged"):
 		// Neither this session nor the review saw what somebody wrote meanwhile.
-		report := text
+		report, findings := text, ""
 		if kind == runReview {
 			report = itemDataString(task, "report")
+			if r.GetString("state") != stateDone {
+				findings = text
+			}
 		}
-		itemSetData(task, "tries", nil, "waits", nil, "findings", nil, "last",
+		itemSetData(task, "tries", nil, "waits", nil, "findings", findings, "last",
 			"Somebody wrote in the thread after it began, so its report is not used yet. Read what they wrote, do what it changes, and report on all of it. The report was: "+omniV8Trunc(report, 1500))
 	case reported:
 		itemSetData(task, "tries", nil, "waits", nil, "last", nil, "findings", nil)
