@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -155,14 +156,9 @@ func boardOffersOff(app core.App) (map[string]bool, error) {
 
 // offKeys are the projects that are off, sorted, without the company.
 func offKeys(off map[string]bool) []string {
-	out := []string{}
-	for key := range off {
-		if key != "" {
-			out = append(out, key)
-		}
-	}
-	slices.Sort(out)
-	return out
+	keys := slices.AppendSeq([]string{}, maps.Keys(off)) // never null in JSON
+	slices.Sort(keys)
+	return slices.DeleteFunc(keys, func(key string) bool { return key == "" })
 }
 
 // PUT /board/offers {"project"?, "enabled"}: an owner of the company turns the

@@ -145,6 +145,14 @@ func omniChatStoredAttachments(r *core.Record) []omniChatAttachmentMeta {
 	return out
 }
 
+func omniChatAttachmentNames(files []*omniChatAttachment) []string {
+	names := make([]string, 0, len(files))
+	for _, file := range files {
+		names = append(names, file.name)
+	}
+	return names
+}
+
 // omniChatPlaceholderBody is the body stored for an attachment-only post, so a
 // client that knows nothing about files (and every notification) still shows
 // something. A read reports it as body_placeholder: true.

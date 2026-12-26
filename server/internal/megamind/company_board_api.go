@@ -89,12 +89,8 @@ func boardSendRoute(e *core.RequestEvent, user, device *core.Record, raw []byte,
 	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !boardAddress(in.To) {
 		return omniError(e, "invalid_request")
 	}
-	if in.Body == "" && len(files) > 0 {
-		names := make([]string, 0, len(files))
-		for _, file := range files {
-			names = append(names, file.name)
-		}
-		in.Body = omniChatPlaceholderBody(names)
+	if in.Body == "" {
+		in.Body = omniChatPlaceholderBody(omniChatAttachmentNames(files))
 	}
 	if f := omniSecretScan(nil, files); f != nil {
 		return omniWriteError(e, f)

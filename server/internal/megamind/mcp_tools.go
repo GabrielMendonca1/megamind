@@ -8,7 +8,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -299,14 +298,8 @@ func omniMCPList(s omniScope) []map[string]any {
 
 // omniMCPWithout is a copy of schema without the given properties.
 func omniMCPWithout(schema map[string]any, drop []string) map[string]any {
-	out := map[string]any{}
-	maps.Copy(out, schema)
-	props := map[string]any{}
-	for k, v := range schema["properties"].(map[string]any) {
-		if !slices.Contains(drop, k) {
-			props[k] = v
-		}
-	}
+	out, props := maps.Clone(schema), maps.Clone(schema["properties"].(map[string]any))
+	maps.DeleteFunc(props, func(k string, _ any) bool { return slices.Contains(drop, k) })
 	out["properties"] = props
 	return out
 }
@@ -389,16 +382,7 @@ func omniMCPInvalid(field, message, expected, hint string) *omniFailure {
 // rules: unknown keys, missing keys and wrong types fail naming the key.
 func omniMCPValidate(def *omniMCPDef, a map[string]any) *omniFailure {
 	props, _ := def.InputSchema["properties"].(map[string]any)
-	names := make([]string, 0, len(props))
-	for k := range props {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	keys := make([]string, 0, len(a))
-	for k := range a {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	names, keys := slices.Sorted(maps.Keys(props)), slices.Sorted(maps.Keys(a))
 	for _, k := range keys {
 		if props[k] == nil {
 			f := omniMCPInvalid(k, "Unknown argument "+k+".", "one of: "+strings.Join(names, ", "), "Remove "+k+".")

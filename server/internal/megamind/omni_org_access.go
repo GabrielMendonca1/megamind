@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -164,12 +166,7 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 				}
 			}
 		}
-		sorted := make([]string, 0, len(keys))
-		for key := range keys {
-			sorted = append(sorted, key)
-		}
-		sort.Strings(sorted)
-		for _, key := range sorted {
+		for _, key := range slices.Sorted(maps.Keys(keys)) {
 			collaborators, fetchErr := omniOrgGitHubList(ctx, "/repos/"+strings.TrimPrefix(key, "github.com/")+"/collaborators?affiliation=all&per_page=100", token)
 			if fetchErr != nil {
 				failure = fetchErr.Error()

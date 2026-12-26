@@ -165,13 +165,9 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		return nil, f
 	}
 	mentions := omniChatParseMentions(body)
-	names := make([]string, 0, len(attachments))
-	for _, attachment := range attachments {
-		names = append(names, attachment.name)
-	}
-	if body == "" && len(names) > 0 {
+	if body == "" {
 		// Old clients and notifications read only the body: never leave it empty.
-		body = omniChatPlaceholderBody(names)
+		body = omniChatPlaceholderBody(omniChatAttachmentNames(attachments))
 	}
 	message, err := itemNew(app, itemMessage)
 	if err != nil {
