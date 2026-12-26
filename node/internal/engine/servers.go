@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -206,6 +207,17 @@ func (e *Engine) signedInTo() (out []string) {
 	return
 }
 
+// gather asks every server at once.
+func gather[T any](servers []string, ask func(address string) T) []T {
+	out := make([]T, len(servers))
+	var waiting sync.WaitGroup
+	for i, address := range servers {
+		waiting.Go(func() { out[i] = ask(address) })
+	}
+	waiting.Wait()
+	return out
+}
+
 // listing is what one server answered to a sync.
 type listing struct {
 	address, access string
@@ -311,11 +323,9 @@ func (e *Engine) serverSignedOut(account, address string, cause error) {
 			s.SignedIn, s.Error = false, "signed out by the server: run mm login "+address
 		}
 		a.settle()
-		for slug, dev := range a.Devices {
-			if dev.Company.Origin() == address {
-				dev.epoch++
-				slugs = append(slugs, slug)
-			}
+		slugs = a.devicesOf(address)
+		for _, slug := range slugs {
+			a.Devices[slug].epoch++
 		}
 	}
 	delete(e.access, refreshKey(account, address))
@@ -367,12 +377,7 @@ func (e *Engine) restoreSignIns() {
 func (e *Engine) leave(ctx context.Context, account, address string) error {
 	e.mu.Lock()
 	a := e.st.Accounts[account]
-	var slugs []string
-	for slug, dev := range a.Devices {
-		if dev.Company.Origin() == address {
-			slugs = append(slugs, slug)
-		}
-	}
+	slugs := a.devicesOf(address)
 	e.mu.Unlock()
 	for _, slug := range slugs {
 		e.dropDevice(account, slug, true)
@@ -449,10 +454,7 @@ func (e *Engine) SetHome(ctx context.Context, address string) error {
 		}
 	}
 	e.personalChanged()
-	select {
-	case e.homeKick <- struct{}{}:
-	default:
-	}
+	wake(e.homeKick)
 	e.Bus.Publish("account", e.Status())
 	return err
 }
@@ -466,13 +468,13 @@ func (e *Engine) foreignFolders() func(cwd string) bool {
 	if a := e.st.Accounts[e.st.Active]; a != nil {
 		for _, p := range a.Prefs {
 			if p.Server != a.Home {
-				folders = append(folders, mapValues(p.Projects)...)
+				folders = slices.AppendSeq(folders, maps.Values(p.Projects))
 			}
 		}
 	}
 	e.mu.Unlock()
 	return func(cwd string) bool {
-		return slices.ContainsFunc(folders, func(folder string) bool { return pathWithin(folder, cwd) })
+		return slices.ContainsFunc(folders, func(folder string) bool { return within(cwd, folder) })
 	}
 }
 

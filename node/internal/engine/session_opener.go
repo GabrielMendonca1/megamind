@@ -159,13 +159,9 @@ func tmuxAttached(ctx context.Context, socket, tty string) (bool, error) {
 func (e *Engine) findOpeners(ctx context.Context) {
 	var todo []*localSessionState
 	e.sessions.mu.Lock()
-	for _, s := range e.sessions.all {
-		select {
-		case <-s.ready:
-			if !s.openerChecked && !s.isChild() && s.terminal == "" {
-				todo = append(todo, s)
-			}
-		default:
+	for _, s := range e.readyLocked() {
+		if !s.openerChecked && !s.isChild() && s.terminal == "" {
+			todo = append(todo, s)
 		}
 	}
 	e.sessions.mu.Unlock()
@@ -175,8 +171,9 @@ func (e *Engine) findOpeners(ctx context.Context) {
 			continue
 		}
 		e.sessions.mu.Lock()
-		s.openerChecked, s.opener = true, opener
-		e.refreshLineageLocked(s)
+		if !s.openerChecked { // two looks may run at once: the first decides
+			s.openerChecked, s.opener = true, opener
+		}
 		e.sessions.mu.Unlock()
 	}
 }

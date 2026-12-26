@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -17,18 +18,14 @@ func wholeSession(t *testing.T, wait time.Duration) (*harness, string) {
 	t.Helper()
 	h, _, _ := lineageHarness(t)
 	h.e.opt.TurnTextWait = wait
-	id := uuid4()
-	if _, err := h.e.OpenSession(context.Background(), SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	return h, id
 }
 
 func publish(t *testing.T, h *harness, id, text string) {
 	t.Helper()
-	if err := h.e.PublishTranscript(context.Background(), id, []TranscriptTurn{{"user", time.Now(), "Pergunta"}, {"assistant", time.Now().Add(time.Second), text}}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.PublishTranscript(context.Background(), id, []TranscriptTurn{{"user", time.Now(), "Pergunta"}, {"assistant", time.Now().Add(time.Second), text}}))
 }
 
 // pessoal_ler and read_session return a long answer from its first word.

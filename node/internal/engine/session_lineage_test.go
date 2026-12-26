@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 )
 
@@ -93,23 +94,19 @@ func startChild(t *testing.T, h *harness, desk *fakeDesk, from, prompt string) (
 	ctx := context.Background()
 	zero := 0
 	out, err := h.e.StartLocalSession(ctx, LocalStart{From: from, Cwd: t.TempDir(), Prompt: prompt, WaitS: &zero})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	runs, _ := desk.snapshot()
 	if len(h.launch.all()) != 0 || len(runs) == 0 {
 		t.Fatalf("not a Desk launch: headless %v, desk %v", h.launch.all(), runs)
 	}
 	run := runs[len(runs)-1]
-	child := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: run.Cwd, PID: os.Getpid(), Command: out.CommandID, Origin: from}); err != nil {
-		t.Fatal(err)
-	}
+	child := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: child, Harness: "pi", Cwd: run.Cwd, PID: os.Getpid(), Command: out.CommandID, Origin: from})
 	return child, run
 }
 
 func sessionView(h *harness, id string) (LocalSession, bool) {
-	for _, s := range h.e.LocalSessions() {
+	for _, s := range h.e.LocalSessionList().Items {
 		if s.ID == id {
 			return s, true
 		}
@@ -119,9 +116,7 @@ func sessionView(h *harness, id string) (LocalSession, bool) {
 
 func beat(t *testing.T, h *harness, id string, busy bool) {
 	t.Helper()
-	if err := h.e.HeartbeatSession(context.Background(), id, SessionHeartbeat{Busy: &busy}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.HeartbeatSession(context.Background(), id, SessionHeartbeat{Busy: &busy}))
 }
 
 // session_start runs the child as a terminal under its origin's terminal;
@@ -129,10 +124,8 @@ func beat(t *testing.T, h *harness, id string, busy bool) {
 func TestLineageChildRunsUnderOriginTerminal(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pi · origin"}); err != nil {
-		t.Fatal(err)
-	}
+	from := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Label: "pi · origin"})
 	child, run := startChild(t, h, desk, from, "secret-free task text")
 	if run.Parent != "t1" || !run.OutliveParent || run.Labels[deskLabelOrigin] != from || run.Labels[deskLabelCommand] == "" {
 		t.Fatalf("run %+v", run)
@@ -157,10 +150,8 @@ func TestLineageIdleChildCloses(t *testing.T) {
 	h, desk, clock := lineageHarness(t)
 	h.e.opt.ChildIdleClose = time.Minute
 	ctx := context.Background()
-	from := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	from := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	child, _ := startChild(t, h, desk, from, "a")
 	kept, _ := startChild(t, h, desk, from, "b")
 	waiting, _ := startChild(t, h, desk, from, "c")
@@ -199,10 +190,8 @@ func TestLineageOriginClosesChildren(t *testing.T) {
 	h, desk, clock := lineageHarness(t)
 	h.e.opt.ChildIdleClose = -1
 	ctx := context.Background()
-	from := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	from := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	idle, _ := startChild(t, h, desk, from, "a")
 	working, _ := startChild(t, h, desk, from, "b")
 	beat(t, h, idle, true)
@@ -213,9 +202,7 @@ func TestLineageOriginClosesChildren(t *testing.T) {
 	if _, killed := desk.snapshot(); len(killed) != 0 {
 		t.Fatalf("idle close disabled, yet killed %v", killed)
 	}
-	if err := h.e.CloseSession(ctx, from); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.CloseSession(ctx, from))
 	h.e.sweepChildren(ctx)
 	if _, killed := desk.snapshot(); !slices.Equal(killed, []string{"tc1"}) {
 		t.Fatalf("killed %v", killed)
@@ -273,11 +260,9 @@ func TestLineageSessionOpenOffer(t *testing.T) {
 func TestLineageCloseOnlyOwnChildren(t *testing.T) {
 	h, desk, _ := lineageHarness(t)
 	ctx := context.Background()
-	from, other := uuid4(), uuid4()
+	from, other := mcp.NewUUID(), mcp.NewUUID()
 	for _, id := range []string{from, other} {
-		if _, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-			t.Fatal(err)
-		}
+		h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	}
 	child, _ := startChild(t, h, desk, from, "a")
 	if _, err := h.e.CloseLocalSession(ctx, child, other); err != ErrNotYourChild {
@@ -309,10 +294,7 @@ func (o *owningLauncher) Owns(_ context.Context, pid int, _ time.Time) bool {
 func TestLineageHeadlessChildIsBackground(t *testing.T) {
 	h := newHarness(t, newSite(t), accA)
 	h.e.opt.Launcher = &owningLauncher{}
-	ctx := context.Background()
-	child := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Command: "local-abc", Origin: uuid4()}); err != nil {
-		t.Fatal(err)
-	}
+	child := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: child, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid(), Command: "local-abc", Origin: mcp.NewUUID()})
 	eventually(t, "background", func() bool { v, _ := sessionView(h, child); return v.Visibility == VisibilityBackground })
 }

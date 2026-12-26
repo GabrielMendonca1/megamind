@@ -54,9 +54,7 @@ func exists(path string) bool {
 func records(t *testing.T, dir string) []string {
 	t.Helper()
 	names, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	return names
 }
 
@@ -151,9 +149,7 @@ func TestSlotIsExclusive(t *testing.T) {
 	if exists(marker) {
 		t.Fatal("contender ran while the slot was held")
 	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(release, nil, 0o600))
 	if code := <-first; code != 0 {
 		t.Fatalf("holder exit %d", code)
 	}
@@ -174,13 +170,9 @@ func TestTimeoutKillsProcessGroup(t *testing.T) {
 		t.Fatalf("timeout took %s", elapsed)
 	}
 	b, err := os.ReadFile(pidFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; {
 		if time.Now().After(deadline) {
 			syscall.Kill(pid, syscall.SIGKILL)
@@ -195,20 +187,14 @@ func TestTimeoutKillsProcessGroup(t *testing.T) {
 func TestOrphanRecordReservesSlot(t *testing.T) {
 	dir := t.TempDir()
 	orphan := exec.Command("/bin/sleep", "30")
-	if err := orphan.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, orphan.Start())
 	defer orphan.Process.Kill()
 	child, err := identify(orphan.Process.Pid)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	owner := identity{PID: 999999, UID: os.Getuid(), Started: child.Started}
 	now := time.Now().UTC()
 	j := job{ID: "ORPHAN", Label: "sleep", State: "active", Owner: owner, Child: &child, Queued: now, Admitted: &now}
-	if err := j.save(dir); err != nil {
-		t.Fatal(err)
-	}
+	must(t, j.save(dir))
 	marker := filepath.Join(dir, "ran")
 	if code, _ := runJob(t, dir, options{argv: sh("touch " + marker)}); code != 75 || exists(marker) {
 		t.Fatalf("admitted past a live orphan: %d", code)
@@ -220,9 +206,7 @@ func TestOrphanRecordReservesSlot(t *testing.T) {
 	reused := child
 	reused.Started = child.Started.Add(-time.Hour)
 	stale.Child = &reused
-	if err := stale.save(dir); err != nil {
-		t.Fatal(err)
-	}
+	must(t, stale.save(dir))
 	list, err := jobs(dir, false)
 	if err != nil || len(list) != 1 || list[0].ID != "ORPHAN" {
 		t.Fatalf("jobs = %+v, %v", list, err)
@@ -243,9 +227,7 @@ func TestOrphanRecordReservesSlot(t *testing.T) {
 
 func TestInvalidRecordRefusesAdmission(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "bogus.json"), []byte(`{"id":"other","state":"active"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(filepath.Join(dir, "bogus.json"), []byte(`{"id":"other","state":"active"}`), 0o600))
 	if code, err := runJob(t, dir, options{argv: []string{"true"}}); code != 1 || err == nil {
 		t.Fatalf("got %d, %v", code, err)
 	}
@@ -256,9 +238,7 @@ func TestRunExecRequiresAdmission(t *testing.T) {
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "ran")
 	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	w.Close()
 	cmd := exec.Command(os.Args[0], append([]string{"run-exec"}, sh("touch "+marker)...)...)
 	cmd.ExtraFiles = []*os.File{r}
@@ -283,9 +263,7 @@ func TestTop(t *testing.T) {
 		t.Fatal("Top accepted an unknown flag")
 	}
 	var buf bytes.Buffer
-	if err := Top([]string{"--json"}, &buf); err != nil {
-		t.Fatal(err)
-	}
+	must(t, Top([]string{"--json"}, &buf))
 	var idle struct {
 		Jobs     []job  `json:"jobs"`
 		Pressure string `json:"pressure"`
@@ -293,9 +271,7 @@ func TestTop(t *testing.T) {
 	if !strings.HasPrefix(buf.String(), `{"jobs":[],"pressure":"`) {
 		t.Fatalf("idle JSON = %s", buf.String())
 	}
-	if err := json.Unmarshal(buf.Bytes(), &idle); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(buf.Bytes(), &idle))
 	switch idle.Pressure {
 	case "normal", "warning", "critical", "unknown":
 	default:
@@ -316,9 +292,7 @@ func TestTop(t *testing.T) {
 	waitFile(t, started)
 
 	buf.Reset()
-	if err := Top([]string{"--json"}, &buf); err != nil {
-		t.Fatal(err)
-	}
+	must(t, Top([]string{"--json"}, &buf))
 	var busy struct {
 		Jobs []map[string]any `json:"jobs"`
 	}
@@ -337,5 +311,13 @@ func TestTop(t *testing.T) {
 	buf.Reset()
 	if err := Top(nil, &buf); err != nil || !strings.Contains(buf.String(), "active") || !strings.Contains(buf.String(), "sh") {
 		t.Fatalf("busy text = %q, %v", buf.String(), err)
+	}
+}
+
+// must ends the test on an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

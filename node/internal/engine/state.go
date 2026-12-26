@@ -176,5 +176,26 @@ func (a *Account) prefs(slug string) *Prefs {
 	return p
 }
 
+// devicesOf lists the companies this computer is registered in at one server,
+// or at all of them ("").
+func (a *Account) devicesOf(address string) (slugs []string) {
+	for slug, dev := range a.Devices {
+		if address == "" || dev.Company.Origin() == address {
+			slugs = append(slugs, slug)
+		}
+	}
+	return
+}
+
+// active is the account in use; nil without one.
+func (st *State) active() (string, *Account) { return st.Active, st.Accounts[st.Active] }
+
+// activeAccount is the id of the account in use, "" without one.
+func (e *Engine) activeAccount() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.st.Active
+}
+
 // deviceKey is the vault key of a device's bearer.
 func deviceKey(account, slug string) string { return "device." + account + "." + slug }

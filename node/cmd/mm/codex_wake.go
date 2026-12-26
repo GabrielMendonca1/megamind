@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +38,7 @@ func spawnCodexWaiter(sessionID, thread string) {
 	}
 	cmd := exec.Command(self, "deliver", "--harness", "codex", "--event", "codex-wake", "--session", sessionID, "--thread", thread)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
-	detachDaemon(cmd)
+	engine.Detach(cmd)
 	if cmd.Start() == nil {
 		_ = cmd.Process.Release()
 	}
@@ -56,29 +55,15 @@ func codexControlSocket() string {
 
 func codexWake(ctx context.Context, client *api.Client, sessionID, thread string, maxWait time.Duration) error {
 	path := "/v1/sessions/" + sessionID + "/deliveries"
-	end := time.Now().Add(maxWait)
-	for time.Now().Before(end) && ctx.Err() == nil {
-		var d engine.Delivery
-		err := client.Do(ctx, http.MethodGet, path+"?wait_s=25&waiter=1", nil, &d)
-		var apiErr *api.Error
-		if errors.As(err, &apiErr) && (apiErr.Code == "superseded" || apiErr.Code == "not_found") {
-			return nil
-		}
-		if err != nil {
-			time.Sleep(5 * time.Second)
-			continue
-		}
-		if len(d.Items) == 0 {
-			continue
-		}
+	return waitDeliveries(ctx, client, path, maxWait, func(d engine.Delivery) (bool, error) {
 		if err := codexTurn(ctx, codexControlSocket(), thread, deliveryText(d.Items)); err != nil {
 			// Not acknowledged: the next hook or waiter hands it out again.
 			fmt.Fprintln(os.Stderr, "mm deliver: codex wake:", err)
-			return nil
+			return true, nil
 		}
-		_ = client.Do(context.WithoutCancel(ctx), http.MethodPost, path+"/ack", map[string]string{"token": d.Token}, nil)
-	}
-	return nil
+		_ = ackDelivery(ctx, client, path, d)
+		return false, nil
+	})
 }
 
 // codexTurn starts (or steers) a turn on thread with text as the input.

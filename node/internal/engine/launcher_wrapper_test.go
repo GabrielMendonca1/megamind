@@ -24,9 +24,7 @@ func TestHeadlessStopWrappedAgent(t *testing.T) {
 func testHeadlessStopWrappedAgent(t *testing.T, escaped bool) {
 	root := t.TempDir()
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Setenv("MEGAMIND_AGENT_COMMAND", exe)
 	t.Setenv("MEGAMIND_AGENT_ARGS", "-test.run=^TestHeadlessProcessHelper$")
 	t.Setenv("MM_TEST_PROCESS", "wrapper")
@@ -38,9 +36,7 @@ func testHeadlessStopWrappedAgent(t *testing.T, escaped bool) {
 	t.Cleanup(launcher.Close)
 	launch := Launch{CommandID: "wrapped", Cwd: root}
 	handle, err := launcher.Start(launch)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var wrapper, child int
 	if _, err := fmt.Sscanf(handle, "headless:%d", &wrapper); err != nil {
 		t.Fatal(err)

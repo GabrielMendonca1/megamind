@@ -45,8 +45,8 @@ func ValidHarness(h string) bool {
 // connection is bound to that session: the daemon reads it from the /mcp
 // query, so no tool takes a session argument.
 func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, out io.Writer) (runErr error) {
-	if !uuidPattern.MatchString(session.ID) {
-		session.ID = newUUID()
+	if !uuid.MatchString(session.ID) {
+		session.ID = NewUUID()
 	}
 	session.HubPresence = "mm"
 	if !ValidHarness(session.Harness) {
@@ -74,7 +74,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		ID  string                        `json:"session_id"`
 		Hub struct{ State, Error string } `json:"hub"`
 	}
-	if json.Unmarshal(b, &opened) != nil || !uuidPattern.MatchString(opened.ID) {
+	if json.Unmarshal(b, &opened) != nil || !uuid.MatchString(opened.ID) {
 		return errors.New("invalid session response from mm daemon")
 	}
 	session.ID = opened.ID
@@ -217,9 +217,8 @@ func negotiated(wire []byte) string {
 	return ""
 }
 
-var uuidPattern = uuid
-
-func newUUID() string {
+// NewUUID is a random (version 4) UUID.
+func NewUUID() string {
 	var b [16]byte
 	rand.Read(b[:])
 	b[6] = b[6]&0x0f | 0x40

@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 )
@@ -42,16 +39,7 @@ var providerID = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 // runAgent gives the Agent one line. Replaced in tests.
 var runAgent = func(ctx context.Context, home, dir, line string) error {
 	message, _ := json.Marshal(map[string]string{"type": "prompt", "message": line})
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `& (Join-Path $HOME '.local\bin\agent.cmd') --mode rpc --no-session; exit $LASTEXITCODE`)
-	} else {
-		bin := filepath.Join(home, ".local", "bin", "agent")
-		if _, err := os.Stat(bin); os.IsNotExist(err) {
-			bin = "agent"
-		}
-		cmd = exec.CommandContext(ctx, bin, "--mode", "rpc", "--no-session")
-	}
+	cmd := agentCommand(ctx, home, "--mode", "rpc", "--no-session")
 	cmd.Dir = home
 	cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+dir)
 	cmd.Stdin = strings.NewReader(string(message) + "\n")
@@ -148,11 +136,7 @@ func Manage(ctx context.Context, c Change) error {
 	if !providerID.MatchString(c.Provider) || slices.Contains([]string{"constructor", "prototype"}, c.Provider) || (c.To != "" && c.Action != "rename") {
 		return ErrChange
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	dir, err := profile(home)
+	home, dir, err := agentProfile()
 	if err != nil {
 		return err
 	}

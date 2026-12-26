@@ -10,11 +10,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
 	"slices"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -80,12 +80,41 @@ Environment:
 
 func main() {
 	remote.ClientVersion = engine.Version // Megamind-Mm-Version on site and hub calls
-	if err := run(os.Args[1:], os.Stdout); errors.Is(err, errNotReady) {
-		os.Exit(2) // the report was printed; not ready yet
+	if err := run(os.Args[1:], os.Stdout); errors.Is(err, errNotReady) || errors.Is(err, errWake) {
+		os.Exit(2) // the answer was printed: not ready yet, or wake the model
 	} else if err != nil {
 		fmt.Fprintln(os.Stderr, "mm:", err)
 		os.Exit(1)
 	}
+}
+
+type command func(paths.Layout, []string, io.Writer) error
+
+var commands = map[string]command{
+	"usage":        func(_ paths.Layout, args []string, out io.Writer) error { return agentlogin.Run(args, out) },
+	"version":      version,
+	"daemon":       daemon,
+	"mcp":          runMCP,
+	"deliver":      runDeliver,
+	"skills":       runSkills,
+	"setup":        runSetup,
+	"integrations": integrations,
+	"login":        login,
+	"status":       status,
+	"companies":    companies,
+	"doctor":       runDoctor,
+	"sync":         runSync,
+	"map":          mapFolder,
+	"onboard": func(layout paths.Layout, args []string, out io.Writer) error {
+		return onboard(layout, args, os.Stdin, out, os.Stderr)
+	},
+	"rotate":   rotate,
+	"logout":   logout,
+	"home":     home,
+	"accounts": accounts,
+	"switch":   switchAccount,
+	"stop":     stopDaemon,
+	"update":   runUpdate,
 }
 
 func run(args []string, out io.Writer) error {
@@ -114,69 +143,16 @@ func run(args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return overview(layout, out)
 	}
-	cmd, rest := args[0], args[1:]
-	switch cmd {
-	case "usage":
-		return agentlogin.Run(rest, out)
-	case "version":
-		fmt.Fprintln(out, engine.Version)
-		return nil
-	case "daemon":
-		return daemon(layout, out)
-	case "mcp":
-		return runMCP(layout, rest, out)
-	case "deliver":
-		if err := runDeliver(layout, rest, out); errors.Is(err, errWake) {
-			os.Exit(2)
-		} else if err != nil {
-			return err
-		}
-		return nil
-	case "skills":
-		return runSkills(layout, rest, out)
-	case "setup":
-		return runSetup(layout, rest, out)
-	case "integrations":
-		return integrations(layout, rest, out)
-	case "login":
-		return login(layout, rest, out)
-	case "status":
-		return status(layout, rest, out)
-	case "companies":
-		return companies(layout, rest, out)
-	case "doctor":
-		return runDoctor(layout, rest, out)
-	case "sync":
-		return runSync(layout, rest, out)
-	case "map":
-		return mapFolder(layout, rest, out)
-	case "onboard":
-		return onboard(layout, rest, os.Stdin, out, os.Stderr)
-	case "rotate":
-		return rotate(layout, rest, out)
-	case "logout":
-		return logout(layout, rest, out)
-	case "home":
-		return home(layout, rest, out)
-	case "accounts":
-		return accounts(layout, rest, out)
-	case "switch":
-		return switchAccount(layout, rest, out)
-	case "stop":
-		return stopDaemon(layout, out)
-	case "update":
-		return runUpdate(layout, rest, out)
+	if f := commands[args[0]]; f != nil {
+		return f(layout, args[1:], out)
 	}
-	return fmt.Errorf("unknown command %q (mm help)", cmd)
+	return fmt.Errorf("unknown command %q (mm help)", args[0])
 }
 
-// local holds an in-process engine and the state lock.
-type local struct {
-	e    *engine.Engine
-	lock *fsx.Lock
+func version(_ paths.Layout, _ []string, out io.Writer) error {
+	fmt.Fprintln(out, engine.Version)
+	return nil
 }
-
-func (l *local) close() { _ = l.lock.Unlock() }
 
 func openEngine(layout paths.Layout, launcher bool) (*engine.Engine, error) {
 	if err := fsx.ProtectDir(layout.Root); err != nil {
@@ -206,8 +182,30 @@ func openEngine(layout paths.Layout, launcher bool) (*engine.Engine, error) {
 	return engine.New(opt)
 }
 
-// inProcess runs an engine here when no daemon owns the root.
-func inProcess(layout paths.Layout) (*local, error) {
+// node is mm as a command reaches it: the running daemon, or an engine opened
+// here while none runs.
+type node struct {
+	daemon *api.Client
+	e      *engine.Engine
+	lock   *fsx.Lock
+	// account is the one a change is for ("" is whichever is active).
+	account string
+}
+
+// peek reaches mm to read: here without the lock, so from its last state.
+func peek(layout paths.Layout) (*node, error) {
+	if c, err := api.Dial(layout); err == nil {
+		return &node{daemon: c}, nil
+	}
+	e, err := openEngine(layout, false)
+	return &node{e: e}, err
+}
+
+// reach reaches mm to change something.
+func reach(layout paths.Layout) (*node, error) {
+	if c, err := api.Dial(layout); err == nil {
+		return &node{daemon: c}, nil
+	}
 	if err := fsx.ProtectDir(layout.State); err != nil {
 		return nil, err
 	}
@@ -223,10 +221,42 @@ func inProcess(layout paths.Layout) (*local, error) {
 		_ = lock.Unlock()
 		return nil, err
 	}
-	return &local{e: e, lock: lock}, nil
+	return &node{e: e, lock: lock}, nil
 }
 
-func daemon(layout paths.Layout, out io.Writer) error {
+func (n *node) close() {
+	if n.lock != nil {
+		_ = n.lock.Unlock()
+	}
+}
+
+// do sends a request to the daemon, or does the same here.
+func (n *node) do(ctx context.Context, method, path string, in, out any, here func(*engine.Engine) error) error {
+	if n.daemon != nil {
+		return n.daemon.DoForAccount(ctx, n.account, method, path, in, out)
+	}
+	return here(n.e)
+}
+
+// read gets one view of mm.
+func read[T any](n *node, path string, here func(*engine.Engine) T) (v T, err error) {
+	err = n.do(context.Background(), http.MethodGet, path, nil, &v, func(e *engine.Engine) error { v = here(e); return nil })
+	return
+}
+
+// companies asks the daemon, or syncs here first when none runs.
+func (n *node) companies() ([]engine.CompanyView, error) {
+	return read(n, "/v1/companies", func(e *engine.Engine) []engine.CompanyView {
+		if e.Status().SignedIn {
+			if err := e.Sync(context.Background()); err != nil {
+				fmt.Fprintln(os.Stderr, "mm:", err)
+			}
+		}
+		return e.Companies()
+	})
+}
+
+func daemon(layout paths.Layout, _ []string, out io.Writer) error {
 	if err := fsx.ProtectDir(layout.State); err != nil {
 		return err
 	}
@@ -307,7 +337,12 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 	if *site = serverAddress(*site); *site == "" {
 		*site = strings.TrimRight(os.Getenv("MEGAMIND_DIRECTORY_URL"), "/")
 	}
-	if c, err := api.Dial(layout); err == nil {
+	n, err := reach(layout)
+	if err != nil {
+		return err
+	}
+	defer n.close()
+	if c := n.daemon; c != nil {
 		var started struct {
 			AuthorizeURL string `json:"authorize_url"`
 		}
@@ -326,20 +361,12 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 			err := c.Do(ctx, http.MethodGet, "/v1/status", nil, &st)
 			return st, err
 		}, 500*time.Millisecond, loginWaitCap)
-		if err != nil {
-			return err
+		if err == nil {
+			printSignedIn(out, st)
 		}
-		if err := printSignedIn(out, st); err != nil {
-			return err
-		}
-		return nil
-	}
-	l, err := inProcess(layout)
-	if err != nil {
 		return err
 	}
-	defer l.close()
-	url, done, err := l.e.StartLogin(context.Background(), *site, !*noBrowser)
+	url, done, err := n.e.StartLogin(context.Background(), *site, !*noBrowser)
 	if err != nil {
 		return err
 	}
@@ -348,13 +375,11 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 	if err := <-done; err != nil && !errors.As(err, &inc) {
 		return err
 	}
-	st := l.e.Status()
+	st := n.e.Status()
 	if inc != nil {
 		st.Login.Warning = inc.Error()
 	}
-	if err := printSignedIn(out, st); err != nil {
-		return err
-	}
+	printSignedIn(out, st)
 	// Without the background mm nothing retries a failed company sync.
 	fmt.Fprintln(out, "mm is not running in the background: start it (mm daemon) so companies finish setup and stay in sync.")
 	return nil
@@ -388,26 +413,22 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var st engine.StatusView
+	n, err := peek(layout)
+	if err != nil {
+		return err
+	}
+	st, err := read(n, "/v1/status", (*engine.Engine).Status)
+	if err != nil {
+		return err
+	}
 	var sessions *engine.LocalSessionList
 	var aliases map[string]any
-	daemonUp := false
-	if c, err := api.Dial(layout); err == nil {
-		if err := c.Do(context.Background(), http.MethodGet, "/v1/status", nil, &st); err != nil {
-			return err
-		}
-		daemonUp = true
+	if n.daemon != nil {
 		var list engine.LocalSessionList
-		if c.Do(context.Background(), http.MethodGet, "/v1/local/sessions", nil, &list) == nil {
+		if n.daemon.Do(context.Background(), http.MethodGet, "/v1/local/sessions", nil, &list) == nil {
 			sessions = &list
 		}
-		_ = c.Do(context.Background(), http.MethodGet, "/v1/mcp/aliases", nil, &aliases)
-	} else {
-		e, err := openEngine(layout, false)
-		if err != nil {
-			return err
-		}
-		st = e.Status()
+		_ = n.daemon.Do(context.Background(), http.MethodGet, "/v1/mcp/aliases", nil, &aliases)
 	}
 	account, accountErr := readAccount(layout)
 	if asJSON {
@@ -416,7 +437,7 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		// Hits per old MCP tool name: an entry with zero hits for 30 days
 		// is deleted from mm's alias table (node/internal/mcp/aliases.go).
-		v := map[string]any{"daemon": daemonUp, "status": st, "mcp_aliases": aliases}
+		v := map[string]any{"daemon": n.daemon != nil, "status": st, "mcp_aliases": aliases}
 		if sessions != nil {
 			v["sessions"] = sessions
 		}
@@ -430,10 +451,10 @@ func status(layout paths.Layout, args []string, out io.Writer) error {
 		fmt.Fprintln(out, accountLine(account, items))
 		fmt.Fprintln(out)
 	}
-	if err := printStatus(out, st, daemonUp); err != nil || sessions == nil {
-		return err
+	printStatus(out, st, n.daemon != nil)
+	if sessions != nil {
+		printSessions(out, *sessions)
 	}
-	printSessions(out, *sessions)
 	return nil
 }
 
@@ -505,7 +526,7 @@ func printSession(out io.Writer, s engine.LocalSession, byID map[string]engine.L
 	fmt.Fprintln(out, line)
 }
 
-func printStatus(out io.Writer, st engine.StatusView, daemonUp bool) error {
+func printStatus(out io.Writer, st engine.StatusView, daemonUp bool) {
 	site := st.Site
 	if site == "" {
 		site = "(not configured)"
@@ -541,12 +562,7 @@ func printStatus(out io.Writer, st engine.StatusView, daemonUp bool) error {
 	}
 	if daemonUp {
 		fmt.Fprintf(out, "Daemon:     running (pid %d), App subscribers: %d\n", st.PID, st.AppSubscribers)
-		slugs := make([]string, 0, len(st.Streams))
-		for s := range st.Streams {
-			slugs = append(slugs, s)
-		}
-		sort.Strings(slugs)
-		for _, s := range slugs {
+		for _, s := range slices.Sorted(maps.Keys(st.Streams)) {
 			label := s
 			if s == "lumen" {
 				label = "Personal (lumen)"
@@ -557,7 +573,6 @@ func printStatus(out io.Writer, st engine.StatusView, daemonUp bool) error {
 		fmt.Fprintln(out, "Daemon:     not running")
 	}
 	fmt.Fprintf(out, "Root:       %s (vault: %s)\n", st.Root, st.Vault)
-	return nil
 }
 
 func companies(layout paths.Layout, args []string, out io.Writer) error {
@@ -565,7 +580,12 @@ func companies(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	list, err := listCompanies(layout)
+	n, err := reach(layout)
+	if err != nil {
+		return err
+	}
+	defer n.close()
+	list, err := n.companies()
 	if err != nil {
 		return err
 	}
@@ -594,12 +614,7 @@ func companies(layout paths.Layout, args []string, out io.Writer) error {
 		if c.BaseFolder != "" {
 			fmt.Fprintf(out, "    base folder: %s\n", c.BaseFolder)
 		}
-		ids := make([]string, 0, len(c.Projects))
-		for id := range c.Projects {
-			ids = append(ids, id)
-		}
-		sort.Strings(ids)
-		for _, id := range ids {
+		for _, id := range slices.Sorted(maps.Keys(c.Projects)) {
 			fmt.Fprintf(out, "    %s -> %s\n", id, c.Projects[id])
 		}
 	}
@@ -617,25 +632,6 @@ func homeNote(st engine.StatusView) string {
 		return ""
 	}
 	return "sessions outside company projects stay on this computer (mm home ADDRESS chooses a server for them)"
-}
-
-// listCompanies asks the daemon, or syncs in-process when none runs.
-func listCompanies(layout paths.Layout) ([]engine.CompanyView, error) {
-	var list []engine.CompanyView
-	if c, err := api.Dial(layout); err == nil {
-		return list, c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &list)
-	}
-	l, err := inProcess(layout)
-	if err != nil {
-		return nil, err
-	}
-	defer l.close()
-	if st := l.e.Status(); st.SignedIn {
-		if err := l.e.Sync(context.Background()); err != nil {
-			fmt.Fprintln(os.Stderr, "mm:", err)
-		}
-	}
-	return l.e.Companies(), nil
 }
 
 func mapFolder(layout paths.Layout, args []string, out io.Writer) error {
@@ -665,46 +661,29 @@ func mapFolder(layout paths.Layout, args []string, out io.Writer) error {
 		project, folder = fs.Arg(0), fs.Arg(1)
 	}
 
-	ctx := context.Background()
-	slug := *company
-	var st engine.StatusView
-	var list []engine.CompanyView
-	var localEngine *engine.Engine
-	c, dialErr := api.Dial(layout)
-	if dialErr == nil {
-		if err := c.Do(ctx, http.MethodGet, "/v1/status", nil, &st); err != nil {
-			return err
-		}
-		if !slices.Contains(st.Features, engine.AccountBoundCompanyWrites) {
-			return errors.New("the running mm daemon does not support account-bound company writes; upgrade and restart it")
-		}
-	} else {
-		l, err := inProcess(layout)
-		if err != nil {
-			return err
-		}
-		defer l.close()
-		localEngine = l.e
-		st = localEngine.Status()
+	n, err := reach(layout)
+	if err != nil {
+		return err
 	}
-	account := os.Getenv("MEGAMIND_ACCOUNT")
-	if account != "" && (!st.SignedIn || st.Account == nil || account != st.Account.ID) {
+	defer n.close()
+	st, err := read(n, "/v1/status", (*engine.Engine).Status)
+	if err != nil {
+		return err
+	}
+	if n.daemon != nil && !slices.Contains(st.Features, engine.AccountBoundCompanyWrites) {
+		return errors.New("the running mm daemon does not support account-bound company writes; upgrade and restart it")
+	}
+	if account := os.Getenv("MEGAMIND_ACCOUNT"); account != "" && (!st.SignedIn || st.Account == nil || account != st.Account.ID) {
 		return engine.ErrAccountChanged
 	}
 	if !st.SignedIn || st.Account == nil || st.Account.ID == "" {
 		return engine.ErrSignedOut
 	}
-	account = st.Account.ID
+	slug := *company
 	if slug == "" {
-		if c != nil {
-			if err := c.Do(ctx, http.MethodGet, "/v1/companies", nil, &list); err != nil {
-				return err
-			}
-		} else {
-			if err := localEngine.Sync(ctx); err != nil {
-				fmt.Fprintln(os.Stderr, "mm:", err)
-			}
-			list = localEngine.Companies()
+		list, err := n.companies()
+		if err != nil {
+			return err
 		}
 		if len(list) != 1 {
 			return errors.New("choose the company with --company SLUG")
@@ -712,31 +691,29 @@ func mapFolder(layout paths.Layout, args []string, out io.Writer) error {
 		slug = list[0].Slug
 	}
 
+	ctx := context.Background()
+	n.account = st.Account.ID
+	path := "/v1/companies/" + slug
+	if *base {
+		change := engine.PrefsChange{BaseFolder: &folder}
+		return n.do(ctx, http.MethodPut, path+"/prefs", change, nil, func(e *engine.Engine) error {
+			_, err := e.SetPrefs(ctx, n.account, slug, change)
+			return err
+		})
+	}
 	var mapped struct {
 		Folder string `json:"folder"`
 	}
-	if c != nil {
-		path := "/v1/companies/" + slug
-		switch {
-		case *base:
-			return c.DoForAccount(ctx, account, http.MethodPut, path+"/prefs", engine.PrefsChange{BaseFolder: &folder}, nil)
-		case *remove:
-			return c.DoForAccount(ctx, account, http.MethodDelete, path+"/projects/"+project+"/folder", nil, nil)
-		default:
-			if err := c.DoForAccount(ctx, account, http.MethodPut, path+"/projects/"+project+"/folder", map[string]string{"folder": folder}, &mapped); err != nil {
-				return err
-			}
-		}
-	} else {
-		if *base {
-			_, err := localEngine.SetPrefs(ctx, account, slug, engine.PrefsChange{BaseFolder: &folder})
-			return err
-		}
-		var err error
-		mapped.Folder, err = localEngine.MapProject(account, slug, project, folder)
-		if err != nil || *remove {
-			return err
-		}
+	here := func(e *engine.Engine) (err error) {
+		mapped.Folder, err = e.MapProject(n.account, slug, project, folder)
+		return
+	}
+	path += "/projects/" + project + "/folder"
+	if *remove {
+		return n.do(ctx, http.MethodDelete, path, nil, nil, here)
+	}
+	if err := n.do(ctx, http.MethodPut, path, map[string]string{"folder": folder}, &mapped, here); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "%s/%s -> %s\n", slug, project, mapped.Folder)
 	return nil
@@ -746,19 +723,14 @@ func rotate(layout paths.Layout, args []string, out io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("usage: mm rotate COMPANY")
 	}
-	if c, err := api.Dial(layout); err == nil {
-		if err := c.Do(context.Background(), http.MethodPost, "/v1/companies/"+args[0]+"/rotate", nil, nil); err != nil {
-			return err
-		}
-	} else {
-		l, err := inProcess(layout)
-		if err != nil {
-			return err
-		}
-		defer l.close()
-		if err := l.e.Rotate(context.Background(), args[0]); err != nil {
-			return err
-		}
+	n, err := reach(layout)
+	if err != nil {
+		return err
+	}
+	defer n.close()
+	ctx := context.Background()
+	if err := n.do(ctx, http.MethodPost, "/v1/companies/"+args[0]+"/rotate", nil, nil, func(e *engine.Engine) error { return e.Rotate(ctx, args[0]) }); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "Rotated the %s device bearer.\n", args[0])
 	return nil
@@ -825,19 +797,20 @@ func oneAddress(command string, args []string) (string, error) {
 	return serverAddress(strings.Join(args, "")), nil
 }
 
-// changeAccount runs a change that takes a server address in the daemon, or
-// here when none runs.
+// changeAccount runs a change that takes a server address.
 func changeAccount(layout paths.Layout, method, path string, site *string, here func(*engine.Engine, context.Context, string) error) (st engine.StatusView, err error) {
-	if c, dialErr := api.Dial(layout); dialErr == nil {
-		return st, c.Do(context.Background(), method, path, map[string]*string{"site": site}, &st)
-	}
-	l, err := inProcess(layout)
+	n, err := reach(layout)
 	if err != nil {
 		return st, err
 	}
-	defer l.close()
-	err = here(l.e, context.Background(), *site)
-	return l.e.Status(), err
+	defer n.close()
+	ctx := context.Background()
+	err = n.do(ctx, method, path, map[string]*string{"site": site}, &st, func(e *engine.Engine) error {
+		err := here(e, ctx, *site)
+		st = e.Status()
+		return err
+	})
+	return st, err
 }
 
 func accounts(layout paths.Layout, args []string, out io.Writer) error {
@@ -845,17 +818,13 @@ func accounts(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var list []engine.AccountView
-	if c, err := api.Dial(layout); err == nil {
-		if err := c.Do(context.Background(), http.MethodGet, "/v1/accounts", nil, &list); err != nil {
-			return err
-		}
-	} else {
-		e, err := openEngine(layout, false)
-		if err != nil {
-			return err
-		}
-		list = e.Accounts()
+	n, err := peek(layout)
+	if err != nil {
+		return err
+	}
+	list, err := read(n, "/v1/accounts", (*engine.Engine).Accounts)
+	if err != nil {
+		return err
 	}
 	if asJSON {
 		return writeJSON(out, list)
@@ -883,25 +852,20 @@ func switchAccount(layout paths.Layout, args []string, out io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("usage: mm switch ACCOUNT")
 	}
-	if c, err := api.Dial(layout); err == nil {
-		if err := c.Do(context.Background(), http.MethodPost, "/v1/account/switch", map[string]string{"account": args[0]}, nil); err != nil {
-			return err
-		}
-	} else {
-		l, err := inProcess(layout)
-		if err != nil {
-			return err
-		}
-		defer l.close()
-		if err := l.e.SwitchAccount(context.Background(), args[0]); err != nil {
-			return err
-		}
+	n, err := reach(layout)
+	if err != nil {
+		return err
+	}
+	defer n.close()
+	ctx := context.Background()
+	if err := n.do(ctx, http.MethodPost, "/v1/account/switch", map[string]string{"account": args[0]}, nil, func(e *engine.Engine) error { return e.SwitchAccount(ctx, args[0]) }); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "Active account: %s\n", args[0])
 	return nil
 }
 
-func stopDaemon(layout paths.Layout, out io.Writer) error {
+func stopDaemon(layout paths.Layout, _ []string, out io.Writer) error {
 	c, err := api.Dial(layout)
 	if err != nil {
 		return err
@@ -941,7 +905,7 @@ func accountLabel(name, email string) string {
 }
 
 // printSignedIn is the short summary shown after mm login.
-func printSignedIn(out io.Writer, st engine.StatusView) error {
+func printSignedIn(out io.Writer, st engine.StatusView) {
 	who := "Megamind"
 	if st.Account != nil {
 		who = accountLabel(st.Account.Name, st.Account.Email)
@@ -953,11 +917,7 @@ func printSignedIn(out io.Writer, st engine.StatusView) error {
 	} else {
 		fmt.Fprintf(out, "\n✓ Signed in as %s\n", who)
 	}
-	slugs := make([]string, 0, len(st.Streams))
-	for s := range st.Streams {
-		slugs = append(slugs, s)
-	}
-	sort.Strings(slugs)
+	slugs := slices.Sorted(maps.Keys(st.Streams))
 	switch {
 	case len(slugs) > 0:
 		fmt.Fprintf(out, "  Companies: %s\n", strings.Join(slugs, ", "))
@@ -973,7 +933,6 @@ func printSignedIn(out io.Writer, st engine.StatusView) error {
 		fmt.Fprintf(out, "\n! %s\n  mm retries this sync on its own.\n", st.Login.Warning)
 	}
 	fmt.Fprintln(out, "\nNext: run mm onboard to match your project folders.")
-	return nil
 }
 
 // companyNote explains why a company is not connected; empty when there is

@@ -20,9 +20,7 @@ func TestOnboardRecoversReplacementRenamedAfterIdentityCheck(t *testing.T) {
 			s.Projects["lumen"] = []map[string]any{{"id": "site", "repos": []string{"github.com/org/site"}}}
 			h := newHarness(t, s, accA)
 			home, err := CanonicalFolder(h.e.opt.OnboardHome)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			folder := onboardRepo(t, filepath.Join(home, "site"), "git@github.com:org/site")
 			armed := !undo
 			var attempted OnboardMove
@@ -33,60 +31,36 @@ func TestOnboardRecoversReplacementRenamedAfterIdentityCheck(t *testing.T) {
 				}
 				attempted = OnboardMove{From: from, To: to}
 				// The injected rename runs after the last source identity check.
-				if err := os.Rename(from, from+".original"); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Mkdir(from, 0700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(from, "replacement"), nil, 0600); err != nil {
-					t.Fatal(err)
-				}
+				must(t, os.Rename(from, from+".original"))
+				must(t, os.Mkdir(from, 0700))
+				must(t, os.WriteFile(filepath.Join(from, "replacement"), nil, 0600))
 				var err error
 				moved, err = onboardIdentity(from)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := onboardRename(from, to); err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
+				must(t, onboardRename(from, to))
 				if occupied {
-					if err := os.Mkdir(from, 0700); err != nil {
-						t.Fatal(err)
-					}
+					must(t, os.Mkdir(from, 0700))
 					occupant, err = onboardIdentity(from)
-					if err != nil {
-						t.Fatal(err)
-					}
+					must(t, err)
 				}
 				return nil
 			}, afterSnapshot: func(_, to string) {
 				if !armed || !destinationChanged {
 					return
 				}
-				if err := os.Rename(to, to+".moved"); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Mkdir(to, 0700); err != nil {
-					t.Fatal(err)
-				}
+				must(t, os.Rename(to, to+".moved"))
+				must(t, os.Mkdir(to, 0700))
 				var err error
 				occupant, err = onboardIdentity(to)
-				if err != nil {
-					t.Fatal(err)
-				}
+				must(t, err)
 			}}
 			h.login()
 			ctx := context.Background()
 			p, err := h.e.OnboardPlan(ctx, "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			selected := OnboardSelection{PlanID: p.ID, Accept: []string{"site"}, Layout: map[string]string{"lumen": "organize"}}
 			out, err := h.e.OnboardApply(ctx, selected)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			var failure string
 			if undo {
 				if len(out.Moved) != 1 {

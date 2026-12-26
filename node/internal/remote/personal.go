@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
@@ -59,7 +60,7 @@ func (s *Site) PersonalCommands(ctx context.Context, access, device string) ([]P
 		Commands []PersonalCommand `json:"commands"`
 	}
 	wait := int(PersonalPoll / time.Second)
-	err := do(ctx, s.HTTP, request{url: s.Issuer + "/api/me/personal/devices/" + url.PathEscape(device) + "/commands?wait=" + itoa(wait), bearer: access, out: &out, timeout: PersonalPoll + 10*time.Second})
+	err := do(ctx, s.HTTP, request{url: s.Issuer + "/api/me/personal/devices/" + url.PathEscape(device) + "/commands?wait=" + strconv.Itoa(wait), bearer: access, out: &out, timeout: PersonalPoll + 10*time.Second})
 	return out.Commands, err
 }
 
@@ -73,11 +74,6 @@ func (s *Site) PersonalResult(ctx context.Context, access, id string, ok bool, r
 		body["error"] = code
 	}
 	return do(ctx, s.HTTP, request{method: http.MethodPost, url: s.Issuer + "/api/me/personal/commands/" + url.PathEscape(id) + "/result", bearer: access, json: body})
-}
-
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
 }
 
 // PersonalSessionIDFor is the hub identity of one personal session (mm

@@ -38,17 +38,11 @@ func TestOnboardScanRootFlagPersists(t *testing.T) {
 	layout := paths.New(t.TempDir())
 	root := t.TempDir()
 	var out bytes.Buffer
-	if err := onboard(layout, []string{"--scan-root", root, "--json"}, strings.NewReader(""), &out, &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, onboard(layout, []string{"--scan-root", root, "--json"}, strings.NewReader(""), &out, &out))
 	e, err := engine.New(engine.Options{Layout: layout})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	canonical, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	if got := e.OnboardScanRoots(); len(got) != 1 || got[0] != canonical {
 		t.Fatalf("persisted roots: %v", got)
 	}

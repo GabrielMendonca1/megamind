@@ -8,12 +8,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
 	"time"
 
 	"megamind/node/internal/api"
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/setup"
 )
@@ -33,29 +31,12 @@ func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 	if flags.NArg() != 0 {
 		return errors.New("usage: mm setup [--client all|claude-code|codex|gemini|antigravity|muse|pi] [--dry-run] [--no-hooks]")
 	}
-	opt := setup.Options{Hooks: !*noHooks, APIFile: layout.APIFile(), Probe: func() ([]string, error) { return setupProbe(layout.APIFile()) }}
-	if *client != "pi" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		exe, err = filepath.Abs(exe)
-		if err != nil {
-			return err
-		}
-		exe, err = filepath.EvalSymlinks(exe)
-		if err != nil {
-			return err
-		}
-		opt.Home, opt.Command, opt.CodexHome = home, exe, os.Getenv("CODEX_HOME")
-		if xdg := os.Getenv("XDG_CONFIG_HOME"); filepath.IsAbs(xdg) {
-			opt.MuseConfig = filepath.Join(xdg, "muse")
-		}
+	opt, err := clientSetup(layout)
+	if err != nil && *client != "pi" {
+		return err
 	}
+	opt.Hooks, opt.APIFile = !*noHooks, layout.APIFile()
+	opt.Probe = func() ([]string, error) { return setupProbe(layout.APIFile()) }
 	if !*dry && *client != "pi" {
 		fmt.Fprintln(out, "Close Claude Code, Codex, Gemini and Antigravity before applying; they rewrite these files while running.")
 	}
@@ -84,8 +65,7 @@ func setupProbe(path string) ([]string, error) {
 	if json.Unmarshal(snapshot.Data, &ep) != nil || ep.Token == "" {
 		return nil, errors.New("invalid api.json")
 	}
-	u, err := url.Parse(ep.URL)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+	if !mcp.Loopback(ep.URL) {
 		return nil, errors.New("invalid loopback endpoint in api.json")
 	}
 	client := api.Client{Endpoint: ep, HTTP: &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}

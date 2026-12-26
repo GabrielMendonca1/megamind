@@ -133,9 +133,7 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 	e.op.Lock()
 	defer e.op.Unlock()
 	out := OnboardResult{Applied: []string{}, Moved: []OnboardMove{}, Cloned: []string{}, Failed: []OnboardFailure{}}
-	e.mu.Lock()
-	account := e.st.Active
-	e.mu.Unlock()
+	account := e.activeAccount()
 	if j, err := e.readOnboardJournal(req.PlanID); err == nil {
 		if j.Account != account {
 			return out, ErrOnboardNotFound
@@ -414,8 +412,7 @@ func (e *Engine) OnboardUndo(id string) ([]OnboardMove, error) {
 		return restored, err
 	}
 	e.mu.Lock()
-	account := e.st.Active
-	a := e.st.Accounts[account]
+	account, a := e.st.active()
 	e.mu.Unlock()
 	if j.Account != account {
 		return restored, ErrOnboardNotFound

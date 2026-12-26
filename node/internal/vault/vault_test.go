@@ -14,17 +14,13 @@ func exercise(t *testing.T, v Vault) {
 		t.Fatalf("missing key: %v", err)
 	}
 	for _, value := range []string{"first", "second value with spaces \"quotes\" and ünicode"} {
-		if err := v.Set("refresh.acc_x", value); err != nil {
-			t.Fatal(err)
-		}
+		must(t, v.Set("refresh.acc_x", value))
 		got, err := v.Get("refresh.acc_x")
 		if err != nil || got != value {
 			t.Fatalf("got %q, %v", got, err)
 		}
 	}
-	if err := v.Delete("refresh.acc_x"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, v.Delete("refresh.acc_x"))
 	if err := v.Delete("refresh.acc_x"); err != nil {
 		t.Fatalf("second delete: %v", err)
 	}
@@ -63,5 +59,13 @@ func TestNativeVault(t *testing.T) {
 func TestNamespaceSeparatesRoots(t *testing.T) {
 	if namespace("/a/.config/megamind") == namespace("/b/.config/megamind") {
 		t.Fatal("two roots share a vault namespace")
+	}
+}
+
+// must ends the test on an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }

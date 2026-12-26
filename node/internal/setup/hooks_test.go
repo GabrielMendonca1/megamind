@@ -7,12 +7,11 @@ import (
 )
 
 func TestEditHooksKeepsOthersAndIsIdempotent(t *testing.T) {
-	_, specs := hookPlan("claude-code")
+	claude, _ := clientNamed("claude-code")
+	specs := claude.hooks
 	before := []byte("{\n  \"model\": \"x\",\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"other\"}]}]\n  }\n}\n")
 	c, err := editHooks(before, "/Users/a b/mm", "claude-code", specs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var doc struct {
 		Model string
 		Hooks map[string][]struct{ Hooks []map[string]any }
@@ -40,7 +39,8 @@ func TestEditHooksKeepsOthersAndIsIdempotent(t *testing.T) {
 }
 
 func TestEditHooksEmptyFile(t *testing.T) {
-	_, specs := hookPlan("codex")
+	codex, _ := clientNamed("codex")
+	specs := codex.hooks
 	c, err := editHooks(nil, "/usr/local/bin/mm", "codex", specs)
 	if err != nil || !json.Valid(c.data) || !strings.Contains(string(c.data), "--event prompt") {
 		t.Fatalf("%s %v", c.data, err)

@@ -20,25 +20,17 @@ func TestWindowsHeadlessClosesPIDReportedByAgent(t *testing.T) {
 	shim, script := writeNpmShim(t, root)
 	// Stand in for node.exe with a real process that reports its own PID.
 	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	exe, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "node.exe"), exe, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(root, "node.exe"), exe, 0o700))
 	t.Setenv("MEGAMIND_AGENT_COMMAND", shim)
 	t.Setenv("MEGAMIND_AGENT_ARGS", "")
 	t.Setenv("MM_TEST_NODE_SCRIPT", script)
 	h := &Headless{Layout: paths.New(root)}
 	t.Cleanup(h.Close)
 	handle, err := h.Start(Launch{CommandID: "npm", Cwd: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var pid int
 	waitFor(t, func() bool {
 		data, _ := os.ReadFile(filepath.Join(h.Layout.Logs(), "agent-npm.log"))
@@ -48,9 +40,7 @@ func TestWindowsHeadlessClosesPIDReportedByAgent(t *testing.T) {
 	if handle != fmt.Sprintf("headless:%d", pid) {
 		t.Fatalf("launch handle %q differs from Agent pid %d", handle, pid)
 	}
-	if err := (&Headless{Layout: h.Layout}).Stop(context.Background(), pid, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	must(t, (&Headless{Layout: h.Layout}).Stop(context.Background(), pid, time.Now()))
 	waitFor(t, func() bool {
 		_, err := os.Stat(filepath.Join(h.Layout.State, "hosts", "npm.json"))
 		return os.IsNotExist(err)

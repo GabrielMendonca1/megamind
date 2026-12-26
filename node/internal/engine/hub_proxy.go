@@ -78,7 +78,7 @@ func (e *Engine) bindingLocked(account, slug string) (binding, error) {
 
 // OpenHubProxy registers a lease without waiting for op. It reads the bearer
 // between two bindingLocked checks and registers under proxies.mu, which
-// stopHubProxies takes after the transition, so a lease is either refused or
+// endBindings takes after the transition, so a lease is either refused or
 // cancelled.
 func (e *Engine) OpenHubProxy(ctx context.Context, accountID, slug string) (*HubProxy, error) {
 	e.mu.Lock()
@@ -152,17 +152,7 @@ func (p *HubProxy) Close() {
 // ends a binding calls it as soon as the transition is visible in state under
 // mu, before any further file or network work; see bindingLocked.
 func (e *Engine) endBindings(account, slug string) {
-	if slug == "" {
-		e.runners.stopAccount(account)
-	} else {
-		e.runners.stop(account, slug)
-	}
-	e.stopHubProxies(account, slug)
-}
-
-// stopHubProxies cancels the leases of account (of one slug, or all when
-// slug is empty).
-func (e *Engine) stopHubProxies(account, slug string) {
+	e.runners.stop(func(r *runner) bool { return r.account == account && (slug == "" || slug == r.slug) })
 	e.proxies.mu.Lock()
 	for p := range e.proxies.active {
 		if p.account == account && (slug == "" || slug == p.slug) {
@@ -177,10 +167,6 @@ func (e *Engine) stopHubProxies(account, slug string) {
 }
 
 func (p *HubProxy) Context() context.Context { return p.ctx }
-
-func (p *HubProxy) credential() deviceCred {
-	return deviceCred{account: p.account, dev: p.dev, company: p.Company, bearer: p.bearer}
-}
 
 func (p *HubProxy) Do(r *http.Request) (*http.Response, error) {
 	r = r.WithContext(p.ctx)
@@ -208,9 +194,7 @@ func (p *HubProxy) BearerOverlap() int { return max(len(p.bearer)-1, 0) }
 // Mutations require the desktop's Megamind-Account header at the API boundary.
 func (e *Engine) PersonLease(ctx context.Context, account, slug string) (*HubProxy, error) {
 	if account == "" {
-		e.mu.Lock()
-		account = e.st.Active
-		e.mu.Unlock()
+		account = e.activeAccount()
 	}
 	return e.OpenHubProxy(ctx, account, slug)
 }

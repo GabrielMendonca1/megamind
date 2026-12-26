@@ -63,16 +63,17 @@ func gitInProject(ctx context.Context, folder string, args ...string) ([]byte, e
 	}
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
 	cmd.Stdin = strings.NewReader("")
-	// Skip the system-wide attributes file as well.
-	cmd.Env = append(cmd.Env, "GIT_ATTR_NOSYSTEM=1")
 	cmd.Dir = folder
-	// Do not inherit Git overrides that can redirect operations outside this repo.
-	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
+	// Do not inherit Git overrides that can redirect operations outside this
+	// repo. Skip the system-wide attributes file as well.
+	cmd.Env = append(environWithout(gitVariable), "GIT_ATTR_NOSYSTEM=1")
 	return cmd.Output()
+}
+
+// isGitRoot reports whether folder is the top of a checkout.
+func isGitRoot(ctx context.Context, folder string) bool {
+	top, err := gitInProject(ctx, folder, "rev-parse", "--show-toplevel")
+	return err == nil && samePath(strings.TrimRight(string(top), "\r\n"), folder)
 }
 
 // openWorktree only creates a fresh branch. On replay it can reuse the exact
@@ -96,7 +97,7 @@ func (e *Engine) createWorktree(ctx context.Context, slug, folder, id string, w 
 	if base == "" {
 		base = "HEAD"
 	}
-	if top, err := gitInProject(ctx, folder, "rev-parse", "--show-toplevel"); err != nil || !samePath(strings.TrimRight(string(top), "\r\n"), folder) {
+	if !isGitRoot(ctx, folder) {
 		return "", "worktree_not_repo"
 	}
 	if _, err := gitInProject(ctx, folder, "check-ref-format", "--branch", branch); err != nil {
@@ -142,10 +143,7 @@ func (e *Engine) createWorktree(ctx context.Context, slug, folder, id string, w 
 			return "", "path_rejected"
 		}
 		listed, err := gitInProject(ctx, folder, "worktree", "list", "--porcelain", "-z")
-		if err != nil || !listedWorktree(listed, cwd, branch) {
-			return "", "worktree_failed"
-		}
-		if top, err := gitInProject(ctx, cwd, "rev-parse", "--show-toplevel"); err != nil || !samePath(strings.TrimRight(string(top), "\r\n"), cwd) {
+		if err != nil || !listedWorktree(listed, cwd, branch) || !isGitRoot(ctx, cwd) {
 			return "", "worktree_failed"
 		}
 	}

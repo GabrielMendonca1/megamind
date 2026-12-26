@@ -60,9 +60,7 @@ func TestHeadlessProcessHelper(t *testing.T) {
 	switch os.Getenv("MM_TEST_PROCESS") {
 	case "launcher":
 		exe, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		t.Setenv("MEGAMIND_AGENT_COMMAND", exe)
 		t.Setenv("MEGAMIND_AGENT_ARGS", "-test.run=^TestHeadlessProcessHelper$")
 		t.Setenv("MM_TEST_PROCESS", "agent")
@@ -70,20 +68,16 @@ func TestHeadlessProcessHelper(t *testing.T) {
 		h := &Headless{Layout: paths.New(root)}
 		defer h.Close()
 		handle, err := h.Start(Launch{CommandID: "survivor", Cwd: root, Input: "test prompt"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		fmt.Println(handle)
 		time.Sleep(30 * time.Second) // the test kills this launcher without cleanup
 	case "wrapper":
 		exe, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		t.Setenv("MM_TEST_PROCESS", "wrapped-agent")
 		cmd := exec.Command(exe, "-test.run=^TestHeadlessProcessHelper$")
 		if os.Getenv("MM_TEST_ESCAPE_GROUP") == "1" {
-			detach(cmd)
+			Detach(cmd)
 		}
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		_ = cmd.Run()
@@ -107,19 +101,13 @@ func TestHeadlessStopAfterLauncherDies(t *testing.T) {
 	restarted := &Headless{Layout: layout}
 	t.Cleanup(restarted.Close)
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	cmd := exec.Command(exe, "-test.run=^TestHeadlessProcessHelper$")
 	cmd.Env = append(os.Environ(), "MM_TEST_PROCESS=launcher", "MM_TEST_ROOT="+root)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
+	must(t, cmd.Start())
 	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	// A watchdog bounds the read if the launcher never reports its handle.
 	watchdog := time.AfterFunc(10*time.Second, func() { _ = cmd.Process.Kill() })
@@ -138,9 +126,7 @@ func TestHeadlessStopAfterLauncherDies(t *testing.T) {
 		data, _ := os.ReadFile(logPath)
 		return string(data) == "{\"message\":\"test prompt\",\"type\":\"prompt\"}\n"
 	})
-	if err := cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, cmd.Process.Kill())
 	_ = cmd.Wait()
 	if err := restarted.Stop(context.Background(), pid, birth.Add(-time.Minute)); err != ErrNotLaunched {
 		t.Fatalf("Stop with wrong birth = %v", err)
@@ -151,13 +137,9 @@ func TestHeadlessStopAfterLauncherDies(t *testing.T) {
 		t.Fatalf("duplicate Start after restart = %q, %v", handle, err)
 	}
 	e, err := New(Options{Layout: layout, Launcher: restarted, Hostname: "test-host"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	args, err := json.Marshal(CloseArgs{SessionID: "survivor-session", PID: pid, PIDBirth: birth})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	started := time.Now()
 	result := e.runners.executeOperator(context.Background(), &runner{account: accA, slug: "lumen"},
 		remote.Command{ID: "close-survivor", Kind: "close", Args: args}, started.Add(hostStopTimeout+2*hostControlTimeout))
@@ -176,9 +158,7 @@ func TestHeadlessAdoptsAgentAfterStartupTimeout(t *testing.T) {
 	barrier := filepath.Join(root, "publish")
 	t.Setenv("MM_TEST_PUBLISH_BARRIER", barrier)
 	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Setenv("MEGAMIND_AGENT_COMMAND", exe)
 	t.Setenv("MEGAMIND_AGENT_ARGS", "-test.run=^TestHeadlessProcessHelper$")
 	t.Setenv("MM_TEST_PROCESS", "agent")
@@ -194,9 +174,7 @@ func TestHeadlessAdoptsAgentAfterStartupTimeout(t *testing.T) {
 		t.Fatalf("host did not start Agent before timeout: %v", err)
 	}
 	want := "headless:" + string(data)
-	if err := os.WriteFile(barrier, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	must(t, os.WriteFile(barrier, nil, 0o600))
 	restarted := &Headless{Layout: layout}
 	t.Cleanup(restarted.Close)
 	if got, err := restarted.Start(l); err != nil || got != want {

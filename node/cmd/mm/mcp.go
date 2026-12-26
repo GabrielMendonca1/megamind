@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"megamind/node/internal/api"
+	"megamind/node/internal/engine"
 	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 )
@@ -81,7 +82,7 @@ func ensureDaemon(ctx context.Context, layout paths.Layout) (*api.Client, error)
 		return nil, err
 	}
 	cmd := exec.Command(self, "daemon") // independent of this stdio client's lifetime
-	detachDaemon(cmd)
+	engine.Detach(cmd)
 	// No inherited stdio: the client sees only MCP frames and can close its
 	// pipes even while the daemon remains running.
 	if err := cmd.Start(); err != nil {

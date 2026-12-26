@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"megamind/node/internal/labels"
 	"megamind/node/internal/mcp"
+	"megamind/node/internal/remote"
 )
 
 // Delivery into live sessions (§10): everything that arrives for a session,
@@ -51,58 +53,67 @@ type Delivery struct {
 }
 
 type pendingDelivery struct {
-	token  string
-	until  time.Time
-	local  string            // local inbox cursor
-	hubs   map[string]string // company -> hub cursor
-	keys   []string
-	cancel bool
+	token string
+	until time.Time
+	local string            // local inbox cursor
+	hubs  map[string]string // company -> hub cursor
 }
 
+// deliveryState outlives a session: a client closes and opens the same one on
+// a reload.
 type deliveryState struct {
-	mu      sync.Mutex
-	pending map[string]*pendingDelivery // session -> outstanding
-	waiters map[string]uint64           // session -> latest waiter generation
-	gen     uint64
-	noticed map[string]map[string]bool // session -> held item keys already shown
-	poke    map[string]chan struct{}
-	hubDue  map[string]bool // session -> read its hubs now (pushed)
+	mu       sync.Mutex
+	sessions map[string]*sessionDelivery
+	gen      uint64
 }
 
-func (d *deliveryState) init() {
-	if d.pending == nil {
-		d.pending = map[string]*pendingDelivery{}
-		d.waiters = map[string]uint64{}
-		d.noticed = map[string]map[string]bool{}
-		d.poke = map[string]chan struct{}{}
-		d.hubDue = map[string]bool{}
+type sessionDelivery struct {
+	pending *pendingDelivery // outstanding
+	waiter  uint64           // latest waiter generation, 0 for none
+	poke    chan struct{}    // closed to wake the waiter; nil without one
+	hubDue  bool             // read its hubs now (pushed)
+	noticed map[string]bool  // held items already shown
+}
+
+// of is the state of a session. d.mu must be held.
+func (d *deliveryState) of(id string) *sessionDelivery {
+	s := d.sessions[id]
+	if s == nil {
+		s = &sessionDelivery{noticed: map[string]bool{}}
+		if d.sessions == nil {
+			d.sessions = map[string]*sessionDelivery{}
+		}
+		d.sessions[id] = s
+	}
+	return s
+}
+
+// wake ends the wait of the current waiter, if any.
+func (s *sessionDelivery) wake() {
+	if s.poke != nil {
+		close(s.poke)
+		s.poke = make(chan struct{})
 	}
 }
 
 // pokeDeliveries wakes the waiters of every session registered in company.
 func (e *Engine) pokeDeliveries(company string) {
 	var ids []string
-	defer func() {
-		if len(ids) > 0 {
-			// Clients that poll their hubs themselves (Pi) can read now.
-			e.Bus.Publish("hub_inbox", map[string]any{"company": company, "session_ids": ids})
-		}
-	}()
 	for _, s := range e.readySessions() {
 		if !s.usesHub(company) {
 			continue
 		}
 		ids = append(ids, s.in.ID)
-		d := &e.delivery
-		d.mu.Lock()
-		d.init()
-		id := s.in.ID
-		if ch := d.poke[id]; ch != nil {
-			d.hubDue[id] = true
-			close(ch)
-			d.poke[id] = make(chan struct{})
+		e.delivery.mu.Lock()
+		if d := e.delivery.of(s.in.ID); d.poke != nil {
+			d.hubDue = true
+			d.wake()
 		}
-		d.mu.Unlock()
+		e.delivery.mu.Unlock()
+	}
+	if len(ids) > 0 {
+		// Clients that poll their hubs themselves (Pi) can read now.
+		e.Bus.Publish("hub_inbox", map[string]any{"company": company, "session_ids": ids})
 	}
 }
 
@@ -114,40 +125,36 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 	if _, err := e.findSession(ctx, id); err != nil {
 		return Delivery{}, err
 	}
-	d := &e.delivery
+	store := &e.delivery
 	var gen uint64
 	if waiter {
-		d.mu.Lock()
-		d.init()
-		d.gen++
-		gen = d.gen
-		d.waiters[id] = gen
-		if ch := d.poke[id]; ch != nil {
-			close(ch)
+		store.mu.Lock()
+		store.gen++
+		gen = store.gen
+		d := store.of(id)
+		d.waiter = gen
+		if d.poke == nil {
+			d.poke = make(chan struct{})
+		} else {
+			d.wake()
 		}
-		d.poke[id] = make(chan struct{})
-		d.mu.Unlock()
+		store.mu.Unlock()
 	}
 	deadline := time.Now().Add(wait)
 	nextHub := time.Time{}
 	for {
-		if waiter {
-			d.mu.Lock()
-			current := d.waiters[id] == gen
-			d.mu.Unlock()
-			if !current {
-				return Delivery{}, ErrDeliverySuperseded
-			}
+		store.mu.Lock()
+		d := store.of(id)
+		superseded, pushed := waiter && d.waiter != gen, d.hubDue
+		if !superseded {
+			d.hubDue = false
 		}
-		var out Delivery
-		var err error
-		d.mu.Lock()
-		d.init()
-		pushed := d.hubDue[id]
-		delete(d.hubDue, id)
-		d.mu.Unlock()
+		store.mu.Unlock()
+		if superseded {
+			return Delivery{}, ErrDeliverySuperseded
+		}
 		readHub := pushed || time.Now().After(nextHub)
-		out, err = e.collect(ctx, id, readHub, notices)
+		out, err := e.collect(ctx, id, readHub, notices)
 		if readHub {
 			nextHub = time.Now().Add(10 * time.Second)
 		}
@@ -169,10 +176,9 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 		e.sessions.mu.Lock()
 		changed := s.changed
 		e.sessions.mu.Unlock()
-		d.mu.Lock()
-		d.init()
-		poke := d.poke[id]
-		d.mu.Unlock()
+		store.mu.Lock()
+		poke := d.poke
+		store.mu.Unlock()
 		until := min(time.Until(deadline), time.Until(nextHub))
 		timer := time.NewTimer(max(until, 50*time.Millisecond))
 		select {
@@ -189,15 +195,17 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 
 // collect builds one delivery, or none while another is outstanding.
 func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) (Delivery, error) {
-	d := &e.delivery
-	d.mu.Lock()
-	d.init()
-	if p := d.pending[id]; p != nil && time.Now().Before(p.until) {
-		d.mu.Unlock()
+	store := &e.delivery
+	store.mu.Lock()
+	d := store.of(id)
+	leased := d.pending != nil && time.Now().Before(d.pending.until)
+	if !leased {
+		d.pending = nil
+	}
+	store.mu.Unlock()
+	if leased {
 		return Delivery{Items: []DeliveryItem{}}, nil
 	}
-	delete(d.pending, id)
-	d.mu.Unlock()
 
 	out := Delivery{Items: []DeliveryItem{}}
 	p := &pendingDelivery{hubs: map[string]string{}}
@@ -227,15 +235,15 @@ func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) 
 	}
 	if readHub {
 		for _, company := range e.sessionCompanies(ctx, id) {
-			items, cursor, held, err := e.readHub(ctx, id, company)
+			page, err := e.inboxPage(ctx, id, company, "")
 			if err != nil {
 				e.logf("mm: deliver %s read: %v", company, err)
 				continue
 			}
-			if cursor != "" && len(items) > 0 {
-				p.hubs[company] = cursor
+			if page.Cursor != "" && len(page.Items) > 0 {
+				p.hubs[company] = page.Cursor
 			}
-			for _, item := range items {
+			for _, item := range page.Items {
 				if str(item["kind"]) == "control" {
 					e.answerHubControl(ctx, id, company, item)
 					continue
@@ -245,26 +253,22 @@ func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) 
 					continue
 				}
 				raw, _ := json.Marshal(item)
-				kind, _ := item["kind"].(string)
-				itemID, _ := item["id"].(string)
+				kind, itemID := str(item["kind"]), str(item["id"])
 				di := DeliveryItem{Key: "hub:" + company + ":" + kind + ":" + itemID, Source: "hub", Company: company, Kind: kind, ID: itemID, Label: label, Text: text, Wake: item["wake"] != false, Raw: raw}
 				if steer, ok := item["steer"].(map[string]any); ok {
-					di.Steer, _ = steer["mode"].(string)
+					di.Steer = str(steer["mode"])
 				}
 				out.Items = append(out.Items, di)
 			}
-			for _, h := range held {
+			for _, h := range page.Held {
 				if !notices {
 					break
 				}
 				key := company + ":" + str(h["kind"]) + ":" + str(h["id"])
-				d.mu.Lock()
-				if d.noticed[id] == nil {
-					d.noticed[id] = map[string]bool{}
-				}
-				seen := d.noticed[id][key]
-				d.noticed[id][key] = true
-				d.mu.Unlock()
+				store.mu.Lock()
+				seen := d.noticed[key]
+				d.noticed[key] = true
+				store.mu.Unlock()
 				if !seen {
 					if h["company"] == nil {
 						h["company"] = company
@@ -279,19 +283,15 @@ func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) 
 	}
 	// Commit pages that held only controls right away; nothing to show.
 	if len(out.Items) == 0 {
-		p.token = ""
 		_ = e.commitDelivery(ctx, id, p)
 		return out, nil
 	}
-	p.token = randomToken()
+	p.token = "dlv_" + strings.ToLower(rand.Text())
 	p.until = time.Now().Add(deliveryLease)
-	for _, it := range out.Items {
-		p.keys = append(p.keys, it.Key)
-	}
 	out.Token = p.token
-	d.mu.Lock()
-	d.pending[id] = p
-	d.mu.Unlock()
+	store.mu.Lock()
+	d.pending = p
+	store.mu.Unlock()
 	return out, nil
 }
 
@@ -302,22 +302,21 @@ func (e *Engine) AckDelivery(ctx context.Context, id, token string) error {
 	if token == "" {
 		return ErrSessionInput
 	}
-	d := &e.delivery
-	d.mu.Lock()
-	d.init()
-	p := d.pending[id]
+	store := &e.delivery
+	store.mu.Lock()
+	d := store.of(id)
+	p := d.pending
+	store.mu.Unlock()
 	if p == nil || p.token != token {
-		d.mu.Unlock()
 		return nil // already committed, or expired and handed out again
 	}
-	d.mu.Unlock()
 	err := e.commitDelivery(ctx, id, p)
 	if err == nil {
-		d.mu.Lock()
-		if d.pending[id] == p {
-			delete(d.pending, id)
+		store.mu.Lock()
+		if d.pending == p {
+			d.pending = nil
 		}
-		d.mu.Unlock()
+		store.mu.Unlock()
 	}
 	return err
 }
@@ -333,12 +332,7 @@ func (e *Engine) commitDelivery(ctx context.Context, id string, p *pendingDelive
 	}
 	for company, cursor := range p.hubs {
 		// read_inbox with the page's cursor marks that page delivered.
-		args := map[string]json.RawMessage{"cursor": jsonString(cursor)}
-		reply, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "read_inbox", Arguments: args, Meta: sessionMeta(id)})
-		if err == nil && (len(reply.Error) > 0 || toolFailed(reply.Result)) {
-			err = errors.New("hub refused the delivery receipt")
-		}
-		if err != nil {
+		if _, err := e.inboxPage(ctx, id, company, cursor); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -347,76 +341,49 @@ func (e *Engine) commitDelivery(ctx context.Context, id string, p *pendingDelive
 	return errors.Join(errs...)
 }
 
+// sessionCompanies are the companies whose hub may hold something for a session.
 func (e *Engine) sessionCompanies(ctx context.Context, id string) []string {
-	ident, err := e.SessionIdentity(ctx, id)
+	s, err := e.findSession(ctx, id)
 	if err != nil {
 		return nil
 	}
-	var out []string
-	for company, st := range ident.Hubs {
-		if st.State == "mirrored" {
+	s.op.Lock()
+	defer s.op.Unlock()
+	out := slices.Collect(maps.Keys(s.personalHubs))
+	for company, registration := range s.hubs {
+		if registration.state.State == "mirrored" {
 			out = append(out, company)
 		}
 	}
-	if ident.Company != "" && !slices.Contains(out, ident.Company) {
-		out = append(out, ident.Company)
-	}
-	for _, company := range e.personalHubsOf(ctx, id) {
-		if !slices.Contains(out, company) {
-			out = append(out, company)
-		}
+	if s.company != "" {
+		out = append(out, s.company)
 	}
 	slices.Sort(out)
-	return out
+	return slices.Compact(out)
 }
 
-func (e *Engine) readHub(ctx context.Context, id, company string) ([]map[string]any, string, []map[string]any, error) {
-	args := map[string]json.RawMessage{"cursor": jsonString("")}
+// inboxPage reads a session's inbox on a hub from cursor, which marks the page
+// that had it delivered.
+func (e *Engine) inboxPage(ctx context.Context, id, company, cursor string) (page hubInbox, err error) {
+	args := map[string]json.RawMessage{"cursor": jsonString(cursor)}
 	reply, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "read_inbox", Arguments: args, Meta: sessionMeta(id)})
 	if err != nil {
-		return nil, "", nil, err
+		return page, err
 	}
-	if len(reply.Error) > 0 || toolFailed(reply.Result) {
-		return nil, "", nil, errors.New("hub read failed")
+	payload, failed, _ := remote.ToolPayload(reply.Result)
+	if len(reply.Error) > 0 || failed {
+		return page, errors.New("hub refused to read the inbox")
 	}
-	var page struct {
-		Items  []map[string]any `json:"items"`
-		Cursor string           `json:"cursor"`
-		Held   []map[string]any `json:"waiting_for_project"`
+	if cursor == "" {
+		err = json.Unmarshal(payload, &page)
 	}
-	if err := json.Unmarshal(toolPayload(reply.Result), &page); err != nil {
-		return nil, "", nil, err
-	}
-	return page.Items, page.Cursor, page.Held, nil
+	return page, err
 }
 
-// toolPayload returns structuredContent, or the JSON in the first text item.
-func toolPayload(result json.RawMessage) []byte {
-	var r struct {
-		Structured json.RawMessage `json:"structuredContent"`
-		Content    []struct {
-			Type, Text string
-		} `json:"content"`
-	}
-	if json.Unmarshal(result, &r) != nil {
-		return nil
-	}
-	if len(r.Structured) > 0 && string(r.Structured) != "null" {
-		return r.Structured
-	}
-	for _, c := range r.Content {
-		if c.Type == "text" {
-			return []byte(c.Text)
-		}
-	}
-	return nil
-}
-
-func toolFailed(result json.RawMessage) bool {
-	var r struct {
-		IsError bool `json:"isError"`
-	}
-	return json.Unmarshal(result, &r) == nil && r.IsError
+type hubInbox struct {
+	Items  []map[string]any `json:"items"`
+	Cursor string           `json:"cursor"`
+	Held   []map[string]any `json:"waiting_for_project"`
 }
 
 func jsonString(s string) json.RawMessage { b, _ := json.Marshal(s); return b }
@@ -429,8 +396,6 @@ func nonEmpty(s string) string {
 	}
 	return s
 }
-
-func randomToken() string { return "dlv_" + strings.ToLower(rand.Text()) }
 
 // Audit appends one JSON line (event, time, fields; never message content)
 // to <root>/mm/logs/audit.jsonl.
@@ -461,7 +426,6 @@ func (e *Engine) answerHubControl(ctx context.Context, id, company string, item 
 	if command == "" {
 		return
 	}
-	args := map[string]json.RawMessage{"session_id": jsonString(id), "command_id": jsonString(command)}
 	result := map[string]any{"ok": false, "error_code": "unsupported"}
 	if str(item["action"]) == "close" {
 		// The owner's close (owner_close.go) runs apart: ending the session
@@ -483,6 +447,12 @@ func (e *Engine) answerHubControl(ctx context.Context, id, company string, item 
 			}
 		}
 	}
+	e.answerCommand(ctx, id, company, command, result)
+}
+
+func (e *Engine) answerCommand(ctx context.Context, id, company, command string, result map[string]any) {
+	result["session_id"], result["command_id"] = id, command
+	args := map[string]json.RawMessage{}
 	for k, v := range result {
 		args[k], _ = json.Marshal(v)
 	}
@@ -505,13 +475,7 @@ func (e *Engine) answerHubClose(ctx context.Context, id, company, command string
 		e.logf("mm: %s close %s: %v", company, id, err)
 		result = map[string]any{"ok": false, "error_code": "not_closable"}
 	}
-	args := map[string]json.RawMessage{"session_id": jsonString(id), "command_id": jsonString(command)}
-	for k, v := range result {
-		args[k], _ = json.Marshal(v)
-	}
-	if _, err := e.MCPHub(ctx, company, "tools/call", mcp.CallParams{Name: "command_result", Arguments: args}); err != nil {
-		e.logf("mm: %s close answer: %v", company, err)
-	}
+	e.answerCommand(ctx, id, company, command, result)
 }
 
 // Claude Code's asyncRewake hook can wake an idle session but cannot stop
@@ -541,8 +505,8 @@ func (e *Engine) interruptClaude(ctx context.Context, id string) {
 		if term.State != "live" || term.Foreground == nil || term.Foreground.PID != s.in.PID || term.Status.App != "claude-code" || term.Status.State != "working" {
 			continue
 		}
-		birth, err := e.sessionProcessBirth(ctx, s.in.PID)
-		if err != nil || !birth.Equal(s.knownBirth()) {
+		p, err := e.lookupProcess(ctx, s.in.PID)
+		if err != nil || !p.birth.Equal(s.knownBirth()) {
 			return
 		}
 		if err := desk.Interrupt(ctx, term.Address); err != nil {

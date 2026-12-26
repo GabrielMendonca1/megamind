@@ -19,10 +19,7 @@ import (
 const accB = "acc_bbbbbbbbbbbbbbbbbbbb"
 
 func TestCompanyViewExposesEndpoints(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"arca-test"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "arca-test")
 	v := h.e.Companies()
 	if len(v) != 1 {
 		t.Fatalf("views %+v", v)
@@ -50,10 +47,7 @@ func nextEvent(t *testing.T, sub *Subscriber, kind string) json.RawMessage {
 }
 
 func TestOperatorCommandsGoToSubscriber(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	// An inbox_open handler alone does not take operator commands.
 	inbox := h.e.Bus.Subscribe(HandleInboxOpen)
 	defer h.e.Bus.Unsubscribe(inbox)
@@ -64,22 +58,16 @@ func TestOperatorCommandsGoToSubscriber(t *testing.T) {
 	for _, kind := range []string{"open", "close", "transcript"} {
 		args := map[string]any{"harness": "pi", "cwd": "/somewhere", "prompt": "hi"}
 		cmd, err := site.QueueKind(accA, "lumen", kind, args)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		var ev DeviceCommandEvent
-		if err := json.Unmarshal(nextEvent(t, app, "device_command"), &ev); err != nil {
-			t.Fatal(err)
-		}
+		must(t, json.Unmarshal(nextEvent(t, app, "device_command"), &ev))
 		var got map[string]any
 		_ = json.Unmarshal(ev.Args, &got)
 		if ev.ID != cmd.ID || ev.Kind != kind || ev.Company != "lumen" || ev.Account != accA || got["cwd"] != "/somewhere" ||
 			ev.Env["MEGAMIND_CONFIG"] != ev.ConfigPath || (kind == "open" && (ev.Env["MEGAMIND_COMPANY"] != "lumen" || ev.Env["MEGAMIND_ACCOUNT"] != accA)) || (kind == "open") != (ev.Env["MEGAMIND_OPEN_COMMAND_ID"] == cmd.ID) {
 			t.Fatalf("%s event %+v", kind, ev)
 		}
-		if err := h.e.AppResult(ev.ID, remote.Result{OK: true, Terminal: "pane-" + kind}); err != nil {
-			t.Fatal(err)
-		}
+		must(t, h.e.AppResult(ev.ID, remote.Result{OK: true, Terminal: "pane-" + kind}))
 		eventually(t, kind+" result", func() bool { return commandResult(site, cmd) != nil })
 		if r := commandResult(site, cmd); r["ok"] != true || r["terminal_handle"] != "pane-"+kind {
 			t.Fatalf("%s result %v", kind, r)
@@ -98,18 +86,12 @@ func TestOperatorCommandsGoToSubscriber(t *testing.T) {
 }
 
 func TestOperatorOpenByProjectGoesToSubscriberWithCwd(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	app := h.e.Bus.Subscribe(HandleOperator)
 	defer h.e.Bus.Unsubscribe(app)
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
-	folder, err := h.e.MapProject(accA, "lumen", "site", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	folder := h.mapped(t, accA, "lumen", "site", t.TempDir())
 	// The map change is announced at once, as project ids only.
 	eventually(t, "mapped_projects hello", func() bool {
 		found := false
@@ -125,46 +107,33 @@ func TestOperatorOpenByProjectGoesToSubscriberWithCwd(t *testing.T) {
 		return found
 	})
 	cmd, err := site.QueueKind(accA, "lumen", "open", map[string]any{"harness": "claude", "project_id": "site", "title": "Review"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	var ev DeviceCommandEvent
-	if err := json.Unmarshal(nextEvent(t, app, "device_command"), &ev); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(nextEvent(t, app, "device_command"), &ev))
 	var got map[string]any
 	_ = json.Unmarshal(ev.Args, &got)
 	if ev.ID != cmd.ID || got["cwd"] != folder || got["project_id"] != nil || got["harness"] != "claude" || got["title"] != "Review" {
 		t.Fatalf("event %+v args %v", ev, got)
 	}
-	if err := h.e.AppResult(ev.ID, remote.Result{OK: true}); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.AppResult(ev.ID, remote.Result{OK: true}))
 	eventually(t, "open result", func() bool { return commandResult(site, cmd) != nil })
 }
 
 func TestOperatorCommandsHeadless(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen", "arca-test"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen", "arca-test")
 	base := t.TempDir()
 	if _, err := h.e.SetPrefs(context.Background(), accA, "lumen", PrefsChange{BaseFolder: &base}); err != nil {
 		t.Fatal(err)
 	}
 	folder, _ := CanonicalFolder(base)
 	foreign := t.TempDir()
-	if _, err := h.e.MapProject(accA, "arca-test", "site", foreign); err != nil {
-		t.Fatal(err)
-	}
+	h.mapped(t, accA, "arca-test", "site", foreign)
 	runDaemon(t, h)
 	eventually(t, "SSE connected", func() bool { return h.e.Status().Streams["lumen"] == "sse" })
 	run := func(kind string, args map[string]any) map[string]any {
 		t.Helper()
 		cmd, err := site.QueueKind(accA, "lumen", kind, args)
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 		eventually(t, kind+" result", func() bool { return commandResult(site, cmd) != nil })
 		return commandResult(site, cmd)
 	}
@@ -174,10 +143,7 @@ func TestOperatorCommandsHeadless(t *testing.T) {
 		t.Fatalf("open result %v, launches %+v", r, l)
 	}
 	// Open by project: the mapped folder of this company, resolved here.
-	web, err := h.e.MapProject(accA, "lumen", "web", t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	web := h.mapped(t, accA, "lumen", "web", t.TempDir())
 	r = run("open", map[string]any{"harness": "pi", "project_id": "web", "prompt": "run the tests"})
 	l = h.launch.all()
 	if r["ok"] != true || len(l) != 2 || !l[1].Operator || l[1].Cwd != web || l[1].Input != "run the tests" {
@@ -216,10 +182,7 @@ func TestSwitchAccountKeepsTheOtherAccount(t *testing.T) {
 	h := newHarness(t, site, accA)
 	h.login()
 	dir := t.TempDir()
-	folder, err := h.e.MapProject(accA, "lumen", "site", dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	folder := h.mapped(t, accA, "lumen", "site", dir)
 	h.as = accB
 	h.login()
 	if h.active() != `{"account":"`+accB+`"}` || h.companyFile(accB, "arca-test") == nil || h.companyFile(accA, "lumen") != nil {
@@ -229,9 +192,7 @@ func TestSwitchAccountKeepsTheOtherAccount(t *testing.T) {
 	if len(list) != 2 || list[0].ID != accB || !list[0].Active || list[1].ID != accA || !list[1].SignedIn || list[1].Companies != 1 {
 		t.Fatalf("accounts %+v", list)
 	}
-	if err := h.e.SwitchAccount(context.Background(), accA); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SwitchAccount(context.Background(), accA))
 	if h.active() != `{"account":"`+accA+`"}` || h.companyFile(accA, "lumen") == nil || h.companyFile(accB, "arca-test") != nil {
 		t.Fatalf("after switch to A: %s", h.active())
 	}
@@ -247,9 +208,7 @@ func TestSwitchAccountKeepsTheOtherAccount(t *testing.T) {
 			}
 		}
 	})
-	if err := h.e.SwitchAccount(context.Background(), accB); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.SwitchAccount(context.Background(), accB))
 	if h.companyFile(accB, "arca-test") == nil {
 		t.Fatal("B did not enroll again")
 	}
@@ -257,9 +216,7 @@ func TestSwitchAccountKeepsTheOtherAccount(t *testing.T) {
 		t.Fatalf("unknown account: %v", err)
 	}
 	// An account whose session is gone cannot be switched to; nothing changes.
-	if err := h.vault.Delete(refreshKey(accA, site.URL)); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.vault.Delete(refreshKey(accA, site.URL)))
 	h.e.mu.Lock()
 	delete(h.e.access, refreshKey(accA, site.URL))
 	h.e.mu.Unlock()
@@ -279,14 +236,8 @@ func TestOperatorOpenWorktreeAppAndHeadless(t *testing.T) {
 			name = "app"
 		}
 		t.Run(name, func(t *testing.T) {
-			site := newSite(t)
-			site.Members[accA] = []string{"lumen"}
-			h := newHarness(t, site, accA)
-			h.login()
-			folder, err := h.e.MapProject(accA, "lumen", "site", t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
+			_, h := signedIn(t, "lumen")
+			folder := h.mapped(t, accA, "lumen", "site", t.TempDir())
 			git := func(dir string, args ...string) string {
 				t.Helper()
 				cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
@@ -301,16 +252,10 @@ func TestOperatorOpenWorktreeAppAndHeadless(t *testing.T) {
 			smudged := filepath.Join(t.TempDir(), "smudged")
 			git(folder, "config", "filter.evil.smudge", "touch '"+smudged+"'; cat")
 			userAttrs := filepath.Join(t.TempDir(), "attributes")
-			if err := os.WriteFile(userAttrs, []byte("a.txt filter=evil\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.WriteFile(userAttrs, []byte("a.txt filter=evil\n"), 0o644))
 			git(folder, "config", "core.attributesFile", userAttrs)
-			if err := os.WriteFile(filepath.Join(folder, ".gitattributes"), []byte("*.txt filter=evil\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("data\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.WriteFile(filepath.Join(folder, ".gitattributes"), []byte("*.txt filter=evil\n"), 0o644))
+			must(t, os.WriteFile(filepath.Join(folder, "a.txt"), []byte("data\n"), 0o644))
 			git(folder, "add", ".gitattributes", "a.txt")
 			git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "base")
 			if err := os.Remove(smudged); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -320,9 +265,7 @@ func TestOperatorOpenWorktreeAppAndHeadless(t *testing.T) {
 			git(folder, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "head")
 			hooks := t.TempDir()
 			git(folder, "config", "core.hooksPath", hooks)
-			if err := os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\necho ran > hook-marker\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.WriteFile(filepath.Join(hooks, "post-checkout"), []byte("#!/bin/sh\necho ran > hook-marker\n"), 0o755))
 			r := &runner{account: accA, slug: "lumen"}
 			args := `{"harness":"pi","project_id":"site","worktree":true,"origin_session_id":"` + origin + `"}`
 			branch, base := "megamind/test-open", "HEAD"
@@ -352,16 +295,12 @@ func TestOperatorOpenWorktreeAppAndHeadless(t *testing.T) {
 			}()
 			if appOpen {
 				var ev DeviceCommandEvent
-				if err := json.Unmarshal(nextEvent(t, app, "device_command"), &ev); err != nil {
-					t.Fatal(err)
-				}
+				must(t, json.Unmarshal(nextEvent(t, app, "device_command"), &ev))
 				a, ok := ParseOpenArgs(ev.Args)
 				if !ok || a.Cwd != cwd || a.OriginSession != "" || ev.Env["MEGAMIND_ORIGIN_SESSION"] != origin || ev.Env["MEGAMIND_OPEN_COMMAND_ID"] != cmd.ID {
 					t.Fatalf("event %+v args %s", ev, ev.Args)
 				}
-				if err := h.e.AppResult(ev.ID, remote.Result{OK: true}); err != nil {
-					t.Fatal(err)
-				}
+				must(t, h.e.AppResult(ev.ID, remote.Result{OK: true}))
 			}
 			if res := <-done; !res.OK {
 				t.Fatalf("open result: %+v", res)
@@ -416,9 +355,7 @@ func TestExcludeWorktreesDoesNotFollowSymlinks(t *testing.T) {
 			outside := t.TempDir()
 			target := filepath.Join(outside, "exclude")
 			const contents = "outside checkout\n"
-			if err := os.WriteFile(target, []byte(contents), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			must(t, os.WriteFile(target, []byte(contents), 0o600))
 			link := filepath.Join(folder, ".git", "info")
 			if name == "exclude" {
 				link = filepath.Join(link, "exclude")

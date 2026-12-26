@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,9 +39,7 @@ func TestAgentsListAndDisconnect(t *testing.T) {
 	if got := names(); !slices.Equal(got, []string{"Claude", "Muse"}) {
 		t.Fatalf("%v", got)
 	}
-	if err := h.e.AgentDisconnect(ctx, "", "one"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.e.AgentDisconnect(ctx, "", "one"))
 	if err := h.e.AgentDisconnect(ctx, "", "three"); remote.HTTPStatus(err) != http.StatusNotFound {
 		t.Fatalf("another account's agent: %v", err)
 	}
@@ -53,9 +50,4 @@ func TestAgentsListAndDisconnect(t *testing.T) {
 	if _, err := h.e.Agents(ctx); remote.HTTPStatus(err) != http.StatusNotFound {
 		t.Fatalf("%v", err)
 	}
-}
-
-func writeTestJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(v)
 }

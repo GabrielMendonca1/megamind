@@ -128,7 +128,7 @@ func (h *HerdrCore) call(ctx context.Context, method string, params any, out any
 	cmd.Stdin = &in
 	// The core runs programs with its own environment; this client needs none
 	// of the daemon's terminal identity.
-	cmd.Env = deskClientEnv()
+	cmd.Env = environWithout(func(key string) bool { return strings.HasPrefix(key, "HC_") || strings.HasPrefix(key, "MEGAMIND_") })
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil && stdout.Len() == 0 {
@@ -157,18 +157,6 @@ func (h *HerdrCore) call(ctx context.Context, method string, params any, out any
 		return json.Unmarshal(reply.Result, out)
 	}
 	return errors.New("herdr-core: no reply")
-}
-
-func deskClientEnv() []string {
-	env := []string{}
-	for _, kv := range os.Environ() {
-		key, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(strings.ToUpper(key), "HC_") || strings.HasPrefix(strings.ToUpper(key), "MEGAMIND_") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	return env
 }
 
 func (h *HerdrCore) List(ctx context.Context) ([]DeskTerminal, error) {

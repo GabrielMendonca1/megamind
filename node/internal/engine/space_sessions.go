@@ -1,12 +1,12 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
 	"slices"
-	"sync"
 
 	"megamind/node/internal/remote"
 )
@@ -62,62 +62,6 @@ func (e *Engine) sessionSpaceFor(hint, account, company string) SessionSpace {
 	return out
 }
 
-// hubFeatures remembers what each company's hub announced in hello, per
-// account. Not persisted.
-type hubFeatures struct {
-	mu  sync.Mutex
-	all map[string]map[string][]string
-}
-
-func (h *hubFeatures) set(account, slug string, payload map[string]any) {
-	list, ok := payload["features"].([]any)
-	if !ok || account == "" || slug == "" {
-		return
-	}
-	features := make([]string, 0, len(list))
-	for _, v := range list {
-		if s, ok := v.(string); ok && plainSessionField(s, 64) {
-			features = append(features, s)
-		}
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.all == nil {
-		h.all = map[string]map[string][]string{}
-	}
-	if h.all[account] == nil {
-		h.all[account] = map[string][]string{}
-	}
-	h.all[account][slug] = features
-}
-
-// get returns the announced features and whether a hello was seen at all.
-func (h *hubFeatures) get(account, slug string) ([]string, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	features, ok := h.all[account][slug]
-	return slices.Clone(features), ok
-}
-
-// hubFeatureList never returns nil. It takes only the features lock, so the
-// caller may hold e.mu.
-func (e *Engine) hubFeatureList(account, slug string) []string {
-	features, _ := e.features.get(account, slug)
-	if features == nil {
-		features = []string{}
-	}
-	return features
-}
-
-// HubFeatures returns what the hub of slug announced for the active account.
-func (e *Engine) HubFeatures(slug string) []string {
-	e.mu.Lock()
-	account := e.st.Active
-	e.mu.Unlock()
-	features, _ := e.features.get(account, slug)
-	return features
-}
-
 // spaceHubReason maps a hub refusal of hello space_id to a session reason.
 // ok is false for failures unrelated to the Space.
 func spaceHubReason(err error) (string, bool) {
@@ -125,56 +69,29 @@ func spaceHubReason(err error) (string, bool) {
 	if !errors.As(err, &toolErr) {
 		return "", false
 	}
+	var refused struct {
+		Error struct {
+			Field  string
+			Detail struct{ Reason, Field string }
+		}
+	}
+	payload, _, _ := remote.ToolPayload(toolErr.Result)
+	_ = json.Unmarshal(payload, &refused)
 	switch toolErr.Code {
 	case "space_locked":
 		return "space_locked", true
 	case "space_forbidden":
-		reason := "not_member"
-		if r := toolErrorReason(toolErr); r == "not_member" || r == "project_mismatch" {
-			reason = r
+		if refused.Error.Detail.Reason == "project_mismatch" {
+			return "project_mismatch", true
 		}
-		return reason, true
+		return "not_member", true
 	case "invalid_request":
 		// A hub that has the feature off again refuses the unknown field.
-		if toolErrorField(toolErr) == "space_id" {
+		if cmp.Or(refused.Error.Field, refused.Error.Detail.Field) == "space_id" {
 			return "unsupported", true
 		}
 	}
 	return "", false
-}
-
-func toolErrorPayload(toolErr *remote.ToolError) map[string]any {
-	var result struct {
-		Content []struct {
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if json.Unmarshal(toolErr.Result, &result) != nil || len(result.Content) == 0 {
-		return nil
-	}
-	var payload struct {
-		Error map[string]any `json:"error"`
-	}
-	if json.Unmarshal([]byte(result.Content[0].Text), &payload) != nil {
-		return nil
-	}
-	return payload.Error
-}
-
-func toolErrorReason(toolErr *remote.ToolError) string {
-	detail, _ := toolErrorPayload(toolErr)["detail"].(map[string]any)
-	reason, _ := detail["reason"].(string)
-	return reason
-}
-
-func toolErrorField(toolErr *remote.ToolError) string {
-	failure := toolErrorPayload(toolErr)
-	if field, _ := failure["field"].(string); field != "" {
-		return field
-	}
-	detail, _ := failure["detail"].(map[string]any)
-	field, _ := detail["field"].(string)
-	return field
 }
 
 // SessionSpaceView returns the Space state of one session (GET

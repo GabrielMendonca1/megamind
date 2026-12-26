@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,26 +91,17 @@ func (h *Headless) agentEnv(l Launch) []string {
 		own, err := os.UserHomeDir()
 		personaHome = err != nil || filepath.Clean(own) != filepath.Clean(agentHome)
 	}
-	env := []string{}
-	for _, kv := range os.Environ() {
-		key, _, _ := strings.Cut(kv, "=")
-		switch strings.ToUpper(key) {
+	env := environWithout(func(key string) bool {
+		switch key {
 		case "MEGAMIND_SPAWN_COMMAND", "MEGAMIND_OPEN_COMMAND_ID", "MEGAMIND_ORIGIN_SESSION", "MEGAMIND_CONFIG", "ARCA_MEGAMIND_CONFIG", "MEGAMIND_COMPANY", "MEGAMIND_ACCOUNT":
-			continue
+			return true
 		case "HOME", "USERPROFILE":
-			if personaHome {
-				continue
-			}
+			return personaHome
 		}
-		env = append(env, kv)
-	}
-	bind := "MEGAMIND_SPAWN_COMMAND="
-	if l.Operator {
-		bind = "MEGAMIND_OPEN_COMMAND_ID="
-	}
-	env = append(env, "MEGAMIND_CONFIG="+l.ConfigPath, bind+l.CommandID, "MEGAMIND_COMPANY="+l.Company, "MEGAMIND_ACCOUNT="+l.Account)
-	if l.Operator && l.OriginSession != "" {
-		env = append(env, "MEGAMIND_ORIGIN_SESSION="+l.OriginSession)
+		return false
+	})
+	for key, value := range l.env() {
+		env = append(env, key+"="+value)
 	}
 	// The Agent reads <home>/.config/megamind. For a persona root, run it
 	// with that persona's home (the inherited HOME/USERPROFILE were dropped above).
@@ -122,6 +114,31 @@ func (h *Headless) agentEnv(l Launch) []string {
 	}
 	return env
 }
+
+// env binds the Agent to its command, its opener and its company's files.
+func (l Launch) env() map[string]string {
+	env := map[string]string{"MEGAMIND_CONFIG": l.ConfigPath, "MEGAMIND_COMPANY": l.Company, "MEGAMIND_ACCOUNT": l.Account}
+	if !l.Operator {
+		env["MEGAMIND_SPAWN_COMMAND"] = l.CommandID
+		return env
+	}
+	env["MEGAMIND_OPEN_COMMAND_ID"] = l.CommandID
+	if l.OriginSession != "" {
+		env["MEGAMIND_ORIGIN_SESSION"] = l.OriginSession
+	}
+	return env
+}
+
+// environWithout is mm's own environment less the variables drop names, by
+// their upper-case key.
+func environWithout(drop func(key string) bool) []string {
+	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		key, _, _ := strings.Cut(kv, "=")
+		return drop(strings.ToUpper(key))
+	})
+}
+
+func gitVariable(key string) bool { return strings.HasPrefix(key, "GIT_") }
 
 // ErrNoLauncher means headless fallback is disabled.
 var ErrNoLauncher = errors.New("no Agent launcher")

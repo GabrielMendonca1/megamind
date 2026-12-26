@@ -47,26 +47,10 @@ func startWithOptions(t *testing.T, stop func(), configure func(*engine.Options)
 		configure(&opt)
 	}
 	e, err := engine.New(opt)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
-	srv := &Server{E: e, Layout: layout, Context: ctx, Stop: stop}
-	if _, err := srv.Listen(); err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = srv.Serve() }()
-	t.Cleanup(func() {
-		cancel()
-		sctx, c := context.WithTimeout(context.Background(), time.Second)
-		defer c()
-		srv.Shutdown(sctx)
-	})
-	c, err := Dial(layout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return c, e, site, layout
+	t.Cleanup(cancel)
+	return serve(t, &Server{E: e, Layout: layout, Context: ctx, Stop: stop}), e, site, layout
 }
 
 func TestAPIFileIsPrivate(t *testing.T) {
@@ -83,15 +67,10 @@ func TestAPIFileIsPrivate(t *testing.T) {
 func TestGuardRefusesUnauthenticated(t *testing.T) {
 	c, _, _, _ := start(t)
 	try := func(mutate func(*http.Request)) int {
-		req, _ := http.NewRequest(http.MethodGet, c.Endpoint.URL+"/v1/status", nil)
-		req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
+		req := request(t, c, t.Context(), "GET", "/v1/status", nil)
 		mutate(req)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		return resp.StatusCode
+		res, _ := fetch(t, c, req)
+		return res.StatusCode
 	}
 	if s := try(func(*http.Request) {}); s != 200 {
 		t.Fatalf("valid request: %d", s)
@@ -114,14 +93,7 @@ func TestLoginCompaniesMapConsentAndEvents(t *testing.T) {
 	c, e, site, _ := start(t)
 	ctx := context.Background()
 	// Subscribe as the App before signing in.
-	req, _ := http.NewRequest(http.MethodGet, c.Endpoint.URL+"/v1/events?handle=inbox_open", nil)
-	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	events := bufio.NewScanner(resp.Body)
+	events := subscribe(t, c, ctx, "?handle=inbox_open")
 	if !events.Scan() || events.Text() != "event: status" {
 		t.Fatalf("first frame %q", events.Text())
 	}
@@ -129,26 +101,11 @@ func TestLoginCompaniesMapConsentAndEvents(t *testing.T) {
 		t.Fatal("App subscriber not counted")
 	}
 	var started map[string]string
-	if err := c.Do(ctx, http.MethodPost, "/v1/account/login", map[string]any{"open_browser": true}, &started); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(ctx, http.MethodPost, "/v1/account/login", map[string]any{"open_browser": true}, &started))
 	if !strings.HasPrefix(started["authorize_url"], site.URL+"/authorize?") {
 		t.Fatalf("authorize url %q", started["authorize_url"])
 	}
-	deadline := time.Now().Add(15 * time.Second) // slow Windows runners (CI 47660710065)
-	for {
-		var st engine.StatusView
-		if err := c.Do(ctx, http.MethodGet, "/v1/status", nil, &st); err != nil {
-			t.Fatal(err)
-		}
-		if st.Login.State == "done" && st.SignedIn {
-			break
-		}
-		if st.Login.State == "failed" || time.Now().After(deadline) {
-			t.Fatalf("login %+v", st.Login)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	signedIn(t, c, acc)
 	var companies []engine.CompanyView
 	if err := c.Do(ctx, http.MethodGet, "/v1/companies", nil, &companies); err != nil || len(companies) != 1 || !companies[0].Enrolled {
 		t.Fatalf("companies %+v %v", companies, err)
@@ -194,12 +151,8 @@ func TestAccountsHandlesAndShutdown(t *testing.T) {
 		t.Fatalf("switch to unknown account: %v", err)
 	}
 	stream := func(query string) *http.Response {
-		req, _ := http.NewRequest(http.MethodGet, c.Endpoint.URL+"/v1/events"+query, nil)
-		req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
+		resp, err := http.DefaultClient.Do(request(t, c, ctx, "GET", "/v1/events"+query, nil))
+		must(t, err)
 		t.Cleanup(func() { resp.Body.Close() })
 		return resp
 	}
@@ -209,11 +162,7 @@ func TestAccountsHandlesAndShutdown(t *testing.T) {
 	if r := stream("?handle=inbox_open,operator"); r.StatusCode != 200 {
 		t.Fatalf("handle list: %d", r.StatusCode)
 	}
-	for start := time.Now(); e.Bus.HandlersFor("open") != 1 || e.Bus.HandlersFor("inbox_open") != 1; time.Sleep(10 * time.Millisecond) {
-		if time.Since(start) > 5*time.Second {
-			t.Fatal("handle list not registered")
-		}
-	}
+	eventually(t, "the handles", func() bool { return e.Bus.HandlersFor("open") == 1 && e.Bus.HandlersFor("inbox_open") == 1 })
 	var out map[string]bool
 	if err := c.Do(ctx, http.MethodPost, "/v1/shutdown", nil, &out); err != nil || !out["stopping"] {
 		t.Fatalf("shutdown %v %v", out, err)
@@ -232,9 +181,7 @@ func TestShutdownNeedsAToken(t *testing.T) {
 	c, _, _, layout := start(t)
 	req, _ := http.NewRequest(http.MethodPost, c.Endpoint.URL+"/v1/shutdown", nil)
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	resp.Body.Close()
 	if resp.StatusCode != 401 {
 		t.Fatalf("unauthenticated shutdown: %d", resp.StatusCode)
@@ -284,9 +231,7 @@ func TestLoginCallbackWaitsForEngineAndDuplicateGetsPending(t *testing.T) {
 			req, _ := http.NewRequest("GET", login.URL, nil)
 			req.Header.Set("X-Fake-Account", acc)
 			resp, err := site.Client().Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			resp.Body.Close()
 			callback := resp.Header.Get("Location")
 			if callback == "" {
@@ -344,9 +289,7 @@ func TestStatusHasAutostart(t *testing.T) {
 	})
 	for range 2 {
 		var status engine.StatusView
-		if err := c.Do(t.Context(), "GET", "/v1/status", nil, &status); err != nil {
-			t.Fatal(err)
-		}
+		must(t, c.Do(t.Context(), "GET", "/v1/status", nil, &status))
 		if status.Autostart != want {
 			t.Fatalf("autostart: %+v", status.Autostart)
 		}
@@ -354,4 +297,111 @@ func TestStatusHasAutostart(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("read autostart %d times", calls.Load())
 	}
+}
+
+// must ends the test on an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// onHub answers the proxied requests of every company.
+func onHub(hub *fake.Server, handle http.HandlerFunc) {
+	hub.Lock(func() { hub.ProxyHandler = handle })
+}
+
+// fetch sends r and reads the whole answer.
+func fetch(t *testing.T, c *Client, r *http.Request) (*http.Response, []byte) {
+	t.Helper()
+	res, err := c.HTTP.Do(r)
+	must(t, err)
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	return res, body
+}
+
+// request is a call with the daemon's token, for what Client.Do hides.
+func request(t *testing.T, c *Client, ctx context.Context, method, path string, body io.Reader) *http.Request {
+	t.Helper()
+	r, err := http.NewRequestWithContext(ctx, method, c.Endpoint.URL+path, body)
+	must(t, err)
+	r.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
+	return r
+}
+
+// subscribe opens the event stream until the test or ctx ends.
+func subscribe(t *testing.T, c *Client, ctx context.Context, query string) *bufio.Scanner {
+	t.Helper()
+	res, err := http.DefaultClient.Do(request(t, c, ctx, "GET", "/v1/events"+query, nil))
+	must(t, err)
+	t.Cleanup(func() { res.Body.Close() })
+	return bufio.NewScanner(res.Body)
+}
+
+// runEngine runs the daemon loop until the test ends.
+func runEngine(t *testing.T, e *engine.Engine) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); e.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+// eventually waits for done, long enough for slow Windows runners (CI 47660710065).
+func eventually(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); !done(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("still waiting for: " + what)
+		}
+	}
+}
+
+// signedIn waits for the sign-in of account to finish.
+func signedIn(t *testing.T, c *Client, account string) {
+	t.Helper()
+	eventually(t, "sign-in", func() bool {
+		var st engine.StatusView
+		sessionCall(t, c, "GET", "/v1/status", nil, &st)
+		if st.Login.State == "failed" {
+			t.Fatalf("login: %+v", st.Login)
+		}
+		return st.Login.State == "done" && st.SignedIn && st.Account.ID == account
+	})
+}
+
+// signInOther signs a second person in, in a browser of their own.
+func signInOther(t *testing.T, c *Client, hub *fake.Server, account string) {
+	t.Helper()
+	var login struct {
+		URL string `json:"authorize_url"`
+	}
+	sessionCall(t, c, "POST", "/v1/account/login", map[string]bool{"open_browser": false}, &login)
+	must(t, hub.Authorize(account, login.URL))
+	signedIn(t, c, account)
+}
+
+// restart starts a second daemon on the state of the first, which is no longer
+// used.
+func restart(t *testing.T, layout paths.Layout, birth func(context.Context, int) (time.Time, error)) *Client {
+	t.Helper()
+	e, err := engine.New(engine.Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), SessionProcessBirth: birth})
+	must(t, err)
+	return serve(t, &Server{E: e, Layout: layout})
+}
+
+func serve(t *testing.T, srv *Server) *Client {
+	t.Helper()
+	_, err := srv.Listen()
+	must(t, err)
+	go func() { _ = srv.Serve() }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		srv.Shutdown(ctx)
+	})
+	c, err := Dial(srv.Layout)
+	must(t, err)
+	return c
 }

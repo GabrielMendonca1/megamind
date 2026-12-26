@@ -79,9 +79,7 @@ func TestCachedFillDoesNotOverwriteNewerWrite(t *testing.T) {
 				_, _ = c.Get(key)
 			}()
 			<-entered
-			if err := tc.write(c); err != nil {
-				t.Fatal(err)
-			}
+			must(t, tc.write(c))
 			close(release)
 			<-done
 			got, err := c.Get(key)
@@ -125,12 +123,8 @@ func TestCachedDropsExpiredAbsences(t *testing.T) {
 	c.now = func() time.Time { return now }
 	for i := range 1000 {
 		key := fmt.Sprintf("pending.%04d", i)
-		if err := c.Set(key, "bearer"); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.Delete(key); err != nil {
-			t.Fatal(err)
-		}
+		must(t, c.Set(key, "bearer"))
+		must(t, c.Delete(key))
 		now = now.Add(absentTTL / 10)
 	}
 	c.mu.RLock()
@@ -156,14 +150,10 @@ func TestCachedFillAcrossSweep(t *testing.T) {
 		_, _ = c.Get(key)
 	}()
 	<-entered
-	if err := c.Delete(key); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Delete(key))
 	now = now.Add(absentTTL)
 	for i := range sweepEvery {
-		if err := c.Delete(fmt.Sprintf("pending.%04d", i)); err != nil {
-			t.Fatal(err)
-		}
+		must(t, c.Delete(fmt.Sprintf("pending.%04d", i)))
 	}
 	close(release)
 	<-done

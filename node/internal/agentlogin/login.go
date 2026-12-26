@@ -27,16 +27,10 @@ const usage = "usage: mm usage (login|save) (anthropic|openai-codex) NAME"
 var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@+-]{0,63}$`)
 
 func Run(args []string, out io.Writer) error {
-	if len(args) != 3 || (args[0] != "login" && args[0] != "save") ||
-		(args[1] != "anthropic" && args[1] != "openai-codex") ||
-		!label.MatchString(args[2]) || args[2] == "constructor" || args[2] == "prototype" {
+	if len(args) != 3 || (args[0] != "login" && args[0] != "save") || (args[1] != "anthropic" && args[1] != "openai-codex") || !validLabel(args[2]) {
 		return errors.New(usage)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	dir, err := profile(home)
+	home, dir, err := agentProfile()
 	if err != nil {
 		return err
 	}
@@ -52,17 +46,7 @@ func Run(args []string, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
 	err = login(dir, provider, name, func(temp string) error {
-		bin := filepath.Join(home, ".local", "bin", "agent")
-		var cmd *exec.Cmd
-		if runtime.GOOS == "windows" {
-			// Use the installed wrapper. Neither the name nor any path is interpolated into shell text.
-			cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command", `& (Join-Path $HOME '.local\bin\agent.cmd') auth login `+provider+`; exit $LASTEXITCODE`)
-		} else {
-			if _, err := os.Stat(bin); os.IsNotExist(err) {
-				bin = "agent"
-			}
-			cmd = exec.CommandContext(ctx, bin, "auth", "login", provider)
-		}
+		cmd := agentCommand(ctx, home, "auth", "login", provider)
 		// Let Agent clean up its browser callback before removing the profile.
 		if runtime.GOOS != "windows" {
 			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
@@ -87,6 +71,27 @@ func Run(args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(out, "Added %s. To use it: Megamind → Settings → Providers.\n", name)
 	return nil
+}
+
+// agentCommand runs the installed Agent. Its arguments are mm's own words: on
+// Windows they go through a shell.
+func agentCommand(ctx context.Context, home string, args ...string) *exec.Cmd {
+	if runtime.GOOS == "windows" {
+		return exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command", `& (Join-Path $HOME '.local\bin\agent.cmd') `+strings.Join(args, " ")+`; exit $LASTEXITCODE`)
+	}
+	bin := filepath.Join(home, ".local", "bin", "agent")
+	if _, err := os.Stat(bin); os.IsNotExist(err) {
+		bin = "agent"
+	}
+	return exec.CommandContext(ctx, bin, args...)
+}
+
+// agentProfile is the person's home and the Agent's folder in it.
+func agentProfile() (home, dir string, err error) {
+	if home, err = os.UserHomeDir(); err == nil {
+		dir, err = profile(home)
+	}
+	return
 }
 
 func profile(home string) (string, error) {

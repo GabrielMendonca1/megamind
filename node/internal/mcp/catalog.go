@@ -116,7 +116,7 @@ func toolView(c caller, companies []string, hubListed map[string]bool) view {
 			if len(companies) < 2 || !company {
 				delete(props, "company")
 			} else {
-				props["company"].(map[string]any)["enum"] = companies
+				props["company"].(map[string]any)["enum"] = stringsToAny(companies)
 			}
 		}
 		v.schemas[d.Name] = schema

@@ -8,11 +8,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/paths"
 )
 
@@ -35,8 +35,7 @@ func Dial(layout paths.Layout) (*Client, error) {
 	if json.Unmarshal(data, &ep) != nil || ep.URL == "" || ep.Token == "" {
 		return nil, ErrNoDaemon
 	}
-	u, err := url.Parse(ep.URL)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.RequestURI() != "/" || u.Fragment != "" {
+	if !mcp.Loopback(strings.TrimRight(ep.URL, "/")) {
 		return nil, ErrNoDaemon
 	}
 	c := &Client{Endpoint: ep, HTTP: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}

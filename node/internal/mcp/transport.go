@@ -50,6 +50,13 @@ func (r Reply) wire(id json.RawMessage) []byte {
 // Endpoint is the private loopback endpoint from api.json.
 type Endpoint struct{ URL, Token string }
 
+// Loopback reports whether address is the bare address of an API on this
+// computer: the only place the daemon's token goes.
+func Loopback(address string) bool {
+	u, err := url.Parse(address)
+	return err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" && u.User == nil && u.Path == "" && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+}
+
 var localHTTP = &http.Client{Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 type localError struct {
@@ -61,8 +68,7 @@ type localError struct {
 func (e *localError) Error() string { return fmt.Sprintf("local API: HTTP %d %s", e.status, e.Code) }
 
 func (ep Endpoint) do(ctx context.Context, method, path string, in json.RawMessage, protocol string) (json.RawMessage, error) {
-	u, err := url.Parse(ep.URL)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || ep.Token == "" {
+	if !Loopback(ep.URL) || ep.Token == "" {
 		return nil, errors.New("invalid local API endpoint")
 	}
 	req, err := http.NewRequestWithContext(ctx, method, ep.URL+path, bytes.NewReader(in))

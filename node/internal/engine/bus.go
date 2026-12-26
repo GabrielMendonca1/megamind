@@ -65,11 +65,14 @@ func (b *Bus) Unsubscribe(s *Subscriber) {
 
 // Handlers counts connected subscribers that handle any command kind.
 func (b *Bus) Handlers() int {
+	return b.count(func(s *Subscriber) bool { return len(s.Handles) > 0 })
+}
+
+func (b *Bus) count(match func(*Subscriber) bool) (n int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	n := 0
 	for s := range b.subs {
-		if len(s.Handles) > 0 {
+		if match(s) {
 			n++
 		}
 	}
@@ -78,15 +81,7 @@ func (b *Bus) Handlers() int {
 
 // HandlersFor counts connected subscribers that execute command kind.
 func (b *Bus) HandlersFor(kind string) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := 0
-	for s := range b.subs {
-		if s.Takes(kind) {
-			n++
-		}
-	}
-	return n
+	return b.count(func(s *Subscriber) bool { return s.Takes(kind) })
 }
 
 // publish sends event/data to every subscriber, or with command != "" only

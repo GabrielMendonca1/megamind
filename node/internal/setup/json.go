@@ -142,83 +142,117 @@ func insertJSON(data []byte, o jsonObject, s jsonStyle, key string, value []byte
 	return splice(data, o.last, o.last, b.Bytes())
 }
 
-func editJSON(before []byte, command, client string) (change, error) {
-	entry := struct {
-		Type    string    `json:"type,omitempty"`
-		Command string    `json:"command"`
-		Args    []string  `json:"args"`
-		Env     *struct{} `json:"env,omitempty"`
-	}{Command: command, Args: []string{"mcp", "--harness", client}}
-	if client == "claude-code" {
-		entry.Type = "stdio"
-		entry.Env = &struct{}{}
+// openJSON reads the object of a settings file.
+func openJSON(data []byte) (jsonObject, error) {
+	if !utf8.Valid(data) || !json.Valid(data) {
+		return jsonObject{}, errors.New("invalid JSON")
 	}
+	return scanObject(data, 0)
+}
+
+func blank(data []byte) bool { return len(bytes.TrimSpace(data)) == 0 }
+
+func sameJSON(a, b []byte) bool {
+	var x, y any
+	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
+}
+
+// newJSON is a file that has only root. What a blank file held stays.
+func newJSON(before, root []byte) []byte {
+	nl := "\n"
+	if bytes.Contains(before, []byte("\r\n")) {
+		nl = "\r\n"
+	}
+	data := renderJSON(root, jsonStyle{multiline: true, indent: "  ", nl: nl}, "")
+	if len(before) == 0 {
+		return append(data, '\n')
+	}
+	return append(data, before...)
+}
+
+// indentOf is the indentation of a member that starts its line, else fallback.
+func indentOf(data []byte, m jsonMember, fallback string) string {
+	if indent, ok := lineIndent(data, m.key); ok {
+		return indent
+	}
+	return fallback
+}
+
+func preview(raw []byte) string {
+	return string(renderJSON(raw, jsonStyle{multiline: true, indent: "  "}, ""))
+}
+
+// editServers writes entry as <servers>.megamind and keeps the rest of the
+// file byte for byte. A new file starts with the members of head.
+func editServers(before []byte, servers, head string, entry any) (change, error) {
 	want, err := json.Marshal(entry)
 	if err != nil {
 		return change{}, err
 	}
-	c := change{preview: string(renderJSON(want, jsonStyle{multiline: true, indent: "  "}, ""))}
-	serversValue := append(append([]byte(`{"megamind":`), want...), '}')
-	if len(bytes.TrimSpace(before)) == 0 {
-		root := append(append([]byte(`{"mcpServers":`), serversValue...), '}')
-		nl := "\n"
-		if bytes.Contains(before, []byte("\r\n")) {
-			nl = "\r\n"
-		}
-		c.data = renderJSON(root, jsonStyle{multiline: true, indent: "  ", nl: nl}, "")
-		if len(before) == 0 {
-			c.data = append(c.data, '\n')
-		} else {
-			c.data = append(c.data, before...)
-		}
+	c := change{preview: preview(want)}
+	value := []byte(`{"megamind":` + string(want) + `}`)
+	if blank(before) {
+		c.data = newJSON(before, []byte(`{`+head+`"`+servers+`":`+string(value)+`}`))
 		return c, nil
 	}
-	if !utf8.Valid(before) || !json.Valid(before) {
-		return change{}, errors.New("invalid JSON")
-	}
-	root, err := scanObject(before, 0)
+	root, err := openJSON(before)
 	if err != nil {
 		return change{}, err
 	}
 	rootStyle := styleJSON(before, root, "", "")
-	m, exists := root.members["mcpServers"]
+	m, exists := root.members[servers]
 	if !exists {
-		c.data = insertJSON(before, root, rootStyle, "mcpServers", serversValue)
+		c.data = insertJSON(before, root, rootStyle, servers, value)
 		return c, nil
 	}
-	servers, err := scanObject(before[m.start:m.end], m.start)
+	list, err := scanObject(before[m.start:m.end], m.start)
 	if err != nil {
 		return change{}, err
 	}
-	base, ok := lineIndent(before, m.key)
-	if !ok {
-		base = rootStyle.indent
-	}
-	style := styleJSON(before, servers, base, rootStyle.indent)
-	old, exists := servers.members["megamind"]
+	style := styleJSON(before, list, indentOf(before, m, rootStyle.indent), rootStyle.indent)
+	old, exists := list.members["megamind"]
 	if !exists {
-		c.data = insertJSON(before, servers, style, "megamind", want)
+		c.data = insertJSON(before, list, style, "megamind", want)
 		return c, nil
 	}
-	c.replaced = true
 	raw := before[old.start:old.end]
 	var prior struct{ Command string }
 	_ = json.Unmarshal(raw, &prior)
-	c.oldCommand = prior.Command
-	var a, b any
-	if json.Unmarshal(raw, &a) == nil && json.Unmarshal(want, &b) == nil && reflect.DeepEqual(a, b) {
+	c.replaced, c.oldCommand = true, prior.Command
+	if sameJSON(raw, want) {
 		c.data = before
 		return c, nil
 	}
-	keyIndent, ok := lineIndent(before, old.key)
-	if !ok {
-		keyIndent = style.base + style.indent
+	indent := indentOf(before, old, style.base+style.indent)
+	if object, err := scanObject(raw, old.start); err == nil && object.multiline {
+		style = styleJSON(before, object, indent, style.indent)
 	}
-	if oldObject, err := scanObject(raw, old.start); err == nil && oldObject.multiline {
-		style = styleJSON(before, oldObject, keyIndent, style.indent)
-	}
-	c.data = splice(before, old.start, old.end, renderJSON(want, style, keyIndent))
+	c.data = splice(before, old.start, old.end, renderJSON(want, style, indent))
 	return c, nil
+}
+
+func jsonServer(servers string, entry func(command string) any) func([]byte, string) (change, error) {
+	return func(before []byte, command string) (change, error) {
+		return editServers(before, servers, "", entry(command))
+	}
+}
+
+func claudeEntry(command string) any {
+	return struct {
+		Type    string   `json:"type"`
+		Command string   `json:"command"`
+		Args    []string `json:"args"`
+		Env     struct{} `json:"env"`
+	}{Type: "stdio", Command: command, Args: []string{"mcp", "--harness", "claude-code"}}
+}
+
+func plainEntry(harness string) func(string) any {
+	return func(command string) any {
+		return struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		}{command, []string{"mcp", "--harness", harness}}
+	}
 }
 
 // editMuse registers mm in Muse Code's settings.json: schema_version 1 and
@@ -230,64 +264,79 @@ func editMuse(before []byte, command string) (change, error) {
 		Args      []string `json:"args"`
 		Mode      string   `json:"mode"`
 	}{"stdio", command, []string{"mcp", "--harness", "muse"}, "optional"}
-	want, err := json.Marshal(entry)
-	if err != nil {
-		return change{}, err
+	var root jsonObject
+	if blank(before) {
+		before = nil
+	} else {
+		var err error
+		if root, err = openJSON(before); err != nil {
+			return change{}, err
+		}
 	}
-	c := change{preview: string(renderJSON(want, jsonStyle{multiline: true, indent: "  "}, ""))}
-	serversValue := append(append([]byte(`{"megamind":`), want...), '}')
-	if len(bytes.TrimSpace(before)) == 0 {
-		root := append(append([]byte(`{"schema_version":1,"mcp_servers":`), serversValue...), '}')
-		c.data = append(renderJSON(root, jsonStyle{multiline: true, indent: "  ", nl: "\n"}, ""), '\n')
-		return c, nil
-	}
-	if !utf8.Valid(before) || !json.Valid(before) {
-		return change{}, errors.New("invalid JSON")
-	}
-	root, err := scanObject(before, 0)
-	if err != nil {
-		return change{}, err
-	}
-	if v, ok := root.members["schema_version"]; ok && strings.TrimSpace(string(before[v.start:v.end])) != "1" {
+	version, hasVersion := root.members["schema_version"]
+	if hasVersion && strings.TrimSpace(string(before[version.start:version.end])) != "1" {
 		return change{}, errors.New("unsupported Muse settings schema_version")
 	}
-	rootStyle := styleJSON(before, root, "", "")
-	m, exists := root.members["mcp_servers"]
-	if !exists {
-		data := insertJSON(before, root, rootStyle, "mcp_servers", serversValue)
-		if _, ok := root.members["schema_version"]; !ok {
-			if root, err = scanObject(data, 0); err != nil {
-				return change{}, err
-			}
-			data = insertJSON(data, root, styleJSON(data, root, "", ""), "schema_version", []byte("1"))
-		}
-		c.data = data
-		return c, nil
+	_, hasServers := root.members["mcp_servers"]
+	c, err := editServers(before, "mcp_servers", `"schema_version":1,`, entry)
+	if err != nil || hasVersion || hasServers || before == nil {
+		return c, err
 	}
-	servers, err := scanObject(before[m.start:m.end], m.start)
-	if err != nil {
+	if root, err = scanObject(c.data, 0); err != nil {
 		return change{}, err
 	}
-	base, ok := lineIndent(before, m.key)
-	if !ok {
-		base = rootStyle.indent
-	}
-	style := styleJSON(before, servers, base, rootStyle.indent)
-	old, exists := servers.members["megamind"]
-	if !exists {
-		c.data = insertJSON(before, servers, style, "megamind", want)
-		return c, nil
-	}
-	var prior, next any
-	_ = json.Unmarshal(before[old.start:old.end], &prior)
-	_ = json.Unmarshal(want, &next)
-	if reflect.DeepEqual(prior, next) {
-		c.data = before
-		return c, nil
-	}
-	var p struct{ Command string }
-	_ = json.Unmarshal(before[old.start:old.end], &p)
-	c.replaced, c.oldCommand = true, p.Command
-	c.data = splice(before, old.start, old.end, renderJSON(want, style, base+style.indent))
+	c.data = insertJSON(c.data, root, styleJSON(c.data, root, "", ""), "schema_version", []byte("1"))
 	return c, nil
+}
+
+// withoutServer drops <servers>.megamind from a JSON settings file.
+func withoutServer(servers string) func([]byte) (change, error) {
+	return func(before []byte) (change, error) {
+		kept := change{data: before}
+		if blank(before) {
+			return kept, nil
+		}
+		root, err := openJSON(before)
+		if err != nil {
+			return change{}, err
+		}
+		m, ok := root.members[servers]
+		if !ok {
+			return kept, nil
+		}
+		list, err := scanObject(before[m.start:m.end], m.start)
+		if err != nil {
+			return kept, nil // not an object: nothing of ours
+		}
+		if _, ok := list.members["megamind"]; !ok {
+			return kept, nil
+		}
+		return change{data: removeJSONMember(before, list, "megamind"), replaced: true}, nil
+	}
+}
+
+// removeJSONMember cuts one member with its separator, keeping the layout
+// of the others.
+func removeJSONMember(data []byte, o jsonObject, name string) []byte {
+	m := o.members[name]
+	var prev, next *jsonMember
+	for key, other := range o.members {
+		if key == name {
+			continue
+		}
+		if other.end <= m.key && (prev == nil || other.end > prev.end) {
+			prev = &other
+		}
+		if other.key >= m.end && (next == nil || other.key < next.key) {
+			next = &other
+		}
+	}
+	switch {
+	case prev != nil:
+		return splice(data, prev.end, m.end, nil)
+	case next != nil:
+		return splice(data, m.key, next.key, nil)
+	default:
+		return splice(data, o.open, jsonSpace(data, m.end), nil)
+	}
 }

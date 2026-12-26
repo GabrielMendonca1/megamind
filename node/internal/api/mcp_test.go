@@ -32,18 +32,14 @@ func TestMCPUsesLocalAPIGuard(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := http.NewRequest(http.MethodPost, c.Endpoint.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			r.Host = tc.host
 			if tc.origin != "" {
 				r.Header.Set("Origin", tc.origin)
 			}
 			r.Header.Set("Authorization", tc.auth)
 			resp, err := c.HTTP.Do(r)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			defer resp.Body.Close()
 			if resp.StatusCode != tc.want {
 				t.Fatalf("status %d, want %d", resp.StatusCode, tc.want)
@@ -53,9 +49,7 @@ func TestMCPUsesLocalAPIGuard(t *testing.T) {
 	var status struct {
 		Features []string `json:"features"`
 	}
-	if err := c.Do(context.Background(), http.MethodGet, "/v1/status", nil, &status); err != nil {
-		t.Fatal(err)
-	}
+	must(t, c.Do(context.Background(), http.MethodGet, "/v1/status", nil, &status))
 	if !slices.Contains(status.Features, "mcp_v1") {
 		t.Fatalf("features = %v", status.Features)
 	}
@@ -83,9 +77,7 @@ func TestMCPStdioAndHTTPExchangeLocalMessages(t *testing.T) {
 		request := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}}
 		var envelope json.RawMessage
 		if stdio {
-			if err := json.NewEncoder(writeStdin).Encode(request); err != nil {
-				t.Fatal(err)
-			}
+			must(t, json.NewEncoder(writeStdin).Encode(request))
 			if !stdioOut.Scan() {
 				t.Fatalf("stdio reply: %v", stdioOut.Err())
 			}
@@ -102,9 +94,7 @@ func TestMCPStdioAndHTTPExchangeLocalMessages(t *testing.T) {
 		if err := json.Unmarshal(envelope, &response); err != nil || response.Result.IsError || len(response.Result.Content) != 1 {
 			t.Fatalf("%s: %s (%v)", name, envelope, err)
 		}
-		if err := json.Unmarshal([]byte(response.Result.Content[0].Text), out); err != nil {
-			t.Fatal(err)
-		}
+		must(t, json.Unmarshal([]byte(response.Result.Content[0].Text), out))
 	}
 	var stdioID string
 	for _, stdio := range []bool{true, false} {
@@ -154,9 +144,7 @@ func TestMCPStdioAndHTTPExchangeLocalMessages(t *testing.T) {
 	writeStdin.Close()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
+		must(t, err)
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -209,9 +197,7 @@ func TestStdioReportsHubMirrorState(t *testing.T) {
 			var output, diagnostics bytes.Buffer
 			input := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status"}}` + "\n")
 			err := mcp.RunStdio(context.Background(), mcp.Endpoint{URL: c.Endpoint.URL, Token: c.Endpoint.Token}, mcp.Session{CWD: cwd, Harness: "codex", PID: os.Getpid(), Diagnostics: &diagnostics}, input, &output)
-			if err != nil {
-				t.Fatal(err)
-			}
+			must(t, err)
 			if strings.Count(diagnostics.String(), "\n") != 1 || !strings.Contains(diagnostics.String(), state) {
 				t.Fatalf("stderr: %q", diagnostics.String())
 			}
@@ -333,18 +319,14 @@ func callAs(t *testing.T, c *Client, session, name string, args map[string]any, 
 		t.Fatalf("%s: %+v", name, res)
 	}
 	var out map[string]any
-	if err := json.Unmarshal([]byte(res.Result.Content[0].Text), &out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal([]byte(res.Result.Content[0].Text), &out))
 	return out
 }
 
 func decodeJSON(t *testing.T, in map[string]any, out any) {
 	t.Helper()
 	b, _ := json.Marshal(in)
-	if err := json.Unmarshal(b, out); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(b, out))
 }
 
 func TestMCPHubLostHelloResponseRetriesAndCloses(t *testing.T) {

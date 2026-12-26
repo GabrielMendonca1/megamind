@@ -13,10 +13,7 @@ import (
 // token went to the site twice and the site revoked the family. Refreshes
 // are serialized: every caller gets a token, none is presented twice.
 func TestConcurrentStartRefreshesOnce(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	h.e.mu.Lock()
 	clear(h.e.access) // a fresh daemon: nothing cached
 	h.e.mu.Unlock()
@@ -88,10 +85,7 @@ func (v *staleOnce) Delete(key string) error {
 // A refusal of a token the vault no longer holds is not a sign-out: mm
 // retries with the newer token another process stored.
 func TestRefreshRejectedButRotatedElsewhereKeepsSession(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	spent, _ := h.vault.Get(refreshKey(accA, site.URL))
 	h.e.mu.Lock()
 	clear(h.e.access)
@@ -114,16 +108,11 @@ func TestRefreshRejectedButRotatedElsewhereKeepsSession(t *testing.T) {
 
 // A refusal of the token the vault holds still ends the site session.
 func TestRefreshRejectedSignsOut(t *testing.T) {
-	site := newSite(t)
-	site.Members[accA] = []string{"lumen"}
-	h := newHarness(t, site, accA)
-	h.login()
+	site, h := signedIn(t, "lumen")
 	h.e.mu.Lock()
 	clear(h.e.access)
 	h.e.mu.Unlock()
-	if err := h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, h.vault.Set(refreshKey(accA, site.URL), "revoked-elsewhere"))
 	if _, err := h.e.accessToken(context.Background(), accA, site.URL); err == nil {
 		t.Fatal("a refused refresh token kept the session")
 	}

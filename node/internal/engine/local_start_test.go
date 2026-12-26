@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"megamind/node/internal/mcp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,12 +17,10 @@ func TestLocalStartAnyFolder(t *testing.T) {
 	site := newSite(t)
 	h := newHarness(t, site, accA)
 	ctx := context.Background()
-	from := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	from := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	folder := t.TempDir()
-	child := uuid4()
+	child := mcp.NewUUID()
 	wait := 5
 	done := make(chan LocalStarted, 1)
 	go func() {
@@ -46,9 +45,7 @@ func TestLocalStartAnyFolder(t *testing.T) {
 	if l.Company != "" || !l.Operator || l.OriginSession != from || !strings.HasSuffix(l.Input, "\n\nhi") || !strings.Contains(l.Input, "id "+l.Task) {
 		t.Fatalf("launch %+v", l)
 	}
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: child, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: l.CommandID, Origin: from}); err != nil {
-		t.Fatal(err)
-	}
+	h.open(t, SessionOpen{ID: child, Harness: "pi", Cwd: folder, PID: os.Getpid(), Command: l.CommandID, Origin: from})
 	out := <-done
 	if out.State != "started" || out.Session == nil || out.Session.ID != child {
 		t.Fatalf("result %+v", out)
@@ -59,12 +56,10 @@ func TestLocalStartRefusals(t *testing.T) {
 	site := newSite(t)
 	h := newHarness(t, site, accA)
 	ctx := context.Background()
-	from := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	from := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	zero := 0
-	if _, err := h.e.StartLocalSession(ctx, LocalStart{From: uuid4(), Cwd: t.TempDir(), WaitS: &zero}); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := h.e.StartLocalSession(ctx, LocalStart{From: mcp.NewUUID(), Cwd: t.TempDir(), WaitS: &zero}); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("unknown caller: %v", err)
 	}
 	if _, err := h.e.StartLocalSession(ctx, LocalStart{From: from, Cwd: "relative", WaitS: &zero}); !errors.Is(err, ErrLocalStartFolder) {
@@ -89,10 +84,8 @@ func TestLocalStartWorktree(t *testing.T) {
 	site := newSite(t)
 	h := newHarness(t, site, accA)
 	ctx := context.Background()
-	from := uuid4()
-	if _, err := h.e.OpenSession(ctx, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()}); err != nil {
-		t.Fatal(err)
-	}
+	from := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: from, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
 	repo := t.TempDir()
 	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "x"}} {
 		cmd := exec.Command("git", args...)
@@ -105,9 +98,7 @@ func TestLocalStartWorktree(t *testing.T) {
 	_ = os.Mkdir(sub, 0o755)
 	zero := 0
 	out, err := h.e.StartLocalSession(ctx, LocalStart{From: from, Cwd: sub, Worktree: &WorktreeArgs{}, WaitS: &zero})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	real, _ := CanonicalFolder(repo)
 	if want := filepath.Join(real, ".megamind-worktrees", out.CommandID); out.Cwd != want {
 		t.Fatalf("cwd %s, want %s", out.Cwd, want)

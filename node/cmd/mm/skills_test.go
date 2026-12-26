@@ -40,12 +40,8 @@ func TestSkillsCommands(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "ops")
 	write := func(name, text string) {
 		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(folder, name)), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(folder, name), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		must(t, os.MkdirAll(filepath.Dir(filepath.Join(folder, name)), 0o755))
+		must(t, os.WriteFile(filepath.Join(folder, name), []byte(text), 0o600))
 	}
 	write("notes/a.md", "a")
 	if _, err := mm("skills", "publish", folder); err == nil || !strings.Contains(err.Error(), "no SKILL.md") || got != "" {

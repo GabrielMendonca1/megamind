@@ -168,18 +168,13 @@ func attachmentNames(v any) []string {
 	return out
 }
 
-// Local returns the label of a message from another session on this computer.
-func Local(id, fromLabel, fromHarness, fromSession, replyTo string, ask bool) string {
-	return local("[agent, this computer]", id, fromLabel, fromHarness, fromSession, replyTo, ask)
-}
-
-// LocalOtherAccount is Local for a message from a session of another
-// Megamind account signed in on this computer.
-func LocalOtherAccount(id, fromLabel, fromHarness, fromSession, replyTo string, ask bool) string {
-	return local("[agent, this computer, another account's session]", id, fromLabel, fromHarness, fromSession, replyTo, ask)
-}
-
-func local(origin, id, fromLabel, fromHarness, fromSession, replyTo string, ask bool) string {
+// Local returns the label of a message from another session on this computer;
+// other marks a session of another Megamind account.
+func Local(id, fromLabel, fromHarness, fromSession, replyTo string, ask, other bool) string {
+	origin := "[agent, this computer]"
+	if other {
+		origin = "[agent, this computer, another account's session]"
+	}
 	parts := []string{fmt.Sprintf("[megamind] local message from session %s (%s, %s) %s", first(fromLabel, "?"), first(fromHarness, "agent"), first(fromSession, "?"), origin)}
 	if ask {
 		parts = append(parts, "reply awaited (send_message with reply_to "+id+")")

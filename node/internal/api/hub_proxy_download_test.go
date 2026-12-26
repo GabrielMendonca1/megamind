@@ -18,9 +18,7 @@ func downloadLease(t *testing.T) *engine.HubProxy {
 	c, e, _, _ := start(t)
 	signInMappedSession(t, c, t.TempDir())
 	lease, err := e.OpenHubProxy(context.Background(), acc, "lumen")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	t.Cleanup(lease.Close)
 	return lease
 }
@@ -65,9 +63,7 @@ func leaseBearer(t *testing.T, lease *engine.HubProxy) string {
 	defer hub.Close()
 	req, _ := http.NewRequest("GET", hub.URL, nil)
 	res, err := lease.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	res.Body.Close()
 	if bearer == "" {
 		t.Fatal("no bearer")
@@ -145,24 +141,20 @@ func TestHubProxyDownloadAbortsUnknownOversize(t *testing.T) {
 // client instead of ending as a short success.
 func TestHubProxyOversizeDownloadFailsOnClient(t *testing.T) {
 	c, hub := proxyFixture(t)
-	hub.Lock(func() {
-		hub.ProxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/octet-stream")
-			w.(http.Flusher).Flush() // no Content-Length: chunked
-			block := make([]byte, 1<<20)
-			for range proxyAttachmentBody/len(block) + 1 {
-				if _, err := w.Write(block); err != nil {
-					return
-				}
+	onHub(hub, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.(http.Flusher).Flush() // no Content-Length: chunked
+		block := make([]byte, 1<<20)
+		for range proxyAttachmentBody/len(block) + 1 {
+			if _, err := w.Write(block); err != nil {
+				return
 			}
-		})
+		}
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	res, err := c.HTTP.Do(proxyRequest(t, c, ctx, "GET", "/hub/lumen/messages/one/attachments/blob.bin", nil))
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	defer res.Body.Close()
 	n, err := io.Copy(io.Discard, res.Body)
 	if err == nil {

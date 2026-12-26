@@ -2,7 +2,6 @@ package agentlogin
 
 import (
 	"maps"
-	"os"
 	"slices"
 )
 
@@ -21,11 +20,7 @@ type LinkedAccount struct {
 // Providers only observes the local profile. Unlike Usage it does not query
 // providers, consult external CLIs or limit the list to providers with quotas.
 func Providers() ([]LinkedProvider, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return nil, err
-	}
-	dir, err := profile(home)
+	_, dir, err := agentProfile()
 	if err != nil {
 		return nil, err
 	}
