@@ -11,46 +11,38 @@ import (
 
 func TestItemStateMachine(t *testing.T) {
 	cases := []struct {
-		kind, from, to string
-		by             itemRole
-		result         string
-		ok             bool
-		reason         string
+		from, to string
+		by       itemRole
+		result   string
+		ok       bool
+		reason   string
 	}{
-		{itemAsk, stateOpen, stateDone, roleRecipient, "42", true, ""},
-		{itemAsk, stateOpen, stateDone, roleRecipient, " ", false, "result_required"},
-		{itemAsk, stateOpen, stateFailed, roleRecipient, "", false, "result_required"},
-		{itemAsk, stateOpen, stateAccepted, roleRecipient, "", true, ""},
-		{itemAsk, stateAccepted, stateDone, roleRecipient, "", true, ""},
-		{itemAsk, stateAccepted, stateDeclined, roleRecipient, "", false, "transition"},
-		{itemAsk, stateOpen, stateCancelled, roleRecipient, "", false, "forbidden"},
-		{itemAsk, stateOpen, stateCancelled, roleSender, "", true, ""},
-		{itemAsk, stateInProgress, stateCancelled, roleSender, "", true, ""},
-		{itemAsk, stateOpen, stateDone, roleSender, "x", false, "forbidden"},
-		{itemAsk, stateOpen, stateExpired, roleRecipient, "", false, "forbidden"},
-		{itemAsk, stateAccepted, stateExpired, roleSweep, "", true, ""},
-		{itemAsk, stateDone, stateFailed, roleRecipient, "x", false, "closed"},
-		{itemAsk, stateExpired, stateDone, roleRecipient, "x", false, "closed"},
-		{itemCommand, stateOpen, stateDone, roleRecipient, "", true, ""},
-		{itemCommand, stateOpen, stateInProgress, roleRecipient, "", true, ""},
-		{itemClaim, stateOpen, stateDone, roleRecipient, "", true, ""},
-		{itemClaim, stateOpen, stateCancelled, roleSender, "", true, ""},
+		{stateOpen, stateDone, roleRecipient, "42", true, ""},
+		{stateOpen, stateDone, roleRecipient, " ", false, "result_required"},
+		{stateOpen, stateFailed, roleRecipient, "", false, "result_required"},
+		{stateOpen, stateAccepted, roleRecipient, "", true, ""},
+		{stateAccepted, stateDone, roleRecipient, "", true, ""},
+		{stateAccepted, stateDeclined, roleRecipient, "", false, "transition"},
+		{stateOpen, stateCancelled, roleRecipient, "", false, "forbidden"},
+		{stateOpen, stateCancelled, roleSender, "", true, ""},
+		{stateInProgress, stateCancelled, roleSender, "", true, ""},
+		{stateOpen, stateDone, roleSender, "x", false, "forbidden"},
+		{stateOpen, stateExpired, roleRecipient, "", false, "forbidden"},
+		{stateAccepted, stateExpired, roleSweep, "", true, ""},
+		{stateDone, stateFailed, roleRecipient, "x", false, "closed"},
+		{stateExpired, stateDone, roleRecipient, "x", false, "closed"},
 	}
 	for _, c := range cases {
-		ok, reason := itemMayTransition(c.kind, c.from, c.to, c.by, c.result)
-		require.Equal(t, c.ok, ok, "%s %s->%s", c.kind, c.from, c.to)
-		require.Equal(t, c.reason, reason, "%s %s->%s", c.kind, c.from, c.to)
+		ok, reason := itemMayTransition(c.from, c.to, c.by, c.result)
+		require.Equal(t, c.ok, ok, "%s->%s", c.from, c.to)
+		require.Equal(t, c.reason, reason, "%s->%s", c.from, c.to)
 	}
 	for _, state := range []string{stateDone, stateFailed, stateDeclined, stateCancelled, stateExpired} {
 		require.True(t, itemTerminal(state), state)
 	}
-	require.Equal(t, "sent", itemWireState(itemAsk, stateOpen))
-	require.Equal(t, "queued", itemWireState(itemCommand, stateOpen))
-	require.Equal(t, "taken_over", itemWireState(itemClaim, stateCancelled))
-	for _, kind := range []string{itemAsk, itemCommand, itemClaim} {
-		for _, state := range []string{stateOpen, stateInProgress, stateDone, stateCancelled} {
-			require.Equal(t, state, itemStateFromWire(kind, itemWireState(kind, state)))
-		}
+	require.Equal(t, "sent", askWireState(stateOpen))
+	for _, state := range []string{stateOpen, stateInProgress, stateDone, stateCancelled} {
+		require.Equal(t, state, askStateFromWire(askWireState(state)))
 	}
 }
 

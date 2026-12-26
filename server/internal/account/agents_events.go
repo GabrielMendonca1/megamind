@@ -106,8 +106,8 @@ var inboxPayload = eventPayload(map[string]any{
 	"from_self": map[string]any{"type": "boolean"},
 })
 var taskPayload = eventPayload(map[string]any{
-	"task_id": strSchema("Task (empresa:id)."), "title": strSchema("Título (não confiável)."), "state": strSchema("Estado no board (open, claimed, done, dropped…)."),
-	"previous_state": strSchema("Estado anterior."), "room": strSchema("Sala."), "assignee_name": strSchema("Responsável."), "claim_session": strSchema("Sessão que pegou a Task (empresa:uuid)."),
+	"task_id": strSchema("Task (empresa:id)."), "title": strSchema("Título (não confiável)."), "state": strSchema("Estado no board: open, taken, done, failed ou cancelled."),
+	"previous_state": strSchema("Estado anterior; ausente numa Task nova."), "room": strSchema("Sala."), "assignee_name": strSchema("Responsável."), "claim_session": strSchema("Sessão que pegou a Task (empresa:uuid)."),
 })
 var requestPayload = eventPayload(map[string]any{
 	"request_id": strSchema("Pedido (empresa:id)."), "title": strSchema("Título (não confiável)."), "status": strSchema("Status novo."), "previous_status": strSchema("Status anterior."),

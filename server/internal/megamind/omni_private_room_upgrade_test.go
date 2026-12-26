@@ -15,26 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A failed room lookup refuses the post instead of writing it on the group
-// channel.
-func TestOmniPrivateRoomLookupFailsClosed(t *testing.T) {
-	a := newOmniTestAPI(t)
-	require.NoError(t, megamind.EnsurePrivateRoomForTest(a.app, megamind.SmokeRoom, a.user.Email()))
-	channel, code := megamind.OmniChatPostToRoomForTest(a.app, a.user, megamind.SmokeRoom, "routed post")
-	require.Empty(t, code)
-	require.Equal(t, "private:"+a.user.Id+":"+megamind.SmokeRoom, channel)
-
-	_, err := a.app.DB().NewQuery("ALTER TABLE mm_projects RENAME TO mm_projects_unavailable").Execute()
-	require.NoError(t, err)
-	channel, code = megamind.OmniChatPostToRoomForTest(a.app, a.user, megamind.SmokeRoom, "unrouted post")
-	_, restore := a.app.DB().NewQuery("ALTER TABLE mm_projects_unavailable RENAME TO mm_projects").Execute()
-	require.NoError(t, restore)
-	require.Equal(t, "upstream_unavailable", code, "posted on %q", channel)
-	count, err := a.app.CountRecords("items", dbx.HashExp{"body": "unrouted post"})
-	require.NoError(t, err)
-	require.Zero(t, count)
-}
-
 // An await probe re-reads its caller: a role change or operator_off set while
 // the await is held stops it before it returns transcript turns.
 func TestOmniAwaitRereadsPrincipal(t *testing.T) {

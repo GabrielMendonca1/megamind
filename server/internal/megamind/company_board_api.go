@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -47,13 +48,13 @@ func boardListRoute(e *core.RequestEvent) error {
 	}
 	project := q.Get("project")
 	if project != "" {
-		if r, err := e.App.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project}); err != nil || !omniRoomVisible(r, user.Id) {
-			return omniWriteError(e, omniV8ProjectMiss(omniScope{app: e.App, user: user}, project))
+		if _, f := omniVisibleProject(e.App, user, project); f != nil {
+			return omniWriteError(e, f)
 		}
 	}
 	items, next, err := boardList(e.App, user.Id, project, q.Get("state"), q.Get("cursor"), limit)
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	var cursor any
 	if next != "" {
@@ -88,12 +89,8 @@ func boardSendRoute(e *core.RequestEvent, user, device *core.Record, raw []byte,
 	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || !boardAddress(in.To) {
 		return omniError(e, "invalid_request")
 	}
-	if in.Body == "" && len(files) > 0 {
-		names := make([]string, 0, len(files))
-		for _, file := range files {
-			names = append(names, file.name)
-		}
-		in.Body = omniChatPlaceholderBody(names)
+	if in.Body == "" {
+		in.Body = omniChatPlaceholderBody(omniChatAttachmentNames(files))
 	}
 	if f := omniSecretScan(nil, files); f != nil {
 		return omniWriteError(e, f)
@@ -122,7 +119,7 @@ func boardSendRoute(e *core.RequestEvent, user, device *core.Record, raw []byte,
 		return nil
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(http.StatusOK, out)
 }
@@ -175,8 +172,8 @@ func boardNotAsked() *omniFailure {
 func boardAddress(to string) bool { return strings.EqualFold(strings.TrimSpace(to), boardPlace) }
 
 // boardAgent is the calling session as an author.
-func boardAgent(s omniScope, a map[string]any) (boardAuthor, *omniFailure) {
-	session, f := omniCallerSession(s, a)
+func boardAgent(s omniScope) (boardAuthor, *omniFailure) {
+	session, f := omniCallerSession(s)
 	if f != nil {
 		return boardAuthor{}, f
 	}
@@ -205,31 +202,28 @@ func boardToolSend(s omniScope, a map[string]any, title string, ask bool) (*core
 	if a["attachments"] != nil || a["attachment_ids"] != nil {
 		return nil, nil, false, omniFailHint("invalid_request", "Files go to the board from the App.")
 	}
-	who, f := boardAgent(s, a)
+	who, f := boardAgent(s)
 	if f != nil {
 		return nil, nil, false, f
 	}
-	in := boardInput{Body: omniArgString(a, "body"), Title: title, Ask: ask, Project: omniArgString(a, "project_id"),
-		ReplyTo: omniArgString(a, "reply_to"), RequestID: omniArgString(a, "request_id")}
-	if in.RequestID == "" {
-		in.RequestID = omniDerivedRequestID(s.device.Id, "board", a, time.Now())
-	}
+	in := boardInput{Body: omniArgString(a, "body"), Title: title, Ask: ask, Project: omniArgString(a, "project"),
+		ReplyTo: omniArgString(a, "reply_to"), RequestID: s.callID("board", a)}
 	return boardSubmit(s.app, who, in, nil)
 }
 
 func boardToolMessage(s omniScope, a map[string]any) (any, *omniFailure) {
-	ask, asking := a["ask"].(map[string]any)
+	in := sendInputOf(a)
 	if post := boardReplyTo(s.app, omniArgString(a, "reply_to")); post != "" {
-		a = omniMCPRename(a)
+		a = maps.Clone(a)
 		a["reply_to"] = post
 	}
-	entry, post, replayed, f := boardToolSend(s, a, omniArgString(ask, "title"), asking)
+	entry, post, replayed, f := boardToolSend(s, a, in.title, in.ask)
 	if f != nil {
 		return nil, f
 	}
 	out := map[string]any{"id": entry.Id, "to": map[string]any{"kind": "board", "label": boardPlace}, "post": post.Id,
 		"woke": []map[string]any{}, "held": false, "delivery": map[string]any{"state": "posted"}, "replayed": replayed}
-	if asking {
+	if in.ask {
 		out["kind"] = "request"
 	}
 	return out, nil
@@ -272,9 +266,7 @@ func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string)
 			}
 			out["notes"] = boardBrief(notes)
 		}
-		for k, v := range omniRequestItem(s.app, r, s.user.Id) {
-			out[k] = v
-		}
+		maps.Copy(out, omniRequestItem(s.app, r, s.user.Id))
 		return out, nil
 	case "cancelled":
 		if r.GetString("from_person") != s.user.Id {
@@ -326,15 +318,14 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 		return out, nil
 	}
-	project := omniArgString(a, "project_id")
+	project := omniArgString(a, "project")
 	limit := min(omniArgInt(a, "limit", boardLimit), boardLimitMax)
 	out := map[string]any{}
 	if project != "" {
-		board, f := omniV8Task(s, a) // its notes and claims
-		if f != nil {
+		var f *omniFailure
+		if out, f = omniProjectBoard(s, a); f != nil {
 			return nil, f
 		}
-		out = board.(map[string]any)
 	} else {
 		claims, err := boardClaims(s, time.Now())
 		if err != nil {

@@ -935,6 +935,49 @@ func TestBoardEvents(t *testing.T) {
 	require.Equal(t, map[string]any{"kind": "board", "id": secret, "project": "ana-secret"}, next())
 }
 
+// An agent that follows the board hears of each change of a task once, with
+// what it was before, and never of a project it does not see.
+func TestBoardTaskEvents(t *testing.T) {
+	f := newBoard(t)
+	bobs := f.session(f.bob, "Bob at work", "")
+	cursor := eventFeed(t, f.omniTestAPI, f.bob, map[string]any{"after": nil})["cursor"]
+	moves := func(token string) []string {
+		out := []string{}
+		page := eventFeed(t, f.omniTestAPI, token, map[string]any{"after": cursor})
+		for _, e := range page["events"].([]any) {
+			if ev := e.(map[string]any); ev["kind"] == "task.updated" {
+				d := ev["data"].(map[string]any)
+				out = append(out, fmt.Sprint(d["title"], " ", d["previous_state"], ">", d["state"], " ", d["assignee_name"], " ", d["claim_session"], " ", d["room"]))
+			}
+		}
+		return out
+	}
+	id := f.task(f.ana, "seen", "mainframe")
+	f.task(f.ana, "secret", "ana-secret")
+	f.post(f.ana, map[string]any{"body": "a note"})
+	f.post(f.ana, map[string]any{"body": "a reply", "reply_to": id})
+	require.Equal(t, []string{"seen <nil>>open <nil> <nil> mainframe"}, moves(f.bob))
+	require.Len(t, moves(f.ana), 2, "her own private task too")
+	f.reply(f.bob, bobs, id, "accepted", "")
+	f.reply(f.bob, bobs, id, "in_progress", "")
+	bob := f.item(f.ana, id)["taken_by"].(map[string]any)["name"]
+	taken := fmt.Sprint("seen open>taken ", bob, " ", bobs, " mainframe")
+	require.Equal(t, taken, strings.Join(moves(f.bob)[1:], "\n"), "taken once")
+	f.silent(bobs, time.Hour)
+	f.sweep()
+	require.Equal(t, "seen taken>open <nil> <nil> mainframe", strings.Join(moves(f.ana)[3:], "\n"))
+	f.beat(f.bob, bobs, "Bob at work", "", true)
+	f.reply(f.bob, bobs, id, "accepted", "")
+	f.reply(f.bob, bobs, id, "done", "ok")
+	got := moves(f.bob)
+	require.Equal(t, fmt.Sprint("seen taken>done ", bob, " ", bobs, " mainframe"), got[len(got)-1])
+	old := f.task(f.ana, "old", "")
+	f.exec("UPDATE items SET created = {:at}, updated = {:at}, expires_at = {:at} WHERE id = {:id}", dbx.Params{"at": boardDate(31 * 24 * time.Hour), "id": old})
+	megamind.OmniExpireForTest(f.app)
+	got = moves(f.bob)
+	require.Equal(t, "old open>cancelled <nil> <nil> ", got[len(got)-1])
+}
+
 // An open task lives 30 days from its last change; a taken one does not
 // expire under its taker, and files stay while the task does.
 func TestBoardExpiry(t *testing.T) {

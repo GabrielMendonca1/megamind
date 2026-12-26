@@ -1,49 +1,8 @@
 package megamind
 
 import (
-	"strings"
-
 	"github.com/pocketbase/pocketbase/core"
 )
-
-// Only trusted ingress constructs this metadata; a map decoded from a
-// legacy tool's arguments is never passed through to these fields.
-type itemStamp struct {
-	parts              []map[string]any
-	refs               []map[string]any
-	repo, room, thread string
-	operator           bool
-	privateOrigin      string
-	suppressWake       bool
-}
-
-// chatRoom is the room whose channel a group-channel post lands on.
-func (m *itemStamp) chatRoom() string {
-	if m == nil {
-		return ""
-	}
-	return m.room
-}
-
-func omniTextPart(text, provenance string) map[string]any {
-	return map[string]any{"type": "text", "text": text, "provenance": provenance}
-}
-
-func omniStoreStamp(r *core.Record, m *itemStamp) {
-	if m == nil {
-		return
-	}
-	if m.parts != nil {
-		r.Set("parts", m.parts)
-	}
-	if len(m.refs) > 0 {
-		r.Set("refs", m.refs)
-	}
-	if m.thread != "" {
-		r.Set("thread", m.thread)
-	}
-	itemSetData(r, "repo_key", m.repo, "room_id", m.room, "operator_origin", m.operator)
-}
 
 // itemProjection is the typed projection of an item (parts, author, thread)
 // read by a v7 runtime.
@@ -58,7 +17,7 @@ func itemProjection(r *core.Record) map[string]any {
 	if parts == nil {
 		parts = []map[string]any{}
 		if body := r.GetString("body"); body != "" {
-			parts = append(parts, omniTextPart(body, "data"))
+			parts = append(parts, map[string]any{"type": "text", "text": body, "provenance": "data"})
 		}
 	}
 	for _, f := range omniChatAttachmentItems(r) {
@@ -90,19 +49,6 @@ func itemProjection(r *core.Record) map[string]any {
 }
 
 const omniOwnerOAuthProvenance = "owner_oauth"
-
-func omniPartsMentionText(m *itemStamp, legacy string) string {
-	if m == nil {
-		return legacy
-	}
-	var texts []string
-	for _, p := range m.parts {
-		if p["type"] == "text" && p["provenance"] != "data" {
-			texts = append(texts, omniArgString(p, "text"))
-		}
-	}
-	return strings.Join(texts, "\n")
-}
 
 // A present Part array (even [] for an attachment-only send) marks stamped
 // delivery. SQLite NULL, JSON null and historical empty strings are legacy.

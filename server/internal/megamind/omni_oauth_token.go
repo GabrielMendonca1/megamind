@@ -117,18 +117,11 @@ func omniOAuthRedeem(tx core.App, client *core.Record, resource string, q url.Va
 	if _, f := omniCurrentUser(tx, owner); f != nil {
 		return empty, errOmniOAuthGrant
 	}
-	col, err := tx.FindCollectionByNameOrId("mm_devices")
+	now := time.Now()
+	device, err := omniOAuthDevice(tx, client, owner, connectorLabel(client.GetString("client_name")), resource, now)
 	if err != nil {
 		return empty, err
 	}
-	device := core.NewRecord(col)
-	now := time.Now()
-	device.Set("created_at", now)
-	device.Set("owner", owner)
-	device.Set("label", connectorLabel(client.GetString("client_name")))
-	device.Set("source", "oauth")
-	device.Set("oauth_audience", resource)
-	device.Set("oauth_client", client.Id)
 	if err := tx.Delete(code); err != nil {
 		return empty, err
 	}
@@ -137,6 +130,21 @@ func omniOAuthRedeem(tx core.App, client *core.Record, resource string, q url.Va
 		refreshExpiry = now.Add(omniOAuthRefreshTTL)
 	}
 	return omniOAuthIssue(tx, client, device, resource, now, refreshExpiry)
+}
+
+// omniOAuthDevice is the unsaved device of a client that acts for owner.
+func omniOAuthDevice(tx core.App, client *core.Record, owner, label, audience string, now time.Time) (*core.Record, error) {
+	device, err := newRecord(tx, "mm_devices")
+	if err != nil {
+		return nil, err
+	}
+	device.Set("created_at", now)
+	device.Set("owner", owner)
+	device.Set("label", label)
+	device.Set("source", "oauth")
+	device.Set("oauth_audience", audience)
+	device.Set("oauth_client", client.Id)
+	return device, nil
 }
 
 func omniOAuthRefresh(tx core.App, client *core.Record, resource, secret string) (omniOAuthTokens, error) {
@@ -199,12 +207,11 @@ func omniOAuthIssue(tx core.App, client, device *core.Record, resource string, n
 	if refreshExpiry.IsZero() {
 		return tokens, nil
 	}
-	col, err := tx.FindCollectionByNameOrId("mm_oauth_refresh")
+	r, err := newRecord(tx, "mm_oauth_refresh")
 	if err != nil {
 		return omniOAuthTokens{}, err
 	}
 	tokens.Refresh = omniOAuthSecret()
-	r := core.NewRecord(col)
 	r.Set("secret_hash", omniHash(tokens.Refresh))
 	r.Set("client", client.Id)
 	r.Set("device", device.Id)

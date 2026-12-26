@@ -1,8 +1,6 @@
 package megamind
 
 import (
-	"database/sql"
-	"errors"
 	"net/http"
 	"time"
 
@@ -15,59 +13,23 @@ const opsLimits = "\n\nDirect SSH access is reconciled at the next owners-sync u
 
 func opsV1(app core.App) bool { return env(app, "OPS_V1") == "1" }
 func registerCompanyOps(g *router.RouterGroup[*core.RequestEvent]) {
-	g.GET("/ops", opsRead)
+	g.GET("/ops", opsRoute(opsRead))
 	g.PUT("/ops/manual", opsManual)
-	g.GET("/ops/activity", opsActivityRead)
+	g.GET("/ops/activity", opsRoute(opsActivityRead))
 }
 
-func companyMemberActive(app core.App, id string) *omniFailure {
-	member, err := memberFind(app, "user", id)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && member.GetString("state") != "active") {
-		return omniFail("not_a_member")
-	}
-	if err != nil {
-		return omniFail("upstream_unavailable")
-	}
-	return nil
-}
-func companyActiveMember(e *core.RequestEvent) (*core.Record, *omniFailure) {
-	user, _, f := omniPrincipal(e)
-	if f != nil {
-		return nil, f
-	}
-	return user, companyMemberActive(e.App, user.Id)
-}
 func companyWritableMember(e *core.RequestEvent) (*core.Record, *core.Record, *omniFailure) {
 	user, device, f := omniPrincipal(e)
-	if f != nil {
-		return nil, nil, f
+	if f == nil && user.GetString("role") == "readonly" {
+		f = omniFail("forbidden")
 	}
-	if user.GetString("role") == "readonly" {
-		return nil, nil, omniFail("forbidden")
-	}
-	if f := companyMemberActive(e.App, user.Id); f != nil {
-		return nil, nil, f
-	}
-	return user, device, nil
+	return user, device, f
 }
 func companyWriteGuard(e *core.RequestEvent, tx core.App, user, device *core.Record) *omniFailure {
 	if device != nil {
-		if f := checkDeviceWrite(tx, user, device); f != nil {
-			return f
-		}
-	} else {
-		if f := checkBrowserWrite(e, tx, user); f != nil {
-			return f
-		}
+		return checkDeviceWrite(tx, user, device)
 	}
-	return companyMemberActive(tx, user.Id)
-}
-func companyWriteFailure(e *core.RequestEvent, err error) error {
-	var f *omniFailure
-	if errors.As(err, &f) {
-		return omniWriteError(e, f)
-	}
-	return omniError(e, "upstream_unavailable")
+	return checkBrowserWrite(e, tx, user)
 }
 
 // opsDisabled names the switch; mm shows it.
@@ -77,13 +39,20 @@ func opsDisabled(e *core.RequestEvent) error {
 		Message: "This company has ops_v1 turned off (" + flag + "=1 enables it).", Detail: map[string]string{"feature": "ops_v1", "flag": flag}}})
 }
 
+// opsRoute is what any member reads while the company has it on.
+func opsRoute(read func(*core.RequestEvent) error) func(*core.RequestEvent) error {
+	return func(e *core.RequestEvent) error {
+		if !opsV1(e.App) {
+			return opsDisabled(e)
+		}
+		if _, _, f := omniPrincipal(e); f != nil {
+			return omniWriteError(e, f)
+		}
+		return read(e)
+	}
+}
+
 func opsRead(e *core.RequestEvent) error {
-	if !opsV1(e.App) {
-		return opsDisabled(e)
-	}
-	if _, f := companyActiveMember(e); f != nil {
-		return omniWriteError(e, f)
-	}
 	var manual string
 	if err := e.App.DB().NewQuery(`SELECT manual FROM mm_ops_manual WHERE id=1`).Row(&manual); err != nil {
 		return omniError(e, "upstream_unavailable")
@@ -115,7 +84,7 @@ func opsManual(e *core.RequestEvent) error {
 		return projectExec(tx, `UPDATE mm_ops_manual SET manual={:manual} WHERE id=1`, dbx.Params{"manual": *in.Manual})
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, map[string]string{"manual": *in.Manual + opsLimits})
 }
@@ -160,12 +129,6 @@ func (c *Company) RecordCommand(m MachineCommand) error {
 	})
 }
 func opsActivityRead(e *core.RequestEvent) error {
-	if !opsV1(e.App) {
-		return opsDisabled(e)
-	}
-	if _, f := companyActiveMember(e); f != nil {
-		return omniWriteError(e, f)
-	}
 	out := []opsActivity{}
 	if err := e.App.DB().NewQuery(`SELECT event_id,user,vm,preview,hmac,created FROM mm_ops_activity ORDER BY created DESC,event_id DESC LIMIT 100`).All(&out); err != nil {
 		return omniError(e, "upstream_unavailable")

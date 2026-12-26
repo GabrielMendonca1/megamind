@@ -29,33 +29,16 @@ func omniSmokeOAuthToken(tx core.App, ownerEmail string) (string, error) {
 	}
 	client, err := tx.FindFirstRecordByFilter("mm_oauth_clients", "client_id = {:id}", dbx.Params{"id": omniSmokeOAuthClientID})
 	if err != nil {
-		col, cerr := tx.FindCollectionByNameOrId("mm_oauth_clients")
-		if cerr != nil {
-			return "", cerr
-		}
-		client = core.NewRecord(col)
-		client.Set("client_id", omniSmokeOAuthClientID)
-		client.Set("client_name", "Megamind smoke")
-		client.Set("redirect_uris", []string{"http://127.0.0.1/smoke"})
-		client.Set("allow_refresh", false)
-		client.Set("registered_at", time.Now())
-		client.Set("last_used_at", time.Now())
-		if err := tx.Save(client); err != nil {
-			return "", err
-		}
+		client, err = omniOAuthAddClient(tx, omniSmokeOAuthClientID, "Megamind smoke", []string{"http://127.0.0.1/smoke"}, false)
 	}
-	col, err := tx.FindCollectionByNameOrId("mm_devices")
 	if err != nil {
 		return "", err
 	}
 	now := time.Now()
-	device := core.NewRecord(col)
-	device.Set("created_at", now)
-	device.Set("owner", user.Id)
-	device.Set("label", "OAuth connector: Megamind smoke")
-	device.Set("source", "oauth")
-	device.Set("oauth_audience", urls.resource)
-	device.Set("oauth_client", client.Id)
+	device, err := omniOAuthDevice(tx, client, user.Id, "OAuth connector: Megamind smoke", urls.resource, now)
+	if err != nil {
+		return "", err
+	}
 	tokens, err := omniOAuthIssue(tx, client, device, urls.resource, now, time.Time{})
 	if err != nil {
 		return "", err

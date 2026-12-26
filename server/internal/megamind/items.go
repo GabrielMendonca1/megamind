@@ -27,7 +27,6 @@ const (
 	itemNote    = "note"
 	itemClaim   = "claim"
 	itemHandoff = "handoff"
-	itemCommand = "command"
 )
 
 // The one state machine. R = the recipient, S = the sender, X = the expiry
@@ -63,11 +62,11 @@ const (
 	roleSweep
 )
 
-// itemMayTransition is the one rule for every stateful kind: the recipient
+// itemMayTransition is the one rule for asks: the recipient
 // answers (accepted, declined, in_progress, done, failed), the sender
 // cancels, the sweep expires. An ask answered in one call (open -> done or
 // failed) carries its result.
-func itemMayTransition(kind, from, to string, by itemRole, result string) (ok bool, reason string) {
+func itemMayTransition(from, to string, by itemRole, result string) (ok bool, reason string) {
 	if !slices.Contains(itemTransitions[from], to) {
 		if itemTerminal(from) {
 			return false, "closed"
@@ -88,49 +87,23 @@ func itemMayTransition(kind, from, to string, by itemRole, result string) (ok bo
 			return false, "forbidden"
 		}
 	}
-	if kind == itemAsk && from == stateOpen && (to == stateDone || to == stateFailed) && strings.TrimSpace(result) == "" {
+	if from == stateOpen && (to == stateDone || to == stateFailed) && strings.TrimSpace(result) == "" {
 		return false, "result_required"
 	}
 	return true, ""
 }
 
-// The wire names of a state per kind (the clients' contract keeps them).
-func itemWireState(kind, state string) string {
-	switch kind {
-	case itemAsk:
-		if state == stateOpen {
-			return "sent"
-		}
-	case itemCommand:
-		switch state {
-		case stateOpen:
-			return "queued"
-		case stateInProgress:
-			return "running"
-		}
-	case itemClaim:
-		switch state {
-		case stateOpen:
-			return "live"
-		case stateDone:
-			return "released"
-		case stateCancelled:
-			return "taken_over"
-		}
+// The clients' contract calls an open ask "sent".
+func askWireState(state string) string {
+	if state == stateOpen {
+		return "sent"
 	}
 	return state
 }
 
-func itemStateFromWire(kind, wire string) string {
-	switch {
-	case kind == itemAsk && wire == "sent", kind == itemCommand && wire == "queued", kind == itemClaim && wire == "live":
+func askStateFromWire(wire string) string {
+	if wire == "sent" {
 		return stateOpen
-	case kind == itemCommand && wire == "running":
-		return stateInProgress
-	case kind == itemClaim && wire == "released":
-		return stateDone
-	case kind == itemClaim && wire == "taken_over":
-		return stateCancelled
 	}
 	return wire
 }
@@ -333,13 +306,6 @@ func receiptsReadAll(app core.App, item, session string, now time.Time) error {
 	return err
 }
 
-// receiptDelivered stamps the first delivery of an item to person.
-func receiptDelivered(app core.App, item, person string, now time.Time) error {
-	_, err := app.DB().NewQuery(`UPDATE receipts SET delivered_at = {:now} WHERE item = {:item} AND person = {:person} AND delivered_at = ''`).
-		Bind(dbx.Params{"item": item, "person": person, "now": omniDate(now)}).Execute()
-	return err
-}
-
 // itemUnreadSQL is true while the recipient person of alias has not read it.
 func itemUnreadSQL(alias string) string {
 	return "EXISTS (SELECT 1 FROM receipts rc WHERE rc.item = " + alias + ".id AND rc.person = " + alias + ".to_person AND rc.read_at = '')"
@@ -349,6 +315,30 @@ func itemUnreadSQL(alias string) string {
 func itemRead(app core.App, r *core.Record) bool {
 	rc, ok := receiptOf(app, r.Id, r.GetString("to_person"))
 	return !ok || rc.Read != ""
+}
+
+// itemSweep does something to each ask that query finds, one transaction each,
+// reading it again there: what is found may have changed meanwhile.
+func itemSweep(app core.App, what, query string, p dbx.Params, do func(tx core.App, r *core.Record) error) {
+	var ids []string
+	if err := app.DB().NewQuery(query).Bind(p).Column(&ids); err != nil {
+		app.Logger().Warn(what+" lookup failed", "collection", omniItems, "error", err)
+		return
+	}
+	for _, id := range ids {
+		if err := app.RunInTransaction(func(tx core.App) error {
+			r, err := itemFindKind(tx, id, itemAsk)
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return do(tx, r)
+		}); err != nil {
+			app.Logger().Warn(what+" failed", "item", id, "error", err)
+		}
+	}
 }
 
 var errItemNotFound = errors.New("item not found")

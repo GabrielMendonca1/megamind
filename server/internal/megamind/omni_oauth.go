@@ -179,28 +179,32 @@ func (o *omniOAuth) register(e *core.RequestEvent) error {
 	}
 	id := omniOAuthSecret()
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		col, err := tx.FindCollectionByNameOrId("mm_oauth_clients")
-		if err != nil {
+		if err := omniOAuthMakePendingRoom(tx, time.Now()); err != nil {
 			return err
 		}
-		now := time.Now()
-		if err := omniOAuthMakePendingRoom(tx, now); err != nil {
-			return err
-		}
-		client := core.NewRecord(col)
-		client.Set("client_id", id)
-		client.Set("client_name", input.Name)
-		client.Set("redirect_uris", input.Redirects)
-		client.Set("allow_refresh", slices.Contains(input.Grants, "refresh_token"))
-		client.Set("registered_at", now)
-		client.Set("last_used_at", now)
-		return tx.Save(client)
+		_, err := omniOAuthAddClient(tx, id, input.Name, input.Redirects, slices.Contains(input.Grants, "refresh_token"))
+		return err
 	})
 	if err != nil {
 		return omniOAuthError(e, 500, "server_error")
 	}
 	return e.JSON(201, map[string]any{"client_id": id, "client_name": input.Name,
 		"redirect_uris": input.Redirects, "token_endpoint_auth_method": "none", "response_types": []string{"code"}, "grant_types": input.Grants})
+}
+
+func omniOAuthAddClient(tx core.App, id, name string, redirects []string, refresh bool) (*core.Record, error) {
+	client, err := newRecord(tx, "mm_oauth_clients")
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	client.Set("client_id", id)
+	client.Set("client_name", name)
+	client.Set("redirect_uris", redirects)
+	client.Set("allow_refresh", refresh)
+	client.Set("registered_at", now)
+	client.Set("last_used_at", now)
+	return client, tx.Save(client)
 }
 
 func omniOAuthClient(app core.App, id string) (*core.Record, error) {

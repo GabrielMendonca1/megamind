@@ -1,7 +1,6 @@
 package megamind
 
 import (
-	"strings"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -54,29 +53,15 @@ func omniSpawnWanted(app core.App, r *core.Record) bool {
 }
 
 // omniEnsureInboxSession asks the person's desktop to open a session for an
-// ask nobody can take. It returns the open command, if one was queued.
-func omniEnsureInboxSession(app core.App, r *core.Record, now time.Time) (string, error) {
+// ask nobody can take.
+func omniEnsureInboxSession(app core.App, r *core.Record, now time.Time) error {
 	if !omniSpawnWanted(app, r) {
-		return "", nil
+		return nil
 	}
 	if taker, err := itemPersonSession(app, r, r.GetString("to_person"), now); err != nil || taker != nil {
-		return "", err
+		return err
 	}
-	id, _, err := directoryQueueInboxOpen(app, r, now)
-	return id, err
-}
-
-func omniSpawnTitle(r *core.Record) string {
-	title := strings.TrimSpace(r.GetString("title"))
-	if title == "" {
-		title = "Megamind"
-	} else {
-		title = "Megamind: " + title
-	}
-	if runes := []rune(title); len(runes) > 120 {
-		title = string(runes[:120])
-	}
-	return title
+	return directoryQueueInboxOpen(app, r.GetString("to_person"), r.GetString("project"), omniSpawnTitle(r.GetString("title")), r.Id, now)
 }
 
 // omniSpawnSweep retries the opens of what still waits for a session.
@@ -89,8 +74,7 @@ func omniSpawnSweep(app core.App) {
 	}
 	for _, r := range rows {
 		if err := app.RunInTransaction(func(tx core.App) error {
-			_, err := omniEnsureInboxSession(tx, r, now)
-			return err
+			return omniEnsureInboxSession(tx, r, now)
 		}); err != nil {
 			app.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
 		}

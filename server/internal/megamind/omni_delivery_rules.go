@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -85,22 +84,21 @@ func omniSessionHeir(app core.App, dead *core.Record, now time.Time) (*core.Reco
 	err := app.DB().NewQuery(`SELECT a.session_id FROM mm_agents a WHERE a.owner = {:owner} AND ` + omniPersonLive + `
   AND a.harness IN ('pi','claude-code','codex') AND a.session_id != {:dead} AND a.hidden = {:hidden} AND ` + omniSameProjectSQL("a", "project") + `
   AND NOT EXISTS (SELECT 1 FROM mm_devices d WHERE d.id = a.device AND d.source = 'oauth')
- ORDER BY a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pinned_at ELSE '' END DESC,
-  CASE WHEN a.last_input_at <= {:person_future} THEN a.last_input_at ELSE '' END DESC, a.last_seen DESC, a.id ASC LIMIT 1`).Bind(p).Row(&session)
+ ORDER BY ` + omniPersonFirst).Bind(p).Row(&session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	return sessionFind(app, session)
 }
 
 // omniSessionDestination applies the dead-session rule to a session address.
 // It returns the session to store, and dead=true when the addressed session
 // has ended with no heir yet (the item keeps the address and waits).
 func omniSessionDestination(app core.App, session string, now time.Time) (string, bool, error) {
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	a, err := sessionFind(app, session)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session, false, nil
 	}
@@ -124,35 +122,28 @@ func omniSessionDestination(app core.App, session string, now time.Time) (string
 // name: those of the person's live sessions and of the folders their desktops
 // map, plus the explicit home.
 func omniPersonProjectCandidates(app core.App, owner string, now time.Time) []string {
-	set := map[string]bool{}
+	out := []string{}
 	for _, a := range omniRecentSessions(app, owner, now) {
 		if a.GetBool("hidden") {
 			continue
 		}
 		if omniChatIsDesktop(a) {
-			for _, project := range omniStringList(a, "desktop_projects") {
-				set[project] = true
-			}
+			out = append(out, omniStringList(a, "desktop_projects")...)
 			continue
 		}
 		if project := a.GetString("project"); !omniUnscopedProject(project) {
-			set[project] = true
+			out = append(out, project)
 		}
 	}
-	out := make([]string, 0, len(set)+1)
-	for project := range set {
-		out = append(out, project)
-	}
-	sort.Strings(out)
-	return append(out, omniHomeProject)
+	slices.Sort(out)
+	return append(slices.Compact(out), omniHomeProject)
 }
 
 // omniProjectRequired is the failure of an item for a person without a
 // project: the sender names one of candidates (or "home").
 func omniProjectRequired(app core.App, owner string, now time.Time) *omniFailure {
-	f := omniFailHint("invalid_request", `A message or task for a person needs a project: pass project (one of candidates), or project "home" for work on the person's machine outside any project.`)
+	f := omniFailField("invalid_request", "project", "a project of the recipient, or home", `A message or task for a person needs a project: pass project (one of candidates), or project "home" for work on the person's machine outside any project.`)
 	f.Message = "project_required"
-	f.Field, f.Expected = "project", "a project of the recipient, or home"
 	f.Candidates = omniPersonProjectCandidates(app, owner, now)
 	f.Detail = map[string]any{"error": "project_required", "candidates": f.Candidates}
 	return f
@@ -174,16 +165,12 @@ func omniItemProject(explicit, sender string) (project string, explicitHome bool
 	return sender, false
 }
 
-func omniSpawnTitleText(title string) string {
+func omniSpawnTitle(title string) string {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return "Megamind"
 	}
-	title = "Megamind: " + title
-	if runes := []rune(title); len(runes) > 120 {
-		title = string(runes[:120])
-	}
-	return title
+	return omniTruncateRunes("Megamind: "+title, 120)
 }
 
 // omniDesktopMapsProject reports whether a desktop presence can open a
@@ -194,52 +181,6 @@ func omniDesktopMapsProject(agent *core.Record, target string) bool {
 		return true
 	}
 	return slices.Contains(omniStringList(agent, "desktop_projects"), strings.TrimPrefix(target, "project:"))
-}
-
-// omniDesktopNoticeRunes bounds what the person's app shows of an item an
-// agent session already has: the text itself stays with the agent.
-const omniDesktopNoticeRunes = 140
-
-// omniDesktopNotice turns an item for the person's app into a short notice
-// with a shortcut to the session that has it ("handling_session_id").
-func omniDesktopNotice(app core.App, item map[string]any, session string) {
-	if session == "" {
-		return
-	}
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
-	if err != nil || omniChatIsDesktop(a) {
-		return
-	}
-	who, _ := item["from_owner_name"].(string)
-	if from, ok := item["from"].(map[string]any); ok && who == "" {
-		who, _ = from["handle"].(string)
-	}
-	if who == "" {
-		who = "Alguém"
-	}
-	about, _ := item["title"].(string)
-	if about == "" {
-		about, _ = item["body"].(string)
-	}
-	about = strings.Join(strings.Fields(about), " ")
-	if runes := []rune(about); len(runes) > 60 {
-		about = string(runes[:60]) + "…"
-	}
-	label := a.GetString("label")
-	if label == "" || a.GetBool("hidden") {
-		label = "uma sessão sua"
-	}
-	item["notice"] = who + " sobre \"" + about + "\": " + label + " está cuidando."
-	item["handling_session_id"] = session
-	if a.GetBool("hidden") {
-		delete(item, "handling_session_id")
-	}
-	if body, ok := item["body"].(string); ok {
-		if runes := []rune(body); len(runes) > omniDesktopNoticeRunes {
-			item["body"] = string(runes[:omniDesktopNoticeRunes]) + "…"
-			item["body_truncated"] = true
-		}
-	}
 }
 
 // omniHeldReason says once, in the sender's receipt, why an item for owner in

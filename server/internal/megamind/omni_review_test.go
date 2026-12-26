@@ -7,26 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
-
-// seedRequest writes an mm_requests row directly, bypassing the tools: the
-// starvation and quantity limits need dozens of records and the tool path is
-// rate limited per device.
-func (a *omniTestAPI) seedRequest(t *testing.T, fields map[string]any) *core.Record {
-	t.Helper()
-	seed := map[string]any{"from_session": sessionOne, "to_kind": "session", "to_value": sessionTwo, "title": "seeded", "body": "seeded",
-		"status": "done", "expires_at": time.Now().Add(time.Hour), "updated_at": time.Now().Add(-time.Hour)}
-	for k, v := range fields {
-		seed[k] = v
-	}
-	record, err := megamind.SeedLegacyForTest(a.app, "mm_requests", seed)
-	require.NoError(t, err)
-	return record
-}
 
 // M3: the MCP route itself is windowed per device (120 requests per minute).
 func TestOmniMCPRateLimitPerDevice(t *testing.T) {
@@ -58,15 +41,11 @@ func TestOmniRequestUpdateRejectsExpiredBeforeCron(t *testing.T) {
 
 	created := a.tool(t, tokenOne, "delegate_task", map[string]any{
 		"session_id": sessionOne, "to": sessionTwo, "title": "About to expire", "body": "hurry", "request_id": requestIDOne})
-	record, err := megamind.LegacyRecordForTest(a.app, "mm_requests", created["id"].(string))
-	require.NoError(t, err)
-	require.NoError(t, megamind.SetLegacyFieldForTest(a.app, record.Id, "expires_at", time.Now().Add(-time.Minute)))
+	a.expire(t, created["id"], time.Now().Add(-time.Minute))
 
 	require.Equal(t, "conflict", a.toolError(t, tokenTwo, "reply_request", map[string]any{
-		"session_id": sessionTwo, "id": record.Id, "status": "accepted"}))
-	record, err = megamind.LegacyRecordForTest(a.app, "mm_requests", record.Id)
-	require.NoError(t, err)
-	require.Equal(t, "expired", record.GetString("status"), "the update marks the deadline it found")
+		"session_id": sessionTwo, "id": created["id"], "status": "accepted"}))
+	require.Equal(t, "expired", a.stored(t, "ask", created["id"]).GetString("state"), "the update marks the deadline it found")
 }
 
 // L1/L2: concurrent updates of the same request never produce two winners, and

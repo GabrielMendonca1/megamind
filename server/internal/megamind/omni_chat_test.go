@@ -3,17 +3,11 @@
 package megamind_test
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	beszelTests "github.com/henrygd/beszel/internal/tests"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -72,74 +66,6 @@ func TestOmniChatRateLimit(t *testing.T) {
 		"session_id": sessionOne, "to": "#omni", "body": "uma a mais", "request_id": omniUUIDn(200)}))
 	// The web surface shares the per-author window.
 	omniJSON(t, a.request("POST", "/api/omni/chat", a.token, map[string]any{"channel": "omni", "body": "pelo site"}), 429)
-}
-
-// omniRealtime opens a PB realtime connection for a user token and subscribes
-// it to mm_chat_messages, the way the desktop app reads the chat.
-func omniRealtime(t *testing.T, a *omniTestAPI, token string) *syncRecorder {
-	t.Helper()
-	return omniRealtimeSubscriptions(t, a, token, "mm_chat_messages")
-}
-
-func omniRealtimeSubscriptions(t *testing.T, a *omniTestAPI, token string, subscriptions ...string) *syncRecorder {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest("GET", "https://mainframe.example/api/realtime", nil).WithContext(ctx)
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Authorization", "Bearer "+token)
-	recorder := &syncRecorder{header: http.Header{}}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.mux.ServeHTTP(recorder, req)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-	})
-	var clientID string
-	require.Eventually(t, func() bool {
-		for _, event := range omniRealtimeData(t, recorder) {
-			if id, ok := event["clientId"].(string); ok {
-				clientID = id
-				return true
-			}
-		}
-		return false
-	}, 3*time.Second, 10*time.Millisecond, "realtime never sent PB_CONNECT")
-	require.Equal(t, 204, a.request("POST", "/api/realtime", token, map[string]any{
-		"clientId": clientID, "subscriptions": subscriptions}).Code)
-	return recorder
-}
-
-func omniRealtimeData(t *testing.T, r *syncRecorder) []map[string]any {
-	t.Helper()
-	events := []map[string]any{}
-	for _, line := range strings.Split(r.body(), "\n") {
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		var event map[string]any
-		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data:")), &event) == nil {
-			events = append(events, event)
-		}
-	}
-	return events
-}
-
-// omniRealtimeChannels returns the channels of the chat records delivered to a
-// realtime subscriber so far.
-func omniRealtimeChannels(t *testing.T, r *syncRecorder) []string {
-	t.Helper()
-	channels := []string{}
-	for _, event := range omniRealtimeData(t, r) {
-		record, ok := event["record"].(map[string]any)
-		if !ok {
-			continue
-		}
-		channels = append(channels, record["channel"].(string))
-	}
-	return channels
 }
 
 // TestOmniChatBrowserSurface covers what a human in the desktop app uses: the
@@ -435,7 +361,7 @@ func TestPersonSpaceMembership(t *testing.T) {
 	require.NoError(t, a.app.Save(p))
 	call("DELETE", space, owner, nil, 200)
 	call("GET", space, owner, nil, 404)
-	_, err = megamind.LegacyRecordForTest(a.app, "mm_chat_messages", sent["message_id"].(string))
+	_, err = a.app.FindRecordById("items", sent["message_id"].(string))
 	require.Error(t, err)
 }
 
@@ -549,9 +475,7 @@ func TestPersonChatV2(t *testing.T) {
 	replied := omniJSON(t, a.request("POST", "/api/omni/me/requests/"+reqID+"/reply", other, map[string]any{"status": "done", "result": "Revisado e aprovado."}), 200)
 	require.Equal(t, "done", replied["status"])
 	require.Equal(t, "Revisado e aprovado.", replied["result"])
-	rec, err := megamind.LegacyRecordForTest(a.app, "mm_requests", reqID)
-	require.NoError(t, err)
-	require.False(t, rec.GetDateTime("acked_at").IsZero())
+	require.NotEmpty(t, a.receiptOf(t, a.stored(t, "ask", reqID))["read_at"])
 
 	// Self-request via person API is allowed.
 	selfReq := call("POST", "/requests", owner, map[string]any{"to": "@omni-user", "project_id": "catalog-v2", "title": "Self", "body": "Lembrete pro meu agente"}, 200)
