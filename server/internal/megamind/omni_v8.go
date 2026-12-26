@@ -1,8 +1,7 @@
 package megamind
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -10,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -24,14 +22,6 @@ var omniProtocolVersions = []string{"2026-07-28", "2025-11-25", "2025-06-18", "2
 const omniProtocolLegacy = "2025-03-26"
 const omniProtocolStateless = "2026-07-28"
 
-// Value rules shared by the catalog checks (mcp_tools.go).
-var (
-	v8ArgSession = omniAll(omniText(1, 200), omniStringIs(omniNote))
-	v8ArgQuery   = omniAll(omniText(2, 200), omniStringIs(omniNoNUL))
-	v8ArgIDList  = func(v any) bool { return omniValidIDs(v) }
-	v8ArgAreas   = omniValidAreas
-)
-
 // --- implicit caller session and derived idempotency ---
 
 const omniImplicitHarness = "mcp"
@@ -40,17 +30,15 @@ const omniImplicitProject = "mcp"
 // omniImplicitSessionID is stable per device: a client that never calls
 // hello still has one caller identity for sends, asks and its inbox.
 func omniImplicitSessionID(device string) string {
-	sum := sha256.Sum256([]byte("megamind-mcp-implicit:" + device))
-	h := hex.EncodeToString(sum[:16])
-	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
+	return hashUUID("megamind-mcp-implicit:" + device)
 }
 
-// omniCallerSession returns the session_id the caller passed, or the
-// device's implicit session, creating or refreshing its presence row. The
-// implicit row is never listed, addressed by ref or label, or routed to.
-func omniCallerSession(s omniScope, a map[string]any) (string, *omniFailure) {
-	if id := omniArgString(a, "session_id"); id != "" {
-		return id, nil
+// omniCallerSession returns the caller's session, or the device's implicit
+// one, creating or refreshing its presence row. The implicit row is never
+// listed, addressed by ref or label, or routed to.
+func omniCallerSession(s omniScope) (string, *omniFailure) {
+	if s.session != "" {
+		return s.session, nil
 	}
 	return omniEnsureImplicit(s, omniImplicitSessionID(s.device.Id), "MCP client", "mcp/implicit", "")
 }
@@ -61,22 +49,18 @@ func omniCallerSession(s omniScope, a map[string]any) (string, *omniFailure) {
 // presence of its own. Like the implicit session it is never listed,
 // addressed or routed to; it is never the desktop (the person typing).
 func omniPersonalSessionID(device string) string {
-	sum := sha256.Sum256([]byte("megamind-mcp-personal:" + device))
-	h := hex.EncodeToString(sum[:16])
-	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
+	return hashUUID("megamind-mcp-personal:" + device)
 }
 
 // omniEnsureImplicit creates or refreshes an implicit caller row (harness
 // mcp) of this device.
 func omniEnsureImplicit(s omniScope, id, label, client, folder string) (string, *omniFailure) {
 	now := time.Now()
-	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
+	agent, err := sessionFind(s.app, id)
 	if err != nil {
-		col, err := s.app.FindCollectionByNameOrId("mm_agents")
-		if err != nil {
+		if agent, err = newRecord(s.app, "mm_agents"); err != nil {
 			return "", omniFail("upstream_unavailable")
 		}
-		agent = core.NewRecord(col)
 		agent.Set("session_id", id)
 		agent.Set("registered_at", now)
 		agent.Set("status_since", now)
@@ -110,12 +94,21 @@ func omniImplicit(r *core.Record) bool {
 	return r != nil && r.GetString("harness") == omniImplicitHarness
 }
 
-// omniDerivedRequestID makes a retried call idempotent without a client key:
-// the same caller, tool and arguments inside one 60-second window share it.
-func omniDerivedRequestID(device, tool string, a map[string]any, now time.Time) string {
+// callID is the idempotency key of a call: the client's, or one made here.
+func (s omniScope) callID(tool string, a map[string]any) string {
+	return cmp.Or(s.requestID, s.derivedID(tool, a, time.Now()))
+}
+
+// derivedID makes a retried call idempotent without a client key: the same
+// caller, tool and arguments inside one 60-second window share it.
+func (s omniScope) derivedID(tool string, a map[string]any, now time.Time) string {
 	canonical, _ := json.Marshal(a) // map keys are sorted by encoding/json
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s", device, tool, now.Unix()/60, canonical)))
-	h := hex.EncodeToString(sum[:16])
+	return hashUUID(fmt.Sprintf("%s|%s|%s|%d|%s", s.device.Id, s.session, tool, now.Unix()/60, canonical))
+}
+
+// hashUUID is the UUID that s always gives.
+func hashUUID(s string) string {
+	h := omniHash(s)
 	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
 
@@ -182,10 +175,6 @@ var omniDefaultHints = map[string]string{
 
 // --- waiting (await and wait_s) ---
 
-// Waiters wait for any new row of the events table (events.go) and re-check
-// on a short tick, so a missed wake only costs latency.
-func omniWakeChan(app core.App) <-chan struct{} { return eventsChanged(app) }
-
 func omniWakeBind(app core.App) {
 	// Commands still live in their own collection; their writes wake the
 	// waiters like an events row would.
@@ -248,7 +237,7 @@ func (s omniScope) waitUntil(seconds int, check func() bool) bool {
 	deadline := time.Now().Add(time.Duration(seconds) * time.Second)
 	// Take the wake channel before probing: a write that lands after the probe
 	// read its rows still closes this channel.
-	wake := omniWakeChan(s.app)
+	wake := eventsChanged(s.app)
 	// The immediate probe is needed for every call, even if the hold is refused.
 	if check() {
 		return true
@@ -262,12 +251,6 @@ func (s omniScope) waitUntil(seconds int, check func() bool) bool {
 	}
 	defer release()
 	return omniWaitWake(s.app, wake, time.Now().Add(omniIdlePollStep), deadline, s.done, check)
-}
-
-// omniWaitBetweenProbes waits for check to pass, probing after wakes and at
-// next (then every omniIdlePollStep) until the deadline.
-func omniWaitBetweenProbes(app core.App, next, deadline time.Time, done <-chan struct{}, check func() bool) bool {
-	return omniWaitWake(app, omniWakeChan(app), next, deadline, done, check)
 }
 
 // omniWaitWake probes soon after a wake (omniWakeDebounce) instead of on a
@@ -300,7 +283,7 @@ func omniWaitWake(app core.App, wake <-chan struct{}, next, deadline time.Time, 
 			timer.Stop()
 			return false
 		}
-		wake = omniWakeChan(app)
+		wake = eventsChanged(app)
 		if check() {
 			return true
 		}

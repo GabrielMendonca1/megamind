@@ -34,11 +34,9 @@ func TestPortedSecurityS0PrivateRoomIsolation(t *testing.T) {
 	// A message in the owner's private room. Only the deleted v7 envelope
 	// posted there; the rows it left must stay private on every read path.
 	const secret = "ultra-secret-private-room-token-xyz987"
-	posted, err := megamind.SeedLegacyForTest(a.app, "mm_chat_messages", map[string]any{"channel": "private:" + a.user.Id + ":" + megamind.SmokeRoom,
-		"author": a.user.Id, "author_session": sessionOne, "author_kind": "agent", "author_name": "omni-user", "project": megamind.SmokeRoom,
-		"body": secret, "expires_at": time.Now().Add(24 * time.Hour)})
-	require.NoError(t, err)
-	id := posted.Id
+	id := a.seedItem(t, "message", "", map[string]any{"place": "private:" + a.user.Id + ":" + megamind.SmokeRoom, "from_person": a.user.Id, "to_person": a.user.Id,
+		"from_session": sessionOne, "data": map[string]any{"author_kind": "agent", "author_name": "omni-user"}, "project": megamind.SmokeRoom,
+		"body": secret, "expires_at": time.Now().Add(24 * time.Hour)}).Id
 
 	// 1. The company channel never shows it, nor the other's inbox.
 	for _, read := range []map[string]any{

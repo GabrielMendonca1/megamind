@@ -3,9 +3,8 @@
 package megamind_test
 
 import (
-	"bytes"
 	"encoding/json"
-	"net/http/httptest"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -31,15 +30,7 @@ func TestMCPCatalogMatchesContract(t *testing.T) {
 // format) with an optional query and _meta.
 func (a *omniTestAPI) hubCall(t *testing.T, token, query, method string, params any) map[string]any {
 	t.Helper()
-	raw, _ := json.Marshal(omniRPCBody(method, params))
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp"+query, bytes.NewReader(raw))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
-	return omniJSON(t, rec, 200)
+	return omniJSON(t, a.request("POST", "/api/omni/mcp"+query, token, omniRPCBody(method, params), "MCP-Protocol-Version", "2025-06-18"), 200)
 }
 
 func hubText(t *testing.T, res map[string]any) (string, bool) {
@@ -285,6 +276,72 @@ func TestMCPAliasesAreCounted(t *testing.T) {
 	}
 }
 
+// Every old name still answers, with the arguments an old client sent. The keys
+// are what such a client reads.
+func TestMCPEveryOldName(t *testing.T) {
+	omniProjectsFile(t, omniProjectsSample)
+	t.Setenv("MEGAMIND_SPACE_SESSIONS", "1")
+	a := newOmniTestAPI(t)
+	owner, _ := a.enroll(t)
+	me, peer, spare, desktop := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	for id, label := range map[string]string{me: "Old caller", peer: "Old peer session", spare: "Old spare session"} {
+		omniHello(t, a, owner, map[string]any{"session_id": id, "label": label, "project_id": "mainframe"})
+	}
+	omniHello(t, a, owner, map[string]any{"session_id": desktop, "label": "Old desktop", "harness": "desktop", "features": []any{"operator_open_project"}, "mapped_projects": []any{"mainframe"}})
+	ask := func() any {
+		return a.tool(t, owner, "delegate", map[string]any{"session_id": peer, "to": me, "title": "Old task", "body": uuid.NewString(), "ttl_hours": 2})["id"]
+	}
+	begun := a.tool(t, owner, "session_start", map[string]any{"session_id": me, "project_id": "mainframe", "prompt": "go", "wait_s": 0})
+	ask()
+	page := a.tool(t, owner, "inbox", map[string]any{"session_id": me, "limit": 5})
+	calls := map[string]struct {
+		args map[string]any
+		keys []string // of the answer, or the code of the refusal
+	}{
+		"status": {map[string]any{"scope": "project", "project_id": "mainframe"}, []string{"project", "people", "board", "claims"}}, "requests_list": {nil, []string{"me", "sessions", "inbox", "delegations"}},
+		"inbox": {map[string]any{"limit": 5}, []string{"items", "cursor"}}, "read": {map[string]any{"with": "#omni", "limit": 5, "since": "2020-01-01T00:00:00Z"}, []string{"items"}}, "chat_read": {map[string]any{"channel": "omni", "limit": 5}, []string{"items"}},
+		"acknowledge": {map[string]any{"cursor": page["cursor"]}, []string{"items", "acknowledged", "intake"}}, "await": {map[string]any{"ids": []any{ask()}, "timeout_s": 0}, []string{"ready", "pending"}},
+		"send": {map[string]any{"to": peer, "body": "Old question", "ask": map[string]any{"title": "Old", "ttl_hours": 3}}, []string{"id", "to", "woke", "held", "delivery"}}, "chat_post": {map[string]any{"to": "omni", "body": "Old post"}, []string{"id", "to", "woke"}},
+		"reply": {map[string]any{"id": ask(), "status": "done", "result": "ok"}, []string{"status", "handoff_id"}}, "request_update": {map[string]any{"id": ask(), "status": "accepted"}, []string{"status", "handled_by_session"}},
+		"delegate": {map[string]any{"to": peer, "title": "Old", "body": "Do it", "wait_s": 0}, []string{"id", "state", "to", "title"}}, "request_create": {map[string]any{"from_session": me, "to": peer, "title": "Old", "body": "Do it too"}, []string{"id", "state", "to", "title"}},
+		"operator_command_status": {map[string]any{"command_id": begun["command_id"]}, []string{"ready", "pending"}}, "session_start": {map[string]any{"project_id": "mainframe", "title": "Old", "wait_s": 0, "worktree": false}, []string{"command_id", "await_id", "state"}},
+		"session_open": {map[string]any{"project_id": "mainframe", "device": "aaaaaaaaaaaaaaa"}, []string{"no_desktop_online"}}, "session_read": {map[string]any{"session": peer, "view": "history", "limit": 2}, []string{"session", "items", "next_cursor"}},
+		"session_transcript": {map[string]any{"session_id": desktop}, []string{"harness_unsupported"}}, "session_steer": {map[string]any{"session": peer, "input": "Go on"}, []string{"delivered", "id", "session", "state"}},
+		"session_stop": {map[string]any{"session": peer, "summary": "Old end"}, []string{"closed", "command_id", "session"}}, "session_close": {map[string]any{"session_id": spare}, []string{"closed", "command_id", "session"}},
+		"search": {map[string]any{"query": "Old", "limit": 2, "project_id": "mainframe"}, []string{"hits", "more"}}, "projects": {map[string]any{"project_id": "mainframe"}, []string{"project"}}, "projects_list": {nil, []string{"items"}}, "priorities_list": {nil, []string{"items"}},
+		"who": {map[string]any{"project_id": "mainframe"}, []string{"people", "maintainers"}}, "list_agents": {nil, []string{"people"}}, "chat_members": {nil, []string{"people"}}, "board": {map[string]any{"project_id": "mainframe", "limit": 2}, []string{"board", "claims", "open", "taken"}},
+		"task": {map[string]any{"op": "claim", "task": "old", "areas": []any{"old/"}, "project_id": "mainframe", "repo_key": "github.com/a/b"}, []string{"claims", "overlaps"}}, "spaces": {nil, []string{"items"}},
+		"space_read": {map[string]any{"space_id": "aaaaaaaaaaaaaaa"}, []string{"not_found"}}, "space_work_list": {map[string]any{"space_id": "aaaaaaaaaaaaaaa"}, []string{"not_found"}}, "space_work": {map[string]any{"goal": "Only a goal"}, []string{"space_required"}},
+		"register_agent": {map[string]any{"label": "Old caller", "harness": "pi"}, []string{"session", "you", "features"}},
+	}
+	names := omniJSON(t, a.request("GET", "/api/omni/health", "", nil), 200)["mcp_aliases"].(map[string]any)["names"].(map[string]any)
+	for name := range names {
+		require.Contains(t, calls, name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(calls)) {
+		c := calls[name]
+		args := maps.Clone(c.args)
+		if args == nil {
+			args = map[string]any{}
+		}
+		if args["session_id"] == nil && args["from_session"] == nil {
+			args["session_id"] = me
+		}
+		out := omniToolPayload(t, omniJSON(t, a.mcpCall(owner, name, args), 200))
+		if f, refused := out["error"].(map[string]any); refused {
+			require.Equal(t, c.keys, []string{f["code"].(string)}, "%s: %v", name, f)
+			continue
+		}
+		for _, key := range c.keys {
+			require.Contains(t, out, key, name)
+		}
+	}
+	for op, args := range map[string]map[string]any{"note": {"kind": "note", "text": "Old note"}, "done": {"task": "old", "text": "Old done"}, "release": {"task": "old"}, "board": {}} {
+		args["session_id"], args["op"], args["project_id"] = me, op, "mainframe"
+		a.tool(t, owner, "task", args)
+	}
+}
+
 // An old delegate call with wait_s returns the finished task; when the time
 // runs out, or without wait_s, the task as it stands. handoff is gone.
 func TestMCPOldDelegateWaits(t *testing.T) {
@@ -295,9 +352,7 @@ func TestMCPOldDelegateWaits(t *testing.T) {
 	omniHello(t, a, owner, map[string]any{"session_id": worker, "label": "Working session"})
 	delegate := func(title string, extra map[string]any) map[string]any {
 		args := map[string]any{"session_id": asker, "to": worker, "title": title, "body": "Please"}
-		for k, v := range extra {
-			args[k] = v
-		}
+		maps.Copy(args, extra)
 		return a.tool(t, owner, "delegate", args)
 	}
 	require.Equal(t, "sent", delegate("No wait", nil)["state"])

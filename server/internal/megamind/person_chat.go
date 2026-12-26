@@ -51,22 +51,10 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
 	items := make([]map[string]any, 0, len(users))
 	for _, u := range users {
-		online, appOnline := false, false
+		online := false
 		agents := []map[string]any{}
-		for _, a := range sessionsByOwner[u.Id] {
-			if a.GetBool("hidden") && u.Id != s.user.Id {
-				continue
-			}
-			last := a.GetDateTime("last_seen").Time()
-			if omniChatIsDesktop(a) {
-				if now.Sub(last) <= omniActiveWindow {
-					appOnline = true
-				}
-				continue
-			}
-			if a.GetString("harness") == "mcp" {
-				continue
-			}
+		shown, appOnline := omniShownSessions(sessionsByOwner[u.Id], s.user.Id, now)
+		for _, a := range shown {
 			state := omniSessionStatus(a, now)
 			if state == "closed" {
 				continue
@@ -82,7 +70,7 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 				"note":       a.GetString("note"),
 				"state":      state,
 				"busy":       state == "working",
-				"last_seen":  omniStamp(last),
+				"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),
 			})
 		}
 		items = append(items, map[string]any{
@@ -103,12 +91,25 @@ func personGroupTarget(app core.App, raw string) bool {
 	return lower == ch || lower == "#"+ch || lower == "#geral" || lower == "#general"
 }
 
+// personAnswer writes what a person route answers.
+func personAnswer(e *core.RequestEvent) func(map[string]any, *omniFailure) error {
+	return func(out map[string]any, f *omniFailure) error {
+		if f != nil {
+			return omniWriteError(e, f)
+		}
+		return e.JSON(200, out)
+	}
+}
+
 func personMessages(e *core.RequestEvent, s omniScope) error {
-	with := e.Request.PathValue("with")
+	return personAnswer(e)(personConversation(s, e.Request.PathValue("with"), e.Request.URL.Query().Get("since")))
+}
+
+// personConversation is the last page of a place, or what came after since.
+func personConversation(s omniScope, with, since string) (map[string]any, *omniFailure) {
 	channel := with
-	since := e.Request.URL.Query().Get("since")
 	if since != "" && !omniArgChatSince(since) {
-		return omniError(e, "invalid_request")
+		return nil, omniFail("invalid_request")
 	}
 	var items []map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {
@@ -124,12 +125,12 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 				return omniFail("not_found")
 			}
 			isDM = true
-		case personGroupTarget(e.App, with):
-			channel = Tenant(e.App)
+		case personGroupTarget(s.app, with):
+			channel = Tenant(s.app)
 		default:
 			var f *omniFailure
 			channel, _, f = omniChatTarget(tx, s.user, strings.TrimPrefix(with, "@"), with, true)
-			if f != nil || channel == Tenant(e.App) {
+			if f != nil || channel == Tenant(s.app) {
 				return omniFail("not_found")
 			}
 			isDM = omniChatDMPattern.MatchString(channel)
@@ -141,15 +142,7 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 			}
 			items = make([]map[string]any, 0, len(rows))
 			for _, r := range rows {
-				items = append(items, map[string]any{
-					"id":          r.Id,
-					"created_at":  omniStamp(r.GetDateTime("created").Time()),
-					"body":        r.GetString("body"),
-					"author_id":   r.GetString("from_person"),
-					"author_name": itemDataString(r, "author_name"),
-					"author_kind": itemDataString(r, "author_kind"),
-					"reply_to":    r.GetString("reply_to"),
-				})
+				items = append(items, personPost(r))
 			}
 			return nil
 		}
@@ -175,32 +168,35 @@ func personMessages(e *core.RequestEvent, s omniScope) error {
 		}
 		items = make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
-			at := omniStamp(r.GetDateTime("created").Time())
+			item := personPost(r)
+			items = append(items, item)
 			if r.GetString("kind") != itemAsk {
-				items = append(items, map[string]any{"id": r.Id, "created_at": at, "body": r.GetString("body"),
-					"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "author_name"),
-					"author_kind": itemDataString(r, "author_kind"), "reply_to": r.GetString("reply_to")})
 				continue
 			}
-			kind := "agent"
+			item["author_name"], item["author_kind"], item["reply_to"], item["kind"] = itemDataString(r, "from_name"), "agent", "", "ask"
 			if itemDataBool(r, "browser_origin") {
-				kind = "human"
+				item["author_kind"] = "human"
 			}
-			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": itemWireState(itemAsk, r.GetString("state")),
+			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": askWireState(r.GetString("state")),
 				"project_id": r.GetString("project"), "result": r.GetString("result")}
 			if spaceID := itemDataString(r, "space_id"); spaceID != "" {
 				ask["space_id"] = spaceID
 			}
-			items = append(items, map[string]any{"id": r.Id, "created_at": at, "body": r.GetString("body"),
-				"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "from_name"),
-				"author_kind": kind, "reply_to": "", "kind": "ask", "ask": ask})
+			item["ask"] = ask
 		}
 		return nil
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return nil, omniCommandError(err)
 	}
-	return e.JSON(200, map[string]any{"channel": channel, "items": items})
+	return map[string]any{"channel": channel, "items": items}, nil
+}
+
+// personPost is a post as the App shows it.
+func personPost(r *core.Record) map[string]any {
+	return map[string]any{"id": r.Id, "created_at": omniStamp(r.GetDateTime("created").Time()), "body": r.GetString("body"),
+		"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "author_name"),
+		"author_kind": itemDataString(r, "author_kind"), "reply_to": r.GetString("reply_to")}
 }
 
 func personSend(e *core.RequestEvent, s omniScope) error {
@@ -240,7 +236,7 @@ func personSend(e *core.RequestEvent, s omniScope) error {
 	default:
 		return omniError(e, "invalid_request")
 	}
-	result, f := omniChatPost(s.app, author, to, input, in.Body, in.RequestID, in.Reply, "")
+	result, f := omniChatPostFiles(s.app, author, to, input, in.Body, in.RequestID, in.Reply, "", nil)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
@@ -279,8 +275,7 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 	if in.TTLHours > 0 {
 		ttl = time.Duration(in.TTLHours) * time.Hour
 	}
-	// Deterministic synthetic origin UUID per user (same pattern as omni_v7_composer.go),
-	// keeping idx_mm_requests_idem scoped per user and schema-valid without requiring a live session.
+	// A fixed origin per user keeps the idempotency key theirs without a live session.
 	originSession := uuid.NewSHA1(uuid.NameSpaceURL, []byte("megamind:"+Tenant(e.App)+":person:"+s.user.Id)).String()
 	var item map[string]any
 	err := s.app.RunInTransaction(func(tx core.App) error {
@@ -289,10 +284,9 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		}
 		txScope := omniScope{app: tx, user: s.user, device: s.device}
 		if in.RequestID != "" {
-			if replay, ok := omniReplay(txScope, originSession, requestID, []string{itemAsk}, func(r *core.Record) map[string]any {
-				return omniUserRequestItem(tx, r, s.user.Id)
-			}); ok {
-				item = replay
+			if r := itemReplay(txScope, originSession, requestID, itemAsk); r != nil {
+				item = omniUserRequestItem(tx, r, s.user.Id)
+				item["replayed"] = true
 				return nil
 			}
 		}
@@ -329,18 +323,12 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 				return err
 			}
 		}
-		now := time.Now()
-		var recent, open int
+		var recent int
 		if err := tx.DB().NewQuery("SELECT count(*) FROM items WHERE kind = 'ask' AND from_person = {:u} AND created > {:from}").
-			Bind(dbx.Params{"u": s.user.Id, "from": omniDate(now.Add(-time.Minute))}).Row(&recent); err != nil {
+			Bind(dbx.Params{"u": s.user.Id, "from": omniDate(time.Now().Add(-time.Minute))}).Row(&recent); err != nil {
 			return err
 		}
 		if recent >= omniChatPostsPerMin {
-			return omniFail("rate_limited")
-		}
-		_ = tx.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", "actor", "v") + " AND m.state IN ('open','accepted','in_progress')").
-			Bind(dbx.Params{"v": target.user.Id}).Row(&open)
-		if open >= omniOpenRequestLimit {
 			return omniFail("rate_limited")
 		}
 		r, err := itemNew(tx, itemAsk)
@@ -355,25 +343,16 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		r.Set("project", project)
 		r.Set("title", in.Title)
 		r.Set("body", in.Body)
-		r.Set("state", stateOpen)
 		r.Set("client_id", itemClient(originSession, requestID))
-		r.Set("expires_at", now.Add(ttl))
-		r.Set("updated", now)
-		itemSetData(r, "from_name", omniOwnerName(s.user), "browser_origin", true, "space_id", in.SpaceID, "ttl", int64(ttl.Seconds()))
-		if f := omniAdmitPersonItem(tx, target.user.Id, r); f != nil {
+		itemSetData(r, "from_name", omniOwnerName(s.user), "browser_origin", true, "space_id", in.SpaceID)
+		if f := askSave(tx, r, ttl); f != nil {
 			return f
-		}
-		if err := tx.Save(r); err != nil {
-			return err
-		}
-		if err := itemCreated(tx, r, now); err != nil {
-			return err
 		}
 		item = omniUserRequestItem(tx, r, s.user.Id)
 		return nil
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	return e.JSON(200, item)
 }

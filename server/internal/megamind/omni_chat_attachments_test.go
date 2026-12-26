@@ -192,7 +192,7 @@ func TestOmniChatAttachmentDownload(t *testing.T) {
 	require.Equal(t, 404, a.request("GET", path, enzoToken, nil).Code, "expired delivered files are unavailable even before the sweep")
 	megamind.OmniExpireForTest(a.app)
 
-	_, err = megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
+	_, err = a.app.FindRecordById("items", id)
 	require.Error(t, err)
 	// PB deletes the storage prefix of a deleted record in the background.
 	require.Eventually(t, func() bool {
@@ -309,8 +309,7 @@ func TestOmniChatAttachmentFilesRouteProtected(t *testing.T) {
 		map[string]string{"channel": "enzo", "body": "sigiloso"},
 		[]omniUploadFile{{field: "attachments", name: "segredo.pdf", mime: "application/pdf", data: []byte("%PDF-secret")}}), 200)
 	id := posted["message_id"].(string)
-	message, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
-	require.NoError(t, err)
+	message := a.stored(t, "post", id)
 	stored := message.GetStringSlice("attachments")
 	require.Len(t, stored, 1)
 
@@ -343,8 +342,7 @@ func TestOmniChatAttachmentDuplicateNames(t *testing.T) {
 			{field: "attachments", name: "notas", mime: "text/plain", data: []byte("outra")},
 		}), 200)
 	id := posted["message_id"].(string)
-	message, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
-	require.NoError(t, err)
+	message := a.stored(t, "post", id)
 	// The placeholder body of a multi-file post counts the files.
 	require.Equal(t, "\U0001F4CE 5 arquivos", message.GetString("body"))
 
@@ -392,7 +390,7 @@ func TestOmniChatAttachmentExpiryAllBatches(t *testing.T) {
 	megamind.OmniExpireForTest(a.app)
 
 	for _, id := range ids {
-		_, err := megamind.LegacyRecordForTest(a.app, "mm_chat_messages", id)
+		_, err := a.app.FindRecordById("items", id)
 		require.Error(t, err, id)
 	}
 	// PB deletes the storage prefix of a deleted record in the background.

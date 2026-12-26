@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/henrygd/beszel/internal/megamind"
 	_ "github.com/henrygd/beszel/internal/migrations"
@@ -51,7 +52,7 @@ func newOmniTestAPIWith(t *testing.T, github megamind.GitHub) *omniTestAPI {
 	require.NoError(t, err)
 	return &omniTestAPI{app: app, mux: mux, user: user, token: token}
 }
-func (a *omniTestAPI) request(method, path, token string, body any) *httptest.ResponseRecorder {
+func (a *omniTestAPI) request(method, path, token string, body any, headers ...string) *httptest.ResponseRecorder {
 	var reader io.Reader
 	if raw, ok := body.(string); ok {
 		reader = strings.NewReader(raw)
@@ -68,6 +69,9 @@ func (a *omniTestAPI) request(method, path, token string, body any) *httptest.Re
 	// Untrusted principal headers must never influence authorization.
 	req.Header.Set("X-Omni-Principal", "spoofed")
 	req.Header.Set("X-Client-Secret", "do-not-forward")
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
 	rec := httptest.NewRecorder()
 	a.mux.ServeHTTP(rec, req)
 	return rec
@@ -169,15 +173,7 @@ func (a *omniTestAPI) mcpCall(token, name string, args map[string]any) *httptest
 			public[k] = v
 		}
 	}
-	b, _ := json.Marshal(omniRPCBody("tools/call", map[string]any{"name": name, "arguments": public, "_meta": meta}))
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(b))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-Megamind-Format", "full")
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
-	return rec
+	return a.request("POST", "/api/omni/mcp", token, omniRPCBody("tools/call", map[string]any{"name": name, "arguments": public, "_meta": meta}), "X-Megamind-Format", "full")
 }
 
 func omniRPCBody(method string, params any) map[string]any {
@@ -218,15 +214,7 @@ func omniMemberSession(t *testing.T, payload map[string]any, handle, sessionID s
 // Codex: same device bearer plus the v7 runtime guard header.
 func (a *omniTestAPI) guardedTool(t *testing.T, token, name string, args map[string]any) map[string]any {
 	t.Helper()
-	b, _ := json.Marshal(omniCall(name, args))
-	req := httptest.NewRequest("POST", "https://mainframe.example/api/omni/mcp", bytes.NewReader(b))
-	req.RemoteAddr = "192.0.2.10:1234"
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Megamind-Runtime-Guard", "v7")
-	rec := httptest.NewRecorder()
-	a.mux.ServeHTTP(rec, req)
-	return omniJSON(t, rec, 200)
+	return omniJSON(t, a.request("POST", "/api/omni/mcp", token, omniCall(name, args), "Megamind-Runtime-Guard", "v7"), 200)
 }
 
 func omniHistoryTestFind(t *testing.T, payload map[string]any, id, kind string) map[string]any {
@@ -246,4 +234,68 @@ func mustJSON(t *testing.T, v any) string {
 	raw, err := json.Marshal(v)
 	require.NoError(t, err)
 	return string(raw)
+}
+
+// stored is an item as the hub keeps it: an "ask", a "handoff" or a "message"
+// for somebody, or a "post" in a place.
+func (a *omniTestAPI) stored(t *testing.T, kind string, id any) *core.Record {
+	t.Helper()
+	r, err := a.app.FindRecordById("items", id.(string))
+	require.NoError(t, err)
+	require.Equal(t, kind == "post", r.GetString("place") != "")
+	if kind != "post" {
+		require.Equal(t, kind, r.GetString("kind"))
+	}
+	return r
+}
+
+func itemData(t *testing.T, r *core.Record) map[string]any {
+	t.Helper()
+	data := map[string]any{}
+	require.NoError(t, r.UnmarshalJSONField("data", &data))
+	return data
+}
+
+// receiptOf is what the recipient person did with an item.
+func (a *omniTestAPI) receiptOf(t *testing.T, r *core.Record) map[string]string {
+	t.Helper()
+	var session, delivered, read string
+	require.NoError(t, a.app.DB().NewQuery("SELECT session, delivered_at, read_at FROM receipts WHERE item = {:i} AND person = {:p}").
+		Bind(map[string]any{"i": r.Id, "p": r.GetString("to_person")}).Row(&session, &delivered, &read))
+	return map[string]string{"session": session, "delivered_at": delivered, "read_at": read}
+}
+
+// expire moves the deadline of an item.
+func (a *omniTestAPI) expire(t *testing.T, id any, at time.Time) {
+	t.Helper()
+	_, err := a.app.DB().NewQuery("UPDATE items SET expires_at = {:at} WHERE id = {:id}").
+		Bind(map[string]any{"id": id, "at": at.UTC().Format("2006-01-02 15:04:05.000Z")}).Execute()
+	require.NoError(t, err)
+}
+
+// seedItem writes an item directly, created at that time ("" is now): the
+// tools are rate limited per device.
+func (a *omniTestAPI) seedItem(t *testing.T, kind, created string, fields map[string]any) *core.Record {
+	t.Helper()
+	col, err := a.app.FindCollectionByNameOrId("items")
+	require.NoError(t, err)
+	r := core.NewRecord(col)
+	r.Load(fields)
+	r.Set("kind", kind)
+	require.NoError(t, a.app.Save(r))
+	if created != "" {
+		_, err = a.app.DB().NewQuery("UPDATE items SET created = {:at} WHERE id = {:id}").Bind(map[string]any{"at": created, "id": r.Id}).Execute()
+		require.NoError(t, err)
+	}
+	return r
+}
+
+// seedAsk writes the ask n of a session for sessionTwo, unread.
+func (a *omniTestAPI) seedAsk(t *testing.T, n int, from, state string, updated time.Time) {
+	t.Helper()
+	to, err := a.app.FindFirstRecordByData("mm_agents", "session_id", sessionTwo)
+	require.NoError(t, err)
+	r := a.seedItem(t, "ask", "", map[string]any{"from_session": from, "to_session": sessionTwo, "to_person": to.GetString("owner"), "title": "seeded", "body": "seeded",
+		"state": state, "client_id": from + ":" + omniUUIDn(n), "expires_at": time.Now().Add(time.Hour), "updated": updated})
+	require.NoError(t, megamind.ReceiptSeedForTest(a.app, r.Id, to.GetString("owner"), sessionTwo))
 }

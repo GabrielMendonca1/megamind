@@ -21,7 +21,7 @@ func TestPerfAwaitWakeLatency(t *testing.T) {
 		ready = true
 		eventsWake(app)
 	}()
-	ok := omniWaitBetweenProbes(app, start.Add(omniIdlePollStep), start.Add(5*time.Second), done, func() bool {
+	ok := omniWaitWake(app, eventsChanged(app), start.Add(omniIdlePollStep), start.Add(5*time.Second), done, func() bool {
 		return ready
 	})
 	elapsed := time.Since(start)

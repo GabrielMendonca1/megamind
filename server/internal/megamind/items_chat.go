@@ -1,8 +1,8 @@
 package megamind
 
 import (
-	"database/sql"
-	"errors"
+	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -53,21 +53,13 @@ func omniChatMessageVisible(app core.App, message *core.Record, userID string) b
 
 // omniChatMessageItem is a post as the conversation and the App see it.
 func omniChatMessageItem(r *core.Record) map[string]any {
-	mentions := []string{}
-	if list, ok := itemData(r)["mentions"].([]any); ok {
-		for _, m := range list {
-			if s, ok := m.(string); ok {
-				mentions = append(mentions, s)
-			}
-		}
-	}
 	session := r.GetString("from_session")
 	return omniWithSender(map[string]any{
-		"from": omniFrom(itemDataString(r, "author_kind"), itemDataString(r, "author_name"), itemDataString(r, "author_label"), session, r.GetString("project")),
+		"from": omniChatFrom(r),
 		"id":   r.Id, "channel": r.GetString("place"), "author_kind": itemDataString(r, "author_kind"),
 		"author_name": itemDataString(r, "author_name"), "author_label": itemDataString(r, "author_label"),
 		"author_session": session, "project": r.GetString("project"),
-		"body": r.GetString("body"), "mentions": mentions, "reply_to": r.GetString("reply_to"),
+		"body": r.GetString("body"), "mentions": append([]string{}, omniArgStrings(itemData(r), "mentions")...), "reply_to": r.GetString("reply_to"),
 		// Always present (empty when the message is pure text): a client detects
 		// attachment support by this key.
 		"attachments": omniChatAttachmentItems(r),
@@ -82,12 +74,8 @@ func omniChatSelfSessionFailure() *omniFailure {
 	return &omniFailure{Code: "invalid_request", Message: "The destination cannot be the sending session itself."}
 }
 
-// omniChatPost is the one write path of posts: the MCP tool, the App route
-// and the person route go through it, so the wake rules cannot drift apart.
-func omniChatPost(app core.App, author omniChatAuthor, to, input, body, requestID, replyTo, toSession string) (map[string]any, *omniFailure) {
-	return omniChatPostFiles(app, author, to, input, body, requestID, replyTo, toSession, nil)
-}
-
+// omniChatPostFiles is the write path of posts for the routes; the tools call
+// omniChatPostTx in the transaction of their call. The wake rules are one.
 func omniChatPostFiles(app core.App, author omniChatAuthor, to, input, body, requestID, replyTo, toSession string, attachments []*omniChatAttachment, guards ...func(core.App) *omniFailure) (map[string]any, *omniFailure) {
 	var out map[string]any
 	err := app.RunInTransaction(func(tx core.App) error {
@@ -118,10 +106,8 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, f
 		}
 	}
-	if author.stamp == nil {
-		if f := omniSecretScan(body, attachments); f != nil {
-			return nil, f
-		}
+	if f := omniSecretScan(body, attachments); f != nil {
+		return nil, f
 	}
 	var channel string
 	var partner *core.Record
@@ -137,29 +123,13 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, f
 		}
 	}
-	if room := author.stamp.chatRoom(); channel == Tenant(app) && room != "" {
-		roomRec, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": room})
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// Not a catalog room: the post stays on the group channel.
-		case err != nil:
-			return nil, omniFail("upstream_unavailable")
-		default:
-			if privOwner := roomRec.GetString("private_owner"); privOwner != "" {
-				if privOwner != author.user.Id {
-					return nil, omniFail("not_found")
-				}
-				channel = omniPrivateRoomChannel(privOwner, room)
-			}
-		}
-	}
 	var direct, ownerCopy *core.Record
 	if toSession != "" {
 		if !omniUUID.MatchString(toSession) || partner == nil {
 			return nil, omniFail("invalid_request")
 		}
 		var err error
-		direct, err = app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": toSession})
+		direct, err = sessionFind(app, toSession)
 		if err != nil {
 			return nil, omniLookupMiss(app, "session", toSession)
 		}
@@ -194,14 +164,10 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	if f := omniChatCheckRate(app, author.user.Id); f != nil {
 		return nil, f
 	}
-	mentions := omniChatParseMentions(omniPartsMentionText(author.stamp, body))
-	names := make([]string, 0, len(attachments))
-	for _, attachment := range attachments {
-		names = append(names, attachment.name)
-	}
-	if body == "" && len(names) > 0 {
+	mentions := omniChatParseMentions(body)
+	if body == "" {
 		// Old clients and notifications read only the body: never leave it empty.
-		body = omniChatPlaceholderBody(names)
+		body = omniChatPlaceholderBody(omniChatAttachmentNames(attachments))
 	}
 	message, err := itemNew(app, itemMessage)
 	if err != nil {
@@ -219,12 +185,6 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 		"mentions", omniChatHandles(mentions), "room_routed", true)
 	if partner != nil {
 		message.Set("to_person", partner.Id)
-	} else if owner, ok := omniPrivateRoomOwner(channel); ok {
-		message.Set("to_person", owner)
-	}
-	if author.stamp != nil && author.stamp.privateOrigin != "" {
-		itemSetData(message, "private_session", author.stamp.privateOrigin, "author_label", nil)
-		message.Set("from_session", "")
 	}
 	message.Set("body", body)
 	message.Set("client_id", requestID)
@@ -252,7 +212,6 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	if direct != nil {
 		message.Set("to_session", direct.GetString("session_id"))
 	}
-	omniStoreStamp(message, author.stamp)
 	if partner != nil && direct == nil {
 		if f := omniAdmitPersonItem(app, partner.Id, message); f != nil {
 			return nil, f
@@ -260,16 +219,9 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 	}
 	message.Set("expires_at", time.Now().Add(omniChatTTL))
 	if err := app.Save(message); err != nil {
-		// A concurrent replay of the same (author, request_id) loses the unique
-		// index race; the contract still promises the replay.
-		if requestID != "" {
-			if existing, err := itemByClient(app, author.user.Id, requestID); err == nil {
-				return omniChatReplay(app, existing, author.user.Id)
-			}
-		}
 		return nil, omniFail("upstream_unavailable")
 	}
-	if author.space != "" || author.stamp != nil && author.stamp.suppressWake {
+	if author.space != "" {
 		omniChatEvents(app, message, nil)
 		return omniChatResponse(app, message, []map[string]any{}), nil
 	}
@@ -319,7 +271,7 @@ func omniChatWokenOf(app core.App, message *core.Record) []map[string]any {
 			continue
 		}
 		item := map[string]any{"handle": "", "session_id": rc.Session, "label": ""}
-		if agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": rc.Session}); err == nil {
+		if agent, err := sessionFind(app, rc.Session); err == nil {
 			if agent.GetBool("hidden") {
 				continue
 			}
@@ -339,7 +291,7 @@ func omniChatDelivery(app core.App, woken []map[string]any) map[string]any {
 	result := map[string]any{"state": "held"}
 	now := time.Now()
 	for _, wake := range woken {
-		a, _ := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": wake["session_id"]})
+		a, _ := sessionFind(app, omniArgString(wake, "session_id"))
 		d := omniDelivery(a, now)
 		if d["state"] == "live" {
 			return d
@@ -360,13 +312,14 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 		user    *core.Record
 		session *core.Record
 	}
-	targets := []target{}
+	targets, users := []target{}, []*core.Record{}
 	seen := map[string]bool{}
 	add := func(user, session *core.Record) {
 		if user == nil || seen[user.Id] || !omniChatChannelMember(app, message, user.Id) {
 			return
 		}
 		seen[user.Id] = true
+		users = append(users, user)
 		targets = append(targets, target{user, session})
 	}
 	add(partner, direct)
@@ -427,7 +380,7 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 			woken = append(woken, map[string]any{"handle": omniChatHandleOf(app, t.user), "session_id": session, "label": a.GetString("label")})
 		}
 	}
-	omniChatEvents(app, message, targets2users(targets, func(t target) *core.Record { return t.user }))
+	omniChatEvents(app, message, users)
 	for _, t := range targets {
 		if t.session == nil && t.user.Id != author.user.Id {
 			if err := omniEnsureWakeSession(app, message, t.user.Id, now); err != nil {
@@ -436,14 +389,6 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 		}
 	}
 	return woken, nil
-}
-
-func targets2users[T any](list []T, user func(T) *core.Record) []*core.Record {
-	out := make([]*core.Record, 0, len(list))
-	for _, t := range list {
-		out = append(out, user(t))
-	}
-	return out
 }
 
 // omniChatEvents writes the event of a post: push hints for the devices of
@@ -457,9 +402,7 @@ func omniChatEvents(app core.App, message *core.Record, recipients []*core.Recor
 	members := []string{}
 	if id, ok := strings.CutPrefix(place, "space:"); ok {
 		data := map[string]any{"space_id": id, "message_id": message.Id}
-		for k, v := range from {
-			data[k] = v
-		}
+		maps.Copy(data, from)
 		if s, f := spaceRecord(app, id); f == nil {
 			data["space_name"] = omniTruncateRunes(s.GetString("name"), omniEventTitle)
 			members = s.GetStringSlice("members")
@@ -488,13 +431,11 @@ func omniChatEvents(app core.App, message *core.Record, recipients []*core.Recor
 		if _, _, ok := omniChatMembers(place); ok {
 			kind = "direct"
 		}
-		data := map[string]any{"kind": kind, "id": message.Id, "room": firstNonEmpty(itemDataString(message, "room_id"), message.GetString("project")), "from_self": false}
-		for k, v := range from {
-			data[k] = v
-		}
+		data := map[string]any{"kind": kind, "id": message.Id, "room": cmp.Or(itemDataString(message, "room_id"), message.GetString("project")), "from_self": false}
+		maps.Copy(data, from)
 		hints := []string{"p:" + user.Id}
 		if rc, ok := receiptOf(app, message.Id, user.Id); ok && rc.Session != "" {
-			if a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": rc.Session}); err == nil {
+			if a, err := sessionFind(app, rc.Session); err == nil {
 				hints = append(hints, "d:"+a.GetString("device"))
 			}
 		}
@@ -510,30 +451,6 @@ func placeOfSpace(place string) string {
 		return place
 	}
 	return ""
-}
-
-// omniChatConversationItems shapes a page of posts; the author's own posts
-// that woke nobody say so.
-func omniChatConversationItems(app core.App, sender string, records []*core.Record) ([]map[string]any, *omniFailure) {
-	items := make([]map[string]any, 0, len(records))
-	for _, record := range records {
-		item := omniChatMessageItem(record)
-		if record.GetString("from_person") == sender {
-			woke := false
-			for _, rc := range receiptsOf(app, record.Id) {
-				if rc.Session != "" {
-					woke = true
-					break
-				}
-			}
-			if !woke {
-				item["held"] = true
-				item["held_reason"] = "Nenhuma sessão foi acordada; a mensagem está salva na conversa."
-			}
-		}
-		items = append(items, item)
-	}
-	return items, nil
 }
 
 // omniReadChatRecords pages one place, newest last (since = after that post).
@@ -585,8 +502,7 @@ func omniEnsureWakeSession(app core.App, message *core.Record, recipient string,
 	if name := itemDataString(message, "author_name"); name != "" {
 		title = "Megamind: " + name
 	}
-	_, _, err := directoryQueueInboxOpenFor(app, recipient, project, title, message.Id, now)
-	return err
+	return directoryQueueInboxOpen(app, recipient, project, title, message.Id, now)
 }
 
 // omniChatCheckRate checks the post quota before multipart parsing can read
@@ -610,30 +526,9 @@ func omniLivePersonalSession(app core.App, session string, now time.Time) *core.
 	if session == "" {
 		return nil
 	}
-	a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+	a, err := sessionFind(app, session)
 	if err != nil || !omniPersonalSessionRow(a) || omniDeadAgentSession(app, a, now) {
 		return nil
 	}
 	return a
-}
-
-func omniChatReplyTarget(s omniScope, r *core.Record) (string, *omniFailure) {
-	if !omniChatMessageVisible(s.app, r, s.user.Id) {
-		return "", omniFail("not_found")
-	}
-	ch := r.GetString("place")
-	if ch == Tenant(s.app) {
-		return "#" + Tenant(s.app), nil
-	} else if _, ok := omniPrivateRoomOwner(ch); ok {
-		return "#" + Tenant(s.app), nil
-	}
-	a, b, ok := omniChatMembers(ch)
-	other := a
-	if other == s.user.Id {
-		other = b
-	}
-	if !ok || other == "" {
-		return "", omniFail("not_found")
-	}
-	return "actor:pb:" + other, nil
 }

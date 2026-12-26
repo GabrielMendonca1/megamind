@@ -238,6 +238,5 @@ func TestPortedPersonalOriginStaysPersonal(t *testing.T) {
 	matrixSession(t, a, gabriel, public, "x", map[string]any{"last_input_at": matrixInput(0)})
 	matrixSession(t, a, gabriel, personal, "x", map[string]any{"last_input_at": matrixInput(5), "hidden": true})
 	reply := a.send(t, enzo, e, map[string]any{"to": "@omni-user", "reply_to": root["id"], "body": "Answer", "request_id": requestIDTwo})
-	_, to := matrixStored(t, a, "mm_messages", reply["id"].(string))
-	require.Equal(t, personal, to)
+	require.Equal(t, personal, a.stored(t, "message", reply["id"]).GetString("to_session"))
 }

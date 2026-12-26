@@ -28,28 +28,15 @@ func omniRoomVisible(r *core.Record, user string) bool {
 	return owner == "" || owner == user
 }
 
-// omniPrivateRoomChannel returns the dedicated chat channel for a private room,
-// keeping its messages out of the company-wide group channel.
-func omniPrivateRoomChannel(owner, room string) string {
-	return "private:" + owner + ":" + room
-}
-
-// omniPrivateRoomOwner extracts the owner id from a private-room channel name.
+// omniPrivateRoomOwner extracts the owner id from a private-room channel name
+// (private:<owner>:<room>).
 func omniPrivateRoomOwner(channel string) (string, bool) {
-	owner, _, ok := omniPrivateRoomChannelParts(channel)
-	return owner, ok
-}
-
-func omniPrivateRoomChannelParts(channel string) (owner, room string, ok bool) {
 	rest, ok := strings.CutPrefix(channel, "private:")
-	if !ok {
-		return "", "", false
-	}
-	owner, room, ok = strings.Cut(rest, ":")
+	owner, room, _ := strings.Cut(rest, ":")
 	if !ok || owner == "" || room == "" {
-		return "", "", false
+		return "", false
 	}
-	return owner, room, true
+	return owner, true
 }
 
 // omniHiddenPrivateRoomsSQL returns a SQL subquery matching keys of private
@@ -74,17 +61,15 @@ func omniEnsurePrivateRoom(tx core.App, key, email string) error {
 	if err != nil {
 		return errors.New("no user with that email")
 	}
-	col, err := tx.FindCollectionByNameOrId("mm_projects")
-	if err != nil {
-		return err
-	}
-	r, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": key})
+	r, err := projectFind(tx, key)
 	if err == nil {
 		if r.GetString("private_owner") != user.Id {
 			return errors.New("room exists and is not this user's private room")
 		}
 	} else {
-		r = core.NewRecord(col)
+		if r, err = newRecord(tx, "mm_projects"); err != nil {
+			return err
+		}
 		r.Set("key", key)
 	}
 	r.Set("title", "Megamind smoke (private)")
@@ -107,7 +92,7 @@ func omniEnsurePrivateRoom(tx core.App, key, email string) error {
 // omniRoomFollowable: a private room is followed only by its owner, whatever
 // project a session declares or which follow override it set.
 func omniRoomFollowable(app core.App, room, actor string) (bool, error) {
-	r, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": room})
+	r, err := projectFind(app, room)
 	if err != nil {
 		return true, nil // not a catalog room: legacy behaviour
 	}

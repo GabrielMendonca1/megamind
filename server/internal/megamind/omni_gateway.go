@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -57,10 +58,9 @@ type omniFailure struct {
 	Message string `json:"message"`
 	// Detail is written by this server only (never an upstream exception) and
 	// explains operator-facing failures such as a rejected projects.json or the
-	// candidate sessions of an ambiguous v6 address.
+	// candidate sessions of an ambiguous address.
 	Detail any `json:"detail,omitempty"`
-	// v8 guidance (only the v8 tool names serialize these at top level; the
-	// legacy names carry them inside detail, see omniLegacyCode).
+	// Guidance to correct the call.
 	Field      string `json:"field,omitempty"`
 	Expected   string `json:"expected,omitempty"`
 	Hint       string `json:"hint,omitempty"`
@@ -81,6 +81,13 @@ func omniFailCommit(f *omniFailure) *omniFailure {
 func omniFailHint(code, hint string) *omniFailure {
 	f := omniFail(code)
 	f.Hint = hint
+	return f
+}
+
+// omniFailField names the argument to correct and the shape it accepts.
+func omniFailField(code, field, expected, hint string) *omniFailure {
+	f := omniFailHint(code, hint)
+	f.Field, f.Expected = field, expected
 	return f
 }
 
@@ -110,6 +117,16 @@ func omniWriteError(e *core.RequestEvent, f *omniFailure) error {
 	return e.JSON(omniStatuses[f.Code], map[string]any{"error": f})
 }
 
+var omniLookupMessages = map[string]string{
+	"request":        "No request with this id in this Mainframe.",
+	"session":        "No session matches this address in this Mainframe.",
+	"caller_session": "No caller session with this id in this Mainframe.",
+	"handle":         "No partner with this handle in this Mainframe.",
+	"group":          "No group with this name in this Mainframe.",
+	"device":         "No active device matches this address in this Mainframe.",
+	"actor":          "No partner matches this actor address in this Mainframe.",
+}
+
 // omniLookupMiss describes only the caller's lookup, never the records behind it.
 func omniLookupMiss(app core.App, lookup, value string) *omniFailure {
 	value = strings.TrimSpace(strings.Map(func(r rune) rune {
@@ -119,26 +136,8 @@ func omniLookupMiss(app core.App, lookup, value string) *omniFailure {
 		}
 		return r
 	}, value))
-	if chars := []rune(value); len(chars) > 120 {
-		value = strings.TrimSpace(string(chars[:120]))
-	}
-	message := "No matching destination in this Mainframe."
-	switch lookup {
-	case "request":
-		message = "No request with this id in this Mainframe."
-	case "session":
-		message = "No session matches this address in this Mainframe."
-	case "caller_session":
-		message = "No caller session with this id in this Mainframe."
-	case "handle":
-		message = "No partner with this handle in this Mainframe."
-	case "group":
-		message = "No group with this name in this Mainframe."
-	case "device":
-		message = "No active device matches this address in this Mainframe."
-	case "actor":
-		message = "No partner matches this actor address in this Mainframe."
-	}
+	value = strings.TrimSpace(omniTruncateRunes(value, 120))
+	message := cmp.Or(omniLookupMessages[lookup], "No matching destination in this Mainframe.")
 	return &omniFailure{Code: "not_found", Message: message,
 		Detail: map[string]any{"lookup": lookup, "tenant": Tenant(app), "value": value}}
 }
@@ -179,48 +178,22 @@ func omniDecode(e *core.RequestEvent, v any) error {
 }
 func omniLabel(s string) bool {
 	n := utf8.RuneCountInString(s)
-	if n < 8 || n > 80 || strings.TrimSpace(s) != s {
-		return false
-	}
-	meaningful := false
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return false
-		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			meaningful = true
-		}
-	}
-	return meaningful
+	return n >= 8 && n <= 80 && strings.TrimSpace(s) == s && !strings.ContainsFunc(s, unicode.IsControl) &&
+		strings.ContainsFunc(s, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // Model-supplied presence note: single line, no control characters, 120 runes.
 // Line/paragraph separators and format characters (bidi overrides) are rejected
 // too: they break the single-line rule or spoof how the note renders.
 func omniNote(s string) bool {
-	if utf8.RuneCountInString(strings.TrimSpace(s)) > 120 {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || unicode.Is(unicode.Cf, r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(strings.TrimSpace(s)) <= 120 &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp, unicode.Cf) })
 }
 
 // Working directory is a display value, not a repo-relative path. In
 // particular, Windows drive letters and backslashes are valid.
 func omniCwd(s string) bool {
-	if utf8.RuneCountInString(strings.TrimSpace(s)) > 512 {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(strings.TrimSpace(s)) <= 512 && !strings.ContainsFunc(s, unicode.IsControl)
 }
 
 // Preview of the prompt the human last typed: single line, no control
@@ -229,15 +202,8 @@ func omniCwd(s string) bool {
 // client counting bytes or graphemes is not an error. The empty string clears
 // the stored preview.
 func omniPromptPreview(s string) bool {
-	if utf8.RuneCountInString(s) > 1000 {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(s) <= 1000 &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) })
 }
 
 // Title of a project or request: non-blank, at most 200 runes.
@@ -248,15 +214,8 @@ func omniNoNUL(s string) bool { return !strings.ContainsRune(s, 0) }
 
 // A git branch name: single line, no control characters, 120 runes.
 func omniBranch(s string) bool {
-	if utf8.RuneCountInString(s) > 120 || strings.TrimSpace(s) != s {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return false
-		}
-	}
-	return true
+	return utf8.RuneCountInString(s) <= 120 &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) })
 }
 
 // omniWindowsAbsolute reports a Windows absolute path: drive letter (C:\ or
@@ -274,39 +233,9 @@ func omniWindowsAbsolute(s string) bool {
 
 // Working-set paths reported by an agent: at most 100 repo-relative paths of
 // 200 characters, never absolute and never climbing out of the repo.
-func omniValidPaths(v any) bool {
-	list, ok := v.([]any)
-	if !ok || len(list) > 100 {
-		return false
-	}
-	for _, item := range list {
-		s, ok := item.(string)
-		if !ok || s == "" || len(s) > 200 || strings.HasPrefix(s, "/") || strings.Contains(s, "..") || omniWindowsAbsolute(s) {
-			return false
-		}
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// acknowledge takes record ids: at most 50 per call.
-func omniValidIDs(v any) bool {
-	list, ok := v.([]any)
-	if !ok || len(list) == 0 || len(list) > 50 {
-		return false
-	}
-	for _, item := range list {
-		s, ok := item.(string)
-		if !ok || !omniRecordID.MatchString(s) {
-			return false
-		}
-	}
-	return true
-}
+var omniValidPaths = omniList(0, 100, omniStringIs(func(s string) bool {
+	return s != "" && len(s) <= 200 && !strings.HasPrefix(s, "/") && !strings.Contains(s, "..") && !omniWindowsAbsolute(s) && !strings.ContainsFunc(s, unicode.IsControl)
+}))
 
 // One row per argument a tool accepts: the allowed name, whether the caller
 // must send it, the check its value has to pass and the JSON type advertised
@@ -316,11 +245,6 @@ type omniArg struct {
 	required bool
 	ok       func(any) bool
 	typ      string
-}
-type omniTool struct {
-	write bool
-	desc  string
-	args  []omniArg
 }
 
 // Reusable checks over decoded JSON values (strings are string, numbers float64).
@@ -340,9 +264,13 @@ func omniInt(min, max float64) func(any) bool {
 func omniEnum(values ...string) func(any) bool {
 	return omniStringIs(func(s string) bool { return slices.Contains(values, s) })
 }
-func omniArgReadKinds(v any) bool {
-	kinds, ok := v.([]any)
-	return ok && len(kinds) == 1 && kinds[0] == "channel"
+
+// omniList accepts a list of min to max values, each ok.
+func omniList(min, max int, ok func(any) bool) func(any) bool {
+	return func(v any) bool {
+		list, isList := v.([]any)
+		return isList && len(list) >= min && len(list) <= max && !slices.ContainsFunc(list, func(item any) bool { return !ok(item) })
+	}
 }
 
 func omniBool(v any) bool { _, ok := v.(bool); return ok }
@@ -368,24 +296,21 @@ func omniAll(checks ...func(any) bool) func(any) bool {
 }
 
 var (
-	omniArgID       = omniMatch(omniID)
-	omniArgTitle    = omniStringIs(omniTitle)
-	omniArgCursor   = omniText(0, max(4096, omniReceiptCursorMax))
-	omniArgLimit    = omniInt(1, 100)
-	omniArgUUID     = omniMatch(omniUUID)
-	omniArgRecordID = omniMatch(omniRecordID)
-	omniArgAddress  = omniOneOf(omniArgUUID, omniMatch(omniDeviceAddress), omniMatch(omniActorAddress))
-	omniArgBody     = omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL))
-	omniArgResult   = omniAll(omniText(0, omniMessageBodyLimit), omniStringIs(omniNoNUL))
-	// Chat addressing: the group channel, a person handle or an actor address.
-	omniArgChatTo      = omniOneOf(omniMatch(omniChatHandlePattern), omniMatch(omniActorAddress)) // a slug is a handle too
-	omniArgChatChannel = omniMatch(omniChatHandlePattern)
+	omniArgID        = omniMatch(omniID)
+	omniArgTitle     = omniStringIs(omniTitle)
+	omniArgCursor    = omniText(0, max(4096, omniReceiptCursorMax))
+	omniArgLimit     = omniInt(1, 100)
+	omniArgUUID      = omniMatch(omniUUID)
+	omniArgRecordID  = omniMatch(omniRecordID)
+	omniArgReadKinds = omniList(1, 1, omniEnum("channel"))
+	omniArgBody      = omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL))
+	omniArgResult    = omniAll(omniText(0, omniMessageBodyLimit), omniStringIs(omniNoNUL))
 	// chat_read cursor: the id of a message already read or an RFC3339 instant.
 	omniArgChatSince = omniOneOf(omniArgRecordID, omniStringIs(func(s string) bool {
 		_, err := time.Parse(time.RFC3339, s)
 		return err == nil
 	}))
-	// v6 `to`/`with`: one free-form line the server resolves (§ omni_address.go).
+	// `to`/`with`: one free-form line the server resolves (§ omni_address.go).
 	omniArgAddress6 = omniAll(omniText(1, 200), omniStringIs(omniNote))
 )
 
@@ -393,160 +318,92 @@ var (
 // "other" when the agent names none.
 var omniApprovalActions = []string{"push", "pr", "merge", "deploy", "production", "destructive", "third_party", "other"}
 
-// `ask` turns a v6 send into a question that waits for an answer: a request for
+// `ask` turns a send into a question that waits for an answer: a request for
 // a session, an approval for a person.
 func omniValidAsk(v any) bool {
-	ask, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	title, ok := ask["title"]
-	if !ok || !omniArgTitle(title) {
-		return false
-	}
-	known := 1
-	if action, ok := ask["action"]; ok {
-		if !omniEnum(omniApprovalActions...)(action) {
+	ask, _ := v.(map[string]any)
+	for k, value := range ask {
+		switch {
+		case k == "title":
+		case k == "action" && omniEnum(omniApprovalActions...)(value):
+		case k == "ttl_hours" && omniInt(1, 168)(value):
+		default:
 			return false
 		}
-		known++
 	}
-	if ttl, ok := ask["ttl_hours"]; ok {
-		if !omniInt(1, 168)(ttl) {
-			return false
-		}
-		known++
-	}
-	return known == len(ask)
+	return omniArgTitle(ask["title"])
 }
 
-// The runtime tools (omniRuntimeTools): called by mm and the desktop app,
-// never listed to a model. Every tool is served by omniDispatch; optional
-// string arguments accept the empty string to clear the stored value.
-var omniTools = map[string]omniTool{
-	"attachment_upload": {write: true, desc: "Stage a verified chunk of an attachment for an owner session.", args: []omniArg{
+// omniRuntimeArgs are the tools called by the runtimes (mm and the desktop
+// app), never listed to a model. Optional string arguments accept the empty
+// string to clear the stored value.
+var omniRuntimeArgs = map[string][]omniArg{
+	"attachment_upload": {
 		{"upload_id", false, omniStringIs(omniOAuthValidSecret), "string"}, {"name", true, omniText(1, 1000), "string"}, {"mime", true, omniText(1, 200), "string"},
 		{"size", true, omniInt(1, omniChatAttachmentSize), "integer"}, {"sha256", true, omniText(64, 64), "string"},
-		{"offset", true, omniInt(0, omniChatAttachmentSize), "integer"}, {"chunk_base64", true, omniText(1, 4*((omniUploadChunkLimit+2)/3)), "string"}}},
-	"command_result": {write: true, desc: "Report the result of a session control item.", args: []omniArg{{"session_id", false, omniArgUUID, "string"}, {"command_id", true, omniArgRecordID, "string"}, {"ok", true, omniBool, "boolean"}, {"error_code", false, omniText(1, 100), "string"}, {"transcript", false, omniValidTranscript, "array"}}},
-	"time_report":    {write: true, desc: "Replace opt-in daily project time totals for this device (UTC dates, last 90 days).", args: []omniArg{{"days", true, omniValidTimeDays, "array"}}},
-	"hello": {write: true, desc: "Register or refresh this session and get who you are and the project priority.", args: []omniArg{
+		{"offset", true, omniInt(0, omniChatAttachmentSize), "integer"}, {"chunk_base64", true, omniText(1, 4*((omniUploadChunkLimit+2)/3)), "string"}},
+	"command_result": {{"session_id", false, omniArgUUID, "string"}, {"command_id", true, omniArgRecordID, "string"}, {"ok", true, omniBool, "boolean"}, {"error_code", false, omniText(1, 100), "string"}, {"transcript", false, omniValidTranscript, "array"}},
+	"time_report":    {{"days", true, omniValidTimeDays, "array"}},
+	"hello": {
 		{"session_id", true, omniArgUUID, "string"}, {"open_command_id", false, omniArgRecordID, "string"}, {"spawn_command", false, omniArgRecordID, "string"}, {"features", false, directoryDesktopFeatures, "array"}, {"mapped_projects", false, directoryMappedProjects, "array"}, {"kinds", false, omniArgReadKinds, "array"}, {"project_id", false, omniMatch(directoryProjectID), "string"},
-		{"harness", true, omniEnum(omniHarnesses...), "string"}, {"label", true, omniStringIs(omniLabel), "string"},
+		{"harness", true, omniEnum(omniHarnesses...), "one of: " + strings.Join(omniHarnesses, ", ")}, {"label", true, omniStringIs(omniLabel), "string"},
 		{"note", false, omniStringIs(omniNote), "string"}, {"branch", false, omniStringIs(omniBranch), "string"},
 		{"idle", false, omniBool, "boolean"}, {"last_prompt", false, omniStringIs(omniPromptPreview), "string"},
 		{"cwd", false, omniStringIs(omniCwd), "string"},
 		{"agent_protocol", false, omniEnum("v7"), "string"}, {"hidden", false, omniBool, "boolean"}, {"repo_key", false, omniMatch(omniRepoKey), "string"},
 		{"last_input_at", false, omniArgInputAt, "string"}, {"inbox_pin", false, omniBool, "boolean"}, {"pid", false, omniInt(1, 2147483647), "integer"}, {"pid_birth", false, omniArgInputAt, "string"},
 		{"client", false, omniStringIs(omniValidAgentClient), "string"}, {"paths", false, omniValidPaths, "array"},
-		{"space_id", false, omniArgSpaceID, "string"}}},
-	"bye": {write: true, desc: "End this session with a summary of what it was doing.", args: []omniArg{
+		{"space_id", false, omniArgSpaceID, "string"}},
+	"bye": {
 		{"session_id", true, omniArgUUID, "string"},
-		{"summary", true, omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL)), "string"},
-		{"branch", false, omniStringIs(omniBranch), "string"}, {"paths", false, omniValidPaths, "array"}}},
+		{"summary", true, omniArgBody, "string"},
+		{"branch", false, omniStringIs(omniBranch), "string"}, {"paths", false, omniValidPaths, "array"}},
 }
 
-// omniInternalArgs are the argument shapes of the REST routes that share the
-// tool handlers (direct attachments, the desktop inbox, the project list) and
-// of the inbox page read_inbox builds. They are not MCP tools.
-var omniInternalArgs = map[string]omniTool{
-	"projects_list": {desc: "List the projects imported from projects.json.", args: []omniArg{
-		{"cursor", false, omniArgCursor, "string"}, {"limit", false, omniArgLimit, "integer"}}},
-	"inbox": {desc: "Read undelivered messages, requests, request updates and approval decisions.", args: []omniArg{
-		{"session_id", true, omniArgUUID, "string"}, {"desktop_ack_notifies", false, omniBool, "boolean"}, {"limit", false, omniInt(1, 50), "integer"}}},
-	"send": {write: true, desc: "Send a message to #channel, @person or a session; with ask it becomes a question that waits for an answer.", args: []omniArg{
-		{"session_id", true, omniArgUUID, "string"}, {"to", true, omniArgAddress6, "string"},
-		{"human", false, omniBool, "boolean"},
-		{"hold_when_offline", false, omniBool, "boolean"},
-		{"attachments", false, omniOperatorAttachmentShape, "array"}, {"attachment_ids", false, omniOperatorAttachmentIDs, "array"},
-		{"body", true, omniArgBody, "string"}, {"request_id", true, omniArgUUID, "string"},
-		{"reply_to", false, omniArgRecordID, "string"}, {"to_session", false, omniArgUUID, "string"}, {"ask", false, omniValidAsk, "object"}}},
-	"read": {write: true, desc: "Read your inbox or one conversation (with). Pass cursor: empty string to start confirmed inbox delivery or the last cursor to acknowledge and read again.", args: []omniArg{
-		{"session_id", true, omniArgUUID, "string"}, {"kinds", false, omniArgReadKinds, "array"}, {"with", false, omniArgAddress6, "string"},
-		{"cursor", false, omniArgCursor, "string"}, {"since", false, omniArgChatSince, "string"}, {"limit", false, omniArgLimit, "integer"}}},
-}
+// omniSendArgs are the arguments of POST /send with files.
+var omniSendArgs = []omniArg{
+	{"session_id", true, omniArgUUID, "string"}, {"to", true, omniArgAddress6, "string"},
+	{"human", false, omniBool, "boolean"},
+	{"hold_when_offline", false, omniBool, "boolean"},
+	{"attachments", false, omniOperatorAttachmentShape, "array"}, {"attachment_ids", false, omniOperatorAttachmentIDs, "array"},
+	{"body", true, omniArgBody, "string"}, {"request_id", true, omniArgUUID, "string"},
+	{"reply_to", false, omniArgRecordID, "string"}, {"to_session", false, omniArgUUID, "string"}, {"ask", false, omniValidAsk, "object"}}
 
-// omniValidateArgs reports whether a runtime tool or internal call has
-// exactly its known arguments, each valid.
-func omniValidateArgs(name string, a map[string]any) bool { return omniCheckArgs(name, a) == nil }
-
-// omniCheckArgs is omniValidateArgs naming the failing field and the shape it
-// accepts, so the caller can correct one argument instead of guessing.
-func omniCheckArgs(name string, a map[string]any) *omniFailure {
+// omniCheckArgs checks that a has exactly the arguments of a tool, each valid.
+// It names the failing field and the shape it accepts, so the caller can
+// correct one argument instead of guessing.
+func omniCheckArgs(tool string, specs []omniArg, a map[string]any) *omniFailure {
 	invalid := func(field, expected, hint string) *omniFailure {
-		f := omniFail("invalid_request")
-		f.Field, f.Expected, f.Hint = field, expected, hint
-		return f
+		return omniFailField("invalid_request", field, expected, hint)
 	}
-	tool, ok := omniTools[name]
-	if !ok {
-		tool, ok = omniInternalArgs[name]
-	}
-	if !ok || a == nil {
-		return invalid("", "", "Unknown tool.")
-	}
-	known := map[string]bool{}
-	for _, spec := range tool.args {
-		known[spec.name] = true
-		v, exists := a[spec.name]
-		if !exists {
-			if spec.required {
-				return invalid(spec.name, omniArgExpected(name, spec), "Add "+spec.name+".")
-			}
-			continue
-		}
-		if !spec.ok(v) {
-			return invalid(spec.name, omniArgExpected(name, spec), "Fix "+spec.name+".")
+	names := []string{}
+	for _, spec := range specs {
+		names = append(names, spec.name)
+		expected := cmp.Or(omniArgExpectations[spec.name], spec.typ)
+		if v, exists := a[spec.name]; !exists && spec.required {
+			return invalid(spec.name, expected, "Add "+spec.name+".")
+		} else if exists && !spec.ok(v) {
+			return invalid(spec.name, expected, "Fix "+spec.name+".")
 		}
 	}
 	for k := range a {
-		if !known[k] {
-			names := make([]string, 0, len(tool.args))
-			for _, spec := range tool.args {
-				names = append(names, spec.name)
-			}
+		if !slices.Contains(names, k) {
 			slices.Sort(names)
-			return invalid(k, "one of: "+strings.Join(names, ", "), "Remove "+k+"; it is not an argument of "+name+".")
+			return invalid(k, "one of: "+strings.Join(names, ", "), "Remove "+k+"; it is not an argument of "+tool+".")
 		}
 	}
 	return nil
 }
 
-// omniArgExpected describes the accepted shape of one argument in a few words.
-func omniArgExpected(tool string, spec omniArg) string {
-	if (tool == "hello" || tool == "register_agent") && spec.name == "harness" {
-		return "one of: " + strings.Join(omniHarnesses, ", ")
-	}
-	if e, ok := omniArgExpectations[spec.name]; ok {
-		return e
-	}
-	return spec.typ
-}
-
 var omniArgExpectations = map[string]string{
-	"session_id":   "UUID of one of your sessions",
-	"from_session": "UUID of one of your sessions",
-	"to_session":   "session UUID",
-	"request_id":   "UUID, new for each call (idempotency key)",
-	"to":           "#channel, @handle, session id, 6+ hex prefix or label",
-	"with":         "#channel, @handle, session id, 6+ hex prefix or label",
-	"project_id":   "project id (letters, digits, - and _; max 64)",
-	"id":           "15-character record id",
-	"command_id":   "15-character record id",
-	"reply_to":     "15-character record id",
-	"status":       "accepted, declined, in_progress, done, failed or cancelled",
-	"body":         "text, 1 to 8192 bytes",
-	"title":        "text, 1 to 200 characters",
-	"label":        "single line, 8 to 80 characters",
-	"cursor":       "opaque cursor from a previous answer, or empty string",
-	"limit":        "integer 1 to 100",
-	"cwd":          "absolute path",
-	"branch":       "single-line git branch name",
-	"paths":        "array of repo-relative paths",
-	"ttl_hours":    "integer 1 to 168",
-	"box":          "inbox or outbox",
-	"summary":      "text, 1 to 8192 bytes",
-	"since":        "RFC3339 timestamp or record id",
+	"session_id": "UUID of one of your sessions",
+	"project_id": "project id (letters, digits, - and _; max 64)",
+	"command_id": "15-character record id",
+	"label":      "single line, 8 to 80 characters",
+	"cwd":        "absolute path",
+	"branch":     "single-line git branch name",
+	"paths":      "array of repo-relative paths",
+	"summary":    "text, 1 to 8192 bytes",
 }
 
 type omniRPC struct {

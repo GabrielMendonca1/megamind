@@ -1,17 +1,16 @@
 package megamind
 
 import (
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// The v6 core: hello / who / send / read / reply / bye. Every one of them is
-// the v5 rule reached through one address and one vocabulary; the v5 tools stay
-// exactly as they were for the clients that still call them.
+// hello, list_sessions and bye: who is here.
 
 // omniProjectPriority is what `hello` hands back so the agent does not have to
 // ask for the priority separately. Missing project, or a project whose STATUS.md
@@ -21,7 +20,7 @@ func omniProjectPriority(app core.App, projectID string) (map[string]any, bool) 
 	if projectID == "" {
 		return nil, false
 	}
-	project, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": projectID})
+	project, err := projectFind(app, projectID)
 	if err != nil {
 		return nil, false
 	}
@@ -47,11 +46,9 @@ func omniProjectPriority(app core.App, projectID string) (map[string]any, bool) 
 	return out, true
 }
 
-// hello: register_agent plus the two things the agent would otherwise have to
+// hello: the presence plus the two things the agent would otherwise have to
 // go and fetch — who it is, and what the project is working on.
 func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
-
-	var session any
 	if (args["features"] != nil || args["mapped_projects"] != nil) && omniArgString(args, "harness") != "desktop" {
 		return nil, omniFail("invalid_request")
 	}
@@ -59,50 +56,21 @@ func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
 		if args["open_command_id"] != nil || args["harness"] != "pi" || args["agent_protocol"] != "v7" || args["hidden"] == true {
 			return nil, omniFail("invalid_request")
 		}
-		err := s.app.RunInTransaction(func(tx core.App) error {
-			scoped := s
-			scoped.app = tx
-			if f := directoryLinkSpawn(scoped, spawn, args); f != nil {
-				return f
-			}
-			var f *omniFailure
-			session, f = omniToolRegisterAgent(scoped, args)
-			if f != nil {
-				return f
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, omniCommandError(err)
-		}
-	} else if id := omniArgString(args, "open_command_id"); id != "" {
-		err := s.app.RunInTransaction(func(tx core.App) error {
-			scoped := s
-			scoped.app = tx
-			var f *omniFailure
-			session, f = omniToolRegisterAgent(scoped, args)
-			if f != nil {
-				return f
-			}
-			if f := omniLinkOpen(scoped, id, omniArgString(args, "session_id")); f != nil {
-				return f
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, omniCommandError(err)
-		}
-	} else {
-		var f *omniFailure
-		session, f = omniToolRegisterAgent(s, args)
-		if f != nil {
+		if f := directoryLinkSpawn(s, spawn, args); f != nil {
 			return nil, f
 		}
 	}
-	if item, ok := session.(map[string]any); ok {
-		if origin := omniOpenOrigin(s.app, s.user.Id, omniArgString(args, "session_id")); origin != "" {
-			item["origin_session_id"] = origin
+	session, f := omniRegisterAgent(s, args)
+	if f != nil {
+		return nil, f
+	}
+	if id := omniArgString(args, "open_command_id"); id != "" {
+		if f := omniLinkOpen(s, id, omniArgString(args, "session_id")); f != nil {
+			return nil, f
 		}
+	}
+	if origin := omniOpenOrigin(s.app, s.user.Id, omniArgString(args, "session_id")); origin != "" {
+		session["origin_session_id"] = origin
 	}
 	out := map[string]any{"session": session, "features": omniFeatures(s.app),
 		"you": map[string]any{"handle": omniChatHandleOf(s.app, s.user), "name": omniOwnerName(s.user)}}
@@ -120,11 +88,11 @@ func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
 // session here — it only says the person has the app open.
 func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	now := time.Now()
-	project := omniArgString(args, "project_id")
+	project := omniArgString(args, "project")
 	directory := omniChatDirectoryUsers(s.app)
 	handles := omniChatHandleIndex(s.app, directory)
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
-	deviceLabels := omniPreloadDeviceLabels(s.app, sessionsByOwner)
+	deviceLabels := omniDeviceLabels(s.app, slices.Collect(maps.Values(sessionsByOwner))...)
 	orgAccess := omniOrgAccessMap(s.app)
 
 	people := []map[string]any{}
@@ -137,20 +105,13 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 			name = handles[user.Id]
 		}
 		sessions := []map[string]any{}
-		appOnline := false
-		for _, agent := range sessionsByOwner[user.Id] {
-			if agent.GetBool("hidden") && user.Id != s.user.Id || omniImplicit(agent) {
-				continue
-			}
-			if omniChatIsDesktop(agent) {
-				appOnline = appOnline || now.Sub(agent.GetDateTime("last_seen").Time()) <= omniActiveWindow
-				continue
-			}
+		shown, appOnline := omniShownSessions(sessionsByOwner[user.Id], s.user.Id, now)
+		for _, agent := range shown {
 			if project != "" && agent.GetString("project") != project {
 				continue
 			}
 			deviceID := agent.GetString("device")
-			entry := map[string]any{
+			sessions = append(sessions, map[string]any{
 				"session_id": agent.GetString("session_id"), "label": agent.GetString("label"),
 				"project_id": agent.GetString("project"), "harness": agent.GetString("harness"),
 				"note": agent.GetString("note"), "branch": agent.GetString("branch"),
@@ -158,11 +119,9 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 				"status":        omniSessionStatus(agent, now),
 				"last_seen":     omniStamp(agent.GetDateTime("last_seen").Time()),
 				"last_input_at": omniNullableStamp(agent.GetDateTime("last_input_at").Time()),
-				"device_id":     deviceID, "device_label": omniSessionDeviceLabel(s.app, deviceLabels, deviceID),
+				"device_id":     deviceID, "device_label": deviceLabels[deviceID],
 				"same_device": deviceID == s.device.Id,
-			}
-
-			sessions = append(sessions, entry)
+			})
 		}
 		role := "unknown"
 		if access := orgAccess[user.Id]; access != nil && strings.EqualFold(access.GetString("github_login"), user.GetString("github_login")) {
@@ -175,7 +134,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	result := map[string]any{"people": people}
 	if project != "" {
 		result["org"] = GitHubOrg(s.app)
-		result["maintainers"] = omniOrgMaintainers(s.app, omniAuthorityRepos(s.app, args, nil), "")
+		result["maintainers"] = omniOrgMaintainers(s.app, project)
 		if access := orgAccess[s.user.Id]; access != nil && access.GetString("error") != "" {
 			result["org_sync_error"] = access.GetString("error")
 		}
@@ -183,39 +142,30 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	return result, nil
 }
 
-// reply: the same transition machine as request_update, under the name the
-// agent sees.
-func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
-	return omniToolRequestUpdate(s, args)
-}
-
-// bye: the handoff of v5, and the session leaves `who` immediately instead of
+// bye: a handoff, and the session leaves list_sessions at once instead of
 // lingering for the rest of the presence window.
 func omniToolBye(s omniScope, args map[string]any) (any, *omniFailure) {
-	if f := omniSecretScan(args, nil); f != nil {
-		return nil, f
-	}
-	if a, f := omniSession(s, omniArgString(args, "session_id")); f == nil && a.GetBool("hidden") {
-		if err := s.app.RunInTransaction(func(tx core.App) error {
-			return omniMarkSessionClosed(tx, a, time.Now())
-		}); err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		return map[string]any{"id": a.Id}, nil
-	}
-	result, f := omniToolHandoff(s, args)
+	agent, f := omniSession(s, omniArgString(args, "session_id"))
 	if f != nil {
 		return nil, f
 	}
-	if agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}",
-		dbx.Params{"s": omniArgString(args, "session_id")}); err == nil {
-		if err := s.app.RunInTransaction(func(tx core.App) error {
-			now := time.Now()
-			return omniMarkSessionClosed(tx, agent, now)
-		}); err != nil {
-			return nil, omniFail("upstream_unavailable")
+	id := agent.Id
+	if !agent.GetBool("hidden") {
+		branch, paths := agent.GetString("branch"), omniStringList(agent, "paths")
+		if _, ok := args["branch"]; ok {
+			branch = strings.TrimSpace(omniArgString(args, "branch"))
 		}
+		if _, ok := args["paths"]; ok {
+			paths = omniCleanPaths(omniArgStrings(args, "paths"))
+		}
+		handoff, f := omniCreateHandoff(s, agent, omniArgString(args, "summary"), branch, paths)
+		if f != nil {
+			return nil, f
+		}
+		id = handoff.Id
 	}
-	item, _ := result.(map[string]any)
-	return map[string]any{"id": item["id"]}, nil
+	if omniMarkSessionClosed(s.app, agent, time.Now()) != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	return map[string]any{"id": id}, nil
 }

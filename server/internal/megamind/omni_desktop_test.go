@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -95,9 +96,7 @@ func TestOmniTimeReport(t *testing.T) {
 		{"repo_key": "https://github.com/omni-tech/infra"}, {"repo_key": ""}, {"owner": "spoof"}, {"project_id": nil},
 	} {
 		d := day(60)
-		for k, v := range bad {
-			d[k] = v
-		}
+		maps.Copy(d, bad)
 		require.Equal(t, "invalid_request", a.toolError(t, token, "time_report", args(d)))
 	}
 	d := day(60)

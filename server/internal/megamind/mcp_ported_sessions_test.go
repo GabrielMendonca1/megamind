@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -24,9 +25,7 @@ import (
 func (a *omniTestAPI) heldCall(t *testing.T, token, session, name string, args map[string]any) (<-chan map[string]any, func()) {
 	t.Helper()
 	call := map[string]any{"session_id": session}
-	for k, v := range args {
-		call[k] = v
-	}
+	maps.Copy(call, args)
 	out := make(chan map[string]any, 1)
 	done := make(chan struct{})
 	go func() {
@@ -433,9 +432,7 @@ func TestPortedStartSessionWorktreeAndOrigin(t *testing.T) {
 		{"worktree": true, "path": "/tmp"},
 	} {
 		call := map[string]any{"session_id": caller, "project": "mainframe"}
-		for k, v := range args {
-			call[k] = v
-		}
+		maps.Copy(call, args)
 		require.Equal(t, "invalid_request", a.toolError(t, pi, "start_session", call), "%v", args)
 	}
 	require.Empty(t, omniJSON(t, a.request("GET", operatorCommands, pi, nil), 200)["items"])
@@ -444,9 +441,7 @@ func TestPortedStartSessionWorktreeAndOrigin(t *testing.T) {
 		worktree any
 	}{{map[string]any{"worktree": true, "branch": "fix/login"}, map[string]any{"branch": "fix/login"}}, {map[string]any{"worktree": true}, true}} {
 		call := map[string]any{"project": "mainframe", "prompt": "run tests"}
-		for k, v := range tc.args {
-			call[k] = v
-		}
+		maps.Copy(call, tc.args)
 		out, wait := a.heldCall(t, pi, caller, "start_session", call)
 		var item map[string]any
 		require.Eventually(t, func() bool {

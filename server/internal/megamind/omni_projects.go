@@ -213,10 +213,6 @@ func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.Ap
 		if err := allowed(tx); err != nil {
 			return err
 		}
-		col, err := tx.FindCollectionByNameOrId("mm_projects")
-		if err != nil {
-			return err
-		}
 		existing, err := tx.FindAllRecords("mm_projects")
 		if err != nil {
 			return err
@@ -228,7 +224,9 @@ func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.Ap
 		for _, entry := range entries {
 			record := byKey[entry.ID]
 			if record == nil {
-				record = core.NewRecord(col)
+				if record, err = newRecord(tx, "mm_projects"); err != nil {
+					return err
+				}
 				record.Set("key", entry.ID)
 			}
 			delete(byKey, entry.ID)
@@ -306,7 +304,7 @@ func omniProjectsSyncRoute(e *core.RequestEvent) error {
 		failure.Detail = "projects.json source unavailable" // never its address
 	case err != nil:
 		failure = omniFail("upstream_failure")
-		failure.Detail = string([]rune(err.Error())[:min(300, len([]rune(err.Error())))])
+		failure.Detail = omniTruncateRunes(err.Error(), 300)
 	default:
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok", "projects": count, "synced_at": omniStamp(time.Now())})
 	}

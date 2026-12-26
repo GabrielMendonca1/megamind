@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -84,7 +85,7 @@ func boardPrivateOwner(app core.App, project string) (string, error) {
 	if project == "" {
 		return "", nil
 	}
-	r, err := app.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": project})
+	r, err := projectFind(app, project)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -173,9 +174,7 @@ type boardInput struct {
 }
 
 func boardInvalid(field, expected string) *omniFailure {
-	f := omniFailHint("invalid_request", "Fix "+field+".")
-	f.Field, f.Expected = field, expected
-	return f
+	return omniFailField("invalid_request", field, expected, "Fix "+field+".")
 }
 
 func (in *boardInput) check() *omniFailure {
@@ -253,8 +252,7 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		return r, post, false, nil
 	}
 	if in.Project != "" {
-		if p, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": in.Project}); err != nil || !omniRoomVisible(p, who.user.Id) {
-			f := omniV8ProjectMiss(omniScope{app: tx, user: who.user}, in.Project)
+		if _, f := omniVisibleProject(tx, who.user, in.Project); f != nil {
 			f.Field = "project"
 			return nil, nil, false, f
 		}
@@ -392,7 +390,7 @@ func boardMessage(tx core.App, post *core.Record, session, owner, text string, e
 }
 
 func boardTitle(post *core.Record) string {
-	return omniTruncateRunes(omniOr(post.GetString("title"), omniMCPTitle(post.GetString("body"))), omniEventTitle)
+	return omniTruncateRunes(cmp.Or(post.GetString("title"), omniMCPTitle(post.GetString("body"))), omniEventTitle)
 }
 
 // --- the life of a task ---
@@ -515,7 +513,7 @@ func boardTakerGone(app core.App, r *core.Record, now time.Time) string {
 		return "does not see this project any more"
 	}
 	if session := r.GetString("assignee"); session != "" {
-		a, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": session})
+		a, err := sessionFind(app, session)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return ""
 		}
@@ -556,7 +554,7 @@ func boardReopen(tx core.App, r *core.Record, reason string, now time.Time) erro
 	if n, err := done.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	name := omniOr(itemDataString(r, "taken_name"), "The person who had it")
+	name := cmp.Or(itemDataString(r, "taken_name"), "The person who had it")
 	if label := itemDataString(r, "taken_label"); label != "" {
 		name += " / " + label
 	}
@@ -568,37 +566,22 @@ func boardExpire(r *core.Record) {
 	r.Set("result", fmt.Sprintf("Nobody took it in %d days.", int(boardTaskLife.Hours()/24)))
 }
 
-const boardSweepSQL = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
+const (
+	boardSweepSQL   = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
+	boardSweepOrder = " ORDER BY updated LIMIT 500"
+)
 
 // boardSweep runs every minute: tasks whose taker is gone open again, and open
 // ones are offered.
 func boardSweep(app core.App) {
 	now := time.Now()
-	each := func(where string, p dbx.Params, do func(tx core.App, r *core.Record) error) {
-		var ids []string
-		if err := app.DB().NewQuery(boardSweepSQL + where + " ORDER BY updated LIMIT 500").Bind(p).Column(&ids); err != nil {
-			app.Logger().Warn("megamind board sweep failed", "error", err)
-			return
-		}
-		for _, id := range ids {
-			if err := app.RunInTransaction(func(tx core.App) error {
-				r, err := itemFindKind(tx, id, itemAsk)
-				if err != nil {
-					return err
-				}
-				return do(tx, r)
-			}); err != nil {
-				app.Logger().Warn("megamind board sweep failed", "item", id, "error", err)
-			}
-		}
-	}
-	each(boardTakenSQL, dbx.Params{}, func(tx core.App, r *core.Record) error {
+	itemSweep(app, "megamind board sweep", boardSweepSQL+boardTakenSQL+boardSweepOrder, dbx.Params{}, func(tx core.App, r *core.Record) error {
 		if gone := boardTakerGone(tx, r, now); gone != "" {
 			return boardReopen(tx, r, gone, now)
 		}
 		return nil
 	})
-	each(boardOfferDueSQL, dbx.Params{"max": boardOfferMax, "due": omniDate(now.Add(-boardOfferWait))}, func(tx core.App, r *core.Record) error {
+	itemSweep(app, "megamind board sweep", boardSweepSQL+boardOfferDueSQL+boardSweepOrder, dbx.Params{"max": boardOfferMax, "due": omniDate(now.Add(-boardOfferWait))}, func(tx core.App, r *core.Record) error {
 		return boardOffer(tx, r, now)
 	})
 }
@@ -640,7 +623,7 @@ func (v *boardView) name(user, stored string) string {
 		}
 		v.names[user] = name
 	}
-	return omniOr(name, stored)
+	return cmp.Or(name, stored)
 }
 
 func (v *boardView) by(r *core.Record) map[string]any {
@@ -687,7 +670,7 @@ func (v *boardView) post(r *core.Record, replies int) map[string]any {
 		out["attachments"] = files
 	}
 	if r.GetString("kind") == itemNote {
-		out["kind"] = omniOr(itemDataString(r, "note"), "note")
+		out["kind"] = cmp.Or(itemDataString(r, "note"), "note")
 		return out
 	}
 	out["state"] = boardState(r)

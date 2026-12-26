@@ -3,10 +3,10 @@
 package megamind_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/stretchr/testify/require"
 )
 
@@ -41,9 +41,7 @@ func TestOmniReplyRefusals(t *testing.T) {
 				a.tool(t, recipient, "reply_request", args)
 			}
 			if tc.start != "sent" {
-				r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
-				require.NoError(t, err)
-				require.NoError(t, megamind.SetLegacyFieldForTest(a.app, r.Id, "expires_at", time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)))
+				a.expire(t, id, time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 			}
 			failure := a.toolFailure(t, recipient, "reply_request", args)
 			require.Equal(t, "conflict", failure["code"])
@@ -65,9 +63,7 @@ func TestOmniReplyRefusals(t *testing.T) {
 			forbidden := a.toolFailure(t, otherSession, "reply_request", map[string]any{"session_id": coreSessionTwin, "id": id, "status": "done"})
 			require.Equal(t, "forbidden", forbidden["code"])
 			require.NotContains(t, forbidden, "detail")
-			r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
-			require.NoError(t, err)
-			require.Equal(t, tc.status, r.GetString("status"))
+			require.Equal(t, tc.status, strings.Replace(a.stored(t, "ask", id).GetString("state"), "open", "sent", 1))
 		})
 	}
 }

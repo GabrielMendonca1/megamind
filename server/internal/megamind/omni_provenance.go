@@ -35,7 +35,3 @@ func omniWithSelf(item map[string]any, sender, recipient string) map[string]any 
 	}
 	return item
 }
-
-func omniCopySender(item, source map[string]any) map[string]any {
-	return omniWithSender(item, omniArgString(source, "from_owner_id"), omniArgString(source, "from_via"))
-}

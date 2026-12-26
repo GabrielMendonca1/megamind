@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 
@@ -46,9 +47,7 @@ func omniSessionEvent(app core.App, agent *core.Record, kind, state string, extr
 		"harness": agent.GetString("harness"), "owner_id": agent.GetString("owner"), "owner_name": agent.GetString("owner_name"),
 		"room": agent.GetString("project"), "state": state,
 	}
-	for k, v := range extra {
-		data[k] = v
-	}
+	maps.Copy(data, extra)
 	audience := []string{}
 	if agent.GetBool("hidden") {
 		audience = append(audience, "p:"+agent.GetString("owner"))
@@ -148,15 +147,6 @@ func omniEventUserName(app core.App, id string) string {
 		return ""
 	}
 	return omniOwnerName(user)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // omniEventsBind writes the session rows and runs the sweeps.

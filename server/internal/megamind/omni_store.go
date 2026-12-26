@@ -1,14 +1,12 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"slices"
-	"sort"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -23,13 +21,11 @@ const (
 	omniIdleWindow   = 10 * time.Minute  // a session that declared itself idle but is still wakeable
 	omniRecentWindow = time.Hour         // agents older than this vanish from list_agents
 	omniMessageTTL   = 7 * 24 * time.Hour
-	omniApprovalTTL  = 24 * time.Hour
 	omniRequestTTL   = 24 * time.Hour // default when ttl_hours is omitted
 	omniQueueLimit   = 100            // undelivered messages per destination
 	// Quantity caps, all answered with rate_limited: a misbehaving (or stolen)
 	// device cannot fill the collections with records nobody asked for.
 	omniOpenRequestLimit  = 100 // open requests (sent/accepted/in_progress) per destination
-	omniPendingApprovals  = 50  // pending approvals per session
 	omniHandoffsPerDay    = 200 // handoffs per session per rolling day
 	omniMCPRequestsPerMin = 120 // MCP calls per device per minute
 	omniInboxPageSize     = 50
@@ -46,9 +42,6 @@ type omniScope struct {
 	app    core.App
 	user   *core.Record
 	device *core.Record
-	stamp  *itemStamp
-	// Set only by steer_session, never by legacy send arguments.
-	steerMode string
 	// guard is set when a non-Pi runtime (the ARCA MCP proxy for Claude Code
 	// or Codex) sent omniGuardHeader: it attests the local intake, turn
 	// origin and tool gate that a v7 declaration requires. A model talking to
@@ -57,12 +50,14 @@ type omniScope struct {
 	// done is closed when the MCP request is cancelled (await, wait_s).
 	done        <-chan struct{}
 	waitLimited *bool
-	// tool is the MCP tool name of the call (audit and derived keys).
-	tool string
+	// session is the caller's own, requestID its idempotency key and task what
+	// the mm of its computer says about the session's task: a runtime sends
+	// them in _meta, never a model as arguments. "" when it sends none.
+	session, requestID string
+	task               any
 	// full: the caller (mm, a runtime, an old client) gets whole payloads,
 	// not the stripped and capped answer for a model.
-	full   bool
-	sizing bool // read_inbox is measuring a page: nothing counts as read yet
+	full bool
 	// readOnly and toolsets narrow the tool list of an MCP connection.
 	readOnly bool
 	toolsets []string
@@ -96,31 +91,22 @@ func omniOwnerFallback(user *core.Record) string {
 	return strings.TrimSpace(user.GetString("username"))
 }
 
-// JSON list fields come back as types.JSONRaw; round-trip them into []string.
+// omniStringList reads a JSON list field.
 func omniStringList(r *core.Record, field string) []string {
-	out := []string{}
-	b, err := json.Marshal(r.Get(field))
-	if err != nil {
-		return out
-	}
-	var parsed []string
-	if json.Unmarshal(b, &parsed) == nil && parsed != nil {
-		out = parsed
+	var out []string
+	if r.UnmarshalJSONField(field, &out) != nil || out == nil {
+		return []string{}
 	}
 	return out
 }
 
 // omniTruncateRunes cuts a string to at most n runes, on a rune boundary.
 func omniTruncateRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	count := 0
 	for i := range s {
-		if count == n {
+		if n == 0 {
 			return s[:i]
 		}
-		count++
+		n--
 	}
 	return s
 }
@@ -153,35 +139,18 @@ func omniArgInt(args map[string]any, key string, fallback int) int {
 // Paths are compared across sessions: trim, drop duplicates and sort so the
 // intersection is stable regardless of the order git reported them.
 func omniCleanPaths(paths []string) []string {
-	seen := make(map[string]struct{}, len(paths))
-	out := make([]string, 0, len(paths))
+	out := []string{}
 	for _, p := range paths {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
 		}
-		if _, duplicated := seen[p]; duplicated {
-			continue
-		}
-		seen[p] = struct{}{}
-		out = append(out, p)
 	}
-	sort.Strings(out)
-	return out
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
-// Addresses: a session uuid, device:<id> or actor:pb:<user id>.
-func omniParseAddress(to string) (string, string, bool) {
-	switch {
-	case omniUUID.MatchString(to):
-		return "session", to, true
-	case omniDeviceAddress.MatchString(to):
-		return "device", strings.TrimPrefix(to, "device:"), true
-	case omniActorAddress.MatchString(to):
-		return "actor", strings.TrimPrefix(to, "actor:pb:"), true
-	}
-	return "", "", false
-}
+// omniAddress is how the wire spells an address: a session uuid, device:<id> or
+// actor:pb:<user id>.
 func omniAddress(kind, value string) string {
 	switch kind {
 	case "device":
@@ -212,7 +181,7 @@ func omniTargetDevices(app core.App, kind, value string) []string {
 	case "device":
 		return []string{value}
 	case "session":
-		agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value})
+		agent, err := sessionFind(app, value)
 		if err != nil {
 			return nil
 		}
@@ -235,7 +204,7 @@ func omniTargetDevices(app core.App, kind, value string) []string {
 
 // omniSession loads the caller's own agent record and refreshes its presence.
 func omniSession(s omniScope, sessionID string) (*core.Record, *omniFailure) {
-	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(s.app, sessionID)
 	if err != nil {
 		return nil, omniLookupMiss(s.app, "caller_session", sessionID)
 	}
@@ -256,7 +225,7 @@ func omniSession(s omniScope, sessionID string) (*core.Record, *omniFailure) {
 func omniDestination(app core.App, kind, value, input string) *omniFailure {
 	switch kind {
 	case "session":
-		agent, err := app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": value})
+		agent, err := sessionFind(app, value)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return omniFail("upstream_unavailable")
 		}
@@ -306,7 +275,7 @@ func omniAgentItem(r *core.Record, now time.Time) map[string]any {
 		"last_seen":     omniStamp(r.GetDateTime("last_seen").Time()),
 		"idle":          r.GetBool("idle"), "status": omniAgentStatus(r, now),
 		"cwd": r.GetString("cwd"), "status_since": omniStatusSince(r),
-		"last_prompt": r.GetString("last_prompt"), "last_prompt_at": omniLastPromptAt(r),
+		"last_prompt": r.GetString("last_prompt"), "last_prompt_at": omniNullableStamp(r.GetDateTime("last_prompt_at").Time()),
 	}
 }
 
@@ -328,38 +297,9 @@ func omniStatusSince(r *core.Record) any {
 	return at.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 }
 
-// omniLastPromptAt is the instant of the stored preview, or nil when the
-// session never published one.
-func omniLastPromptAt(r *core.Record) any {
-	at := r.GetDateTime("last_prompt_at").Time()
-	if at.IsZero() {
-		return nil
-	}
-	return omniStamp(at)
-}
-
-// omniDispatch executes one runtime tool (omniRuntimeTools). Arguments were
-// already validated by omniCheckArgs, so only cross-record rules are checked
-// here.
-func omniDispatch(s omniScope, name string, args map[string]any) (any, *omniFailure) {
-	switch name {
-	case "attachment_upload":
-		return omniOperatorUpload(s, args)
-	case "command_result":
-		return omniToolCommandResult(s, args)
-	case "time_report":
-		return omniToolTimeReport(s, args)
-	case "hello":
-		return omniToolHello(s, args)
-	case "bye":
-		return omniToolBye(s, args)
-	}
-	return nil, omniFail("not_found")
-}
-
-func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) {
-	limit := omniArgInt(args, "limit", omniListLimit)
-	cursor := omniArgString(args, "cursor")
+// omniProjectList is a page of the projects the caller sees, with their repos,
+// and the cursor of the next one (nil at the end).
+func omniProjectList(s omniScope, cursor string, limit int) ([]map[string]any, any, *omniFailure) {
 	params := dbx.Params{}
 	filter := omniRoomListFilter(s.user.Id, params)
 	if cursor != "" {
@@ -368,7 +308,7 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 	}
 	records, err := s.app.FindRecordsByFilter("mm_projects", filter, "key", limit+1, 0, params)
 	if err != nil {
-		return nil, omniFail("upstream_unavailable")
+		return nil, nil, omniFail("upstream_unavailable")
 	}
 	var next any
 	if len(records) > limit {
@@ -382,10 +322,6 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 		if devices == nil {
 			devices = []map[string]any{}
 		}
-		source := r.GetString("source")
-		if source == "" {
-			source = "github"
-		}
 		repos := omniStringList(r, "repos")
 		repoKeys := make([]string, 0, len(repos))
 		for _, repo := range repos {
@@ -393,10 +329,9 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 				repoKeys = append(repoKeys, key)
 			}
 		}
-
 		item := map[string]any{
 			"id": r.GetString("key"), "title": r.GetString("title"), "status": r.GetString("status"),
-			"repos": repos, "source": source, "repo_keys": repoKeys, "synced_at": omniStamp(r.GetDateTime("synced_at").Time()),
+			"repos": repos, "source": cmp.Or(r.GetString("source"), "github"), "repo_keys": repoKeys, "synced_at": omniStamp(r.GetDateTime("synced_at").Time()),
 			"devices": devices,
 		}
 		if r.GetBool("hidden") {
@@ -404,7 +339,7 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 		}
 		items = append(items, item)
 	}
-	return map[string]any{"items": items, "next_cursor": next}, nil
+	return items, next, nil
 }
 
 // omniMappedDevices: for each project, the caller's own online desktops that
@@ -412,8 +347,9 @@ func omniToolProjectsList(s omniScope, args map[string]any) (any, *omniFailure) 
 func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 	out := map[string][]map[string]any{}
 	seen := map[string]bool{}
-	labels := map[string]string{}
-	for _, agent := range omniRecentSessions(s.app, s.user.Id, now) {
+	agents := omniRecentSessions(s.app, s.user.Id, now)
+	labels := omniDeviceLabels(s.app, agents)
+	for _, agent := range agents {
 		device := agent.GetString("device")
 		if !directoryDesktopPresence(agent, now) || seen[device] {
 			continue
@@ -421,21 +357,19 @@ func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 		seen[device] = true
 		opens := slices.Contains(omniStringList(agent, "desktop_features"), omniOpenProjectFeature)
 		for _, project := range omniStringList(agent, "desktop_projects") {
-			out[project] = append(out[project], map[string]any{"id": device, "label": omniSessionDeviceLabel(s.app, labels, device), "open": opens})
+			out[project] = append(out[project], map[string]any{"id": device, "label": labels[device], "open": opens})
 		}
 	}
 	return out
 }
 
-func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure) {
-	if f := omniSecretScan(args, nil); f != nil {
-		return nil, f
-	}
+// omniRegisterAgent creates or refreshes the presence of a session.
+func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniFailure) {
 	sessionID := omniArgString(args, "session_id")
 
 	now := time.Now()
 	paths := omniCleanPaths(omniArgStrings(args, "paths"))
-	agent, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": sessionID})
+	agent, err := sessionFind(s.app, sessionID)
 	isNew := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !isNew {
 		return nil, omniFail("upstream_unavailable")
@@ -459,11 +393,9 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	}
 
 	if err != nil {
-		col, err := s.app.FindCollectionByNameOrId("mm_agents")
-		if err != nil {
+		if agent, err = newRecord(s.app, "mm_agents"); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
-		agent = core.NewRecord(col)
 		agent.Set("session_id", sessionID)
 		agent.Set("registered_at", now)
 		agent.Set("status_since", now)
@@ -481,19 +413,15 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 	agent.Set("desktop_features", args["features"])
 	agent.Set("desktop_projects", args["mapped_projects"])
 	agent.Set("label", omniArgString(args, "label"))
-	if _, ok := args["note"]; ok {
-		agent.Set("note", strings.TrimSpace(omniArgString(args, "note")))
-	}
-	if _, ok := args["branch"]; ok {
-		agent.Set("branch", strings.TrimSpace(omniArgString(args, "branch")))
+	for _, k := range []string{"note", "branch", "cwd"} {
+		if _, ok := args[k]; ok {
+			agent.Set(k, strings.TrimSpace(omniArgString(args, k)))
+		}
 	}
 	if _, ok := args["paths"]; ok {
 		agent.Set("paths", paths)
 	} else {
 		paths = omniStringList(agent, "paths")
-	}
-	if _, ok := args["cwd"]; ok {
-		agent.Set("cwd", strings.TrimSpace(omniArgString(args, "cwd")))
 	}
 	if idle, ok := args["idle"].(bool); ok {
 		if idle != agent.GetBool("idle") {
@@ -631,7 +559,7 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 }
 
 // omniPersonalCaller prepares a personal identity when a call carries one,
-// before any tool resolves its caller: legacy, v7 and v8 tools alike.
+// before any tool resolves its caller.
 //
 //   - The device identity (omniPersonalSessionID) stands for every personal
 //     session of the device (mm before 0.4.3).
@@ -640,21 +568,18 @@ func omniToolRegisterAgent(s omniScope, args map[string]any) (any, *omniFailure)
 //     for this device and owner only, labelled "Personal agent" for everyone;
 //     its folder name (cwd) is shown to the owner alone.
 //
-// Neither has presence: hello, register_agent and space_work are
+// Neither has presence: hello and set_space_work are
 // refused. bye closes a session identity (replies then follow the ended
 // session rule). A non-nil result is the whole answer.
-func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omniMCPMeta) (any, *omniFailure) {
-	if s.device == nil {
-		return nil, nil
-	}
-	id := omniArgString(args, "session_id")
+func omniPersonalCaller(s omniScope, name string, meta omniMCPMeta) (any, *omniFailure) {
+	id := s.session
 	personal, _ := meta[omniPersonalMeta].(map[string]any)
 	device := id != "" && id == omniPersonalSessionID(s.device.Id)
 	if id == "" || !device && personal == nil {
 		return nil, nil
 	}
 	if !device {
-		if a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id}); err == nil && a.GetString("client") != omniPersonalSessionClient {
+		if a, err := sessionFind(s.app, id); err == nil && a.GetString("client") != omniPersonalSessionClient {
 			return nil, omniFail("forbidden") // an id of another kind of session
 		}
 	}
@@ -669,7 +594,7 @@ func omniPersonalCaller(s omniScope, name string, args map[string]any, meta omni
 		if f != nil {
 			return nil, f
 		}
-		if err := s.app.RunInTransaction(func(tx core.App) error { return omniMarkSessionClosed(tx, a, time.Now()) }); err != nil {
+		if omniMarkSessionClosed(s.app, a, time.Now()) != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 		return map[string]any{"id": a.Id}, nil
@@ -703,6 +628,6 @@ func omniOwnPersonalThread(s omniScope, parent *core.Record) bool {
 	if parent.GetString("from_person") != s.user.Id {
 		return false
 	}
-	a, err := s.app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": parent.GetString("from_session")})
+	a, err := sessionFind(s.app, parent.GetString("from_session"))
 	return err == nil && omniPersonalSessionRow(a) && a.GetString("owner") == s.user.Id
 }

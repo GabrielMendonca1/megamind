@@ -16,14 +16,12 @@ import (
 )
 
 // DM channel per pair, written by humans (web route) and agents (MCP tools)
-// alike. Wake-ups are records in mm_chat_wakes: they feed the agent inbox
-// and the SSE hint, so an agent only stops what it is doing when it was
-// addressed on purpose.
+// alike. A wake-up is a receipt: it feeds the agent inbox and the SSE hint, so
+// an agent only stops what it is doing when it was addressed on purpose.
 const (
 	omniChatTTL         = 90 * 24 * time.Hour // messages are pruned by the expiry cron
 	omniChatPostsPerMin = 30                  // posts per author per minute
 	omniChatExplicitMax = 5
-	omniChatDigestMax   = 50
 	omniChatWakeQueue   = 100 // unacked wakes per session (beyond it nobody is woken)
 	omniChatReadDefault = 30  // chat_read page size
 	omniChatDirectory   = 200 // users scanned for handle resolution / chat_members
@@ -265,8 +263,7 @@ type omniChatAuthor struct {
 	session       string
 	label         string
 	project       string
-	stamp         *itemStamp
-	requireOpenDM bool // Legacy v6 send requires an open session for implicit DMs
+	requireOpenDM bool // POST /send without hold_when_offline: the person needs an open session
 }
 
 // omniChatTarget resolves the `to` / `channel` argument to a channel id and,
@@ -302,14 +299,11 @@ func omniChatTarget(app core.App, self *core.Record, to, input string, allowSelf
 	return omniChatDM(self.Id, partner.Id), partner, nil
 }
 
-// --- MCP tools ---------------------------------------------------------
-
-// --- agent inbox -------------------------------------------------------
-
 // --- web route ---------------------------------------------------------
 
 // JSON, or multipart/form-data when the post carries files (same fields, plus
-// attachments[]); the authorization and wake rules are identical.
+// attachments[]); the authorization and wake rules are identical. A computer
+// posts as one of its sessions, only with files: text goes by send_message.
 func omniChatPostRoute(e *core.RequestEvent) error {
 	multipart := omniChatIsMultipart(e)
 	var user, device *core.Record
@@ -336,9 +330,6 @@ func omniChatPostRoute(e *core.RequestEvent) error {
 			return omniWriteError(e, f)
 		}
 	}
-	if device != nil {
-		return omniChatAgentPostRoute(e, omniScope{app: e.App, user: user, device: device})
-	}
 	channel, body, replyTo, toSession, attachments, f := omniChatPostInput(e)
 	// The spilled temp files of a multipart post are read while the record is
 	// saved, so they are only dropped once the post is answered.
@@ -350,45 +341,26 @@ func omniChatPostRoute(e *core.RequestEvent) error {
 	if f != nil {
 		return omniWriteError(e, f)
 	}
-	// An attachment is content of its own: only then may the body be empty.
-	if (len(body) < 1 && len(attachments) == 0) || len(body) > omniMessageBodyLimit || !omniNoNUL(body) {
-		return omniError(e, "invalid_request")
-	}
-	if channel != Tenant(e.App) && !omniChatHandlePattern.MatchString(channel) {
-		return omniError(e, "invalid_request")
-	}
-	if replyTo != "" && !omniRecordID.MatchString(replyTo) {
-		return omniError(e, "invalid_request")
-	}
-	payload, f := omniChatPostFiles(e.App, omniChatAuthor{user: user, kind: "human"}, channel, channel, body, "", replyTo, toSession, attachments, func(tx core.App) *omniFailure { return checkBrowserWrite(e, tx, user) })
-	if f != nil {
-		return omniWriteError(e, f)
-	}
-	return e.JSON(http.StatusOK, payload)
-}
-
-func omniChatAgentPostRoute(e *core.RequestEvent, s omniScope) error {
-	defer func() {
-		if e.Request.MultipartForm != nil {
-			_ = e.Request.MultipartForm.RemoveAll()
+	author, requestID := omniChatAuthor{user: user, kind: "human"}, ""
+	guard := func(tx core.App) *omniFailure { return checkBrowserWrite(e, tx, user) }
+	if device != nil {
+		agent, f := omniSession(omniScope{app: e.App, user: user, device: device}, e.Request.FormValue("session_id"))
+		if f != nil {
+			return omniWriteError(e, f)
 		}
-	}()
-	channel, body, replyTo, toSession, attachments, f := omniChatPostInput(e)
-	if f != nil {
-		return omniWriteError(e, f)
+		author = omniChatAuthor{user: user, device: device, kind: "agent", session: agent.GetString("session_id"),
+			label: agent.GetString("label"), project: agent.GetString("project")}
+		requestID = e.Request.FormValue("request_id")
+		guard = func(core.App) *omniFailure { return nil } // omniChatPostTx checks the computer
+	} else if channel != Tenant(e.App) && !omniChatHandlePattern.MatchString(channel) {
+		return omniError(e, "invalid_request")
 	}
-	agent, f := omniSession(s, e.Request.FormValue("session_id"))
-	if f != nil {
-		return omniWriteError(e, f)
-	}
-	requestID := e.Request.FormValue("request_id")
+	// An attachment is content of its own: only then may the body be empty.
 	if (len(body) < 1 && len(attachments) == 0) || len(body) > omniMessageBodyLimit || !omniNoNUL(body) ||
 		(requestID != "" && !omniUUID.MatchString(requestID)) || (replyTo != "" && !omniRecordID.MatchString(replyTo)) {
 		return omniError(e, "invalid_request")
 	}
-	author := omniChatAuthor{user: s.user, device: s.device, kind: "agent", session: agent.GetString("session_id"),
-		label: agent.GetString("label"), project: agent.GetString("project")}
-	payload, f := omniChatPostFiles(e.App, author, channel, channel, body, requestID, replyTo, toSession, attachments)
+	payload, f := omniChatPostFiles(e.App, author, channel, channel, body, requestID, replyTo, toSession, attachments, guard)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
@@ -468,14 +440,10 @@ func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]m
 		if r == nil {
 			return "", nil
 		}
-		body := []rune(r.GetString("body"))
-		if len(body) > 200 {
-			body = body[:200]
-		}
 		at := omniStamp(r.GetDateTime("created").Time())
 		return at, map[string]any{"id": r.Id, "author_kind": itemDataString(r, "author_kind"),
 			"author_name": itemDataString(r, "author_name"), "author_label": itemDataString(r, "author_label"),
-			"author_session": r.GetString("from_session"), "body": string(body),
+			"author_session": r.GetString("from_session"), "body": omniTruncateRunes(r.GetString("body"), 200),
 			"body_placeholder": omniChatBodyIsPlaceholder(r), "created_at": at}
 	}
 	groupAt, groupLast := last(Tenant(app))

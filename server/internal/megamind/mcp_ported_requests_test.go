@@ -12,9 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/henrygd/beszel/internal/megamind"
 	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
 	"github.com/stretchr/testify/require"
 )
 
@@ -78,14 +76,10 @@ func TestPortedRequestCycleAndHandoff(t *testing.T) {
 	created := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Review the dispatcher", "body": "Please review internal/hub/omni_store.go", "request_id": requestIDOne})
 	id := created["id"].(string)
 	require.Equal(t, "sent", created["state"])
-	stored, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id)
-	require.NoError(t, err)
-	require.Equal(t, "mainframe", stored.GetString("project"))
+	require.Equal(t, "mainframe", a.stored(t, "ask", id).GetString("project"))
 	replay := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Review the dispatcher", "body": "duplicate", "request_id": requestIDOne})
 	require.Equal(t, id, replay["id"])
-	stored, err = megamind.LegacyRecordForTest(a.app, "mm_requests", id)
-	require.NoError(t, err)
-	require.Equal(t, "Please review internal/hub/omni_store.go", stored.GetString("body"))
+	require.Equal(t, "Please review internal/hub/omni_store.go", a.stored(t, "ask", id).GetString("body"))
 
 	require.Equal(t, "invalid_request", a.toolError(t, tokenOne, "delegate_task", map[string]any{"session_id": sessionOne, "to": sessionOne, "title": "Self", "body": "no", "request_id": requestIDTwo}))
 	require.Equal(t, "not_found", a.toolError(t, tokenOne, "delegate_task", map[string]any{"session_id": sessionOne, "to": omniUUIDn(9), "title": "Ghost", "body": "no", "request_id": requestIDTwo}))
@@ -118,11 +112,10 @@ func TestPortedRequestCycleAndHandoff(t *testing.T) {
 	require.Equal(t, "done", done["status"])
 	handoffID, ok := done["handoff_id"].(string)
 	require.True(t, ok)
-	handoff, err := megamind.LegacyRecordForTest(a.app, "mm_handoffs", handoffID)
-	require.NoError(t, err)
-	require.Equal(t, "Reviewed; two comments on the dispatcher.", handoff.GetString("summary"))
-	require.Equal(t, "feat/worker", handoff.GetString("branch"))
-	require.Equal(t, deviceTwo, handoff.GetString("device"))
+	handoff := a.stored(t, "handoff", handoffID)
+	require.Equal(t, "Reviewed; two comments on the dispatcher.", handoff.GetString("body"))
+	require.Equal(t, "feat/worker", itemData(t, handoff)["branch"])
+	require.Equal(t, deviceTwo, handoff.GetString("from_device"))
 
 	// get_status: the asker's delegation is done; nothing waits for the worker.
 	delegations := statusList(t, a, tokenOne, sessionOne, "delegations")
@@ -148,9 +141,7 @@ func TestPortedRequestSameDeviceSessions(t *testing.T) {
 	omniHello(t, a, token, map[string]any{"session_id": coreSessionTwin, "label": "Same-project session"})
 
 	created := a.delegate(t, token, sessionOne, map[string]any{"to": sessionTwo, "title": "Cross-project task", "body": "Please review", "request_id": requestIDOne})
-	stored, err := megamind.LegacyRecordForTest(a.app, "mm_requests", created["id"].(string))
-	require.NoError(t, err)
-	require.Equal(t, "mainframe", stored.GetString("project"), "request metadata still defaults to the source project")
+	require.Equal(t, "mainframe", a.stored(t, "ask", created["id"]).GetString("project"), "request metadata still defaults to the source project")
 	require.Empty(t, pageItems(a.inbox(t, token, sessionOne)))
 	require.Empty(t, pageItems(a.inbox(t, token, coreSessionTwin)))
 	items := pageItems(a.inbox(t, token, sessionTwo))
@@ -231,10 +222,10 @@ func TestPortedSenderProvenance(t *testing.T) {
 	a.take(t, device, sessionTwo)
 	askToOAuth := a.send(t, device, sessionTwo, map[string]any{"to": sessionOne, "body": "another question", "request_id": omniUUIDn(5), "ask": true})["id"].(string)
 	stored := func() map[string]any {
-		r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", askToOAuth)
-		require.NoError(t, err)
-		return map[string]any{"result_owner_id": r.GetString("result_owner_id"), "result_via": r.GetString("result_via"), "result": r.GetString("result"),
-			"from_owner_id": r.GetString("from_owner"), "from_via": r.GetString("from_via")}
+		r := a.stored(t, "ask", askToOAuth)
+		data := itemData(t, r)
+		return map[string]any{"result_owner_id": data["result_owner_id"], "result_via": data["result_via"], "result": r.GetString("result"),
+			"from_owner_id": r.GetString("from_person"), "from_via": r.GetString("via")}
 	}
 	require.Empty(t, stored()["result_owner_id"])
 	replyResult := a.tool(t, oauth, "reply_request", map[string]any{"session_id": sessionOne, "id": askToOAuth, "status": "accepted", "result": "OAuth reply"})
@@ -357,13 +348,6 @@ func TestPortedSameOwnerSessionDelivery(t *testing.T) {
 	require.NotContains(t, result, "from_via")
 }
 
-func requestRecord(t *testing.T, a *omniTestAPI, id any) *core.Record {
-	t.Helper()
-	r, err := megamind.LegacyRecordForTest(a.app, "mm_requests", id.(string))
-	require.NoError(t, err)
-	return r
-}
-
 // An ask to @handle (any case) is the person's: it reaches their personal
 // list; an unknown handle is not found; a retry after the handle changed
 // replays the same request. (TestOmniRequestCreateByHandleReachesPersonalInbox,
@@ -374,7 +358,7 @@ func TestPortedRequestByHandle(t *testing.T) {
 	partner, _, target := omniChatPartner(t, a, "enzo@example.com", "enzo", "Enzo laptop")
 	omniHello(t, a, source, map[string]any{"session_id": sessionOne, "label": "First session"})
 	item := omniUserRequestCreate(t, a, source, sessionOne, "@ENZO", 1)
-	require.Equal(t, partner.Id, requestRecord(t, a, item["id"]).GetString("to_owner"))
+	require.Equal(t, partner.Id, a.stored(t, "ask", item["id"]).GetString("to_person"))
 	listed := omniJSON(t, a.request("GET", "/api/omni/me/requests?box=inbox", target, nil), 200)
 	require.Len(t, listed["items"], 1)
 	require.Equal(t, item["id"], listed["items"].([]any)[0].(map[string]any)["id"])
@@ -399,11 +383,12 @@ func TestPortedUserRequestAppAcceptDeliversToSession(t *testing.T) {
 	require.Equal(t, "accepted", accepted["status"])
 	items := a.take(t, receiver, sessionTwo)
 	require.Equal(t, []any{"request:" + id}, refsOf(items))
-	r := requestRecord(t, a, id)
-	require.False(t, r.GetDateTime("delivered_at").IsZero())
-	require.False(t, r.GetDateTime("acked_at").IsZero())
-	require.Equal(t, sessionTwo, r.GetString("inbox_handled_by_session"))
-	require.Equal(t, "accepted", r.GetString("status"))
+	r := a.stored(t, "ask", id)
+	require.Equal(t, "accepted", r.GetString("state"))
+	receipt := a.receiptOf(t, r)
+	require.NotEmpty(t, receipt["delivered_at"])
+	require.NotEmpty(t, receipt["read_at"])
+	require.Equal(t, sessionTwo, receipt["session"])
 	done := a.tool(t, receiver, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "done", "result": "Finished"})
 	require.Equal(t, sessionTwo, done["handled_by_session"])
 }
@@ -418,7 +403,7 @@ func TestPortedUserRequestsList(t *testing.T) {
 	ids := []string{}
 	for i, to := range []string{sessionTwo, "device:" + device, "actor:pb:" + a.user.Id} {
 		item := omniUserRequestCreate(t, a, source, sessionOne, to, i+1)
-		require.Equal(t, a.user.Id, requestRecord(t, a, item["id"]).GetString("to_owner"))
+		require.Equal(t, a.user.Id, a.stored(t, "ask", item["id"]).GetString("to_person"))
 		ids = append(ids, item["id"].(string))
 	}
 	ids = append(ids, omniUserRequestCreate(t, a, target, sessionTwo, sessionOne, 4)["id"].(string))
@@ -498,10 +483,10 @@ func TestPortedReceiptOnlyWritesOnChange(t *testing.T) {
 	page := a.inbox(t, tokenOne, sessionOne)
 	require.Len(t, pageItems(page), 1)
 	a.receipt(t, tokenOne, sessionOne, page)
-	stamp := requestRecord(t, a, id).GetDateTime("updated").String()
+	stamp := a.stored(t, "ask", id).GetDateTime("updated").String()
 	time.Sleep(1100 * time.Millisecond) // PB stores updated with second precision
 	a.receipt(t, tokenOne, sessionOne, page)
-	require.Equal(t, stamp, requestRecord(t, a, id).GetDateTime("updated").String(), "a repeated receipt rewrote the request")
+	require.Equal(t, stamp, a.stored(t, "ask", id).GetDateTime("updated").String(), "a repeated receipt rewrote the request")
 }
 
 // The event stream outlives the server's write timeout: a message sent
@@ -564,7 +549,7 @@ func TestPortedInboxNoStarvationFromNotifiedRecords(t *testing.T) {
 	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
 	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
 	for i := range 60 {
-		a.seedRequest(t, map[string]any{"request_id": omniUUIDn(500 + i), "status": "done", "notified_status": "done", "updated_at": time.Now().Add(-time.Duration(60-i) * time.Minute)})
+		a.seedAsk(t, 500+i, sessionOne, "done", time.Now().Add(-time.Duration(60-i)*time.Minute))
 	}
 	id := a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Fresh request", "body": "answer me", "request_id": requestIDOne})["id"]
 	a.tool(t, tokenTwo, "reply_request", map[string]any{"session_id": sessionTwo, "id": id, "status": "accepted"})
@@ -585,7 +570,7 @@ func TestPortedQuantityLimits(t *testing.T) {
 	omniHello(t, a, tokenOne, map[string]any{"session_id": sessionOne, "project_id": "mainframe", "harness": "pi", "label": "Requester session here"})
 	omniHello(t, a, tokenTwo, map[string]any{"session_id": sessionTwo, "project_id": "mainframe", "harness": "pi", "label": "Worker session here"})
 	for i := range 100 {
-		a.seedRequest(t, map[string]any{"request_id": omniUUIDn(1000 + i), "status": "sent", "from_session": sessionTwo, "to_value": sessionTwo})
+		a.seedAsk(t, 1000+i, sessionTwo, "open", time.Now().Add(-time.Hour))
 	}
 	require.Equal(t, "rate_limited", a.toolError(t, tokenOne, "delegate_task", map[string]any{"session_id": sessionOne, "to": sessionTwo, "title": "One too many", "body": "no room", "request_id": requestIDOne}))
 	closed, err := a.app.FindFirstRecordByFilter("items", "client_id = {:r}", map[string]any{"r": sessionTwo + ":" + omniUUIDn(1000)})
@@ -594,8 +579,7 @@ func TestPortedQuantityLimits(t *testing.T) {
 	require.NoError(t, a.app.Save(closed))
 	a.delegate(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "title": "Now it fits", "body": "room again", "request_id": requestIDOne})
 	for range 200 {
-		_, err := megamind.SeedLegacyForTest(a.app, "mm_handoffs", map[string]any{"session": sessionOne, "summary": "seeded", "created_at": time.Now().Add(-time.Hour)})
-		require.NoError(t, err)
+		a.seedItem(t, "handoff", time.Now().Add(-time.Hour).UTC().Format("2006-01-02 15:04:05.000Z"), map[string]any{"from_session": sessionOne, "body": "seeded"})
 	}
 	require.Equal(t, "rate_limited", a.toolError(t, tokenOne, "bye", map[string]any{"session_id": sessionOne, "summary": "one handoff too many"}))
 	_, err = a.app.DB().NewQuery("UPDATE items SET created = {:at} WHERE id = (SELECT id FROM items WHERE kind = 'handoff' AND from_session = {:s} LIMIT 1)").

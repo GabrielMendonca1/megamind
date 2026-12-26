@@ -1,10 +1,12 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -43,14 +45,7 @@ func jsonList(list []string) string {
 
 // boardOffered are the sessions a task was offered to.
 func boardOffered(r *core.Record) []string {
-	out := []string{}
-	list, _ := itemData(r)["offers"].([]any)
-	for _, v := range list {
-		if s, ok := v.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out
+	return omniArgStrings(itemData(r), "offers")
 }
 
 // boardOffer offers an open task to the next session, when it is time.
@@ -105,7 +100,7 @@ func boardOffer(tx core.App, r *core.Record, now time.Time) error {
 }
 
 func boardOfferText(r *core.Record) string {
-	who := omniOr(itemDataString(r, "from_name"), "your owner")
+	who := cmp.Or(itemDataString(r, "from_name"), "your owner")
 	if label := itemDataString(r, "from_label"); label != "" {
 		who += " / " + label
 	}
@@ -161,14 +156,9 @@ func boardOffersOff(app core.App) (map[string]bool, error) {
 
 // offKeys are the projects that are off, sorted, without the company.
 func offKeys(off map[string]bool) []string {
-	out := []string{}
-	for key := range off {
-		if key != "" {
-			out = append(out, key)
-		}
-	}
-	slices.Sort(out)
-	return out
+	keys := slices.AppendSeq([]string{}, maps.Keys(off)) // never null in JSON
+	slices.Sort(keys)
+	return slices.DeleteFunc(keys, func(key string) bool { return key == "" })
 }
 
 // PUT /board/offers {"project"?, "enabled"}: an owner of the company turns the
@@ -194,8 +184,8 @@ func boardOffersRoute(e *core.RequestEvent) error {
 			return omniFail("forbidden")
 		}
 		if in.Project != "" {
-			if r, err := tx.FindFirstRecordByFilter("mm_projects", "key = {:k}", dbx.Params{"k": in.Project}); err != nil || !omniRoomVisible(r, user.Id) {
-				return omniV8ProjectMiss(omniScope{app: tx, user: user}, in.Project)
+			if _, f := omniVisibleProject(tx, user, in.Project); f != nil {
+				return f
 			}
 		}
 		if off, err = boardOffersOff(tx); err != nil {
@@ -216,7 +206,7 @@ func boardOffersRoute(e *core.RequestEvent) error {
 		return err
 	})
 	if err != nil {
-		return companyWriteFailure(e, err)
+		return omniDBError(e, err)
 	}
 	projects := slices.DeleteFunc(offKeys(off), func(key string) bool {
 		owner, err := boardPrivateOwner(e.App, key)

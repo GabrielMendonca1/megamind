@@ -43,37 +43,16 @@ func spaceWorkText(max int) func(any) bool {
 	})
 }
 
-var spaceTaskStates = []string{"working", "blocked", "done"}
-
 // spaceWorkTasks accepts up to 10 {title, state} objects and nothing else.
-func spaceWorkTasks(v any) bool {
-	list, ok := v.([]any)
-	if !ok || len(list) > spaceWorkMaxTasks {
-		return false
-	}
-	check := spaceWorkText(spaceWorkTaskRunes)
-	for _, item := range list {
-		task, ok := item.(map[string]any)
-		if !ok || len(task) != 2 {
-			return false
-		}
-		title, ok := task["title"].(string)
-		if !ok || strings.TrimSpace(title) == "" || !check(title) {
-			return false
-		}
-		state, _ := task["state"].(string)
-		if !slices.Contains(spaceTaskStates, state) {
-			return false
-		}
-	}
-	return true
-}
+var spaceWorkTasks = omniList(0, spaceWorkMaxTasks, func(v any) bool {
+	task, _ := v.(map[string]any)
+	title := omniArgString(task, "title")
+	return len(task) == 2 && strings.TrimSpace(title) != "" && spaceWorkText(spaceWorkTaskRunes)(title) && omniEnum("working", "blocked", "done")(task["state"])
+})
 
 func spaceFailure(code, reason string) *omniFailure {
 	f := omniFail(code)
-	if reason != "" {
-		f.Detail = map[string]any{"reason": reason}
-	}
+	f.Detail = map[string]any{"reason": reason}
 	return f
 }
 
@@ -122,7 +101,7 @@ func spaceProjectKey(app core.App, space *core.Record) (string, *omniFailure) {
 	return project.GetString("key"), nil
 }
 
-// spaceLinkHello validates hello/register_agent space_id before anything is
+// spaceLinkHello validates hello space_id before anything is
 // written. agent is nil for a new session. It returns the Space id to store
 // ("" when the hello carries none) and an optional warning.
 func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (string, string, *omniFailure) {
@@ -131,9 +110,7 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 		return "", "", nil
 	}
 	if !spaceSessionsEnabled(s.app) {
-		f := omniFail("invalid_request")
-		f.Field, f.Hint = "space_id", "Remove space_id; Space sessions are not enabled on this hub."
-		return "", "", f
+		return "", "", omniFailField("invalid_request", "space_id", "", "Remove space_id; Space sessions are not enabled on this hub.")
 	}
 	id, f := spaceSessionTarget(s.app, raw.(string))
 	if f != nil {
@@ -209,27 +186,21 @@ func spaceHasWork(agent *core.Record) bool {
 // spaceRevalidate runs on every hello of a linked session: a caller who is no
 // longer a member (or a Space that is gone) loses the published work. The
 // link itself stays fixed; it simply stops being visible.
-func spaceRevalidate(s omniScope, agent *core.Record) bool {
-	id := agent.GetString("space")
-	if id == "" {
-		return true
-	}
-	if _, f := spaceForSession(s, id); f != nil {
-		if spaceHasWork(agent) {
+func spaceRevalidate(s omniScope, agent *core.Record) {
+	if id := agent.GetString("space"); id != "" && spaceHasWork(agent) {
+		if _, f := spaceForSession(s, id); f != nil {
 			agent.Set("work", nil)
 		}
-		return false
 	}
-	return true
 }
 
-func spaceSessionNeeded() *omniFailure {
-	return &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from list_sessions, not the connector or a personal session."}
-}
-
-// An owner grant lets the connector select a real session on another device.
-// Never refresh the target's presence on the connector's behalf.
-func spaceOperatorTarget(s omniScope, sid string) (*core.Record, *omniFailure) {
+// spaceWorkAgent is the session whose work is set: the caller's own. An owner
+// grant lets the connector select a real session on another device; its
+// presence is never refreshed on the connector's behalf.
+func spaceWorkAgent(s omniScope, sid string) (*core.Record, *omniFailure) {
+	if s.device.GetString("source") != "oauth" {
+		return omniSession(s, sid)
+	}
 	if f := omniCan(s, omniOwnerScope, nil); f != nil {
 		return nil, f
 	}
@@ -238,16 +209,9 @@ func spaceOperatorTarget(s omniScope, sid string) (*core.Record, *omniFailure) {
 		return nil, omniFail("forbidden")
 	}
 	if a.GetBool("hidden") || omniImplicit(a) || omniChatIsDesktop(a) || omniSessionStatus(a, time.Now()) == "closed" {
-		return nil, spaceSessionNeeded()
+		return nil, &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from list_sessions, not the connector or a personal session."}
 	}
 	return a, nil
-}
-
-func spaceWorkAgent(s omniScope, sid string) (*core.Record, *omniFailure) {
-	if s.device.GetString("source") == "oauth" {
-		return spaceOperatorTarget(s, sid)
-	}
-	return omniSession(s, sid)
 }
 
 // omniToolSpaceWork replaces the whole goal/task snapshot of the caller's
@@ -256,39 +220,17 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if !spaceSessionsEnabled(s.app) {
 		return nil, omniFail("unknown_tool")
 	}
-	if f := omniSecretScan(args, nil); f != nil {
-		return nil, f
-	}
-	var out any
-	var space *core.Record
-	err := s.app.RunInTransaction(func(tx core.App) error {
-		s.app = tx
-		var f *omniFailure
-		out, space, f = spaceSaveWork(s, args)
-		if f != nil {
-			return f
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, omniCommandError(err)
-	}
-	spaceWorkChanged(s.app, space)
-	return out, nil
-}
-
-func spaceSaveWork(s omniScope, args map[string]any) (any, *core.Record, *omniFailure) {
-	agent, f := spaceWorkAgent(s, omniArgString(args, "session_id"))
+	agent, f := spaceWorkAgent(s, s.session)
 	if f != nil {
-		return nil, nil, f
+		return nil, f
 	}
 	id := agent.GetString("space")
 	if id == "" || agent.GetBool("closed") {
-		return nil, nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Use space_join with its session_id and the space_id first."}
+		return nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Use space_join with its session_id and the space_id first."}
 	}
 	space, f := spaceForSession(s, id)
 	if f != nil {
-		return nil, nil, f
+		return nil, f
 	}
 	work := spaceWork{Goal: strings.TrimSpace(omniArgString(args, "goal")), Tasks: []spaceTask{}}
 	if list, ok := args["tasks"].([]any); ok {
@@ -304,10 +246,10 @@ func spaceSaveWork(s omniScope, args map[string]any) (any, *core.Record, *omniFa
 		agent.Set("work", work)
 	}
 	if err := s.app.Save(agent); err != nil {
-		return nil, nil, omniFail("upstream_unavailable")
+		return nil, omniFail("upstream_unavailable")
 	}
-
-	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, space, nil
+	spaceWorkChanged(s.app, space)
+	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, nil
 }
 
 // spaceSessionItems are the live, visible agent sessions linked to space
