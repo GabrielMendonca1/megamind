@@ -85,6 +85,7 @@ func ensureDaemon(ctx context.Context, layout paths.Layout) (*api.Client, error)
 	engine.Detach(cmd)
 	// No inherited stdio: the client sees only MCP frames and can close its
 	// pipes even while the daemon remains running.
+	// lint:childoutput what it says goes nowhere on purpose: a client may read stderr as an error
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start mm daemon: %w", err)
 	}

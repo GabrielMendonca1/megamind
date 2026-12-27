@@ -484,6 +484,7 @@ func TestPortedReceiptOnlyWritesOnChange(t *testing.T) {
 	require.Len(t, pageItems(page), 1)
 	a.receipt(t, tokenOne, sessionOne, page)
 	stamp := a.stored(t, "ask", id).GetDateTime("updated").String()
+	// lint:testclock past the second the database keeps
 	time.Sleep(1100 * time.Millisecond) // PB stores updated with second precision
 	a.receipt(t, tokenOne, sessionOne, page)
 	require.Equal(t, stamp, a.stored(t, "ask", id).GetDateTime("updated").String(), "a repeated receipt rewrote the request")
@@ -512,6 +513,7 @@ func TestPortedEventStreamClearsWriteDeadline(t *testing.T) {
 	preamble, err := reader.ReadString('\n')
 	require.NoError(t, err)
 	require.Contains(t, preamble, ": connected")
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(600 * time.Millisecond)
 	sent := a.send(t, tokenOne, sessionOne, map[string]any{"to": sessionTwo, "body": "late hint", "request_id": requestIDOne})
 	lines := make(chan string, 4)

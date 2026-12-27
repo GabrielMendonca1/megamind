@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -47,11 +48,14 @@ func restrict(path string) error {
 	}
 	var descriptor syscall.Handle
 	ok, _, callErr := convertSDDL.Call(uintptr(unsafe.Pointer(sddl)), 1, uintptr(unsafe.Pointer(&descriptor)), 0)
+	runtime.KeepAlive(sddl)
+	runtime.KeepAlive(&descriptor)
 	if ok == 0 {
 		return fmt.Errorf("create private DACL: %w", callErr)
 	}
 	defer syscall.LocalFree(descriptor)
 	ok, _, callErr = setFileSecurity.Call(uintptr(unsafe.Pointer(name)), daclSecurityInformation|protectedDACLSecurityInformation, uintptr(descriptor))
+	runtime.KeepAlive(name)
 	if ok == 0 {
 		return fmt.Errorf("protect Megamind directory %q: %w", path, callErr)
 	}
@@ -85,6 +89,7 @@ func TryLock(path string) (*Lock, error) {
 	}
 	var ol syscall.Overlapped
 	r, _, e := procLockFileEx.Call(f.Fd(), lockfileExclusiveLock|lockfileFailImmediately, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
+	runtime.KeepAlive(&ol)
 	if r == 0 {
 		_ = f.Close()
 		if errors.Is(e, errLockViolation) {

@@ -41,6 +41,7 @@ func TestTeamStopEndsTheBackground(t *testing.T) {
 	if _, failed := c.e.TeamsStop(context.Background()); len(failed) > 0 && failed["@fixers"] != "" {
 		t.Fatal(failed)
 	}
+	// lint:testclock the signal reaches the group; a longer wait would only hide a slow stop
 	time.Sleep(200 * time.Millisecond)
 	if syscall.Kill(-left, 0) == nil {
 		t.Error("the background goes on")

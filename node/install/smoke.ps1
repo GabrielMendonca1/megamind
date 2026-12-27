@@ -167,6 +167,7 @@ if ((Invoke-RestMethod -ErrorAction Stop "$base/bootstrap-counts") -cne '1,0') {
     & git -C $repo remote add origin https://github.com/example/smoke.git; if ($LASTEXITCODE){throw 'git remote failed'}
     $loginOut=Join-Path $root 'login.log'
     $login=Start-Process -FilePath $mm -ArgumentList @('login','--no-browser') -RedirectStandardOutput $loginOut -RedirectStandardError (Join-Path $root 'login.err') -PassThru
+    $null=$login.Handle # PowerShell 5.1 has no ExitCode without it
     $auth=Wait-For { Get-Content $loginOut | Where-Object { $_ -match '^https://127\.0\.0\.1:.*/authorize\?' } | Select-Object -First 1 }
     Invoke-RestMethod -Uri ($info.base+'/authorize') -Method Post -Body $auth | Out-Null
     if (!$login.WaitForExit(30000) -or $login.ExitCode -ne 0) {throw 'mm login failed'}

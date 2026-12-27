@@ -215,7 +215,7 @@ func (s *Server) personalReport(w http.ResponseWriter, r *http.Request) {
 		before := personalSnapshotOf(tx, p.ID, device)
 		exec(tx, `DELETE FROM personal_devices WHERE account=? AND seen_at<?`, p.ID, now-personalDeviceAge)
 		if count(tx, `SELECT count(*) FROM personal_devices WHERE account=? AND device<>?`, p.ID, device) >= personalMaxDevices {
-			exec(tx, `DELETE FROM personal_devices WHERE account=? AND device=(SELECT device FROM personal_devices WHERE account=? AND device<>? ORDER BY seen_at LIMIT 1)`, p.ID, p.ID, device)
+			exec(tx, `DELETE FROM personal_devices WHERE account=? AND device=(SELECT device FROM personal_devices WHERE account=? AND device<>? ORDER BY seen_at,device LIMIT 1)`, p.ID, p.ID, device)
 		}
 		exec(tx, `INSERT INTO personal_devices(account,device,label,seen_at) VALUES(?,?,?,?) ON CONFLICT(account,device) DO UPDATE SET label=excluded.label,seen_at=excluded.seen_at`, p.ID, device, in.Label, now)
 		exec(tx, `DELETE FROM personal_sessions WHERE account=? AND device=?`, p.ID, device)
@@ -277,7 +277,7 @@ func (s *Server) personalTake(w http.ResponseWriter, r *http.Request) {
 				must(rs.Scan(&c.ID, &c.Kind, &c.Session, &args))
 				c.Args, c.Device, c.State = json.RawMessage(args), device, "taken"
 				out = append(out, c)
-			}, `SELECT id,kind,session,args FROM personal_commands WHERE account=? AND device=? AND state='queued' ORDER BY created_at LIMIT 8`, p.ID, device)
+			}, `SELECT id,kind,session,args FROM personal_commands WHERE account=? AND device=? AND state='queued' ORDER BY created_at,rowid LIMIT 8`, p.ID, device)
 			for _, c := range out {
 				exec(tx, `UPDATE personal_commands SET state='taken',expires_at=? WHERE id=?`, now+personalRunTTL, c.ID)
 			}

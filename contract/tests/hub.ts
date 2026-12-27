@@ -126,6 +126,10 @@ export class Hub {
     else rmSync(this.dir, { recursive: true, force: true });
   }
 
+  get pid(): number {
+    return this.proc.pid!;
+  }
+
   log(): string {
     return readFileSync(join(this.dir, "hub.log"), "utf8");
   }

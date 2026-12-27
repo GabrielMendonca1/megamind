@@ -213,3 +213,7 @@ var BoardHotSQL = map[string]string{"counts": boardCountsSQL, "taken": boardSwee
 // TeamsSweepForTest is the minute of the teams at now: schedules, approvals and
 // the runs that are missing.
 func TeamsSweepForTest(app core.App, now time.Time) error { return teamsMinute(app, now) }
+
+// OmniCloseUndeliverableForTest and OmniExpireRequestsForTest run one sweep now.
+func OmniCloseUndeliverableForTest(app core.App) { omniCloseUndeliverable(app, time.Now()) }
+func OmniExpireRequestsForTest(app core.App)     { omniExpireRequests(app, time.Now()) }

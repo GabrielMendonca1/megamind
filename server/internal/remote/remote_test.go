@@ -148,6 +148,24 @@ func TestSSHConcurrencyAndRateLimits(t *testing.T) {
 	reject("mac")
 }
 
+// What one person uses up is not taken from the others.
+func TestLimitsAreOfEachPerson(t *testing.T) {
+	limits, now := &limiter{}, time.Now()
+	for i := range maxUserStartsPerMinute {
+		done, ok := limits.acquire("mac", "greedy", now)
+		if !ok {
+			t.Fatalf("refused after %d", i)
+		}
+		done()
+	}
+	if _, ok := limits.acquire("mac", "greedy", now); ok {
+		t.Fatal("no limit")
+	}
+	if _, ok := limits.acquire("mac", "other", now); !ok {
+		t.Fatal("another person has nothing left")
+	}
+}
+
 func TestAuditConservativePreview(t *testing.T) {
 	got := auditCommand("docker compose logs -f --tail=100 /var/log/service.log private-value abc")
 	want := "docker"
@@ -278,6 +296,7 @@ func TestVMLeaseKillsForegroundOnDisconnect(t *testing.T) {
 	if err := input.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// lint:testclock far from both: the fault it looks for takes much longer
 	if err := cmd.Wait(); err == nil || time.Since(start) > 2*time.Second {
 		t.Fatalf("foreground process did not die promptly on EOF: %s, %v", time.Since(start), err)
 	}

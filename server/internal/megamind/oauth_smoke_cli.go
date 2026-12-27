@@ -1,6 +1,8 @@
 package megamind
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -53,8 +55,11 @@ func omniSmokeOAuthToken(tx core.App, ownerEmail string) (string, error) {
 // omniSmokeOAuthRevoke revokes every device of the smoke client.
 func omniSmokeOAuthRevoke(tx core.App) error {
 	client, err := tx.FindFirstRecordByFilter("mm_oauth_clients", "client_id = {:id}", dbx.Params{"id": omniSmokeOAuthClientID})
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	_, err = tx.DB().NewQuery(`UPDATE mm_devices SET revoked_at = {:now} WHERE oauth_client = {:c} AND (revoked_at IS NULL OR revoked_at = '')`).
 		Bind(dbx.Params{"now": time.Now().UTC().Format("2006-01-02 15:04:05.000Z"), "c": client.Id}).Execute()

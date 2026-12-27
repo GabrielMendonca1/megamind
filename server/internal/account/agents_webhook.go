@@ -165,6 +165,7 @@ func (s *Server) verifyEndpoint(ctx context.Context, connection, u, subID string
 	if json.Unmarshal(reply, &echo) != nil || subtle.ConstantTimeCompare([]byte(echo.Challenge), []byte(challenge)) != 1 {
 		return &rpcError{codeCallback, "CallbackEndpointError", map[string]any{"reason": "challenge_failed"}}
 	}
+	// lint:storeerr not remembered, the endpoint is only asked again
 	_, _ = s.db.ExecContext(ctx, `INSERT INTO webhook_verified(connection,url,expires_at) VALUES(?,?,?) ON CONFLICT(connection,url) DO UPDATE SET expires_at=excluded.expires_at`, connection, u, time.Now().Add(webhookVerifiedFor).Unix())
 	return nil
 }
@@ -254,7 +255,9 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		var n int
-		_ = s.readDB.QueryRowContext(ctx, `SELECT count(*) FROM webhook_subs WHERE connection=?`, g.ID).Scan(&n)
+		if err := s.readDB.QueryRowContext(ctx, `SELECT count(*) FROM webhook_subs WHERE connection=?`, g.ID).Scan(&n); err != nil {
+			return nil, &rpcError{-32603, "Internal error", nil}
+		}
 		if n >= webhookEachAgent {
 			return nil, &rpcError{codeExhausted, "ResourceExhausted", map[string]any{"limit": "subscriptions", "max": webhookEachAgent}}
 		}
@@ -402,9 +405,16 @@ func (s *Server) loadWebhook(ctx context.Context, id string) (webhookRow, error)
 	return r, nil
 }
 
+// webhookSave writes what is known of a subscription; a delivery goes on when it fails.
+func (s *Server) webhookSave(id, query string, args ...any) {
+	if _, err := s.db.Exec(query, args...); err != nil {
+		log.Printf("webhook %s: not saved: %v", id, err)
+	}
+}
+
 func (s *Server) webhookFailed(id, category string) {
 	now := time.Now().Unix()
-	_, _ = s.db.Exec(`UPDATE webhook_subs SET last_error=?, failed_since=CASE WHEN failed_since=0 THEN ? ELSE failed_since END,
+	s.webhookSave(id, `UPDATE webhook_subs SET last_error=?, failed_since=CASE WHEN failed_since=0 THEN ? ELSE failed_since END,
    active=CASE WHEN failed_since>0 AND ?-failed_since>=? THEN 0 ELSE active END WHERE id=?`, category, now, now, int64(webhookSuspendAfter.Seconds()), id)
 }
 
@@ -428,7 +438,7 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64) {
 	terminate := func(e *rpcError) {
 		body, _ := json.Marshal(map[string]any{"type": "terminated", "error": e})
 		_, _, _ = s.webhookPost(context.WithoutCancel(ctx), row.url, id, webhookMessageID("terminated_"), row.keys, body)
-		_, _ = s.db.Exec(`DELETE FROM webhook_subs WHERE id=?`, id)
+		s.webhookSave(id, `DELETE FROM webhook_subs WHERE id=?`, id)
 	}
 	if !live {
 		terminate(eventForbidden("a conexão deste agente terminou"))
@@ -452,7 +462,7 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64) {
 	go s.follow(followCtx, g, sub, cur, minAt, pages)
 	check := time.NewTicker(30 * time.Second)
 	defer check.Stop()
-	save := func() { _, _ = s.db.Exec(`UPDATE webhook_subs SET cursor=? WHERE id=?`, cur.encode(), id) }
+	save := func() { s.webhookSave(id, `UPDATE webhook_subs SET cursor=? WHERE id=?`, cur.encode(), id) }
 	for {
 		select {
 		case <-ctx.Done():
@@ -516,7 +526,7 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64) {
 				}
 				cur = next
 				if delivered {
-					_, _ = s.db.Exec(`UPDATE webhook_subs SET last_delivery=?, last_error='', failed_since=0 WHERE id=?`, time.Now().Unix(), id)
+					s.webhookSave(id, `UPDATE webhook_subs SET last_delivery=?, last_error='', failed_since=0 WHERE id=?`, time.Now().Unix(), id)
 				}
 				save()
 			}

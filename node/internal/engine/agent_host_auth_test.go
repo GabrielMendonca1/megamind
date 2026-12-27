@@ -45,6 +45,36 @@ func TestHostCallRejectsImpostor(t *testing.T) {
 	}
 }
 
+// An impostor that knows the protocol, not the key: it may lie in either answer.
+func TestHostCallNeedsBothProofs(t *testing.T) {
+	for _, knows := range []string{"nothing", "the greeting"} { // of a real host, seen by a relay
+		ln, host := listenForHostTest(t)
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(time.Second))
+			enc, dec := json.NewEncoder(conn), json.NewDecoder(conn)
+			var client string
+			_ = dec.Decode(&client)
+			challenge := hostChallenge{Nonce: randomHex(32), Proof: []byte("made up")}
+			if knows == "the greeting" {
+				challenge.Proof = host.proof("host", client, challenge.Nonce, agentIdentity{}, false)
+			}
+			_ = enc.Encode(challenge)
+			var req hostRequest
+			if dec.Decode(&req) == nil {
+				_ = enc.Encode(hostReply{OK: true, Proof: []byte("made up")})
+			}
+		}()
+		if ok, err := host.call(context.Background(), host.Agent); ok || err == nil {
+			t.Errorf("a host that knows %s was believed", knows)
+		}
+	}
+}
+
 type acceptNotification struct {
 	net.Listener
 	accepted chan struct{}

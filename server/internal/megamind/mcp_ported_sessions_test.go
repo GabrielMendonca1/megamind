@@ -183,6 +183,7 @@ func TestPortedHeldCallsOverDeviceCapReturnPending(t *testing.T) {
 		_, w := a.heldCall(t, token, caller, "wait_for", map[string]any{"ids": []any{id}, "timeout_s": 3})
 		t.Cleanup(w)
 	}
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(200 * time.Millisecond)
 	for range 2 {
 		start := time.Now()

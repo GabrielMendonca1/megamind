@@ -45,6 +45,19 @@ func memberCheck(app core.App, user string) *omniFailure {
 	return nil
 }
 
+// membersActive are the users that memberCheck lets in, in one query: for lists.
+func membersActive(app core.App) (map[string]bool, error) {
+	ids := []string{}
+	if err := app.DB().NewQuery("SELECT user FROM mm_members WHERE state = 'active'").Column(&ids); err != nil {
+		return nil, err
+	}
+	active := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		active[id] = true
+	}
+	return active, nil
+}
+
 func memberIsOwner(app core.App, user *core.Record) bool {
 	member, err := memberFind(app, "user", user.Id)
 	return err == nil && member.GetString("state") == "active" && member.GetString("role") == "owner"
@@ -129,6 +142,8 @@ func memberCreateUser(tx core.App, m Member) (*core.Record, error) {
 	user.SetEmail(m.Email)
 	user.SetPassword(security.RandomString(48)) // required by the collection; nothing accepts it
 	user.SetVerified(true)
+	// PocketBase gives one of a million names, and the name is unique.
+	user.Set("username", security.RandomStringWithAlphabet(24, "abcdefghijklmnopqrstuvwxyz234567"))
 	user.Set("name", m.Name)
 	user.Set("role", "user")
 	return user, tx.Save(user)

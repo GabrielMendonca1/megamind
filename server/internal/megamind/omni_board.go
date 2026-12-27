@@ -78,7 +78,7 @@ func omniProjectCaller(s omniScope, a map[string]any) (*core.Record, string, *om
 		project = agent.GetString("project")
 	}
 	if project == "" {
-		return nil, "", omniFailField("invalid_request", "project_id", "project id (see projects)", "Add project_id (this client has no session project).")
+		return nil, "", omniFailField("invalid_request", "project", "project id (see list_projects)", "Add project (this client has no session project).")
 	}
 	_, f = omniVisibleProject(s.app, s.user, project)
 	return agent, project, f

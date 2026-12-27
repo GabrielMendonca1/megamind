@@ -1,8 +1,6 @@
+# Shells do not run a script with CRLF, which autocrlf=true writes on Windows.
+*.sh text eol=lf
 # Setup tests compare golden configs byte for byte, even with autocrlf=true.
 node/internal/setup/testdata/*.json text eol=lf
 node/internal/setup/testdata/*.toml text eol=lf
-# The served installers are byte-pinned (embedded copies, truncation test): LF everywhere.
-node/install/*.sh text eol=lf
 node/release/* text eol=lf
-server/internal/account/mm-install/install.sh text eol=lf
-website/mm-install/install.sh text eol=lf

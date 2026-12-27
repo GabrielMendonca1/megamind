@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"database/sql"
 	"errors"
 	"regexp"
 	"strconv"
@@ -93,8 +94,11 @@ func omniEnsurePrivateRoom(tx core.App, key, email string) error {
 // project a session declares or which follow override it set.
 func omniRoomFollowable(app core.App, room, actor string) (bool, error) {
 	r, err := projectFind(app, room)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return true, nil // not a catalog room: legacy behaviour
+	}
+	if err != nil {
+		return false, err
 	}
 	return omniRoomVisible(r, actor), nil
 }

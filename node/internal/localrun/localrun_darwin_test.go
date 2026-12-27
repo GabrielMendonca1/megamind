@@ -145,6 +145,7 @@ func TestSlotIsExclusive(t *testing.T) {
 		code, _ := runJob(t, dir, options{argv: sh("test -f " + done + " && touch " + marker), wait: 10 * time.Second})
 		second <- code
 	}()
+	// lint:testclock nothing may happen meanwhile
 	time.Sleep(300 * time.Millisecond)
 	if exists(marker) {
 		t.Fatal("contender ran while the slot was held")
@@ -166,6 +167,7 @@ func TestTimeoutKillsProcessGroup(t *testing.T) {
 	if code != 124 || err == nil || err.Error() != "timed out" {
 		t.Fatalf("got %d, %v", code, err)
 	}
+	// lint:testclock its child sleeps 30 s: far from 5
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("timeout took %s", elapsed)
 	}

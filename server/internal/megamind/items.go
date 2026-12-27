@@ -276,11 +276,20 @@ func receiptOf(app core.App, item, person string) (itemReceipt, bool) {
 	return r, err == nil
 }
 
+// logLookup logs a lookup that failed where the caller goes on without it: a
+// miss is no failure.
+func logLookup(app core.App, what string, err error) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		app.Logger().Warn("megamind lookup failed", "of", what, "error", err)
+	}
+}
+
 // receiptsOf lists every receipt of an item.
 func receiptsOf(app core.App, item string) []itemReceipt {
 	var rows []itemReceipt
-	_ = app.DB().NewQuery(`SELECT item, person, session, delivered_at, read_at, lease_until, generation FROM receipts WHERE item = {:item} ORDER BY person`).
+	err := app.DB().NewQuery(`SELECT item, person, session, delivered_at, read_at, lease_until, generation FROM receipts WHERE item = {:item} ORDER BY person`).
 		Bind(dbx.Params{"item": item}).All(&rows)
+	logLookup(app, "receipts", err)
 	return rows
 }
 

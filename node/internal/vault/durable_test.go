@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"megamind/node/internal/paths"
 )
 
 // moody is an OS store that can stop taking writes or answering at all.
@@ -139,5 +141,19 @@ func TestDurableStoreWasReset(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the file stays")
+	}
+}
+
+// The store of the system may refuse a write: Open never gives it bare.
+func TestOpenKeepsWhatTheStoreRefuses(t *testing.T) {
+	t.Setenv("MEGAMIND_VAULT", "")
+	v, err := Open(paths.New(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch inner := v.(*Cached).inner.(type) {
+	case *Durable, *File:
+	default:
+		t.Fatalf("%T can lose a sign-in", inner)
 	}
 }

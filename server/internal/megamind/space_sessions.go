@@ -128,7 +128,9 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 	if f != nil {
 		if agent != nil && agent.GetString("space") == id && spaceHasWork(agent) {
 			// Revoked: the refused hello still withdraws the published work.
-			_, _ = s.app.DB().NewQuery("UPDATE mm_agents SET work = NULL WHERE id = {:id}").Bind(dbx.Params{"id": agent.Id}).Execute()
+			if _, err := s.app.DB().NewQuery("UPDATE mm_agents SET work = NULL WHERE id = {:id}").Bind(dbx.Params{"id": agent.Id}).Execute(); err != nil {
+				return "", "", omniFail("upstream_unavailable")
+			}
 		}
 		return "", "", f
 	}
@@ -226,7 +228,7 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	}
 	id := agent.GetString("space")
 	if id == "" || agent.GetBool("closed") {
-		return nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Use space_join with its session_id and the space_id first."}
+		return nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Its person links it by opening it from the Space."}
 	}
 	space, f := spaceForSession(s, id)
 	if f != nil {

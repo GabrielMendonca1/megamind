@@ -527,6 +527,7 @@ func omniTouchDevice(app core.App, device *core.Record) {
 	// Single-column conditional update: the in-memory record may be stale, so a
 	// concurrent revoke must never be overwritten and the throttle is re-checked
 	// in SQL. Errors are ignored: presence must not fail or log a request.
+	// lint:storeerr presence must not fail a request
 	_, _ = app.DB().NewQuery(`UPDATE mm_devices SET last_used_at = {:now}
 		WHERE id = {:id}
 		  AND (revoked_at = '' OR revoked_at IS NULL)
@@ -576,6 +577,7 @@ func omniRetirePreviousCredential(app core.App, device *core.Record) {
 	if device.GetString("previous_credential_hash") == "" {
 		return
 	}
+	// lint:storeerr the window closes on its own
 	_, _ = app.DB().NewQuery(`UPDATE mm_devices
 		SET previous_credential_hash = '', previous_valid_until = '', rotation_nonce = ''
 		WHERE id = {:id} AND credential_hash = {:hash} AND previous_credential_hash != ''`).

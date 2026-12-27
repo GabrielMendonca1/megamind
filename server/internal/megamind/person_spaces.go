@@ -274,7 +274,7 @@ func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 				members = append(members, s.user.Id)
 			case "leave":
 				if r.GetString("owner") == s.user.Id {
-					return &omniFailure{Code: "conflict", Message: "The owner cannot leave this Space. Keep it or use space_delete to delete it and its conversation."}
+					return &omniFailure{Code: "conflict", Message: "The owner cannot leave this Space. Keep it, or delete it and its conversation."}
 				}
 				if !slices.Contains(members, s.user.Id) {
 					return nil

@@ -180,7 +180,7 @@ func (u *updater) run(ctx context.Context) {
 		}
 		return
 	}
-	remote.MinVersion = u.minVersion
+	remote.OnMinVersion(u.minVersion)
 	go u.loop(ctx)
 }
 

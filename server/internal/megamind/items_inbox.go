@@ -300,7 +300,8 @@ func itemOwnerSpoke(r *core.Record) bool {
 
 func itemOrigin(app core.App, r *core.Record, owner string) string {
 	var origin string
-	_ = app.DB().NewQuery("SELECT " + itemOriginSQL("m", "{:owner}") + " FROM items m WHERE m.id = {:id}").Bind(dbx.Params{"id": r.Id, "owner": owner}).Row(&origin)
+	err := app.DB().NewQuery("SELECT " + itemOriginSQL("m", "{:owner}") + " FROM items m WHERE m.id = {:id}").Bind(dbx.Params{"id": r.Id, "owner": owner}).Row(&origin)
+	logLookup(app, "item origin", err)
 	return origin
 }
 
@@ -539,7 +540,7 @@ func omniHeldForProjects(app core.App, owner string, now time.Time) []map[string
   AND (m.kind = 'ask' AND m.state IN ('open','accepted') OR m.kind = 'message' AND m.reply_to = '' AND m.thread = '')
   AND m.project NOT IN ('', 'unscoped') AND m.created > {:person_hold_cutoff} AND ` + omniOwnerKnowsProjectSQL("m", "{:person_owner}") + `
   AND NOT EXISTS (SELECT 1 FROM mm_agents a WHERE a.owner = {:person_owner} AND ` + omniPersonLive + ` AND a.project = m.project)
- ORDER BY m.created DESC LIMIT 5`).Bind(p).All(&rows)
+ ORDER BY m.created DESC, m.id DESC LIMIT 5`).Bind(p).All(&rows)
 	if err != nil {
 		app.Logger().Warn("omni held notices failed", "error", err)
 		return nil

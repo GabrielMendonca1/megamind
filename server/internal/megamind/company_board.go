@@ -640,7 +640,7 @@ func boardExpire(r *core.Record) {
 
 const (
 	boardSweepSQL   = "SELECT id FROM items WHERE kind = 'ask' AND +place = 'board' AND "
-	boardSweepOrder = " ORDER BY updated LIMIT 500"
+	boardSweepOrder = " ORDER BY updated, id LIMIT 500"
 )
 
 // boardSweep runs every minute: tasks whose taker is gone open again, and open

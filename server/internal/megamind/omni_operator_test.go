@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,6 +82,42 @@ func TestOmniOperatorUploadRejectsSecretsAndDiscardsStage(t *testing.T) {
 		require.NoError(t, a.app.DB().Select("count(*)").From(table).Row(&n))
 		require.Zero(t, n, table)
 	}
+}
+
+// The search for credentials reads a whole file, and a company has one writer:
+// it is over before the upload asks for it, or everybody waits.
+func TestUploadsAreSearchedWithoutTheWriter(t *testing.T) {
+	a := newOmniTestAPI(t)
+	client, approve, _ := operatorConsent(t, a)
+	duet := operatorRedeem(t, a, client, approve(a.token, "attach"))
+	const marker = "synthetic-upload-fixture-secret"
+	t.Setenv("MEGAMIND_SECRET_VALUES", marker)
+	part := func(offset int, chunk string) map[string]any {
+		return map[string]any{"name": "fixture.txt", "mime": "text/plain", "size": len(marker), "sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(marker))), "offset": offset, "chunk_base64": base64.StdEncoding.EncodeToString([]byte(chunk))}
+	}
+	last := part(9, marker[9:])
+	last["upload_id"] = a.tool(t, duet, "attachment_upload", part(0, marker[:9]))["upload_id"]
+	queries := countQueries(t, a)
+	taken, free, ended, refused := make(chan struct{}), make(chan struct{}), make(chan error, 1), make(chan string, 1)
+	go func() {
+		ended <- a.app.RunInTransaction(func(core.App) error { close(taken); <-free; return nil })
+	}()
+	<-taken
+	go func() { refused <- a.toolError(t, duet, "attachment_upload", last) }()
+	read := func() bool { // the parts stored before
+		queries.Lock()
+		defer queries.Unlock()
+		for query := range queries.by {
+			if strings.HasPrefix(query, "SELECT substr(data") {
+				return true
+			}
+		}
+		return false
+	}
+	assert.Eventually(t, read, 20*time.Second, 10*time.Millisecond, "the search waits for the writer")
+	close(free)
+	require.NoError(t, <-ended)
+	require.Equal(t, "secret_detected", <-refused)
 }
 
 func TestOmniOperatorUploadRejectsLongMatchBeforeFinalChunk(t *testing.T) {

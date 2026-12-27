@@ -143,6 +143,7 @@ func TestEventLogRetentionAndWait(t *testing.T) {
 	t.Cleanup(func() { <-hellos })
 	go func() {
 		defer close(hellos)
+		// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 		time.Sleep(300 * time.Millisecond)
 		matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": false})
 		matrixSession(t, a, gabriel, g, "x", map[string]any{"idle": true})

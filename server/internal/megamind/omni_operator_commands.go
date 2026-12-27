@@ -110,9 +110,9 @@ func omniOpenSession(s omniScope, args map[string]any, device, origin, requestID
 		}
 		if project != "" && omniOperatorDesktop(s, device, "", false, now) != nil {
 			f := omniFailReason("project_not_mapped")
-			f.Field = "project_id"
+			f.Field = "project"
 			f.Hint = "Map the project to a folder in the Megamind app (or mm map), or pass cwd."
-			f.Expected = "a project mapped on one of your online desktops (see projects detailed)"
+			f.Expected = "a project mapped on one of your online desktops (see list_projects)"
 			return "", f
 		}
 		return "", omniFailHint("no_desktop_online", "Open the Megamind app (or run mm) on one of your computers, then retry.")
@@ -663,9 +663,10 @@ func omniLinkOpen(s omniScope, id, session string) *omniFailure {
 // Look it up by the existing session_id index; later hellos need no launch env.
 func omniOpenOrigin(app core.App, owner, session string) string {
 	var origin string
-	_ = app.DB().NewQuery(`SELECT COALESCE(NULLIF(origin_session_id, ''), json_extract(args, '$.origin_session_id'), json_extract(args, '$.origin_session')) AS origin
+	err := app.DB().NewQuery(`SELECT COALESCE(NULLIF(origin_session_id, ''), json_extract(args, '$.origin_session_id'), json_extract(args, '$.origin_session')) AS origin
 		FROM mm_device_commands WHERE session_id = {:s} AND kind = 'open' AND actor = {:a} AND origin != ''
 		ORDER BY created, id LIMIT 1`).Bind(dbx.Params{"s": session, "a": owner}).Row(&origin)
+	logLookup(app, "session origin", err)
 	return origin
 }
 

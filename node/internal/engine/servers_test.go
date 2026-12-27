@@ -411,8 +411,7 @@ func TestSecondServerCannotChangeTheFirst(t *testing.T) {
 
 // Personal sessions and the commands for them belong to the home only.
 func TestPersonalSessionsOnlyAtHome(t *testing.T) {
-	defer func(d time.Duration) { personalStartDelay = d }(personalStartDelay)
-	personalStartDelay = 0
+	personalAtOnce(t)
 	ctx := context.Background()
 	h, a, b := twoServers(t)
 	id := mcp.NewUUID()
@@ -437,6 +436,7 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 		return s["lumen"] == "sse" && s["omni"] == "sse"
 	})
 	h.e.personalChanged()
+	// lint:testclock nothing may happen meanwhile
 	time.Sleep(300 * time.Millisecond)
 	if h.e.Status().Home != "" || reported(a) || reported(b) || locked(a, func() bool { return len(a.PersonalQueue) != 1 }) {
 		t.Fatal("mm chose a home by itself")
@@ -454,6 +454,7 @@ func TestPersonalSessionsOnlyAtHome(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	h.e.personalChanged()
+	// lint:testclock nothing may happen meanwhile
 	time.Sleep(300 * time.Millisecond)
 	if reported(b) {
 		t.Fatal("leaving home sent the personal sessions to the other server")

@@ -2,6 +2,8 @@ package megamind
 
 import (
 	"cmp"
+	"database/sql"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -169,7 +171,9 @@ func omniLiveClaims(app core.App, filter string, params dbx.Params, now time.Tim
 		session := r.GetString("assignee")
 		agent, ok := cache[session]
 		if !ok {
-			agent, _ = sessionFind(app, session)
+			if agent, err = sessionFind(app, session); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
 			cache[session] = agent
 		}
 		stale := agent == nil || agent.GetBool("closed") || now.Sub(agent.GetDateTime("last_seen").Time()) > omniClaimStaleAfter
@@ -427,7 +431,9 @@ func omniReleaseClaims(s omniScope, session, task string, now time.Time) int {
 	for _, r := range rs {
 		r.Set("state", stateDone)
 		r.Set("updated", now)
-		_ = s.app.Save(r)
+		if err := s.app.Save(r); err != nil {
+			s.app.Logger().Warn("megamind claim not closed", "item", r.Id, "error", err)
+		}
 	}
 	if len(rs) > 0 {
 		eventsWake(s.app)

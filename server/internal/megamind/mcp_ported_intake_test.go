@@ -26,6 +26,7 @@ func TestPortedIntakeEligibilityAndFencing(t *testing.T) {
 	_, _, receiver := omniChatPartner(t, a, "target@example.com", "target", "Recipient device")
 	require.Contains(t, omniHello(t, a, sender, map[string]any{"session_id": sessionOne, "label": "Sender session", "agent_protocol": "v7"})["features"], "inbox_eligible_only")
 	presence := func(id string, extra map[string]any) {
+		// lint:testclock two rows with their own millisecond
 		time.Sleep(2 * time.Millisecond) // the election ends on last_seen, in milliseconds
 		args := map[string]any{"session_id": id, "label": "Recipient session"}
 		for key, value := range extra {

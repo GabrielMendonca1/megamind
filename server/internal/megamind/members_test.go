@@ -137,6 +137,7 @@ func TestAddDevice(t *testing.T) {
 	require.Equal(t, 401, a.request("POST", "/api/omni/mcp", credential, omniRPCBody("initialize", nil)).Code)
 	_, err = a.app.AddDevice(testAccount, hash, "workstation Megamind")
 	failureCode(t, err, "conflict")
+	// lint:testclock two rows with their own millisecond
 	time.Sleep(2 * time.Millisecond)
 	later := omniSecretTest(t)
 	_, err = a.app.AddDevice(testAccount, omniHashTest(later), "workstation Megamind")

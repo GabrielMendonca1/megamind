@@ -4,6 +4,7 @@ package megamind_test
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,10 +25,11 @@ import (
 )
 
 type omniTestAPI struct {
-	app   *beszelTests.Company
-	mux   http.Handler
-	user  *core.Record
-	token string
+	address string // where the requests come from; empty is one fixed address
+	app     *beszelTests.Company
+	mux     http.Handler
+	user    *core.Record
+	token   string
 }
 
 func newOmniTestAPI(t *testing.T) *omniTestAPI { return newOmniTestAPIWith(t, nil) }
@@ -61,7 +63,7 @@ func (a *omniTestAPI) request(method, path, token string, body any, headers ...s
 		reader = bytes.NewReader(b)
 	}
 	req := httptest.NewRequest(method, "https://mainframe.example"+path, reader)
-	req.RemoteAddr = "192.0.2.10:1234"
+	req.RemoteAddr = cmp.Or(a.address, "192.0.2.10") + ":1234"
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)

@@ -3,6 +3,7 @@ package engine
 import (
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -48,6 +49,7 @@ func onboardVolume(path string) (string, error) {
 	var buf [256]uint16
 	for b := buf[:]; ; {
 		n, _, callErr := finalOnboardPath.Call(f.Fd(), uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), volumeGUID|fileNameOpened)
+		runtime.KeepAlive(b)
 		if n == 0 {
 			return "", callErr
 		}

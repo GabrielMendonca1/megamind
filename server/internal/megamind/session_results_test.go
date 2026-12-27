@@ -549,6 +549,7 @@ func TestSessionTaskWakesWaitFor(t *testing.T) {
 	c := newTaskCase(t)
 	c.open()
 	out, wait := c.heldCall(t, c.here, c.opener, "wait_for", map[string]any{"ids": []any{c.task}, "timeout_s": 20})
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(200 * time.Millisecond)
 	at := time.Now()
 	require.Equal(t, "", c.ends("turn_ended", "Which one?"))
