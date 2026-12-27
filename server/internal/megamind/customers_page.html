@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Clientes · {{.Name}} · Megamind</title>
+<link rel="stylesheet" href="/assets/site.css?v=8">
+<main id="main" class="workspace customers">
+  <header class="mast">
+    <a href="/companies/{{.Slug}}">← {{.Name}}</a>
+    <h1>Clientes</h1>
+    <p>{{.Account}}<br>Só os administradores veem esta página.</p>
+    <ol class="index">
+      {{range .Groups}}<li><a href="#{{.Stage}}">{{.Name}} ({{len .Customers}})</a></li>{{end}}
+      <li><a href="#form">{{if .Edit.Was}}Editar {{.Edit.Was}}{{else}}Novo cliente{{end}}</a></li>
+    </ol>
+  </header>
+  <div class="prose">
+    <dl class="facts">
+      <div><dt>MRR dos ativos</dt><dd><strong>{{reais .MRR}}</strong>{{if .Unknown}} · {{.Unknown}} sem valor definido{{end}}</dd></div>
+      <div><dt>Em proposta</dt><dd>{{reais .Proposed}} por mês</dd></div>
+    </dl>
+    {{range .Groups}}
+    <h2 id="{{.Stage}}">{{.Name}} ({{len .Customers}})</h2>
+    <ul>{{range .Customers}}<li>
+      <div class="member-actions"><strong><a href="?name={{.Name}}#form">{{.Name}}</a></strong><span>{{with .Monthly}}{{reais .}}/mês{{else}}Sem valor{{end}}</span></div>
+      {{if .NextStep}}<div>{{if .NextOn}}{{dia .NextOn}}: {{end}}{{.NextStep}}</div>{{end}}
+      {{if .Projects}}<small>Projetos: {{range $i, $p := .Projects}}{{if $i}}, {{end}}{{$p}}{{end}}</small>{{end}}
+    </li>{{end}}</ul>
+    {{else}}<p>Nenhum cliente ainda.</p>{{end}}
+
+    {{with .Edit}}
+    <h2 id="form">{{if .Was}}Editar {{.Was}}{{else}}Novo cliente{{end}}</h2>
+    {{if $.Error}}<p role="alert">{{$.Error}}</p>{{end}}
+    {{if .Was}}<p><a href="/companies/{{$.Slug}}/customers#form">Adicionar outro cliente</a></p>{{end}}
+    <form method="post" action="/companies/{{$.Slug}}/customers#form">
+      <input type="hidden" name="was" value="{{.Was}}">
+      <input type="hidden" name="updated" value="{{.Updated}}">
+      <label>Nome<input name="name" required maxlength="120" value="{{.Name}}"></label>
+      <label>Etapa<select name="stage" required>
+        <option value="">Escolha</option>
+        {{range .Stages}}<option value="{{.ID}}"{{if .On}} selected{{end}}>{{.Label}}</option>{{end}}
+      </select></label>
+      <label>Valor mensal em reais<input name="monthly" inputmode="numeric" placeholder="Em branco se não definido" value="{{.MonthlyText}}"></label>
+      <label>Data do próximo passo<input type="date" name="next_on" value="{{.NextOn}}"></label>
+      <label class="wide">Próximo passo<input name="next_step" value="{{.NextStep}}"></label>
+      <label class="wide">Observação<textarea name="note" rows="3">
+{{.Note}}</textarea></label>
+      {{if .Choices}}<fieldset><legend>Projetos</legend>
+        {{range .Choices}}<label><input type="checkbox" name="project" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Label}}</label>{{end}}
+      </fieldset>{{end}}
+      <button name="action" value="save">Salvar</button>
+    </form>
+    {{if .Was}}
+    <details><summary>Remover {{.Was}}</summary>
+      <form method="post" action="/companies/{{$.Slug}}/customers#form">
+        <input type="hidden" name="was" value="{{.Was}}">
+        <input type="hidden" name="updated" value="{{.Updated}}">
+        <button name="action" value="remove">Remover de vez</button>
+      </form>
+    </details>
+    {{end}}
+    {{end}}
+  </div>
+</main>
+</html>

@@ -860,6 +860,69 @@
       }
     },
     {
+      "name": "customers",
+      "group": "write",
+      "toolsets": [
+        "write"
+      ],
+      "serves": [
+        "company"
+      ],
+      "feature": "customers",
+      "description": "The company's customers and leads: stage, monthly value in reais, projects and next step, and the MRR of the active ones. Without arguments it lists them; with name it changes the fields you pass, or adds one with a stage.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The customer to change or add"
+          },
+          "stage": {
+            "type": "string",
+            "enum": [
+              "active",
+              "proposal",
+              "meeting",
+              "contact",
+              "stopped"
+            ]
+          },
+          "monthly_brl": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000000,
+            "description": "Whole reais a month; of a lead, the proposed value"
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 50,
+            "description": "All its project ids, replacing the ones it has"
+          },
+          "next_step": {
+            "type": "string"
+          },
+          "next_on": {
+            "type": "string",
+            "description": "Day of the next step, YYYY-MM-DD"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "list_spaces",
       "group": "read",
       "toolsets": [

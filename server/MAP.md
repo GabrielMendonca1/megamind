@@ -17,6 +17,7 @@ um app PocketBase cada). Abaixo, `omni` é um exemplo de slug.
 | Megamind dos agentes (MCP) | `POST /api/omni/mcp` | `mcp_tools.go`, `omni_mcp.go`, `omni_v8*.go` (handlers), `omni_can.go` (permissão única), `omni_board.go`, `omni_claims.go`; catálogo em `contract/mcp-tools.json` |
 | Mensagens, pedidos, recibos | `/api/omni/chat*`, `/send`, `/me/requests*` | `items*.go`, `omni_chat*.go`, tabelas `items`, `receipts`, `events` |
 | Board da empresa: tarefas, notas, threads, ofertas a sessões ociosas | `GET /api/omni/board`, `GET /api/omni/board/{id}`, `PUT /api/omni/board/offers`, `POST /api/omni/send` (JSON, `to: "board"`) | `company_board*.go`; um item com `place` `board`, sem destinatário |
+| Clientes, leads e MRR, só para os donos | `/companies/{slug}/customers`, tool `customers` | `customers.go`, `customers_page.go`; `docs/design/customers.md` |
 | Eventos (SSE) | `/api/omni/events` | `omni_events.go`, `events.go` |
 | Feed do Desktop antigo | `/api/omni/desktop/updates/<canal>/<arquivo>` | `omni_desktop_updates.go` |
 | Telemetria do app | `POST /api/omni/telemetry` (`docs/TELEMETRY.md`) | `omni_telemetry.go` |

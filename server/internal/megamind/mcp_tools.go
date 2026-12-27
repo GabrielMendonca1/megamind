@@ -101,6 +101,7 @@ func init() {
 		"claim_area":       {run: omniToolClaim},
 		"release_area":     {run: omniToolRelease},
 		"post_note":        {run: omniToolNote},
+		"customers":        {run: omniToolCustomers},
 		"list_spaces":      {run: omniToolSpaces, scope: omniOwnerScope},
 		"read_space":       {run: omniToolReadSpace, scope: omniOwnerScope},
 		"set_space_work":   {run: omniToolSpaceWork},
@@ -252,6 +253,9 @@ func omniMCPCallable(s omniScope, def *omniMCPDef) bool {
 	if def.Feature == "attach" && !omniMCPAttach(s) {
 		return false
 	}
+	if def.Feature == "customers" && !customersFor(s) {
+		return false
+	}
 	if scope := omniMCPTools[def.Name].scope; scope != "" && omniCan(s, scope, nil) != nil {
 		return false
 	}
@@ -364,6 +368,7 @@ var omniMCPChecks = map[string]struct {
 	"areas":                {omniValidAreas, "array of 1 to 20 repo-relative paths, globs or path#symbol"},
 	"text":                 {omniAll(omniText(1, 4000), omniStringIs(omniNoNUL)), "text, 1 to 4000 characters"},
 	"note":                 {omniAll(omniText(1, 4000), omniStringIs(omniNoNUL)), "text, 1 to 4000 characters"},
+	"customers.note":       {omniStringIs(omniNoNUL), "text up to 4000 bytes"},
 	"space":                {omniArgSpaceID, "Space id from list_spaces"},
 	"since":                {omniArgChatSince, "message id or RFC3339 time"},
 	"goal":                 {spaceWorkText(spaceWorkGoalRunes), "text up to 280 characters"},

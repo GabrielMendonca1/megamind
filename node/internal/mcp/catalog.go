@@ -32,6 +32,9 @@ type toolDef struct {
 func (d *toolDef) local() bool   { return slices.Contains(d.Serves, "local") }
 func (d *toolDef) company() bool { return slices.Contains(d.Serves, "company") }
 
+// agentOnly: a tool of the personal agents, which mm never offers.
+func (d *toolDef) agentOnly() bool { return d.Feature == "attach" || d.Feature == "customers" }
+
 var catalog = func() []*toolDef {
 	var c struct {
 		Tools []*toolDef `json:"tools"`
@@ -89,8 +92,8 @@ func cloneObject(v object) object {
 func toolView(c caller, companies []string, hubListed map[string]bool) view {
 	v := view{schemas: map[string]object{}, companies: companies, hub: map[string]bool{}}
 	for _, d := range catalog {
-		if d.Feature == "attach" {
-			continue // the personal agents' file upload: mm never offers it
+		if d.agentOnly() {
+			continue
 		}
 		company := d.company() && len(companies) > 0 && hubListed[d.Name]
 		if !d.local() && !company {
@@ -172,8 +175,8 @@ func (v view) instructions() string {
 func CompanyTools() []object {
 	out := []object{}
 	for _, d := range catalog {
-		if !d.company() || d.Feature == "attach" {
-			continue // a device is never offered the personal agents' file upload
+		if !d.company() || d.agentOnly() {
+			continue
 		}
 		schema := cloneObject(d.InputSchema)
 		props, _ := schema["properties"].(map[string]any)

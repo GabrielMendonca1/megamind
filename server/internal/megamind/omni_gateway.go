@@ -484,6 +484,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	registerPersonRoutes(g.Group("/person"))
 	registerCompanyBoard(se.App, g)
 	registerTeams(se.App, g, se.Router)
+	registerCustomers(se.App, se.Router)
 	g.GET("/chat/channels", omniChatChannelsRoute)
 	g.GET("/me/mentions", omniChatMentionsRoute)
 	g.GET("/sessions/{session_id}/history", omniSessionHistoryRoute)

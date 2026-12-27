@@ -144,8 +144,8 @@ describe("transport", () => {
 describe("catalog", () => {
   test("tools/list is the company subset of mcp-tools.json: same names, schemas and annotations", async () => {
     const listed = (await aliceDev.rpc("tools/list", {})).json.result.tools;
-    // A device is never offered the Duet's file upload (feature attach, attach_props).
-    const visible = company.filter((t: any) => t.feature !== "spaces" && t.feature !== "attach");
+    // A device is never offered the tools of the personal agents (features attach and customers).
+    const visible = company.filter((t: any) => !["spaces", "attach", "customers"].includes(t.feature));
     expect(listed.map((t: any) => t.name)).toEqual(visible.map((t: any) => t.name));
     for (const tool of listed) {
       const want = byName(tool.name);
@@ -170,7 +170,7 @@ describe("catalog", () => {
   });
 
   test("unknown arguments and wrong types fail naming the key", async () => {
-    for (const tool of company.filter((t: any) => t.feature !== "spaces" && t.feature !== "attach")) {
+    for (const tool of company.filter((t: any) => !["spaces", "attach", "customers"].includes(t.feature))) {
       const e = await fails(aliceDev, tool.name, { bogus_key: 1 }, A);
       expect(e).toMatchObject({ code: "invalid_request", field: "bogus_key" });
       const s = await fails(aliceDev, tool.name, { session_id: A }, A);
