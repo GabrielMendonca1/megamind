@@ -143,8 +143,18 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 	deadline := time.Now().Add(wait)
 	nextHub := time.Time{}
 	for {
+		// Subscribe before reading. A send or a replacement waiter during
+		// collect closes the current channel and installs a new one.
+		s, err := e.findSession(ctx, id)
+		if err != nil {
+			return Delivery{}, err
+		}
+		e.sessions.mu.Lock()
+		changed := s.changed
+		e.sessions.mu.Unlock()
 		store.mu.Lock()
 		d := store.of(id)
+		poke := d.poke
 		superseded, pushed := waiter && d.waiter != gen, d.hubDue
 		if !superseded {
 			d.hubDue = false
@@ -169,16 +179,6 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 		}
 		// Sleep until a local message arrives, the next hub poll, a newer
 		// waiter or the deadline.
-		s, err := e.findSession(ctx, id)
-		if err != nil {
-			return Delivery{}, err
-		}
-		e.sessions.mu.Lock()
-		changed := s.changed
-		e.sessions.mu.Unlock()
-		store.mu.Lock()
-		poke := d.poke
-		store.mu.Unlock()
 		until := min(time.Until(deadline), time.Until(nextHub))
 		timer := time.NewTimer(max(until, 50*time.Millisecond))
 		select {
