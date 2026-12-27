@@ -119,3 +119,6 @@ A report has three parts, checked by mm: `What changed:`, `Proof:` and `Needs:`.
   makes itself a new session leaves that group and goes on, still in the box.
 - **Systems.** The box needs macOS, or Linux 6.12 or newer with Landlock. Approved
   commands need Git 2.41 or newer. Windows runs no teams.
+- **No local servers on some Linux.** Where user namespaces are off or restricted, as on
+  Ubuntu 24.04, a team without web has no TCP at all, not even to a server it starts
+  itself. Tests that need one fail there.
