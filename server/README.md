@@ -85,6 +85,7 @@ one company.
 | `GITHUB_APP_ID`, `GITHUB_INSTALLATION_ID`, `GITHUB_PRIVATE_KEY_FILE`, `GITHUB_WEBHOOK_SECRET` | A GitHub App of the company's own, without "Conectar GitHub". |
 | `OAUTH_REDIRECT_ALLOWLIST` | Callback addresses of connectors that sign in to one company at `/api/<slug>/mcp`. Default: Claude's. |
 | `SPACE_SESSIONS=1` | Space sessions (`docs/space-sessions.md`). |
+| `OWNERS_READ_SESSIONS=1` | The owners of the company read each other's conversations (`read_session`, view `transcript`), without controlling them. Not hidden sessions, nor those of a project that is private to one person. |
 | `OPS_V1=1` | The page of the company's machines (`docs/PROJECTS-OPS.md`). |
 | `VM_MEMBERS=1` | Every active member may operate those machines. Without it, only the owners of the GitHub organization and the people of `MEGAMIND_VM_OPERATORS_JSON`. |
 | `SSH_HOST`, `SSH_GRANTS`, `SSH_GRANT_SECONDS`, `OWNERS_SYNC_TOKEN`, `OWNERS_SYNC_SNAPSHOT_TTL` | SSH access (`docs/access-grants.md`, MAP.md). |

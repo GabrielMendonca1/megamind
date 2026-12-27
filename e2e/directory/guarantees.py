@@ -28,6 +28,7 @@ Owner (Gabriel), verbatim:
    na própria máquina, isso é perfeito"
 """
 import base64
+import concurrent.futures
 import contextlib
 import hashlib
 import http.client
@@ -203,7 +204,7 @@ def mentions(items, marker):
 
 
 # The flags production runs with. Strict addressing is not a flag: it is the only routing.
-PRODUCTION_FLAGS = {'MEGAMIND_SPACE_SESSIONS': '1'}
+PRODUCTION_FLAGS = {'MEGAMIND_SPACE_SESSIONS': '1', 'MEGAMIND_OWNERS_READ_SESSIONS': '1'}
 
 
 class G(mmh.MM):
@@ -599,9 +600,37 @@ def g5_acting_as_me(h):
         require(err, f'The agent: {name} on Bob\'s session was accepted: {out[:300]}')
     require(not mentions(h.bob.deliveries(bob, 3)[0] + h.bob.deliveries(bob_personal, 0)[0], 'G5'), 'something from Alice\'s agent reached Bob\'s session')
     require(any(x['session_id'] == bob for x in h.bob.local('GET', '/v1/local/sessions')['items']), 'Bob\'s session was closed by Alice\'s agent')
+    if h.server_extra_env:
+        owners_read(h, alice_co, personal, bob)
     for p, sid in ((h.alice, personal), (h.alice, alice_co), (h.bob, bob), (h.bob, bob_personal)):
         p.close(sid)
     return gaps.done(f'own company item label: "{got[0]["label"]}"; personal: "{got_p[0]["label"]}"; refusals on Bob: {touched}')
+
+
+def owners_read(h, company, personal, bob):
+    """An owner's agent reads what another owner's agent said, in the company only; a member does not."""
+    said = 'G5 moved the login to its own file'
+    h.alice.local('PUT', f'/v1/sessions/{company}/transcript', {'turns': [{'role': 'assistant', 'at': '2026-01-02T03:04:05Z', 'text': said}]}, 204)
+    read = {'session': company, 'view': 'transcript'}
+    err, out = h.bob.mcp('read_session', read, bob)
+    require(err and 'not_your_session' in json.dumps(out), f'a member read the owner: {out}')
+    role = lambda to: h.site_api(h.alice.browser, h.alice.token, 'PATCH', f'/companies/{CO}/members/{h.bob.account}', 204, body={'role': to})
+    role('owner')
+    try:
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            answer = pool.submit(h.bob.mcp, 'read_session', read, bob)
+            while not answer.done():
+                h.alice.deliveries(company, 1)  # as Alice's Agent waits; her mm answers
+            err, out = answer.result()
+        require(not err and said in json.dumps(out), f'an owner could not read the other: {out}')
+        err, out = h.bob.mcp('read_session', read | {'session': personal}, bob)
+        require(err and said not in json.dumps(out), f'an owner reached a personal session: {out}')
+        err, out = h.bob.mcp('stop_session', {'session': company}, bob)
+        require(err and 'not_your_session' in json.dumps(out), f'an owner closed the session of the other: {out}')
+    finally:
+        role('creator')
+    err, out = h.bob.mcp('read_session', read, bob)
+    require(err and 'not_your_session' in json.dumps(out), f'read after losing the role: {out}')
 
 
 def g6_one_call_answer(h):

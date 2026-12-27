@@ -333,10 +333,10 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 	session := omniArgString(args, "session_id")
 	device := omniArgString(args, "device")
 	switch name {
-	case "steer_session", "stop_session":
+	case "steer_session", "stop_session", "read_session":
 		r.Set("via_session", s.session)
 		session = omniArgString(args, "session")
-		if a, f := omniV8Target(s, session, true, ""); f == nil {
+		if a, f := omniV8Target(s, session, true, map[string]string{"read_session": "read"}[name]); f == nil {
 			session = a.GetString("session_id")
 		}
 	case "send_message":
