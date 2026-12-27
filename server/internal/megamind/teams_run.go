@@ -279,6 +279,7 @@ const teamRules = `How a session of a team works
 
 const reviewRules = `You review work another model did. Take it as wrong until you have seen it hold. The folder you are in is a fresh copy at the commit of the report; nothing you change is kept.
 Check: it does what the task asked, all of it; the proof holds when you run it yourself; no test, check or limit became weaker to get there; nothing in the report is untrue or left out; someone who did not follow the work understands the report.
+You see the project and the thread, not the session that did the work, its home folder or what it did elsewhere. Refuse for what you found wrong. What you had no way to check is no reason to refuse: say in your result what it is, so that the reader knows nobody checked it.
 Finish with reply_request, id %s. status done: it holds, and the result says in two or three sentences what you ran and saw. status failed: it does not hold, and the result lists what is wrong and how you know.`
 
 // teamPrompt fits what grows with the work (the task, the report and the thread)
