@@ -64,8 +64,8 @@ sessions linked exactly to the Space whose owner is still a member. `goal` and
 - `GET /person/spaces/{id}`: members (never non-members) also get
   `sessions` in the format above.
 - `GET /person/spaces` and `/spaces/{id}`: `members[].agents` lists only the
-  sessions linked exactly to that Space; session `note` is blank for viewers
-  who are not members.
+  sessions linked exactly to that Space; session `note` is blank for everyone
+  but the session's own person.
 - `Megamind-Person-Features` includes `space_sessions_v1`.
 - Person streams (`GET /events` of the Desktop) get the hint
   `{kind: "space_work_updated", id: <space_id>}` for members when work changes.

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/henrygd/beszel/internal/redact"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -431,7 +432,7 @@ func teamSoFar(app core.App, task *core.Record) (soFar string, said []string, er
 			what = "@" + teamOf(c)
 		}
 		text := fmt.Sprintf("You asked %s: %q (id %s). It is %s.", what, boardTitle(c), c.Id, teamState(c))
-		if result := c.GetString("result"); result != "" {
+		if result := itemResult(c); result != "" {
 			if r := []rune(result); len(r) > 3000 { // a command says how it ended last
 				result = string(r[:1000]) + "\n[...]\n" + string(r[len(r)-2000:])
 			}
@@ -548,7 +549,7 @@ func teamRunReport(tx core.App, r *core.Record, in teamRunIn, now time.Time) *om
 		state = in.Status
 	}
 	r.Set("state", state)
-	r.Set("result", in.Text)
+	r.Set("result", redact.Text(in.Text))
 	r.Set("updated", now)
 	itemSetData(r, "ended_by", in.EndedBy, "commit", in.Commit, "branch", in.Branch, "changed", in.Changed)
 	if err := tx.Save(r); err != nil {
@@ -581,7 +582,7 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 	if err != nil || t == nil {
 		return err
 	}
-	by, text, session := itemDataString(r, "ended_by"), cmp.Or(r.GetString("result"), itemDataString(r, "reason")), r.GetString("to_session")
+	by, text, session := itemDataString(r, "ended_by"), cmp.Or(itemResult(r), itemDataString(r, "reason")), r.GetString("to_session")
 	reported := by == endedReported
 	if commit := itemDataString(r, "commit"); commit != "" && kind == runWork {
 		itemSetData(task, "commit", commit, "branch", itemDataString(r, "branch"))

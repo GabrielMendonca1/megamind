@@ -752,7 +752,7 @@ func (v *boardView) post(r *core.Record, replies int) map[string]any {
 	if itemDataString(r, "taken_by") != "" {
 		out["taken_by"] = v.taker(r)
 	}
-	if result := r.GetString("result"); result != "" {
+	if result := itemResult(r); result != "" {
 		out["result"] = result
 	}
 	if by := itemDataString(r, "ended_by"); by != "" {

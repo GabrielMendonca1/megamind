@@ -390,7 +390,7 @@ func askSave(app core.App, r *core.Record, ttl time.Duration) *omniFailure {
 
 // omniRequestItem is the wire of an ask (request) for a viewer.
 func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any {
-	result := r.GetString("result")
+	result := itemResult(r)
 	kind, value := itemAddress(r)
 	item := omniWithSender(map[string]any{
 		"id": r.Id, "request_id": itemRequestID(r), "title": r.GetString("title"), "body": r.GetString("body"),

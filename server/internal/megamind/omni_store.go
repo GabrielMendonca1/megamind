@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/henrygd/beszel/internal/redact"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -264,18 +265,33 @@ func omniAgentStatus(r *core.Record, now time.Time) string {
 	return "recent"
 }
 
-func omniAgentItem(r *core.Record, now time.Time) map[string]any {
+// ownerText is a field of a session that only its own person may read: the
+// note, the folder, the preview of the last prompt. For anyone else it is
+// empty. Every projection of a session reads these fields through it.
+func ownerText(r *core.Record, viewer, field string) string {
+	if viewer == "" || r.GetString("owner") != viewer {
+		return ""
+	}
+	return r.GetString(field)
+}
+
+// omniAgentItem is a session as viewer sees it.
+func omniAgentItem(r *core.Record, now time.Time, viewer string) map[string]any {
+	var promptAt any
+	if viewer != "" && r.GetString("owner") == viewer {
+		promptAt = omniNullableStamp(r.GetDateTime("last_prompt_at").Time())
+	}
 	return map[string]any{
 		"session_id": r.GetString("session_id"), "project_id": r.GetString("project"),
-		"harness": r.GetString("harness"), "label": r.GetString("label"), "note": r.GetString("note"),
+		"harness": r.GetString("harness"), "label": r.GetString("label"), "note": ownerText(r, viewer, "note"),
 		"branch": r.GetString("branch"), "paths": omniStringList(r, "paths"),
 		"owner_id": r.GetString("owner"), "owner_name": r.GetString("owner_name"),
 		"device_id": r.GetString("device"), "device_label": r.GetString("device_label"),
 		"registered_at": omniStamp(r.GetDateTime("registered_at").Time()),
 		"last_seen":     omniStamp(r.GetDateTime("last_seen").Time()),
 		"idle":          r.GetBool("idle"), "status": omniAgentStatus(r, now),
-		"cwd": r.GetString("cwd"), "status_since": omniStatusSince(r),
-		"last_prompt": r.GetString("last_prompt"), "last_prompt_at": omniNullableStamp(r.GetDateTime("last_prompt_at").Time()),
+		"cwd": ownerText(r, viewer, "cwd"), "status_since": omniStatusSince(r),
+		"last_prompt": redact.Text(ownerText(r, viewer, "last_prompt")), "last_prompt_at": promptAt,
 	}
 }
 
@@ -435,7 +451,7 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 	// A heartbeat that does not mention the prompt keeps the stored preview; an
 	// explicit empty string clears it. The value is never logged.
 	if _, ok := args["last_prompt"]; ok {
-		prompt := omniTruncateRunes(strings.TrimSpace(omniArgString(args, "last_prompt")), omniLastPromptRunes)
+		prompt := omniTruncateRunes(redact.Text(strings.TrimSpace(omniArgString(args, "last_prompt"))), omniLastPromptRunes)
 		agent.Set("last_prompt", prompt)
 		if prompt == "" {
 			agent.Set("last_prompt_at", "")
@@ -536,7 +552,7 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 			})
 		}
 	}
-	item := omniAgentItem(agent, now)
+	item := omniAgentItem(agent, now, s.user.Id)
 	if agent.GetString("agent_protocol") == "v7" {
 		item["agent_protocol"] = "v7"
 		if repo := agent.GetString("repo_key"); repo != "" {

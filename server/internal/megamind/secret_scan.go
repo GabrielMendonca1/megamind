@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/henrygd/beszel/internal/redact"
 )
 
 // No matched value is returned or logged. Match common credentials even when
@@ -19,19 +21,24 @@ var omniCredential = regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|
 
 func omniSecretText(text string) bool {
 	for range 2 {
-		if omniCredential.MatchString(text) {
+		if omniCredential.MatchString(text) || omniDeploymentSecret(text) {
 			return true
-		}
-		for value := range strings.SplitSeq(os.Getenv("MEGAMIND_SECRET_VALUES"), "\n") {
-			if value != "" && strings.Contains(text, value) {
-				return true
-			}
 		}
 		decoded, err := url.PathUnescape(text)
 		if err != nil || decoded == text {
 			break
 		}
 		text = decoded
+	}
+	return false
+}
+
+// omniDeploymentSecret: text has a value of MEGAMIND_SECRET_VALUES.
+func omniDeploymentSecret(text string) bool {
+	for value := range strings.SplitSeq(os.Getenv("MEGAMIND_SECRET_VALUES"), "\n") {
+		if value != "" && strings.Contains(text, value) {
+			return true
+		}
 	}
 	return false
 }
@@ -136,13 +143,17 @@ func omniInspectablePNG(data []byte) bool {
 	return false
 }
 
-// Transcript output stays readable, but unsafe strings and keys are removed
-// before any command result is persisted or returned to its OAuth caller.
+// Transcript output stays readable, but credentials are removed before any
+// command result is persisted, and again before a stored one is returned: an
+// older client removes less, and so did an older server.
 func omniRedactTranscript(v any) any {
 	switch x := v.(type) {
 	case string:
-		if omniSecretText(x) {
-			return "[REDACTED]"
+		if omniDeploymentSecret(x) {
+			return redact.Mark // looked for before anything is cut out of it
+		}
+		if x = redact.Text(x); omniSecretText(x) {
+			return redact.Mark
 		}
 		return x
 	case []any:

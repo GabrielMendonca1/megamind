@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"megamind/node/internal/labels"
 	"net/url"
 	"os"
 	"regexp"
@@ -13,6 +12,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"megamind/node/internal/labels"
+	"megamind/node/internal/redact"
 )
 
 // Mirrors the hub's conservative textual detector (server and node are separate
@@ -411,7 +413,7 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 	if e.sessions.all[id] != s {
 		return ErrSessionNotFound
 	}
-	s.transcript = append(make([]TranscriptTurn, 0, len(turns)), turns...)
+	s.transcript = cleanTurns(turns)
 	s.textSince = true
 	e.noteTranscriptLocked(s)
 	if s.settling {
@@ -512,5 +514,5 @@ func (e *Engine) CompleteLocalTranscript(id, text string) {
 		e.finishTranscriptLocked(req, transcriptResult{err: ErrTargetBusy})
 		return
 	}
-	e.finishTranscriptLocked(req, transcriptResult{text: clipChars(text, req.limit)})
+	e.finishTranscriptLocked(req, transcriptResult{text: clipChars(redact.Text(text), req.limit)})
 }

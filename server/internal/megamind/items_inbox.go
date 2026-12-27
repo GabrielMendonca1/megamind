@@ -365,7 +365,7 @@ func inboxAnswer(app core.App, ask, answer *core.Record, session, owner string) 
 		}
 		from = omniFrom(kind, handle, itemDataString(ask, "handled_by_name"), "")
 	}
-	item := map[string]any{"id": ask.Id, "kind": "reply", "from": from, "to": session, "body": ask.GetString("result"),
+	item := map[string]any{"id": ask.Id, "kind": "reply", "from": from, "to": session, "body": itemResult(ask),
 		"created_at": omniStamp(answer.GetDateTime("created").Time()),
 		"ask":        map[string]any{"title": ask.GetString("title"), "status": askWireState(ask.GetString("state"))},
 		"reply_ref":  "request:" + ask.Id, "expires_at": omniStamp(ask.GetDateTime("expires_at").Time())}

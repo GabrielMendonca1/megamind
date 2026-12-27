@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/henrygd/beszel/internal/redact"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -54,7 +55,7 @@ func omniV8SessionItem(app core.App, r *core.Record, now time.Time, mine, detail
 		if origin := omniOpenOrigin(app, r.GetString("owner"), r.GetString("session_id")); origin != "" {
 			item["origin_session_id"] = origin
 		}
-		if p := r.GetString("last_prompt"); p != "" {
+		if p := redact.Text(r.GetString("last_prompt")); p != "" {
 			item["last_prompt"] = omniV8Trunc(p, 120)
 		}
 	}
@@ -208,7 +209,7 @@ func omniV8StatusMe(s omniScope) (map[string]any, *omniFailure) {
 			continue
 		}
 		item := map[string]any{"id": r.Id, "to": omniV8RequestTo(s.app, r), "title": r.GetString("title"), "state": askWireState(r.GetString("state"))}
-		if res := r.GetString("result"); res != "" {
+		if res := itemResult(r); res != "" {
 			item["result"] = omniV8Trunc(res, 200)
 		}
 		sessionTaskEnd(item, r)
@@ -555,7 +556,7 @@ func omniFollowDelegate(s omniScope, a map[string]any, payload any) any {
 
 func omniV8RequestState(app core.App, r *core.Record, viewer string) map[string]any {
 	out := map[string]any{"id": r.Id, "state": askWireState(r.GetString("state")), "to": omniV8RequestTo(app, r), "title": r.GetString("title")}
-	if res := r.GetString("result"); res != "" {
+	if res := itemResult(r); res != "" {
 		out["result"] = res
 	}
 	if by := omniVisibleRequestSession(app, r.GetString("assignee"), viewer); by != "" {
@@ -1070,7 +1071,7 @@ func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 		{"tasks", omniItems, "created", []string{"title", "body", "result"},
 			"kind = 'ask' AND CASE WHEN place = 'board' THEN " + boardSeesSQL("project", "u") + " ELSE from_person = {:u} OR to_person = {:u} END",
 			func(r *core.Record) (string, string, string) {
-				return "task", r.GetString("title") + " — " + r.GetString("body") + " " + r.GetString("result"), itemDataString(r, "from_name")
+				return "task", r.GetString("title") + " — " + r.GetString("body") + " " + itemResult(r), itemDataString(r, "from_name")
 			}},
 		{"handoffs", omniItems, "created", []string{"body", "json_extract(data, '$.branch')"},
 			"kind = 'handoff' AND " + boardSeesSQL("project", "u"),
@@ -1086,10 +1087,11 @@ func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 				}
 				return "board:" + itemDataString(r, "note"), text, itemDataString(r, "from_name")
 			}},
-		{"sessions", "mm_agents", "last_seen", []string{"label", "note", "branch"},
+		// A session's note is searched and shown only for its own person.
+		{"sessions", "mm_agents", "last_seen", []string{"label", "CASE WHEN owner = {:u} THEN note ELSE '' END", "branch"},
 			"harness != 'mcp' AND (hidden = FALSE OR owner = {:u})",
 			func(r *core.Record) (string, string, string) {
-				return "session", r.GetString("label") + " " + r.GetString("note"), r.GetString("owner_name")
+				return "session", strings.TrimSpace(r.GetString("label") + " " + ownerText(r, me, "note")), r.GetString("owner_name")
 			}},
 	}
 	hits := []map[string]any{}

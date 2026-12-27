@@ -349,7 +349,7 @@ func pageTeamTasks(app core.App, name, user string) ([]pageTeamTask, error) {
 	}
 	var tasks []pageTeamTask
 	for _, r := range slices.Backward(rows) {
-		task := pageTeamTask{Title: boardTitle(r), State: teamState(r), Result: r.GetString("result")}
+		task := pageTeamTask{Title: boardTitle(r), State: teamState(r), Result: itemResult(r)}
 		if r.GetString("from_person") == user && !itemTerminal(r.GetString("state")) {
 			task.Cancel = r.Id
 		}

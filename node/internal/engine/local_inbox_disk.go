@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"megamind/node/internal/fsx"
+	"megamind/node/internal/redact"
 )
 
 type storedLocalInbox struct {
@@ -131,6 +132,9 @@ func (e *Engine) loadLocalInbox(s *localSessionState, lookupErr error) error {
 			return fmt.Errorf("invalid local inbox item")
 		}
 		item.Message.seq = item.Seq
+		if answer := item.Message.Result; answer != nil { // written by an older mm
+			item.Message.Body, answer.Text = redact.Text(item.Message.Body), redact.Text(answer.Text)
+		}
 		s.inbox = append(s.inbox, item.Message)
 		previous = item.Seq
 	}

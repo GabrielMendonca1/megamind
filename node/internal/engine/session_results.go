@@ -17,6 +17,7 @@ import (
 
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/labels"
+	"megamind/node/internal/redact"
 	"megamind/node/internal/remote"
 )
 
@@ -164,6 +165,7 @@ func (e *Engine) loadStartedTasks() {
 		if t.Child != "" && !t.final() && t.Gone == "" {
 			t.Gone, t.GoneAt = endedClosed, e.opt.Now().Add(taskRestartGrace-taskGoneGrace)
 		}
+		t.Text = resultText(t.Text) // written by an older mm
 		e.sessions.started[t.ID] = t
 	}
 }
@@ -323,6 +325,7 @@ func resultText(text string) string {
 	if localSecret(text) {
 		return resultWithheld
 	}
+	text = redact.Text(text)
 	if len(text) <= maxResultBytes {
 		return text
 	}

@@ -125,8 +125,6 @@ func spaceView(s omniScope, id, inProject string) (map[string]any, *omniFailure)
 		spaceBranch := r.GetString("branch")
 		ownerID := r.GetString("owner")
 		members := []map[string]any{}
-		// With Space sessions on, a session note is shown only to members.
-		hideNote := exact && !spaceMember(r, s.user.Id)
 		for _, u := range r.GetStringSlice("members") {
 			sessions := []map[string]any{}
 			match := ownerProject{u, key}
@@ -139,16 +137,12 @@ func spaceView(s omniScope, id, inProject string) (map[string]any, *omniFailure)
 					continue
 				}
 				state := omniSessionStatus(a, now)
-				note := a.GetString("note")
-				if hideNote {
-					note = ""
-				}
 				sessions = append(sessions, map[string]any{
 					"session_id": a.GetString("session_id"),
 					"project":    key,
 					"branch":     branch,
 					"label":      a.GetString("label"),
-					"note":       note,
+					"note":       ownerText(a, s.user.Id, "note"),
 					"state":      state,
 					"busy":       state == "working",
 					"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),

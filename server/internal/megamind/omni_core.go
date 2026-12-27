@@ -114,8 +114,8 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 			sessions = append(sessions, map[string]any{
 				"session_id": agent.GetString("session_id"), "label": agent.GetString("label"),
 				"project_id": agent.GetString("project"), "harness": agent.GetString("harness"),
-				"note": agent.GetString("note"), "branch": agent.GetString("branch"),
-				"cwd": agent.GetString("cwd"), "status_since": omniStatusSince(agent),
+				"note": ownerText(agent, s.user.Id, "note"), "branch": agent.GetString("branch"),
+				"cwd": ownerText(agent, s.user.Id, "cwd"), "status_since": omniStatusSince(agent),
 				"status":        omniSessionStatus(agent, now),
 				"last_seen":     omniStamp(agent.GetDateTime("last_seen").Time()),
 				"last_input_at": omniNullableStamp(agent.GetDateTime("last_input_at").Time()),

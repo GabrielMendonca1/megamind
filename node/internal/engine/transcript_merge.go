@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"megamind/node/internal/redact"
 )
 
 // Both ends of a conversation. A client's transcript snapshot holds the
@@ -41,12 +43,22 @@ func (e *Engine) noteReceived(id string, items []DeliveryItem) {
 			// fragment of the delivery label at the start of the snapshot.
 			turn.Text = personalTurnText(turn)
 		}
-		turn.Text = clipChars(turn.Text, maxTurnRunes)
+		turn.Text = clipChars(redact.Text(turn.Text), maxTurnRunes)
 		s.received = append(s.received, receivedTurn{item.Key, turn})
 	}
 	if extra := len(s.received) - maxReceivedTurns; extra > 0 {
 		s.received = slices.Delete(s.received, 0, extra)
 	}
+}
+
+// cleanTurns are the turns without credentials: older clients leave some in.
+func cleanTurns(turns []TranscriptTurn) []TranscriptTurn {
+	out := make([]TranscriptTurn, len(turns))
+	for i, t := range turns {
+		t.Text = redact.Text(t.Text)
+		out[i] = t
+	}
+	return out
 }
 
 // sessionTurnsLocked is the session's transcript with the deliveries the

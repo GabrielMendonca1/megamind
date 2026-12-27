@@ -184,6 +184,9 @@ func omniCommandJSON(r *core.Record, field string) map[string]any {
 	if out == nil {
 		return map[string]any{}
 	}
+	if transcript, ok := out["transcript"]; ok {
+		out["transcript"] = omniRedactTranscript(transcript)
+	}
 	return out
 }
 

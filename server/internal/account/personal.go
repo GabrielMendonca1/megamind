@@ -1,6 +1,7 @@
 package account
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/henrygd/beszel/internal/redact"
 )
 
 // Personal area: the sessions of an account's computers that belong to no
@@ -202,6 +205,7 @@ func (s *Server) personalReport(w http.ResponseWriter, r *http.Request) {
 			!plainField(v.Label, 80) || !plainField(v.Cwd, 1024) || !plainField(v.Branch, 200) || !plainField(v.Note, 280) {
 			fail(400, "invalid_request", "Invalid personal session")
 		}
+		v.Note = redact.Text(v.Note)
 	}
 	now := s.unix()
 	changed := false
@@ -305,6 +309,7 @@ func (s *Server) personalResult(w http.ResponseWriter, r *http.Request) {
 	if len(in.Result) == 0 {
 		in.Result = json.RawMessage("null")
 	}
+	in.Result = cleanJSON(in.Result)
 	now := s.unix()
 	s.writeRequest(r.Context(), func(tx *sql.Tx) {
 		if exec(tx, `UPDATE personal_commands SET state=?,result=?,error=?,done_at=? WHERE id=? AND account=? AND state='taken'`, state, string(in.Result), in.Error, now, id, p.ID) != 1 {
@@ -313,6 +318,36 @@ func (s *Server) personalResult(w http.ResponseWriter, r *http.Request) {
 	})
 	bus.wake(commandKey(id))
 	w.WriteHeader(204)
+}
+
+// cleanJSON removes credentials from every text of a command's result: a read
+// of a session goes to agents outside this computer.
+func cleanJSON(raw json.RawMessage) json.RawMessage {
+	var value any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&value); err != nil {
+		return raw // decode accepted it as JSON; a row from before is shown as it was refused
+	}
+	var clean func(v any) any
+	clean = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			return redact.Text(v)
+		case []any:
+			for i := range v {
+				v[i] = clean(v[i])
+			}
+		case map[string]any:
+			for k := range v {
+				v[k] = clean(v[k])
+			}
+		}
+		return v
+	}
+	out, err := json.Marshal(clean(value))
+	must(err)
+	return out
 }
 
 func (s *Server) personalSnapshot(q queryer, account string) ([]personalDevice, []personalSession) {
@@ -330,7 +365,7 @@ func (s *Server) personalSnapshot(q queryer, account string) ([]personalDevice, 
 		var v personalSession
 		var seen int64
 		must(rs.Scan(&v.Device, &v.ID, &v.Harness, &v.Label, &v.Cwd, &v.Branch, &v.State, &v.Busy, &v.Note, &v.Origin, &seen))
-		v.LastSeen = date(seen)
+		v.Note, v.LastSeen = redact.Text(v.Note), date(seen)
 		if now-seen > personalOnline {
 			v.State = "unknown" // the computer stopped reporting
 		}
@@ -452,6 +487,9 @@ func (s *Server) personalWait(ctx context.Context, account, id string, wait time
 	c, found := load()
 	if !found {
 		notFound()
+	}
+	if c.Result != nil {
+		c.Result = cleanJSON(c.Result) // once: a result may have a megabyte
 	}
 	return c
 }

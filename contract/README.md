@@ -8,6 +8,7 @@ diretório temporário, sem mocks.
 | --- | --- |
 | Versão do contrato | `8.0.0` (`manifest.json`) |
 | Catálogo de tools | `mcp-tools.json`: nomes, descrições, schemas planos e estritos, anotações, quem serve cada tool (`local`, `company`), toolsets e a flag de Spaces |
+| Credentials in session text | `session-text.json`: made-up texts that mm and the server must each clean (`internal/redact`, the same file in both modules), and what cannot be recognised (`lost`) |
 | Cópias do catálogo | `node/internal/mcp/catalog.json` e `server/internal/megamind/mcp_catalog.json`, gravadas por `sync.sh`; os testes de cada módulo falham se a cópia diferir |
 | Protocolo MCP | JSON-RPC por `POST /api/<tenant>/mcp`, sem estado; a sessão do chamador vai em `_meta["megamind/session_id"]` |
 | Nomes antigos | só em `tools/call`, pela tabela de aliases do hub; contagem em `/api/<slug>/health` (`mcp_aliases`) |

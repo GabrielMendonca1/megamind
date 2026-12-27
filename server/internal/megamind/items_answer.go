@@ -184,7 +184,7 @@ func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.T
 	answer.Set("reply_to", ask.Id)
 	answer.Set("thread", ask.Id)
 	answer.Set("project", ask.GetString("project"))
-	answer.Set("body", ask.GetString("result"))
+	answer.Set("body", itemResult(ask))
 	answer.Set("expires_at", now.Add(omniUpdateRehomeWindow))
 	itemSetData(answer, "update", ask.GetString("state"))
 	for _, k := range []string{"ended_by", "interrupted", "excerpt", "reason"} {

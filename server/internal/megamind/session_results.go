@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/henrygd/beszel/internal/redact"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -46,6 +47,15 @@ const sessionTaskPrefix = "open:"
 
 func isSessionTask(r *core.Record) bool {
 	return r.GetString("kind") == itemAsk && strings.HasPrefix(r.GetString("client_id"), sessionTaskPrefix)
+}
+
+// itemResult is the result of an ask as others read it. What a session said is
+// session text, and may have been stored before the server removed credentials.
+func itemResult(r *core.Record) string {
+	if isSessionTask(r) {
+		return redact.Text(r.GetString("result"))
+	}
+	return r.GetString("result")
 }
 
 // sessionTaskOf is the task of an open command, or nil.
@@ -198,6 +208,7 @@ func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end s
 	if f := omniSecretScan(result, nil); f != nil {
 		return f
 	}
+	result = redact.Text(result) // a session's last message, not a text somebody reviewed
 	if ended == "" && before == "" {
 		return nil // nothing to tell
 	}

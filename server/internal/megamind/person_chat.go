@@ -67,7 +67,7 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 				"project":    a.GetString("project"),
 				"branch":     a.GetString("branch"),
 				"label":      a.GetString("label"),
-				"note":       a.GetString("note"),
+				"note":       ownerText(a, s.user.Id, "note"),
 				"state":      state,
 				"busy":       state == "working",
 				"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),
@@ -178,7 +178,7 @@ func personConversation(s omniScope, with, since string) (map[string]any, *omniF
 				item["author_kind"] = "human"
 			}
 			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": askWireState(r.GetString("state")),
-				"project_id": r.GetString("project"), "result": r.GetString("result")}
+				"project_id": r.GetString("project"), "result": itemResult(r)}
 			if spaceID := itemDataString(r, "space_id"); spaceID != "" {
 				ask["space_id"] = spaceID
 			}
