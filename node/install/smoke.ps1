@@ -42,7 +42,7 @@ try {
     $wrongVersion = '0.0.2-ci'
     $wrongDir = Join-Path $env:MM_RELEASES_OUT $wrongVersion
     New-Item -ItemType Directory -Path $wrongDir | Out-Null
-    foreach ($artifact in @('SHA256SUMS','SHA256SUMS.sig','mm-darwin-arm64','mm-darwin-amd64','mm-windows-amd64.exe','mm-windows-arm64.exe')) {
+    foreach ($artifact in @('SHA256SUMS','SHA256SUMS.sig','mm-darwin-arm64','mm-darwin-amd64','mm-linux-arm64','mm-linux-amd64','mm-windows-amd64.exe','mm-windows-arm64.exe')) {
         Copy-Item -LiteralPath (Join-Path $env:MM_RELEASES_OUT "$version/$artifact") -Destination (Join-Path $wrongDir $artifact)
     }
     $exe = Join-Path $root 'fixture'; if ($IsWindows) { $exe += '.exe' }

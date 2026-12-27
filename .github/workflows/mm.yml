@@ -34,6 +34,10 @@ jobs:
             runner: ${{ vars.MM_RUNNER_MACOS || '"macos-latest"' }}
             installer: sh
             autostart: ${{ vars.MM_RUNNER_MACOS == '' && '1' || '0' }}
+          - name: linux
+            runner: '"ubuntu-24.04"'
+            installer: sh
+            autostart: '0' # its systemd unit: node/install/review-test.sh
     name: mm (${{ matrix.name }})
     # Fork pull requests never reach a self-hosted runner (see ci.yml).
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository

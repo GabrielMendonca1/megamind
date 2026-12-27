@@ -30,14 +30,14 @@ mm accepts updates under the key it was built with and no other.
 git tag v1.2.3 && git push origin v1.2.3          # a commit of main
 ```
 
-`.github/workflows/release.yml` builds the four binaries, signs, checks the
+`.github/workflows/release.yml` builds the six binaries, signs, checks the
 result with mm's own updater and publishes. Without the secret, or with a key
 that is not `key.pub.pem`, it fails and publishes nothing. `v1.2.3-rc.1` becomes
 a pre-release, which nobody gets by itself. Never replace the files of a
 published version. To withdraw one, publish a newer version: mm never goes back.
 
-A release has `mm-darwin-arm64`, `mm-darwin-amd64`, `mm-windows-amd64.exe`,
-`mm-windows-arm64.exe`, `SHA256SUMS` (`version <v>`, `channel production`, then
+A release has `mm-darwin-arm64`, `mm-darwin-amd64`, `mm-linux-arm64`,
+`mm-linux-amd64`, `mm-windows-amd64.exe`, `mm-windows-arm64.exe`, `SHA256SUMS` (`version <v>`, `channel production`, then
 `<sha256>  <name>`), `SHA256SUMS.sig` (RSA PKCS#1 v1.5 over SHA-256 of it),
 `latest` (the version) and both installers. This is not OS code signing.
 
@@ -72,6 +72,16 @@ https redirects from GitHub and none from a server. Autostart is a LaunchAgent
 on macOS and a per-user scheduled task on Windows (or the `Run` key if that is
 denied); `MM_NO_AUTOSTART=1` skips it. `MM_BASE_URL` and `MM_TEST_PUBLIC_KEY`
 are for tests and work only with `http://127.0.0.1:<port>`.
+
+**Linux.** `install.sh` needs `curl`, `openssl` and systemd. Run it as the person mm
+works for, signed in as them (not with `su` from root): mm is a service of that
+user, `~/.config/systemd/user/megamind-mm.service`, and its log is
+`journalctl --user -u megamind-mm`. It must outlive the login, so the installer turns
+on lingering, or prints the `sudo loginctl enable-linger` to run. On a server without a
+browser, `mm login` prints the address to open, and over SSH also the tunnel that
+brings the browser's answer back. Without a keyring the logins are in
+`~/.config/megamind/mm/vault.json` (0600). Teams also need Linux 6.12 and Git 2.41
+(`docs/design/teams.md`): Debian 13 has both.
 
 ## Self-update
 

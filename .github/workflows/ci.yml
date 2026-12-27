@@ -72,9 +72,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # mm ships for macOS and Windows only, and its engine tests assume a
-          # case-insensitive file system; they also take over 10 minutes under
-          # the race detector.
+          # mm.yml tests node on every system. Its engine tests take over 10
+          # minutes under the race detector.
           - {module: node, os: macos-latest, race: ''}
           - {module: website, os: ubuntu-24.04, race: '-race'}
           - {module: installer, os: ubuntu-24.04, race: '-race'}

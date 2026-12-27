@@ -60,7 +60,7 @@ without Docker: [`deploy/selfhost/README.md`](deploy/selfhost/README.md).
 
 ### Connect a computer
 
-`mm` runs on macOS and Windows. The server's `/login` page shows these commands
+`mm` runs on macOS, Windows and Linux with systemd. The server's `/login` page shows these commands
 with its own address:
 
 ```sh

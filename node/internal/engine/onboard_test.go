@@ -118,6 +118,9 @@ func TestOnboardApplyListedMovesUndoAndStale(t *testing.T) {
 }
 
 func TestOnboardConflictsAndClonePrecedence(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("the folder Lumen is the company lumen only where names ignore case")
+	}
 	s := newSite(t)
 	s.Members[accA] = []string{"arca-test", "lumen"}
 	s.Projects["arca-test"] = []map[string]any{{"id": "shared", "repos": []string{"github.com/org/shared"}}, {"id": "dup", "source": "github", "repo_keys": []string{"github.com/org/dup"}}}
@@ -552,6 +555,9 @@ func TestOnboardUndoRetriesWhenFolderMapCannotBeSaved(t *testing.T) {
 }
 
 func TestOnboardShowsOutsideBasePairAsBlocked(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("the folder Lumen is the company lumen only where names ignore case")
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("creating symlinks may require privileges")
 	}

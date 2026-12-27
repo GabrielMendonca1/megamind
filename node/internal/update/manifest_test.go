@@ -43,7 +43,7 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestAsset(t *testing.T) {
-	for goos, want := range map[string]string{"darwin/arm64": "mm-darwin-arm64", "darwin/amd64": "mm-darwin-amd64", "windows/amd64": "mm-windows-amd64.exe", "windows/arm64": "mm-windows-arm64.exe", "linux/amd64": "", "windows/386": ""} {
+	for goos, want := range map[string]string{"darwin/arm64": "mm-darwin-arm64", "darwin/amd64": "mm-darwin-amd64", "windows/amd64": "mm-windows-amd64.exe", "windows/arm64": "mm-windows-arm64.exe", "linux/arm64": "mm-linux-arm64", "linux/amd64": "mm-linux-amd64", "freebsd/amd64": "", "windows/386": ""} {
 		os, arch, _ := strings.Cut(goos, "/")
 		if got := Asset(os, arch); got != want {
 			t.Errorf("Asset(%s) = %q, want %q", goos, got, want)
@@ -164,8 +164,8 @@ func TestCheckAndDownload(t *testing.T) {
 	if err != nil || r.Version != "0.4.0" {
 		t.Fatalf("check: %+v %v", r, err)
 	}
-	if _, err := source(rel, "linux", "amd64").Check(ctx, "0.3.7"); err == nil || !strings.Contains(err.Error(), "platform") {
-		t.Fatalf("linux has no release binary: %v", err)
+	if _, err := source(rel, "freebsd", "amd64").Check(ctx, "0.3.7"); err == nil || !strings.Contains(err.Error(), "platform") {
+		t.Fatalf("freebsd has no release binary: %v", err)
 	}
 	prod := src
 	prod.Channel = "production"

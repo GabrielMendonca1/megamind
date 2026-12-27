@@ -12,6 +12,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -391,11 +392,24 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 	return nil
 }
 
+// loopbackPort is where the browser brings the answer of a sign-in.
+func loopbackPort(authorize string) string {
+	if u, err := url.Parse(authorize); err == nil {
+		if back, err := url.Parse(u.Query().Get("redirect_uri")); err == nil {
+			return back.Port()
+		}
+	}
+	return ""
+}
+
 func announce(out io.Writer, url string, noBrowser bool) {
 	if noBrowser {
 		fmt.Fprintf(out, "Open this URL to sign in:\n%s\n", url)
 	} else {
 		fmt.Fprintf(out, "Opening the browser to sign in…\nIf it does not open, visit:\n  %s\n\nWaiting for the browser…\n", url)
+	}
+	if port := loopbackPort(url); port != "" && os.Getenv("SSH_CONNECTION") != "" {
+		fmt.Fprintf(out, "\nThe browser answers to this computer. If it runs on another one, first run there:\n  ssh -N -L %[1]s:127.0.0.1:%[1]s <this server>\n", port)
 	}
 	if f, ok := out.(*os.File); ok {
 		_ = f.Sync()

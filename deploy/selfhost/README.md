@@ -26,7 +26,7 @@ them, and print a sign-in link for each: `docker compose exec megamind
 **Connect a computer** (the server shows these commands too):
 
 ```sh
-curl -fsS https://megamind.acme.com/install.sh | sh     # Mac; Windows: irm …/install.ps1 | iex
+curl -fsS https://megamind.acme.com/install.sh | sh     # Mac, Linux; Windows: irm …/install.ps1 | iex
 mm login https://megamind.acme.com
 ```
 
