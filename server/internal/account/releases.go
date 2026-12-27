@@ -76,7 +76,7 @@ func (s *Server) releaseRoutes(m *http.ServeMux) {
 		switch name {
 		case "SHA256SUMS":
 			kind = "text/plain; charset=utf-8"
-		case "SHA256SUMS.sig", "mm-darwin-arm64", "mm-darwin-amd64", "mm-windows-amd64.exe", "mm-windows-arm64.exe":
+		case "SHA256SUMS.sig", "mm-darwin-arm64", "mm-darwin-amd64", "mm-linux-arm64", "mm-linux-amd64", "mm-windows-amd64.exe", "mm-windows-arm64.exe":
 		default:
 			notFound()
 		}

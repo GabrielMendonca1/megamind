@@ -47,8 +47,10 @@ func userNS() *syscall.SysProcAttr {
 	}
 }
 
+// Ubuntu lets anyone make a user namespace, but its AppArmor profile there
+// hides "/", which landlock lists. So try that, not only whether it starts.
 var canIsolate = sync.OnceValue(func() bool {
-	c := exec.Command("/bin/true")
+	c := exec.Command("/bin/ls", "/")
 	c.SysProcAttr = userNS()
 	c.Env = environment()
 	return c.Run() == nil

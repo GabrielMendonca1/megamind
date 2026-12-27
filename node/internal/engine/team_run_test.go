@@ -264,7 +264,9 @@ func TestTeamRunReports(t *testing.T) {
 
 func TestTeamRunLimit(t *testing.T) {
 	c := newTeamFix(t)
-	c.begin("command1", nil)
+	if res := c.begin("command1", nil); !res.OK {
+		t.Fatalf("begin: %+v", res)
+	}
 	r := c.live("command1")
 	c.spends(r, "0.6")
 	if got := c.look(); len(got) != 1 || got[0].State != "working" || got[0].Cost != 0.6 {

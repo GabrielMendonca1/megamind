@@ -55,3 +55,16 @@ func TestWaitLoginNeverInventsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// On a server the browser runs on another computer: it needs the port.
+func TestAnnounceOverSSH(t *testing.T) {
+	url := "https://mm.test/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=x"
+	for _, ssh := range []string{"", "10.0.0.1 1 10.0.0.2 22"} {
+		t.Setenv("SSH_CONNECTION", ssh)
+		var out strings.Builder
+		announce(&out, url, ssh == "")
+		if !strings.Contains(out.String(), url) || strings.Contains(out.String(), "ssh -N -L 41234:127.0.0.1:41234") != (ssh != "") {
+			t.Errorf("SSH_CONNECTION=%q: %s", ssh, out.String())
+		}
+	}
+}

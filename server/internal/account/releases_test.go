@@ -16,7 +16,7 @@ func releaseFixture(t *testing.T) *fixture {
 	if err := os.Mkdir(filepath.Join(dir, "1.2.3"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, body := range map[string]string{"latest": "1.2.3\n", "1.2.3/SHA256SUMS": "fixture", "1.2.3/mm-darwin-arm64": "binary", "1.2.3/other": "private"} {
+	for name, body := range map[string]string{"latest": "1.2.3\n", "1.2.3/SHA256SUMS": "fixture", "1.2.3/mm-darwin-arm64": "binary", "1.2.3/mm-linux-arm64": "for linux", "1.2.3/other": "private"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -39,6 +39,7 @@ func TestPublicMMDownloads(t *testing.T) {
 		{"/mm/latest", "no-cache", "1.2.3\n", 200},
 		{"/mm/1.2.3/SHA256SUMS", "public, max-age=31536000, immutable", "fixture", 200},
 		{"/mm/1.2.3/mm-darwin-arm64", "public, max-age=31536000, immutable", "binary", 200},
+		{"/mm/1.2.3/mm-linux-arm64", "public, max-age=31536000, immutable", "for linux", 200},
 		{"/mm/1.2.3/mm-darwin-amd64", "", "", 404}, {"/mm/1.2.3/other", "", "", 404}, {"/mm/1.2.3/SHA256SUMS.sig", "", "", 404},
 		{"/mm/%2e%2e/SHA256SUMS", "", "", 404}, {"/mm/1.2.3%2f../SHA256SUMS", "", "", 404},
 	} {

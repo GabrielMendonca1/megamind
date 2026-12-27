@@ -107,6 +107,8 @@ func Newer(candidate, current string) bool {
 var assets = map[string]string{
 	"darwin/arm64":  "mm-darwin-arm64",
 	"darwin/amd64":  "mm-darwin-amd64",
+	"linux/arm64":   "mm-linux-arm64",
+	"linux/amd64":   "mm-linux-amd64",
 	"windows/amd64": "mm-windows-amd64.exe",
 	"windows/arm64": "mm-windows-arm64.exe",
 }

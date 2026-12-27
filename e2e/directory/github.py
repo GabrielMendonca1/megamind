@@ -17,7 +17,7 @@ import threading
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
-ASSETS = ('mm-darwin-arm64', 'mm-darwin-amd64', 'mm-windows-amd64.exe', 'mm-windows-arm64.exe')
+ASSETS = ('mm-darwin-arm64', 'mm-darwin-amd64', 'mm-linux-arm64', 'mm-linux-amd64', 'mm-windows-amd64.exe', 'mm-windows-arm64.exe')
 
 
 class GitHub:

@@ -50,7 +50,7 @@ else
     [ "$channel" = testing ] || { echo 'Signing key does not match release/key.pub.pem.' >&2; exit 1; }
 fi
 rm "$stage/signing.pub" "$stage/signing.der" "$stage/pinned.der"
-for target in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64; do
+for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64 windows/amd64 windows/arm64; do
     os=${target%/*}; arch=${target#*/}; name=mm-$os-$arch
     [ "$os" != windows ] || name="$name.exe"
     GOOS=$os GOARCH=$arch go build -trimpath -tags "$tags" -ldflags "-s -w -X megamind/node/internal/engine.Version=$version -X megamind/node/internal/engine.ReleaseChannel=$channel" -o "$stage/$name" ./cmd/mm
@@ -66,7 +66,7 @@ done
 (
     cd "$stage"
     printf 'version %s\nchannel %s\n' "$version" "$channel"
-    for name in mm-darwin-arm64 mm-darwin-amd64 mm-windows-amd64.exe mm-windows-arm64.exe; do
+    for name in mm-darwin-arm64 mm-darwin-amd64 mm-linux-arm64 mm-linux-amd64 mm-windows-amd64.exe mm-windows-arm64.exe; do
         result=$(openssl dgst -sha256 -r "$name") || exit 1
         digest=${result%% *}
         [ "${#digest}" -eq 64 ] || exit 1

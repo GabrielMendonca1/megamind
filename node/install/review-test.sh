@@ -11,7 +11,7 @@ PATH="$work/bin:$PATH"; export PATH
 cat > "$work/bin/uname" <<'SH'
 #!/bin/sh
 touch "$MM_REVIEW_ROOT/installer-ran"
-case "$1" in -s) echo Darwin;; -m) echo arm64;; esac
+case "$1" in -s) echo "${MM_REVIEW_OS:-Darwin}";; -m) echo "${MM_REVIEW_ARCH:-arm64}";; esac
 SH
 chmod +x "$work/bin/uname"
 # Test all truncations near the end, including after the bare word `main`.
@@ -82,23 +82,30 @@ case "$MM_REVIEW_DIGEST" in
 esac
 printf '%s  fixture\n' "$MM_REVIEW_HASH"
 SH
-chmod +x "$work/bin/curl" "$work/bin/shasum"
+cp "$work/bin/shasum" "$work/bin/sha256sum"
+sed -i.bak 's/case "$3" in/case "$1" in/' "$work/bin/sha256sum"; rm "$work/bin/sha256sum.bak"
+chmod +x "$work/bin/curl" "$work/bin/shasum" "$work/bin/sha256sum"
 export MM_BASE_URL=http://127.0.0.1:9999 MM_NO_AUTOSTART=1 MM_TEST_PUBLIC_KEY="$MM_REVIEW_PIN" MM_VERSION=1.2.3
 MM_REVIEW_HASH=$(printf '%064d' 0); export MM_REVIEW_HASH
+for system in Darwin:arm64:mm-darwin-arm64 Linux:aarch64:mm-linux-arm64 Linux:x86_64:mm-linux-amd64; do
+MM_REVIEW_OS=${system%%:*}; asset=${system##*:}; MM_REVIEW_ARCH=${system#*:}; MM_REVIEW_ARCH=${MM_REVIEW_ARCH%:*}
+export MM_REVIEW_OS MM_REVIEW_ARCH
 for scenario in missing malformed digest_failure staged_tampering redirect; do
-  MM_REVIEW_ENTRY="$MM_REVIEW_HASH  mm-darwin-arm64"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200
+  MM_REVIEW_ENTRY="$MM_REVIEW_HASH  $asset"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200
   case "$scenario" in
     missing) MM_REVIEW_ENTRY='';;
-    malformed) MM_REVIEW_ENTRY='nothash  mm-darwin-arm64';;
+    malformed) MM_REVIEW_ENTRY="nothash  $asset";;
     digest_failure) MM_REVIEW_DIGEST=fail;;
     staged_tampering) MM_REVIEW_DIGEST=staged;;
     redirect) MM_REVIEW_HTTP_STATUS=302;;
   esac
   export MM_REVIEW_ENTRY MM_REVIEW_DIGEST MM_REVIEW_HTTP_STATUS
   if sh install/install.sh >/dev/null 2>&1 || [ -e "$HOME/.local/bin/mm" ]; then
-    echo "installer accepted $scenario" >&2; exit 1
+    echo "installer accepted $scenario on $system" >&2; exit 1
   fi
 done
+done
+MM_REVIEW_OS=Darwin MM_REVIEW_ARCH=arm64
 
 # An installer a server offers leaves its address in the LaunchAgent, so
 # "mm login" needs none. The project's own knows no server and names none.
@@ -120,6 +127,30 @@ for script in "$work/from-server.sh" install/install.sh; do
       printf '%s' "$said" | grep -q 'mm login https://megamind.acme.test' || { echo 'the server is not left in mm' >&2; exit 1; }
   fi
 done
+
+# On Linux the same lands in a unit of the person's own systemd. A restart of mm
+# must not end the Agents it started, and mm must outlive the login.
+cat > "$work/bin/systemctl" <<'SH'
+#!/bin/sh
+echo "systemctl $*" >> "$MM_REVIEW_ROOT/systemd"
+[ -z "${MM_REVIEW_NO_SYSTEMD:-}" ]
+SH
+sed 's/systemctl/loginctl/' "$work/bin/systemctl" > "$work/bin/loginctl"
+chmod +x "$work/bin/systemctl" "$work/bin/loginctl"
+MM_REVIEW_OS=Linux MM_REVIEW_ARCH=aarch64 MM_REVIEW_ENTRY="$MM_REVIEW_HASH  mm-linux-arm64"
+HOME="$work/a \"b\" 5% \$c"; mkdir "$HOME"
+unit="$HOME/.config/systemd/user/megamind-mm.service"
+said=$(MM_NO_AUTOSTART=0 MEGAMIND_HOME="$work/state" MEGAMIND_TEST_CA=unused sh "$work/from-server.sh") || { echo 'the Linux installer failed' >&2; exit 1; }
+for line in "ExecStart=\"$work/a \\\"b\\\" 5%% \$\$c/.local/bin/mm\" daemon" 'KillMode=process' 'Restart=always' 'WantedBy=default.target' \
+  'Environment="MEGAMIND_DIRECTORY_URL=https://megamind.acme.test"'; do
+  grep -Fxq "$line" "$unit" || { echo "the unit lacks: $line" >&2; cat "$unit" >&2; exit 1; }
+done
+grep -Fxq "loginctl enable-linger $(id -un)" "$work/systemd" && grep -Fxq 'systemctl --user restart megamind-mm.service' "$work/systemd" &&
+  printf '%s' "$said" | grep -q 'mm login https://megamind.acme.test' && [ -f "$HOME/.profile" ] ||
+  { echo 'the Linux installer did not start mm' >&2; exit 1; }
+if MM_REVIEW_NO_SYSTEMD=1 MM_NO_AUTOSTART=0 MEGAMIND_HOME="$work/state" MEGAMIND_TEST_CA=unused sh "$work/from-server.sh" >/dev/null 2>&1; then
+  echo 'the installer hides that mm does not start by itself' >&2; exit 1
+fi
 
 # The Windows installer must edit the user Path in the registry, unexpanded and
 # as REG_EXPAND_SZ. The .NET environment API expands %VAR% and stores REG_SZ.

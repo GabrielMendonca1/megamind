@@ -22,6 +22,16 @@ func TestDetectAutostart(t *testing.T) {
 	if got != (AutostartView{"launchagent", "br.com.ogtecnologia.megamind.mm", "/Test Path/mm & helper"}) {
 		t.Fatalf("plist: %+v", got)
 	}
+	// As node/install/install.sh writes it (review-test.sh has the same line).
+	got = detectAutostart("linux", getHome, func(path string) ([]byte, error) {
+		if want := filepath.Join(home, ".config", "systemd", "user", "megamind-mm.service"); path != want {
+			t.Fatalf("unit path = %q", path)
+		}
+		return []byte("[Service]\nExecStart=\"/home/a \\\"b\\\" 5%% $$c/.local/bin/mm\" daemon\nRestart=always\n"), nil
+	}, nil)
+	if got != (AutostartView{"systemd", "megamind-mm.service", `/home/a "b" 5% $c/.local/bin/mm`}) {
+		t.Fatalf("unit: %+v", got)
+	}
 	const program = `C:\Windows\System32\wscript.exe`
 	for _, want := range []string{"scheduled_task", "run_key", "none"} {
 		t.Run(want, func(t *testing.T) {

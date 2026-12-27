@@ -17,6 +17,8 @@ func OpenBrowser(url string) error {
 	name := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		name = "open"
+	} else if _, err := exec.LookPath(name); err != nil {
+		return nil // a server: the person opens the address mm login prints
 	}
 	return exec.Command(name, url).Start()
 }

@@ -351,7 +351,7 @@ mm version
 - `cd node && GOTOOLCHAIN=go1.26.3 go test ./...` (`./race.sh ./...` with the race detector) runs unit tests against an in-memory server (`internal/fake`), plus the vault, file, OIDC and local API tests.
 - `MM_TEST_NATIVE_VAULT=1` also runs the OS store test, under a throwaway namespace.
 - `go test -tags testing ./...` also runs the `MEGAMIND_TEST_CA` test. The default build has a test that the hook is absent.
-- `node/build.sh` builds `dist/darwin-arm64/mm`, `dist/windows-amd64/mm.exe` and `dist/linux-amd64/mm`.
+- `node/build.sh` builds `dist/darwin-arm64/mm`, `dist/windows-amd64/mm.exe`, `dist/linux-amd64/mm` and `dist/linux-arm64/mm`.
 - `e2e/directory/mm.sh` runs `mm` against the real server with two companies. It covers login, companies, registration, the files written, the Agent `profile.ts` reading them, `inbox_open` headless and through the App, the CompanyView endpoints, an operator `open` queued with the hub's `start_session` (to an App subscriber with `handle=operator`, then headless, then by `project_id`, then refused with `cwd_not_registered`), an account switch to the founder and back (folder map kept, founder device revoked), removal (files gone and bearer refused in under 10 s), logout, and `POST /v1/shutdown`. It builds `mm` with `-tags testing` and trusts the harness CA through `MEGAMIND_TEST_CA`.
 - `e2e/directory/acceptance.sh` has a second, independent server that one of the two people adds to her mm, and a third of her own without a company, the home: both companies at once, each server away in turn, and leaving one.
 - `e2e/directory/upgrade.sh` starts a real mm 0.5.0 on the day its site becomes two servers.

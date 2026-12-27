@@ -3,8 +3,9 @@
 main() {
 set -eu
 fail() { printf '%s\n' "mm: $*" >&2; exit 1; }
-[ "$(uname -s)" = Darwin ] || fail 'Instalador disponível apenas para macOS.'
-case $(uname -m) in arm64) arch=arm64;; x86_64) arch=amd64;; *) fail 'Arquitetura não suportada.';; esac
+case $(uname -s) in Darwin) os=darwin;; Linux) os=linux;; *) fail 'Instalador disponível apenas para macOS e Linux.';; esac
+for tool in curl openssl; do command -v "$tool" >/dev/null 2>&1 || fail "Falta o programa $tool."; done
+case $(uname -m) in arm64|aarch64) arch=arm64;; x86_64) arch=amd64;; *) fail 'Arquitetura não suportada.';; esac
 releases='https://github.com/GabrielMendonca1/megamind/releases' # MM_RELEASES
 # A Megamind server writes its address here in the copy it offers, and points
 # releases at itself when it has the files.
@@ -15,8 +16,8 @@ if [ -n "${MM_BASE_URL:-}" ]; then
     test_mode=1 releases=$MM_BASE_URL/mm
 fi
 work=$(mktemp -d)
-install_tmp= plist_tmp=
-trap 'rm -rf "$work"; [ -z "$install_tmp" ] || rm -f "$install_tmp"; [ -z "$plist_tmp" ] || rm -f "$plist_tmp"' EXIT
+install_tmp= plist_tmp= unit_tmp=
+trap 'rm -rf "$work"; [ -z "$install_tmp" ] || rm -f "$install_tmp"; [ -z "$plist_tmp" ] || rm -f "$plist_tmp"; [ -z "$unit_tmp" ] || rm -f "$unit_tmp"' EXIT
 trap 'exit 1' HUP INT TERM
 case "$releases" in
     # GitHub answers with redirects to its file host. A Megamind server does not.
@@ -50,7 +51,7 @@ fi
 if [ -n "${MM_VERSION:-}" ]; then version=$MM_VERSION; else fetch "$latest" "$work/latest"; version=$(cat "$work/latest"); fi
 printf '%s\n' "$version" | grep -Eq '^v?[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$' || fail 'Versão inválida.'
 case "$version" in *[!A-Za-z0-9.-]*) fail 'Versão inválida.';; esac
-name=mm-darwin-$arch
+name=mm-$os-$arch
 for file in SHA256SUMS SHA256SUMS.sig "$name"; do fetch "$files$version/$file" "$work/$file"; done
 openssl dgst -sha256 -verify "$work/key.pem" -signature "$work/SHA256SUMS.sig" "$work/SHA256SUMS" >/dev/null || fail 'Assinatura inválida ou chave pública não provisionada.'
 {
@@ -66,7 +67,7 @@ expected=$(awk -v name="$name" 'NR > 2 && $2 == name {
     count++; if (length($1) == 64 && $1 !~ /[^0-9a-f]/ && $0 == $1 "  " name) digest=$1
 } END { if (count != 1 || digest == "") exit 1; print digest }' "$work/SHA256SUMS") || fail 'Checksum ausente ou inválido no manifesto.'
 check_digest() {
-    result=$(shasum -a 256 "$1") || fail 'Falha ao calcular checksum.'
+    if [ "$os" = linux ]; then result=$(sha256sum "$1"); else result=$(shasum -a 256 "$1"); fi || fail 'Falha ao calcular checksum.'
     actual=${result%% *}
     [ -n "$actual" ] && [ "$actual" = "$expected" ] || fail 'Checksum inválido.'
 }
@@ -80,10 +81,52 @@ if ! cmp -s "$work/$name" "$mm"; then
     check_digest "$install_tmp"
     mv -f "$install_tmp" "$mm"
 fi
-if ! grep -Eq '^# Megamind mm PATH$|\.local/bin.*PATH|PATH.*\.local/bin' "$HOME/.zprofile" 2>/dev/null; then
-    printf '\n# Megamind mm PATH\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$HOME/.zprofile"
+profile="$HOME/.zprofile"
+[ "$os" = darwin ] || profile="$HOME/.profile"
+if ! grep -Eq '^# Megamind mm PATH$|\.local/bin.*PATH|PATH.*\.local/bin' "$profile" 2>/dev/null; then
+    printf '\n# Megamind mm PATH\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile"
 fi
-if [ "${MM_NO_AUTOSTART:-}" != 1 ]; then
+directory=$server
+if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
+    directory=${MEGAMIND_DIRECTORY_URL:-$server}
+fi
+wait_daemon() {
+    tries=0
+    until "$mm" status --json 2>/dev/null | grep -q '"hub_proxy_v1"'; do
+        tries=$((tries+1)); [ "$tries" -lt 20 ] || fail 'Daemon indisponível; confira o log.'; sleep 1
+    done
+}
+if [ "${MM_NO_AUTOSTART:-}" != 1 ] && [ "$os" = linux ]; then
+    # A service of this user, not of the system: mm works with the person's files.
+    unit=megamind-mm.service
+    units="$HOME/.config/systemd/user"
+    XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; export XDG_RUNTIME_DIR
+    # systemd expands % and reads \ and " inside quotes.
+    quoted() { printf '"%s"' "$(printf '%s' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g')"; }
+    mkdir -p "$units"
+    unit_tmp=$(mktemp "$units/.mm.XXXXXX")
+    {
+        printf '[Unit]\nDescription=Megamind mm\n\n[Service]\n'
+        # In ExecStart a $ would also be expanded.
+        printf 'ExecStart=%s daemon\n' "$(quoted "$mm" | sed 's/\$/$$/g')"
+        printf 'Environment=%s\n' "$(quoted "PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")"
+        [ -z "$directory" ] || printf 'Environment=%s\n' "$(quoted "MEGAMIND_DIRECTORY_URL=$directory")"
+        if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
+            printf 'Environment=%s\n' "$(quoted "MEGAMIND_HOME=$MEGAMIND_HOME")" MEGAMIND_VAULT=file "$(quoted "MEGAMIND_TEST_CA=$MEGAMIND_TEST_CA")"
+        fi
+        # The Agents mm started outlive a restart of mm.
+        printf 'KillMode=process\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n'
+    } > "$unit_tmp"
+    chmod 644 "$unit_tmp"
+    mv -f "$unit_tmp" "$units/$unit"
+    { systemctl --user daemon-reload && systemctl --user enable "$unit" && systemctl --user restart "$unit"; } >/dev/null 2>&1 ||
+        fail "mm instalado, mas sem início automático: o systemd deste usuário não respondeu. Entre como o próprio usuário (não com su) e rode o instalador de novo, ou use MM_NO_AUTOSTART=1 e rode '$mm daemon'."
+    # Without lingering, systemd ends mm when the person logs out.
+    user=$(id -un)
+    loginctl enable-linger "$user" >/dev/null 2>&1 ||
+        printf '%s\n' 'Para o mm continuar depois que você sair e voltar quando o servidor ligar, rode:' "  sudo loginctl enable-linger $user" >&2
+    wait_daemon
+elif [ "${MM_NO_AUTOSTART:-}" != 1 ]; then
     label=br.com.ogtecnologia.megamind.mm
     logs="$HOME/Library/Logs/megamind"
     agents="$HOME/Library/LaunchAgents"
@@ -91,10 +134,6 @@ if [ "${MM_NO_AUTOSTART:-}" != 1 ]; then
     plist="$agents/$label.plist"
     plist_tmp=$(mktemp "$agents/.mm.XXXXXX")
     xml() { printf '%s' "$1" | sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
-    directory=$server
-    if [ "$test_mode" = 1 ] && [ -n "${MM_TEST_PUBLIC_KEY:-}" ]; then
-        directory=${MEGAMIND_DIRECTORY_URL:-$server}
-    fi
     plist_env() {
         [ -z "$directory" ] || printf '<key>MEGAMIND_DIRECTORY_URL</key><string>%s</string>\n' "$(xml "$directory")"
         # launchd starts with a bare PATH; headless Agents need the user's tools.
@@ -154,10 +193,7 @@ PLIST
             fail 'Não foi possível registrar o LaunchAgent.'
         fi
     fi
-    tries=0
-    until "$mm" status --json 2>/dev/null | grep -q '"hub_proxy_v1"'; do
-        tries=$((tries+1)); [ "$tries" -lt 20 ] || fail 'Daemon indisponível; confira o log.'; sleep 1
-    done
+    wait_daemon
 fi
 printf '%s\n' 'Instalado. Abra um novo terminal e execute:' "  mm login ${server:-<endereço do servidor>}" '  mm setup' '  mm onboard'
 }

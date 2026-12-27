@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cross-compiles mm for the supported desktops into node/dist/<os>-<arch>/.
+# Cross-compiles mm for the supported systems into node/dist/<os>-<arch>/.
 # MM_TAGS=testing builds the test-only variant (it honours MEGAMIND_TEST_CA)
 # into node/dist-testing/ instead; release builds never set it.
 set -eu
@@ -10,7 +10,7 @@ tags="${MM_TAGS:-}"
 dist=dist
 [ -n "$tags" ] && dist="dist-$tags"
 rm -rf "$dist"
-for target in darwin/arm64 windows/amd64 linux/amd64; do
+for target in darwin/arm64 windows/amd64 linux/amd64 linux/arm64; do
 	os=${target%/*} arch=${target#*/}
 	out="$dist/$os-$arch/mm"
 	[ "$os" = windows ] && out="$out.exe"

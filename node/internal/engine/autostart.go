@@ -18,6 +18,7 @@ import (
 
 const (
 	macAgentName    = "br.com.ogtecnologia.megamind.mm"
+	linuxUnitName   = "megamind-mm.service"
 	windowsTaskName = "Megamind mm"
 	windowsRunKey   = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 	autostartTTL    = 5 * time.Second
@@ -59,6 +60,14 @@ func detectAutostart(goos string, home func() (string, error), read func(string)
 			if b, err := read(filepath.Join(dir, "Library", "LaunchAgents", macAgentName+".plist")); err == nil {
 				if program := launchAgentProgram(b); program != "" {
 					return AutostartView{"launchagent", macAgentName, program}
+				}
+			}
+		}
+	case "linux":
+		if dir, err := home(); err == nil && dir != "" {
+			if b, err := read(filepath.Join(dir, ".config", "systemd", "user", linuxUnitName)); err == nil {
+				if program := unitProgram(b); program != "" {
+					return AutostartView{"systemd", linuxUnitName, program}
 				}
 			}
 		}
@@ -111,6 +120,20 @@ func launchAgentProgram(b []byte) string {
 			if v.XMLName.Local == "array" && len(v.Values) > 0 {
 				return v.Values[0]
 			}
+		}
+	}
+	return ""
+}
+
+// unitProgram reads ExecStart as install.sh writes it: the program in quotes.
+func unitProgram(b []byte) string {
+	for line := range strings.Lines(string(b)) {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart="); ok {
+			if quoted, ok := strings.CutSuffix(v, " daemon"); ok {
+				v = quoted
+			}
+			v = strings.TrimSuffix(strings.TrimPrefix(v, `"`), `"`)
+			return strings.NewReplacer(`\\`, `\`, `\"`, `"`, "%%", "%", "$$", "$").Replace(v)
 		}
 	}
 	return ""
