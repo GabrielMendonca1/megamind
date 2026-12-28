@@ -95,8 +95,10 @@ func omniV8RequestTo(app core.App, r *core.Record) string {
 			return omniOwnerName(u)
 		}
 	case "session":
-		if a, err := sessionFind(app, value); err == nil {
-			return a.GetString("label") + " (" + omniRef(a.GetString("session_id")) + ")"
+		var label string
+		err := app.DB().NewQuery("SELECT label FROM mm_agents WHERE session_id = {:id}").Bind(dbx.Params{"id": value}).Row(&label)
+		if err == nil {
+			return label + " (" + omniRef(value) + ")"
 		}
 	}
 	return omniAddress(kind, value)
@@ -246,8 +248,12 @@ func omniV8Unread(s omniScope) (int, error) {
 	// sessions that are alive, may resume (ended under an hour ago) or are a
 	// client presence. A dead session's items count once its heir has them.
 	now := time.Now()
-	err := s.app.DB().NewQuery(`SELECT COUNT(*) FROM items m WHERE m.kind = 'message' AND m.place = '' AND json_extract(m.data, '$.update') IS NULL
-    AND m.expires_at > {:now} AND ` + itemUnreadSQL("m") + ` AND
+	// CROSS JOIN keeps SQLite on receipts first: skip read history before
+	// fetching messages and parsing their JSON. (item, person) is unique.
+	err := s.app.DB().NewQuery(`SELECT COUNT(*) FROM receipts rc CROSS JOIN items m
+    ON m.id = rc.item AND m.to_person = rc.person
+    WHERE rc.read_at = '' AND m.kind = 'message' AND m.place = ''
+    AND m.expires_at > {:now} AND json_extract(m.data, '$.update') IS NULL AND
     (` + itemPersonAddressed("m") + ` AND m.to_person = {:u} OR m.to_session IN (SELECT session_id FROM mm_agents
       WHERE owner = {:u} AND (last_seen >= {:resume} OR harness = 'desktop')))`).
 		Bind(dbx.Params{"u": s.user.Id, "now": omniDate(now), "resume": omniDate(now.Add(-omniEndedRerouteAfter))}).Row(&n)
