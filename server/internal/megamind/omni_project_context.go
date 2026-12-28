@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -37,11 +38,7 @@ var GitHubAPI = "https://api.github.com"
 
 // Same posture as the projects.json client: no environment proxy and no
 // redirect following, so the read-only token is never replayed to another host.
-var omniContextHTTP = &http.Client{
-	Timeout:       omniContextTimeout,
-	Transport:     &http.Transport{Proxy: nil, MaxIdleConns: 4, IdleConnTimeout: 90 * time.Second},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-}
+var omniContextHTTP = projectsHTTPClient(omniContextTimeout)
 
 // Reasons shown in the web; they never contain a token, a URL or a path.
 const (
@@ -58,43 +55,45 @@ var omniContextPassSync bool
 // request that triggered it: the client never waits for GitHub and a cancelled
 // request does not abort a pass already writing to the collection.
 func omniStartContextPass(app core.App) {
-	if !stateOf(app).contextPass.CompareAndSwap(false, true) {
-		return // a pass is already running; its result is the fresher one
-	}
-	run := func(ctx context.Context) {
-		defer stateOf(app).contextPass.Store(false)
-		omniSyncProjectsContext(ctx, app)
-	}
-	if omniContextPassSync {
-		run(context.Background())
-		return
-	}
-	background(app, run)
+	startGitHubPass(app, &stateOf(app).contextPass, omniContextPassSync, omniSyncProjectsContext)
 }
 
-// omniContextRepo returns owner/name of the first github.com repo of a project.
-func omniContextRepo(repos []string) (owner string, name string, key string, ok bool) {
+// Context and organization sync each have a per-company single-flight flag.
+func startGitHubPass(app core.App, running *atomic.Bool, synchronous bool, syncPass func(context.Context, core.App)) {
+	if !running.CompareAndSwap(false, true) {
+		return
+	}
+	run := func(ctx context.Context) {
+		defer running.Store(false)
+		syncPass(ctx, app)
+	}
+	if synchronous {
+		run(context.Background())
+	} else {
+		background(app, run)
+	}
+}
+
+// omniContextRepo returns the first github.com repo of a project.
+func omniContextRepo(repos []string) string {
 	for _, repo := range repos {
 		parts := strings.Split(strings.TrimSpace(repo), "/")
-		if len(parts) != 3 || parts[0] != "github.com" || parts[1] == "" || parts[2] == "" {
-			continue
+		if len(parts) == 3 && parts[0] == "github.com" && parts[1] != "" && parts[2] != "" {
+			return repo
 		}
-		return parts[1], parts[2], repo, true
 	}
-	return "", "", "", false
+	return ""
 }
 
 // omniFetchContextFile reads one file through the GitHub contents API. A 404 is
 // "file not present" (empty content, no error), not a failure.
-func omniFetchContextFile(ctx context.Context, owner, name, path, token string) (string, error) {
-	url := fmt.Sprintf("%s/repos/%s/%s/contents/%s", strings.TrimSuffix(GitHubAPI, "/"), owner, name, path)
+func omniFetchContextFile(ctx context.Context, repo, path, token string) (string, error) {
+	url := fmt.Sprintf("%s/repos/%s/contents/%s", strings.TrimSuffix(GitHubAPI, "/"), repo, path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("não foi possível consultar %s", path)
 	}
-	req.Header.Set("Accept", "application/vnd.github.raw")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("Authorization", "Bearer "+token)
+	githubHeaders(req, token, "application/vnd.github.raw")
 	res, err := omniContextHTTP.Do(req)
 	if err != nil {
 		// A deadline or a cancelled pass is not an upstream fault: say so plainly.
@@ -134,31 +133,23 @@ type omniProjectContext struct {
 	Failure string
 }
 
-func omniTrimError(s string) string {
-	if len(s) > omniContextErrorLimit {
-		return s[:omniContextErrorLimit]
-	}
-	return s
-}
-
 // omniFetchProjectContext reads both files of a single project.
 func omniFetchProjectContext(ctx context.Context, repos []string, token string) omniProjectContext {
-	owner, name, key, ok := omniContextRepo(repos)
-	if !ok {
+	key := omniContextRepo(repos)
+	if key == "" {
 		return omniProjectContext{Failure: omniContextNoRepo}
 	}
-	out := omniProjectContext{Repo: key}
-	status, err := omniFetchContextFile(ctx, owner, name, "STATUS.md", token)
-	if err != nil {
-		return omniProjectContext{Repo: key, Failure: omniTrimError(err.Error())}
+	repo := strings.TrimPrefix(strings.TrimSpace(key), "github.com/")
+	status, err := omniFetchContextFile(ctx, repo, "STATUS.md", token)
+	var agents string
+	if err == nil {
+		agents, err = omniFetchContextFile(ctx, repo, "AGENTS.md", token)
 	}
-	agents, err := omniFetchContextFile(ctx, owner, name, "AGENTS.md", token)
 	if err != nil {
-		return omniProjectContext{Repo: key, Failure: omniTrimError(err.Error())}
+		reason := err.Error()
+		return omniProjectContext{Repo: key, Failure: reason[:min(len(reason), omniContextErrorLimit)]}
 	}
-	out.Status = status
-	out.Agents = agents
-	return out
+	return omniProjectContext{Repo: key, Status: status, Agents: agents}
 }
 
 // omniSyncProjectsContext refreshes the context columns of every project. It
@@ -176,29 +167,24 @@ func omniSyncProjectsContext(ctx context.Context, app core.App) {
 	token := strings.TrimSpace(env(app, "GITHUB_TOKEN"))
 	results := make([]omniProjectContext, len(records))
 
-	if token == "" {
-		// No token is a deployment gap, not an error: nothing is fetched and the
-		// stored content (if any) stays as it is.
-		for i, record := range records {
-			_, _, key, _ := omniContextRepo(omniStringList(record, "repos"))
-			results[i] = omniProjectContext{Repo: key, Failure: omniContextNoToken}
+	passCtx, cancel := context.WithTimeout(ctx, omniContextPassTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, omniContextWorkers)
+	for i, record := range records {
+		repos := omniStringList(record, "repos")
+		if token == "" {
+			// Keep the last snapshot even when GitHub is disabled.
+			results[i] = omniProjectContext{Repo: omniContextRepo(repos), Failure: omniContextNoToken}
+			continue
 		}
-	} else {
-		passCtx, cancel := context.WithTimeout(ctx, omniContextPassTimeout)
-		defer cancel()
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, omniContextWorkers)
-		for i, record := range records {
-			wg.Add(1)
-			go func(i int, repos []string) {
-				defer wg.Done()
-				slots <- struct{}{}
-				defer func() { <-slots }()
-				results[i] = omniFetchProjectContext(passCtx, repos, token)
-			}(i, omniStringList(record, "repos"))
-		}
-		wg.Wait()
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			results[i] = omniFetchProjectContext(passCtx, repos, token)
+		})
 	}
+	wg.Wait()
 
 	now := time.Now()
 	for i, record := range records {
@@ -209,21 +195,15 @@ func omniSyncProjectsContext(ctx context.Context, app core.App) {
 			}
 			continue
 		}
-		changed := false
-		set := func(field string, value any) {
-			if fmt.Sprint(record.Get(field)) != fmt.Sprint(value) {
-				record.Set(field, value)
-				changed = true
-			}
-		}
-		if result.Repo != "" {
-			set("context_repo", result.Repo)
-		}
 		// Failed reads preserve the snapshot and never generate history.
-		set("context_error", result.Failure)
-		if !changed {
+		newRepo := result.Repo != "" && record.GetString("context_repo") != result.Repo
+		if !newRepo && record.GetString("context_error") == result.Failure {
 			continue
 		}
+		if newRepo {
+			record.Set("context_repo", result.Repo)
+		}
+		record.Set("context_error", result.Failure)
 		if err := app.Save(record); err != nil {
 			app.Logger().Warn("omni project context: save failed", "project", record.GetString("key"), "error", err.Error())
 		}
@@ -234,8 +214,5 @@ func omniSyncProjectsContext(ctx context.Context, app core.App) {
 // than omniContextStampMaxAge.
 func omniContextStampStale(record *core.Record, now time.Time) bool {
 	stamp := record.GetDateTime("context_synced_at")
-	if stamp.IsZero() {
-		return true
-	}
-	return now.Sub(stamp.Time()) >= omniContextStampMaxAge
+	return stamp.IsZero() || now.Sub(stamp.Time()) >= omniContextStampMaxAge
 }

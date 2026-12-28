@@ -38,14 +38,19 @@ var (
 	omniUpdated         = regexp.MustCompile(`(?i)^>\s*atualizado:\s*(.*?)\s*$`)
 )
 
+var priorityMarkup = strings.NewReplacer("**", "", "_", "", "`", "")
+
 func omniPriorityTitle(s string) string {
-	return strings.TrimSpace(strings.NewReplacer("**", "", "_", "", "`", "").Replace(s))
+	return strings.TrimSpace(priorityMarkup.Replace(s))
 }
 
 // Parse only visible lines, retaining their original 1-based positions. A fence
 // closes only with the same marker and at least the opening marker's length.
 func omniParsePriorities(md string) omniPriority {
 	p := omniPriority{Blocked: []omniPriorityBlocked{}, Queue: []omniPriorityQueue{}}
+	if md == "" {
+		return p
+	}
 	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
 	var fence byte
 	fenceLen := 0
@@ -92,13 +97,16 @@ func omniParsePriorities(md string) omniPriority {
 		return done, total, blocked
 	}
 	for i, line := range lines {
-		if m := omniUpdated.FindStringSubmatch(line); m != nil && p.UpdatedAt == nil {
-			v := m[1]
-			p.UpdatedAt = &v
+		if strings.HasPrefix(line, ">") && p.UpdatedAt == nil {
+			if m := omniUpdated.FindStringSubmatch(line); m != nil {
+				p.UpdatedAt = new(m[1])
+			}
+		}
+		if !strings.HasPrefix(line, "#") {
+			continue
 		}
 		if m := omniPriorityHeading.FindStringSubmatch(line); m != nil && p.Title == nil {
-			title := omniPriorityTitle(m[3])
-			p.Title = &title
+			p.Title = new(omniPriorityTitle(m[3]))
 			p.Line = i + 1
 			p.Done, p.Total, p.Blocked = section(i, len(m[1]))
 			p.Percent = omniPriorityPercent(p.Done, p.Total)
@@ -114,6 +122,5 @@ func omniPriorityPercent(done, total int) *int {
 	if total == 0 {
 		return nil
 	}
-	n := int(math.Round(100 * float64(done) / float64(total)))
-	return &n
+	return new(int(math.Round(100 * float64(done) / float64(total))))
 }

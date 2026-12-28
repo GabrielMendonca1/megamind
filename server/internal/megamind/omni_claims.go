@@ -83,11 +83,7 @@ func omniGlobStem(glob string) string {
 	if i < 0 {
 		return glob
 	}
-	stem := glob[:i]
-	if j := strings.LastIndex(stem, "/"); j >= 0 {
-		return stem[:j+1]
-	}
-	return ""
+	return glob[:strings.LastIndexByte(glob[:i], '/')+1]
 }
 
 // omniUnder reports whether path is dir itself or inside it.
@@ -112,7 +108,8 @@ func omniPathsOverlap(a, b string) bool {
 	if !(omniUnder(sa, sb) || omniUnder(sb, sa)) {
 		return false
 	}
-	return omniGlobSuffix(a) == "" || omniGlobSuffix(b) == "" || strings.HasSuffix(omniGlobSuffix(a), omniGlobSuffix(b)) || strings.HasSuffix(omniGlobSuffix(b), omniGlobSuffix(a))
+	x, y := omniGlobSuffix(a), omniGlobSuffix(b)
+	return strings.HasSuffix(x, y) || strings.HasSuffix(y, x)
 }
 
 func omniGlobSuffix(glob string) string {
@@ -142,10 +139,10 @@ func omniGlobOverlapsPath(glob, path string) bool {
 
 // omniAreasOverlap applies the path rule and the symbol rule.
 func omniAreasOverlap(a, b string) bool {
-	pa, sa, hasA := strings.Cut(a, "#")
-	pb, sb, hasB := strings.Cut(b, "#")
+	pa, _, hasA := strings.Cut(a, "#")
+	pb, _, hasB := strings.Cut(b, "#")
 	if hasA && hasB {
-		return pa == pb && sa == sb
+		return a == b
 	}
 	return omniPathsOverlap(pa, pb)
 }
@@ -154,6 +151,7 @@ type omniClaimRow struct {
 	record *core.Record
 	stale  bool
 	agent  *core.Record
+	data   map[string]any // decode once, even for a claim compared with many areas
 }
 
 // omniLiveClaims loads the unreleased claims matching filter and marks the
@@ -173,9 +171,21 @@ func omniLiveClaims(app core.App, filter string, params dbx.Params, now time.Tim
 			cache[session] = agent
 		}
 		stale := agent == nil || agent.GetBool("closed") || now.Sub(agent.GetDateTime("last_seen").Time()) > omniClaimStaleAfter
-		out = append(out, omniClaimRow{r, stale, agent})
+		out = append(out, omniClaimRow{r, stale, agent, itemData(r)})
 	}
 	return out, nil
+}
+
+func (row omniClaimRow) by(app core.App, viewer string) string {
+	r := row.record
+	by := "@" + omniHandleOrName(app, r.GetString("from_person"), omniArgString(row.data, "from_name"))
+	if label := omniArgString(row.data, "from_label"); label != "" {
+		by += " / " + label
+	}
+	if omniPersonalSessionRow(row.agent) && viewer != "" && viewer == r.GetString("from_person") && row.agent.GetString("cwd") != "" {
+		by += " · " + row.agent.GetString("cwd") // the folder is the owner's to see
+	}
+	return by
 }
 
 func omniClaimItem(app core.App, row omniClaimRow, now time.Time, viewer string) map[string]any {
@@ -184,14 +194,7 @@ func omniClaimItem(app core.App, row omniClaimRow, now time.Time, viewer string)
 	if row.stale {
 		state = "stale"
 	}
-	by := "@" + omniHandleOrName(app, r.GetString("from_person"), itemDataString(r, "from_name"))
-	if label := itemDataString(r, "from_label"); label != "" {
-		by += " / " + label
-	}
-	if omniPersonalSessionRow(row.agent) && viewer != "" && viewer == r.GetString("from_person") && row.agent.GetString("cwd") != "" {
-		by += " · " + row.agent.GetString("cwd") // the folder is the owner's to see
-	}
-	item := map[string]any{"id": r.Id, "area": itemDataString(r, "area"), "mode": itemDataString(r, "mode"), "by": by,
+	item := map[string]any{"id": r.Id, "area": omniArgString(row.data, "area"), "mode": omniArgString(row.data, "mode"), "by": row.by(app, viewer),
 		"session": omniRef(r.GetString("assignee")), "state": state, "since": omniV8Ago(r.GetDateTime("created").Time(), now)}
 	if task := r.GetString("title"); task != "" {
 		item["task"] = task
@@ -229,16 +232,21 @@ func omniClaimsOf(app core.App, filter string, value string, now time.Time, view
 // sessions (status scope=project).
 func omniClaimOverlaps(claims []map[string]any) []map[string]any {
 	out := []map[string]any{}
-	for i := 0; i < len(claims); i++ {
-		for j := i + 1; j < len(claims); j++ {
-			a, b := claims[i], claims[j]
-			if a["session"] == b["session"] || !omniAreasOverlap(fmt.Sprint(a["area"]), fmt.Sprint(b["area"])) {
+	for i, a := range claims {
+		area := omniArgString(a, "area")
+		for _, b := range claims[i+1:] {
+			if a["session"] == b["session"] || !omniAreasOverlap(area, omniArgString(b, "area")) {
 				continue
 			}
 			out = append(out, map[string]any{"a": fmt.Sprintf("%s %s", a["by"], a["area"]), "b": fmt.Sprintf("%s %s", b["by"], b["area"])})
 		}
 	}
 	return out
+}
+
+type omniClaimHit struct {
+	mine string
+	omniClaimRow
 }
 
 // omniClaim records claims for the caller's session after checking every
@@ -252,27 +260,22 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	type hit struct {
-		mine, theirs string
-		row          omniClaimRow
-	}
-	var hits []hit
-	var stale, holders []omniClaimRow
+	var holders []omniClaimHit
+	var stale []omniClaimRow
 	for _, area := range areas {
 		for _, row := range rows {
-			r := row.record
-			if r.GetString("assignee") == session || !omniAreasOverlap(area, itemDataString(r, "area")) {
+			otherRepo := omniArgString(row.data, "repo_key")
+			if row.record.GetString("assignee") == session || (repo != "" && otherRepo != "" && otherRepo != repo) {
 				continue
 			}
-			if repo != "" && itemDataString(r, "repo_key") != "" && itemDataString(r, "repo_key") != repo {
+			if !omniAreasOverlap(area, omniArgString(row.data, "area")) {
 				continue
 			}
 			if row.stale {
 				stale = append(stale, row)
 				continue
 			}
-			hits = append(hits, hit{area, itemDataString(r, "area"), row})
-			holders = append(holders, row)
+			holders = append(holders, omniClaimHit{area, row})
 		}
 	}
 	// Both sides learn of an overlap: the caller in this answer (or the
@@ -286,15 +289,17 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 	items := []string{}
 	if len(stale) > 0 && !takeover {
 		for _, row := range stale {
-			items = append(items, fmt.Sprintf("%s (%s, last heartbeat %s)", itemDataString(row.record, "area"), omniClaimItem(s.app, row, now, s.user.Id)["by"], omniV8Ago(omniHeartbeat(row), now)))
+			items = append(items, fmt.Sprintf("%s (%s, last heartbeat %s)", omniArgString(row.data, "area"), row.by(s.app, s.user.Id), omniV8Ago(row.heartbeat(), now)))
 		}
 		return refuse("claim_stale", "These claims are stale (no heartbeat for 10 minutes). Retry with takeover: true to take them over.", items)
 	}
-	if slices.ContainsFunc(holders, func(row omniClaimRow) bool {
-		return mode == "exclusive" || itemDataString(row.record, "mode") == "exclusive"
+	if slices.ContainsFunc(holders, func(row omniClaimHit) bool {
+		return mode == "exclusive" || omniArgString(row.data, "mode") == "exclusive"
 	}) {
-		for _, x := range hits {
-			items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)", x.theirs, omniClaimItem(s.app, x.row, now, s.user.Id)["by"], itemDataString(x.row.record, "mode"), cmp.Or(x.row.record.GetString("title"), "-"), omniV8Ago(omniHeartbeat(x.row), now)))
+		for _, x := range holders {
+			items = append(items, fmt.Sprintf("%s held by %s (%s, task %s, heartbeat %s)",
+				omniArgString(x.data, "area"), x.by(s.app, s.user.Id), omniArgString(x.data, "mode"),
+				cmp.Or(x.record.GetString("title"), "-"), omniV8Ago(x.heartbeat(), now)))
 		}
 		return refuse("area_claimed", "Pick areas outside these claims, claim mode shared, or ask the holder (send to their session) to release.", items)
 	}
@@ -335,16 +340,19 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 	omniNotifyOverlap(s, agent, project, task, mode, areas, holders, false)
 	claims := []map[string]any{}
 	for _, r := range created {
-		claims = append(claims, omniClaimItem(s.app, omniClaimRow{r, false, agent}, now, s.user.Id))
+		claims = append(claims, omniClaimItem(s.app, omniClaimRow{r, false, agent, itemData(r)}, now, s.user.Id))
 	}
 	overlaps := []map[string]any{}
-	for _, h := range hits {
-		overlaps = append(overlaps, map[string]any{"area": h.mine, "with": h.theirs, "by": omniClaimItem(s.app, h.row, now, s.user.Id)["by"], "session": omniRef(h.row.record.GetString("assignee")), "task": h.row.record.GetString("title")})
+	for _, h := range holders {
+		overlaps = append(overlaps, map[string]any{
+			"area": h.mine, "with": omniArgString(h.data, "area"), "by": h.by(s.app, s.user.Id),
+			"session": omniRef(h.record.GetString("assignee")), "task": h.record.GetString("title"),
+		})
 	}
 	return map[string]any{"claims": claims, "overlaps": overlaps}, nil
 }
 
-func omniHeartbeat(row omniClaimRow) time.Time {
+func (row omniClaimRow) heartbeat() time.Time {
 	if row.agent == nil {
 		return time.Time{}
 	}
@@ -353,7 +361,7 @@ func omniHeartbeat(row omniClaimRow) time.Time {
 
 // omniNotifyOverlap tells each holder once per call: an inbox notice from the
 // claiming session plus an `overlap` event to both sides' devices.
-func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode string, areas []string, holders []omniClaimRow, refused bool) {
+func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode string, areas []string, holders []omniClaimHit, refused bool) {
 	if len(holders) == 0 {
 		return
 	}
@@ -375,6 +383,8 @@ func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode stri
 	if refused {
 		verb = "tried to claim (refused: your claim is exclusive or theirs was)"
 	}
+	by := omniHandleOrName(s.app, s.user.Id, omniOwnerName(s.user))
+	claimed := strings.Join(areas, ", ")
 	for _, row := range holders {
 		session := row.record.GetString("assignee")
 		if seen[session] {
@@ -382,8 +392,8 @@ func omniNotifyOverlap(s omniScope, agent *core.Record, project, task, mode stri
 		}
 		seen[session] = true
 		body := fmt.Sprintf("[megamind] overlap in %s: @%s (session %s, task %s) %s %s (%s), overlapping your claim %s (task %s). Coordinate before editing; see status scope project.",
-			project, omniHandleOrName(s.app, s.user.Id, omniOwnerName(s.user)), omniRef(agent.GetString("session_id")), cmp.Or(task, "-"), verb,
-			strings.Join(areas, ", "), mode, itemDataString(row.record, "area"), cmp.Or(row.record.GetString("title"), "-"))
+			project, by, omniRef(agent.GetString("session_id")), cmp.Or(task, "-"), verb,
+			claimed, mode, omniArgString(row.data, "area"), cmp.Or(row.record.GetString("title"), "-"))
 		if err := omniNotice(s, agent, session, project, body, now); err != nil {
 			s.app.Logger().Warn("overlap notice failed", "error", err)
 		}

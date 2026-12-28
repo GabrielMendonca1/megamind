@@ -82,21 +82,18 @@ func omniEnsurePrivateRoom(tx core.App, key, email string) error {
 		return err
 	}
 	p := dbx.Params{"k": key, "url": "https://" + SmokeRepo}
-	if _, err := tx.DB().NewQuery(`DELETE FROM mm_project_repos WHERE project = {:k}`).Bind(p).Execute(); err != nil {
+	if err := projectExec(tx, `DELETE FROM mm_project_repos WHERE project = {:k}`, p); err != nil {
 		return err
 	}
-	_, err = tx.DB().NewQuery(`INSERT INTO mm_project_repos(project,repo_url) VALUES ({:k}, {:url})`).Bind(p).Execute()
-	return err
+	return projectExec(tx, `INSERT INTO mm_project_repos(project,repo_url) VALUES ({:k}, {:url})`, p)
 }
 
 // omniRoomFollowable: a private room is followed only by its owner, whatever
 // project a session declares or which follow override it set.
 func omniRoomFollowable(app core.App, room, actor string) (bool, error) {
 	r, err := projectFind(app, room)
-	if err != nil {
-		return true, nil // not a catalog room: legacy behaviour
-	}
-	return omniRoomVisible(r, actor), nil
+	// Preserve legacy behaviour for rooms outside the catalog.
+	return err != nil || omniRoomVisible(r, actor), nil
 }
 
 // omniHiddenRoomsFilter excludes other users' private rooms from a

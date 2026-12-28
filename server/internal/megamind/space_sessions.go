@@ -29,17 +29,12 @@ const (
 func spaceSessionsEnabled(app core.App) bool { return env(app, "SPACE_SESSIONS") == "1" }
 
 // A Space id is a PocketBase record id, optionally prefixed by the company.
-var spaceSessionID = regexp.MustCompile(`^(?:[a-z0-9-]{1,40}:)?[a-z0-9]{15}$`)
-
-func omniArgSpaceID(v any) bool {
-	s, ok := v.(string)
-	return ok && spaceSessionID.MatchString(s)
-}
+var omniArgSpaceID = omniMatch(regexp.MustCompile(`^(?:[a-z0-9-]{1,40}:)?[a-z0-9]{15}$`))
 
 func spaceWorkText(max int) func(any) bool {
 	return omniStringIs(func(s string) bool {
 		return utf8.ValidString(s) && utf8.RuneCountInString(strings.TrimSpace(s)) <= max &&
-			strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) < 0
+			!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) })
 	})
 }
 
@@ -56,18 +51,6 @@ func spaceFailure(code, reason string) *omniFailure {
 	return f
 }
 
-// spaceSessionTarget strips the optional "<company>:" prefix; another
-// company's Space never resolves in this tenant's database.
-func spaceSessionTarget(app core.App, raw string) (string, *omniFailure) {
-	if company, id, ok := strings.Cut(raw, ":"); ok {
-		if company != Tenant(app) {
-			return "", spaceFailure("space_forbidden", "not_member")
-		}
-		return id, nil
-	}
-	return raw, nil
-}
-
 // spaceMember reports whether user is the owner or a member of space.
 func spaceMember(space *core.Record, user string) bool {
 	return user != "" && (space.GetString("owner") == user || slices.Contains(space.GetStringSlice("members"), user))
@@ -78,27 +61,13 @@ func spaceMember(space *core.Record, user string) bool {
 // reason does not reveal which Spaces exist.
 func spaceForSession(s omniScope, id string) (*core.Record, *omniFailure) {
 	space, f := spaceRecord(s.app, id)
-	if f != nil {
-		if f.Code == "not_found" {
-			return nil, spaceFailure("space_forbidden", "not_member")
-		}
+	if f != nil && f.Code != "not_found" {
 		return nil, f
 	}
-	if !spaceMember(space, s.user.Id) {
+	if f != nil || !spaceMember(space, s.user.Id) {
 		return nil, spaceFailure("space_forbidden", "not_member")
 	}
 	return space, nil
-}
-
-func spaceProjectKey(app core.App, space *core.Record) (string, *omniFailure) {
-	project, err := app.FindRecordById("mm_projects", space.GetString("project"))
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", spaceFailure("space_forbidden", "not_member")
-	}
-	if err != nil {
-		return "", omniFail("upstream_unavailable")
-	}
-	return project.GetString("key"), nil
 }
 
 // spaceLinkHello validates hello space_id before anything is
@@ -112,9 +81,13 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 	if !spaceSessionsEnabled(s.app) {
 		return "", "", omniFailField("invalid_request", "space_id", "", "Remove space_id; Space sessions are not enabled on this hub.")
 	}
-	id, f := spaceSessionTarget(s.app, raw.(string))
-	if f != nil {
-		return "", "", f
+	// Never resolve another company's prefixed id in this database.
+	id := raw.(string)
+	if company, local, prefixed := strings.Cut(id, ":"); prefixed {
+		if company != Tenant(s.app) {
+			return "", "", spaceFailure("space_forbidden", "not_member")
+		}
+		id = local
 	}
 	if agent != nil {
 		if agent.GetBool("space_detached") {
@@ -132,11 +105,14 @@ func spaceLinkHello(s omniScope, agent *core.Record, args map[string]any) (strin
 		}
 		return "", "", f
 	}
-	key, f := spaceProjectKey(s.app, space)
-	if f != nil {
-		return "", "", f
+	project, err := s.app.FindRecordById("mm_projects", space.GetString("project"))
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", spaceFailure("space_forbidden", "not_member")
 	}
-	if key != omniArgString(args, "project_id") {
+	if err != nil {
+		return "", "", omniFail("upstream_unavailable")
+	}
+	if project.GetString("key") != omniArgString(args, "project_id") {
 		f := spaceFailure("space_forbidden", "project_mismatch")
 		f.Message = "The session and Space must belong to the same project."
 		return "", "", f
@@ -197,18 +173,18 @@ func spaceRevalidate(s omniScope, agent *core.Record) {
 // spaceWorkAgent is the session whose work is set: the caller's own. An owner
 // grant lets the connector select a real session on another device; its
 // presence is never refreshed on the connector's behalf.
-func spaceWorkAgent(s omniScope, sid string) (*core.Record, *omniFailure) {
+func spaceWorkAgent(s omniScope) (*core.Record, *omniFailure) {
 	if s.device.GetString("source") != "oauth" {
-		return omniSession(s, sid)
+		return omniSession(s, s.session)
 	}
 	if f := omniCan(s, omniOwnerScope, nil); f != nil {
 		return nil, f
 	}
-	a := omniOperatorSession(s, sid)
+	a := omniOperatorSession(s, s.session)
 	if a == nil {
 		return nil, omniFail("forbidden")
 	}
-	if a.GetBool("hidden") || omniImplicit(a) || omniChatIsDesktop(a) || omniSessionStatus(a, time.Now()) == "closed" {
+	if a.GetBool("hidden") || !omniV8Listable(a) || omniSessionStatus(a, time.Now()) == "closed" {
 		return nil, &omniFailure{Code: "invalid_request", Message: "Choose a live agent session of yours from list_sessions, not the connector or a personal session."}
 	}
 	return a, nil
@@ -220,7 +196,7 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if !spaceSessionsEnabled(s.app) {
 		return nil, omniFail("unknown_tool")
 	}
-	agent, f := spaceWorkAgent(s, s.session)
+	agent, f := spaceWorkAgent(s)
 	if f != nil {
 		return nil, f
 	}
@@ -233,11 +209,10 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 		return nil, f
 	}
 	work := spaceWork{Goal: strings.TrimSpace(omniArgString(args, "goal")), Tasks: []spaceTask{}}
-	if list, ok := args["tasks"].([]any); ok {
-		for _, item := range list {
-			task := item.(map[string]any)
-			work.Tasks = append(work.Tasks, spaceTask{Title: strings.TrimSpace(task["title"].(string)), State: task["state"].(string)})
-		}
+	list, _ := args["tasks"].([]any)
+	for _, item := range list {
+		task := item.(map[string]any)
+		work.Tasks = append(work.Tasks, spaceTask{Title: strings.TrimSpace(task["title"].(string)), State: task["state"].(string)})
 	}
 	if work.Goal == "" && len(work.Tasks) == 0 {
 		agent.Set("work", nil)
@@ -256,13 +231,14 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 // exactly, of people who are still members. No transcript, no paths. Goal and
 // tasks are another agent's text: clients treat them as untrusted data.
 func spaceSessionItems(app core.App, space *core.Record, now time.Time) ([]map[string]any, error) {
-	rows, err := spaceLinkedAgents(app, space.Id, now)
+	rows, err := app.FindRecordsByFilter("mm_agents", "space = {:space} && closed = false && hidden = false && harness != 'mcp' && last_seen >= {:since}", "-last_seen,id", 0, 0,
+		dbx.Params{"space": space.Id, "since": omniDate(now.Add(-omniIdleWindow))})
 	if err != nil {
 		return nil, err
 	}
 	items := []map[string]any{}
 	for _, a := range rows {
-		if !spaceMember(space, a.GetString("owner")) {
+		if omniChatIsDesktop(a) || omniSessionStatus(a, now) == "closed" || !spaceMember(space, a.GetString("owner")) {
 			continue
 		}
 		w := spaceWorkOf(a, now)
@@ -273,17 +249,6 @@ func spaceSessionItems(app core.App, space *core.Record, now time.Time) ([]map[s
 		})
 	}
 	return items, nil
-}
-
-func spaceLinkedAgents(app core.App, space string, now time.Time) ([]*core.Record, error) {
-	rows, err := app.FindRecordsByFilter("mm_agents", "space = {:space} && closed = false && hidden = false && harness != 'mcp' && last_seen >= {:since}", "-last_seen,id", 0, 0,
-		dbx.Params{"space": space, "since": omniDate(now.Add(-omniIdleWindow))})
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(rows, func(a *core.Record) bool {
-		return omniChatIsDesktop(a) || omniSessionStatus(a, now) == "closed"
-	}), nil
 }
 
 // spaceWorkChanged hints the members' person streams (Desktop) to re-read

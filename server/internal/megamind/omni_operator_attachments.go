@@ -3,7 +3,6 @@ package megamind
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -25,10 +24,10 @@ func omniOperatorUpload(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	mime := omniChatAttachmentMime(omniArgString(a, "mime"), name)
 	expected := strings.ToLower(omniArgString(a, "sha256"))
-	digest, err := hex.DecodeString(expected)
-	chunk, decodeErr := base64.StdEncoding.Strict().DecodeString(omniArgString(a, "chunk_base64"))
+	chunk, err := base64.StdEncoding.Strict().DecodeString(omniArgString(a, "chunk_base64"))
 	size, offset := omniArgInt(a, "size", 0), omniArgInt(a, "offset", 0)
-	if err != nil || len(digest) != sha256.Size || decodeErr != nil || len(chunk) == 0 || len(chunk) > omniUploadChunkLimit || offset+len(chunk) > size {
+	received := offset + len(chunk)
+	if !sha256HexPattern.MatchString(expected) || err != nil || len(chunk) == 0 || len(chunk) > omniUploadChunkLimit || received > size {
 		return nil, omniFail("invalid_request")
 	}
 	id, actor, client := omniArgString(a, "upload_id"), s.user.Id, omniOperatorClient(s)
@@ -36,7 +35,7 @@ func omniOperatorUpload(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, omniFail("invalid_request")
 	}
 	now := time.Now()
-	complete := offset+len(chunk) == size
+	complete := received == size
 	secrets := newOmniUploadScanner()
 	unsafe := secrets.matches(omniArgString(a, "name")) || secrets.matches(omniArgString(a, "mime")) || secrets.matches(expected)
 	// The overlap scan bounds per-chunk work; the final scan of the whole file
@@ -59,11 +58,14 @@ func omniOperatorUpload(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, omniFail("upstream_unavailable")
 		}
 	} else {
-		row, f := omniOperatorUploadAt(s.app, id, actor, client, offset)
-		if f != nil {
-			return nil, f
+		row, err := operatorUpload(s.app, id, actor, client)
+		if err != nil {
+			return nil, omniFail("forbidden")
 		}
-		matches := row.matches(name, mime, expected, size)
+		if row.Complete || row.Received != offset {
+			return nil, omniFail("conflict")
+		}
+		matches := row.Name == name && row.Mime == mime && row.Sha256 == expected && row.Size == size
 		if !unsafe {
 			window := chunk
 			if matches {
@@ -96,7 +98,6 @@ func omniOperatorUpload(s omniScope, a map[string]any) (any, *omniFailure) {
 	if complete && fmt.Sprintf("%x", sha256.Sum256(data)) != expected {
 		return nil, omniFail("invalid_request")
 	}
-	received := offset + len(chunk)
 	out := map[string]any{"upload_id": id, "received": received, "complete": complete}
 	update := dbx.Params{"received": received, "complete": complete}
 	if complete {
@@ -118,20 +119,13 @@ type omniOperatorStage struct {
 	Complete           bool
 }
 
-func (r omniOperatorStage) matches(name, mime, expected string, size int) bool {
-	return r.Name == name && r.Mime == mime && r.Sha256 == expected && r.Size == size
-}
-
-func omniOperatorUploadAt(app core.App, id, actor, client string, offset int) (omniOperatorStage, *omniFailure) {
+// Uploads are private to an actor and OAuth client, even after completion.
+func operatorUpload(app core.App, id, actor, client string) (omniOperatorStage, error) {
 	var row omniOperatorStage
 	p := dbx.Params{"id": id, "actor": actor, "client": client, "now": omniDate(time.Now())}
-	if err := app.DB().NewQuery(`SELECT name,mime,size,sha256,received,complete FROM mm_operator_uploads WHERE id={:id} AND actor={:actor} AND client={:client} AND expires_at>{:now}`).Bind(p).One(&row); err != nil {
-		return row, omniFail("forbidden")
-	}
-	if row.Complete || row.Received != offset {
-		return row, omniFail("conflict")
-	}
-	return row, nil
+	err := app.DB().NewQuery(`SELECT name,mime,size,sha256,received,complete FROM mm_operator_uploads
+		WHERE id={:id} AND actor={:actor} AND client={:client} AND expires_at>{:now}`).Bind(p).One(&row)
+	return row, err
 }
 
 func omniDiscardOperatorUpload(app core.App, id string) error {
@@ -182,8 +176,8 @@ func omniOperatorAttachmentIDs(v any) bool {
 }
 
 func omniLoadOperatorAttachments(s omniScope, args map[string]any) ([]*omniChatAttachment, *omniFailure) {
-	in, ids := omniArgStrings(args, "attachment_ids"), args["attachments"]
-	if len(in) > 0 && ids != nil {
+	ids := omniArgStrings(args, "attachment_ids")
+	if len(ids) > 0 && args["attachments"] != nil {
 		return nil, omniFail("invalid_request")
 	}
 	files := []*omniChatAttachment{}
@@ -203,25 +197,20 @@ func omniLoadOperatorAttachments(s omniScope, args map[string]any) ([]*omniChatA
 		files = append(files, &omniChatAttachment{file: file, name: clean, mime: omniChatAttachmentMime(mime, clean), size: int64(len(data))})
 		return nil
 	}
-	if inline, ok := ids.([]any); ok {
-		for _, v := range inline {
-			m := v.(map[string]any)
-			data, err := base64.StdEncoding.Strict().DecodeString(omniArgString(m, "data_base64"))
-			if err != nil {
-				return nil, omniFail("invalid_request")
-			}
-			if f := add(omniArgString(m, "name"), omniArgString(m, "mime"), data); f != nil {
-				return nil, f
-			}
+	inline, _ := args["attachments"].([]any)
+	for _, v := range inline {
+		m := v.(map[string]any)
+		data, err := base64.StdEncoding.Strict().DecodeString(omniArgString(m, "data_base64"))
+		if err != nil {
+			return nil, omniFail("invalid_request")
+		}
+		if f := add(omniArgString(m, "name"), omniArgString(m, "mime"), data); f != nil {
+			return nil, f
 		}
 	}
-	for _, id := range in {
-		var row struct {
-			Name, Mime string
-			Size       int
-		}
-		err := s.app.DB().NewQuery(`SELECT name,mime,size FROM mm_operator_uploads WHERE id={:id} AND actor={:a} AND client={:c} AND complete=1 AND expires_at>{:now}`).Bind(dbx.Params{"id": id, "a": s.user.Id, "c": omniOperatorClient(s), "now": omniDate(time.Now())}).One(&row)
-		if err != nil {
+	for _, id := range ids {
+		row, err := operatorUpload(s.app, id, s.user.Id, omniOperatorClient(s))
+		if err != nil || !row.Complete {
 			return nil, omniFail("forbidden")
 		}
 		if total+row.Size > omniDirectAttachmentTotal {

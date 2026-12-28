@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -42,18 +43,15 @@ func newOmniUploadScanner() omniUploadScanner {
 
 func (s omniUploadScanner) matches(text string) bool {
 	match := func(text string) bool {
-		if omniUploadCredential.MatchString(text) {
-			return true
-		}
-		for _, value := range s.literals {
-			if strings.Contains(text, value) {
-				return true
-			}
-		}
-		return false
+		return omniUploadCredential.MatchString(text) || slices.ContainsFunc(s.literals, func(value string) bool {
+			return strings.Contains(text, value)
+		})
 	}
 	if s.invalid || match(text) {
 		return true
+	}
+	if !strings.Contains(text, "%") {
+		return false
 	}
 	// A malformed percent escape elsewhere in the window must not suppress
 	// valid encodings, including when the overlap starts within an escape.

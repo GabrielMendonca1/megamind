@@ -1,7 +1,7 @@
 package megamind
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -11,13 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
-	"sort"
-
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +40,7 @@ type companyProjects struct {
 }
 
 func registerCompanyProjects(app core.App, g *router.RouterGroup[*core.RequestEvent]) *companyProjects {
-	p := &companyProjects{slot: make(chan struct{}, 1)}
+	p := &companyProjects{slot: make(chan struct{}, 1), webhookSeen: make(map[[sha256.Size]byte]time.Time)}
 	g.POST("/github/webhook", p.webhook)
 	g.GET("/projects", projectList)
 	g.GET("/projects/status", projectStatus)
@@ -86,7 +85,7 @@ var errProjectSeeded = errors.New("company project catalog already seeded")
 
 func projectColdSeed(app core.App) error {
 	var n int
-	if err := app.DB().NewQuery(`SELECT count(*) FROM mm_projects`).Row(&n); err != nil {
+	if err := app.DB().NewQuery(`SELECT EXISTS(SELECT 1 FROM mm_projects)`).Row(&n); err != nil {
 		return err
 	}
 	if n != 0 {
@@ -128,11 +127,8 @@ var githubPart = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,100}$`)
 var projectSep = regexp.MustCompile(`[^a-z0-9]+`)
 
 func projectSlug(name string) string {
-	name = strings.Trim(projectSep.ReplaceAllString(strings.ToLower(name), "-"), "-")
-	if name == "" {
-		return "repo"
-	}
-	return name
+	slug := projectSep.ReplaceAllString(strings.ToLower(name), "-")
+	return cmp.Or(strings.Trim(slug, "-"), "repo")
 }
 
 func githubProjectURL(raw string) (string, bool) {
@@ -174,14 +170,18 @@ func readProjectsApp(app core.App) (projectsApp, bool) {
 	return c, id > 0 && inst > 0 && githubPart.MatchString(c.org) && c.keyFile != ""
 }
 
+func githubHeaders(req *http.Request, token, accept string) {
+	req.Header.Set("Accept", accept)
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("Authorization", "Bearer "+token)
+}
+
 func githubProjectsJSON(ctx context.Context, method, path, token string, body io.Reader, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, GitHubAPI+path, body)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	githubHeaders(req, token, "application/vnd.github+json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -226,7 +226,7 @@ func (c projectsApp) token(ctx context.Context) (string, error) {
 	var result struct {
 		Token string `json:"token"`
 	}
-	if err := githubProjectsJSON(ctx, "POST", fmt.Sprintf("/app/installations/%d/access_tokens", c.installation), signed, bytes.NewBufferString(`{"permissions":{"metadata":"read"}}`), &result); err != nil {
+	if err := githubProjectsJSON(ctx, "POST", fmt.Sprintf("/app/installations/%d/access_tokens", c.installation), signed, strings.NewReader(`{"permissions":{"metadata":"read"}}`), &result); err != nil {
 		return "", err
 	}
 	if result.Token == "" {
@@ -263,11 +263,12 @@ func (c projectsApp) inventory(ctx context.Context) ([]githubRepo, error) {
 			if !strings.EqualFold(r.Owner.Login, c.org) {
 				return nil, omniFail(githubOrgMismatch)
 			}
-			if _, ok := githubProjectURL(r.url()); !ok || r.ID <= 0 || seen[r.ID] || urls[r.url()] {
+			repoURL := r.url()
+			if _, ok := githubProjectURL(repoURL); !ok || r.ID <= 0 || seen[r.ID] || urls[repoURL] {
 				return nil, errors.New("unexpected repository in GitHub inventory")
 			}
 			seen[r.ID] = true
-			urls[r.url()] = true
+			urls[repoURL] = true
 			repos = append(repos, r)
 		}
 		if total != *inventory.Total || len(repos) > total || (len(repos) < total && len(inventory.Repos) == 0) {
@@ -277,7 +278,7 @@ func (c projectsApp) inventory(ctx context.Context) ([]githubRepo, error) {
 			break
 		}
 	}
-	sort.Slice(repos, func(i, j int) bool { return repos[i].ID < repos[j].ID })
+	slices.SortFunc(repos, func(a, b githubRepo) int { return cmp.Compare(a.ID, b.ID) })
 	return repos, nil
 }
 
@@ -322,18 +323,20 @@ func projectStageRenames(tx core.App, repos []githubRepo) error {
 
 func projectUpsert(tx core.App, r githubRepo, actor string) (string, error) {
 	p := dbx.Params{"id": r.ID, "url": r.url()}
-	var manual int
-	if err := tx.DB().NewQuery(`SELECT EXISTS(SELECT 1 FROM mm_project_repos r JOIN mm_projects p ON r.project=p.key WHERE r.repo_url={:url} AND p.source='manual')`).Bind(p).Row(&manual); err != nil {
+	// Resolve all three kinds of ownership in a single read. A manual
+	// project wins, then the stable GitHub ID, then a catalog seed URL.
+	var manual bool
+	var known, seed sql.NullString
+	err := tx.DB().NewQuery(`SELECT
+		EXISTS(SELECT 1 FROM mm_project_repos r JOIN mm_projects p ON r.project=p.key WHERE r.repo_url={:url} AND p.source='manual'),
+		(SELECT project FROM mm_project_repos WHERE github_repo_id={:id}),
+		(SELECT project FROM mm_project_repos WHERE repo_url={:url} AND github_repo_id IS NULL)`).
+		Bind(p).Row(&manual, &known, &seed)
+	if err != nil || manual {
 		return "", err
 	}
-	if manual != 0 {
-		return "", nil
-	}
-
-	var project string
-	err := tx.DB().NewQuery(`SELECT project FROM mm_project_repos WHERE github_repo_id={:id}`).Bind(p).Row(&project)
-	switch {
-	case err == nil:
+	if known.Valid {
+		project := known.String
 		p["project"] = project
 		// A retired repo in a multi-repo project may have occupied the new URL.
 		if err := projectExec(tx, `UPDATE mm_project_repos SET repo_url='urn:github:repo:' || github_repo_id
@@ -347,15 +350,9 @@ func projectUpsert(tx core.App, r githubRepo, actor string) (string, error) {
 		// Do not create a second claim when the GitHub repo is renamed.
 		return project, projectExec(tx, `UPDATE mm_project_repos SET repo_url={:url},present=1 WHERE github_repo_id={:id}
 		 AND NOT EXISTS (SELECT 1 FROM mm_project_repos WHERE repo_url={:url} AND project!={:project})`, p)
-	case !errors.Is(err, sql.ErrNoRows):
-		return "", err
 	}
-	err = tx.DB().NewQuery(`SELECT project FROM mm_project_repos WHERE repo_url={:url} AND github_repo_id IS NULL`).Bind(p).Row(&project)
-	if err == nil {
-		return project, projectExec(tx, `UPDATE mm_project_repos SET github_repo_id={:id},present=1 WHERE repo_url={:url} AND github_repo_id IS NULL`, p)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return "", err
+	if seed.Valid {
+		return seed.String, projectExec(tx, `UPDATE mm_project_repos SET github_repo_id={:id},present=1 WHERE repo_url={:url} AND github_repo_id IS NULL`, p)
 	}
 	key, ok := omniNormalizeRepoKey(r.url())
 	if !ok {
@@ -390,7 +387,8 @@ func projectCreate(tx core.App, r githubRepo, actor, source, key string) (string
 	return project, projectExec(tx, `INSERT INTO mm_project_repos(project,github_repo_id,repo_url) VALUES({:project},{:id},{:url})`, dbx.Params{"project": project, "id": githubID, "url": "https://" + key})
 }
 
-func projectRefreshProjection(tx core.App, id string) error {
+func projectRefreshProjection(tx core.App, r *core.Record) error {
+	id := r.GetString("key")
 	p := dbx.Params{"project": id}
 	var rows []struct {
 		URL     string `db:"repo_url"`
@@ -399,15 +397,11 @@ func projectRefreshProjection(tx core.App, id string) error {
 	if err := tx.DB().NewQuery(`SELECT repo_url,present FROM mm_project_repos WHERE project={:project} ORDER BY rowid`).Bind(p).All(&rows); err != nil {
 		return err
 	}
-	r, err := tx.FindFirstRecordByFilter("mm_projects", "key={:project}", p)
-	if err != nil {
-		return err
-	}
 	repos := make([]string, 0, len(rows))
 	anyPresent := false
 	for _, row := range rows {
 		anyPresent = anyPresent || row.Present != 0
-		if key, ok := strings.CutPrefix(row.URL, "https://"); ok && (row.Present != 0) {
+		if key, ok := strings.CutPrefix(row.URL, "https://"); ok && row.Present != 0 {
 			repos = append(repos, key)
 		}
 	}
@@ -471,12 +465,13 @@ func (p *companyProjects) sync(ctx context.Context, app core.App, source func(co
 				return err
 			}
 		}
-		var ids []string
-		if err := tx.DB().NewQuery(`SELECT DISTINCT project FROM mm_project_repos WHERE github_repo_id IS NOT NULL`).Column(&ids); err != nil {
+		var projects []*core.Record
+		managed := dbx.NewExp(`key IN (SELECT project FROM mm_project_repos WHERE github_repo_id IS NOT NULL)`)
+		if err := tx.RecordQuery("mm_projects").Where(managed).OrderBy("key").All(&projects); err != nil {
 			return err
 		}
-		for _, id := range ids {
-			if err := projectRefreshProjection(tx, id); err != nil {
+		for _, project := range projects {
+			if err := projectRefreshProjection(tx, project); err != nil {
 				return err
 			}
 		}
@@ -524,15 +519,10 @@ func (c projectsApp) checkCurrent(tx core.App) error {
 }
 
 func (p *companyProjects) refresh(app core.App) {
-	p.runInventory(app, activeProjectsApp)
-}
-
-func (p *companyProjects) runInventory(app core.App, source func(core.App) (projectsApp, error)) {
 	ctx, cancel := context.WithTimeout(stateOf(app).ctx, 45*time.Second)
 	defer cancel()
-	if err := p.sync(ctx, app, source); err != nil {
-		var f *omniFailure
-		if errors.As(err, &f) {
+	if err := p.sync(ctx, app, activeProjectsApp); err != nil {
+		if f, ok := errors.AsType[*omniFailure](err); ok {
 			if f.Code != githubTokenExpired && f.Code != githubNotConnected {
 				app.Logger().Warn("GitHub project inventory sync skipped", "code", f.Code)
 			}
@@ -554,7 +544,7 @@ func (p *companyProjects) queueSync(app core.App) {
 	p.syncRunning = true
 	background(app, func(context.Context) {
 		for {
-			p.runInventory(app, activeProjectsApp)
+			p.refresh(app)
 			p.syncMu.Lock()
 			if !p.syncPending {
 				p.syncRunning = false
@@ -587,8 +577,7 @@ func (p *companyProjects) webhook(e *core.RequestEvent) error {
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(e.Response, e.Request.Body, 1<<20))
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			return httpError(e, 413, "payload_too_large", "Webhook request exceeds its body limit.")
 		}
 		return omniError(e, "invalid_request")
@@ -615,11 +604,9 @@ func (p *companyProjects) webhook(e *core.RequestEvent) error {
 	digest := sha256.Sum256(raw)
 	p.webhookMu.Lock()
 	now := time.Now()
-	for key, until := range p.webhookSeen {
-		if !until.After(now) {
-			delete(p.webhookSeen, key)
-		}
-	}
+	maps.DeleteFunc(p.webhookSeen, func(_ [sha256.Size]byte, until time.Time) bool {
+		return !until.After(now)
+	})
 	if _, ok := p.webhookSeen[digest]; ok {
 		p.webhookMu.Unlock()
 		return e.JSON(200, map[string]bool{"ok": true})
@@ -642,9 +629,6 @@ func (p *companyProjects) webhook(e *core.RequestEvent) error {
 		return omniDBError(e, err)
 	}
 	p.webhookMu.Lock()
-	if p.webhookSeen == nil {
-		p.webhookSeen = make(map[[sha256.Size]byte]time.Time)
-	}
 	p.webhookSeen[digest] = time.Now().Add(10 * time.Minute)
 	p.webhookMu.Unlock()
 	return e.JSON(200, map[string]bool{"ok": true})
@@ -697,15 +681,11 @@ func (p *companyProjects) add(e *core.RequestEvent) error {
 		if err != nil {
 			return omniDBError(e, err)
 		}
-		for _, r := range repos {
-			if r.url() == repoURL {
-				match = &r
-				break
-			}
+		if i := slices.IndexFunc(repos, func(r githubRepo) bool { return r.url() == repoURL }); i >= 0 {
+			match = &repos[i]
 		}
 	} else if err != nil {
-		var f *omniFailure
-		if !errors.As(err, &f) || (f.Code != githubNotConnected && f.Code != githubTokenExpired) {
+		if f, ok := errors.AsType[*omniFailure](err); !ok || (f.Code != githubNotConnected && f.Code != githubTokenExpired) {
 			return omniDBError(e, err)
 		}
 	}
@@ -732,7 +712,11 @@ func (p *companyProjects) add(e *core.RequestEvent) error {
 		if err != nil {
 			return err
 		}
-		return projectRefreshProjection(tx, id)
+		row, err := projectFind(tx, id)
+		if err != nil {
+			return err
+		}
+		return projectRefreshProjection(tx, row)
 	})
 	if err != nil {
 		return omniDBError(e, err)
@@ -847,11 +831,7 @@ func projectHide(e *core.RequestEvent) error {
 		if err := tx.Save(row); err != nil {
 			return err
 		}
-		if err := projectRefreshProjection(tx, id); err != nil {
-			return err
-		}
-		row, err = tx.FindRecordById("mm_projects", row.Id)
-		if err != nil {
+		if err := projectRefreshProjection(tx, row); err != nil {
 			return err
 		}
 		hidden = row.GetBool("hidden")
