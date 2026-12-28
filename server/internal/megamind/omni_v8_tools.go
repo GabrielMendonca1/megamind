@@ -252,9 +252,9 @@ func omniV8Unread(s omniScope) (int, error) {
 	// fetching messages and parsing their JSON. (item, person) is unique.
 	err := s.app.DB().NewQuery(`SELECT COUNT(*) FROM receipts rc CROSS JOIN items m
     ON m.id = rc.item AND m.to_person = rc.person
-    WHERE rc.read_at = '' AND m.kind = 'message' AND m.place = ''
+    WHERE rc.person = {:u} AND rc.read_at = '' AND m.kind = 'message' AND m.place = ''
     AND m.expires_at > {:now} AND json_extract(m.data, '$.update') IS NULL AND
-    (` + itemPersonAddressed("m") + ` AND m.to_person = {:u} OR m.to_session IN (SELECT session_id FROM mm_agents
+    (` + itemPersonAddressed("m") + ` OR m.to_session IN (SELECT session_id FROM mm_agents
       WHERE owner = {:u} AND (last_seen >= {:resume} OR harness = 'desktop')))`).
 		Bind(dbx.Params{"u": s.user.Id, "now": omniDate(now), "resume": omniDate(now.Add(-omniEndedRerouteAfter))}).Row(&n)
 	return n, err
