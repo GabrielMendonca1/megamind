@@ -64,6 +64,8 @@ func restrict(path string) error {
 
 func syncDir(string) {}
 
+func inUse(err error) bool { return errors.Is(err, syscall.Errno(32)) } // ERROR_SHARING_VIOLATION
+
 // ErrLocked means another mm process holds the lock.
 var ErrLocked = errors.New("another mm process holds the state lock")
 
