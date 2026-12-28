@@ -40,7 +40,8 @@ jobs:
         run: |
           go build ./...
           go vet -tags=testing ./...
-          go test -tags=testing -p 2 -timeout 40m ./...
+          # Run all packages. Only the two large suites use process-level shards.
+          go test -count=1 -exec "$PWD/scripts/ci-test-shards.py" -tags=testing -p 2 -timeout 40m ./...
 
   race:
     runs-on: *server-runner
@@ -56,7 +57,7 @@ jobs:
             server/go.sum
       - name: Race detector on accounts and sign-in
         working-directory: server
-        run: go test -race -tags=testing -timeout 20m ./internal/account
+        run: go test -count=1 -exec "$PWD/scripts/ci-test-shards.py" -race -tags=testing -timeout 20m ./internal/account
 
   acceptance:
     runs-on: *server-runner

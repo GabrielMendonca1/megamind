@@ -22,6 +22,13 @@ The old harness waited for seven such replies in sequence. In a local baseline t
 
 The local run used macOS arm64, a warm Go cache and isolated temporary homes. It measured overlapping auto-send timers before the two delivery readers were also made concurrent. Focused fixture tests checked concurrent deadlines, failure propagation, draft selection and the inherited `Board.answer` path for older mm. These are **not** paired hosted measurements. The projected saving is six serial 30 s holds, or about 180 s. With otherwise unchanged timings that would put hosted acceptance near 107 s, not a prediction for the whole CI workflow. Check future hosted case times and build overhead separately before drawing conclusions.
 
+## First hosted result
+
+[GitHub Actions](https://github.com/GabrielMendonca1/megamind/actions/runs/52397517852)
+passed the acceptance step in 129 s, with 30.11 s for `talk`, 0.14 s for
+`agents_speak`, 1.53 s for `restart` and 3.12 s for `one_stops`. The job
+including setup and teardown took 149 s. This is one run, not a median.
+
 ## Reproduce
 
 From the repository root with Go 1.26.3 and dependencies already cached, run the same entry point as `bash e2e/directory/acceptance.sh` with offline builds and limited Go parallelism:

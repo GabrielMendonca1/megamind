@@ -46,15 +46,23 @@ key. Recheck PR and push comparison ranges and the failing-guard case.
 
 ## Evidence and follow-up
 
-**Measured before this change:** acceptance alone took about 287 seconds in
-the supplied eight hosted runs. No hosted after-times were measured here.
+On [the first hosted run](https://github.com/GabrielMendonca1/megamind/actions/runs/52397517852),
+the acceptance step passed in 129 s (previously about 287 s across eight runs).
+Its whole job took 149 s. The server job took 281 s before sharding. These are
+individual job times, not end-to-end PR times.
 
-**Projection:** ordinary feature updates with an open PR go from two CI runs
-to one. With enough slots, the serial server sum becomes the longest lane,
-plus scheduling and aggregation. A single self-hosted runner still serializes
-jobs. Extra checkouts, cold builds, cache transfers and queueing can increase
-runner minutes. At the previous acceptance duration, parallelism alone cannot
-reach two minutes.
+`server/scripts/ci-test-shards.py` uses Go's `-exec` interface to run the same
+compiled account and megamind test binaries in up to four processes. Each
+process owns disjoint top-level tests and their subtests. This preserves the
+race detector and avoids concurrent changes to process-wide test fixtures.
+It falls back to the original command for other packages and unrecognized
+lists. Compare with `-count=1` both ways to avoid cached results.
+
+On one local macOS arm64 run of each configuration (Go 1.26.3, warm build
+cache), `internal/megamind` passed in 182 s serial and 62 s sharded;
+`internal/account -race` passed in 217 s serial and 84 s sharded. The same
+379 and 112 top-level tests ran once each. A deliberately failing fixture
+failed the command. Hosted timings may differ with CPU and cache availability.
 
 For subsequent normal runs, compare matched before/after medians and p95s by
 runner OS, cold/warm cache and event. Record event-to-last-required-check time
