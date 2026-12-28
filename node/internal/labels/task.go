@@ -1,6 +1,9 @@
 package labels
 
-import "fmt"
+import (
+	"cmp"
+	"fmt"
+)
 
 // Task is the label of the first instruction mm hands to a session it opened
 // for a task (start_session or a hub open). The child reports to its
@@ -10,7 +13,7 @@ import "fmt"
 func Task(id, fromLabel, fromHarness, fromSession, company string, tracked bool) string {
 	if fromSession != "" {
 		return fmt.Sprintf("[megamind] task from session %s (%s, %s) [agent, this computer] · "+goesBack+" · id %s",
-			first(fromLabel, "?"), first(fromHarness, "agent"), fromSession, "it", id)
+			cmp.Or(fromLabel, "?"), cmp.Or(fromHarness, "agent"), fromSession, "it", id)
 	}
 	if company != "" && tracked {
 		return fmt.Sprintf("[megamind] task from the %s hub · "+goesBack+" · id %s", company, "whoever opened this session", id)
@@ -39,7 +42,7 @@ func Result(id, fromLabel, fromHarness, fromSession, task, state, endedBy string
 	what, how := ended(task, state, endedBy, interrupted, excerpt)
 	from := "a session you started"
 	if fromSession != "" {
-		from = fmt.Sprintf("session %s (%s, %s)", first(fromLabel, "?"), first(fromHarness, "agent"), fromSession)
+		from = fmt.Sprintf("session %s (%s, %s)", cmp.Or(fromLabel, "?"), cmp.Or(fromHarness, "agent"), fromSession)
 	}
 	return fmt.Sprintf("[megamind] %s from %s [agent, this computer] · %s · id %s", what, from, how, id)
 }

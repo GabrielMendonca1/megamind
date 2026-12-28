@@ -48,58 +48,55 @@ func markerPath(layout paths.Layout) string { return filepath.Join(layout.State,
 func updateLock(layout paths.Layout) string { return filepath.Join(layout.State, "update.lock") }
 
 // install checks, downloads, verifies and swaps in a newer release. It
-// returns the installed release, or ok=false with the reason in res.
-func install(ctx context.Context, cfg update.Config, layout paths.Layout, exe string) (UpdateResult, bool, error) {
+// returns the installed release or the reason no update was installed.
+func install(ctx context.Context, cfg update.Config, layout paths.Layout, exe string) (UpdateResult, error) {
 	res := UpdateResult{Current: engine.Version}
 	lock, err := fsx.TryLock(updateLock(layout))
 	if err != nil {
-		return res, false, errors.New("another mm update is running")
+		return res, errors.New("another mm update is running")
 	}
 	defer lock.Unlock()
-	if cfg.Source.HTTP == nil {
-		cfg.Source.HTTP = remote.NewHTTPClient()
-	}
 	r, err := cfg.Source.Check(ctx, engine.Version)
 	if errors.Is(err, update.ErrUpToDate) {
 		res.State = "up_to_date"
-		return res, false, nil
+		return res, nil
 	}
 	if err != nil {
-		return res, false, err
+		return res, err
 	}
 	res.Latest = r.Version
 	m := update.ReadMarker(markerPath(layout))
 	if m.Bad == r.Version {
 		res.State, res.Message = "skipped", r.Version+" failed its health check here before; waiting for a newer release"
-		return res, false, nil
+		return res, nil
 	}
 	if m.Pending() && m.To == r.Version {
 		res.State = "installed"
-		return res, true, nil // already swapped in, waiting to restart
+		return res, nil // already swapped in, waiting to restart
 	}
 	staged, err := cfg.Source.Download(ctx, r, filepath.Dir(exe))
 	if err != nil {
-		return res, false, err
+		return res, err
 	}
 	if err := update.Preflight(ctx, staged, r.Version); err != nil {
 		os.Remove(staged)
-		return res, false, err
+		return res, err
 	}
 	prev, err := update.Swap(exe, staged, update.IsWindows)
 	if err != nil {
 		os.Remove(staged)
-		return res, false, err
+		return res, err
 	}
 	m = update.Marker{From: engine.Version, To: r.Version, Exe: exe, Previous: prev, At: time.Now().UTC(), Bad: m.Bad}
 	if err := update.WriteMarker(markerPath(layout), m); err != nil {
 		// Without the marker there is no probation: put the old binary back.
 		if rerr := update.Restore(exe, prev, update.IsWindows); rerr != nil {
-			return res, false, fmt.Errorf("%w (and restoring the previous mm: %v)", err, rerr)
+			return res, fmt.Errorf("%w (and restoring the previous mm: %v)", err, rerr)
 		}
-		return res, false, err
+		return res, err
 	}
 	res.State = "installed"
-	return res, true, nil
+	return res, nil
 }
 
 // updater is the daemon's side.
@@ -116,8 +113,8 @@ type updater struct {
 	stop     func() // ends the daemon; daemon() then relaunches next
 
 	mu        sync.Mutex
-	next      string // binary to relaunch into after the stop
-	restartOn bool   // a restart is already scheduled
+	next      string    // binary to relaunch into after the stop
+	restart   sync.Once // schedule at most one idle restart
 	kick      chan struct{}
 	kicked    time.Time
 	probation update.Marker
@@ -174,14 +171,12 @@ func (u *updater) run(ctx context.Context) {
 	if u.probation.Pending() {
 		go u.probe(ctx)
 	}
-	if !u.auto || u.exe == "" {
-		if u.ok && u.exe == "" {
-			u.logf("mm: update: %s", u.why)
-		}
-		return
+	if u.auto && u.exe != "" {
+		remote.MinVersion = u.minVersion
+		go u.loop(ctx)
+	} else if u.ok && u.exe == "" {
+		u.logf("mm: update: %s", u.why)
 	}
-	remote.MinVersion = u.minVersion
-	go u.loop(ctx)
 }
 
 // probe is the health check of a just-installed version: the local API
@@ -244,14 +239,11 @@ func (u *updater) jitter(d time.Duration) time.Duration {
 func (u *updater) loop(ctx context.Context) {
 	wait := u.jitter(u.cfg.Timing.First)
 	for {
-		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
 		case <-u.kick:
-			timer.Stop()
-		case <-timer.C:
+		case <-time.After(wait):
 		}
 		res, err := u.now(ctx)
 		if err != nil && ctx.Err() == nil {
@@ -289,41 +281,30 @@ func (u *updater) now(ctx context.Context) (UpdateResult, error) {
 	if u.exe == "" {
 		return UpdateResult{State: "disabled", Current: engine.Version, Message: u.why}, nil
 	}
-	res, installed, err := install(ctx, u.cfg, u.layout, u.exe)
-	if err != nil || !installed {
+	res, err := install(ctx, u.cfg, u.layout, u.exe)
+	if err != nil || res.State != "installed" {
 		return res, err
 	}
-	if ok, why := update.SafeToRestart(u.activity()); !ok {
-		res.Waiting = why
-	}
+	_, res.Waiting = update.SafeToRestart(u.activity())
 	u.logf("mm: update: installed %s; restarting when idle", res.Latest)
-	u.restartWhenIdle()
+	u.restart.Do(func() { go u.restartWhenIdle() })
 	return res, nil
 }
 
 func (u *updater) restartWhenIdle() {
-	u.mu.Lock()
-	if u.restartOn {
-		u.mu.Unlock()
-		return
-	}
-	u.restartOn = true
-	u.mu.Unlock()
-	go func() {
-		said := ""
-		for {
-			ok, why := update.SafeToRestart(u.activity())
-			if ok {
-				u.restartInto(u.exe)
-				return
-			}
-			if why != said {
-				u.logf("mm: update: restart waits: %s", why)
-				said = why
-			}
-			time.Sleep(time.Second)
+	said := ""
+	for {
+		ok, why := update.SafeToRestart(u.activity())
+		if ok {
+			u.restartInto(u.exe)
+			return
 		}
-	}()
+		if why != said {
+			u.logf("mm: update: restart waits: %s", why)
+			said = why
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func (u *updater) restartInto(exe string) {
@@ -359,8 +340,7 @@ func runUpdate(layout paths.Layout, args []string, out io.Writer) error {
 	if *check {
 		r, err := cfg.Source.Check(ctx, engine.Version)
 		if errors.Is(err, update.ErrUpToDate) {
-			_, err = fmt.Fprintf(out, "mm %s is up to date.\n", engine.Version)
-			return err
+			return printUpdate(out, UpdateResult{State: "up_to_date", Current: engine.Version}, false)
 		}
 		if err != nil {
 			return err
@@ -371,14 +351,11 @@ func runUpdate(layout paths.Layout, args []string, out io.Writer) error {
 	var res UpdateResult
 	if c, err := api.Dial(layout); err == nil {
 		err = c.Do(ctx, http.MethodPost, "/v1/update", nil, &res)
-		var apiErr *api.Error
-		if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			err = errNoDaemonUpdate // a daemon from before self-update
-		}
 		if err == nil {
 			return printUpdate(out, res, true)
 		}
-		if !errors.Is(err, errNoDaemonUpdate) {
+		// Only a daemon from before self-update needs a local install.
+		if apiErr, ok := errors.AsType[*api.Error](err); !ok || apiErr.Status != http.StatusNotFound {
 			return err
 		}
 	}
@@ -386,14 +363,12 @@ func runUpdate(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res, _, err = install(ctx, cfg, layout, exe)
+	res, err = install(ctx, cfg, layout, exe)
 	if err != nil {
 		return err
 	}
 	return printUpdate(out, res, false)
 }
-
-var errNoDaemonUpdate = errors.New("the running daemon cannot update itself")
 
 func printUpdate(out io.Writer, res UpdateResult, daemon bool) error {
 	var msg string

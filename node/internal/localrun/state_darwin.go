@@ -1,6 +1,7 @@
 package localrun
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -166,10 +167,10 @@ func jobs(dir string, prune bool) ([]job, error) {
 		records = append(records, j)
 		pids = append(pids, strconv.Itoa(j.process().PID))
 	}
-	live := []job{}
 	if len(records) == 0 {
-		return live, nil
+		return []job{}, nil
 	}
+	live := records[:0]
 	current, err := identities(pids)
 	if err != nil {
 		return nil, err
@@ -184,15 +185,9 @@ func jobs(dir string, prune bool) ([]job, error) {
 			}
 		}
 	}
-	sort.Slice(live, func(i, k int) bool {
-		a, b := live[i], live[k]
-		if a.State != b.State {
-			return a.State == "active"
-		}
-		if a.Queued.Equal(b.Queued) {
-			return a.ID < b.ID
-		}
-		return a.Queued.Before(b.Queued)
+	// Validated states sort active before queued, then FIFO with an ID tie-break.
+	slices.SortFunc(live, func(a, b job) int {
+		return cmp.Or(strings.Compare(a.State, b.State), a.Queued.Compare(b.Queued), strings.Compare(a.ID, b.ID))
 	})
 	return live, nil
 }
@@ -200,17 +195,10 @@ func jobs(dir string, prune bool) ([]job, error) {
 // Advisory only. No admission or execution path samples memory pressure.
 func pressure() string {
 	v, err := syscall.SysctlUint32("kern.memorystatus_vm_pressure_level")
-	if err == nil {
-		switch v {
-		case 1:
-			return "normal"
-		case 2:
-			return "warning"
-		case 4:
-			return "critical"
-		}
+	if err != nil {
+		return "unknown"
 	}
-	return "unknown"
+	return cmp.Or(map[uint32]string{1: "normal", 2: "warning", 4: "critical"}[v], "unknown")
 }
 
 // Top reports the local job snapshot.

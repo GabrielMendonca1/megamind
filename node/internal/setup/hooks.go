@@ -1,9 +1,11 @@
 package setup
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,19 +26,14 @@ func (o Options) configureHooks(c client, dry bool) (Result, error) {
 	return r, err
 }
 
+var safeCommand = regexp.MustCompile(`^[a-zA-Z0-9/._+:\\-]+$`)
+var ownHookCommand = regexp.MustCompile(`(^|[/\\'"])mm(\.exe)?['"]? deliver --harness `)
+
 func shellQuote(s string) string {
-	if s != "" && strings.IndexFunc(s, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-+:\\", r))
-	}) < 0 {
+	if safeCommand.MatchString(s) {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
-}
-
-var ownHookCommand = regexp.MustCompile(`(^|[/\\'"])mm(\.exe)?['"]? deliver --harness `)
-
-func ownHook(command, mm string) bool {
-	return strings.HasPrefix(command, shellQuote(mm)+" deliver ") || ownHookCommand.MatchString(command)
 }
 
 func editHooks(before []byte, mm, client string, specs []hookSpec) (change, error) {
@@ -58,7 +55,14 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 	if hooks == nil {
 		hooks = map[string][]any{}
 	}
+	// Marshal sorts map keys, so compare these normalized bytes directly.
 	original, _ := json.Marshal(hooks)
+	prefix := shellQuote(mm) + " deliver "
+	ours := func(h any) bool {
+		m, _ := h.(map[string]any)
+		cmd, _ := m["command"].(string)
+		return strings.HasPrefix(cmd, prefix) || ownHookCommand.MatchString(cmd)
+	}
 	replaced := false
 	// Drop our previous groups, keep every other hook as is.
 	for event, groups := range hooks {
@@ -66,19 +70,12 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 		for _, g := range groups {
 			group, _ := g.(map[string]any)
 			list, _ := group["hooks"].([]any)
-			var rest []any
-			for _, h := range list {
-				m, _ := h.(map[string]any)
-				if cmd, _ := m["command"].(string); ownHook(cmd, mm) {
-					replaced = true
+			rest := slices.DeleteFunc(list, ours)
+			if len(rest) != len(list) {
+				replaced = true
+				if len(rest) == 0 {
 					continue
 				}
-				rest = append(rest, h)
-			}
-			if len(list) > 0 && len(rest) == 0 {
-				continue
-			}
-			if len(rest) != len(list) {
 				group["hooks"] = rest
 			}
 			kept = append(kept, g)
@@ -93,7 +90,7 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 		return change{data: before}, nil
 	}
 	for _, spec := range specs {
-		h := map[string]any{"type": "command", "command": shellQuote(mm) + " deliver --harness " + client + " --event " + spec.args, "timeout": spec.timeout}
+		h := map[string]any{"type": "command", "command": prefix + "--harness " + client + " --event " + spec.args, "timeout": spec.timeout}
 		if client == "gemini" {
 			h["name"] = "megamind-" + spec.args
 		}
@@ -107,7 +104,7 @@ func editHooks(before []byte, mm, client string, specs []hookSpec) (change, erro
 		return change{}, err
 	}
 	c := change{replaced: replaced, preview: preview(want)}
-	if hasHooks && sameJSON(original, want) {
+	if hasHooks && bytes.Equal(original, want) {
 		c.data = before
 		return c, nil
 	}

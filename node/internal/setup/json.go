@@ -2,15 +2,17 @@ package setup
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
-type jsonMember struct{ key, start, end int }
+type jsonMember struct{ key, colon, start, end int }
 type jsonObject struct {
 	members    map[string]jsonMember
 	first      jsonMember
@@ -52,16 +54,13 @@ func scanObject(data []byte, base int) (jsonObject, error) {
 		if _, dup := o.members[name]; dup {
 			return jsonObject{}, errors.New("duplicate JSON key")
 		}
-		start := jsonSpace(data, int(d.InputOffset()))
-		if start >= len(data) || data[start] != ':' {
-			return jsonObject{}, bad
-		}
-		start = jsonSpace(data, start+1)
+		colon := int(d.InputOffset()) + base
 		var raw json.RawMessage
 		if err := d.Decode(&raw); err != nil {
 			return jsonObject{}, err
 		}
-		m := jsonMember{key + base, start + base, int(d.InputOffset()) + base}
+		end := int(d.InputOffset()) + base
+		m := jsonMember{key + base, colon, end - len(raw), end}
 		if len(o.members) == 0 {
 			o.first = m
 		}
@@ -83,31 +82,21 @@ type jsonStyle struct {
 	multiline               bool
 }
 
-func lineIndent(data []byte, at int) (string, bool) {
-	line := bytes.LastIndexByte(data[:at], '\n') + 1
-	raw := data[line:at]
-	return string(raw), len(bytes.Trim(raw, " \t")) == 0
-}
 func styleJSON(data []byte, o jsonObject, base, unit string) jsonStyle {
-	if unit == "" {
-		unit = "  "
-	}
-	s := jsonStyle{nl: "\n", indent: unit, base: base, colon: ":", multiline: o.multiline}
+	s := jsonStyle{nl: "\n", indent: cmp.Or(unit, "  "), base: base, colon: ":", multiline: o.multiline}
 	if i := bytes.IndexByte(data, '\n'); i > 0 && data[i-1] == '\r' {
 		s.nl = "\r\n"
 	}
-	if len(o.members) > 0 {
-		if indent, ok := lineIndent(data, o.first.key); ok && o.multiline && strings.HasPrefix(indent, base) && len(indent) > len(base) {
-			s.indent = strings.TrimPrefix(indent, base)
-		}
-		if !o.multiline { // Preserve the existing spacing around inserted keys.
-			q := json.NewDecoder(bytes.NewReader(data[o.first.key:o.first.start]))
-			_, _ = q.Token()
-			s.colon = string(data[o.first.key+int(q.InputOffset()) : o.first.start])
-		}
-	}
 	if o.multiline {
 		s.colon = ": "
+		if len(o.members) > 0 {
+			indent := indentOf(data, o.first, "")
+			if extra, ok := strings.CutPrefix(indent, base); ok && extra != "" {
+				s.indent = extra
+			}
+		}
+	} else if len(o.members) > 0 { // Preserve spacing around inserted keys.
+		s.colon = string(data[o.first.colon:o.first.start])
 	}
 	return s
 }
@@ -123,10 +112,7 @@ func renderJSON(raw []byte, s jsonStyle, base string) []byte {
 	return b.Bytes()
 }
 func splice(data []byte, start, end int, insert []byte) []byte {
-	out := make([]byte, 0, len(data)-(end-start)+len(insert))
-	out = append(out, data[:start]...)
-	out = append(out, insert...)
-	return append(out, data[end:]...)
+	return slices.Concat(data[:start], insert, data[end:])
 }
 func insertJSON(data []byte, o jsonObject, s jsonStyle, key string, value []byte) []byte {
 	var b bytes.Buffer
@@ -172,23 +158,51 @@ func newJSON(before, root []byte) []byte {
 
 // indentOf is the indentation of a member that starts its line, else fallback.
 func indentOf(data []byte, m jsonMember, fallback string) string {
-	if indent, ok := lineIndent(data, m.key); ok {
-		return indent
+	line := bytes.LastIndexByte(data[:m.key], '\n') + 1
+	indent := data[line:m.key]
+	if len(bytes.Trim(indent, " \t")) > 0 {
+		return fallback
 	}
-	return fallback
+	return string(indent)
 }
 
 func preview(raw []byte) string {
 	return string(renderJSON(raw, jsonStyle{multiline: true, indent: "  "}, ""))
 }
 
-// editServers writes entry as <servers>.megamind and keeps the rest of the
-// file byte for byte. A new file starts with the members of head.
-func editServers(before []byte, servers, head string, entry any) (change, error) {
-	want, err := json.Marshal(entry)
-	if err != nil {
-		return change{}, err
+// The order and presence of fields in each client's entry are significant
+// for newly written settings. Only Claude gets an explicit empty env.
+type serverEntry struct {
+	Type      string    `json:"type,omitempty"`
+	Transport string    `json:"transport,omitempty"`
+	Command   string    `json:"command"`
+	Args      []string  `json:"args"`
+	Env       *struct{} `json:"env,omitempty"`
+	Mode      string    `json:"mode,omitempty"`
+}
+
+func jsonServer(harness string) func([]byte, string) (change, error) {
+	return func(before []byte, command string) (change, error) {
+		return editServers(before, harness, command)
 	}
+}
+
+// editServers writes the megamind entry and keeps the rest of the file
+// byte for byte. Muse uses a different server key and settings schema.
+func editServers(before []byte, harness, command string) (change, error) {
+	servers, head := "mcpServers", ""
+	entry := serverEntry{Command: command, Args: []string{"mcp", "--harness", harness}}
+	switch harness {
+	case "claude-code":
+		entry.Type, entry.Env = "stdio", &struct{}{}
+	case "muse":
+		servers, head = "mcp_servers", `"schema_version":1,`
+		entry.Transport, entry.Mode = "stdio", "optional"
+		if blank(before) {
+			before = nil
+		}
+	}
+	want, _ := json.Marshal(entry) // only strings and an optional empty object
 	c := change{preview: preview(want)}
 	value := []byte(`{"megamind":` + string(want) + `}`)
 	if blank(before) {
@@ -199,10 +213,21 @@ func editServers(before []byte, servers, head string, entry any) (change, error)
 	if err != nil {
 		return change{}, err
 	}
+	version, hasVersion := root.members["schema_version"]
+	if harness == "muse" && hasVersion && strings.TrimSpace(string(before[version.start:version.end])) != "1" {
+		return change{}, errors.New("unsupported Muse settings schema_version")
+	}
 	rootStyle := styleJSON(before, root, "", "")
 	m, exists := root.members[servers]
 	if !exists {
 		c.data = insertJSON(before, root, rootStyle, servers, value)
+		if harness == "muse" && !hasVersion {
+			root, err = scanObject(c.data, 0)
+			if err != nil {
+				return change{}, err
+			}
+			c.data = insertJSON(c.data, root, styleJSON(c.data, root, "", ""), "schema_version", []byte("1"))
+		}
 		return c, nil
 	}
 	list, err := scanObject(before[m.start:m.end], m.start)
@@ -228,64 +253,6 @@ func editServers(before []byte, servers, head string, entry any) (change, error)
 		style = styleJSON(before, object, indent, style.indent)
 	}
 	c.data = splice(before, old.start, old.end, renderJSON(want, style, indent))
-	return c, nil
-}
-
-func jsonServer(servers string, entry func(command string) any) func([]byte, string) (change, error) {
-	return func(before []byte, command string) (change, error) {
-		return editServers(before, servers, "", entry(command))
-	}
-}
-
-func claudeEntry(command string) any {
-	return struct {
-		Type    string   `json:"type"`
-		Command string   `json:"command"`
-		Args    []string `json:"args"`
-		Env     struct{} `json:"env"`
-	}{Type: "stdio", Command: command, Args: []string{"mcp", "--harness", "claude-code"}}
-}
-
-func plainEntry(harness string) func(string) any {
-	return func(command string) any {
-		return struct {
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
-		}{command, []string{"mcp", "--harness", harness}}
-	}
-}
-
-// editMuse registers mm in Muse Code's settings.json: schema_version 1 and
-// mcp_servers.megamind as a stdio server. Everything else is kept.
-func editMuse(before []byte, command string) (change, error) {
-	entry := struct {
-		Transport string   `json:"transport"`
-		Command   string   `json:"command"`
-		Args      []string `json:"args"`
-		Mode      string   `json:"mode"`
-	}{"stdio", command, []string{"mcp", "--harness", "muse"}, "optional"}
-	var root jsonObject
-	if blank(before) {
-		before = nil
-	} else {
-		var err error
-		if root, err = openJSON(before); err != nil {
-			return change{}, err
-		}
-	}
-	version, hasVersion := root.members["schema_version"]
-	if hasVersion && strings.TrimSpace(string(before[version.start:version.end])) != "1" {
-		return change{}, errors.New("unsupported Muse settings schema_version")
-	}
-	_, hasServers := root.members["mcp_servers"]
-	c, err := editServers(before, "mcp_servers", `"schema_version":1,`, entry)
-	if err != nil || hasVersion || hasServers || before == nil {
-		return c, err
-	}
-	if root, err = scanObject(c.data, 0); err != nil {
-		return change{}, err
-	}
-	c.data = insertJSON(c.data, root, styleJSON(c.data, root, "", ""), "schema_version", []byte("1"))
 	return c, nil
 }
 
@@ -319,24 +286,16 @@ func withoutServer(servers string) func([]byte) (change, error) {
 // of the others.
 func removeJSONMember(data []byte, o jsonObject, name string) []byte {
 	m := o.members[name]
-	var prev, next *jsonMember
-	for key, other := range o.members {
-		if key == name {
-			continue
-		}
-		if other.end <= m.key && (prev == nil || other.end > prev.end) {
-			prev = &other
-		}
-		if other.key >= m.end && (next == nil || other.key < next.key) {
-			next = &other
-		}
-	}
-	switch {
-	case prev != nil:
-		return splice(data, prev.end, m.end, nil)
-	case next != nil:
-		return splice(data, m.key, next.key, nil)
-	default:
+	if len(o.members) == 1 {
 		return splice(data, o.open, jsonSpace(data, m.end), nil)
 	}
+	if m.key == o.first.key {
+		comma := jsonSpace(data, m.end)
+		return splice(data, m.key, jsonSpace(data, comma+1), nil)
+	}
+	// In a parsed object the last comma before any non-first key is
+	// its separator. Preserve the whitespace after the removed value.
+	comma := bytes.LastIndexByte(data[:m.key], ',')
+	prevEnd := len(bytes.TrimRight(data[:comma], " \t\r\n"))
+	return splice(data, prevEnd, m.end, nil)
 }
