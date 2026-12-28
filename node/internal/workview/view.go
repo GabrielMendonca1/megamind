@@ -137,7 +137,7 @@ func (v *View) Key(key string) Action {
 func (v *View) open(to place) {
 	v.One = pick(to.task == v.at.task, v.One, nil)
 	v.back = append(v.back, v.at)
-	v.at, v.offset, v.follow = spot{place: to}, 0, false
+	v.at, v.offset, v.follow, v.typing = spot{place: to}, 0, false, false
 }
 
 func (v *View) choose(row int) {
@@ -174,8 +174,8 @@ func (v *View) page(width int) (*page, []string) {
 		trail = append(trail, v.One.Title, v.worker(p))
 	case v.at.kind == "help":
 		trail = append(trail, "Keys")
-		p.prose(ink, "↑ ↓  j k                choose, or read on\nenter → l               open\nesc ← h                 back\nspace  page keys  wheel  a page, or a few lines\n"+
-			"g   G                   the start, the end\n/                       find tasks and projects\ntab                     the next company\nq                       leave\n\n"+
+		p.prose(ink, "↑ ↓  j k                 choose, or read on\nenter → l                open\nesc ← h                  back\nspace  page keys  wheel  a page, or a few lines\n"+
+			"g   G                    the start, the end\n/                        find tasks and projects\ntab                      the next company\nq                        leave\n\n"+
 			"● works now   ○ • before   ◆ waits for you\n✓ done   ✗ failed   – stopped\n\nTo mark text with the mouse, hold alt or shift.")
 	case v.Err == nil:
 		p.prose(soft, "Asking the server for the work. This takes a moment.")
@@ -297,7 +297,7 @@ func (v *View) overview(p *page) {
 	}
 	slices.SortStableFunc(tasks, func(a, b entry) int { return pick(b.lead[0].color == live, 1, 0) - pick(a.lead[0].color == live, 1, 0) }) // what goes on now
 	if len(mine) > 0 {
-		p.add(v.waits())
+		p.add(pick(v.filter == "", v.waits(), strong(you, "◆ For you"))) // how many in all is above
 		p.list(mine)
 	}
 	if v.people(p); len(tasks) > 0 || v.filter == "" {

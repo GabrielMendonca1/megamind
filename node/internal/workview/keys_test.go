@@ -124,6 +124,10 @@ func TestFind(t *testing.T) {
 	if s := v.Draw(80, 20); strings.Contains(s, "/ Work") {
 		t.Errorf("still looking\n%s", s)
 	}
+	if press(v, "/", "3", "7", "right", "x"); v.Task() != "t37" {
+		t.Error("a letter in the task still looks for something")
+	}
+	press(v, "esc", "esc")
 	press(v, "/", "l", "e", "o")
 	if s := v.Draw(80, 20); !strings.Contains(s, "shop") || strings.Contains(s, "site") {
 		t.Errorf("not the projects of Leo\n%s", s)
