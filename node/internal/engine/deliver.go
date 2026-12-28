@@ -223,7 +223,7 @@ func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) 
 		}
 		out.Items = append(out.Items, di)
 	}
-	if readHub {
+	if readHub && !e.teamHolds(id) { // a team has no inbox: its server refuses
 		for _, company := range e.sessionCompanies(ctx, id) {
 			page, err := e.inboxPage(ctx, id, company, "")
 			if err != nil {

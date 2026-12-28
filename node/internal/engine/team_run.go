@@ -624,6 +624,18 @@ func (e *Engine) TeamReport(ctx context.Context, command, status, text string) e
 	return nil
 }
 
+// teamHolds reports whether a session is the one of a team's run.
+func (e *Engine) teamHolds(session string) bool {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	for _, r := range e.teams.runs {
+		if r.Session == session {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) teamRunCopy(command string) *teamRun {
 	e.teams.mu.Lock()
 	defer e.teams.mu.Unlock()
