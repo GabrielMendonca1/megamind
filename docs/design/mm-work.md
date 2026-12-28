@@ -19,27 +19,28 @@ Signs        ● now  ○ • before  ◆ waits for you  ✓ done  ✗ failed  �
 The terminal says if its ground is light. No boxes, no filled areas: space and columns separate. Names stand side by
 side when all fit; else (many projects, a small window, every task) a line for each, and the names above as steps.
 
-Overview, and an approval. The key to approve will stand in the line "You decide".
+Overview, and an approval. There the words of others stand behind a bar (↳: their line goes on), so they can not pass for
+the screen; hidden letters show as [U+202E]. The key to approve will stand in the line "You decide".
 ```text
 ARCA                                                          ARCA › Push the changelog to main
 
-◆ 1 thing waits for you                                       Reviewed and asked for.
-❯ Push the changelog to main   shop   Mac of Gabriel
-                                                              This would run
-● 3 people at work on 4 projects                                ┃ git push origin HEAD:main
+◆ 1 thing waits for you                                       This would run
+❯ Push the changelog to main   shop   Mac of Gabriel            ┃ git push origin HEAD:main
 
-            Gabriel           Leo                  Daniel       │ on       Mac of Gabriel, in shop
-               │               ┃                      │         │ commit   1d9e6e2aaaaaaaaaaa
-    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮   ┃            ╭──────━━━┤         ✓ reviewed by gpt-6.2-sol
-    ┃          ┃     ╭┄┄┄┄┄┆┄┄┄┼┄┄┄┄┄┄┄┄┄╮  │         ┆         │
-    ┃          ┃     ┆     ┆   │         ┆  │         ┆         ◆ You decide, in the browser. Nothing runs before that.
-   ●••       ●●●•••  •     •  ●●•        •  ●•        •
-   •••       ••••••        •  •••        •  ••        •       Files
-   ••        •••••            ••            ••                  added    CHANGELOG.md
-  agent      megamind     mainframe      shop        site
-1 working    3 working    2 working    1 working    2 runs    Changes
-                                                                CHANGELOG.md
+● 3 people at work on 4 projects                                │ on        Mac of Gabriel, in shop
+                                                                │ commit    1d9e6e2aaaaaaaaaaa
+            Gabriel           Leo                  Daniel       ✓ reviewed  by gpt-6.2-sol
+               │               ┃                      │         │ why       Reviewed and asked for.
+    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮   ┃            ╭──────━━━┤
+    ┃          ┃     ╭┄┄┄┄┄┆┄┄┄┼┄┄┄┄┄┄┄┄┄╮  │         ┆         ◆ You decide, in the browser. Nothing runs before that.
+    ┃          ┃     ┆     ┆   │         ┆  │         ┆
+   ●••       ●●●•••  •     •  ●●•        •  ●•        •       Files
+   •••       ••••••        •  •••        •  ••        •         │ added     CHANGELOG.md
+   ••        •••••            ••            ••
+  agent      megamind     mainframe      shop        site     Changes
+1 working    3 working    2 working    1 working    2 runs      ╭ CHANGELOG.md
                                                                 │ + Every invoice is rounded to cents before the sum.
+                                                                │ - old
 ```
 A task, and a worker. With nothing to show, one sentence at the same place says why and what to do.
 ```text

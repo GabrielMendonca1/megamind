@@ -127,8 +127,8 @@ func workTake(v *workview.View, task string, raw []byte) error {
 func workScreen(v *workview.View, task string, out *os.File, get func(context.Context, string, string) (json.RawMessage, error)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[2J\x1b]11;?\a") // the last one asks for the color of the ground
-	defer fmt.Fprint(out, "\x1b[?25h\x1b[?1049l")
+	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b]11;?\a") // no line goes on in the next one; the last asks for the color of the ground
+	defer fmt.Fprint(out, "\x1b[?7h\x1b[?25h\x1b[?1049l")
 
 	type answer struct {
 		company, task string
@@ -192,8 +192,10 @@ func workScreen(v *workview.View, task string, out *os.File, get func(context.Co
 				view.Beat++
 				draw()
 			}
-		case <-size.C: // a window that changed its size
-			draw()
+		case <-size.C: // only a window that changed its size: a long diff costs time to draw
+			if w, h, ok := termSize(out); ok && (w != wide || h != len(last)) {
+				draw()
+			}
 		case a := <-answers:
 			if a.company != view.Companies[view.Company] || a.task != view.Task() || errors.Is(a.err, context.Canceled) {
 				continue
