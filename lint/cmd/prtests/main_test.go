@@ -34,8 +34,11 @@ func TestDeclared(t *testing.T) {
 func TestRounds(t *testing.T) {
 	ran := map[string]int{}
 	turns := 0
-	run := func(folder string) bool {
+	run := func(folder string, turn int) bool {
 		turns++
+		if folder != "bad" && turn != ran[folder] {
+			t.Errorf("%s: turn %d after %d", folder, turn, ran[folder])
+		}
 		ran[folder]++
 		return folder != "bad"
 	}

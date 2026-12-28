@@ -10,8 +10,9 @@
 //
 // PR #29 undid the fix of PR #25 and its test together, and every check stayed
 // green. And a test that fails once in twenty runs stops everybody later, so
-// it runs twenty times here, in random order and with one and four processors.
-// A pull request with very many tests runs them fewer times: the job has a limit.
+// it runs forty times here, in random order and with four processors and one.
+// A round runs each test once, so a pull request with very many or slow tests
+// runs them fewer times instead of reaching the limit of the job.
 package main
 
 import (
@@ -134,9 +135,8 @@ func declared(messages string) map[string]bool {
 }
 
 const (
-	perRound = 2 // times each test runs in a round, with one processor and with four
-	inAll    = 10
-	budget   = 18 * time.Minute // no round starts later: the job ends at 30 (ci.yml)
+	inAll  = 40               // rounds: each runs every test once, with four processors or one in turn
+	budget = 16 * time.Minute // no round starts later: the job ends at 30 (ci.yml)
 )
 
 func repeat(root string, changed map[string][]string) bool {
@@ -154,9 +154,9 @@ func repeat(root string, changed map[string][]string) bool {
 	}
 	slices.Sort(folders)
 	start := time.Now()
-	done, failed := rounds(folders, func() bool { return time.Since(start) < budget }, func(folder string) bool { return round(root, folder, changed[folder]) })
+	done, failed := rounds(folders, func() bool { return time.Since(start) < budget }, func(folder string, turn int) bool { return round(root, folder, changed[folder], turn) })
 	if len(folders) > 0 {
-		fmt.Printf("each test ran %d times or more, of %d\n", done*perRound*2, inAll*perRound*2)
+		fmt.Printf("each test ran %d times or more, of %d\n", done, inAll)
 	}
 	for _, folder := range failed {
 		fmt.Printf("%s fails\n", folder)
@@ -167,13 +167,13 @@ func repeat(root string, changed map[string][]string) bool {
 // rounds runs all folders once whatever the time, and again while there is
 // time: a slow folder does not take the turns of the others. One that failed
 // is known to fail, and does not run again.
-func rounds(folders []string, left func() bool, run func(string) bool) (done int, failed []string) {
+func rounds(folders []string, left func() bool, run func(folder string, turn int) bool) (done int, failed []string) {
 	for ; done < inAll; done++ {
 		for _, folder := range folders {
 			if done > 0 && !left() {
 				return done, failed
 			}
-			if !slices.Contains(failed, folder) && !run(folder) {
+			if !slices.Contains(failed, folder) && !run(folder, done) {
 				failed = append(failed, folder)
 			}
 		}
@@ -181,9 +181,9 @@ func rounds(folders []string, left func() bool, run func(string) bool) (done int
 	return done, failed
 }
 
-func round(root, folder string, names []string) bool {
+func round(root, folder string, names []string, turn int) bool {
 	module, rest, _ := strings.Cut(folder, "/")
-	args := []string{"test", fmt.Sprintf("-count=%d", perRound), "-cpu=1,4", "-shuffle=on", "-timeout=10m", "-run=^(" + strings.Join(names, "|") + ")$"}
+	args := []string{"test", "-count=1", []string{"-cpu=4", "-cpu=1"}[turn%2], "-shuffle=on", "-timeout=12m", "-run=^(" + strings.Join(names, "|") + ")$"}
 	if module == "server" {
 		args = append(args, "-tags=testing")
 	}
