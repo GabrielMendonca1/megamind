@@ -239,7 +239,7 @@ func (v *View) Draw(width, height int) string {
 
 	where, waits, last := line{}, piece{}, len(trail)-1
 	for _, name := range trail[:last] {
-		where = append(where, say(soft, cut(clean(name), max(12, inner/3))+" › "))
+		where = append(where, say(soft, cut(clean(name), max(12, inner/5))+" › "))
 	}
 	if where = append(where, strong(ink, clean(trail[last]))); v.All != nil && len(v.All.Approvals) == 0 {
 		waits = say(soft, "nothing waits for you")
