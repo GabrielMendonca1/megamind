@@ -9,26 +9,39 @@ import (
 // A line is made of pieces, so that it is measured and cut without looking at
 // escape sequences. Text without a color has the terminal's own.
 type piece struct {
-	text  string
-	color color
-	bold  bool
+	text      string
+	color     color
+	bold, dim bool
 }
+
+func (p piece) same(o piece) bool { return p.color == o.color && p.bold == o.bold && p.dim == o.dim }
 
 type line []piece
 
-type color uint32 // 0xRRGGBB, or one of these
+// A color is a role. docs/design/mm-work.md says what each is for.
+type color int
 
 const (
-	plain color = 1<<24 + iota
-	muted
+	ink   color = iota // the terminal's own
+	soft               // what can wait
+	rule               // what only separates
+	live               // work that goes on now
+	you                // what waits for the person, and nothing else
+	good               // done, added
+	bad                // failed, taken out
+	code               // paths and commands
+	crowd              // the first of the people
 )
 
-const (
-	red    color = 0xD65F5F
-	green  color = 0x3FB5A5
-	blue   color = 0x5B8DEF
-	orange color = 0xE8932E
-)
+const people = 8
+
+// palette has each role for a dark and for a light terminal.
+var palette = [crowd + people][2]uint32{
+	soft: {0x9AA1AC, 0x5C6370}, rule: {0x5F6672, 0x9097A3}, live: {0x6CB0FF, 0x1B63C6}, you: {0xFFB454, 0x955400},
+	good: {0x74C991, 0x1C7443}, bad: {0xF27E7E, 0xB4232C}, code: {0x7FD1DC, 0x0B6675},
+	crowd + 0: {0xA99BFF, 0x5F45C8}, crowd + 1: {0xF58FC0, 0xB02671}, crowd + 2: {0x4FD1B5, 0x08705F}, crowd + 3: {0xBDD65B, 0x55700A},
+	crowd + 4: {0x82C4E8, 0x226C93}, crowd + 5: {0xDDB79C, 0x855A38}, crowd + 6: {0xE48BF0, 0x942BA8}, crowd + 7: {0xA9BACD, 0x49617B},
+}
 
 func say(c color, format string, a ...any) piece {
 	if len(a) > 0 {
@@ -148,19 +161,32 @@ func clean(s string) string {
 	}, s)
 }
 
-func (l line) write(b *strings.Builder, colors bool) {
+// Look is how the terminal shows it.
+type Look struct {
+	Colors, Light bool
+}
+
+func (l line) write(b *strings.Builder, look Look) {
 	for _, p := range l {
 		codes := ""
 		if p.bold {
 			codes = ";1"
 		}
-		switch {
-		case p.color == muted:
-			codes += ";2"
-		case p.color < plain && colors:
-			codes += fmt.Sprintf(";38;2;%d;%d;%d", p.color>>16, p.color>>8&255, p.color&255)
+		if p.color != ink {
+			c, ground := palette[p.color][btoi(look.Light)], uint32(0x111111)
+			if look.Light {
+				ground = 0xFFFFFF
+			}
+			codes += ";38;2"
+			for shift := 16; shift >= 0; shift -= 8 {
+				x := c >> shift & 255
+				if p.dim { // half way to the ground
+					x = (x*6 + (ground>>shift&255)*4) / 10
+				}
+				codes += fmt.Sprintf(";%d", x)
+			}
 		}
-		if codes == "" || !colors {
+		if codes == "" || !look.Colors || strings.TrimSpace(p.text) == "" {
 			b.WriteString(p.text)
 			continue
 		}

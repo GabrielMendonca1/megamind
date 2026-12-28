@@ -28,7 +28,7 @@ func newView(t *testing.T) *View {
 func TestDrawFits(t *testing.T) {
 	v := newView(t)
 	for _, size := range [][2]int{{24, 8}, {40, 12}, {80, 24}, {200, 60}} {
-		s := v.Draw(size[0], size[1], false)
+		s := v.Draw(size[0], size[1])
 		if strings.ContainsAny(s, "\x1b\x07\u202e") {
 			t.Fatalf("control characters at %v: %q", size, s)
 		}
@@ -48,18 +48,18 @@ func TestKeysWalk(t *testing.T) {
 	v := newView(t)
 	draw := func(want ...string) {
 		t.Helper()
-		s := v.Draw(100, 40, false)
+		s := v.Draw(100, 40)
 		for _, w := range want {
 			if !strings.Contains(s, w) {
 				t.Fatalf("no %q in\n%s", w, s)
 			}
 		}
 	}
-	draw("Waiting for you (1)", "❯ ● Push", "1 working · 30 runs")
+	draw("1 thing waits for you", "❯ Push", "1 working", "1 person at work on 1 project")
 	if v.Key("enter") != Load {
 		t.Fatal("enter did not open the approval")
 	}
-	draw("git push", "+new", "nobody reviewed it")
+	draw("git push", "+ new", "by nobody")
 	v.Key("esc")
 	draw()
 	v.Key("down")
@@ -71,7 +71,7 @@ func TestKeysWalk(t *testing.T) {
 	if err := json.Unmarshal([]byte(oneTask), &v.One); err != nil {
 		t.Fatal(err)
 	}
-	draw("version 2", "done · has v2", "working · has v1")
+	draw("version 2, the newest", "○┄┄┄ ❯ Cause", "● working")
 	v.Key("enter")
 	draw("What changed: nothing", "only reads")
 	v.Key("esc")

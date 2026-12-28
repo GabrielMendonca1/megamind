@@ -1,0 +1,59 @@
+# mm work: the look
+```text
+Idea         Work hangs on threads: one from each person down to every project they work on. It is what mm records:
+             who holds which work. A task hangs on its versions, and an approval is a thread that ends at you.
+Signature    The graph. A lit thread: work goes on there now. A dashed one: it did, in the last 7 days. No two threads
+             run into one; where two cross, the one going down stays whole.
+Motion verb  Run down: a short heavy stretch runs down each lit thread to its work. Nothing else moves.
+The frame    The overview: names in color, threads falling to their dots, one amber line above them.
+Signs        ● now  ○ • before  ◆ waits for you  ✓ done  ✗ failed  – stopped  ❯ chosen. It reads without color too.
+```
+| Role | For | Dark | Light |
+|---|---|---|---|
+| ink; soft; rule | text; what can wait; what only separates | the terminal's own; `#9AA1AC`; `#5F6672` | the terminal's own; `#5C6370`; `#9097A3` |
+| live; you | work that goes on now; what waits for you, and nothing else | `#6CB0FF`; `#FFB454` | `#1B63C6`; `#955400` |
+| good; bad | done and added; failed and taken out | `#74C991`; `#F27E7E` | `#1C7443`; `#B4232C` |
+| code | paths, commands, names of files | `#7FD1DC` | `#0B6675` |
+| people | 8 colors of their own; a dashed thread is 60% of its color | `#A99BFF` `#F58FC0` `#4FD1B5` … | `#5F45C8` `#B02671` `#08705F` … |
+
+The terminal says if its ground is light. No boxes, no filled areas: space and columns separate. Names stand side by
+side when all fit; else (many projects, a small window, every task) a line for each, and the names above as steps.
+
+Overview, and an approval. The key to approve will stand in the line "You decide".
+```text
+ARCA                                                          ARCA › Push the changelog to main
+
+◆ 1 thing waits for you                                       Reviewed and asked for.
+❯ Push the changelog to main   shop   Mac of Gabriel
+                                                              This would run
+● 3 people at work on 4 projects                                ┃ git push origin HEAD:main
+
+            Gabriel           Leo                  Daniel       │ on       Mac of Gabriel, in shop
+               │               ┃                      │         │ commit   1d9e6e2aaaaaaaaaaa
+    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮   ┃            ╭──────━━━┤         ✓ reviewed by gpt-6.2-sol
+    ┃          ┃     ╭┄┄┄┄┄┆┄┄┄┼┄┄┄┄┄┄┄┄┄╮  │         ┆         │
+    ┃          ┃     ┆     ┆   │         ┆  │         ┆         ◆ You decide, in the browser. Nothing runs before that.
+   ●••       ●●●•••  •     •  ●●•        •  ●•        •
+   •••       ••••••        •  •••        •  ••        •       Files
+   ••        •••••            ••            ••                  added    CHANGELOG.md
+  agent      megamind     mainframe      shop        site
+1 working    3 working    2 working    1 working    2 runs    Changes
+                                                                CHANGELOG.md
+                                                                │ + Every invoice is rounded to cents before the sum.
+```
+A task, and a worker. With nothing to show, one sentence at the same place says why and what to do.
+```text
+ARCA › Invoice totals a cent wrong                            ARCA › Invoice totals a c… › Cause of the one-cent error
+
+✓ done   shop   by ana                                        ✓ done   only reads
+$1.21 of $3.50  ━━━━━━━━━━━━──────────────────────            has version 2 of 2
+
+version 1                                                     ○ work    $0.36   claude-sonnet-5-6
+│  version 2, the newest
+│  ○┄┄┄ ❯ Cause of the one-cent error        ✓ done           Report
+●──┆───   Cases the tests miss               ● working        What changed: nothing in the project (investigation only;
+   ○┄┄┄   Exact invoice totals, with tests   ✓ done           git status clean). Report updated for the correction:
+                                                              accounting's rule is round EACH amount to cents, half up,
+```
+Fields to ask the server for: `at` of each run and correction (one order over all workers of a task); `title` in
+`marks` (what somebody does, not only where); `at` and `expires_at` of an approval (how long it waits).

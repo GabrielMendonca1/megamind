@@ -26,6 +26,7 @@ import (
 const (
 	workUsage = "usage: mm work [TASK] [--company SLUG] [--json]"
 	workEvery = 5 * time.Second
+	workBeat  = 120 * time.Millisecond
 )
 
 // runWork shows who works on what. In a terminal it stays open and up to date;
@@ -90,11 +91,14 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	if isFile {
 		_, _, screen = termSize(terminal)
 	}
-	colors := screen && os.Getenv("NO_COLOR") == ""
+	if ground := os.Getenv("COLORFGBG"); strings.HasSuffix(ground, ";15") || strings.HasSuffix(ground, ";7") {
+		view.Look.Light = true // until the terminal says it itself
+	}
+	view.Look.Colors = screen && os.Getenv("NO_COLOR") == ""
 	if screen && !*asJSON {
 		if restore, err := termRaw(); err == nil {
 			defer restore()
-			return workScreen(view, task, terminal, colors, get)
+			return workScreen(view, task, terminal, get)
 		}
 	}
 	raw, err := get(context.Background(), view.Companies[view.Company], task)
@@ -108,7 +112,7 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 		return err
 	}
 	view.Open(task)
-	_, err = io.WriteString(out, view.Print(100, colors))
+	_, err = io.WriteString(out, view.Print(100))
 	return err
 }
 
@@ -120,10 +124,10 @@ func workTake(v *workview.View, task string, raw []byte) error {
 	return json.Unmarshal(raw, &v.One)
 }
 
-func workScreen(v *workview.View, task string, out *os.File, colors bool, get func(context.Context, string, string) (json.RawMessage, error)) error {
+func workScreen(v *workview.View, task string, out *os.File, get func(context.Context, string, string) (json.RawMessage, error)) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[2J")
+	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[2J\x1b]11;?\a") // the last one asks for the color of the ground
 	defer fmt.Fprint(out, "\x1b[?25h\x1b[?1049l")
 
 	type answer struct {
@@ -148,15 +152,24 @@ func workScreen(v *workview.View, task string, out *os.File, colors bool, get fu
 			}
 		}()
 	}
-	last := ""
-	draw := func() {
+	last, wide := []string{}, 0
+	draw := func() { // only the lines that changed
 		w, h, ok := termSize(out)
 		if !ok {
 			w, h = 100, 30
 		}
-		if s := view.Draw(w, h, colors); s != last {
-			last = s
-			fmt.Fprint(out, "\x1b[?2026h\x1b[H"+strings.ReplaceAll(s, "\r\n", "\x1b[K\r\n")+"\x1b[J\x1b[?2026l")
+		lines, b := strings.Split(view.Draw(w, h), "\r\n"), strings.Builder{}
+		if len(lines) != len(last) || w != wide {
+			last, wide = make([]string, len(lines)), w
+			b.WriteString("\x1b[2J")
+		}
+		for i, l := range lines {
+			if l != last[i] {
+				fmt.Fprintf(&b, "\x1b[%d;1H%s", i+1, l)
+			}
+		}
+		if last = lines; b.Len() > 0 {
+			fmt.Fprint(out, "\x1b[?2026h"+b.String()+"\x1b[?2026l")
 		}
 	}
 	view.Open(task)
@@ -165,12 +178,20 @@ func workScreen(v *workview.View, task string, out *os.File, colors bool, get fu
 	tick, size := time.NewTicker(workEvery), time.NewTicker(300*time.Millisecond)
 	defer tick.Stop()
 	defer size.Stop()
+	beat := time.NewTicker(workBeat)
+	defer beat.Stop()
+	still := !v.Look.Colors || os.Getenv("MM_NO_MOTION") != ""
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
 			load()
+		case <-beat.C:
+			if !still && view.Moves() {
+				view.Beat++
+				draw()
+			}
 		case <-size.C: // a window that changed its size
 			draw()
 		case a := <-answers:
@@ -210,14 +231,17 @@ func readKeys(in io.Reader, keys chan<- string) {
 		n, err := in.Read(buf)
 		for b := buf[:n]; len(b) > 0; {
 			size := 1
-			if len(b) > 2 && b[0] == 0x1b && (b[1] == '[' || b[1] == 'O') {
+			if len(b) > 2 && (b[1] == '[' || b[1] == 'O' || b[1] == ']') && b[0] == 0x1b {
 				size = 3
-				if b[1] == '[' { // until its last byte
-					if i := bytes.IndexFunc(b[2:], func(r rune) bool { return r >= '@' && r <= '~' }); i >= 0 {
+				if b[1] != 'O' { // until its last byte
+					ends := func(r rune) bool { return b[1] == '[' && r >= '@' && r <= '~' || b[1] == ']' && r < ' ' }
+					size = len(b)
+					if i := bytes.IndexFunc(b[2:], ends); i >= 0 {
 						size = i + 3
-					} else {
-						size = len(b)
 					}
+				}
+				if ground := string(b[:size]); strings.HasPrefix(ground, "\x1b]11;rgb:") && len(ground) > 16 {
+					keys <- map[bool]string{true: "light", false: "dark"}[ground[10] >= '8']
 				}
 			}
 			if name := keyNames[string(b[:size])]; name != "" {
