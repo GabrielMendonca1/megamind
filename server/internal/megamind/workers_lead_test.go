@@ -105,3 +105,25 @@ func TestSecondReviewIsNarrow(t *testing.T) {
 	require.Contains(t, second, "Half a cent is lost")
 	require.Contains(t, second, "since commit "+teamCommit)
 }
+
+// A reviewer that is away hands the work back, and does not hold the project.
+func TestModelAwayEndsWorker(t *testing.T) {
+	c := newWorkCase(t)
+	task := c.start(changes("Fix"))
+	c.reports(c.begun()["Fix"], "done", teamReport, "seen", 0, "commit", teamCommit, "branch", "team/x")
+	for i := range 3 {
+		if i > 0 {
+			c.reviewSQL("UPDATE items SET data = json_remove(data, '$.next_at') WHERE json_extract(data, '$.access') = 'change'")
+			c.sweep(time.Now())
+		}
+		r := c.begun()["Fix"]
+		require.Equal(t, "review", r.args["run"])
+		c.says(r, 204, "ended_by", "error", "text", "429 spending cap")
+	}
+	worker := c.call("read_workers", map[string]any{"task": task})["workers"].([]any)[0].(map[string]any)
+	require.Equal(t, "failed", worker["state"])
+	require.Contains(t, worker["result"], teamCommit)
+	require.Contains(t, c.told(), "spending cap")
+	c.call("start_workers", map[string]any{"task": task, "workers": []any{changes("Take it over")}})
+	require.Contains(t, c.begun(), "Take it over")
+}

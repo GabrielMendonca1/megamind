@@ -716,6 +716,13 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			// No fault of the work: a model that is away, or a login that is used up.
 			waits := omniArgInt(itemData(task), "waits", 0) + 1
 			itemSetData(task, "waits", waits, "next_at", omniDate(now.Add(min(time.Minute<<min(waits, 6), time.Hour))))
+			if waits >= teamTriesMax && t.task != nil { // its Agent can give the work to another model, Megamind cannot
+				what := fmt.Sprintf("The AI model %s answers with errors, %d times now. Go on with another model: this one may be away, or its account used up.\nIt said: %s", itemDataString(r, "model"), waits, omniV8Trunc(text, 600))
+				if commit := itemDataString(task, "commit"); commit != "" && kind == runReview {
+					what += fmt.Sprintf("\n\nThe work itself is there and nobody reviewed it: commit %s. A new worker can read that commit by its id and take it over.\n\nIts report:\n%s", commit, itemDataString(task, "report"))
+				}
+				return teamEnd(tx, task, session, stateFailed, what, now)
+			}
 			if waits == teamTriesMax {
 				if err := boardSystem(tx, task, fmt.Sprintf("The AI model of %s (%s) answers with errors. Megamind keeps trying, at most once an hour. An owner may check the model and its login on that computer.", t.called(), itemDataString(r, "model")), now); err != nil {
 					return err

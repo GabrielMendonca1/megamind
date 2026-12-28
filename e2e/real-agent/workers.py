@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import teams  # noqa: E402
+import acceptance as acc  # noqa: E402
 from run import require, until  # noqa: E402
 
 CO, OUT = teams.CO, teams.OUT
@@ -50,14 +51,14 @@ assert Decimal(str(total(["10.00", "5.50"]))) == Decimal("15.50")
 
 class Terminal:
     """One terminal window with the Agent, as a person has it."""
-    def __init__(self, h, name):
-        self.h, self.name = h, name
-        ana = h.ana
+    def __init__(self, h, name, who=None, folder=None):
+        self.h, self.name, self.who = h, name, who or h.ana
+        ana = self.who
         command = f'node {REPO}/scripts/agent-preview.mjs' if REPO else teams.AGENT
         env = {k: v for k, v in ana.env.items() if k != 'MEGAMIND_AGENT_COMMAND'} | {
             'AGENT_STORE': str(Path.home() / '.local/share/agent'), 'PI_CODING_AGENT_DIR': str(ana.home / '.agent'), 'PATH': os.environ['PATH'], 'TERM': 'xterm-256color', 'LANG': 'en_US.UTF-8'}
         script = h.work / f'{name}.sh'
-        script.write_text('#!/bin/sh\ncd ' + str(h.shop) + '\nexec env -i ' + ' '.join(f"'{k}={v}'" for k, v in env.items()) + f' {command} --model {MODEL}\n')
+        script.write_text('#!/bin/sh\ncd ' + str(folder or h.shop) + '\nexec env -i ' + ' '.join(f"'{k}={v}'" for k, v in env.items()) + f' {command} --model {MODEL}\n')
         script.chmod(0o755)
         self.tmux('new-session', '-d', '-s', name, '-x', '150', '-y', '50', str(script))
         h.stack.callback(self.close)
@@ -93,7 +94,7 @@ class Terminal:
         raise AssertionError(f'the turn did not end: {self.screen()[-1500:]}')
 
     def entries(self):
-        files = [f for f in (self.h.ana.home / '.agent/sessions').rglob('*.jsonl')]
+        files = [f for f in (self.who.home / '.agent/sessions').rglob('*.jsonl')]
         if not files:
             return []
         out = []
@@ -108,6 +109,10 @@ class Terminal:
 
     def close(self):
         self.tmux('kill-session', '-t', self.name)
+
+
+class Bob(teams.Owner):
+    sign_in = acc.Bob.sign_in
 
 
 class Workers(teams.Teams):
@@ -128,12 +133,15 @@ class Workers(teams.Teams):
 
     def settings(self):
         until(lambda: 'update mm' not in self.page() and 'not connected' not in self.page(), 'the computer is ready', 40)
-        (self.ana.home / '.agent/sessions').mkdir()  # agent-preview links what is there
+        self.profile(self.ana)
+
+    def profile(self, who):
+        (who.home / '.agent/sessions').mkdir()  # agent-preview links what is there
         settings = json.loads((teams.AGENT_DIR / 'settings.json').read_text())
         keep = {k: settings[k] for k in ('extensions', 'skills', 'theme', 'packages') if k in settings}
         if REPO:
             keep['skills'] = [f'{REPO}/skills', f'{REPO}/agent/skills']
-        (self.ana.home / '.agent/settings.json').write_text(json.dumps(keep | {'defaultThinkingLevel': 'medium', 'quietStartup': True}))
+        (who.home / '.agent/settings.json').write_text(json.dumps(keep | {'defaultThinkingLevel': 'medium', 'quietStartup': True}))
 
     def work_tasks(self):
         return [i for i in self.items() if i['place'] == 'board' and i['data'].get('workers')]
@@ -214,7 +222,7 @@ class Workers(teams.Teams):
         origin = self.work / 'shop.git'
         main = self.git('rev-parse', 'main', cwd=origin)
         t = Terminal(self, 'approve')
-        t.says('Hand off to workers: add a file CHANGELOG.md with one line that says "Totals are rounded per invoice." When it is reviewed, get it on main of origin; I approve the push in the browser.')
+        t.says('Hand off to workers: add a file CHANGELOG.md with one line that says "Totals are rounded per invoice." When it is reviewed, get it on main of origin; I approve the push myself.')
         asked = lambda: [i for i in self.items() if i['place'] == 'approval']
         first = until(lambda: next((i for i in asked() if i['state'] == 'open'), None), 'the request', 900)
         t.quiet()
@@ -228,7 +236,8 @@ class Workers(teams.Teams):
         self.page(form={'action': 'approve', 'id': first['id'], 'digest': first['data']['digest']}, expected=(400, 403, 409, 422))
         second = until(lambda: next((i for i in asked() if i['state'] == 'open'), None), 'the new request', 1200)
         require(second['data']['commit'] != first['data']['commit'], 'it asks for the same version')
-        (OUT / 'approval.html').write_text(self.page())
+        (OUT / 'approval.txt').write_text(self.ana.mm('approve'))
+        require(second['data']['command'] in (OUT / 'approval.txt').read_text(), 'mm approve does not show the command')
         self.page(form={'action': 'approve', 'id': second['id'], 'digest': second['data']['digest']})
         until(lambda: self.item(task)['state'] == 'done', 'the end', 600)
         words = t.quiet()
@@ -279,6 +288,60 @@ class Workers(teams.Teams):
         print(f'     runs: {[(r["data"]["run"], r["data"].get("ended_by"), r["data"].get("seen")) for r in runs]}', flush=True)
         t.close()
 
+    def alone(self):
+        """With the terminal closed for good, Megamind opens the next step itself, up to the end."""
+        t = Terminal(self, 'alone')
+        t.says('I am handing this off and closing the terminal for today: first have one worker find out which functions of this project have no docstring or a wrong one. Then have another one write docs/api.md, one line for each function, from what the first found. Merge nothing.')
+        task = until(lambda: next((i for i in self.work_tasks()[-1:] if i['state'] == 'in_progress'), None), 'the work starts', 240)['id']
+        t.quiet()
+        t.close()
+        first = len(self.workers(task))
+        until(lambda: self.item(task)['state'] == 'done', 'the end without anybody', 1500)
+        done, workers = self.item(task), self.workers(task)
+        require(len(workers) > first and done['data'].get('leads', 0) >= 1, f'{len(workers)} workers, {done["data"]}')
+        require('total' in self.git('show', f'{done["data"]["commit"]}:docs/api.md'), 'no docs/api.md')
+        (OUT / 'said-alone.md').write_text(done['result'])
+        print(f'     {len(workers)} workers, {done["data"]["leads"]} sessions opened by Megamind', flush=True)
+
+    def share(self):
+        """Two people, two computers, one project: Bob corrects what Ana's workers do, and his own waits for them."""
+        self.send_invite(self.ana, CO, acc.BOB)
+        self.bob = bob = Bob(self, 'bob', acc.BOB)
+        bob.start_mm()
+        bob.login_mm()
+        bob.wait_enrolled((CO,))
+        folder = self.work / 'shop-bob'
+        subprocess.run(['git', 'clone', '-q', str(self.work / 'shop.git'), str(folder)], check=True, stderr=subprocess.DEVNULL)
+        bob.local('PUT', f'/v1/companies/{CO}/projects/shop/folder', {'folder': str(folder)})
+        self.profile(bob)
+        a = Terminal(self, 'ana-shares')
+        a.says('Hand off to one worker: write docs/totals.md, a short page on what total() does. Before anything else it must run once, in its own home: sleep 90')
+        task = until(lambda: next((i for i in self.work_tasks()[-1:] if i['state'] == 'in_progress'), None), 'Ana hands off', 240)['id']
+        until(lambda: self.agents(), 'her worker', 60)
+        b = Terminal(self, 'bob-corrects', bob, folder)
+        b.says('Ana has workers writing docs/totals.md in this project now. Correct that work: the page must end with the line "Owner: Bob". Do not start anything of your own.')
+        until(lambda: self.item(task)['data'].get('rev'), 'his correction', 240)
+        (OUT / 'said-bob.md').write_text(b.quiet())
+        b.screen('corrected')
+        b.says('Now hand off to a worker of mine: add a file docs/hello.md with one line that says hello.')
+        mine = until(lambda: next((i for i in self.work_tasks() if i['from_person'] != self.item(task)['from_person']), None), 'Bob hands off', 240)['id']
+        both = False
+        end = time.time() + 1500
+        while time.time() < end and not all(self.item(i)['state'] in ('done', 'failed') for i in (task, mine)):
+            live = {r['data']['work'] for r in self.runs() if r['state'] in ('open', 'in_progress') and r['data'].get('work') and self.item(r['data']['task'])['data']['access'] == 'change'}
+            both = both or len(live) > 1
+            time.sleep(1)
+        a.screen('ended')
+        b.screen('ended')
+        require(self.item(task)['state'] == self.item(mine)['state'] == 'done', f'{self.item(task)["state"]}, {self.item(mine)["state"]}')
+        require(not both, 'two workers changed the project at once')
+        require(self.git('show', f'{self.item(task)["data"]["commit"]}:docs/totals.md').rstrip().endswith('Owner: Bob'), "without Bob's correction")
+        commit = self.item(mine)['data']['commit']
+        require('hello' in subprocess.run(['git', 'show', f'{commit}:docs/hello.md'], cwd=folder, check=True, stdout=subprocess.PIPE, text=True).stdout.lower(), 'no hello')
+        require(subprocess.run(['git', 'cat-file', '-e', commit], cwd=self.shop, stderr=subprocess.DEVNULL).returncode, "Bob's work is on Ana's computer")
+        a.close()
+        b.close()
+
     def stop(self):
         """"Stop it" stops all of it."""
         t = Terminal(self, 'stop')
@@ -311,7 +374,7 @@ def teams_model(name):
 
 
 def main():
-    steps = sys.argv[1:] or ['small', 'handoff', 'approve', 'quoted', 'restart', 'stop']
+    steps = sys.argv[1:] or ['small', 'handoff', 'approve', 'quoted', 'restart', 'stop', 'alone', 'share']
     temp = Path(tempfile.mkdtemp(prefix='mm-workers-')).resolve()
     OUT.mkdir(parents=True, exist_ok=True)
     print(f'screens and sessions: {OUT}', flush=True)
