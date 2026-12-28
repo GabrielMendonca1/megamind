@@ -24,6 +24,30 @@ func (w Worker) does() string {
 	return "only reads"
 }
 
+// now is the state in few words, for a column. The screen of the worker has all of them.
+func (w Worker) now() string {
+	switch w.State {
+	case "waits for a person to approve":
+		return "waits for approval"
+	case "waits: another worker changes this project now":
+		return "waits for another worker"
+	}
+	if by, ok := strings.CutPrefix(w.State, "in review by "); ok {
+		return "in review by " + model(by)
+	}
+	return clean(w.State)
+}
+
+// run says which one goes on now, or how many there were.
+func (w Worker) run() string {
+	for i, r := range w.Runs {
+		if r.Live {
+			return fmt.Sprintf("%s, run %d", clean(r.Run), i+1)
+		}
+	}
+	return plural(len(w.Runs), "run")
+}
+
 func model(s string) string { return clean(s[strings.LastIndex(s, "/")+1:]) }
 
 func (v *View) task(p *page) {
@@ -58,7 +82,7 @@ func (v *View) task(p *page) {
 		for _, w := range t.Workers {
 			if w.Version == n {
 				mark := stateMark(w.State)
-				links = append(links, link{len(heads), len(clusters), w.working(), []piece{say(mark.color, "%s %s", mark.text, clean(w.State)), say(soft, "%s", dollars(w.cost())),
+				links = append(links, link{len(heads), len(clusters), w.working(), []piece{say(mark.color, "%s %s", mark.text, w.now()), say(soft, "%s", dollars(w.cost())), say(soft, "%s", w.run()),
 					say(soft, "%s", model(w.Model)), say(soft, "%s", w.does())}, place{kind: "worker", task: t.Task, worker: w.ID}})
 				clusters = append(clusters, cluster{name: clean(w.Title)})
 			}
@@ -76,20 +100,20 @@ func (v *View) task(p *page) {
 	}
 
 	p.heading("What happened")
-	mark = say(rule, "│ ")
-	p.hang(ink, t.Goal, strong(say(live, "1 ")), mark)
+	mark = say(rule, "│  ")
+	p.marked(t.Goal, strong(say(live, "v1 ")), mark)
 	for _, c := range t.Corrections {
 		p.add(mark)
-		p.hang(ink, c.Text+" ("+c.By+")", strong(say(live, "%-2d", c.N+1)), mark)
+		p.marked(c.Text+" ("+c.By+")", strong(say(live, "v%-2d", c.N+1)), mark)
 	}
 	if t.Result != "" {
 		p.add(mark)
 		end := stateMark(t.State)
-		p.hang(ink, t.Result, strong(say(end.color, "%s ", end.text)), say(ink, "  "))
+		p.marked(t.Result, strong(say(end.color, "%s  ", end.text)), say(ink, "   "))
 	}
 	if t.Branch != "" {
 		p.add()
-		p.hang(code, t.Branch, say(soft, "  branch "), say(ink, "         "))
+		p.hang(code, t.Branch, say(soft, "   branch "), say(ink, "          "))
 	}
 }
 
