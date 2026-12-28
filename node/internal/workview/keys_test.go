@@ -159,3 +159,13 @@ func TestHelp(t *testing.T) {
 		t.Errorf("not back where it was\n%s", s)
 	}
 }
+
+// While looking, what is said is about what was found: who works elsewhere is not idle, and who has nothing here is not shown.
+func TestFindSaysNothingFalse(t *testing.T) {
+	v := &View{All: &Overview{People: []Person{{"a", "Ana", 0}, {"b", "Bo", 1}}, Projects: []Project{
+		{Project: "shop", Working: 1, Runs: 1, Marks: []Mark{{By: "a", Live: true}}}, {Project: "site", Runs: 1, Marks: []Mark{{By: "b"}}}}}}
+	press(v, "/", "s", "i", "t", "e")
+	if s := v.Draw(80, 20); strings.Contains(s, "Nobody is working now") || strings.Contains(s, "Ana") || !strings.Contains(s, "Nobody works on what you look for now.") || !strings.Contains(s, "Bo") {
+		t.Error(s)
+	}
+}

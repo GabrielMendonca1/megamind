@@ -378,12 +378,12 @@ func (v *View) people(p *page) {
 		if last := len(on) - 1; last >= 0 {
 			words = append(words, x.title.text+" on "+strings.Join(on[:last], ", ")+pick(last > 0, " and ", "")+on[last])
 		}
-		all = append(all, x)
+		all = append(all, pick(len(x.holds) > 0, []person{x}, nil)...) // not who has nothing here
 	}
 	if len(words) > 0 {
 		p.hang(ink, strings.Join(words, " · "), strong(live, "● "), pad(2))
 	} else {
-		p.prose(ink, pick(busy, "Somebody is working now.", "Nobody is working now. "+pick(len(projects) > 0, "Below is the last 7 days.", "Nobody did in the last 7 days.")))
+		p.prose(ink, pick(busy, "Somebody is working now.", pick(v.filter == "", "Nobody is working now. ", "Nobody works on what you look for now. ")+pick(len(projects) > 0, "Below is the last 7 days.", "Nobody did in the last 7 days.")))
 	}
 	p.add()
 	p.graph(all)
