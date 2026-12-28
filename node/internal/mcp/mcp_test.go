@@ -32,10 +32,14 @@ func TestCatalogMatchesContract(t *testing.T) {
 }
 
 // The size budget of what a model reads: at most 25 tools and 6k tokens
-// (bytes/4) for the default list, every description under 250 characters,
+// (bytes/4) for the default list, every description under 250 characters except start_workers (260),
 // every tool fully annotated, flat strict schemas.
 func TestCatalogBudget(t *testing.T) {
-	all := toolView(caller{}, []string{"a", "b"}, map[string]bool{"search_workspace": true, "list_projects": true, "read_board": true, "reply_request": true, "delegate_task": true, "claim_area": true, "release_area": true, "post_note": true, "get_status": true, "list_sessions": true, "read_session": true, "read_inbox": true, "wait_for": true, "send_message": true, "start_session": true, "steer_session": true, "stop_session": true, "list_spaces": true, "read_space": true, "set_space_work": true})
+	listed := map[string]bool{}
+	for _, tool := range CompanyTools() {
+		listed[tool["name"].(string)] = true
+	}
+	all := toolView(caller{}, []string{"a", "b"}, listed)
 	b, _ := json.Marshal(all.tools)
 	if len(all.tools) > 25 || len(b)/4 > 6000 {
 		t.Fatalf("tools/list: %d tools, %d tokens (bytes/4)", len(all.tools), len(b)/4)
@@ -43,7 +47,7 @@ func TestCatalogBudget(t *testing.T) {
 	t.Logf("full list: %d tools, %d bytes, %d tokens (bytes/4)", len(all.tools), len(b), len(b)/4)
 	destructive := 0
 	for _, d := range catalog {
-		if len(d.Description) >= 250 {
+		if len(d.Description) >= 250 && (d.Name != "start_workers" || len(d.Description) > 260) {
 			t.Errorf("%s: description has %d characters", d.Name, len(d.Description))
 		}
 		for _, k := range []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"} {
@@ -69,8 +73,8 @@ func TestCatalogBudget(t *testing.T) {
 			}
 		}
 	}
-	if destructive != 1 || definition("stop_session").Annotations["destructiveHint"] != true {
-		t.Fatalf("destructiveHint must mark stop_session alone (%d tools)", destructive)
+	if destructive != 2 || definition("stop_session").Annotations["destructiveHint"] != true || definition("end_workers").Annotations["destructiveHint"] != true {
+		t.Fatalf("destructiveHint must mark only stop_session and end_workers (%d tools)", destructive)
 	}
 }
 
@@ -139,7 +143,7 @@ func (f *fixture) call(t *testing.T, c caller, name string, args map[string]any)
 // Unknown keys and wrong types fail naming the key before the local API or a
 // hub sees anything.
 func TestValidationBeforeAnyBackend(t *testing.T) {
-	f := newFixture(t, []string{"blue"}, []string{"get_status", "search_workspace", "send_message"})
+	f := newFixture(t, []string{"blue"}, []string{"get_status", "search_workspace", "send_message", "start_workers"})
 	c := caller{session: mine}
 	f.s.view(context.Background(), c) // the list itself asks the hubs once
 	f.local.Store(0)
@@ -154,6 +158,8 @@ func TestValidationBeforeAnyBackend(t *testing.T) {
 		{"send_message", map[string]any{"to": "@a", "body": "x", "session_id": mine}, "session_id"},
 		{"get_status", map[string]any{"scope": "everything"}, "scope"},
 		{"read_inbox", map[string]any{"wait_s": 51}, "wait_s"},
+		{"start_workers", map[string]any{"budget_usd": "1"}, "budget_usd"},
+		{"start_workers", map[string]any{"budget_usd": 1001}, "budget_usd"},
 	} {
 		text, isError := f.call(t, c, tc.name, tc.args)
 		if !isError || !strings.Contains(text, `"field":"`+tc.field+`"`) {

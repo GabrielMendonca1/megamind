@@ -24,7 +24,8 @@ func (s *Server) team(w http.ResponseWriter, r *http.Request, team engine.TeamSe
 		if !team.Opened {
 			session = ""
 		}
-		(&mcp.Team{Company: team.Company, Session: session, Run: team.Run, Review: team.Kind == "review", Hub: s.teamHub(session), Act: teamActs{s.E, team.Command}}).ServeHTTP(w, r)
+		(&mcp.Team{Company: team.Company, Session: session, Run: team.Run, Review: team.Kind == "review",
+			Worker: team.Worker, Access: team.Access, Hub: s.teamHub(session), Act: teamActs{s.E, team.Command}}).ServeHTTP(w, r)
 	case path == "/v1/status" && r.Method == http.MethodGet:
 		writeJSON(w, 200, map[string]any{"features": []string{engine.SessionResultsFeature}, "version": engine.Version})
 	case path == "/v1/sessions" && r.Method == http.MethodPost:

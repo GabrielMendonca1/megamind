@@ -2,7 +2,11 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 )
 
 // TeamRunReport is what mm saw of a run (server/internal/megamind/teams_run.go).
@@ -17,10 +21,58 @@ type TeamRunReport struct {
 	Branch  string  `json:"branch,omitempty"`
 	Changed bool    `json:"changed,omitempty"`
 	Memory  *string `json:"memory,omitempty"`
+	Seen    *int    `json:"seen,omitempty"` // workers only, including zero
 }
 
-func (h *Hub) TeamRun(ctx context.Context, c Company, bearer, id string, r TeamRunReport) error {
-	return do(ctx, h.HTTP, request{method: http.MethodPost, url: c.API() + "/teams/runs/" + id, bearer: bearer, json: r})
+type TeamRunUpdate struct {
+	Rev  int          `json:"rev"`
+	News []WorkerNews `json:"news"`
+}
+
+type WorkerNews struct {
+	Seq  int    `json:"seq"`
+	Kind string `json:"kind"`
+	By   string `json:"by"`
+	Text string `json:"text"`
+}
+
+func (h *Hub) TeamRun(ctx context.Context, c Company, bearer, id string, r TeamRunReport) (TeamRunUpdate, error) {
+	req := request{method: http.MethodPost, url: c.API() + "/teams/runs/" + id, bearer: bearer, json: r}
+	var raw json.RawMessage
+	if r.State == "working" && r.Seen != nil {
+		req.out, req.allowNoContent = &raw, true
+	}
+	if err := do(ctx, h.HTTP, req); err != nil || raw == nil {
+		return TeamRunUpdate{}, err
+	}
+	// Check the bytes before Unmarshal can replace bad UTF-8. Never take part
+	// of a batch: its last number would hide anything we left out.
+	bad := errors.New("invalid worker news")
+	out := TeamRunUpdate{Rev: -1}
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &out) != nil || out.Rev < 0 || len(out.News) > 256 {
+		return TeamRunUpdate{}, bad
+	}
+	last, revision := *r.Seen, *r.Seen
+	for _, n := range out.News {
+		if n.Seq <= last || n.Text == "" || len(n.Text) > 32<<10 || len(n.By) > 512 || strings.ContainsRune(n.Text, 0) || strings.ContainsAny(n.By, "\x00\r\n") {
+			return TeamRunUpdate{}, bad
+		}
+		switch n.Kind {
+		case "correction":
+			revision = n.Seq
+		case "finding":
+			if n.By == "" {
+				return TeamRunUpdate{}, bad
+			}
+		default:
+			return TeamRunUpdate{}, bad
+		}
+		last = n.Seq
+	}
+	if revision != max(*r.Seen, out.Rev) {
+		return TeamRunUpdate{}, bad // a revision without its correction
+	}
+	return out, nil
 }
 
 // TeamApproval is an act a team asks a person for.
