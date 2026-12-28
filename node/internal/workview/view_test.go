@@ -55,7 +55,7 @@ func TestKeysWalk(t *testing.T) {
 			}
 		}
 	}
-	draw("1 thing waits for you", "❯ Push", "1 working", "1 person at work on 1 project")
+	draw("1 thing waits for you", "❯ Push", "1 working", "Ana at work on shop")
 	if v.Key("enter") != Load {
 		t.Fatal("enter did not open the approval")
 	}
@@ -71,7 +71,7 @@ func TestKeysWalk(t *testing.T) {
 	if err := json.Unmarshal([]byte(oneTask), &v.One); err != nil {
 		t.Fatal(err)
 	}
-	draw("version 2, the newest", "○┄┄┄ ❯ Cause", "● working")
+	draw("version 2, the newest", "╰┄┄ ❯ Cause", "● working")
 	v.Key("enter")
 	draw("What changed: nothing", "only reads")
 	v.Key("esc")

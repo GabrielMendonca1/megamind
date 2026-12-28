@@ -3,6 +3,7 @@ package workview
 import (
 	"cmp"
 	"slices"
+	"strings"
 )
 
 // The graph is made of threads: from each person (or version) above to what it
@@ -22,15 +23,16 @@ type head struct {
 func (h head) title() piece { return piece{text: h.name, color: h.color, bold: h.live, dim: !h.live} }
 
 type cluster struct {
-	name  string
-	notes []piece // the first says the most, the last ones go when there is no room
-	dots  []dot
-	to    place // what enter opens, if it opens anything
+	name string
+	note piece
+	dots []dot
 }
 
 type link struct {
 	from, to int
 	live     bool
+	facts    []piece // what a line of its own says
+	open     place   // and what enter opens there, if anything
 }
 
 const (
@@ -174,7 +176,7 @@ func (d dot) piece(heads []head) piece {
 const (
 	dotRows = 3
 	dotMost = 24 // of one person in one project
-	tangle  = 6  // with more crossings than this the eye loses a thread
+	tangle  = 4  // with more crossings than this the eye loses a thread
 )
 
 // broad has the people in a row above and their projects in a row below, with
@@ -196,7 +198,7 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 				inside[i] += size(b) + 2
 			}
 		}
-		sizes[i] = max(inside[i], textWidth(c.name), textWidth(c.notes[0].text))
+		sizes[i] = max(inside[i], textWidth(c.name), textWidth(c.note.text))
 		total += sizes[i]
 	}
 	if total > width {
@@ -230,7 +232,8 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 			median[h] = sum[h] / max(1, n[h])
 		}
 	}
-	gap, x := 4+min(width/5, (width-total)/max(1, len(clusters)-1)), 0
+	gap := 4 + min(width/5, (width-total)/max(1, len(clusters)-1))
+	x := (width - total - (gap-4)*(len(clusters)-1)) / 2
 	middle, ports, owner := make([]int, len(clusters)), make([][]int, len(heads)), map[int]int{}
 	for _, i := range order {
 		middle[i] = x + sizes[i]/2
@@ -246,7 +249,7 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 
 	// Each name stands over the middle one of its projects, as far as the other names
 	// let it, and its thread leaves from the letter that makes it straightest.
-	row, name, trunk, next := []int{}, make([]int, len(heads)), make([]int, len(heads)), 0
+	row, name, trunk := []int{}, make([]int, len(heads)), make([]int, len(heads))
 	for h, p := range ports {
 		if len(p) > 0 {
 			row, names = append(row, h), names+textWidth(heads[h].name)+2
@@ -257,41 +260,77 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 	}
 	want := func(h int) int { return ports[h][len(ports[h])/2] }
 	slices.SortStableFunc(row, func(a, b int) int { return want(a) - want(b) })
-	for _, h := range row {
-		name[h] = max(next, want(h)-textWidth(heads[h].name)/2)
-		next = name[h] + textWidth(heads[h].name) + 2
+	apart := func(at []int, ahead bool) []int { // names that touch push the next one ahead, or back
+		at, next := slices.Clone(at), 0
+		if !ahead {
+			next = width
+			slices.Reverse(row)
+			defer slices.Reverse(row)
+		}
+		for _, h := range row {
+			if size := textWidth(heads[h].name); ahead {
+				at[h] = max(at[h], next)
+				next = at[h] + size + 2
+			} else {
+				at[h] = min(at[h], next-size)
+				next = at[h] - 2
+			}
+		}
+		return at
 	}
-	next = width
-	for _, h := range slices.Backward(row) {
-		end := min(next, name[h]+textWidth(heads[h].name))
-		name[h], trunk[h] = end-textWidth(heads[h].name), -width
-		for x := name[h]; x < end; x++ {
-			if o, ok := owner[x]; (!ok || o == h) && max(x-want(h), want(h)-x) < max(trunk[h]-want(h), want(h)-trunk[h]) {
+	for _, h := range row {
+		name[h] = want(h) - textWidth(heads[h].name)/2
+	}
+	most, least := apart(name, true), apart(name, false)
+	for h := range name {
+		name[h] = (most[h] + least[h]) / 2
+	}
+	name = apart(apart(name, true), false)
+	for _, h := range row {
+		far := func(x int) int { return max(x-want(h), want(h)-x) }
+		trunk[h] = -width
+		for x := name[h]; x < name[h]+textWidth(heads[h].name); x++ {
+			if o, ok := owner[x]; (!ok || o == h) && far(x) < far(trunk[h]) {
 				trunk[h] = x
 			}
 		}
-		trunk[h], next = max(trunk[h], name[h]), name[h]-2
+		trunk[h] = max(trunk[h], name[h])
 	}
 
-	// Each person has their own level to go sideways, or shares it with somebody far away.
-	level, ends := make([]int, len(heads)), []int{}
-	for _, h := range row {
-		from, to := min(trunk[h], slices.Min(ports[h])), max(trunk[h], slices.Max(ports[h]))
-		if from == to {
-			continue
-		}
-		if level[h] = slices.IndexFunc(ends, func(end int) bool { return end+2 < from }); level[h] < 0 {
-			level[h], ends = len(ends), append(ends, 0)
-		}
-		ends[level[h]] = max(ends[level[h]], to)
+	// Each person goes sideways on a level of their own, the one above whose thread is then crossed less.
+	between := func(h, x int) int {
+		return btoi(min(trunk[h], ports[h][0]) <= x && x <= max(trunk[h], ports[h][len(ports[h])-1]))
 	}
-	c, end, deep := &canvas{width: width, crossed: map[point]bool{}}, len(ends)+2, 0
+	above := func(a, b int) int { // the crossings with a above b
+		n := between(a, trunk[b])
+		for _, x := range ports[a] {
+			n += between(b, x)
+		}
+		return n
+	}
+	lanes, level, deepest := slices.Clone(row), make([]int, len(heads)), 0
+	slices.SortStableFunc(lanes, func(a, b int) int { return above(a, b) - above(b, a) })
+	for i, h := range lanes {
+		if len(ports[h]) == 1 && ports[h][0] == trunk[h] {
+			continue // straight down
+		}
+		for _, o := range lanes[:i] {
+			if level[o] > 0 && level[o] >= level[h] && above(h, o)+above(o, h) > 0 {
+				level[h] = level[o]
+			}
+		}
+		level[h]++
+		deepest = max(deepest, level[h])
+	}
+	c, end, deep := &canvas{width: width, crossed: map[point]bool{}}, deepest+2, 0
 	for _, h := range row {
 		c.put(name[h], 0, heads[h].title())
 	}
+	links = slices.Clone(links)
+	slices.SortStableFunc(links, func(a, b link) int { return btoi(a.live) - btoi(b.live) }) // the lit ones on top
 	for i, l := range links {
 		if b := blocks[l.to][l.from]; b.dots > 0 {
-			y := level[l.from] + 2
+			y := level[l.from] + 1
 			path := walk(point{trunk[l.from], 1}, point{trunk[l.from], y}, point{b.port, y}, point{b.port, end})
 			c.thread(l.from, heads[l.from].color, l.live, path)
 			c.drop(l.live, beat, i, path)
@@ -311,65 +350,124 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 	}
 	for i, one := range clusters {
 		c.put(middle[i]-textWidth(one.name)/2, end+deep+1, strong(say(ink, "%s", one.name)))
-		c.put(middle[i]-textWidth(one.notes[0].text)/2, end+deep+2, one.notes[0])
+		c.put(middle[i]-textWidth(one.note.text)/2, end+deep+2, one.note)
 	}
 	return c.lines()
 }
 
-// tall has a line for each project. The people stand above like steps, and a
-// knot on their thread ties it to the line.
-func tall(width, beat int, heads []head, clusters []cluster, links []link) []line {
-	const step = 3
-	c, start := &canvas{width: width, crossed: map[point]bool{}}, step*len(heads)
-	for i, h := range heads {
-		name := h.title()
-		name.text = cut(name.text, width-step*i)
-		c.put(step*i, i, name)
+// tree has each person with a line for every project below, so that nothing
+// ever crosses. With room it goes on in more columns.
+func (p *page) tree(beat int, heads []head, clusters []cluster, links []link) {
+	type part struct {
+		head  int
+		links []link
 	}
-	at := func(l link) (point, point, point) {
-		return point{step * l.from, l.from + 1}, point{step * l.from, len(heads) + l.to}, point{start, len(heads) + l.to}
-	}
+	need, longest, rows := 0, 0, make([]int, len(heads))
 	for _, l := range links {
-		from, knot, _ := at(l)
-		c.thread(l.from, heads[l.from].color, l.live, walk(from, knot))
+		rows[l.from]++
+		longest = max(longest, rows[l.from])
+		need = max(need, textWidth(clusters[l.to].name)+4+3+8+3+9) // the thread, some dots and what goes on
 	}
-	for i, l := range links {
-		from, knot, to := at(l)
-		c.thread(len(heads)+l.to, heads[l.from].color, l.live, walk(point{knot.x + 1, knot.y}, to))
-		c.drop(l.live, beat, i, walk(from, knot, to))
+	most, columns := max(1, (p.width+6)/(need+6)), [][]part{}
+	if links[0].open != (place{}) { // rows to choose from stay one below the other
+		most = 1
 	}
-	for _, l := range links {
-		_, knot, _ := at(l)
-		c.put(knot.x, knot.y, map[bool]piece{true: strong(say(heads[l.from].color, "●")), false: say(heads[l.from].color, "○")}[l.live])
+	height := 2
+	if len(heads) > 1 { // somebody alone may go on in the next column, two people would mix
+		height = longest + 1
 	}
-	return c.lines()
+	for ; len(columns) == 0 || len(columns) > most; height++ {
+		columns = [][]part{nil}
+		used := 0
+		for h := range heads {
+			rest := []link{}
+			for _, l := range links {
+				if l.from == h {
+					rest = append(rest, l)
+				}
+			}
+			for first := true; first || len(rest) > 0; first = false {
+				room := height - used - btoi(used > 0) - 1
+				if room < 1 || room < len(rest) && len(rest) < height {
+					columns, used, room = append(columns, nil), 0, height-1
+				}
+				n := min(room, len(rest))
+				columns[len(columns)-1] = append(columns[len(columns)-1], part{h, rest[:n]})
+				used, rest = used+btoi(used > 0)+1+n, rest[n:]
+			}
+		}
+	}
+	top, width, before := len(p.lines), (p.width-6*(len(columns)-1))/len(columns), -1
+	for i, parts := range columns {
+		q := p
+		if i > 0 {
+			q = &page{width: width}
+		}
+		entries := []entry{}
+		for j, x := range parts {
+			if j > 0 {
+				entries = append(entries, entry{})
+			}
+			title := line{heads[x.head].title()}
+			if x.head == before {
+				title = append(title, say(soft, ", more"))
+			}
+			before = x.head
+			entries = append(entries, entry{lead: title})
+			c := &canvas{width: 4}
+			for k, l := range x.links {
+				path := walk(point{0, 0}, point{0, k + 1}, point{2, k + 1}) // from the name on
+				for _, lit := range []bool{false, true} {
+					if !lit || l.live {
+						c.thread(0, heads[x.head].color, lit, path)
+					}
+				}
+				c.drop(l.live, beat, k+x.head, path)
+			}
+			threads := c.lines()
+			for k, l := range x.links {
+				e := entry{to: l.open, lead: threads[k+1], name: clusters[l.to].name, facts: l.facts}
+				for _, d := range clusters[l.to].dots {
+					if d.from == l.from {
+						e.dots = append(e.dots, d.piece(heads))
+					}
+				}
+				entries = append(entries, e)
+			}
+		}
+		full := p.width
+		q.width = width
+		q.list(entries)
+		p.width = full
+		if i > 0 {
+			p.beside(top, i*(width+6), q.lines)
+		}
+	}
+}
+
+// beside puts lines at the right of those that are there from top on.
+func (p *page) beside(top, at int, lines []line) {
+	for i, l := range lines {
+		if top+i == len(p.lines) {
+			p.add()
+		}
+		p.lines[top+i] = append(append(p.lines[top+i], say(ink, "%s", strings.Repeat(" ", max(0, at-p.lines[top+i].width())))), l...)
+	}
 }
 
 // graph draws people (or versions), what they hold, and the threads between.
 func (p *page) graph(beat int, heads []head, clusters []cluster, links []link) {
-	slices.SortStableFunc(links, func(a, b link) int { return cmp.Or(btoi(a.live)-btoi(b.live), a.from-b.from) }) // the lit ones on top
+	if len(links) == 0 {
+		return
+	}
 	p.moves = p.moves || slices.ContainsFunc(links, func(l link) bool { return l.live })
-	if len(clusters) > 0 && clusters[0].to == (place{}) {
-		for pitch := 2; pitch > 0; pitch-- {
-			if out := broad(p.width, beat, pitch, heads, clusters, links); out != nil {
-				p.lines = append(p.lines, out...)
-				return
-			}
+	for pitch := 2; pitch > 0 && links[0].open == (place{}); pitch-- {
+		if out := broad(p.width, beat, pitch, heads, clusters, links); out != nil {
+			p.lines = append(p.lines, out...)
+			return
 		}
 	}
-	threads, entries := tall(p.width, beat, heads, clusters, links), []entry{}
-	for i, c := range clusters {
-		e := entry{to: c.to, name: c.name, facts: c.notes}
-		if y := len(heads) + i; y < len(threads) {
-			e.lead = append(threads[y][:len(threads[y])-1], say(ink, " ")) // instead of the empty rest
-		}
-		for _, d := range c.dots {
-			e.dots = append(e.dots, d.piece(heads))
-		}
-		entries = append(entries, e)
-	}
-	p.lines = append(p.lines, threads[:min(len(threads), len(heads))]...)
-	p.list(entries)
+	p.tree(beat, heads, clusters, links)
 }
 
 func btoi(b bool) int {

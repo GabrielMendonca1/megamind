@@ -17,7 +17,7 @@ Signs        ● now  ○ • before  ◆ waits for you  ✓ done  ✗ failed  �
 | people | 8 colors of their own; a dashed thread is 60% of its color | `#A99BFF` `#F58FC0` `#4FD1B5` … | `#5F45C8` `#B02671` `#08705F` … |
 
 The terminal says if its ground is light. No boxes, no filled areas: space and columns separate. Names stand side by
-side when all fit and few threads cross; else, and in every task, a line for each, with the names above as steps.
+side when all fit and few threads cross. Else each person has a line for every project below, and nothing crosses.
 
 Overview, and an approval. The key to approve will stand in the line "You decide".
 ```text
@@ -26,13 +26,13 @@ ARCA                                                          ARCA › Push the 
 ◆ 1 thing waits for you                                       Reviewed and asked for.
 ❯ Push the changelog to main   shop   Mac of Gabriel
                                                               This would run
-● 3 people at work on 4 projects                                ┃ git push origin HEAD:main
+● Gabriel, Leo and Daniel at work on 4 projects                 ┃ git push origin HEAD:main
 
             Gabriel            Leo                 Daniel       │ on       Mac of Gabriel, in shop
                │                │                     │         │ commit   1d9e6e2aaaaaaaaaaa
     ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮    │            ╭━━━─────┤         ✓ reviewed by gpt-6.2-sol
     │          │     ╭┄┄┄┄┄┆┄┄┄┄┼┄┄┄┄┄┄┄╮    │        ┆         │
-    │          │     ┆     ┆    ┃       ┆    │        ┆         ◆ You decide, in the browser. Nothing runs before that.
+    │          │     ┆     ┆    │       ┆    │        ┆         ◆ You decide, in the browser. Nothing runs before that.
    ●••       ●●●•••  •     ••  ●●•      ••  ●••       ••
    •••       ••••••            •••          •••               Files
    ••        •••••             ••                               added    CHANGELOG.md
@@ -48,12 +48,12 @@ ARCA › Invoice totals a cent wrong                            ARCA › Invoice
 ✓ done   shop   by ana                                        ✓ done   only reads
 $1.21 of $3.50  ━━━━━━━━━━━━──────────────────────            has version 2 of 2
 
-version 1                                                     ○ work    $0.36   claude-sonnet-5-6
-│  version 2, the newest
-│  ○┄┄┄ ❯ Cause of the one-cent error        ✓ done           Report
-●──┆───   Cases the tests miss               ● working        What changed: nothing in the project (investigation only;
-   ○┄┄┄   Exact invoice totals, with tests   ✓ done           git status clean). Report updated for the correction:
-                                                              accounting's rule is round EACH amount to cents, half up,
+version 2, the newest                                         ○ work    $0.36   claude-sonnet-5-6
+├┄┄ ❯ Cause of the one-cent error        ✓ done      $0.36
+╰┄┄   Exact invoice totals, with tests   ✓ done      $0.83    Report
+                                                              What changed: nothing in the project (investigation only;
+version 1                                                     git status clean). Report updated for the correction:
+╰──   Cases the tests miss               ● working   $0.02    accounting's rule is round EACH amount to cents, half up,
 ```
 Fields to ask the server for: `at` of each run and correction (one order over all workers of a task); `title` in
 `marks` (what somebody does, not only where); `at` and `expires_at` of an approval (how long it waits).

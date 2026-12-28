@@ -2,6 +2,8 @@ package workview
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 )
 
 func (v *View) overview(p *page) {
@@ -32,50 +34,92 @@ func (v *View) overview(p *page) {
 
 // people is the graph, below one line that says it in words.
 func (v *View) people(p *page) {
-	all, index := v.All, map[string]int{}
-	heads, clusters, links, used := []head{}, []cluster{}, []link{}, map[color]bool{}
-	for i, u := range all.People {
+	index, used, busy := map[string]int{}, map[color]bool{}, []string{}
+	heads, clusters, links, atWork := []head{}, []cluster{}, []link{}, []string{}
+	who, projects := slices.Clone(v.All.People), slices.Clone(v.All.Projects) // those at work first
+	for _, x := range projects {
+		for _, m := range x.Marks {
+			index[m.By] = max(index[m.By], btoi(m.Live))
+		}
+	}
+	slices.SortStableFunc(who, func(a, b Person) int { return index[b.ID] - index[a.ID] })
+	slices.SortStableFunc(projects, func(a, b Project) int { return btoi(b.Working > 0) - btoi(a.Working > 0) })
+	for i, u := range who {
 		c := crowd + color(u.Color%people)
 		for n := 0; used[c] && n < people; n++ { // the same one every time, but never one of somebody else here
 			c = crowd + (c-crowd+1)%people
 		}
-		used[c], index[u.ID] = true, i
-		heads = append(heads, head{name: clean(u.Name), color: c})
+		heads = append(heads, head{name: clean(u.Name), color: c, live: index[u.ID] > 0})
+		if used[c] = true; heads[i].live {
+			atWork = append(atWork, heads[i].name)
+		}
+		index[u.ID] = i
 	}
-	busy, atWork := 0, 0
-	for i, x := range all.Projects {
-		c, on := cluster{name: clean(x.Project)}, map[int]bool{}
-		if x.Working > 0 {
-			busy, c.notes = busy+1, append(c.notes, say(live, "%d working", x.Working))
-		}
-		if x.Runs > 0 || x.Sessions == 0 {
-			c.notes = append(c.notes, say(soft, "%s", plural(x.Runs, "run")))
-		}
-		if x.Sessions > 0 {
-			c.notes = append(c.notes, say(soft, "%s", plural(x.Sessions, "session")))
-		}
-		for _, m := range x.Marks {
-			if h, ok := index[m.By]; ok {
-				c.dots, on[h] = append(c.dots, dot{h, m.Live}), on[h] || m.Live
+	for _, lit := range []bool{true, false} { // each person has what goes on now at the top
+		for i, x := range projects {
+			if lit {
+				c := cluster{name: clean(x.Project), note: say(soft, "%s", counted(x.Runs, x.Sessions))}
+				if x.Working > 0 {
+					c.note, busy = say(live, "%d working", x.Working), append(busy, c.name)
+				}
+				for _, m := range x.Marks {
+					if h, ok := index[m.By]; ok {
+						c.dots = append(c.dots, dot{h, m.Live})
+					}
+				}
+				clusters = append(clusters, c)
+			}
+			for h, u := range who {
+				n := [2]int{}
+				on := 0
+				for _, m := range x.Marks {
+					if m.By == u.ID {
+						n[btoi(m.Session)]++
+						on += btoi(m.Live)
+					}
+				}
+				if n[0]+n[1] == 0 || lit != (on > 0) {
+					continue
+				}
+				l := link{from: h, to: i, live: lit}
+				if lit {
+					l.facts = append(l.facts, say(live, "%d working", on))
+				}
+				if x.Runs+x.Sessions == len(x.Marks) { // the server sends no more than 60 marks
+					l.facts = append(l.facts, say(soft, "%s", counted(n[0], n[1])))
+				}
+				links = append(links, l)
 			}
 		}
-		for h, lit := range on {
-			links = append(links, link{h, i, lit})
-			if lit && !heads[h].live {
-				heads[h].live, atWork = true, atWork+1
-			}
-		}
-		clusters = append(clusters, c)
 	}
 	switch {
 	case len(clusters) == 0:
 		p.add(strong(say(ink, "Nobody worked on a project in the last 7 days.")))
 		return
-	case busy == 0:
-		p.add(strong(say(ink, "Nobody is working now.")), say(soft, " This is the work of the last 7 days."))
+	case len(busy) == 0:
+		p.add(strong(say(ink, "Nobody is working now.")), say(soft, " This was the last week:"))
 	default:
-		p.add(strong(say(live, "● ")), strong(say(ink, "%s at work on %s", map[bool]string{true: "1 person", false: fmt.Sprintf("%d people", atWork)}[atWork == 1], plural(busy, "project"))))
+		names := func(all []string, what string) string {
+			n := len(all)
+			if n > 1 {
+				all = append(slices.Clone(all[:n-2]), all[n-2]+" and "+all[n-1])
+			}
+			if s := strings.Join(all, ", "); n < 4 && textWidth(s) <= p.width/2-6 {
+				return s
+			}
+			return plural(n, what)
+		}
+		p.add(strong(say(live, "● ")), strong(say(ink, "%s at work on %s", names(atWork, "person"), names(busy, "project"))))
 	}
 	p.add()
 	p.graph(v.Beat, heads, clusters, links)
+}
+
+func counted(runs, sessions int) string {
+	if sessions == 0 {
+		return plural(runs, "run")
+	} else if runs == 0 {
+		return plural(sessions, "session")
+	}
+	return plural(runs, "run") + ", " + plural(sessions, "session")
 }

@@ -1,6 +1,7 @@
 package workview
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -13,12 +14,12 @@ func someGraph(r *rand.Rand, people, projects int) (heads []head, clusters []clu
 		heads = append(heads, head{name: names[i], color: crowd + color(i), live: i%2 == 0})
 	}
 	for i := range projects {
-		c := cluster{name: fmt.Sprintf("project-%d", i), notes: []piece{say(soft, "9 runs"), say(soft, "2 sessions")}}
+		c := cluster{name: fmt.Sprintf("project-%d", i), note: say(soft, "9 runs")}
 		for _, h := range r.Perm(people)[:1+r.Intn(min(3, people))] {
 			for range 1 + r.Intn(30) {
 				c.dots = append(c.dots, dot{from: h})
 			}
-			links = append(links, link{h, i, r.Intn(2) == 0})
+			links = append(links, link{from: h, to: i, live: r.Intn(2) == 0, facts: []piece{say(soft, "9 runs")}})
 		}
 		clusters = append(clusters, c)
 	}
@@ -88,7 +89,7 @@ func TestFewThreadsCross(t *testing.T) {
 		heads := []head{{name: "Ana", color: crowd}, {name: "Bo", color: crowd + 1}, {name: "Cleo", color: crowd + 2}}
 		clusters := []cluster{}
 		for i := range 6 {
-			c := cluster{name: fmt.Sprintf("p%d", i), notes: []piece{say(soft, "1 run")}}
+			c := cluster{name: fmt.Sprintf("p%d", i), note: say(soft, "1 run")}
 			for _, l := range links {
 				if l.to == i {
 					c.dots = append(c.dots, dot{from: l.from})
@@ -98,18 +99,47 @@ func TestFewThreadsCross(t *testing.T) {
 		}
 		return text(broad(110, 0, 1, heads, clusters, links))
 	}
-	s := draw(link{0, 5, false}, link{0, 2, false}, link{1, 0, false}, link{1, 3, false}, link{2, 1, false}, link{2, 4, false})
+	s := draw(link{from: 0, to: 5}, link{from: 0, to: 2}, link{from: 1, to: 0}, link{from: 1, to: 3}, link{from: 2, to: 1}, link{from: 2, to: 4})
 	if s == "" || strings.Count(strings.Split(s, "\n")[1], "┆") != 3 || strings.ContainsAny(s, "┼") {
 		t.Errorf("threads that need not cross do:\n%s", s)
 	}
 	all := []link{}
 	for h := range 3 {
 		for i := range 6 {
-			all = append(all, link{h, i, false})
+			all = append(all, link{from: h, to: i})
 		}
 	}
 	if s := draw(all...); s != "" {
 		t.Errorf("a tangle:\n%s", s)
+	}
+	outer := []link{{from: 0, to: 3}, {from: 1, to: 3}, {from: 2, to: 3}}
+	if s := draw(outer...); s == "" || strings.Contains(s, "┼") {
+		t.Errorf("three people on one project:\n%s", s)
+	}
+}
+
+// Those at work come first, and one below the other each person has all their projects.
+func TestWhoIsAtWorkComesFirst(t *testing.T) {
+	v := &View{All: &Overview{}}
+	mark := `{"by":"%s","live":%t}`
+	projects := []string{}
+	for i := range 20 {
+		projects = append(projects, fmt.Sprintf(`{"project":"p%d","runs":2,"working":%d,"marks":[`+mark+`,`+mark+`]}`, i, i/19, "a", false, "b", i == 19))
+	}
+	if err := json.Unmarshal([]byte(`{"people":[{"id":"a","name":"Ana"},{"id":"b","name":"Bo"}],"projects":[`+strings.Join(projects, ",")+`]}`), &v.All); err != nil {
+		t.Fatal(err)
+	}
+	for width, columns := range map[int]int{60: 1, 200: 2} {
+		p := &page{width: width}
+		v.people(p)
+		s := text(p.lines)
+		first := strings.Split(s, "\n")
+		if !strings.Contains(first[0], "Bo at work on p19") || !strings.HasPrefix(first[2], "Bo") || !strings.HasPrefix(first[3], "├── p19") {
+			t.Errorf("%d cells:\n%s", width, s)
+		}
+		if n := strings.Count(s, "p19"); n != 3 || strings.Contains(first[2], "Ana") != (columns == 2) {
+			t.Errorf("%d cells, p19 %d times:\n%s", width, n, s)
+		}
 	}
 }
 
