@@ -89,9 +89,12 @@ func schemaProblem(schema object, v any) string {
 		if p := outside(float64(utf8.RuneCountInString(s)), "minLength", "maxLength", "shorter than %v characters", "longer than %v characters"); p != "" {
 			return p
 		}
-	case "integer":
+	case "integer", "number":
 		f, ok := v.(float64)
-		if !ok || f != math.Trunc(f) {
+		if !ok && schema["type"] == "number" {
+			return "expected a number"
+		}
+		if !ok || schema["type"] == "integer" && f != math.Trunc(f) {
 			return "expected an integer"
 		}
 		if p := outside(f, "minimum", "maximum", "below %v", "above %v"); p != "" {
