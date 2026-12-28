@@ -4,10 +4,10 @@ import (
 	"database/sql"
 	"errors"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
 )
 
 var omniValidTimeDays = omniList(1, 400, func(v any) bool {
@@ -32,7 +32,7 @@ var omniValidTimeDays = omniList(1, 400, func(v any) bool {
 		}
 	}
 	today := time.Now().UTC().Truncate(24 * time.Hour)
-	date, err := time.Parse("2006-01-02", omniArgString(day, "date"))
+	date, err := time.Parse(time.DateOnly, omniArgString(day, "date"))
 	return err == nil && !date.After(today) && !date.Before(today.AddDate(0, 0, -89)) &&
 		day["seconds"] != nil && (day["project_id"] != nil || day["repo_key"] != nil)
 })
@@ -40,22 +40,33 @@ var omniValidTimeDays = omniList(1, 400, func(v any) bool {
 // The entire batch commits or rolls back with the call; values are never added.
 func omniToolTimeReport(s omniScope, args map[string]any) (any, *omniFailure) {
 	days := args["days"].([]any)
-	projects, err := s.app.FindAllRecords("mm_projects")
-	if err != nil {
+	var projects []*core.Record
+	if err := s.app.RecordQuery("mm_projects").Select("id", "key", "repos").All(&projects); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
+	// Index the snapshot once for the whole batch. As in a linear search,
+	// the first matching project owns a repeated repository key.
+	byRepo := map[string]string{}
+	known := map[string]bool{}
+	for _, p := range projects {
+		key := p.GetString("key")
+		known[key] = true
+		for _, repo := range omniStringList(p, "repos") {
+			if _, seen := byRepo[repo]; !seen {
+				byRepo[repo] = key
+			}
+		}
+	}
+	ownerName := omniOwnerName(s.user)
 	seen := map[string]bool{}
 	for _, value := range days {
 		day := value.(map[string]any)
 		project, repo := omniArgString(day, "project_id"), omniArgString(day, "repo_key")
-		resolved := ""
-		for _, p := range projects {
-			if repo != "" && slices.Contains(omniStringList(p, "repos"), repo) || repo == "" && p.GetString("key") == project {
-				resolved = p.GetString("key")
-				break
-			}
+		resolved := project
+		if repo != "" {
+			resolved = byRepo[repo]
 		}
-		if resolved == "" {
+		if !known[resolved] || resolved == "" {
 			return nil, omniFail("not_found")
 		}
 		date := omniArgString(day, "date")
@@ -67,7 +78,7 @@ func omniToolTimeReport(s omniScope, args map[string]any) (any, *omniFailure) {
 		r, err := s.app.FindFirstRecordByFilter("mm_time_entries", "owner = {:u} && device = {:d} && project = {:p} && date = {:date}", dbx.Params{"u": s.user.Id, "d": s.device.Id, "p": resolved, "date": date})
 		if errors.Is(err, sql.ErrNoRows) {
 			r, err = newRecord(s.app, "mm_time_entries")
-		} else if err == nil && r.GetFloat("seconds") == day["seconds"].(float64) && r.GetString("owner_name") == omniOwnerName(s.user) {
+		} else if err == nil && r.GetFloat("seconds") == day["seconds"].(float64) && r.GetString("owner_name") == ownerName {
 			continue
 		}
 		if err != nil {
@@ -75,7 +86,7 @@ func omniToolTimeReport(s omniScope, args map[string]any) (any, *omniFailure) {
 		}
 		r.Set("owner", s.user.Id)
 		r.Set("device", s.device.Id)
-		r.Set("owner_name", omniOwnerName(s.user))
+		r.Set("owner_name", ownerName)
 		r.Set("project", resolved)
 		r.Set("date", date)
 		r.Set("seconds", day["seconds"])

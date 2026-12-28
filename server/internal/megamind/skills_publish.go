@@ -77,8 +77,8 @@ func (c *Company) PublishSkill(name string, files map[string][]byte) error {
 			return err
 		}
 	}
-	entry, _, err := loadSkill(catalog, name, "")
-	if errors.Is(err, errSkill) || errors.Is(err, fs.ErrNotExist) {
+	entry, _, err := loadSkill(catalog, name, "", "")
+	if skillMissing(err) {
 		return &SkillRefused{"invalid_skill", "SKILL.md needs a header with name: " + name + " and a description of up to 1024 characters. A skill has up to 512 files of 1 MiB."}
 	}
 	if err != nil {

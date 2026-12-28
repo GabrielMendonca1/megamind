@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"errors"
 	"html/template"
@@ -77,10 +78,8 @@ func (d *omniDevices) page(e *core.RequestEvent) error {
 		if err != nil {
 			f := omniFail("upstream_unavailable")
 			_ = errors.As(err, &f)
-			status, view["Error"] = f.Status(), devicesPageErrors[f.Code]
-			if view["Error"] == "" {
-				view["Error"] = "Não foi possível concluir. Tente de novo."
-			}
+			status = f.Status()
+			view["Error"] = cmp.Or(devicesPageErrors[f.Code], "Não foi possível concluir. Tente de novo.")
 		}
 	}
 	devices, err := devicesOf(e.App, user)
@@ -127,14 +126,12 @@ func devicesSessions(app core.App, user *core.Record) (map[string][]deviceSessio
 	}
 	out := map[string][]deviceSession{}
 	for _, a := range agents {
-		s := deviceSession{Label: a.GetString("label"), Harness: harnessNames[a.GetString("harness")], Active: now.Sub(a.GetDateTime("last_seen").Time()) <= omniActiveWindow}
-		if s.Label == "" {
-			s.Label = a.GetString("session_id")[:min(8, len(a.GetString("session_id")))]
-		}
-		if s.Harness == "" {
-			s.Harness = a.GetString("harness")
-		}
-		out[a.GetString("device")] = append(out[a.GetString("device")], s)
+		id, harness, device := a.GetString("session_id"), a.GetString("harness"), a.GetString("device")
+		out[device] = append(out[device], deviceSession{
+			Label:   cmp.Or(a.GetString("label"), id[:min(8, len(id))]),
+			Harness: cmp.Or(harnessNames[harness], harness),
+			Active:  now.Sub(a.GetDateTime("last_seen").Time()) <= omniActiveWindow,
+		})
 	}
 	return out, nil
 }

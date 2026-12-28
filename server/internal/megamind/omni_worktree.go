@@ -7,9 +7,7 @@ import (
 
 // Keep this conservative ref subset in sync with mm's parser. In particular,
 // no revision expressions, option-like names, or filesystem paths are accepted.
-const omniWorktreeRefPattern = `^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$`
-
-var omniWorktreeRef = regexp.MustCompile(omniWorktreeRefPattern)
+var omniWorktreeRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$`)
 
 // omniValidWorktreeBranch is a safe branch for a new worktree
 // (start_session branch).
@@ -18,7 +16,7 @@ func omniValidWorktreeBranch(v any) bool {
 	if !ok || !omniWorktreeRef.MatchString(ref) || strings.Contains(ref, "..") || ref == "HEAD" {
 		return false
 	}
-	for _, part := range strings.Split(ref, "/") {
+	for part := range strings.SplitSeq(ref, "/") {
 		if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") || strings.HasSuffix(part, ".") {
 			return false
 		}
