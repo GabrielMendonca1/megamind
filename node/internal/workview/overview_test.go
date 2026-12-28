@@ -47,4 +47,10 @@ func TestOverviewAtAGlance(t *testing.T) {
 	if s := screen()[0]; !strings.HasSuffix(s, "nothing waits for you") {
 		t.Error(s)
 	}
+	if err := json.Unmarshal([]byte(`{"projects":[{"project":"shop","working":1,"runs":1,"marks":[{"by":"gone","live":true}]}]}`), &v.All); err != nil { // the server does not name them
+		t.Fatal(err)
+	}
+	if s := strings.Join(screen(), "\n"); !strings.Contains(s, "Somebody is working now.") {
+		t.Error(s)
+	}
 }

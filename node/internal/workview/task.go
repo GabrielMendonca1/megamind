@@ -46,24 +46,29 @@ func (v *View) task(p *page) {
 	p.add(spent...)
 	p.add()
 
-	// The versions stand above: the newest, and the older ones a worker still has.
-	heads, at, clusters, links := []head{}, map[int]int{}, []cluster{}, []link{}
-	for n := range max(1, t.Version) + 1 {
-		if n > 0 && (n == t.Version || slices.ContainsFunc(t.Workers, func(w Worker) bool { return w.Version == n })) {
-			h := head{fmt.Sprintf("version %d", n), soft, true}
-			if n == t.Version {
-				h.name, h.color = h.name+", the newest", live
+	// Each worker hangs on the version it has, the newest first.
+	heads, clusters, links := []head{}, []cluster{}, []link{}
+	for n := max(1, t.Version); n >= 0; n-- {
+		h := head{fmt.Sprintf("version %d", n), soft, true}
+		if n == 0 {
+			h.name = "not begun"
+		} else if n == t.Version {
+			h.name, h.color = h.name+", the newest", live
+		}
+		for _, w := range t.Workers {
+			if w.Version == n {
+				mark := stateMark(w.State)
+				links = append(links, link{len(heads), len(clusters), w.working(), []piece{say(mark.color, "%s %s", mark.text, clean(w.State)), say(soft, "%s", dollars(w.cost())),
+					say(soft, "%s", model(w.Model)), say(soft, "%s", w.does())}, place{kind: "worker", task: t.Task, worker: w.ID}})
+				clusters = append(clusters, cluster{name: clean(w.Title)})
 			}
-			at[n], heads = len(heads), append(heads, h)
 		}
-	}
-	for i, w := range t.Workers {
-		mark := stateMark(w.State)
-		if h, ok := at[w.Version]; ok {
-			links = append(links, link{h, i, w.working()})
+		if none := len(links) == 0 || links[len(links)-1].from < len(heads); !none || n == t.Version {
+			if none {
+				h.name += ": no worker has it yet"
+			}
+			heads = append(heads, h)
 		}
-		clusters = append(clusters, cluster{name: clean(w.Title), to: place{kind: "worker", task: t.Task, worker: w.ID}, notes: []piece{
-			say(mark.color, "%s %s", mark.text, clean(w.State)), say(soft, "%s", dollars(w.cost())), say(soft, "%s", model(w.Model)), say(soft, "%s", w.does())}})
 	}
 	p.graph(v.Beat, heads, clusters, links)
 	if len(clusters) == 0 {

@@ -47,47 +47,73 @@ func (v *View) waits() piece {
 
 // people is the graph, below the same in words: who is on what now.
 func (v *View) people(p *page) {
-	all, index := v.All, map[string]int{}
-	heads, clusters, links, used := []head{}, []cluster{}, []link{}, map[color]bool{}
-	for i, u := range all.People {
+	works, index, used, busy := map[string]int{}, map[string]int{}, map[color]bool{}, false
+	heads, clusters, links := []head{}, []cluster{}, []link{}
+	who, projects := slices.Clone(v.All.People), slices.Clone(v.All.Projects) // those at work first
+	for _, x := range projects {
+		for _, m := range x.Marks {
+			works[m.By] = max(works[m.By], btoi(m.Live))
+		}
+	}
+	slices.SortStableFunc(who, func(a, b Person) int { return works[b.ID] - works[a.ID] })
+	slices.SortStableFunc(projects, func(a, b Project) int { return btoi(b.Working > 0) - btoi(a.Working > 0) })
+	for i, u := range who {
 		c := crowd + color(u.Color%people)
 		for n := 0; used[c] && n < people; n++ { // the same one every time, but never one of somebody else here
 			c = crowd + (c-crowd+1)%people
 		}
+		heads = append(heads, head{name: clean(u.Name), color: c, live: works[u.ID] > 0})
 		used[c], index[u.ID] = true, i
-		heads = append(heads, head{name: clean(u.Name), color: c})
 	}
-	now := make([][]string, len(heads)) // where each one works
-	for i, x := range all.Projects {
-		c, on := cluster{name: clean(x.Project)}, map[int]bool{}
-		if x.Working > 0 {
-			c.notes = append(c.notes, say(live, "%d working", x.Working))
-		}
-		if x.Runs > 0 || x.Sessions == 0 {
-			c.notes = append(c.notes, say(soft, "%s", plural(x.Runs, "run")))
-		}
-		if x.Sessions > 0 {
-			c.notes = append(c.notes, say(soft, "%s", plural(x.Sessions, "session")))
-		}
-		for _, m := range x.Marks {
-			if h, ok := index[m.By]; ok {
-				c.dots, on[h] = append(c.dots, dot{h, m.Live}), on[h] || m.Live
-			}
-		}
-		for h, lit := range on {
-			links = append(links, link{h, i, lit})
+	for _, lit := range []bool{true, false} { // each person has what goes on now at the top
+		for i, x := range projects {
 			if lit {
-				heads[h].live, now[h] = true, append(now[h], c.name)
+				c := cluster{name: clean(x.Project), note: say(soft, "%s", counted(x.Runs, x.Sessions))}
+				if x.Working > 0 {
+					c.note, busy = say(live, "%d working", x.Working), true
+				}
+				for _, m := range x.Marks {
+					if h, ok := index[m.By]; ok {
+						c.dots = append(c.dots, dot{h, m.Live})
+					}
+				}
+				clusters = append(clusters, c)
+			}
+			for h, u := range who {
+				n := [2]int{}
+				on := 0
+				for _, m := range x.Marks {
+					if m.By == u.ID {
+						n[btoi(m.Session)]++
+						on += btoi(m.Live)
+					}
+				}
+				if n[0]+n[1] == 0 || lit != (on > 0) {
+					continue
+				}
+				l := link{from: h, to: i, live: lit}
+				if lit {
+					l.facts = append(l.facts, say(live, "%d working", on))
+				}
+				if x.Runs+x.Sessions == len(x.Marks) { // the server sends no more than 60 marks
+					l.facts = append(l.facts, say(soft, "%s", counted(n[0], n[1])))
+				}
+				links = append(links, l)
 			}
 		}
-		clusters = append(clusters, c)
 	}
 	if len(clusters) == 0 {
 		p.add(strong(say(ink, "Nobody worked on a project in the last 7 days.")))
 		return
 	}
 	words := line{strong(say(live, "● "))}
-	for h, on := range now {
+	for h := range heads {
+		on := []string{}
+		for _, l := range links {
+			if l.live && l.from == h {
+				on = append(on, clusters[l.to].name)
+			}
+		}
 		if len(on) == 0 {
 			continue
 		}
@@ -105,10 +131,21 @@ func (v *View) people(p *page) {
 		}
 		words = append(append(words, one...), say(ink, "   "))
 	}
-	if len(words) == 1 {
+	if len(words) == 1 && busy {
+		words = append(words, strong(say(ink, "Somebody is working now.")))
+	} else if len(words) == 1 {
 		words = line{strong(say(ink, "Nobody is working now.")), say(soft, " Below is the last 7 days.")}
 	}
 	p.add(words...)
 	p.add()
 	p.graph(v.Beat, heads, clusters, links)
+}
+
+func counted(runs, sessions int) string {
+	if sessions == 0 {
+		return plural(runs, "run")
+	} else if runs == 0 {
+		return plural(sessions, "session")
+	}
+	return plural(runs, "run") + ", " + plural(sessions, "session")
 }

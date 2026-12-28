@@ -12,6 +12,7 @@ type page struct {
 	lines               []line
 	rows                []place
 	moves               bool
+	dense               bool // one of several columns: the dots look the same in all
 }
 
 func (p *page) add(l ...piece) { p.lines = append(p.lines, l) }
@@ -44,7 +45,10 @@ type entry struct {
 func (p *page) list(entries []entry) {
 	name, dots, sizes, used := 0, 0, []int{}, 0
 	for _, e := range entries {
-		name, dots, used = max(name, textWidth(e.name)), max(dots, len(e.dots)), max(used, e.lead.width()+2+btoi(e.sign.text != "")*2)
+		if e.name == "" { // a line of its own, outside the columns
+			continue
+		}
+		name, dots, used = max(name, textWidth(e.name)), max(dots, len(e.dots)), max(used, e.lead.width()+2*btoi(e.to != (place{}))+2*btoi(e.sign.text != ""))
 		for i, f := range e.facts {
 			if i == len(sizes) {
 				sizes = append(sizes, 0)
@@ -56,7 +60,7 @@ func (p *page) list(entries []entry) {
 	for _, n := range sizes {
 		all += n + 3
 	}
-	if airy := 2*dots - 1; used+name+airy+3+all <= p.width { // with room, the dots stand apart
+	if airy := 2*dots - 1; !p.dense && used+name+airy+3+all <= p.width { // with room, the dots stand apart
 		for i, e := range entries {
 			entries[i].dots = nil
 			for _, d := range e.dots {
@@ -68,17 +72,19 @@ func (p *page) list(entries []entry) {
 	if len(sizes) > 0 { // of the facts, the first one always has room
 		name = min(name, p.width-used-btoi(dots > 0)*8-min(sizes[0], 12)-3)
 	}
-	dots = min(dots, max(5, p.width-used-name-20))
+	dots = min(dots, max(5, p.width-used-name-15))
 	columns, room := 0, p.width-used-name-btoi(dots > 0)*(dots+3)
-	if len(sizes) > 0 && room >= 11 { // a long state is cut, the others stay away when they do not fit
-		sizes[0] = min(sizes[0], room-3)
-	}
-	for columns < len(sizes) && room >= sizes[columns]+3 {
+	for columns < len(sizes) && room >= min(sizes[columns], 8)+3 { // a long one is cut, a short one stays away
+		sizes[columns] = min(sizes[columns], room-3)
 		room -= sizes[columns] + 3
 		columns++
 	}
 	name = max(8, name+min(0, room))
 	for _, e := range entries {
+		if e.name == "" {
+			p.lines = append(p.lines, e.lead)
+			continue
+		}
 		l, title := slices.Clone(e.lead), say(ink, "%s", cut(e.name, name))
 		if mark := "  "; e.to != (place{}) {
 			if p.rows = append(p.rows, e.to); len(p.rows)-1 == p.pick {
@@ -107,7 +113,9 @@ func (p *page) list(entries []entry) {
 }
 
 func plural(n int, what string) string {
-	if n != 1 {
+	if n != 1 && what == "person" {
+		what = "people"
+	} else if n != 1 {
 		what += "s"
 	}
 	return fmt.Sprintf("%d %s", n, what)
