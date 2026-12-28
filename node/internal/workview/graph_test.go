@@ -137,6 +137,9 @@ func TestWhoIsAtWorkComesFirst(t *testing.T) {
 		if !strings.Contains(first[0], "Bo at work on p19") || !strings.HasPrefix(first[2], "Bo") || !strings.HasPrefix(first[3], "├── p19") {
 			t.Errorf("%d cells:\n%s", width, s)
 		}
+		if columns > 1 && strings.Contains(s, "• •") {
+			t.Errorf("dots stand apart in a column only:\n%s", s)
+		}
 		if n := strings.Count(s, "p19"); n != 3 || strings.Contains(first[2], "Ana") != (columns == 2) {
 			t.Errorf("%d cells, p19 %d times:\n%s", width, n, s)
 		}

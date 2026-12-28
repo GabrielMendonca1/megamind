@@ -12,6 +12,7 @@ type page struct {
 	lines               []line
 	rows                []place
 	moves               bool
+	dense               bool // one of several columns: the dots look the same in all
 }
 
 func (p *page) add(l ...piece) { p.lines = append(p.lines, l) }
@@ -59,7 +60,7 @@ func (p *page) list(entries []entry) {
 	for _, n := range sizes {
 		all += n + 3
 	}
-	if airy := 2*dots - 1; used+name+airy+3+all <= p.width { // with room, the dots stand apart
+	if airy := 2*dots - 1; !p.dense && used+name+airy+3+all <= p.width { // with room, the dots stand apart
 		for i, e := range entries {
 			entries[i].dots = nil
 			for _, d := range e.dots {

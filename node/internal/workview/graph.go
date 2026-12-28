@@ -436,9 +436,9 @@ func (p *page) tree(beat int, heads []head, clusters []cluster, links []link) {
 			}
 		}
 		full := p.width
-		q.width = width
+		q.width, q.dense = width, len(columns) > 1
 		q.list(entries)
-		p.width = full
+		p.width, p.dense = full, false
 		if i > 0 {
 			p.beside(top, i*(width+6), q.lines)
 		}
