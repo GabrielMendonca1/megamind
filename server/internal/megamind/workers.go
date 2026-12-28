@@ -612,7 +612,7 @@ const workerRules = `How a worker works
 const workerReads = `- You investigate. Nothing you change leaves your copy.`
 
 const workerChanges = `- You are the only one who changes this project now. Commit your work: Megamind takes the commits out as a branch, and another model reviews them.
-- Merging, deploying, publishing or writing to anyone outside: request_approval with the exact command, only for work that was already reviewed.`
+- Merging, deploying, publishing or writing to anyone outside: request_approval with the exact command, only for work that was already reviewed. Work of this session is not: report it, and name that step under Needs.`
 
 // workerPrompt has the assignment, the task and every correction whole; what
 // grows with the work is cut to room.
@@ -624,7 +624,7 @@ func workerPrompt(app core.App, t *team, w *core.Record, kind, run string, room 
 		}
 	}
 	if kind == runReview {
-		fmt.Fprintf(&b, reviewRules+"\nThe work must follow every correction of the task: refuse it when it does not. Refuse what is wrong, missing or not proven. Wording, style and what harms nobody you name, and accept. You judge the work, not the form of the report: output it leaves out and you can produce yourself is no reason to refuse.\n\n", run)
+		fmt.Fprintf(&b, reviewRules+"\nThe work must follow every correction of the task: refuse it when it does not. Refuse what is wrong, missing or not proven. Wording, style and what harms nobody you name, and accept. You judge the work, not the form of the report: output it leaves out and you can produce yourself is no reason to refuse. A push, merge or deploy comes after your review and a person's yes: that it is not done or not asked for yet is no fault.\n\n", run)
 	} else {
 		access := workerReads
 		if t.access == accessChange {
