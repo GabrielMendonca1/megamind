@@ -42,35 +42,13 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return errors.New(workUsage)
 	}
-	c, err := api.Dial(layout)
+	c, companies, at, err := workCompanies(layout, *company)
 	if err != nil {
-		return errors.New("mm is not running on this computer: start it with mm daemon")
-	}
-	var companies []engine.CompanyView
-	if err := c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &companies); err != nil {
 		return err
 	}
-	view, folder := &workview.View{}, ""
-	here, _ := os.Getwd()
+	view := &workview.View{Company: at}
 	for _, x := range companies {
-		if !x.Enrolled {
-			continue
-		}
 		view.Companies = append(view.Companies, x.Slug)
-		for _, dir := range x.Projects { // the company of this folder comes first
-			if rel, err := filepath.Rel(dir, here); *company == "" && err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(dir) > len(folder) {
-				folder, view.Company = dir, len(view.Companies)-1
-			}
-		}
-		if x.Slug == *company {
-			view.Company = len(view.Companies) - 1
-		}
-	}
-	if len(view.Companies) == 0 {
-		return errors.New("this computer is in no company yet (mm login)")
-	}
-	if *company != "" && view.Companies[view.Company] != *company {
-		return fmt.Errorf("%s is not a company of this computer", *company)
 	}
 	get := func(ctx context.Context, slug, task string) (raw json.RawMessage, err error) {
 		path := "/v1/companies/" + url.PathEscape(slug) + "/work"
@@ -110,6 +88,41 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	view.Open(task)
 	_, err = io.WriteString(out, view.Print(100, colors))
 	return err
+}
+
+// workCompanies are the companies of this computer and the one meant: slug, or
+// that of this folder, or the first.
+func workCompanies(layout paths.Layout, slug string) (c *api.Client, out []engine.CompanyView, at int, err error) {
+	if c, err = api.Dial(layout); err != nil {
+		return nil, nil, 0, errors.New("mm is not running on this computer: start it with mm daemon")
+	}
+	var all []engine.CompanyView
+	if err := c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &all); err != nil {
+		return nil, nil, 0, err
+	}
+	here, _ := os.Getwd()
+	folder, found := "", slug == ""
+	for _, x := range all {
+		if !x.Enrolled {
+			continue
+		}
+		out = append(out, x)
+		if x.Slug == slug {
+			at, found = len(out)-1, true
+		}
+		for _, dir := range x.Projects {
+			if rel, err := filepath.Rel(dir, here); slug == "" && err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(dir) > len(folder) {
+				folder, at = dir, len(out)-1
+			}
+		}
+	}
+	switch {
+	case len(out) == 0:
+		err = errors.New("this computer is in no company yet (mm login)")
+	case !found:
+		err = fmt.Errorf("%s is not a company of this computer", slug)
+	}
+	return c, out, at, err
 }
 
 func workTake(v *workview.View, task string, raw []byte) error {

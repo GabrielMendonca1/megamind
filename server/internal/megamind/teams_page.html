@@ -21,6 +21,13 @@
   </header>
   <div class="prose">
     {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+    {{with .Trust}}
+    <h2>Let {{.Label}} approve?</h2>
+    <p>From then on you approve in its terminal, each time with your fingerprint or its password. An Agent cannot do that for you.</p>
+    <p>Say yes only if you just ran <code>mm approve setup</code> and it shows this code: <strong>{{.Code}}</strong></p>
+    <form method="post"><input type="hidden" name="device" value="{{.Device}}"><input type="hidden" name="key" value="{{.Key}}">
+      <button name="action" value="trust">Yes, the code is the same</button></form>
+    {{end}}
     <h2 id="waiting">Waiting for you</h2>
     {{range .Approvals}}
     <article>

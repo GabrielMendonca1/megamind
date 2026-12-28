@@ -86,7 +86,7 @@ to refuse again. The rest it names, and accepts.
 
 ## Protected actions
 
-As for teams: the worker asks with `request_approval`, a person approves in the browser,
+As for teams: the worker asks with `request_approval`, a person approves with `mm approve` or in the browser,
 mm runs it once. A correction or a freeze **closes** the open approvals in the same
 transaction, so nothing that comes later, such as an unfreeze, can bring one back. mm
 asks again right before it runs, and a closed one is refused. A worker that has not read

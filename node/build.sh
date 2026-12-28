@@ -10,6 +10,7 @@ tags="${MM_TAGS:-}"
 dist=dist
 [ -n "$tags" ] && dist="dist-$tags"
 rm -rf "$dist"
+./presence.sh
 for target in darwin/arm64 windows/amd64 linux/amd64 linux/arm64; do
 	os=${target%/*} arch=${target#*/}
 	out="$dist/$os-$arch/mm"

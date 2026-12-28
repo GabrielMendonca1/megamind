@@ -22,7 +22,7 @@ const (
 func personWork(e *core.RequestEvent, s omniScope) error {
 	id := e.Request.URL.Query().Get("task")
 	if id == "" {
-		out, err := workOverview(s.app, s.user, time.Now())
+		out, err := workOverview(s.app, s.user, s.device, time.Now())
 		if err != nil {
 			return omniError(e, "upstream_unavailable")
 		}
@@ -39,7 +39,7 @@ func personWork(e *core.RequestEvent, s omniScope) error {
 	return e.JSON(200, out)
 }
 
-func workOverview(app core.App, user *core.Record, now time.Time) (map[string]any, error) {
+func workOverview(app core.App, user, device *core.Record, now time.Time) (map[string]any, error) {
 	seen := dbx.Params{"viewer": user.Id, "since": omniDate(now.Add(-workWindow))}
 	runs, err := teamItems(app, "items.client_id LIKE 'open:%' AND json_extract(items.data, '$.run') IS NOT NULL AND items.project != '' AND items.created >= {:since} AND "+boardSeesSQL("items.project", "viewer"), seen)
 	if err != nil {
@@ -144,12 +144,16 @@ func workOverview(app core.App, user *core.Record, now time.Time) (map[string]an
 	}
 	approvals := []map[string]any{}
 	for _, a := range waiting {
-		if a.WaitingFor == "" { // to look at; the decision is not taken here
-			approvals = append(approvals, map[string]any{"id": a.ID, "title": a.Title, "why": a.Why, "project": a.Project, "computer": a.Computer, "command": a.Command,
+		if a.WaitingFor == "" {
+			approvals = append(approvals, map[string]any{"id": a.ID, "digest": a.Digest, "title": a.Title, "why": a.Why, "project": a.Project, "computer": a.Computer, "command": a.Command,
 				"commit": a.Commit, "reviewed_by": a.Reviewed, "files": a.Files, "diff": a.Diff, "cut": a.Cut})
 		}
 	}
-	return map[string]any{"company": Name(app), "people": people, "projects": active, "quiet": quiet, "tasks": list, "approvals": approvals}, nil
+	key, err := approvalKeyOf(app, device.Id, user.Id)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"device": device.Id, "approval_key": approvalKeyCode(key), "company": Name(app), "people": people, "projects": active, "quiet": quiet, "tasks": list, "approvals": approvals}, nil
 }
 
 func workStateWord(task *core.Record) string {

@@ -11,8 +11,10 @@ import (
 
 // Overview is GET /person/work.
 type Overview struct {
-	Company string `json:"company"`
-	People  []struct {
+	Device      string `json:"device"`       // this computer there
+	ApprovalKey string `json:"approval_key"` // the code of the key it approves with
+	Company     string `json:"company"`
+	People      []struct {
 		ID    string `json:"id"`
 		Name  string `json:"name"`
 		Color int    `json:"color"`
@@ -42,6 +44,7 @@ type Overview struct {
 }
 
 type Approval struct {
+	Digest   string `json:"digest"`
 	ID       string `json:"id"`
 	Title    string `json:"title"`
 	Why      string `json:"why"`
@@ -454,6 +457,11 @@ func (v *View) page(width int) (*page, string) {
 		p.prose(red, "Not up to date: "+v.Err.Error())
 	}
 	return p, clean(strings.ReplaceAll(title, "\n", " "))
+}
+
+// ApprovalText is one request, whole, for a pipe or a plain terminal.
+func ApprovalText(a Approval) string {
+	return (&View{All: &Overview{Approvals: []Approval{a}}, at: place{kind: "approval", approval: a.ID}}).Print(100, false)
 }
 
 // Print is the whole place, once, for a pipe.

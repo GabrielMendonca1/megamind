@@ -55,6 +55,13 @@ func teamsPageRoute(e *core.RequestEvent) error {
 	if err != nil {
 		return omniError(e, "upstream_unavailable")
 	}
+	if q := e.Request.URL.Query(); q.Has("key") && e.Request.Method == http.MethodGet {
+		if device, miss := approvalKeyDevice(e.App, user, q.Get("device"), q.Get("key")); miss != nil {
+			f = miss
+		} else {
+			view.Trust = &pageTrust{Device: device.Id, Label: device.GetString("label"), Key: q.Get("key"), Code: approvalKeyCode(q.Get("key"))}
+		}
+	}
 	if f != nil {
 		view.Error = f.Message
 		if f.Expected != "" {
@@ -106,7 +113,7 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 			return f
 		}
 		action, name := form.Get("action"), form.Get("name")
-		if action != "message" && action != "cancel" && action != "approve" && action != "decline" && !memberIsOwner(tx, user) {
+		if action != "message" && action != "cancel" && action != "approve" && action != "decline" && action != "trust" && !memberIsOwner(tx, user) {
 			return omniFail("forbidden")
 		}
 		now := time.Now()
@@ -129,6 +136,8 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 			return teamRemove(tx, name, now)
 		case "approve", "decline":
 			f = approvalDecide(tx, user, form.Get("id"), form.Get("digest"), action == "approve", now)
+		case "trust":
+			f = approvalKeyTrust(tx, user, form.Get("device"), form.Get("key"), now)
 		case "message":
 			if !boardWriter(tx, user.Id) {
 				return omniFail("forbidden")
@@ -198,11 +207,15 @@ func teamFromForm(form url.Values) team {
 type teamsPageData struct {
 	Name, Slug, Account, Error string
 	Owner, Writer, AnyOn       bool
+	Trust                      *pageTrust
 	Approvals                  []pageApproval
 	Mine                       int // of them, for this person to decide
 	Teams                      []pageTeam
 	New                        teamEditor
 }
+
+// pageTrust is a computer that asks to approve with its own key.
+type pageTrust struct{ Device, Label, Key, Code string }
 
 type pageApproval struct {
 	ID, Digest, Title, Why, Team, Project, Computer, WaitingFor string
