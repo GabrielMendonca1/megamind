@@ -3,7 +3,6 @@ package account
 import (
 	"crypto/subtle"
 	"database/sql"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"mime"
@@ -159,28 +158,22 @@ func (s *Server) registerAgent(c connector) http.HandlerFunc {
 	}
 }
 
-type agentClient struct {
-	ID, Name string
-	refresh  bool
-}
-
 // agentClientFor finds a registered client and checks that redirect is one of
 // its own, exactly, and still allowed here.
-func (s *Server) agentClientFor(q queryer, c connector, id, redirect string) agentClient {
-	k := agentClient{ID: id}
-	var list string
-	if !tokenChars.MatchString(id) || !scan(q.QueryRow(`SELECT name,redirects,refresh FROM agent_clients WHERE id=? AND connector=? AND (created_at>? OR NOT (`+unusedClient+`))`, id, c.name, s.unix()-clientAge), &k.Name, &list, &k.refresh) {
+func (s *Server) agentClientFor(q queryer, c connector, id, redirect string) string {
+	var name, list string
+	if !tokenChars.MatchString(id) || !scan(q.QueryRow(`SELECT name,redirects FROM agent_clients WHERE id=? AND connector=? AND (created_at>? OR NOT (`+unusedClient+`))`, id, c.name, s.unix()-clientAge), &name, &list) {
 		fail(400, "invalid_client", "This client is not registered here, or its registration expired")
 	}
 	var redirects []string
 	if json.Unmarshal([]byte(list), &redirects) != nil || !slices.Contains(redirects, redirect) || !s.redirectAllowed(redirect) {
 		fail(400, "invalid_request", "The client did not register this redirect_uri")
 	}
-	return k
+	return name
 }
 
 func pkceOK(challenge string) bool {
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(challenge)
+	raw, err := raw64.Strict().DecodeString(challenge)
 	return err == nil && len(raw) == 32
 }
 
@@ -198,7 +191,7 @@ func (s *Server) agentAuthorize(w http.ResponseWriter, r *http.Request, c connec
 	client, redirect, state, challenge := q.Get("client_id"), q.Get("redirect_uri"), q.Get("state"), q.Get("code_challenge")
 	// Every refusal is a page here, never a redirect: nothing the person did
 	// not click sends the browser away.
-	k := s.agentClientFor(s.readDB, c, client, redirect)
+	name := s.agentClientFor(s.readDB, c, client, redirect)
 	if q.Get("response_type") != "code" || q.Get("code_challenge_method") != "S256" || !pkceOK(challenge) || len(state) > 4096 {
 		fail(400, "invalid_request", "Authorization requires response type code and PKCE S256")
 	}
@@ -210,7 +203,7 @@ func (s *Server) agentAuthorize(w http.ResponseWriter, r *http.Request, c connec
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), 303)
 		return
 	}
-	page := agentConsent{Email: a.Email, Name: k.Name, Domain: domainOf(redirect), Redirect: redirect, Consent: secret(32), Action: c.path + "/authorize",
+	page := agentConsent{Email: a.Email, Name: name, Domain: domainOf(redirect), Redirect: redirect, Consent: secret(32), Action: c.path + "/authorize",
 		Until: s.now().Add(consentAge * time.Second).In(brt).Format("15:04")}
 	if c.personal() {
 		if s.Machines.MacOwner(a.Email) {
@@ -249,7 +242,7 @@ func (s *Server) agentAuthorize(w http.ResponseWriter, r *http.Request, c connec
 }
 
 func (s *Server) stillSignedIn(q queryer, session, account string) {
-	if count(q, `SELECT count(*) FROM browser_sessions WHERE hash=? AND account=? AND expires_at>?`, session, account, s.unix()) == 0 {
+	if !s.sessionValid(q, session, account) {
 		fail(401, "login_required", "Sign in again")
 	}
 }
@@ -257,7 +250,7 @@ func (s *Server) stillSignedIn(q queryer, session, account string) {
 // agentApprove is the person's click, already inside the transaction that
 // spent the consent. It answers what to add to the redirect address.
 func (s *Server) agentApprove(tx *sql.Tx, c connector, a account, form url.Values, client, redirect, challenge string) url.Values {
-	k := s.agentClientFor(tx, c, client, redirect)
+	name := s.agentClientFor(tx, c, client, redirect)
 	if form.Get("decision") != "connect" {
 		return url.Values{"error": {"access_denied"}}
 	}
@@ -282,7 +275,7 @@ func (s *Server) agentApprove(tx *sql.Tx, c connector, a account, form url.Value
 	family, code := secret(16), secret(32)
 	exec(tx, `INSERT INTO families(id,account,client) VALUES(?,?,?)`, family, a.ID, client)
 	exec(tx, `INSERT INTO agent_connections(family,connector,name,redirect,code,companies,later,personal,machines,connected_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		family, c.name, k.Name, redirect, hash(code), jsonText(companies), later, personal, machines, now, now+120)
+		family, c.name, name, redirect, hash(code), jsonText(companies), later, personal, machines, now, now+120)
 	exec(tx, `INSERT INTO auth_codes VALUES(?,?,?,?,?,'',?)`, hash(code), a.ID, client, redirect, challenge, now+120)
 	return url.Values{"code": {code}}
 }

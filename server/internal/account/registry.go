@@ -48,7 +48,7 @@ func (s *Server) serveCompany(w http.ResponseWriter, r *http.Request, slug strin
 	if token := cookieValue(r, sessionCookie); token != "" {
 		if a := s.browser(r); a.ID != "" {
 			r = r.WithContext(megamind.WithBrowser(r.Context(), megamind.Browser{Account: a.ID, Valid: func() bool {
-				return count(s.readDB, `SELECT count(*) FROM browser_sessions WHERE hash=? AND account=? AND expires_at>?`, hash(token), a.ID, s.unix()) == 1
+				return s.sessionValid(s.readDB, hash(token), a.ID)
 			}}))
 		}
 	}

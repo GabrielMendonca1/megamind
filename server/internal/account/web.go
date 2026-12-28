@@ -177,9 +177,7 @@ var notices = map[string]string{
 func (s *Server) webRoutes(m *http.ServeMux) {
 	// Serve only public artwork and CSS, never templates.
 	assets, err := webFiles.ReadDir("web/assets")
-	if err != nil {
-		panic(err)
-	}
+	must(err)
 	for _, asset := range assets {
 		path := "/assets/" + asset.Name()
 		m.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -237,9 +235,7 @@ func (s *Server) webRoutes(m *http.ServeMux) {
 		case "remove":
 		case "role":
 			next = r.PostForm.Get("role")
-			if !roleOK(next) {
-				fail(400, "invalid_role", "Use owner or creator")
-			}
+			requireRole(next)
 		default:
 			notFound()
 		}
@@ -350,7 +346,7 @@ func (s *Server) signOutEverywhere(a account) {
 
 func (s *Server) accountPage(w http.ResponseWriter, a account, passwordSet bool) {
 	authorized := count(s.readDB, `SELECT EXISTS(SELECT 1 FROM families f JOIN refresh_tokens t ON t.family=f.id WHERE f.account=? AND f.client=? AND f.revoked=0 AND t.spent=0 AND t.expires_at>?)`, a.ID, appClient, s.unix()) == 1
-	_, personal := s.personalSnapshot(s.readDB, a.ID)
+	personal := s.personalSessions(s.readDB, a.ID, s.unix())
 	render(w, "companies", struct {
 		Email, Issuer                      string
 		Companies                          []company

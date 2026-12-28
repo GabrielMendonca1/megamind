@@ -42,21 +42,16 @@ type sshCapture struct {
 
 type sshWriter struct {
 	capture *sshCapture
-	stderr  bool
+	dst     *bytes.Buffer
 }
 
-func (c *sshCapture) writer(stderr bool) io.Writer { return sshWriter{c, stderr} }
 func (w sshWriter) Write(p []byte) (int, error) {
 	c := w.capture
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.total += int64(len(p))
 	n := min(len(p), c.left)
-	if w.stderr {
-		c.stderr.Write(p[:n])
-	} else {
-		c.stdout.Write(p[:n])
-	}
+	w.dst.Write(p[:n])
 	c.left -= n
 	return len(p), nil // Drain the channel even after reaching the cap, so SSH can finish.
 }
@@ -246,19 +241,18 @@ func sshCommand(ctx context.Context, t sshTarget, command string, leased bool, c
 		return nil, err
 	}
 	defer cleanup()
-	s.Stdout, s.Stderr = c.writer(false), c.writer(true)
+	s.Stdout, s.Stderr = sshWriter{c, &c.stdout}, sshWriter{c, &c.stderr}
 	if leased {
 		defer useSSHLease(ctx, s)()
 	}
+	code := 0
 	if err = s.Run(command); err != nil {
 		var exit *ssh.ExitError
-		if errors.As(err, &exit) {
-			code := exit.ExitStatus()
-			return &code, nil
+		if !errors.As(err, &exit) {
+			return nil, err
 		}
-		return nil, err
+		code = exit.ExitStatus()
 	}
-	code := 0
 	return &code, nil
 }
 

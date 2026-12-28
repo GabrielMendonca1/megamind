@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -115,10 +116,13 @@ func closeWAObjects(value any) any {
 	if !ok {
 		return value
 	}
+	// Keep the upstream validator's maps independent of the public schema.
+	obj = maps.Clone(obj)
 	if typ, ok := obj["type"].(string); !ok || typ == "object" {
 		obj["additionalProperties"] = false
 	}
-	if props := object(obj, "properties"); props != nil {
+	if props := maps.Clone(object(obj, "properties")); props != nil {
+		obj["properties"] = props
 		for key, child := range props {
 			props[key] = closeWAObjects(child)
 		}
@@ -150,13 +154,7 @@ func prepareWASchema(raw json.RawMessage) (map[string]any, *waValidators, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	// Copy the announced schema so the upstream validator and the public
-	// closed schema are independent.
-	var published map[string]any
-	if decodeValue(raw, &tool) != nil {
-		return nil, nil, errWASchema
-	}
-	published = closeWAObjects(object(tool, "inputSchema")).(map[string]any)
+	published := closeWAObjects(schema).(map[string]any)
 	if fields := waWriteFields(name); fields != nil {
 		props := map[string]any{}
 		announced := object(published, "properties")
