@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -56,9 +57,9 @@ func (a *Account) server(site string) *Server {
 	return nil
 }
 
-// serving is the server of a company, when the account is signed in to it.
-func (a *Account) serving(c remote.Company) *Server {
-	if s := a.server(c.Origin()); s != nil && s.SignedIn {
+// signedInAt returns a server only while the account is signed in to it.
+func (a *Account) signedInAt(address string) *Server {
+	if s := a.server(address); s != nil && s.SignedIn {
 		return s
 	}
 	return nil
@@ -73,8 +74,14 @@ func (a *Account) present() (out []*Server) {
 	return
 }
 
-func (a *Account) signedIn() []*Server {
-	return slices.DeleteFunc(a.present(), func(s *Server) bool { return !s.SignedIn })
+// signedIn lists just the addresses, safe to use after unlocking.
+func (a *Account) signedIn() (sites []string) {
+	for _, s := range a.Servers {
+		if !s.Left && s.SignedIn {
+			sites = append(sites, s.Site)
+		}
+	}
+	return sites
 }
 
 // settle derives what the account shows from its servers: it is signed in
@@ -112,11 +119,12 @@ func (st *State) signInAs(site, id string) string {
 	if active != nil && at(active, false) {
 		return st.Active
 	}
+	accounts := sortedKeys(st.Accounts)
 	for _, live := range []bool{true, false} {
 		if !live && active != nil && active.server(site) == nil {
 			return st.Active // a server the active account does not use yet: add it
 		}
-		for _, key := range sortedKeys(st.Accounts) {
+		for _, key := range accounts {
 			if at(st.Accounts[key], live) {
 				return key
 			}
@@ -169,10 +177,7 @@ func (e *Engine) loginAddress() string {
 		}
 		return a.site()
 	}
-	if e.opt.Site != "" {
-		return e.opt.Site
-	}
-	return e.st.Site
+	return cmp.Or(e.opt.Site, e.st.Site)
 }
 
 // home is the server of the personal sessions, or nil.
@@ -191,24 +196,20 @@ func (e *Engine) signedInTo() (out []string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if a := e.st.Accounts[e.st.Active]; a != nil {
-		for _, s := range a.signedIn() {
-			out = append(out, s.Site)
+		out = a.signedIn()
+		if i := slices.Index(out, a.Home); i > 0 {
+			copy(out[1:i+1], out[:i])
+			out[0] = a.Home
 		}
-		slices.SortStableFunc(out, func(x, y string) int {
-			switch a.Home {
-			case x:
-				return -1
-			case y:
-				return 1
-			}
-			return 0
-		})
 	}
 	return
 }
 
 // gather asks every server at once.
 func gather[T any](servers []string, ask func(address string) T) []T {
+	if len(servers) == 1 {
+		return []T{ask(servers[0])}
+	}
 	out := make([]T, len(servers))
 	var waiting sync.WaitGroup
 	for i, address := range servers {
@@ -220,35 +221,27 @@ func gather[T any](servers []string, ask func(address string) T) []T {
 
 // listing is what one server answered to a sync.
 type listing struct {
-	address, access string
-	site            *remote.Site
-	companies       []remote.Company
-	err             error
+	siteTarget
+	companies []remote.Company
+	err       error
 }
 
 // list asks one server for the account's companies. A refused session ends
 // here, at that server only.
 func (e *Engine) list(ctx context.Context, account, address string) (l listing) {
-	l.address = address
-	ep, err := e.at(address)
-	if err != nil {
-		l.err = err
-		return
-	}
-	l.site = ep.site
-	if l.access, l.err = e.accessToken(ctx, account, address); l.err == nil {
+	// A cached token can be stale after a clock jump or server restart.
+	// Only a refused refresh or a second 401 ends the session.
+	for attempt := range 2 {
+		l.siteTarget, l.err = e.siteAccess(ctx, account, address, l.access)
+		if l.err != nil {
+			break
+		}
 		l.companies, l.err = l.site.Companies(ctx, l.access)
-		if remote.HTTPStatus(l.err) == http.StatusUnauthorized {
-			// The cached access token may be stale (clock jump, server
-			// restart): refresh once before believing the server. Only a
-			// refresh it rejects, or a second 401 with a fresh token, ends
-			// the session.
-			if l.access, l.err = e.freshAccessToken(ctx, account, address, l.access); l.err == nil {
-				l.companies, l.err = l.site.Companies(ctx, l.access)
-				if remote.HTTPStatus(l.err) == http.StatusUnauthorized {
-					l.err = fmt.Errorf("%w (%v)", ErrSignedOut, l.err)
-				}
-			}
+		if remote.HTTPStatus(l.err) != http.StatusUnauthorized {
+			break
+		}
+		if attempt == 1 {
+			l.err = fmt.Errorf("%w (%v)", ErrSignedOut, l.err)
 		}
 	}
 	if errors.Is(l.err, ErrSignedOut) {
@@ -258,9 +251,10 @@ func (e *Engine) list(ctx context.Context, account, address string) (l listing) 
 }
 
 // take puts the companies of the servers that answered in the account and
-// returns the devices to drop. Servers that did not answer keep theirs. A
-// slug belongs to the server that has it: the second one is refused.
-func (a *Account) take(answered map[string]listing) (stale []string) {
+// returns the devices to drop and name conflicts to report at sign-in.
+// Servers that did not answer keep their companies. A slug belongs to the
+// server that has it: the second one is refused.
+func (a *Account) take(answered map[string]listing) (stale, conflicts []string) {
 	owner := map[string]string{}
 	for _, c := range a.Companies {
 		owner[c.Slug] = c.Origin()
@@ -289,6 +283,9 @@ func (a *Account) take(answered map[string]listing) (stale []string) {
 			companies = append(companies, c)
 		}
 		s.Error = strings.Join(refused, "; ")
+		if s.Error != "" {
+			conflicts = append(conflicts, s.Error)
+		}
 	}
 	a.Companies = companies
 	for _, c := range companies {
@@ -305,7 +302,7 @@ func (a *Account) take(answered map[string]listing) (stale []string) {
 			stale = append(stale, slug)
 		}
 	}
-	return stale
+	return stale, conflicts
 }
 
 // serverSignedOut records that a server ended this account's session (refresh
@@ -408,13 +405,13 @@ func (e *Engine) canRefresh(ctx context.Context, account string, a *Account) err
 	on := a.signedIn()
 	e.mu.Unlock()
 	err := ErrSignInRequired
-	for _, s := range on {
-		_, cause := e.accessToken(ctx, account, s.Site)
+	for _, address := range on {
+		_, cause := e.accessToken(ctx, account, address)
 		if cause == nil {
 			return nil
 		}
 		if errors.Is(cause, ErrSignedOut) {
-			e.serverSignedOut(account, s.Site, cause)
+			e.serverSignedOut(account, address, cause)
 		} else {
 			err = cause
 		}
@@ -483,7 +480,7 @@ func (e *Engine) accountAt(account string, c remote.Company) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if a := e.st.Accounts[account]; a != nil {
-		if s := a.serving(c); s != nil {
+		if s := a.signedInAt(c.Origin()); s != nil {
 			return s.Identity.ID
 		}
 	}

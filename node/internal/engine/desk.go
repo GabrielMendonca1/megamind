@@ -45,15 +45,16 @@ type DeskTerminal struct {
 	} `json:"foreground,omitempty"`
 }
 
-// DeskRun is a terminal.run request.
+// DeskRun is a terminal.run request. The core expects cwd, env and labels
+// even when they are empty.
 type DeskRun struct {
 	Argv          []string          `json:"argv"`
-	Cwd           string            `json:"cwd,omitempty"`
-	Env           map[string]string `json:"env,omitempty"`
-	Labels        map[string]string `json:"labels,omitempty"`
-	Parent        string            `json:"parent,omitempty"`
+	Cwd           string            `json:"cwd"`
+	Env           map[string]string `json:"env"`
+	Labels        map[string]string `json:"labels"`
 	NoParent      bool              `json:"no_parent,omitempty"`
 	OutliveParent bool              `json:"outlive_parent,omitempty"`
+	Parent        string            `json:"parent,omitempty"`
 }
 
 // Labels mm sets on the terminals it starts.
@@ -80,14 +81,11 @@ type HerdrCore struct {
 // FindHerdrCore locates herdr-core. MEGAMIND_DESK=off disables it;
 // MEGAMIND_DESK=<path> names the executable.
 func FindHerdrCore() *HerdrCore {
-	switch v := os.Getenv("MEGAMIND_DESK"); {
-	case v == "off" || v == "0":
-		return nil
-	case v != "":
+	if v := os.Getenv("MEGAMIND_DESK"); v != "" {
 		if filepath.IsAbs(v) {
 			return &HerdrCore{Path: v}
 		}
-		return nil
+		return nil // off, 0 or any other non-absolute path
 	}
 	if p, err := exec.LookPath("herdr-core"); err == nil {
 		return &HerdrCore{Path: p}
@@ -170,20 +168,12 @@ func (h *HerdrCore) List(ctx context.Context) ([]DeskTerminal, error) {
 }
 
 func (h *HerdrCore) Run(ctx context.Context, r DeskRun) (string, error) {
-	params := map[string]any{"argv": r.Argv, "cwd": r.Cwd, "env": r.Env, "labels": r.Labels}
-	if r.Parent != "" {
-		params["parent"] = r.Parent
-	} else {
-		params["no_parent"] = true
-	}
-	if r.OutliveParent {
-		params["outlive_parent"] = true
-	}
+	r.NoParent = r.Parent == ""
 	var out struct {
 		Address  string        `json:"address"`
 		Terminal *DeskTerminal `json:"terminal"`
 	}
-	if err := h.call(ctx, "terminal.run", params, &out); err != nil {
+	if err := h.call(ctx, "terminal.run", r, &out); err != nil {
 		return "", err
 	}
 	address := out.Address

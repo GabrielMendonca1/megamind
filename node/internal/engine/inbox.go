@@ -12,7 +12,6 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -77,19 +76,17 @@ func (rs *runners) reconcile() {
 	}
 	e := rs.e
 	type want struct {
-		b       binding
+		binding
 		company remote.Company
-		session string
-		device  string
 		bearer  string
 	}
-	wanted := map[string]want{}
+	wanted := map[string]*want{}
 	e.mu.Lock()
 	account, a := e.st.active()
 	if a != nil {
 		for slug := range a.Devices {
 			if b, err := e.bindingLocked(account, slug); err == nil {
-				wanted[slug] = want{b: b, company: b.dev.Company, session: b.dev.Session, device: b.dev.DeviceID}
+				wanted[slug] = &want{binding: b, company: b.dev.Company}
 			}
 		}
 	}
@@ -101,48 +98,41 @@ func (rs *runners) reconcile() {
 			continue
 		}
 		w.bearer = bearer
-		wanted[slug] = w
 	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	changed := map[string]bool{}
+	// Stop absent devices. Leave changed bindings to the transition
+	// that changed them, even if a new runner is already there.
+	rs.stopLocked(func(r *runner) bool { return wanted[r.slug] == nil })
 	e.mu.Lock()
 	for slug, w := range wanted {
-		if b, err := e.bindingLocked(account, slug); err != nil || b != w.b {
-			changed[slug] = true
+		if b, err := e.bindingLocked(account, slug); err != nil || b != w.binding {
 			delete(wanted, slug)
 		}
 	}
 	e.mu.Unlock()
-	for slug, r := range rs.active {
-		if changed[slug] {
-			continue
-		}
-		w, ok := wanted[slug]
-		if !ok || r.account != account || r.bearer != w.bearer || r.device != w.device || r.company != w.company {
-			r.cancel()
-			delete(rs.active, slug)
-		}
-	}
 	for slug, w := range wanted {
-		if _, ok := rs.active[slug]; ok {
-			continue
+		if r := rs.active[slug]; r != nil {
+			if r.account == account && r.bearer == w.bearer && r.device == w.dev.DeviceID && r.company == w.company {
+				continue
+			}
+			r.cancel()
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		r := &runner{account: account, slug: slug, device: w.device, bearer: w.bearer, company: w.company, session: w.session,
+		r := &runner{account: account, slug: slug, device: w.dev.DeviceID, bearer: w.bearer, company: w.company, session: w.dev.Session,
 			cancel: cancel, wake: make(chan struct{}, 1), present: make(chan struct{}, 1), state: "starting", seen: map[string]time.Time{}}
 		rs.active[slug] = r
-		rs.e.bg.Add(1)
-		go func() {
-			defer rs.e.bg.Done()
-			rs.run(ctx, r)
-		}()
+		e.bg.Go(func() { rs.run(ctx, r) })
 	}
 }
 
 func (rs *runners) stop(match func(*runner) bool) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.stopLocked(match)
+}
+
+func (rs *runners) stopLocked(match func(*runner) bool) {
 	for slug, r := range rs.active {
 		if match(r) {
 			r.cancel()
@@ -154,9 +144,9 @@ func (rs *runners) stop(match func(*runner) bool) {
 // stopAll ends the runners for good.
 func (rs *runners) stopAll() {
 	rs.mu.Lock()
+	defer rs.mu.Unlock()
 	rs.enabled = false
-	rs.mu.Unlock()
-	rs.stop(func(*runner) bool { return true })
+	rs.stopLocked(func(*runner) bool { return true })
 }
 
 func (rs *runners) states() map[string]string {
@@ -200,9 +190,7 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 	}
 	var wg sync.WaitGroup
 	defer wg.Wait()
-	wg.Add(2)
-	go func() { // presence
-		defer wg.Done()
+	wg.Go(func() { // presence
 		for {
 			payload, err := e.hub.CallTool(ctx, r.company, r.bearer, "hello", map[string]any{
 				"session_id": r.session, "project_id": "desktop", "harness": "desktop",
@@ -222,9 +210,8 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 				return
 			}
 		}
-	}()
-	go func() { // polling
-		defer wg.Done()
+	})
+	wg.Go(func() { // polling; only this goroutine touches r.seen
 		for {
 			r.mu.Lock()
 			every := pollFallback
@@ -243,32 +230,22 @@ func (rs *runners) run(ctx context.Context, r *runner) {
 				continue
 			}
 			now := e.opt.Now()
-			r.mu.Lock()
-			for id, until := range r.seen {
-				if until.Before(now) {
-					delete(r.seen, id)
-				}
-			}
-			r.mu.Unlock()
+			maps.DeleteFunc(r.seen, func(_ string, until time.Time) bool { return until.Before(now) })
 			for _, cmd := range cmds {
-				r.mu.Lock()
-				_, dup := r.seen[cmd.ID]
-				deadline, ok := parseHubTime(cmd.ExpiresAt)
-				if !dup && ok {
-					r.seen[cmd.ID] = deadline
-				}
-				r.mu.Unlock()
-				if dup || !ok || !deadline.After(now) {
+				if _, dup := r.seen[cmd.ID]; dup {
 					continue
 				}
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					rs.handle(ctx, r, cmd, deadline, denied)
-				}()
+				deadline, ok := parseHubTime(cmd.ExpiresAt)
+				if !ok {
+					continue
+				}
+				r.seen[cmd.ID] = deadline
+				if deadline.After(now) {
+					wg.Go(func() { rs.handle(ctx, r, cmd, deadline, denied) })
+				}
 			}
 		}
-	}()
+	})
 	backoff := time.Second
 	for ctx.Err() == nil {
 		r.setState("connecting")
@@ -323,8 +300,6 @@ func (rs *runners) handle(ctx context.Context, r *runner, cmd remote.Command, de
 	}
 }
 
-var inboxTarget = regexp.MustCompile(`^(?:home|project:[A-Za-z0-9][A-Za-z0-9._-]{0,63})$`)
-
 // InboxArgs is the §8 payload. Unknown fields make the command invalid.
 type InboxArgs struct {
 	V         int    `json:"v"`
@@ -339,11 +314,12 @@ func ParseInboxArgs(raw json.RawMessage) (InboxArgs, bool) {
 	var a InboxArgs
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&a) != nil || a.V != 2 || a.Harness != "pi" || !inboxTarget.MatchString(a.Target) ||
+	if dec.Decode(&a) != nil || a.V != 2 || a.Harness != "pi" ||
 		utf8.RuneCountInString(a.Title) > 256 || a.InboxItem == "" {
 		return a, false
 	}
-	return a, true
+	project, ok := strings.CutPrefix(a.Target, "project:")
+	return a, a.Target == "home" || ok && remote.ProjectID.MatchString(project)
 }
 
 // InboxOpenEvent is sent to the App on the local event stream.
@@ -385,7 +361,7 @@ func (rs *runners) execute(ctx context.Context, r *runner, cmd remote.Command, d
 	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return fail("execution_failed")
 	}
-	return rs.launch(r, launch)
+	return rs.launch(launch)
 }
 
 // offer hands a device command to the App subscribers that take its kind
@@ -407,22 +383,20 @@ func (rs *runners) offer(ctx context.Context, id, event, kind string, data any, 
 	if ctx.Err() != nil || e.Bus.publish(event, data, kind) == 0 {
 		return remote.Result{}, false
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
 	select {
 	case res := <-ch:
 		return res, true
-	case <-timer.C:
+	case <-time.After(wait):
 	case <-ctx.Done():
 	}
 	return fail("execution_failed"), true
 }
 
-func (rs *runners) launch(r *runner, l Launch) remote.Result {
+func (rs *runners) launch(l Launch) remote.Result {
 	e := rs.e
 	handle, err := e.launchAgent(context.Background(), l)
 	if err != nil {
-		e.logf("mm: %s headless Agent: %v", r.slug, err)
+		e.logf("mm: %s headless Agent: %v", l.Company, err)
 		return fail("execution_failed")
 	}
 	return remote.Result{OK: true, Terminal: handle}
@@ -592,7 +566,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 				launch.Input += " " + open.Prompt
 			}
 		}
-		return rs.launch(r, launch)
+		return rs.launch(launch)
 	case "close":
 		var a CloseArgs
 		if json.Unmarshal(cmd.Args, &a) != nil || a.SessionID == "" || a.PID < 2 || a.PIDBirth.IsZero() {
@@ -609,10 +583,7 @@ func (rs *runners) executeOperator(ctx context.Context, r *runner, cmd remote.Co
 			}
 			return fail("not_closable")
 		}
-		if e.opt.Launcher == nil {
-			return fail("not_found")
-		}
-		if err := e.opt.Launcher.Stop(ctx, a.PID, a.PIDBirth); err != nil {
+		if e.opt.Launcher == nil || e.opt.Launcher.Stop(ctx, a.PID, a.PIDBirth) != nil {
 			return fail("not_found")
 		}
 		return remote.Result{OK: true}
@@ -637,9 +608,6 @@ func (e *Engine) AppResult(id string, res remote.Result) error {
 	e.runners.mu.Lock()
 	ch := e.runners.results[id]
 	e.runners.mu.Unlock()
-	if ch == nil {
-		return ErrUnknownCommand
-	}
 	select {
 	case ch <- res:
 		return nil
@@ -652,6 +620,17 @@ func (e *Engine) AppResult(id string, res remote.Result) error {
 // App's gate (inbox-open-target.ts) and canonicalization. It returns the
 // folder or a §8 error code.
 func (e *Engine) InboxFolder(account, slug, target string) (string, string) {
+	return e.mappedFolder(account, slug, target, true)
+}
+
+// projectFolder resolves a mapped project folder without the auto-open gate.
+func (e *Engine) projectFolder(account, slug, project string) (string, string) {
+	return e.mappedFolder(account, slug, "project:"+project, false)
+}
+
+// mappedFolder checks ownership under the lock, then verifies the path
+// hasn't moved on disk. Only inbox opens are subject to auto-open prefs.
+func (e *Engine) mappedFolder(account, slug, target string, inbox bool) (string, string) {
 	e.mu.Lock()
 	a := e.st.Accounts[account]
 	if a == nil || e.st.Active != account {
@@ -659,30 +638,26 @@ func (e *Engine) InboxFolder(account, slug, target string) (string, string) {
 		return "", "workspace_profile_mismatch"
 	}
 	p := a.Prefs[slug]
-	var stored, code string
-	switch {
-	case p == nil || p.AutoOpen == "off", target == "home" && p.AutoOpen != "all" && p.BaseFolder != "":
-		code = "auto_open_off"
-	case target == "home":
-		if stored = p.BaseFolder; stored == "" {
-			code = "home_not_set"
+	if inbox && (p == nil || p.AutoOpen == "off") {
+		e.mu.Unlock()
+		return "", "auto_open_off"
+	}
+	var stored string
+	missing := "project_not_mapped"
+	if target == "home" {
+		stored, missing = p.BaseFolder, "home_not_set"
+		if stored != "" && p.AutoOpen != "all" {
+			e.mu.Unlock()
+			return "", "auto_open_off"
 		}
-	default:
-		if stored = p.Projects[target[len("project:"):]]; stored == "" {
-			code = "project_not_mapped"
-		}
+	} else if p != nil {
+		stored = p.Projects[strings.TrimPrefix(target, "project:")]
 	}
 	other := belongsToOther(a, slug, stored)
 	e.mu.Unlock()
-	if code != "" {
-		return "", code
+	if stored == "" {
+		return "", missing
 	}
-	return mappedFolder(stored, other)
-}
-
-// mappedFolder is a folder of the map, when it is still what it was and no
-// other company has it.
-func mappedFolder(stored string, other bool) (string, string) {
 	real, err := CanonicalFolder(stored)
 	if other || err != nil || !samePath(real, stored) {
 		return "", "path_rejected"
@@ -705,31 +680,8 @@ func (e *Engine) MappedProjects(account, slug string) []string {
 			out = append(out, id)
 		}
 	}
-	sort.Strings(out)
-	if len(out) > maxMappedProjects {
-		out = out[:maxMappedProjects]
-	}
-	return out
-}
-
-// projectFolder resolves a mapped project folder without the auto-open gate.
-func (e *Engine) projectFolder(account, slug, project string) (string, string) {
-	e.mu.Lock()
-	a := e.st.Accounts[account]
-	if a == nil || e.st.Active != account {
-		e.mu.Unlock()
-		return "", "workspace_profile_mismatch"
-	}
-	stored := ""
-	if p := a.Prefs[slug]; p != nil {
-		stored = p.Projects[project]
-	}
-	other := belongsToOther(a, slug, stored)
-	e.mu.Unlock()
-	if stored == "" {
-		return "", "project_not_mapped"
-	}
-	return mappedFolder(stored, other)
+	slices.Sort(out)
+	return out[:min(len(out), maxMappedProjects)]
 }
 
 // OperatorFolder accepts the cwd of an operator `open` only inside a folder
@@ -748,10 +700,7 @@ func (e *Engine) OperatorFolder(account, slug, cwd string) (string, bool) {
 	}
 	own := false
 	for other, p := range a.Prefs {
-		for _, f := range slices.AppendSeq([]string{p.BaseFolder}, maps.Values(p.Projects)) {
-			if !within(real, f) {
-				continue
-			}
+		if p.matchesFolder(real, within) {
 			if other != slug {
 				return "", false
 			}

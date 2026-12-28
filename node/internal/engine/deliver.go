@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -88,12 +89,12 @@ func (d *deliveryState) of(id string) *sessionDelivery {
 	return s
 }
 
-// wake ends the wait of the current waiter, if any.
-func (s *sessionDelivery) wake() {
+// rearm wakes an older waiter, if any, and arms the next wait.
+func (s *sessionDelivery) rearm() {
 	if s.poke != nil {
 		close(s.poke)
-		s.poke = make(chan struct{})
 	}
+	s.poke = make(chan struct{})
 }
 
 // pokeDeliveries wakes the waiters of every session registered in company.
@@ -105,9 +106,9 @@ func (e *Engine) pokeDeliveries(company string) {
 		}
 		ids = append(ids, s.in.ID)
 		e.delivery.mu.Lock()
-		if d := e.delivery.of(s.in.ID); d.poke != nil {
+		if d := e.delivery.sessions[s.in.ID]; d != nil && d.poke != nil {
 			d.hubDue = true
-			d.wake()
+			d.rearm()
 		}
 		e.delivery.mu.Unlock()
 	}
@@ -133,11 +134,7 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 		gen = store.gen
 		d := store.of(id)
 		d.waiter = gen
-		if d.poke == nil {
-			d.poke = make(chan struct{})
-		} else {
-			d.wake()
-		}
+		d.rearm()
 		store.mu.Unlock()
 	}
 	deadline := time.Now().Add(wait)
@@ -145,15 +142,13 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 	for {
 		store.mu.Lock()
 		d := store.of(id)
-		superseded, pushed := waiter && d.waiter != gen, d.hubDue
-		if !superseded {
-			d.hubDue = false
-		}
-		store.mu.Unlock()
-		if superseded {
+		if waiter && d.waiter != gen {
+			store.mu.Unlock()
 			return Delivery{}, ErrDeliverySuperseded
 		}
-		readHub := pushed || time.Now().After(nextHub)
+		readHub := d.hubDue || time.Now().After(nextHub)
+		d.hubDue = false
+		store.mu.Unlock()
 		out, err := e.collect(ctx, id, readHub, notices)
 		if readHub {
 			nextHub = time.Now().Add(10 * time.Second)
@@ -180,16 +175,13 @@ func (e *Engine) Deliver(ctx context.Context, id string, wait time.Duration, wai
 		poke := d.poke
 		store.mu.Unlock()
 		until := min(time.Until(deadline), time.Until(nextHub))
-		timer := time.NewTimer(max(until, 50*time.Millisecond))
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return Delivery{}, ctx.Err()
 		case <-changed:
 		case <-poke:
-		case <-timer.C:
+		case <-time.After(max(until, 50*time.Millisecond)):
 		}
-		timer.Stop()
 	}
 }
 
@@ -198,16 +190,14 @@ func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) 
 	store := &e.delivery
 	store.mu.Lock()
 	d := store.of(id)
-	leased := d.pending != nil && time.Now().Before(d.pending.until)
-	if !leased {
-		d.pending = nil
-	}
-	store.mu.Unlock()
-	if leased {
-		return Delivery{Items: []DeliveryItem{}}, nil
-	}
-
 	out := Delivery{Items: []DeliveryItem{}}
+	if d.pending != nil && time.Now().Before(d.pending.until) {
+		store.mu.Unlock()
+		return out, nil
+	}
+	d.pending = nil
+	store.mu.Unlock()
+
 	p := &pendingDelivery{hubs: map[string]string{}}
 	page, err := e.LocalInbox(ctx, id, "", 0)
 	if err != nil {
@@ -260,10 +250,10 @@ func (e *Engine) collect(ctx context.Context, id string, readHub, notices bool) 
 				}
 				out.Items = append(out.Items, di)
 			}
+			if !notices {
+				continue
+			}
 			for _, h := range page.Held {
-				if !notices {
-					break
-				}
 				key := company + ":" + str(h["kind"]) + ":" + str(h["id"])
 				store.mu.Lock()
 				seen := d.noticed[key]
@@ -304,12 +294,13 @@ func (e *Engine) AckDelivery(ctx context.Context, id, token string) error {
 	}
 	store := &e.delivery
 	store.mu.Lock()
-	d := store.of(id)
-	p := d.pending
-	store.mu.Unlock()
-	if p == nil || p.token != token {
+	d := store.sessions[id]
+	if d == nil || d.pending == nil || d.pending.token != token {
+		store.mu.Unlock()
 		return nil // already committed, or expired and handed out again
 	}
+	p := d.pending
+	store.mu.Unlock()
 	err := e.commitDelivery(ctx, id, p)
 	if err == nil {
 		store.mu.Lock()
@@ -401,9 +392,7 @@ func nonEmpty(s string) string {
 // to <root>/mm/logs/audit.jsonl.
 func (e *Engine) Audit(event string, fields map[string]any) {
 	rec := map[string]any{"event": event, "at": e.opt.Now().UTC().Format(time.RFC3339)}
-	for k, v := range fields {
-		rec[k] = v
-	}
+	maps.Copy(rec, fields)
 	b, _ := json.Marshal(rec)
 	f, err := os.OpenFile(filepath.Join(e.opt.Layout.Logs(), "audit.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -419,25 +408,20 @@ func (e *Engine) Audit(event string, fields map[string]any) {
 // (already redacted by it) and the messages mm delivered to it, close by
 // ending the session for its owner (owner_close.go).
 func (e *Engine) answerHubControl(ctx context.Context, id, company string, item map[string]any) {
-	command := str(item["command_id"])
-	if command == "" {
-		command = str(item["id"])
-	}
+	command := cmp.Or(str(item["command_id"]), str(item["id"]))
 	if command == "" {
 		return
 	}
 	result := map[string]any{"ok": false, "error_code": "unsupported"}
-	if str(item["action"]) == "close" {
+	switch str(item["action"]) {
+	case "close":
 		// The owner's close (owner_close.go) runs apart: ending the session
 		// ends this delivery too.
-		e.bg.Add(1)
-		go func() {
-			defer e.bg.Done()
+		e.bg.Go(func() {
 			e.answerHubClose(context.WithoutCancel(ctx), id, company, command)
-		}()
+		})
 		return
-	}
-	if str(item["action"]) == "transcript" {
+	case "transcript":
 		if s, err := e.findSession(ctx, id); err == nil {
 			e.sessions.mu.Lock()
 			turns := e.sessionTurnsLocked(s)

@@ -42,7 +42,6 @@ func (e *Engine) autostartView() AutostartView {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !time.Now().Before(c.expires) {
-		c.value = AutostartView{Kind: "none"}
 		if e.opt.ReadAutostart != nil {
 			c.value = e.opt.ReadAutostart()
 		} else {
@@ -83,7 +82,7 @@ func detectAutostart(goos string, home func() (string, error), read func(string)
 				XMLName  xml.Name `xml:"Task"`
 				Commands []string `xml:"Actions>Exec>Command"`
 			}
-			if xml.NewDecoder(bytes.NewReader(b)).Decode(&task) == nil {
+			if xml.Unmarshal(b, &task) == nil {
 				for _, cmd := range task.Commands {
 					if cmd = strings.Trim(strings.TrimSpace(cmd), `"`); cmd != "" {
 						return AutostartView{"scheduled_task", windowsTaskName, cmd}
@@ -129,9 +128,7 @@ func launchAgentProgram(b []byte) string {
 func unitProgram(b []byte) string {
 	for line := range strings.Lines(string(b)) {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart="); ok {
-			if quoted, ok := strings.CutSuffix(v, " daemon"); ok {
-				v = quoted
-			}
+			v = strings.TrimSuffix(v, " daemon")
 			v = strings.TrimSuffix(strings.TrimPrefix(v, `"`), `"`)
 			return strings.NewReplacer(`\\`, `\`, `\"`, `"`, "%%", "%", "$$", "$").Replace(v)
 		}
@@ -141,15 +138,12 @@ func unitProgram(b []byte) string {
 
 func runKeyProgram(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
-		name, rest, ok := strings.Cut(strings.TrimSpace(line), windowsTaskName)
-		if !ok || name != "" || len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), windowsTaskName)
+		if !ok || len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
 			continue
 		}
 		rest = strings.TrimSpace(rest)
-		typ, command, _ := strings.Cut(rest, " ")
-		if i := strings.IndexAny(rest, " \t"); i >= 0 {
-			typ, command = rest[:i], rest[i:]
-		}
+		typ, command := runKeyField(rest)
 		if typ != "REG_SZ" && typ != "REG_EXPAND_SZ" {
 			continue
 		}
@@ -160,12 +154,17 @@ func runKeyProgram(text string) string {
 			}
 			return ""
 		}
-		if i := strings.IndexAny(command, " \t"); i >= 0 {
-			return command[:i]
-		}
-		return command
+		program, _ := runKeyField(command)
+		return program
 	}
 	return ""
+}
+
+func runKeyField(line string) (string, string) {
+	if i := strings.IndexAny(line, " \t"); i >= 0 {
+		return line[:i], line[i:]
+	}
+	return line, ""
 }
 
 func windowsQueryText(b []byte) []byte {
@@ -175,9 +174,7 @@ func windowsQueryText(b []byte) []byte {
 			b = b[2:]
 		}
 		u := make([]uint16, len(b)/2)
-		for i := range u {
-			u[i] = binary.LittleEndian.Uint16(b[i*2:])
-		}
+		_, _ = binary.Decode(b, binary.LittleEndian, u)
 		b = []byte(string(utf16.Decode(u)))
 	}
 	b = bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))
