@@ -190,6 +190,9 @@ func approvalReviewed(app core.App, r *core.Record) string {
 func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool, now time.Time) *omniFailure {
 	r, err := itemFindKind(tx, id, itemAsk)
 	if err != nil || r.GetString("place") != approvalPlace {
+		if !memberIsOwner(tx, user) {
+			return omniFail("forbidden") // says nothing of what there is
+		}
 		return omniLookupMiss(tx, "request", id)
 	}
 	t, err := teamFind(tx, teamOf(r))

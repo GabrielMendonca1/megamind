@@ -543,7 +543,7 @@ func workerPrompt(app core.App, t *team, w *core.Record, kind, run string, room 
 		}
 	}
 	if kind == runReview {
-		fmt.Fprintf(&b, reviewRules+"\nThe work must follow every correction of the task: refuse it when it does not.\n\n", run)
+		fmt.Fprintf(&b, reviewRules+"\nThe work must follow every correction of the task: refuse it when it does not. Refuse what is wrong, missing or not proven. Wording, style and what harms nobody you name, and accept.\n\n", run)
 	} else {
 		access := workerReads
 		if t.access == accessChange {
