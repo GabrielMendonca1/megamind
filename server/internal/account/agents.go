@@ -61,14 +61,18 @@ func (c connector) metadata() string {
 	return strings.TrimSuffix(c.mcp, path) + "/.well-known/oauth-protected-resource" + path
 }
 
-func (s *Server) agentRoutes(m *http.ServeMux) {
+// Return the registered MCP paths for the body and slot limits in Handler.
+func (s *Server) agentRoutes(m *http.ServeMux) map[string]bool {
+	paths := map[string]bool{}
 	for _, c := range s.connectors() {
 		resource := func(w http.ResponseWriter, r *http.Request) {
 			respond(w, 200, map[string]any{"resource": c.mcp, "authorization_servers": []string{c.issuer},
 				"bearer_methods_supported": []string{"header"}, "scopes_supported": []string{agentScope}})
 		}
-		m.HandleFunc("GET /.well-known/oauth-protected-resource"+mcpPath(c.mcp), resource)
-		m.HandleFunc(mcpPath(c.mcp), s.mcp(c))
+		path := mcpPath(c.mcp)
+		paths[path] = true
+		m.HandleFunc("GET /.well-known/oauth-protected-resource"+path, resource)
+		m.HandleFunc(path, s.mcp(c))
 		m.HandleFunc("POST "+c.path+"/register", s.registerAgent(c))
 		m.HandleFunc("GET /.well-known/oauth-authorization-server"+c.path, s.discovery(c))
 		m.HandleFunc("GET /.well-known/openid-configuration"+c.path, s.discovery(c))
@@ -91,12 +95,7 @@ func (s *Server) agentRoutes(m *http.ServeMux) {
 		s.disconnectAgent(a.ID, r.PathValue("agent"))
 		http.Redirect(w, r, "/app#agentes", 303)
 	})
-}
-
-// agentPath reports the addresses of the agents: calls there may wait, so they
-// take no request slot and have limits of their own.
-func (s *Server) agentPath(path string) bool {
-	return slices.ContainsFunc(s.connectors(), func(c connector) bool { return path == mcpPath(c.mcp) })
+	return paths
 }
 
 // --- where an agent receives its access ---
@@ -155,7 +154,7 @@ func (s *Server) redirectAllowed(raw string) bool {
 // parseRedirects reads MEGAMIND_OAUTH_REDIRECT_ALLOWLIST, which the companies'
 // own connectors use too: exact addresses, or http://localhost:*.
 func parseRedirects(list string) (out []string, err error) {
-	for _, raw := range strings.Split(list, ",") {
+	for raw := range strings.SplitSeq(list, ",") {
 		if raw = strings.TrimSpace(raw); raw == "" {
 			continue
 		}
@@ -195,15 +194,14 @@ type agent struct {
 	later, personal bool
 	machines        bool
 	connected, used int64
-	expires         int64
 	redirect        string
 }
 
-const agentColumns = `a.id,a.email,a.name,c.family,c.name,c.connector,c.companies,c.later,c.personal,c.machines,c.connected_at,c.used_at,c.expires_at,c.redirect
+const agentColumns = `a.id,a.email,c.family,c.name,c.connector,c.companies,c.later,c.personal,c.machines,c.connected_at,c.used_at,c.redirect
  FROM agent_connections c JOIN families f ON f.id=c.family JOIN accounts a ON a.id=f.account`
 
 func scanAgent(row interface{ Scan(...any) error }) (g agent, ok bool) {
-	ok = scan(row, &g.account.ID, &g.Email, &g.account.Name, &g.ID, &g.Name, &g.connector, &g.companies, &g.later, &g.personal, &g.machines, &g.connected, &g.used, &g.expires, &g.redirect)
+	ok = scan(row, &g.account.ID, &g.Email, &g.ID, &g.Name, &g.connector, &g.companies, &g.later, &g.personal, &g.machines, &g.connected, &g.used, &g.redirect)
 	return
 }
 
@@ -373,10 +371,11 @@ func (s *Server) agents(account string) []agentView {
 			v.Machines = append(v.Machines, "vms")
 		}
 		if g.connector == "personal" {
-			for name, owns := range map[string]bool{"mac": s.Machines.MacOwner(g.Email), "whatsapp": s.Machines.WhatsAppOwner(g.Email)} {
-				if owns {
-					v.Machines = append(v.Machines, name)
-				}
+			if s.Machines.MacOwner(g.Email) {
+				v.Machines = append(v.Machines, "mac")
+			}
+			if s.Machines.WhatsAppOwner(g.Email) {
+				v.Machines = append(v.Machines, "whatsapp")
 			}
 			slices.Sort(v.Machines)
 		}

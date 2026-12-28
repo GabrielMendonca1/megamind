@@ -62,11 +62,13 @@ var (
 func redactSecrets(s string) string { return secretText.ReplaceAllString(s, "[SEGREDO OCULTO]") }
 
 func auditCommand(command string) string {
-	fields := strings.Fields(redactSecrets(command))
-	if len(fields) == 0 || !auditExecutable.MatchString(fields[0]) {
-		return auditRedacted
+	for word := range strings.FieldsSeq(redactSecrets(command)) {
+		if auditExecutable.MatchString(word) {
+			return word
+		}
+		break
 	}
-	return fields[0]
+	return auditRedacted
 }
 
 func auditOpenURL(raw string) string {
@@ -108,7 +110,7 @@ type audited struct {
 func (t *Targets) begin(ctx context.Context, a Actor, target, tool, command string, args map[string]any) (audited, error) {
 	e := audited{started: time.Now()}
 	var signature, size any
-	preview := redactSecrets(command)
+	var preview string
 	switch tool {
 	case "vm_exec", "mac_exec":
 		signature, size = t.commandHMAC(command), len(command)
@@ -122,7 +124,9 @@ func (t *Targets) begin(ctx context.Context, a Actor, target, tool, command stri
 		}
 	case "mac_read_file", "mac_list_dir":
 		value, _ := args["caminho"].(string)
-		signature, preview = t.commandHMAC(value), ""
+		signature = t.commandHMAC(value)
+	default:
+		preview = redactSecrets(command)
 	}
 	row, err := t.db.ExecContext(ctx, `INSERT INTO ssh_audit(at,account,connection,company,target,tool,command,command_hmac,command_bytes) VALUES(?,?,?,?,?,?,?,?,?)`,
 		e.started.Unix(), a.Account, a.Connection, a.Company, target, tool, preview, signature, size)

@@ -2,8 +2,8 @@ package account
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,12 +85,8 @@ func (s *Server) companyTools(ctx context.Context, g agent, companies []agentCom
 		_ = s.inCompany(v.ID, func(c *megamind.Company) (err error) { catalog, err = c.Tools(ctx, g.in()); return })
 		for _, tool := range catalog {
 			if name, _ := tool["name"].(string); name != "" && !seen[name] && !agentSkips[name] {
-				// Its own copy, in the shape a client sees.
-				var own map[string]any
-				if raw, err := json.Marshal(tool); err == nil && decodeNumbers(raw, &own) == nil {
-					tools = append(tools, own)
-					seen[name] = true
-				}
+				tools = append(tools, tool)
+				seen[name] = true
 			}
 		}
 	}
@@ -144,13 +140,15 @@ func (s *Server) agentCatalog(ctx context.Context, g agent, c connector) []map[s
 		if schema["type"] != "object" {
 			continue
 		}
-		props := schemaProperties(schema)
-		if props == nil {
-			props = map[string]any{}
-			schema["properties"] = props
-		}
+		// Tools returns fresh entries but shared schemas. Copy only the two
+		// maps we extend, and only when listing more than one company.
 		if len(ids) > 1 {
+			schema = maps.Clone(schema)
+			props := map[string]any{}
+			maps.Copy(props, schemaProperties(schema))
 			props["empresa"] = empresaChoice(ids)
+			schema["properties"] = props
+			tool["inputSchema"] = schema
 		}
 		if pt, ok := ptDescriptions[name]; ok {
 			tool["description"] = pt
@@ -191,7 +189,7 @@ func joinCursors(cursors map[string]string) string {
 		return ""
 	}
 	b, _ := json.Marshal(cursors)
-	return base64.RawURLEncoding.EncodeToString(b)
+	return raw64.EncodeToString(b)
 }
 
 func splitCursors(cursor string) (map[string]string, bool) {
@@ -199,7 +197,7 @@ func splitCursors(cursor string) (map[string]string, bool) {
 	if cursor == "" {
 		return out, true
 	}
-	b, err := base64.RawURLEncoding.DecodeString(cursor)
+	b, err := raw64.DecodeString(cursor)
 	return out, err == nil && json.Unmarshal(b, &out) == nil
 }
 
@@ -213,8 +211,7 @@ func (s *Server) agentCall(ctx context.Context, g agent, name string, input map[
 		if len(input) != 0 {
 			return fail("A ferramenta 'empresas' não recebe argumentos.")
 		}
-		raw, _ := json.Marshal(map[string]any{"empresas": s.profiles(ctx, g)})
-		return textResult(string(raw), false)
+		return textResult(jsonText(map[string]any{"empresas": s.profiles(ctx, g)}), false)
 	}
 	if name == skillsTool {
 		return s.readSkills(ctx, g, input)
@@ -229,10 +226,8 @@ func (s *Server) agentCall(ctx context.Context, g agent, name string, input map[
 	if tool == nil {
 		return fail("Ferramenta desconhecida: veja tools/list.")
 	}
-	args := maps.Clone(input)
-	if args == nil {
-		args = map[string]any{}
-	}
+	args := make(map[string]any, len(input))
+	maps.Copy(args, input)
 	selected, _ := args["empresa"].(string)
 	if _, present := args["empresa"]; present && findCompany(companies, selected) == nil {
 		return fail("Este conector não alcança essa empresa. Ele alcança: " + strings.Join(companyIDs(companies), ", ") + ".")
@@ -274,16 +269,15 @@ func (s *Server) askCompany(ctx context.Context, g agent, v agentCompany, name s
 	raw, _ := json.Marshal(args)
 	_ = json.Unmarshal(raw, &plain)
 	err := s.inCompany(v.ID, func(c *megamind.Company) (err error) { text, err = c.Call(ctx, g.in(), name, plain); return })
-	var f *megamind.Failure
-	switch {
-	case err == nil:
+	if err == nil {
 		return text, false
-	case errors.Is(companyError(err), errAgentGone):
-		return errAgentGone.Error(), true
-	case errors.As(err, &f) && f.Code != "rate_limited":
+	}
+	problem := companyError(err)
+	var f *megamind.Failure
+	if !errors.Is(problem, errAgentGone) && errors.As(err, &f) && f.Code != "rate_limited" {
 		return failureText(f), true
 	}
-	return companyError(err).Error(), true
+	return problem.Error(), true
 }
 
 // askAll runs a read in every company and answers by company; one that fails
@@ -305,8 +299,9 @@ func (s *Server) askAll(ctx context.Context, g agent, companies []agentCompany, 
 	}
 	replies := make(chan reply, len(companies))
 	for _, c := range companies {
-		call := maps.Clone(args)
+		call := args // askCompany decodes a fresh copy for each company
 		if name == "read_inbox" {
+			call = maps.Clone(args)
 			delete(call, "cursor")
 			if v := next[c.ID]; v != "" {
 				call["cursor"] = v
@@ -496,25 +491,18 @@ func failureText(f *megamind.Failure) string {
 	if !ok {
 		return companyToolFailure
 	}
-	message := plainText(f.Message)
-	if message == "" {
-		message = fallback
-	}
+	message := cmp.Or(plainText(f.Message), fallback)
 	type fix struct {
 		Field    string   `json:"field"`
 		Expected string   `json:"expected"`
 		Hint     string   `json:"hint"`
 		Allowed  []string `json:"allowed"`
 	}
-	var whole struct {
-		fix
-		Detail json.RawMessage `json:"detail"`
-	}
-	raw, _ := json.Marshal(f)
-	_ = json.Unmarshal(raw, &whole)
+	top := fix{Field: f.Field, Expected: f.Expected, Hint: f.Hint}
 	var detail fix
-	_ = json.Unmarshal(whole.Detail, &detail) // a free-text detail is not shown
-	for _, f := range []fix{whole.fix, detail} {
+	raw, _ := json.Marshal(f.Detail)
+	_ = json.Unmarshal(raw, &detail) // a free-text detail is not shown
+	for _, f := range []fix{top, detail} {
 		if f.Field != "" && f.Expected != "" && !strings.Contains(message, f.Expected) {
 			message += " Campo " + plainText(f.Field) + ": " + plainText(f.Expected) + "."
 		}

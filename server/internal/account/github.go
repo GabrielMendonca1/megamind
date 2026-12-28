@@ -37,7 +37,7 @@ type githubState struct {
 }
 
 func (s *Server) checkGitHubState(tx *sql.Tx, st githubState, actor string) {
-	if st.expires <= s.unix() || count(tx, `SELECT count(*) FROM browser_sessions WHERE hash=? AND account=? AND expires_at>?`, st.session, actor, s.unix()) == 0 {
+	if st.expires <= s.unix() || !s.sessionValid(tx, st.session, actor) {
 		invalidGitHubState()
 	}
 	requireMember(tx, st.company, actor, true)
@@ -66,9 +66,11 @@ func requireGitHubDisconnected(q queryer, company string) {
 		fail(409, "github_already_connected", "Desconecte a organização atual antes de conectar outra.")
 	}
 }
-func requireGitHubOrgUnbound(q queryer, company string, org githubOrg) {
+func (s *Server) checkGitHubChoice(tx *sql.Tx, st githubState, actor string, org githubOrg) {
+	s.checkGitHubState(tx, st, actor)
+	requireGitHubDisconnected(tx, st.company)
 	var existing string
-	if scan(q.QueryRow(`SELECT company FROM company_github WHERE company<>? AND (org_id=? OR installation_id=?) LIMIT 1`, company, org.ID, org.Installation), &existing) {
+	if scan(tx.QueryRow(`SELECT company FROM company_github WHERE company<>? AND (org_id=? OR installation_id=?) LIMIT 1`, st.company, org.ID, org.Installation), &existing) {
 		fail(409, "github_org_already_bound", "Esta organização GitHub já está conectada à empresa "+existing+".")
 	}
 }
@@ -77,9 +79,7 @@ func requireGitHubOrgUnbound(q queryer, company string, org githubOrg) {
 // org is the chosen organization, when there is one already.
 func (s *Server) nextGitHubState(ctx context.Context, st githubState, actor, stage string, org githubOrg, data any) (v string) {
 	s.writeRequest(ctx, func(tx *sql.Tx) {
-		s.checkGitHubState(tx, st, actor)
-		requireGitHubDisconnected(tx, st.company)
-		requireGitHubOrgUnbound(tx, st.company, org)
+		s.checkGitHubChoice(tx, st, actor, org)
 		v = s.issueGitHubState(tx, st, stage, data)
 	})
 	return
@@ -316,9 +316,7 @@ func (s *Server) connectGitHub(ctx context.Context, st githubState, actor string
 		githubMismatch()
 	}
 	s.writeRequest(ctx, func(tx *sql.Tx) {
-		s.checkGitHubState(tx, st, actor)
-		requireGitHubDisconnected(tx, st.company)
-		requireGitHubOrgUnbound(tx, st.company, org)
+		s.checkGitHubChoice(tx, st, actor, org)
 		rev := bumpGitHubRevision(tx, st.company)
 		exec(tx, `INSERT INTO company_github VALUES(?,?,?,?,?,?,?)`, st.company, actual.Account.Login, org.ID, org.Installation, actor, s.unix(), rev)
 		exec(tx, `DELETE FROM github_attempts WHERE session=? AND company=?`, st.session, st.company)
