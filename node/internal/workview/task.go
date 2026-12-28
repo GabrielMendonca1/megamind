@@ -94,7 +94,7 @@ func (v *View) task(p *page) {
 			heads = append(heads, h)
 		}
 	}
-	p.graph(v.Beat, heads, clusters, links)
+	p.graph(heads, clusters, links)
 	if len(clusters) == 0 {
 		p.prose(soft, "No worker yet.")
 	}

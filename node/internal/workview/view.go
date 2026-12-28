@@ -5,6 +5,7 @@ package workview
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -34,7 +35,6 @@ type View struct {
 	OneAt     time.Time
 	Err       error // why there is nothing newer: a Trouble
 	Look      Look
-	Beat      int // counts up while something may move, 0 when nothing may
 
 	at             spot
 	back           []spot
@@ -45,7 +45,9 @@ type View struct {
 	pull           bool   // the person moved the window: the chosen row comes along
 	filter         string // of the overview
 	typing         bool
-	moves          bool
+	beat           int
+	flows          []flow
+	heavy          map[point]piece // the cells of the screen that move now, as they were
 }
 
 // Trouble says what happened, and the one thing to do.
@@ -53,8 +55,48 @@ type Trouble struct{ What, Do string }
 
 func (t Trouble) Error() string { return t.What + " " + t.Do }
 
-// Moves says if something on the screen is alive.
-func (v *View) Moves() bool { return v.moves }
+// Beat moves what is alive one step on. It gives what to write over the last
+// Draw: only the cells that change. What is not up to date does not move.
+func (v *View) Beat() string {
+	next := map[point]piece{}
+	for k, f := range v.flows {
+		for i := range 3 {
+			at := (v.beat+7*k)%(len(f.path)+12) - i
+			if v.Err != nil || at < 0 || at >= len(f.path) || f.path[at].text == "" {
+				continue
+			}
+			if x, y := f.path[at].x, f.path[at].y-v.offset; y >= 0 && y < v.height {
+				next[point{x + 2, y + 3}] = say(f.color, "%s", f.path[at].text)
+			}
+		}
+	}
+	v.beat++
+	return v.move(next)
+}
+
+// Rest puts what moves back as Draw gave it.
+func (v *View) Rest() string { return v.move(nil) }
+
+func (v *View) move(next map[point]piece) string {
+	var b strings.Builder
+	write := func(at point, p piece) {
+		fmt.Fprintf(&b, "\x1b[%d;%dH", at.y, at.x)
+		line{p}.write(&b, v.Look)
+	}
+	for at, p := range v.heavy {
+		if _, on := next[at]; !on {
+			write(at, p)
+		}
+	}
+	for at, p := range next {
+		if _, on := v.heavy[at]; !on {
+			p.text = map[string]string{"│": "┃", "─": "━"}[p.text]
+			write(at, p)
+		}
+	}
+	v.heavy = next
+	return b.String()
+}
 
 // Task is the task to load, or "" for the overview.
 func (v *View) Task() string { return v.at.task }
@@ -139,7 +181,7 @@ func (v *View) Key(key string) Action {
 		if len(v.Companies) < 2 {
 			return None
 		}
-		*v = View{Companies: v.Companies, Company: (v.Company + 1) % len(v.Companies), Look: v.Look, Beat: v.Beat}
+		*v = View{Companies: v.Companies, Company: (v.Company + 1) % len(v.Companies), Look: v.Look, heavy: v.heavy}
 		return Load
 	case "enter", "right", "l":
 		if v.at.pick >= len(v.rows) {
@@ -296,7 +338,7 @@ func (v *View) Draw(width, height int) string {
 			choose(first)
 		}
 	}
-	v.rows, v.moves, v.chosen, v.pull = p.rows, p.moves && v.Err == nil, p.chosen, false // what is old does not move
+	v.rows, v.flows, v.chosen, v.pull = p.rows, p.flows, p.chosen, false
 	v.choose(v.at.pick)
 
 	var b strings.Builder

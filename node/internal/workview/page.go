@@ -12,7 +12,7 @@ type page struct {
 	lines               []line
 	rows                []place
 	at                  []int // the line of each row
-	moves               bool
+	flows               []flow
 	parts               []part // the files of a diff
 	dense               bool   // one of several columns: the dots look the same in all
 }
@@ -45,6 +45,7 @@ type entry struct {
 	sign  piece // of the state
 	name  string
 	dots  line
+	flow  flow    // of its thread, seen from this line
 	facts []piece // columns, the last ones go when there is no room
 }
 
@@ -91,6 +92,9 @@ func (p *page) list(entries []entry) {
 		if e.name == "" {
 			p.lines = append(p.lines, e.lead)
 			continue
+		}
+		if len(e.flow.path) > 0 {
+			p.flows = append(p.flows, e.flow.shift(0, len(p.lines)))
 		}
 		l, title := slices.Clone(e.lead), say(ink, "%s", cut(e.name, name))
 		if mark := "  "; e.to != (place{}) {

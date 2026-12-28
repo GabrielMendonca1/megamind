@@ -116,11 +116,8 @@ func TestTrouble(t *testing.T) {
 	if !strings.Contains(s, "✗ The server does not answer.") || !strings.Contains(s, "Second") || len(strings.Split(s, "\r\n")) != 20 {
 		t.Errorf("below, it is out of sight\n%s", s)
 	}
-	if v.Moves() {
-		t.Error("what is old moves")
-	}
 	v.Err = nil
-	if s := v.Draw(60, 20); strings.Contains(s, "✗") || !v.Moves() {
+	if s := v.Draw(60, 20); strings.Contains(s, "✗") {
 		t.Errorf("not over\n%s", s)
 	}
 	v.Err = errors.New("something\x1b[2J")
