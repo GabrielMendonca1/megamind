@@ -18,6 +18,15 @@ func (w Worker) now() string {
 	return pick(ok, "in review by "+model(by), strings.NewReplacer("for a person to approve", "for approval", ": another worker changes this project now", " for another worker").Replace(clean(w.State)))
 }
 
+// back is how often there was more work after a review: it was refused, or the task changed.
+func (w Worker) back() string {
+	n := 0
+	for i, r := range w.Runs[min(1, len(w.Runs)):] {
+		n += pick(r.Run != "review" && w.Runs[i].Run == "review", 1, 0)
+	}
+	return pick(n == 0, "", fmt.Sprintf("redone %d×", n))
+}
+
 func model(s string) string { return clean(s[strings.LastIndex(s, "/")+1:]) }
 
 func (v *View) task(p *page) {
@@ -42,7 +51,7 @@ func (v *View) task(p *page) {
 					e.live, run = true, fmt.Sprintf("%s, run %d", clean(r.Run), i+1)
 				}
 			}
-			e.facts = []piece{say(mark.color, mark.text+" "+w.now()), say(soft, dollars(cost)), say(soft, run), say(soft, model(w.Model)), say(soft, w.does())}
+			e.facts = []piece{say(mark.color, mark.text+" "+w.now()), say(soft, dollars(cost)), say(soft, cmp.Or(w.back(), run)), say(soft, model(w.Model)), say(soft, w.does())}
 			if w.Version == n {
 				x.holds = append(x.holds, e)
 			}
@@ -82,15 +91,45 @@ func (v *View) worker(p *page) string {
 	p.add(strong(mark.color, mark.text+" "+clean(w.State)), say(soft, "   "+w.does()))
 	p.add(say(soft, pick(w.Version > 0, fmt.Sprintf("has version %d of %d", w.Version, max(w.Version, v.One.Version)), "not begun")))
 	p.add()
-	for _, r := range w.Runs {
-		p.add(piece{text: pick(r.Live, "● ", "○ ") + fmt.Sprintf("%-8s", clean(r.Run)), color: pick(r.Live, live, ink), bold: r.Live}, say(soft, dollars(r.Cost)+"   "+model(r.Model)))
-	}
-	if w.AcceptedBy != "" {
-		p.add(strong(good, "✓ "), say(ink, "accepted by "+model(w.AcceptedBy)))
-	}
+	p.flow(w)
 	p.heading("Report")
 	p.report(cmp.Or(w.Result, "Nothing yet."))
 	return w.Title
+}
+
+// flow is the way of the work: to a review, back from it, and where it ends. Under each step are the sum of its runs
+// and its models. No line needs the one above it: a terminal may give these signs two cells.
+func (p *page) flow(w Worker) {
+	back, models, steps, now := w.back(), [2][]string{1: {model(w.AcceptedBy)}}, [2][3]piece{}, false // who accepted it is one of the review
+	at := max(14, textWidth(back)+7)
+	for i, name := range []string{"work", "review"} {
+		runs, cost, lit := 0, 0.0, false
+		for _, r := range w.Runs {
+			if (r.Run == "review") == (i == 1) {
+				runs, cost, lit, models[i] = runs+1, cost+r.Cost, lit || r.Live, append(models[i], model(r.Model))
+			}
+		}
+		slices.Sort(models[i])
+		names := strings.Join(slices.DeleteFunc(slices.Compact(models[i]), func(s string) bool { return s == "" }), ", ")
+		sum := pick(runs > 1, plural(runs, "run")+", ", "") + pick(runs > 0, dollars(cost), "")
+		now, steps[i] = now || lit, [3]piece{{text: pick(lit, "● ", "○ ") + name, color: pick(lit, live, ink), bold: lit}, say(soft, sum), say(soft, cut(names, max(9, p.width/2-6)))}
+	}
+	work, review := steps[0], steps[1]
+	if review[1].text+review[2].text == "" { // nobody reviewed it
+		p.lines = append(p.lines, pick(len(w.Runs) > 0, []line{{work[0], pad(3), work[1], pad(3), work[2]}}, nil)...)
+		return
+	}
+	at = max(at, textWidth(work[1].text)+5, textWidth(work[2].text)+5)
+	if c, free := pick(work[0].bold, live, soft), at-textWidth(back)-3; back != "" {
+		p.add(pad(2), say(c, "╭"+strings.Repeat("─", free/2)+" "+back+" "+strings.Repeat("─", free-free/2)+"╮"))
+		p.add(line{pad(2), say(c, "▼")}.to(at+2, say(c, "│"))...)
+	}
+	way, mark := line{work[0], say(soft, " "+strings.Repeat("─", at-8)+"► "), review[0]}, stateMark(w.State)
+	end := line{say(soft, " ───► "), say(mark.color, mark.text+" "+pick(w.State == "done" && w.AcceptedBy != "", "accepted", w.now()))}
+	p.add(append(way, pick(!now && way.width()+end.width() <= p.width, end, nil)...)...) // else the state above says it
+	for i := 1; i < 3; i++ {
+		p.add(line{pad(2), work[i]}.to(at+2, review[i])...)
+	}
 }
 
 // apart is what stands out in a text: `code`, commands, calls, paths and names of files.
