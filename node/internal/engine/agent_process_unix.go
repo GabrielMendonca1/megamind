@@ -149,12 +149,10 @@ func stopAgentTree(ctx context.Context, proc *os.Process, reportedPID int) error
 	if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
 		return err
 	}
-	timer := time.NewTimer(250 * time.Millisecond)
-	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
+	case <-time.After(250 * time.Millisecond):
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -192,7 +190,7 @@ func groupExited(ctx context.Context, pgid int) bool {
 		return false
 	}
 	want := strconv.Itoa(pgid)
-	for _, row := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+	for row := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Fields(row)
 		if len(fields) != 2 || (fields[0] == want && !strings.HasPrefix(fields[1], "Z")) {
 			return false

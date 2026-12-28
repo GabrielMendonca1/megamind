@@ -21,6 +21,17 @@ func groupAgent(*exec.Cmd) {} // taskkill follows the Windows process tree.
 
 func killGroup(context.Context, int, time.Time) {} // Windows runs no teams.
 
+func liveProcessBirth(proc syscall.Handle) (time.Time, error) {
+	var birth, exit, kernel, user syscall.Filetime
+	if err := syscall.GetProcessTimes(proc, &birth, &exit, &kernel, &user); err != nil {
+		return time.Time{}, err
+	}
+	if exit != (syscall.Filetime{}) {
+		return time.Time{}, os.ErrProcessDone
+	}
+	return time.Unix(0, birth.Nanoseconds()), nil
+}
+
 func lookupProcess(ctx context.Context, pid int) (processInfo, error) {
 	proc, err := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid))
 	if err == syscall.Errno(87) { // ERROR_INVALID_PARAMETER: no such PID
@@ -43,14 +54,11 @@ func lookupProcess(ctx context.Context, pid int) (processInfo, error) {
 		if entry.ProcessID != uint32(pid) {
 			continue
 		}
-		var birth, exit, kernel, user syscall.Filetime
-		if err := syscall.GetProcessTimes(proc, &birth, &exit, &kernel, &user); err != nil {
+		birth, err := liveProcessBirth(proc)
+		if err != nil {
 			return processInfo{}, err
 		}
-		if exit != (syscall.Filetime{}) {
-			return processInfo{}, os.ErrProcessDone
-		}
-		return processInfo{parent: int(entry.ParentProcessID), birth: time.Unix(0, birth.Nanoseconds())}, nil
+		return processInfo{parent: int(entry.ParentProcessID), birth: birth}, nil
 	}
 	return processInfo{}, err
 }
@@ -78,13 +86,7 @@ func stopAgentTree(ctx context.Context, proc *os.Process, _ int) error {
 	// so a concurrent Wait cannot allow that PID to be recycled.
 	var result error
 	if err := proc.WithHandle(func(handle uintptr) {
-		var birth, exit, kernel, user syscall.Filetime
-		result = syscall.GetProcessTimes(syscall.Handle(handle), &birth, &exit, &kernel, &user)
-		if result != nil {
-			return
-		}
-		if exit != (syscall.Filetime{}) {
-			result = os.ErrProcessDone
+		if _, result = liveProcessBirth(syscall.Handle(handle)); result != nil {
 			return
 		}
 		result = exec.CommandContext(ctx, filepath.Join(root, "System32", "taskkill.exe"),
