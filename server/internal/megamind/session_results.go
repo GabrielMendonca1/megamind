@@ -70,8 +70,11 @@ func sessionTaskOf(app core.App, command *core.Record) (*core.Record, error) {
 // sessionTaskCreate makes the task of a new open command, in its transaction.
 func sessionTaskCreate(s omniScope, command *core.Record, args map[string]any, now time.Time) error {
 	prompt := omniArgString(args, "prompt")
+	if strings.TrimSpace(prompt) == "" {
+		return nil
+	}
 	desktop := directoryLatestDesktop(s.app, s.user.Id, command.GetString("device"), now)
-	if strings.TrimSpace(prompt) == "" || desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), sessionResultsFeature) {
+	if desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), sessionResultsFeature) {
 		return nil
 	}
 	opener := omniOperatorSession(s, command.GetString("origin_session_id"))
@@ -177,7 +180,8 @@ func sessionEndOf(v any) (end sessionEnd) {
 
 // sessionTaskUpdate records what the session of a task (by), or its mm, says.
 func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end sessionEnd, by omniRequestHandler) *omniFailure {
-	if end.seq > 0 && end.seq <= omniArgInt(itemData(r), "seq", 0) {
+	data := itemData(r)
+	if end.seq > 0 && end.seq <= omniArgInt(data, "seq", 0) {
 		return nil // sent again: its answer was lost, not its effect
 	}
 	next, ended := stateInProgress, end.by
@@ -196,9 +200,9 @@ func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end s
 	default:
 		return omniFail("invalid_request")
 	}
-	state, before := r.GetString("state"), itemDataString(r, "ended_by")
+	state, before := r.GetString("state"), omniArgString(data, "ended_by")
 	// A session that was gone (its computer slept) comes back and reports.
-	lost := state == stateFailed && (before == endedClosed || before == endedCrashed) && !itemDataBool(r, "stopped")
+	lost := state == stateFailed && (before == endedClosed || before == endedCrashed) && data["stopped"] != true
 	if itemTerminal(state) && !(report && lost) {
 		if state == next && before == ended {
 			return nil // the same end, said again
@@ -216,7 +220,7 @@ func sessionTaskUpdate(tx core.App, r *core.Record, status, result string, end s
 		return nil // nothing to tell
 	}
 	stopped := end.stopped
-	if !stopped && itemDataBool(r, "stopped") {
+	if !stopped && data["stopped"] == true {
 		var err error
 		if stopped, err = sessionCloseStands(tx, r.GetString("to_session")); err != nil {
 			return omniFail("upstream_unavailable")
@@ -304,13 +308,14 @@ func sessionTaskStopped(app core.App, person, opener, session string) error {
 // sessionTaskEnd adds to out how the task ended, from the data of the ask or of
 // one of its answers.
 func sessionTaskEnd(out map[string]any, r *core.Record) {
-	by := itemDataString(r, "ended_by")
+	data := itemData(r)
+	by := omniArgString(data, "ended_by")
 	if by == "" {
 		return
 	}
 	out["ended_by"] = by
 	for _, k := range []string{"interrupted", "excerpt"} {
-		if itemDataBool(r, k) {
+		if data[k] == true {
 			out[k] = true
 		}
 	}
@@ -320,7 +325,7 @@ func sessionTaskEnd(out map[string]any, r *core.Record) {
 		return
 	case endedTurn:
 		note = "The session stopped without reporting. This is its last message, not a confirmed result: it may be a question. The task is still open."
-		if itemDataBool(r, "interrupted") {
+		if data["interrupted"] == true {
 			note = "A person interrupted the session. This is its last message, not a confirmed result. The task is still open."
 		}
 	case endedError:
@@ -331,7 +336,7 @@ func sessionTaskEnd(out map[string]any, r *core.Record) {
 		note = "The session's process ended without a report."
 	case endedNeverStarted:
 		note = "The session never started."
-		if reason := itemDataString(r, "reason"); reason != "" {
+		if reason := omniArgString(data, "reason"); reason != "" {
 			note = "The session never started (" + reason + ")."
 		}
 	}

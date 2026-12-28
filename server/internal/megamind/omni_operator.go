@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,7 @@ var omniOperatorScopes = []struct{ Name, Risk string }{
 
 func omniOperatorRequested(raw string) map[string]bool {
 	out := map[string]bool{}
-	for _, word := range strings.Fields(raw) {
+	for word := range strings.FieldsSeq(raw) {
 		if word == omniOwnerScope {
 			out[word] = true
 		}
@@ -43,21 +44,20 @@ func omniOperatorRequested(raw string) map[string]bool {
 func omniOperatorReplace(app core.App, actor string, client *core.Record, scopes []string, now time.Time) error {
 	id := client.GetString("client_id")
 	r, err := omniOperatorGrant(app, actor, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		if len(scopes) == 0 {
-			return nil
-		}
-		r, err = newRecord(app, "mm_operator_grants")
-	}
-	if err != nil {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if len(scopes) == 0 {
-		if r.GetDateTime("revoked_at").IsZero() {
-			r.Set("revoked_at", now)
-			return app.Save(r)
+		if r == nil || !r.GetDateTime("revoked_at").IsZero() {
+			return nil
 		}
-		return nil
+		r.Set("revoked_at", now)
+		return app.Save(r)
+	}
+	if r == nil {
+		if r, err = newRecord(app, "mm_operator_grants"); err != nil {
+			return err
+		}
 	}
 	r.Set("actor", actor)
 	r.Set("oauth_client_id", id)
@@ -291,24 +291,25 @@ func omniOperatorSend(s omniScope, in sendInput, args map[string]any, target *om
 }
 
 func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f *omniFailure) error {
-	operator := name == "attachment_upload" || name == "command_result"
-	if name == "send_message" {
-		self, attach := omniOperatorSendKind(s, args)
-		operator = self || attach
-	}
 	// Every state-changing control or coordination call is audited, for
 	// device credentials as for OAuth clients.
-	switch name {
-	case "start_session", "steer_session", "stop_session", "delegate_task", "claim_area", "release_area", "post_note", "start_workers", "correct_workers", "end_workers":
-		operator = true
-	case "read_session":
-		operator = omniArgString(args, "view") == "transcript"
-	}
-	if !operator {
-		return nil
-	}
 	out, _ := payload.(map[string]any)
-	if name == "attachment_upload" && f == nil && out["complete"] != true {
+	switch name {
+	case "start_session", "steer_session", "stop_session", "delegate_task", "command_result",
+		"claim_area", "release_area", "post_note", "start_workers", "correct_workers", "end_workers":
+	case "send_message":
+		if self, attach := omniOperatorSendKind(s, args); !self && !attach {
+			return nil
+		}
+	case "read_session":
+		if omniArgString(args, "view") != "transcript" {
+			return nil
+		}
+	case "attachment_upload":
+		if f == nil && out["complete"] != true {
+			return nil
+		}
+	default:
 		return nil
 	}
 	r, err := newRecord(s.app, "mm_operator_audit")
@@ -323,10 +324,7 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 	if f != nil {
 		r.Set("error_code", f.Code)
 	}
-	cmd := omniArgString(args, "command_id")
-	if cmd == "" {
-		cmd = omniArgString(out, "command_id")
-	}
+	cmd := cmp.Or(omniArgString(args, "command_id"), omniArgString(out, "command_id"))
 	if omniArgRecordID(cmd) {
 		r.Set("command_id", cmd)
 	}
@@ -341,18 +339,17 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 		}
 	case "send_message":
 		r.Set("via_session", s.session)
-		r.Set("size", len(omniArgString(args, "body")))
+		size := len(omniArgString(args, "body"))
 		session = omniArgString(args, "to")
 		if f == nil {
 			if item, err := itemFind(s.app, omniArgString(out, "id")); err == nil && item.GetString("place") == "" {
 				_, session = itemAddress(item)
-				size := len(omniArgString(args, "body"))
 				for _, file := range omniChatStoredAttachments(item) {
 					size += int(file.Size)
 				}
-				r.Set("size", size)
 			}
 		}
+		r.Set("size", size)
 	case "attachment_upload":
 		if f == nil {
 			r.Set("size", omniArgInt(args, "size", 0))
@@ -402,9 +399,6 @@ func omniOwnerVoice(app core.App, agent *core.Record) bool {
 	if device.GetString("source") != "oauth" {
 		return true
 	}
-	client, err := app.FindRecordById("mm_oauth_clients", device.GetString("oauth_client"))
-	if err != nil {
-		return false
-	}
-	return omniOwnerGrantLive(app, agent.GetString("owner"), client.GetString("client_id"))
+	client := omniOperatorClient(omniScope{app: app, device: device})
+	return omniOwnerGrantLive(app, agent.GetString("owner"), client)
 }

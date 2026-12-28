@@ -49,14 +49,14 @@ type credential struct {
 }
 
 func (w *Wincred) target(key string) (*uint16, error) {
+	if !validKey(key) {
+		return nil, errKey
+	}
 	return syscall.UTF16PtrFromString(service + ":" + w.ns + "/" + key)
 }
 
 // Get implements Vault.
 func (w *Wincred) Get(key string) (string, error) {
-	if !validKey(key) {
-		return "", errKey
-	}
 	target, err := w.target(key)
 	if err != nil {
 		return "", err
@@ -71,18 +71,12 @@ func (w *Wincred) Get(key string) (string, error) {
 		return "", e
 	}
 	defer procCredFree.Call(uintptr(unsafe.Pointer(out)))
-	if out.CredentialBlobSize == 0 {
-		return "", nil
-	}
-	blob := unsafe.Slice(out.CredentialBlob, out.CredentialBlobSize)
-	return string(append([]byte(nil), blob...)), nil
+	// Conversion to string copies the bytes before CredFree runs.
+	return string(unsafe.Slice(out.CredentialBlob, out.CredentialBlobSize)), nil
 }
 
 // Set implements Vault.
 func (w *Wincred) Set(key, value string) error {
-	if !validKey(key) {
-		return errKey
-	}
 	target, err := w.target(key)
 	if err != nil {
 		return err
@@ -106,9 +100,6 @@ func (w *Wincred) Set(key, value string) error {
 
 // Delete implements Vault.
 func (w *Wincred) Delete(key string) error {
-	if !validKey(key) {
-		return errKey
-	}
 	target, err := w.target(key)
 	if err != nil {
 		return err

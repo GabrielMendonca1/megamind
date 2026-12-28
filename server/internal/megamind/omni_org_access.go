@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,11 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -22,18 +21,7 @@ func omniStartOrgSync(app core.App) {
 	if strings.TrimSpace(env(app, "GITHUB_TOKEN")) == "" {
 		return
 	}
-	if !stateOf(app).orgSync.CompareAndSwap(false, true) {
-		return
-	}
-	run := func(ctx context.Context) {
-		defer stateOf(app).orgSync.Store(false)
-		omniSyncOrgAccess(ctx, app)
-	}
-	if omniOrgSyncSync {
-		run(context.Background())
-	} else {
-		background(app, run)
-	}
+	startGitHubPass(app, &stateOf(app).orgSync, omniOrgSyncSync, omniSyncOrgAccess)
 }
 
 type omniGitHubCollaborator struct {
@@ -56,9 +44,7 @@ func omniOrgGitHubList(ctx context.Context, path, token string) ([]omniGitHubCol
 		if err != nil {
 			return nil, fmt.Errorf("consulta inválida ao GitHub")
 		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		req.Header.Set("Authorization", "Bearer "+token)
+		githubHeaders(req, token, "application/vnd.github+json")
 		res, err := omniContextHTTP.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("falha de rede ao sincronizar autoridade do GitHub")
@@ -75,7 +61,7 @@ func omniOrgGitHubList(ctx context.Context, path, token string) ([]omniGitHubCol
 		}
 		result = append(result, page...)
 		next = ""
-		for _, link := range strings.Split(res.Header.Get("Link"), ",") {
+		for link := range strings.SplitSeq(res.Header.Get("Link"), ",") {
 			parts := strings.Split(strings.TrimSpace(link), ";")
 			if len(parts) >= 2 && strings.TrimSpace(parts[1]) == `rel="next"` {
 				ref, err := url.Parse(strings.Trim(strings.TrimSpace(parts[0]), "<>"))
@@ -95,7 +81,7 @@ func omniOrgRepo(app core.App, key string) bool {
 }
 
 func omniOrgAccess(app core.App, user string) *core.Record {
-	r, _ := app.FindFirstRecordByFilter("mm_org_access", "user = {:u}", dbx.Params{"u": user})
+	r, _ := app.FindFirstRecordByData("mm_org_access", "user", user)
 	return r
 }
 
@@ -136,12 +122,9 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 	if token == "" {
 		roleFailure = omniContextNoToken
 	}
-	owners, members := map[string]bool{}, map[string]bool{}
-	permissions := map[string]map[string]string{}
-	for _, list := range []struct {
-		query string
-		into  map[string]bool
-	}{{"role=admin&", owners}, {"", members}} {
+	roles := map[string]string{}
+	// Fetch owners first: GitHub also returns them on the member list.
+	for _, list := range []struct{ query, role string }{{"role=admin&", "owner"}, {"", "member"}} {
 		if roleFailure != "" {
 			break
 		}
@@ -150,9 +133,11 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 			roleFailure = err.Error()
 		}
 		for _, person := range people {
-			list.into[strings.ToLower(person.Login)] = true
+			login := strings.ToLower(person.Login)
+			roles[login] = cmp.Or(roles[login], list.role)
 		}
 	}
+	permissions := map[string]map[string]string{}
 	failure := roleFailure
 	if failure == "" && projectsErr != nil {
 		failure = "não foi possível listar projetos"
@@ -200,19 +185,13 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 			record.Set("repos", map[string]string{})
 		}
 		login := strings.TrimSpace(user.GetString("github_login"))
+		key := strings.ToLower(login)
 		invalid := ""
 		switch {
 		case login == "":
 			invalid = "usuário sem github_login"
-		case loginCounts[strings.ToLower(login)] > 1:
+		case loginCounts[key] > 1:
 			invalid = "github_login duplicado entre usuários"
-		}
-		role := "none"
-		if members[strings.ToLower(login)] {
-			role = "member"
-		}
-		if owners[strings.ToLower(login)] {
-			role = "owner"
 		}
 		switch {
 		case invalid != "":
@@ -232,12 +211,12 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 			// The org role is current, also when the repo permissions are stale.
 			now := time.Now()
 			record.Set("github_login", login)
-			record.Set("org_role", role)
+			record.Set("org_role", cmp.Or(roles[key], "none"))
 			record.Set("error", failure)
 			record.Set("owners_synced_at", now)
 			record.Set("owners_error", "")
 			if failure == "" {
-				repos := permissions[strings.ToLower(login)]
+				repos := permissions[key]
 				if repos == nil {
 					repos = map[string]string{}
 				}
@@ -253,31 +232,40 @@ func omniSyncOrgAccess(ctx context.Context, app core.App) {
 
 // omniOrgMaintainers are the people who may merge in a repository of project.
 func omniOrgMaintainers(app core.App, project string) []string {
-	var repoKeys []string
-	if record, err := projectFind(app, project); err == nil {
-		repoKeys = omniStringList(record, "repos")
-	}
-	handles := omniChatHandleIndex(app, omniChatDirectoryUsers(app))
 	result := []string{}
-	records, _ := app.FindAllRecords("mm_org_access")
-	for _, record := range records {
-		id := record.GetString("user")
-		if handles[id] == "" || record.GetDateTime("synced_at").IsZero() {
+	p, err := projectFind(app, project)
+	if err != nil {
+		return result
+	}
+	repoKeys := omniStringList(p, "repos")
+	if len(repoKeys) == 0 {
+		return result
+	}
+	for i, key := range repoKeys {
+		repoKeys[i] = strings.ToLower(key)
+	}
+	// Resolve the handle and login from the same directory snapshot.
+	users := omniChatDirectoryUsers(app)
+	handles := omniChatHandleIndex(app, users)
+	access := omniOrgAccessMap(app)
+	for _, user := range users {
+		id := user.Id
+		record := access[id]
+		if handles[id] == "" || record == nil || record.GetDateTime("synced_at").IsZero() {
 			continue
 		}
-		user, err := app.FindRecordById("users", id)
-		if err != nil || !strings.EqualFold(user.GetString("github_login"), record.GetString("github_login")) {
+		if !strings.EqualFold(user.GetString("github_login"), record.GetString("github_login")) {
 			continue
 		}
 		repos := map[string]string{}
 		_ = record.UnmarshalJSONField("repos", &repos)
 		for _, key := range repoKeys {
-			if role := repos[strings.ToLower(key)]; role == "admin" || role == "maintain" {
+			if role := repos[key]; role == "admin" || role == "maintain" {
 				result = append(result, "@"+handles[id])
 				break
 			}
 		}
 	}
-	sort.Strings(result)
+	slices.Sort(result)
 	return result
 }

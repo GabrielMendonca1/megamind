@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -15,7 +16,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
 )
@@ -116,10 +116,8 @@ func omniOAuthRedirectAllowed(app core.App, raw string) bool {
 	if u.Scheme != "https" && !loopback {
 		return false
 	}
-	allowlist := env(app, "OAUTH_REDIRECT_ALLOWLIST")
-	if allowlist == "" {
-		allowlist = "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
-	}
+	const defaults = "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
+	allowlist := cmp.Or(env(app, "OAUTH_REDIRECT_ALLOWLIST"), defaults)
 	for entry := range strings.SplitSeq(allowlist, ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == raw {
@@ -170,10 +168,7 @@ func (o *omniOAuth) register(e *core.RequestEvent) error {
 		(len(input.Grants) == 2 && !slices.Contains(input.Grants, "refresh_token")) {
 		return omniOAuthError(e, 400, "invalid_client_metadata")
 	}
-	input.Name = strings.TrimSpace(input.Name)
-	if input.Name == "" {
-		input.Name = "MCP client"
-	}
+	input.Name = cmp.Or(strings.TrimSpace(input.Name), "MCP client")
 	if !omniOAuthVisible(input.Name) || utf8.RuneCountInString(input.Name) > 60 {
 		return omniOAuthError(e, 400, "invalid_client_metadata")
 	}
@@ -211,7 +206,7 @@ func omniOAuthClient(app core.App, id string) (*core.Record, error) {
 	if !omniOAuthValidSecret(id) {
 		return nil, errOmniOAuthGrant
 	}
-	return app.FindFirstRecordByFilter("mm_oauth_clients", "client_id = {:id}", dbx.Params{"id": id})
+	return app.FindFirstRecordByData("mm_oauth_clients", "client_id", id)
 }
 
 func omniOAuthParams(q url.Values) bool {

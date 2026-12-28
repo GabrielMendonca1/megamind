@@ -29,33 +29,26 @@ func (s *Server) team(w http.ResponseWriter, r *http.Request, team engine.TeamSe
 	case path == "/v1/status" && r.Method == http.MethodGet:
 		writeJSON(w, 200, map[string]any{"features": []string{engine.SessionResultsFeature}, "version": engine.Version})
 	case path == "/v1/sessions" && r.Method == http.MethodPost:
-		var in engine.SessionOpen
-		if err := sessionBody(w, r, &in); err != nil {
-			answer(w, nil, err)
-			return
-		}
-		out, err := s.E.OpenTeamSession(r.Context(), team, in)
-		if err != nil {
-			answer(w, nil, err, append([]refusal{on(engine.ErrTeamSession, 403, "forbidden")}, sessionRefusals...)...)
-			return
-		}
-		writeJSON(w, 200, out)
+		open := tell(sessionBody, func(r *http.Request, in engine.SessionOpen) (any, error) {
+			return s.E.OpenTeamSession(r.Context(), team, in)
+		}, teamSessionRefusals...)
+		open(w, r)
 	case team.Session != "" && path == own+"/result" && r.Method == http.MethodPost:
-		var in engine.SessionResult
-		if err := sessionBody(w, r, &in); err != nil {
-			answer(w, nil, err)
-			return
-		}
-		if in.Outcome == "ended" || in.Outcome == "interrupted" || in.Outcome == "error" {
-			s.E.TeamTurn(team.Command, in)
-		}
-		w.WriteHeader(204)
+		result := tell(sessionBody, func(_ *http.Request, in engine.SessionResult) (any, error) {
+			if in.Outcome == "ended" || in.Outcome == "interrupted" || in.Outcome == "error" {
+				s.E.TeamTurn(team.Command, in)
+			}
+			return nil, nil
+		})
+		result(w, r)
 	case team.Session != "" && (path == own || path == own+"/deliveries" || path == own+"/deliveries/ack" || path == own+"/transcript"):
 		person.ServeHTTP(w, r)
 	default:
 		fail(w, 403, "forbidden", nil)
 	}
 }
+
+var teamSessionRefusals = append([]refusal{on(engine.ErrTeamSession, 403, "forbidden")}, sessionRefusals...)
 
 // teamHub waits for the Agent to open its session again after a restart of mm,
 // which it does within some 20 seconds. A model told no may give up its work.
@@ -85,11 +78,10 @@ type teamActs struct {
 }
 
 func teamRefusal(err error) (code, message string) {
-	var refused *engine.TeamError
-	switch {
-	case err == nil:
+	if err == nil {
 		return "", ""
-	case errors.As(err, &refused):
+	}
+	if refused, ok := errors.AsType[*engine.TeamError](err); ok {
 		return refused.Code, refused.Message
 	}
 	return "unavailable", "mm could not do this now. Try again."

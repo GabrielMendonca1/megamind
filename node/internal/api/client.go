@@ -35,13 +35,14 @@ func Dial(layout paths.Layout) (*Client, error) {
 	if json.Unmarshal(data, &ep) != nil || ep.URL == "" || ep.Token == "" {
 		return nil, ErrNoDaemon
 	}
-	if !mcp.Loopback(strings.TrimRight(ep.URL, "/")) {
+	base := strings.TrimRight(ep.URL, "/")
+	if !mcp.Loopback(base) {
 		return nil, ErrNoDaemon
 	}
 	c := &Client{Endpoint: ep, HTTP: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(ep.URL, "/")+"/v1/status", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/status", nil)
 	if err != nil {
 		return nil, ErrNoDaemon
 	}
@@ -86,16 +87,12 @@ func (e *Error) Error() string {
 
 // Do sends a JSON request and decodes a JSON answer into out.
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
-	return c.do(ctx, "", method, path, in, out)
+	return c.DoForAccount(ctx, "", method, path, in, out)
 }
 
 // DoForAccount sends the account captured by the caller. It does not fetch or
 // retry with a different account if the daemon refuses the request.
 func (c *Client) DoForAccount(ctx context.Context, account, method, path string, in, out any) error {
-	return c.do(ctx, account, method, path, in, out)
-}
-
-func (c *Client) do(ctx context.Context, account, method, path string, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		raw, err := json.Marshal(in)
@@ -110,7 +107,7 @@ func (c *Client) do(ctx context.Context, account, method, path string, in, out a
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Endpoint.Token)
 	if account != "" {
-		req.Header.Set("Megamind-Account", account)
+		req.Header.Set(accountHeader, account)
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")

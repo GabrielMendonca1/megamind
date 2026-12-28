@@ -61,6 +61,18 @@ func omniChatIsMultipart(e *core.RequestEvent) bool {
 	return err == nil && kind == "multipart/form-data"
 }
 
+// Spilled files must remain readable through the save, even on a retry.
+func omniRemoveUploads(e *core.RequestEvent) {
+	if form := e.Request.MultipartForm; form != nil {
+		_ = form.RemoveAll()
+	}
+}
+
+func omniUploadAllowed(e *core.RequestEvent, key, user string) bool {
+	bucket := e.App.Store().GetOrSet(key, func() any { return &omniRateBucket{} }).(*omniRateBucket)
+	return bucket.rate(e, []string{user}, []int{omniChatPostsPerMin})
+}
+
 // omniChatAttachmentName is the original file name, reduced to a single path
 // element: an upload never names a directory of its own.
 func omniChatAttachmentName(raw string) string {
@@ -138,9 +150,11 @@ func omniChatUniqueName(name string, taken map[string]bool) string {
 	return candidate
 }
 
+type chatFiles []omniChatAttachmentMeta
+
 // omniChatStoredAttachments reads attachments_meta back.
-func omniChatStoredAttachments(r *core.Record) []omniChatAttachmentMeta {
-	var out []omniChatAttachmentMeta
+func omniChatStoredAttachments(r *core.Record) chatFiles {
+	var out chatFiles
 	_ = r.UnmarshalJSONField("attachments_meta", &out)
 	return out
 }
@@ -167,10 +181,9 @@ func omniChatPlaceholderBody(names []string) string {
 	}
 }
 
-// omniChatBodyIsPlaceholder reports a body this server generated from the
+// placeholder reports a body this server generated from the
 // attachment names rather than one the author typed.
-func omniChatBodyIsPlaceholder(r *core.Record) bool {
-	stored := omniChatStoredAttachments(r)
+func (stored chatFiles) placeholder(r *core.Record) bool {
 	if len(stored) == 0 {
 		return false
 	}
@@ -184,8 +197,12 @@ func omniChatBodyIsPlaceholder(r *core.Record) bool {
 // omniChatAttachmentItems is the public metadata of a message: always an array,
 // so a client detects support by its presence.
 func omniChatAttachmentItems(r *core.Record) []map[string]any {
-	out := []map[string]any{}
-	for _, meta := range omniChatStoredAttachments(r) {
+	return omniChatStoredAttachments(r).items()
+}
+
+func (stored chatFiles) items() []map[string]any {
+	out := make([]map[string]any, 0, len(stored))
+	for _, meta := range stored {
 		out = append(out, map[string]any{"name": meta.Name, "size": meta.Size, "mime": meta.Mime})
 	}
 	return out

@@ -134,7 +134,6 @@ func (o Options) apply(r Result, client string, edit func([]byte) (change, error
 	snapshot, err := o.FS.Read(r.File)
 	before, mode := snapshot.Data, snapshot.Mode
 	exists := !errors.Is(err, fs.ErrNotExist)
-	unreadable := func() (Result, error) { return fail(fmt.Sprintf("unreadable config %s (left unchanged)", r.File)) }
 	conflict := func() (Result, error) {
 		return fail(fmt.Sprintf("conflict: %s changed while mm setup ran — close %s and run mm setup again", r.File, client))
 	}
@@ -142,7 +141,7 @@ func (o Options) apply(r Result, client string, edit func([]byte) (change, error
 		return conflict()
 	}
 	if err != nil && exists {
-		return unreadable()
+		return fail(fmt.Sprintf("unreadable config %s (left unchanged)", r.File))
 	}
 	if !exists {
 		mode = 0600
@@ -172,7 +171,7 @@ func (o Options) apply(r Result, client string, edit func([]byte) (change, error
 		if c.replaced {
 			d.WriteString("-  previous megamind entry (values omitted)\n")
 		}
-		for _, line := range strings.Split(strings.TrimRight(c.preview, "\r\n"), "\n") {
+		for line := range strings.SplitSeq(strings.TrimRight(c.preview, "\r\n"), "\n") {
 			fmt.Fprintf(&d, "+  %s\n", strings.TrimSuffix(line, "\r"))
 		}
 		r.Diff = d.String()
@@ -211,23 +210,19 @@ func (o Options) apply(r Result, client string, edit func([]byte) (change, error
 		}
 		return nil
 	}
-	if err := o.FS.WriteAtomic(r.File, c.data, mode, verify); err != nil {
-		if errors.Is(err, errConflict) {
-			var cleanup error
-			if r.Backup != "" {
-				cleanup = o.FS.Remove(r.Backup)
-				if cleanup == nil || errors.Is(cleanup, fs.ErrNotExist) {
-					r.Backup = ""
-					cleanup = nil
-				}
-			}
-			result, err := conflict()
-			if cleanup != nil {
-				err = errors.Join(err, fmt.Errorf("could not remove backup: %w", cleanup))
-			}
-			return result, err
-		}
+	err = o.FS.WriteAtomic(r.File, c.data, mode, verify)
+	if err == nil {
+		return r, nil
+	}
+	if !errors.Is(err, errConflict) {
 		return fail("could not replace config: " + err.Error())
 	}
-	return r, nil
+	if r.Backup != "" {
+		if cleanup := o.FS.Remove(r.Backup); cleanup != nil && !errors.Is(cleanup, fs.ErrNotExist) {
+			result, err := conflict()
+			return result, errors.Join(err, fmt.Errorf("could not remove backup: %w", cleanup))
+		}
+		r.Backup = ""
+	}
+	return conflict()
 }

@@ -48,7 +48,7 @@ type Server struct {
 	db, readDB                             *sql.DB
 	seed                                   []byte             // server.key
 	key                                    ed25519.PrivateKey // signs ID tokens
-	loginBusy                              *sync.Map          // in-flight requests per browser challenge; no DB lock during mail delivery
+	loginBusy                              sync.Map           // in-flight requests per browser challenge; no DB lock during mail delivery
 	requestSlots, tokenSlots, webhookSlots chan struct{}
 	downloadSlots                          chan struct{}
 	wake                                   chan struct{}
@@ -88,7 +88,7 @@ func Open(c Config) (*Server, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Server{Config: c, db: db, seed: seed, loginBusy: new(sync.Map), open: map[string]*megamind.Company{}}
+	s := &Server{Config: c, db: db, seed: seed, open: map[string]*megamind.Company{}}
 	s.key = idTokenKey(seed)
 	s.readDB, err = sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(250)&_pragma=query_only(1)")
 	if err != nil {
@@ -275,7 +275,9 @@ func jsonText(v any) string { b, err := json.Marshal(v); must(err); return strin
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_, _ = io.WriteString(w, jsonText(v)+"\n")
+	b, err := json.Marshal(v)
+	must(err)
+	_, _ = w.Write(append(b, '\n'))
 }
 func decode(r *http.Request, v any) {
 	d := json.NewDecoder(r.Body)
@@ -360,7 +362,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /webhooks/resend", s.receiveMailEvent)
 	}
 	s.identityRoutes(mux)
-	s.agentRoutes(mux)
+	agentPaths := s.agentRoutes(mux)
 	s.companyRoutes(mux)
 	s.personalRoutes(mux)
 	s.webRoutes(mux)
@@ -423,7 +425,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		receive(w, r, wait)
 		_ = control.SetWriteDeadline(time.Now().Add(wait + 30*time.Second))
-		mcp := s.agentPath(r.URL.Path)
+		mcp := agentPaths[r.URL.Path]
 		if mcp { // an upload comes in pieces of 256 KiB
 			limit = 512 << 10
 		}

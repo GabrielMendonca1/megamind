@@ -46,8 +46,6 @@ type Launcher interface {
 	// the launched process or a descendant and its start time matches.
 	// Otherwise it returns ErrNotLaunched or the context error.
 	Stop(ctx context.Context, pid int, birth time.Time) error
-	// Close ends every Agent this launcher started.
-	Close()
 }
 
 // launchOwner is a Launcher that tells whether it started a live Agent.
@@ -73,15 +71,12 @@ type Headless struct {
 	Layout paths.Layout
 }
 
-func (h *Headless) command() (string, []string) {
+func agentCommand() (string, []string) {
 	exe, args := "pi", []string{"--mode", "rpc"}
 	if custom := os.Getenv("MEGAMIND_AGENT_COMMAND"); custom != "" {
 		exe, args = custom, nil
 	}
-	if extra := strings.Fields(os.Getenv("MEGAMIND_AGENT_ARGS")); len(extra) > 0 {
-		args = append(args, extra...)
-	}
-	return exe, args
+	return exe, append(args, strings.Fields(os.Getenv("MEGAMIND_AGENT_ARGS"))...)
 }
 
 // agentEnv drops inherited Megamind launch variables and points the Agent

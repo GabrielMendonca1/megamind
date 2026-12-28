@@ -5,9 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -53,7 +54,7 @@ func (e *Engine) personalSessions() []remote.PersonalSession {
 	}
 	now := e.opt.Now()
 	for id, ended := range e.sessions.ended {
-		if !ended.personal || now.Sub(ended.at) > personalEndedFor || e.sessions.all[id] != nil || foreign(ended.cwd) {
+		if ended.company != "" || now.Sub(ended.at) > personalEndedFor || e.sessions.all[id] != nil || foreign(ended.cwd) {
 			continue
 		}
 		label := ended.label + " · " + ended.opened.Local().Format("15:04") + "–" + ended.at.Local().Format("15:04")
@@ -154,12 +155,11 @@ func lastRunesHead(s string, n int) string {
 // personalEntry checks each field the site accepts and drops what it would
 // refuse or what looks like a secret.
 func personalEntry(id, harness, label, cwd, branch, state string, busy bool, note, origin string) remote.PersonalSession {
+	if utf8.RuneCountInString(label) > 80 {
+		label = string([]rune(label)[:80])
+	}
 	if !plainSessionField(label, 80) || localSecret(label) {
-		if r := []rune(label); len(r) > 80 && plainSessionField(string(r[:80]), 80) && !localSecret(string(r[:80])) {
-			label = string(r[:80])
-		} else {
-			label = harness + " session"
-		}
+		label = harness + " session"
 	}
 	return remote.PersonalSession{ID: id, Harness: harness, Label: label, Cwd: showable(cwd, 1024), Branch: showable(branch, 200), State: state, Busy: busy, Note: showable(note, 280), Origin: origin}
 }
@@ -228,9 +228,9 @@ func (e *Engine) runPersonal(ctx context.Context) {
 	// Let the start-up sync refresh the site token first; refreshes are
 	// serialized anyway (accessToken), this only spares the site a burst.
 	pause(ctx, personalStartDelay, nil)
-	done := make(chan struct{})
-	go func() { defer close(done); e.personalReports(ctx) }()
-	defer func() { <-done }()
+	var reports sync.WaitGroup
+	reports.Go(func() { e.personalReports(ctx) })
+	defer reports.Wait()
 	for ctx.Err() == nil {
 		t, err := e.personalTarget(ctx)
 		if err == nil {
@@ -245,11 +245,7 @@ func (e *Engine) runPersonal(ctx context.Context) {
 				if !e.atHome(t) {
 					break // the home changed while the poll waited
 				}
-				e.bg.Add(1)
-				go func() {
-					defer e.bg.Done()
-					e.personalCommand(ctx, t, cmd)
-				}()
+				e.bg.Go(func() { e.personalCommand(ctx, t, cmd) })
 			}
 		}
 		if err != nil && ctx.Err() == nil {
@@ -271,7 +267,7 @@ func (e *Engine) personalReports(ctx context.Context) {
 		sessions := e.personalSessions()
 		now := e.opt.Now()
 		t, err := e.personalTarget(ctx)
-		if err == nil && (t.device != lastDevice || t.site.Issuer != lastSite || !reflect.DeepEqual(sessions, last) || now.Sub(sent) >= personalRefresh) {
+		if err == nil && (t.device != lastDevice || t.site.Issuer != lastSite || !slices.Equal(sessions, last) || now.Sub(sent) >= personalRefresh) {
 			if err = e.personalReport(ctx, t, sessions); err == nil {
 				last, lastDevice, lastSite, sent = sessions, t.device, t.site.Issuer, now
 			} else if ctx.Err() == nil && remote.HTTPStatus(err) != 404 && !errors.Is(err, errNoHome) {
@@ -320,20 +316,26 @@ func (e *Engine) personalCommand(ctx context.Context, t personalTarget, cmd remo
 	}
 }
 
-// personalSession finds a live personal session; a company session is not
-// reachable this way.
-func (e *Engine) personalSession(ctx context.Context, id string) (*localSessionState, string) {
+// personalSession finds a live or recently ended personal session. A
+// company session is not reachable through the personal area.
+func (e *Engine) personalSession(ctx context.Context, id string) (*localSessionState, *endedLocalSession, string) {
 	if !originSessionID.MatchString(id) {
-		return nil, "invalid_request"
+		return nil, nil, "invalid_request"
 	}
 	s, err := e.findSession(ctx, id)
 	if err != nil {
-		return nil, "unknown_session"
+		e.sessions.mu.Lock()
+		ended, ok := e.sessions.ended[strings.ToLower(id)]
+		e.sessions.mu.Unlock()
+		if ok && ended.company == "" && e.opt.Now().Sub(ended.at) <= personalEndedFor {
+			return nil, &ended, ""
+		}
+		return nil, nil, "unknown_session"
 	}
 	if s.company != "" || e.foreignFolders()(s.in.Cwd) {
-		return nil, "not_personal"
+		return nil, nil, "not_personal"
 	}
-	return s, ""
+	return s, nil, ""
 }
 
 func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand) (any, string) {
@@ -342,73 +344,59 @@ func (e *Engine) executePersonal(ctx context.Context, cmd remote.PersonalCommand
 		return nil, "invalid_request"
 	}
 	switch cmd.Kind {
-	case "read":
-		limit := min(a.MaxChars, 24000)
-		if limit <= 0 {
-			limit = personalReadDefault
-		}
-		s, code := e.personalSession(ctx, cmd.Session)
-		if code == "unknown_session" {
-			if ended, ok := e.endedPersonal(cmd.Session); ok {
-				return personalRead(cmd.Session, ended.label, "ended", LocalTranscriptResult{Turns: ended.turns}, limit), ""
-			}
-		}
-		if code != "" {
-			return nil, code
-		}
-		// The whole snapshot: personalRead budgets after removing delivery
-		// metadata, never inside a previous message.
-		e.sessions.mu.Lock()
-		turns, label := e.sessionTurnsLocked(s), s.label
-		e.sessions.mu.Unlock()
-		if len(turns) > 0 {
-			return personalRead(s.in.ID, label, "live", LocalTranscriptResult{Turns: turns}, limit), ""
-		}
-		out, err := e.LocalTranscript(ctx, LocalTranscriptRequest{From: s.in.ID, To: s.in.ID, MaxChars: 24000})
-		if err != nil {
-			if errors.Is(err, ErrTargetBusy) {
-				return nil, "target_busy"
-			}
-			return nil, "execution_failed"
-		}
-		return personalRead(s.in.ID, label, "live", out, limit), ""
-	case "send":
-		s, code := e.personalSession(ctx, cmd.Session)
-		if _, ended := e.endedPersonal(cmd.Session); code == "unknown_session" && ended {
-			return nil, "session_ended"
-		}
-		if code != "" {
-			return nil, code
-		}
-		return e.ownerSend(s, a.Text, a.Interrupt)
-	case "stop":
-		s, code := e.personalSession(ctx, cmd.Session)
-		if _, ended := e.endedPersonal(cmd.Session); code == "unknown_session" && ended {
-			return map[string]any{"closed": true, "already": true}, ""
-		}
-		if code != "" {
-			return nil, code
-		}
-		return e.personalStop(ctx, s)
 	case "start":
 		return e.personalStart(ctx, cmd.ID, a)
 	case "spaces", "space":
 		return e.personalSpaces(ctx, cmd)
+	case "read", "send", "stop":
+	default:
+		return nil, "unsupported"
 	}
-	return nil, "unsupported"
-}
-
-// endedPersonal is a personal session that ended recently.
-func (e *Engine) endedPersonal(id string) (endedLocalSession, bool) {
+	s, ended, code := e.personalSession(ctx, cmd.Session)
+	if code != "" {
+		return nil, code
+	}
+	switch cmd.Kind {
+	case "send":
+		if ended != nil {
+			return nil, "session_ended"
+		}
+		return e.ownerSend(s, a.Text, a.Interrupt)
+	case "stop":
+		if ended != nil {
+			return map[string]any{"closed": true, "already": true}, ""
+		}
+		return e.personalStop(ctx, s)
+	}
+	limit := min(a.MaxChars, maxTurnRunes)
+	if limit <= 0 {
+		limit = personalReadDefault
+	}
+	if ended != nil {
+		return personalRead(cmd.Session, ended.label, "ended", LocalTranscriptResult{Turns: ended.turns}, limit), ""
+	}
+	// The whole snapshot: personalRead budgets after removing delivery
+	// metadata, never inside a previous message.
 	e.sessions.mu.Lock()
-	defer e.sessions.mu.Unlock()
-	ended, ok := e.sessions.ended[strings.ToLower(id)]
-	return ended, ok && ended.personal && e.opt.Now().Sub(ended.at) <= personalEndedFor
+	out := LocalTranscriptResult{Turns: e.sessionTurnsLocked(s)}
+	label := s.label
+	e.sessions.mu.Unlock()
+	if len(out.Turns) == 0 {
+		var err error
+		out, err = e.LocalTranscript(ctx, LocalTranscriptRequest{From: s.in.ID, To: s.in.ID, MaxChars: maxTurnRunes})
+		if errors.Is(err, ErrTargetBusy) {
+			return nil, "target_busy"
+		}
+		if err != nil {
+			return nil, "execution_failed"
+		}
+	}
+	return personalRead(s.in.ID, label, "live", out, limit), ""
 }
 
 // ownerSend queues text in the session as its owner's own input.
 func (e *Engine) ownerSend(s *localSessionState, text string, interrupt bool) (any, string) {
-	if strings.TrimSpace(text) == "" || len(text) > 8192 || strings.ContainsRune(text, 0) {
+	if !validLocalBody(text) {
 		return nil, "invalid_request"
 	}
 	if localSecret(text) {
@@ -430,11 +418,7 @@ func (e *Engine) ownerSend(s *localSessionState, text string, interrupt bool) (a
 	if err := e.pushLocked(s, fromOwner(LocalInboxItem{ID: id, Body: text, Steer: &LocalSteer{Mode: mode}})); err != nil {
 		return nil, "execution_failed"
 	}
-	state := "queued"
-	if s.waiting > 0 {
-		state = "delivered"
-	}
-	return map[string]any{"id": id, "state": state}, ""
+	return map[string]any{"id": id, "state": s.deliveryState()}, ""
 }
 
 // personalStop closes a personal session for real (owner_close.go).
@@ -467,8 +451,6 @@ func (e *Engine) personalStart(ctx context.Context, id string, a personalArgs) (
 	}
 	commandID := "personal-" + id
 	started := e.opt.Now()
-	open := OpenArgs{Harness: a.Harness, Cwd: cwd, Prompt: a.Prompt, Title: a.Title}
-	e.rememberHandoff(account, "", commandID, open, started.Add(10*time.Minute))
 	args, _ := json.Marshal(map[string]any{"harness": a.Harness, "cwd": cwd, "prompt": a.Prompt, "title": a.Title})
 	event := DeviceCommandEvent{ID: commandID, Kind: "open", Account: account, Args: args,
 		Env: map[string]string{"MEGAMIND_OPEN_COMMAND_ID": commandID, "MEGAMIND_ACCOUNT": account}, ExpiresAt: started.Add(30 * time.Second)}

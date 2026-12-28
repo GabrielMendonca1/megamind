@@ -58,12 +58,9 @@ func directoryQueueInboxOpen(tx core.App, owner, project, title, itemID string, 
 		target = "project:" + project
 	}
 	p := dbx.Params{"actor": owner, "target": target, "now": omniDate(now), "settle": omniDate(now.Add(-omniSpawnSettle)), "retry": omniDate(now.Add(-omniSpawnRetry)), "item": itemID}
-	var busy int
-	if err := tx.DB().NewQuery(`SELECT count(*) FROM mm_device_commands WHERE actor={:actor} AND kind='inbox_open' AND json_extract(args,'$.target')={:target} AND session_id='' AND ((status IN ('queued','running') AND expires_at>{:now}) OR (status='done' AND acked_at>{:settle}))`).Bind(p).Row(&busy); err != nil {
+	var busy bool
+	if err := tx.DB().NewQuery(`SELECT EXISTS(SELECT 1 FROM mm_device_commands WHERE actor={:actor} AND kind='inbox_open' AND json_extract(args,'$.target')={:target} AND session_id='' AND ((status IN ('queued','running') AND expires_at>{:now}) OR (status='done' AND acked_at>{:settle})))`).Bind(p).Row(&busy); err != nil || busy {
 		return err
-	}
-	if busy > 0 {
-		return nil
 	}
 	seen := map[string]bool{}
 	for _, a := range omniRecentSessions(tx, owner, now) {
@@ -78,14 +75,13 @@ func directoryQueueInboxOpen(tx core.App, owner, project, title, itemID string, 
 		if !directoryAdvertises(a) || !omniDesktopMapsProject(a, target) {
 			continue
 		}
-		d, err := tx.FindRecordById("mm_devices", deviceID)
-		if err != nil || !omniDeviceAllows(d, "") || omniDeviceStatus(d) != "active" || d.GetString("owner") != owner {
+		if activeDesktopDevice(tx, owner, deviceID) == nil {
 			continue
 		}
 		if memberCheck(tx, owner) != nil {
 			return nil
 		}
-		prefs, _, err := directoryLoadDevicePrefs(tx, deviceID)
+		prefs, err := directoryLoadDevicePrefs(tx, deviceID)
 		if err != nil {
 			return err
 		}
@@ -93,27 +89,20 @@ func directoryQueueInboxOpen(tx core.App, owner, project, title, itemID string, 
 			continue
 		}
 		p["device"] = deviceID
-		var blocked int
-		if err := tx.DB().NewQuery(`SELECT count(*) FROM mm_device_commands WHERE actor={:actor} AND device={:device} AND kind='inbox_open' AND json_extract(args,'$.target')={:target} AND (
+		var blocked bool
+		if err := tx.DB().NewQuery(`SELECT EXISTS(SELECT 1 FROM mm_device_commands WHERE actor={:actor} AND device={:device} AND kind='inbox_open' AND json_extract(args,'$.target')={:target} AND (
   ((status='failed' AND acked_at>{:retry}) OR (status IN ('queued','running') AND expires_at BETWEEN {:retry} AND {:now})) OR
-  (json_extract(args,'$.inbox_item')={:item} AND session_id<>'' AND session_id IN (SELECT session_id FROM mm_agents WHERE closed=false AND last_seen >= {:settle})))`).Bind(p).Row(&blocked); err != nil {
+  (json_extract(args,'$.inbox_item')={:item} AND session_id<>'' AND session_id IN (SELECT session_id FROM mm_agents WHERE closed=false AND last_seen >= {:settle}))))`).Bind(p).Row(&blocked); err != nil {
 			return err
 		}
-		if blocked != 0 {
+		if blocked {
 			continue
 		}
-		cmd, err := newRecord(tx, omniCommands)
+		args := map[string]any{"v": 2, "harness": "pi", "target": target, "title": title, "inbox_item": itemID}
+		cmd, err := queuedCommand(tx, owner, directoryInboxOpen, deviceID, args, now, now)
 		if err != nil {
 			return err
 		}
-		cmd.Set("actor", owner)
-		cmd.Set("device", deviceID)
-		cmd.Set("kind", directoryInboxOpen)
-		cmd.Set("args", map[string]any{"v": 2, "harness": "pi", "target": target, "title": title, "inbox_item": itemID})
-		cmd.Set("status", "queued")
-		cmd.Set("created", now)
-		cmd.Set("available_at", now)
-		cmd.Set("expires_at", now.Add(10*time.Minute))
 		return tx.Save(cmd)
 	}
 	return nil
@@ -122,10 +111,10 @@ func directoryQueueInboxOpen(tx core.App, owner, project, title, itemID string, 
 func directoryLinkSpawn(s omniScope, id string, args map[string]any) *omniFailure {
 	session, project := omniArgString(args, "session_id"), omniArgString(args, "project_id")
 	r, err := s.app.FindRecordById(omniCommands, id)
-	if err != nil || r.GetString("kind") != directoryInboxOpen || r.GetString("actor") != s.user.Id || r.GetString("device") != s.device.Id || !omniDeviceAllows(s.device, "") {
+	if err != nil || r.GetString("kind") != directoryInboxOpen || !omniCommandFor(s, r) || !omniDeviceAllows(s.device, "") {
 		return omniFail("forbidden")
 	}
-	target, _ := omniCommandJSON(r, "args")["target"].(string)
+	target := omniArgString(omniCommandJSON(r, "args"), "target")
 	if (target == "home" && !omniUnscopedProject(project)) || (target != "home" && target != "project:"+project) {
 		return omniFail("conflict")
 	}
@@ -140,11 +129,7 @@ func directoryLinkSpawn(s omniScope, id string, args map[string]any) *omniFailur
 		return omniFail("conflict")
 	}
 	args["directory_spawn_target"] = target
-	r.Set("session_id", session)
-	result := omniCommandJSON(r, "result")
-	result["session_id"] = session
-	r.Set("result", result)
-	if err := s.app.Save(r); err != nil {
+	if linkCommandSession(s.app, r, session) != nil {
 		return omniFail("upstream_unavailable")
 	}
 	return nil

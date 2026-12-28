@@ -29,11 +29,7 @@ func itemFromSession(r *core.Record, s omniScope, agent *core.Record) {
 func itemCreated(app core.App, r *core.Record, now time.Time) error {
 	kind, value := itemAddress(r)
 	recipient := r.GetString("to_person")
-	session := ""
-	if kind == "session" {
-		session = value
-	}
-	if err := receiptEnsure(app, r.Id, recipient, session); err != nil {
+	if err := receiptEnsure(app, r.Id, recipient, r.GetString("to_session")); err != nil {
 		return err
 	}
 	hint := "message"
@@ -60,27 +56,26 @@ func itemCreated(app core.App, r *core.Record, now time.Time) error {
 	} else {
 		hint = ""
 	}
-	data := map[string]any{"kind": "direct", "id": r.Id, "from_id": r.GetString("from_person"), "from_name": itemDataString(r, "from_name"),
-		"from_session": omniVisibleSession(app, r.GetString("from_session")), "from_label": omniTruncateRunes(itemDataString(r, "from_label"), omniEventTitle),
-		"room": cmp.Or(itemDataString(r, "room_id"), r.GetString("project")), "from_self": r.GetString("from_person") == recipient}
+	data := itemData(r)
+	payload := map[string]any{"kind": "direct", "id": r.Id, "from_id": r.GetString("from_person"), "from_name": omniArgString(data, "from_name"),
+		"from_session": omniVisibleSession(app, r.GetString("from_session")), "from_label": omniTruncateRunes(omniArgString(data, "from_label"), omniEventTitle),
+		"room": cmp.Or(omniArgString(data, "room_id"), r.GetString("project")), "from_self": r.GetString("from_person") == recipient}
 	if r.GetString("kind") == itemAsk {
-		data["kind"] = "request"
+		payload["kind"] = "request"
 	}
 	if title := r.GetString("title"); title != "" {
-		data["title"] = omniTruncateRunes(title, omniEventTitle)
+		payload["title"] = omniTruncateRunes(title, omniEventTitle)
 	}
 	if thread := r.GetString("thread"); thread != "" {
-		data["thread_id"] = thread
+		payload["thread_id"] = thread
 	}
 	feed := "inbox.message"
 	if recipient == "" {
 		feed = "hint"
 	}
-	eventAppend(app, itemEvent{Kind: feed, Item: r.Id, Audience: audience, Hint: hint, Data: data})
-	if r.GetString("kind") == itemAsk && omniSpawnWanted(app, r) {
-		if err := omniEnsureInboxSession(app, r, now); err != nil {
-			app.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
-		}
+	eventAppend(app, itemEvent{Kind: feed, Item: r.Id, Audience: audience, Hint: hint, Data: payload})
+	if err := omniEnsureInboxSession(app, r, now); err != nil {
+		app.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
 	}
 	return nil
 }
@@ -171,14 +166,14 @@ func messageCreate(s omniScope, in sendInput, kind, value string, parent *core.R
 	if kind == "session" && in.steer == "" {
 		// Exactly that session; once it has ended, its heir in the same
 		// project. Never the person's other sessions.
-		heir, dead, err := omniSessionDestination(s.app, value, now)
+		heir, dead, err := omniSessionDestination(s.app, value, now, false)
 		if err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 		value, waitsForHeir = heir, dead
 	}
 	var queued int
-	_ = s.app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'message' AND m.place = '' AND " + itemAddressSQL("m", kind, "v") + " AND " + itemUnreadSQL("m")).
+	_ = s.app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'message' AND m.place = '' AND " + itemAddressSQL(kind) + " AND " + itemUnreadSQL("m")).
 		Bind(dbx.Params{"v": value}).Row(&queued)
 	if queued >= omniQueueLimit {
 		return nil, omniFail("rate_limited")
@@ -253,10 +248,7 @@ func messageCreate(s omniScope, in sendInput, kind, value string, parent *core.R
 // omniReplyThread is the thread a reply to parent joins: parent's thread, or
 // parent itself.
 func omniReplyThread(parent *core.Record) string {
-	if thread := parent.GetString("thread"); thread != "" {
-		return thread
-	}
-	return parent.Id
+	return cmp.Or(parent.GetString("thread"), parent.Id)
 }
 
 func omniReplyParticipant(s omniScope, parent *core.Record) bool {
@@ -331,10 +323,6 @@ func askCreate(s omniScope, in sendInput, kind, value string) (r *core.Record, r
 			kind, value = "actor", owner
 		}
 	}
-	ttl := omniRequestTTL
-	if in.ttlHours > 0 {
-		ttl = time.Duration(in.ttlHours) * time.Hour
-	}
 	r, err := itemNew(s.app, itemAsk)
 	if err != nil {
 		return nil, false, omniFail("upstream_unavailable")
@@ -351,15 +339,19 @@ func askCreate(s omniScope, in sendInput, kind, value string) (r *core.Record, r
 		itemSetData(r, "repo_key", in.repo, "operator_origin", true)
 	}
 	omniStoreDirectAttachments(r, in.files)
-	return r, false, askSave(s.app, r, ttl)
+	return r, false, askSave(s.app, r, in.ttlHours)
 }
 
 // askSave stores a new ask, within the limits of whoever gets it.
-func askSave(app core.App, r *core.Record, ttl time.Duration) *omniFailure {
+func askSave(app core.App, r *core.Record, hours int) *omniFailure {
+	ttl := omniRequestTTL
+	if hours > 0 {
+		ttl = time.Duration(hours) * time.Hour
+	}
 	now := time.Now()
 	kind, value := itemAddress(r)
 	var open int
-	_ = app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", kind, "v") + " AND m.state IN ('open','accepted','in_progress')").
+	_ = app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL(kind) + " AND m.state IN ('open','accepted','in_progress')").
 		Bind(dbx.Params{"v": value}).Row(&open)
 	if open >= omniOpenRequestLimit {
 		return omniFail("rate_limited")
@@ -377,10 +369,8 @@ func askSave(app core.App, r *core.Record, ttl time.Duration) *omniFailure {
 	if app.Save(r) != nil {
 		return omniFail("upstream_unavailable")
 	}
-	if kind == "actor" {
-		if f := omniCheckSelfDestination(app, r, now); f != nil {
-			return f
-		}
+	if f := omniCheckSelfDestination(app, r, now); f != nil {
+		return f
 	}
 	if itemCreated(app, r, now) != nil {
 		return omniFail("upstream_unavailable")
@@ -391,18 +381,19 @@ func askSave(app core.App, r *core.Record, ttl time.Duration) *omniFailure {
 // omniRequestItem is the wire of an ask (request) for a viewer.
 func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any {
 	result := itemResult(r)
+	data := itemData(r)
 	kind, value := itemAddress(r)
 	item := omniWithSender(map[string]any{
 		"id": r.Id, "request_id": itemRequestID(r), "title": r.GetString("title"), "body": r.GetString("body"),
 		"status": askWireState(r.GetString("state")), "result": result, "project_id": r.GetString("project"),
 		"from_session": omniVisibleRequestSession(app, r.GetString("from_session"), viewer), "from_device": r.GetString("from_device"),
-		"from_owner": r.GetString("from_person"), "from_owner_name": itemDataString(r, "from_name"),
-		"from_label": itemDataString(r, "from_label"),
+		"from_owner": r.GetString("from_person"), "from_owner_name": omniArgString(data, "from_name"),
+		"from_label": omniArgString(data, "from_label"),
 		"to":         omniAddress(kind, value), "to_kind": kind,
 		"handled_by_session": omniVisibleRequestSession(app, r.GetString("assignee"), viewer),
 		"to_owner":           r.GetString("to_person"),
-		"handled_by":         itemDataString(r, "handled_by"),
-		"handled_by_name":    itemDataString(r, "handled_by_name"),
+		"handled_by":         omniArgString(data, "handled_by"),
+		"handled_by_name":    omniArgString(data, "handled_by_name"),
 		"created_at":         omniStamp(r.GetDateTime("created").Time()),
 		"updated_at":         omniStamp(r.GetDateTime("updated").Time()),
 		"expires_at":         omniStamp(r.GetDateTime("expires_at").Time()),
@@ -410,14 +401,14 @@ func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any
 	if r.GetString("place") == boardPlace {
 		item["to"], item["to_kind"] = boardPlace, "board"
 	}
-	owner, via := itemDataString(r, "result_owner_id"), itemDataString(r, "result_via")
+	owner, via := omniArgString(data, "result_owner_id"), omniArgString(data, "result_via")
 	if result != "" && omniKnownSender(owner, via) {
 		item["result_owner_id"], item["result_via"] = owner, via
 	}
-	if spaceID := itemDataString(r, "space_id"); spaceID != "" {
+	if spaceID := omniArgString(data, "space_id"); spaceID != "" {
 		item["space_id"] = spaceID
 	}
-	if role := itemDataString(r, "from_role"); role != "" {
+	if role := omniArgString(data, "from_role"); role != "" {
 		item["from_role"] = role
 	}
 	return omniDirectAttachmentItems(item, r)

@@ -189,7 +189,7 @@ type sessionStore struct {
 	all            map[string]*localSessionState
 	company        map[sessionCompanyKey]sessionCompanyBlock
 	launched       map[string]*launched // by command id, see session_lineage.go
-	onboardMissing map[string]map[string]map[string]bool
+	onboardMissing map[onboardCompanyKey]map[string]bool
 	transcripts    map[string]*localTranscript
 	ended          map[string]endedLocalSession // see local_heir.go
 	started        map[string]*startedTask      // see session_results.go
@@ -198,7 +198,7 @@ type sessionStore struct {
 
 func newSessionStore() sessionStore {
 	return sessionStore{all: map[string]*localSessionState{}, company: map[sessionCompanyKey]sessionCompanyBlock{}, launched: map[string]*launched{},
-		onboardMissing: map[string]map[string]map[string]bool{}, transcripts: map[string]*localTranscript{}, ended: map[string]endedLocalSession{}, started: map[string]*startedTask{}}
+		onboardMissing: map[onboardCompanyKey]map[string]bool{}, transcripts: map[string]*localTranscript{}, ended: map[string]endedLocalSession{}, started: map[string]*startedTask{}}
 }
 
 func (e *Engine) findSession(ctx context.Context, id string) (*localSessionState, error) {
@@ -236,6 +236,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	default:
 		return SessionOpened{}, ErrSessionInput
 	}
+	// Only OpenSession inserts sessions, and e.op serializes opens.
 	e.sessions.mu.Lock()
 	existing := e.sessions.all[in.ID]
 	e.sessions.mu.Unlock()
@@ -283,10 +284,6 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 	s.op.Lock()
 	defer s.op.Unlock()
 	e.sessions.mu.Lock()
-	if existing = e.sessions.all[in.ID]; existing != nil {
-		e.sessions.mu.Unlock()
-		return awaitOpen(ctx, existing)
-	}
 	if len(e.sessions.all) >= maxLocalSessions {
 		e.sessions.mu.Unlock()
 		return SessionOpened{}, ErrSessionCapacity
@@ -471,9 +468,7 @@ func (e *Engine) finishTurn(s *localSessionState) {
 		return
 	}
 	// The company's server learns it now, not at the next heartbeat.
-	e.bg.Add(1)
-	go func() {
-		defer e.bg.Done()
+	e.bg.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		s.op.Lock()
@@ -484,19 +479,17 @@ func (e *Engine) finishTurn(s *localSessionState) {
 		if live {
 			e.refreshSessionHubs(ctx, s, false)
 		}
-	}()
+	})
 }
 
 func (e *Engine) CloseSession(ctx context.Context, id string) error {
 	s, err := e.findSession(ctx, id)
-	if errors.Is(err, ErrSessionNotFound) {
+	if err == nil {
+		e.removeSession(ctx, s)
+	} else if errors.Is(err, ErrSessionNotFound) {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	e.removeSession(ctx, s)
-	return nil
+	return err
 }
 
 func (e *Engine) removeSession(ctx context.Context, s *localSessionState) {
@@ -574,7 +567,12 @@ func (e *Engine) closeBoundSessions(ctx context.Context, match func(*localSessio
 	workers.Wait()
 }
 
-// Sweep only on confirmed death or PID reuse, not on a transient lookup failure.
+// Only confirmed death or PID reuse ends a session or discards an inbox.
+// A transient lookup failure or an unknown birth is not enough.
+func processEnded(known, current time.Time, err error) bool {
+	return errors.Is(err, os.ErrProcessDone) || (err == nil && !known.IsZero() && !current.IsZero() && !known.Equal(current))
+}
+
 func (e *Engine) runSessionSweep(ctx context.Context) {
 	timer := time.NewTicker(2 * time.Second)
 	defer timer.Stop()
@@ -593,12 +591,10 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 		e.bg.Go(func() { e.sweepTeams(ctx) }) // one at a time; it may wait for Git
 		e.bg.Go(func() { e.sendTeamActs(ctx) })
 		if e.sendingResults.CompareAndSwap(false, true) {
-			e.bg.Add(1)
-			go func() {
-				defer e.bg.Done()
+			e.bg.Go(func() {
 				defer e.sendingResults.Store(false)
 				e.sendTaskResults(ctx)
-			}()
+			})
 		}
 		type processCheck struct {
 			processInfo
@@ -611,8 +607,7 @@ func (e *Engine) runSessionSweep(ctx context.Context) {
 				result.processInfo, result.err = e.process(ctx, s.in.PID)
 				checked[s.in.PID] = result
 			}
-			birth := s.knownBirth()
-			if errors.Is(result.err, os.ErrProcessDone) || (result.err == nil && !birth.IsZero() && !result.birth.IsZero() && !birth.Equal(result.birth)) {
+			if processEnded(s.knownBirth(), result.birth, result.err) {
 				e.sessions.mu.Lock()
 				s.gone = endedCrashed
 				e.sessions.mu.Unlock()
@@ -631,44 +626,38 @@ func (e *Engine) readySessions() []*localSessionState {
 // readyLocked are the sessions whose opening finished, by id. Store lock held.
 func (e *Engine) readyLocked() []*localSessionState {
 	out := make([]*localSessionState, 0, len(e.sessions.all))
-	for _, id := range sortedKeys(e.sessions.all) {
-		if s := e.sessions.all[id]; s.isReady() {
+	for _, s := range e.sessions.all {
+		if s.isReady() {
 			out = append(out, s)
 		}
 	}
+	slices.SortFunc(out, func(a, b *localSessionState) int { return strings.Compare(a.in.ID, b.in.ID) })
 	return out
 }
 
+// localSessionsFor lists ready sessions by id. Store lock held.
 func (e *Engine) localSessionsFor(viewer *localSessionState) []LocalSession {
-	e.sessions.mu.Lock()
-	defer e.sessions.mu.Unlock()
-	out := []LocalSession{}
+	out := make([]LocalSession, 0, len(e.sessions.all))
 	for _, s := range e.readyLocked() {
 		view := e.viewLocked(s)
 		view.OtherAccount = viewer != nil && !sameOwner(viewer, s)
 		out = append(out, view)
 	}
-	return sortChildrenAfterParents(out)
-}
-
-// byeLease is the credential a session was bound to for slug, for its bye. It
-// never switches a session to a new bearer.
-func (e *Engine) byeLease(ctx context.Context, s *localSessionState, slug string) (*HubProxy, bool) {
-	lease, err := e.byeDevice(ctx, slug)
-	return lease, err == nil && s.credentials[slug].matches(s.account, lease)
+	return out
 }
 
 // sessionLease leases the credential a session was bound to for slug. It
 // never switches a session to a new bearer.
 func (e *Engine) sessionLease(ctx context.Context, s *localSessionState, slug string) (*HubProxy, bool) {
-	if _, ok := s.credentials[slug]; !ok {
+	credential, ok := s.credentials[slug]
+	if !ok {
 		return nil, false
 	}
 	lease, err := e.OpenHubProxy(ctx, s.account, slug)
 	if err != nil {
 		return nil, false
 	}
-	if !s.credentials[slug].matches(s.account, lease) {
+	if !credential.matches(s.account, lease) {
 		lease.Close()
 		return nil, false
 	}
@@ -692,8 +681,7 @@ func (r sessionHubRegistration) needsBye() bool {
 }
 
 func helloOutcomeUncertain(err error) bool {
-	var toolErr *remote.ToolError
-	if errors.As(err, &toolErr) {
+	if toolErr, ok := errors.AsType[*remote.ToolError](err); ok {
 		switch toolErr.Code {
 		case "upstream_unavailable", "invalid_hub_response":
 			return true
@@ -728,9 +716,8 @@ func (s *localSessionState) recordHello(slug string, err error) {
 	reg := s.hubs[slug]
 	if err != nil {
 		reg.possiblyRegistered = reg.possiblyRegistered || helloOutcomeUncertain(err)
-		var toolErr *remote.ToolError
 		code := "hub_unavailable"
-		if errors.As(err, &toolErr) && plainSessionField(toolErr.Code, 64) && !localSecret(toolErr.Code) {
+		if toolErr, ok := errors.AsType[*remote.ToolError](err); ok && plainSessionField(toolErr.Code, 64) && !localSecret(toolErr.Code) {
 			code = toolErr.Code
 		}
 		reg.state = SessionHubState{State: "failed", Error: code}
@@ -747,41 +734,34 @@ func (e *Engine) refreshSessionHubs(ctx context.Context, s *localSessionState, b
 	if s.selfPresence() {
 		return
 	}
-	type update struct {
-		slug       string
-		registered bool
-		err        error
-	}
-	changes := make([]update, 0, len(s.hubs)+1)
+	var slugs []string
 	for slug, reg := range s.hubs {
 		if reg.registered || (bye && reg.needsBye()) {
-			changes = append(changes, update{slug: slug, registered: reg.registered})
+			slugs = append(slugs, slug)
 		}
 	}
 	if !bye && s.company != "" && !s.hubs[s.company].registered {
-		changes = append(changes, update{slug: s.company})
+		slugs = append(slugs, s.company)
 	}
-	var wg sync.WaitGroup
-	for i := range changes {
-		wg.Go(func() {
-			c := &changes[i]
-			lease, ok := (*HubProxy)(nil), false
-			if bye {
-				lease, ok = e.byeLease(ctx, s, c.slug)
-			} else if lease, ok = e.sessionLease(ctx, s, c.slug); ok {
-				defer lease.Close()
+	results := gather(slugs, func(slug string) error {
+		if bye {
+			// Ordinary leases may have ended. Never say bye with a new bearer.
+			lease, err := e.byeDevice(ctx, slug)
+			if err != nil || !s.credentials[slug].matches(s.account, lease) {
+				return &remote.ToolError{Code: "device_unavailable"}
 			}
-			if !ok {
-				c.err = &remote.ToolError{Code: "device_unavailable"}
-				return
-			}
-			c.err = e.sendSessionPresence(lease.ctx, s, lease, bye, c.registered)
-		})
-	}
-	wg.Wait()
+			return e.sendSessionPresence(lease.ctx, s, lease, true, false)
+		}
+		lease, ok := e.sessionLease(ctx, s, slug)
+		if !ok {
+			return &remote.ToolError{Code: "device_unavailable"}
+		}
+		defer lease.Close()
+		return e.sendSessionPresence(lease.ctx, s, lease, false, s.hubs[slug].registered)
+	})
 	if !bye {
-		for _, c := range changes {
-			s.recordHello(c.slug, c.err)
+		for i, slug := range slugs {
+			s.recordHello(slug, results[i])
 		}
 	}
 }
@@ -790,49 +770,44 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	args := map[string]any{"session_id": s.in.ID}
-	tool := "hello"
 	if bye {
-		tool = "bye"
 		args["summary"] = "Local client session ended."
-	} else {
-		args["harness"], args["agent_protocol"] = s.in.Harness, "v7"
-		if lease.slug == s.company && s.project != "" {
-			args["project_id"] = s.project
-		}
-		// Not in.Label: a title the opener gave replaces the default one.
-		e.sessions.mu.Lock()
-		label, busy, note := s.label, s.busy, s.note
-		e.sessions.mu.Unlock()
-		if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
-			label = fmt.Sprintf("%s session", s.in.Harness)
-		}
-		args["label"], args["idle"] = label, !busy
-		if note = showable(note, 120); note != "" {
-			args["note"] = note
-		}
-		if cwd := showable(s.in.Cwd, 512); cwd != "" {
-			args["cwd"] = cwd
-		}
-		if branch := showable(s.git.branch, 120); branch != "" {
-			args["branch"] = branch
-		}
-		if !s.birth.IsZero() {
-			args["pid"], args["pid_birth"] = s.in.PID, s.birth.UTC().Format(time.RFC3339Nano)
-		}
-		if s.lastInput != nil {
-			args["last_input_at"] = s.lastInput.UTC().Format(time.RFC3339Nano)
-		}
-		// The hub gets origin_session_id from its linked open command, not a hello argument.
-		if lease.slug == s.company && s.in.Command != "" && !registered {
-			args["open_command_id"] = s.in.Command
-		}
-	}
-	if bye {
-		_, err := e.hub.CallGuardedTool(ctx, lease.Company, lease.bearer, tool, args)
+		_, err := e.hub.CallGuardedTool(ctx, lease.Company, lease.bearer, "bye", args)
 		if remote.Denied(err) {
 			e.hubDenied(s.account, lease.slug, lease.bearer)
 		}
 		return err
+	}
+	args["harness"], args["agent_protocol"] = s.in.Harness, "v7"
+	if lease.slug == s.company && s.project != "" {
+		args["project_id"] = s.project
+	}
+	// Not in.Label: a title the opener gave replaces the default one.
+	e.sessions.mu.Lock()
+	label, busy, note := s.label, s.busy, s.note
+	e.sessions.mu.Unlock()
+	if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
+		label = fmt.Sprintf("%s session", s.in.Harness)
+	}
+	args["label"], args["idle"] = label, !busy
+	if note = showable(note, 120); note != "" {
+		args["note"] = note
+	}
+	if cwd := showable(s.in.Cwd, 512); cwd != "" {
+		args["cwd"] = cwd
+	}
+	if branch := showable(s.git.branch, 120); branch != "" {
+		args["branch"] = branch
+	}
+	if !s.birth.IsZero() {
+		args["pid"], args["pid_birth"] = s.in.PID, s.birth.UTC().Format(time.RFC3339Nano)
+	}
+	if s.lastInput != nil {
+		args["last_input_at"] = s.lastInput.UTC().Format(time.RFC3339Nano)
+	}
+	// The hub gets origin_session_id from its linked open command, not a hello argument.
+	if lease.slug == s.company && s.in.Command != "" && !registered {
+		args["open_command_id"] = s.in.Command
 	}
 	return e.sendSessionHello(ctx, s, lease, args)
 }
@@ -908,7 +883,7 @@ func defaultSessionLabel(harness, project, cwd string) string {
 		return harness
 	}
 	label := harness + " · " + where
-	if len([]rune(label)) > 80 {
+	if utf8.RuneCountInString(label) > 80 {
 		label = string([]rune(label)[:80])
 	}
 	return label
@@ -933,11 +908,9 @@ func (e *Engine) AttachSession(ctx context.Context, in SessionAttach) (SessionOp
 	if in.PID < 2 {
 		return SessionOpened{}, ErrSessionInput
 	}
-	var found *localSessionState
 	e.sessions.mu.Lock()
-	if s := e.sessions.all[in.ID]; s != nil && in.ID != "" {
-		found = s
-	} else {
+	found := e.sessions.all[in.ID]
+	if found == nil {
 		for _, s := range e.sessions.all {
 			if s.in.PID == in.PID && s.in.Harness == in.Harness && (found == nil || s.opening.After(found.opening)) {
 				found = s
@@ -973,14 +946,12 @@ func (e *Engine) boundedCanonicalFolder(ctx context.Context, cwd string) (string
 		path, err := resolveFolder(cwd)
 		done <- result{path, err}
 	}()
-	timer := time.NewTimer(canonicalWait)
-	defer timer.Stop()
 	select {
 	case r := <-done:
 		return r.path, r.err
 	case <-ctx.Done():
 		return "", ctx.Err()
-	case <-timer.C:
+	case <-time.After(canonicalWait):
 		if !filepath.IsAbs(cwd) {
 			return "", ErrSessionInput
 		}

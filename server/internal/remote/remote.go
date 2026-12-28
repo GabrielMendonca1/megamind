@@ -3,6 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"path"
@@ -56,19 +57,19 @@ func answer(payload any, failed bool) Result {
 
 type remoteTool struct {
 	name, description string
-	read, destructive bool
+	read              bool
 	required          []string
 }
 
 var remoteTools = []remoteTool{
-	{"vms", "Liste as VMs que sua conta pode operar. Os IDs usam empresa:vm.", true, false, nil},
-	{"vm_status", "Consulte uptime, disco, memória e containers ativos da VM.", true, false, []string{"vm"}},
-	{"vm_logs", "Leia até 500 linhas de log de um container na VM.", true, false, []string{"vm", "container"}},
-	{"vm_exec", "Execute um comando de administração na VM com sudo. Confirme com o sócio antes de executar. No tempo limite (timeout_segundos) o destino encerra o processo e o resultado traz tempo_esgotado=true e exit_code 124.", false, true, []string{"vm", "comando"}},
-	{"mac_exec", "Execute um comando no Mac do dono, sem sudo. Confirme com o dono antes de executar.", false, true, []string{"comando"}},
-	{"mac_read_file", "Leia um arquivo no Mac do dono por caminho absoluto, até 256 KiB.", true, false, []string{"caminho"}},
-	{"mac_list_dir", "Liste um diretório no Mac do dono por caminho absoluto.", true, false, []string{"caminho"}},
-	{"mac_open", "Abra um app ou uma URL HTTP(S) no Mac do dono.", false, false, nil},
+	{"vms", "Liste as VMs que sua conta pode operar. Os IDs usam empresa:vm.", true, nil},
+	{"vm_status", "Consulte uptime, disco, memória e containers ativos da VM.", true, []string{"vm"}},
+	{"vm_logs", "Leia até 500 linhas de log de um container na VM.", true, []string{"vm", "container"}},
+	{"vm_exec", "Execute um comando de administração na VM com sudo. Confirme com o sócio antes de executar. No tempo limite (timeout_segundos) o destino encerra o processo e o resultado traz tempo_esgotado=true e exit_code 124.", false, []string{"vm", "comando"}},
+	{"mac_exec", "Execute um comando no Mac do dono, sem sudo. Confirme com o dono antes de executar.", false, []string{"comando"}},
+	{"mac_read_file", "Leia um arquivo no Mac do dono por caminho absoluto, até 256 KiB.", true, []string{"caminho"}},
+	{"mac_list_dir", "Liste um diretório no Mac do dono por caminho absoluto.", true, []string{"caminho"}},
+	{"mac_open", "Abra um app ou uma URL HTTP(S) no Mac do dono.", false, nil},
 }
 
 // VMTool and PersonalTool report which connector a tool belongs to.
@@ -116,7 +117,7 @@ func tools(vms []VM, forMac bool) []map[string]any {
 			props["url"] = map[string]string{"type": "string", "description": "URL HTTP ou HTTPS completa."}
 			schema["oneOf"] = []any{map[string]any{"required": []string{"app"}}, map[string]any{"required": []string{"url"}}}
 		}
-		out = append(out, map[string]any{"name": t.name, "description": t.description, "inputSchema": schema, "annotations": map[string]bool{"readOnlyHint": t.read, "destructiveHint": t.destructive || t.name == "mac_open", "openWorldHint": t.name != "vms"}})
+		out = append(out, map[string]any{"name": t.name, "description": t.description, "inputSchema": schema, "annotations": map[string]bool{"readOnlyHint": t.read, "destructiveHint": !t.read, "openWorldHint": t.name != "vms"}})
 	}
 	return out
 }
@@ -201,7 +202,7 @@ func buildCommand(tool string, args map[string]any) (remoteCommand, error) {
 	cmd := remoteCommand{timeout: execTimeout, limit: sshOutputLimit}
 	var allowed []string
 	arg := func(name string) string { s, _ := args[name].(string); return s }
-	invalid := func(message string) (remoteCommand, error) { return cmd, fmt.Errorf("%s", message) }
+	invalid := func(message string) (remoteCommand, error) { return cmd, errors.New(message) }
 	switch tool {
 	case "vm_status":
 		allowed = []string{"vm"}
@@ -234,7 +235,7 @@ func buildCommand(tool string, args map[string]any) (remoteCommand, error) {
 		cmd.timeout = time.Duration(seconds) * time.Second
 		cmd.audited = text
 		if tool == "vm_exec" {
-			cmd.shell = shellCmd("sudo", "-n", "bash", "-lc", text)
+			cmd.shell = shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", text, strconv.Itoa(seconds))
 		} else {
 			cmd.shell = shellCmd("/bin/bash", "-lc", text)
 		}
@@ -339,7 +340,6 @@ func (t *Targets) run(ctx context.Context, a Actor, target sshTarget, name, tool
 	supervised := tool == "vm_exec"
 	limit := cmd.timeout
 	if supervised {
-		cmd.shell = shellCmd("sudo", "-n", "bash", "-c", vmLeaseScript, "megamind-vm", cmd.audited, strconv.Itoa(int(cmd.timeout/time.Second)))
 		limit += vmTimeoutGrace
 	}
 	run, cancel := context.WithTimeout(ctx, limit)

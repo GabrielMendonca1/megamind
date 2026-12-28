@@ -30,11 +30,10 @@ type omniEvent struct {
 	Project *string `json:"project,omitempty"`
 }
 type omniEventSubscription struct {
-	personChat bool
-	done       chan struct{}
-	owner      string
-	role       int
-	hash       string
+	done  chan struct{}
+	owner string
+	role  int
+	hash  string
 }
 
 type omniEvents struct {
@@ -60,7 +59,7 @@ func omniEventRole(user *core.Record) int {
 	}
 }
 
-func (b *omniEvents) subscribe(user, device *core.Record, personChat bool) *omniEventSubscription {
+func (b *omniEvents) subscribe(user, device *core.Record) *omniEventSubscription {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.disabled || len(b.subs[device.Id]) >= omniEventsPerDevice {
@@ -70,8 +69,8 @@ func (b *omniEvents) subscribe(user, device *core.Record, personChat bool) *omni
 		b.subs[device.Id] = map[*omniEventSubscription]struct{}{}
 	}
 	sub := &omniEventSubscription{
-		done:       make(chan struct{}),
-		personChat: personChat, owner: user.Id, role: omniEventRole(user), hash: device.GetString("credential_hash"),
+		done:  make(chan struct{}),
+		owner: user.Id, role: omniEventRole(user), hash: device.GetString("credential_hash"),
 	}
 	b.subs[device.Id][sub] = struct{}{}
 	return sub
@@ -114,8 +113,10 @@ func (b *omniEvents) closeOwner(owner string) {
 	b.drop(func(_ string, sub *omniEventSubscription) bool { return sub.owner == owner })
 }
 
-func (b *omniEvents) unsubscribe(sub *omniEventSubscription) {
-	b.drop(func(_ string, s *omniEventSubscription) bool { return s == sub })
+func (b *omniEvents) unsubscribe(deviceID string, sub *omniEventSubscription) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.remove(deviceID, sub)
 }
 
 func (b *omniEvents) deviceChanged(device *core.Record, deleted bool) {
@@ -143,19 +144,8 @@ func omniHint(app core.App, kind, id string, audience ...string) {
 }
 
 // omniRequestDevices adds every active device of owners to ids: an item for a
-// person wakes all their machines' views, deduplicated.
+// person wakes all their machines' views. eventAudience deduplicates the IDs.
 func omniRequestDevices(app core.App, ids []string, owners ...string) []string {
-	seen := make(map[string]bool)
-	out := make([]string, 0, len(ids))
-	add := func(id string) {
-		if id != "" && !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	for _, id := range ids {
-		add(id)
-	}
 	for _, owner := range owners {
 		if owner == "" {
 			continue
@@ -166,31 +156,27 @@ func omniRequestDevices(app core.App, ids []string, owners ...string) []string {
 		}
 		for _, device := range devices {
 			if omniDeviceStatus(device) == "active" {
-				add(device.Id)
+				ids = append(ids, device.Id)
 			}
 		}
 	}
-	return out
+	return ids
 }
 
 // bind closes the streams of a revoked device or a removed user.
 func (b *omniEvents) bind(app core.App) {
-	app.OnRecordAfterUpdateSuccess("mm_devices").BindFunc(func(e *core.RecordEvent) error {
-		b.deviceChanged(e.Record, false)
-		return e.Next()
-	})
-	app.OnRecordAfterDeleteSuccess("mm_devices").BindFunc(func(e *core.RecordEvent) error {
-		b.deviceChanged(e.Record, true)
-		return e.Next()
-	})
-	app.OnRecordAfterUpdateSuccess("users").BindFunc(func(e *core.RecordEvent) error {
-		b.userChanged(e.Record, false)
-		return e.Next()
-	})
-	app.OnRecordAfterDeleteSuccess("users").BindFunc(func(e *core.RecordEvent) error {
-		b.userChanged(e.Record, true)
-		return e.Next()
-	})
+	bind := func(collection string, changed func(*core.Record, bool)) {
+		app.OnRecordAfterUpdateSuccess(collection).BindFunc(func(e *core.RecordEvent) error {
+			changed(e.Record, false)
+			return e.Next()
+		})
+		app.OnRecordAfterDeleteSuccess(collection).BindFunc(func(e *core.RecordEvent) error {
+			changed(e.Record, true)
+			return e.Next()
+		})
+	}
+	bind("mm_devices", b.deviceChanged)
+	bind("users", b.userChanged)
 }
 
 // GET /api/omni/events — device Bearer credential, same authentication as the
@@ -200,11 +186,11 @@ func (b *omniEvents) stream(e *core.RequestEvent) error {
 	if f != nil {
 		return omniWriteError(e, f)
 	}
-	sub := b.subscribe(user, device, e.Request.Header.Get("Megamind-Person-API") == "1")
+	sub := b.subscribe(user, device)
 	if sub == nil {
 		return omniError(e, "rate_limited")
 	}
-	defer b.unsubscribe(sub)
+	defer b.unsubscribe(device.Id, sub)
 	valid := func() bool {
 		current, active, f := omniDeviceUser(e)
 		return f == nil && active.Id == device.Id && current.Id == user.Id && omniEventRole(current) >= omniEventRole(user)
@@ -242,7 +228,7 @@ func (b *omniEvents) stream(e *core.RequestEvent) error {
 	done := e.Request.Context().Done()
 	seq, _ := eventsHead(e.App)
 	person := ""
-	if sub.personChat {
+	if e.Request.Header.Get("Megamind-Person-API") == "1" {
 		person = user.Id
 	}
 	for {

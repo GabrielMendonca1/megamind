@@ -18,9 +18,8 @@ func realFolderCase(path string) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return path, nil
 	}
-	volume := filepath.VolumeName(path)
-	current := strings.ToUpper(volume) + string(filepath.Separator)
-	for part := range strings.SplitSeq(strings.TrimPrefix(path[len(volume):], string(filepath.Separator)), string(filepath.Separator)) {
+	current := "/"
+	for part := range strings.SplitSeq(path, "/") {
 		if part == "" {
 			continue
 		}
@@ -53,7 +52,6 @@ func canonicalOnboardPath(path string) (string, error) {
 		return "", errors.New("not a local path")
 	}
 	path = filepath.Clean(path)
-	var suffix []string
 	for dir := path; ; dir = filepath.Dir(dir) {
 		real, err := filepath.EvalSymlinks(dir)
 		if err == nil {
@@ -64,16 +62,22 @@ func canonicalOnboardPath(path string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			for i := len(suffix) - 1; i >= 0; i-- {
-				real = filepath.Join(real, suffix[i])
-			}
-			return real, nil
+			// dir is a prefix of the cleaned absolute path.
+			return filepath.Join(real, path[len(dir):]), nil
 		}
 		if !errors.Is(err, os.ErrNotExist) || filepath.Dir(dir) == dir {
 			return "", err
 		}
-		suffix = append(suffix, filepath.Base(dir))
 	}
+}
+
+// The preview and ownership checks retain the original path on lookup
+// failure. Apply still requires a successful canonical lookup before moving.
+func onboardPathOrOriginal(path string) string {
+	if p, err := canonicalOnboardPath(path); err == nil {
+		return p
+	}
+	return path
 }
 
 func insideOnboardBase(base, target string) bool {
@@ -89,4 +93,6 @@ func insideOnboardBase(base, target string) bool {
 	return err == nil && rel != "." && filepath.IsLocal(rel)
 }
 
-func overlapOnboardPath(a, b string) bool { return within(a, b) || within(b, a) }
+func overlapOnboardPath(a, b string) bool {
+	return a != "" && b != "" && (within(a, b) || within(b, a))
+}

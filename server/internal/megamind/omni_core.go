@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"sort"
@@ -12,21 +13,15 @@ import (
 
 // hello, list_sessions and bye: who is here.
 
-// omniProjectPriority is what `hello` hands back so the agent does not have to
-// ask for the priority separately. Missing project, or a project whose STATUS.md
-// declares no priority, answers false: the response omits the field instead of
-// carrying an empty one.
-func omniProjectPriority(app core.App, projectID string) (map[string]any, bool) {
-	if projectID == "" {
-		return nil, false
-	}
-	project, err := projectFind(app, projectID)
-	if err != nil {
-		return nil, false
+// Use the project already loaded for status or list_projects. A missing
+// priority is omitted, not returned empty.
+func omniProjectPriority(project *core.Record) map[string]any {
+	if project == nil || project.GetString("key") == "" {
+		return nil
 	}
 	parsed := omniParsePriorities(project.GetString("status_md"))
 	if parsed.Title == nil || *parsed.Title == "" {
-		return nil, false
+		return nil
 	}
 	out := map[string]any{"title": *parsed.Title, "done": parsed.Done, "total": parsed.Total}
 	if len(parsed.Queue) > 0 {
@@ -43,7 +38,7 @@ func omniProjectPriority(app core.App, projectID string) (map[string]any, bool) 
 		}
 		out["blocked"] = blocked
 	}
-	return out, true
+	return out
 }
 
 // hello: the presence plus the two things the agent would otherwise have to
@@ -78,8 +73,11 @@ func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
 	if omniArgReadKinds(args["kinds"]) {
 		out["kinds"] = []string{"channel"}
 	}
-	if priority, ok := omniProjectPriority(s.app, omniArgString(args, "project_id")); ok {
-		out["priority"] = priority
+	if id := omniArgString(args, "project_id"); id != "" {
+		project, _ := projectFind(s.app, id)
+		if priority := omniProjectPriority(project); priority != nil {
+			out["priority"] = priority
+		}
 	}
 	return out, nil
 }
@@ -100,10 +98,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 		if memberCheck(s.app, user.Id) != nil {
 			continue // left the company
 		}
-		name := omniOwnerName(user)
-		if name == "" {
-			name = handles[user.Id]
-		}
+		name := cmp.Or(omniOwnerName(user), handles[user.Id])
 		sessions := []map[string]any{}
 		shown, appOnline := omniShownSessions(sessionsByOwner[user.Id], s.user.Id, now)
 		for _, agent := range shown {

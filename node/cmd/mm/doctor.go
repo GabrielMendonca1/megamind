@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -184,10 +185,8 @@ func daemonDoctorInput(ctx context.Context, c *api.Client) (doctorInput, error) 
 	if err := c.Do(ctx, http.MethodGet, "/v1/status", nil, &in.status); err != nil {
 		return in, err
 	}
-	if err := c.Do(ctx, http.MethodGet, "/v1/companies", nil, &in.companies); err != nil {
-		return in, err
-	}
-	return in, nil
+	err := c.Do(ctx, http.MethodGet, "/v1/companies", nil, &in.companies)
+	return in, err
 }
 
 func emitDoctor(out io.Writer, r doctorReport, asJSON bool) error {
@@ -250,15 +249,16 @@ func diagnose(in doctorInput) doctorReport {
 		set(statePersonal, actionAcceptInvite, "Signed in, without a company: personal projects work. To join a team, open its invite link with this account, accept it, then run mm sync.", "")
 		return r
 	}
-	worst := r.Companies[0]
-	for _, c := range r.Companies[1:] {
-		if severity[c.State] > severity[worst.State] {
-			worst = c
-		}
-	}
+	worst := slices.MaxFunc(r.Companies, func(a, b doctorCompany) int {
+		return cmp.Compare(severity[a.State], severity[b.State])
+	})
 	if worst.State == stateReady {
 		n := len(r.Companies)
-		set(stateReady, actionNone, fmt.Sprintf("Connected to %d %s.", n, plural(n, "company", "companies")), "")
+		word := "companies"
+		if n == 1 {
+			word = "company"
+		}
+		set(stateReady, actionNone, fmt.Sprintf("Connected to %d %s.", n, word), "")
 		return r
 	}
 	set(worst.State, worst.Action, worst.Name+": "+worst.Message, worst.Command)
@@ -269,25 +269,12 @@ func diagnose(in doctorInput) doctorReport {
 // first, then what mm cannot fix alone, then what only needs time.
 var severity = map[string]int{stateReady: 0, stateConnecting: 1, stateNotEnrolled: 2, stateDaemonStopped: 3, stateFailed: 4, stateSignedOut: 5}
 
-func plural(n int, one, many string) string {
-	if n == 1 {
-		return one
-	}
-	return many
-}
-
 var hubCode = regexp.MustCompile(`\(\d{3} ([a-z_]+)`)
 
 // classify is the readiness of one company on this computer.
 func classify(c engine.CompanyView, daemonUp bool, streams map[string]string) doctorCompany {
-	stream := c.Stream
-	if stream == "" && streams != nil {
-		stream = streams[c.Slug]
-	}
-	d := doctorCompany{Slug: c.Slug, Name: c.Name, Enrolled: c.Enrolled, Stream: stream, Detail: c.SyncError}
-	if d.Name == "" {
-		d.Name = c.Slug
-	}
+	stream := cmp.Or(c.Stream, streams[c.Slug])
+	d := doctorCompany{Slug: c.Slug, Name: cmp.Or(c.Name, c.Slug), Enrolled: c.Enrolled, Stream: stream, Detail: c.SyncError}
 	if m := hubCode.FindStringSubmatch(c.SyncError); m != nil {
 		d.Reason = m[1]
 	}
@@ -352,10 +339,7 @@ func printDoctor(out io.Writer, r doctorReport) {
 		fmt.Fprintln(out, "Companies:")
 	}
 	for _, c := range r.Companies {
-		label := stateLabel[c.State]
-		if label == "" {
-			label = c.State
-		}
+		label := cmp.Or(stateLabel[c.State], c.State)
 		fmt.Fprintf(out, "  %-20s %s\n", c.Slug, label)
 		if c.State != stateReady && !strings.HasSuffix(r.Message, c.Message) {
 			fmt.Fprintf(out, "  %-20s %s\n", "", c.Message)

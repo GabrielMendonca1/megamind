@@ -47,11 +47,8 @@ func (s *Server) passwordLogin(w http.ResponseWriter, r *http.Request) {
 	var id string
 	stored := noPassword
 	s.write(func(tx *sql.Tx) {
-		if !allowed(tx, "password", email, ip, now, passwordPerEmail, passwordPerIP) {
-			fail(429, "rate_limited", "Try again later")
-		}
 		// Counted before the comparison: parallel guesses do not escape.
-		exec(tx, `INSERT INTO login_limits VALUES('password',?,?,?)`, email, ip, now)
+		chargeLogin(tx, "password", email, ip, now, passwordPerEmail, passwordPerIP)
 		var hashed string
 		if scan(tx.QueryRow(`SELECT a.id,p.hash FROM accounts a JOIN passwords p ON p.account=a.id WHERE a.email=?`, email), &id, &hashed) {
 			stored = []byte(hashed)

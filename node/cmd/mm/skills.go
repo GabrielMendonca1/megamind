@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"text/tabwriter"
@@ -29,13 +28,10 @@ const skillMaxBytes = 5 << 20
 // Agents of every member read them (docs/skills-over-mcp.md); only an owner
 // changes them, which the server checks.
 func runSkills(layout paths.Layout, args []string, out io.Writer) error {
-	command := ""
-	if len(args) > 0 && (args[0] == "publish" || args[0] == "remove") {
-		command, args = args[0], args[1:]
-	}
-	if command == "" {
+	if len(args) == 0 || (args[0] != "publish" && args[0] != "remove") {
 		return listSkills(layout, args, out)
 	}
+	command, args := args[0], args[1:]
 	var company, target string
 	for i := 0; i < len(args); i++ {
 		value, inline := strings.CutPrefix(args[i], "--company=")
@@ -122,13 +118,11 @@ func readSkill(folder string) (map[string][]byte, error) {
 		if err != nil || file == "." {
 			return err
 		}
-		if strings.HasPrefix(path.Base(file), ".") || ignored[file] {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
+		excluded := strings.HasPrefix(d.Name(), ".") || ignored[file]
+		if excluded && d.IsDir() {
+			return fs.SkipDir
 		}
-		if d.IsDir() {
+		if excluded || d.IsDir() {
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -174,20 +168,20 @@ func listSkills(layout paths.Layout, args []string, out io.Writer) error {
 	if err := c.Do(context.Background(), http.MethodGet, "/v1/skills", nil, &page); err != nil {
 		return err
 	}
-	list := []skill{}
-	for _, s := range page.Skills {
-		list = append(list, skill{s.Company, s.Frontmatter.Name, s.Frontmatter.Description, s.URI})
-	}
 	if asJSON {
+		list := make([]skill, len(page.Skills))
+		for i, s := range page.Skills {
+			list[i] = skill{s.Company, s.Frontmatter.Name, s.Frontmatter.Description, s.URI}
+		}
 		return writeJSON(out, list)
 	}
-	if len(list) == 0 {
+	if len(page.Skills) == 0 {
 		_, err = fmt.Fprintln(out, "No skills. An owner publishes one with mm skills publish FOLDER.")
 		return err
 	}
 	table := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	for _, s := range list {
-		fmt.Fprintf(table, "%s\t%s\t%s\n", s.Company, s.Name, shortLine(s.Description, 90))
+	for _, s := range page.Skills {
+		fmt.Fprintf(table, "%s\t%s\t%s\n", s.Company, s.Frontmatter.Name, shortLine(s.Frontmatter.Description, 90))
 	}
 	return table.Flush()
 }

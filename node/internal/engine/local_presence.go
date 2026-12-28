@@ -175,8 +175,20 @@ func (e *Engine) localPair(ctx context.Context, fromID, toID string) (from, to *
 	to, err = e.findSession(ctx, toID)
 	return
 }
+
+func validLocalBody(body string) bool {
+	return strings.TrimSpace(body) != "" && len(body) <= 8192 && !strings.ContainsRune(body, 0)
+}
+
+func (s *localSessionState) deliveryState() string {
+	if s.waiting > 0 {
+		return "delivered"
+	}
+	return "queued"
+}
+
 func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error) {
-	if strings.TrimSpace(in.Body) == "" || len(in.Body) > 8192 || strings.ContainsRune(in.Body, 0) || (in.ReplyTo != "" && !localMessageID.MatchString(in.ReplyTo)) {
+	if !validLocalBody(in.Body) || (in.ReplyTo != "" && !localMessageID.MatchString(in.ReplyTo)) {
 		return LocalSent{}, ErrSessionInput
 	}
 	if in.Steer != nil && in.Steer.Mode != "queue" && in.Steer.Mode != "interrupt" {
@@ -186,13 +198,13 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 		return LocalSent{}, ErrLocalSecret
 	}
 	from, to, err := e.localPair(ctx, in.From, in.To)
-	heir := false
-	if errors.Is(err, ErrSessionNotFound) && from != nil {
+	heir := errors.Is(err, ErrSessionNotFound) && from != nil
+	if heir {
 		// The addressed session ended: its heir in the same project, never
 		// a session of another project (local_heir.go).
-		to, err = e.localHeir(in.To, from)
-		heir = to != nil
-		if ended, known := e.endedLocal(in.To); errors.Is(err, ErrSessionNotFound) && known {
+		var ended endedLocalSession
+		to, ended, err = e.localHeir(in.To, from)
+		if err == nil && to == nil {
 			// No heir: open one in that project, visible (launchAgent).
 			return e.openForEnded(ctx, from, in, ended)
 		}
@@ -222,11 +234,7 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	if to.in.Origin == from.in.ID {
 		e.resumeTasksLocked(to.in.ID)
 	}
-	state := "queued"
-	if to.waiting > 0 {
-		state = "delivered"
-	}
-	sent := LocalSent{ID: id, State: state}
+	sent := LocalSent{ID: id, State: to.deliveryState()}
 	if heir {
 		sent.To, sent.Project = to.in.ID, to.project
 	}
@@ -237,92 +245,94 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 	if err != nil {
 		return LocalInboxPage{}, err
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	timedOut := wait == 0
-	var after uint64
+	var timeout <-chan time.Time
+	if wait != 0 {
+		timeout = time.After(wait)
+	}
+	e.sessions.mu.Lock()
+	defer e.sessions.mu.Unlock()
 	registered := false
-	defer func() {
-		if registered {
-			e.sessions.mu.Lock()
-			s.waiting--
-			e.sessions.waiting--
-			e.sessions.mu.Unlock()
+	for e.sessions.all[id] == s {
+		seq, ok := s.parseCursor(cursor)
+		if !ok {
+			return LocalInboxPage{}, ErrSessionInput
 		}
-	}()
-	for {
-		e.sessions.mu.Lock()
-		if e.sessions.all[id] != s {
-			e.sessions.mu.Unlock()
-			return LocalInboxPage{}, ErrSessionNotFound
-		}
-		if cursor != "" {
-			var ok bool
-			after, ok = s.parseCursor(cursor)
-			if !ok {
-				e.sessions.mu.Unlock()
-				return LocalInboxPage{}, ErrSessionInput
-			}
-		}
-		seq := max(after, s.acked)
-		first := 0
-		for first < len(s.inbox) && s.inbox[first].seq <= seq {
-			first++
-		}
-		if first < len(s.inbox) || timedOut {
-			items := make([]LocalInboxItem, min(len(s.inbox)-first, localPageSize))
-			copy(items, s.inbox[first:])
-			for i := range items {
-				if items[i].Task != nil {
-					items[i].Label = taskLabel(items[i])
-				} else if items[i].Result != nil {
-					items[i].Label = resultLabel(items[i])
-				} else if items[i].Control == nil && items[i].FromHarness != ownerHarness && items[i].workerSeq == 0 {
-					items[i].Label = localLabel(items[i])
-				}
-			}
-			if len(items) > 0 {
-				seq = items[len(items)-1].seq
-			}
-			if seq > s.issued {
-				if s.cursorKey == "" {
-					s.cursorKey = rand.Text()
-				}
-				if err := e.saveLocalInbox(s, s.inbox, seq, s.acked); err != nil {
-					e.sessions.mu.Unlock()
-					return LocalInboxPage{}, err
-				}
-				s.issued = seq
-			}
-			page := LocalInboxPage{Items: items}
-			if s.cursorKey != "" {
-				page.Cursor = s.cursorKey + "." + strconv.FormatUint(seq, 10)
-			}
-			e.sessions.mu.Unlock()
-			return page, nil
+		seq = max(seq, s.acked)
+		first := s.firstAfter(seq)
+		if first < len(s.inbox) || timeout == nil {
+			return e.inboxPageLocked(s, first, seq)
 		}
 		if !registered {
 			if s.waiting >= 4 || e.sessions.waiting >= 256 {
-				e.sessions.mu.Unlock()
 				return LocalInboxPage{}, ErrSessionCapacity
 			}
 			e.sessions.waiting++
 			s.waiting++
 			registered = true
+			defer func() {
+				s.waiting--
+				e.sessions.waiting--
+			}()
 		}
 		changed := s.changed
 		e.sessions.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			return LocalInboxPage{}, ctx.Err()
-		case <-timer.C:
-			timedOut = true
+			err = ctx.Err()
+		case <-timeout:
+			timeout = nil
 		case <-changed:
 		}
+		e.sessions.mu.Lock()
+		if err != nil {
+			return LocalInboxPage{}, err
+		}
 	}
+	return LocalInboxPage{}, ErrSessionNotFound
+}
+
+func (s *localSessionState) firstAfter(seq uint64) int {
+	n := 0
+	for n < len(s.inbox) && s.inbox[n].seq <= seq {
+		n++
+	}
+	return n
+}
+
+func (e *Engine) inboxPageLocked(s *localSessionState, first int, seq uint64) (LocalInboxPage, error) {
+	end := min(first+localPageSize, len(s.inbox))
+	items := append([]LocalInboxItem{}, s.inbox[first:end]...)
+	for i, item := range items {
+		switch {
+		case item.Task != nil:
+			items[i].Label = taskLabel(item)
+		case item.Result != nil:
+			items[i].Label = resultLabel(item)
+		case item.Control == nil && item.FromHarness != ownerHarness && item.workerSeq == 0:
+			items[i].Label = localLabel(item)
+		}
+		seq = item.seq
+	}
+	if seq > s.issued {
+		if s.cursorKey == "" {
+			s.cursorKey = rand.Text()
+		}
+		if err := e.saveLocalInbox(s, s.inbox, seq, s.acked); err != nil {
+			return LocalInboxPage{}, err
+		}
+		s.issued = seq
+	}
+	page := LocalInboxPage{Items: items}
+	if s.cursorKey != "" {
+		page.Cursor = s.cursorKey + "." + strconv.FormatUint(seq, 10)
+	}
+	return page, nil
 }
 
 func (s *localSessionState) parseCursor(cursor string) (uint64, bool) {
+	if cursor == "" {
+		return 0, true
+	}
 	prefix, raw, ok := strings.Cut(cursor, ".")
 	seq, err := strconv.ParseUint(raw, 10, 64)
 	return seq, ok && err == nil && prefix != "" && prefix == s.cursorKey && seq <= s.issued
@@ -338,9 +348,6 @@ func (e *Engine) AckLocal(ctx context.Context, id, cursor string) error {
 	if e.sessions.all[id] != s {
 		return ErrSessionNotFound
 	}
-	if cursor == "" {
-		return nil
-	}
 	seq, ok := s.parseCursor(cursor)
 	if !ok {
 		return ErrSessionInput
@@ -348,10 +355,7 @@ func (e *Engine) AckLocal(ctx context.Context, id, cursor string) error {
 	if seq <= s.acked {
 		return nil
 	}
-	n := 0
-	for n < len(s.inbox) && s.inbox[n].seq <= seq {
-		n++
-	}
+	n := s.firstAfter(seq)
 	if err := e.saveLocalInbox(s, s.inbox[n:], s.issued, seq); err != nil {
 		return err
 	}
@@ -452,7 +456,7 @@ type transcriptResult struct {
 }
 
 func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest) (LocalTranscriptResult, error) {
-	if in.MaxChars < 1 || in.MaxChars > 24000 {
+	if in.MaxChars < 1 || in.MaxChars > maxTurnRunes {
 		return LocalTranscriptResult{}, ErrSessionInput
 	}
 	from, to, err := e.localPair(ctx, in.From, in.To)
@@ -486,11 +490,9 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 		e.sessions.mu.Unlock()
 		return <-req.result
 	}
-	timer := time.NewTimer(time.Until(req.deadline))
-	defer timer.Stop()
 	var result transcriptResult
 	select {
-	case <-timer.C:
+	case <-time.After(time.Until(req.deadline)):
 		result = giveUp(ErrTargetBusy)
 	case <-ctx.Done():
 		result = giveUp(ctx.Err())

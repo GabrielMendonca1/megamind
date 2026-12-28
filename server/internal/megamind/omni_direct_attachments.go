@@ -21,8 +21,7 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 	if user.GetString("role") == "readonly" {
 		return omniError(e, "forbidden")
 	}
-	bucket := e.App.Store().GetOrSet("omni.direct.upload_rate", func() any { return &omniRateBucket{} }).(*omniRateBucket)
-	if !bucket.rate(e, []string{user.Id}, []int{omniChatPostsPerMin}) {
+	if !omniUploadAllowed(e, "omni.direct.upload_rate", user.Id) {
 		return omniError(e, "rate_limited")
 	}
 	if !omniChatIsMultipart(e) {
@@ -33,11 +32,7 @@ func omniAttachmentSendRoute(e *core.RequestEvent) error {
 		}
 		return boardSendRoute(e, user, device, raw, nil)
 	}
-	defer func() {
-		if e.Request.MultipartForm != nil {
-			_ = e.Request.MultipartForm.RemoveAll()
-		}
-	}()
+	defer omniRemoveUploads(e)
 	if err := e.Request.ParseMultipartForm(omniChatUploadMemory); err != nil {
 		return omniError(e, "invalid_request")
 	}
@@ -96,10 +91,10 @@ func omniStoreDirectAttachments(r *core.Record, attachments []*omniChatAttachmen
 }
 
 func omniDirectAttachmentItems(item map[string]any, r *core.Record) map[string]any {
-	if attachments := omniChatAttachmentItems(r); len(attachments) != 0 {
-		item["attachments"] = attachments
+	if attachments := omniChatStoredAttachments(r); len(attachments) != 0 {
+		item["attachments"] = attachments.items()
 		item["expires_at"] = omniStamp(r.GetDateTime("expires_at").Time())
-		item["body_placeholder"] = omniChatBodyIsPlaceholder(r)
+		item["body_placeholder"] = attachments.placeholder(r)
 	}
 	return item
 }
@@ -122,10 +117,7 @@ func omniDirectAttachmentRoute(kind string) func(*core.RequestEvent) error {
 			}
 			return omniServeAttachment(e, r)
 		}
-		if err == nil && r.GetString("kind") != kind {
-			err = errItemNotFound
-		}
-		if err != nil || r.GetString("place") != "" {
+		if err != nil || r.GetString("kind") != kind || r.GetString("place") != "" {
 			return omniError(e, "not_found")
 		}
 		if user.Id != r.GetString("from_person") && user.Id != r.GetString("to_person") {

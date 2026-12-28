@@ -2,6 +2,7 @@ package engine
 
 import (
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -21,11 +22,7 @@ func longFolderPath(path string) (string, error) {
 			return "", err
 		}
 		if n < uint32(len(buffer)) {
-			long := syscall.UTF16ToString(buffer[:n])
-			if len(long) >= len(extended) && long[:len(extended)] == extended {
-				long = long[len(extended):]
-			}
-			return long, nil
+			return strings.TrimPrefix(syscall.UTF16ToString(buffer[:n]), extended), nil
 		}
 		buffer = make([]uint16, n+1)
 	}

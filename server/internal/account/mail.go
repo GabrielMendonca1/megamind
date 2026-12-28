@@ -116,11 +116,14 @@ func loadSMTP() (smtpMailer, error) {
 		if m.password != "" {
 			return m, errors.New("set only SMTP_PASSWORD_FILE or SMTP_PASSWORD")
 		}
-		password, err := readSecretFile(path)
+		var err error
+		m.password, err = readSecretFile(path)
 		if err != nil {
 			return m, err
 		}
-		m.password = password
+	}
+	if m.from == "" {
+		return m, errors.New("SMTP_HOST needs SMTP_FROM")
 	}
 	return m, nil
 }

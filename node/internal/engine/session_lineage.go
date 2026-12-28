@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -103,13 +103,6 @@ func (e *Engine) launchedLocked(command string) *launched {
 	return l
 }
 
-func (e *Engine) childIdleClose() time.Duration {
-	if e.opt.ChildIdleClose == 0 {
-		return DefaultChildIdleClose
-	}
-	return e.opt.ChildIdleClose
-}
-
 // ParseChildIdleClose reads MEGAMIND_CHILD_IDLE_CLOSE: a Go duration
 // ("30m"), a number of minutes, or off/0 (never close on idle).
 func ParseChildIdleClose(v string) (time.Duration, bool) {
@@ -142,33 +135,18 @@ func (s *localSessionState) shellChild() bool {
 	return s.opener.agent && !s.isChild() && s.terminal == "" && !s.background
 }
 
-func (s *localSessionState) openedBy() string {
-	switch {
-	case s.in.Origin != "" || s.shellChild():
-		return "session"
-	case s.in.Command != "":
-		return "hub"
-	}
-	return "person"
-}
-
-// activity is working, idle or done (a task session that worked and stopped).
-func (s *localSessionState) activity() string {
-	switch {
-	case s.busy:
-		return "working"
-	case (s.isChild() || s.shellChild()) && s.everBusy:
-		return "done"
-	}
-	return "idle"
-}
-
 // viewLocked is the session as mm lists it. Store lock held.
 func (e *Engine) viewLocked(s *localSessionState) LocalSession {
 	v := LocalSession{ID: s.in.ID, Harness: s.in.Harness, Label: s.label, Cwd: s.in.Cwd, Project: s.project, Branch: s.branch,
 		Busy: s.busy, State: "idle", Note: s.note, LastSeen: s.lastSeen.UTC(),
-		Origin: s.originSession(), Command: s.in.Command, OpenedBy: s.openedBy(), Visibility: VisibilityOther, Terminal: s.terminal,
-		Activity: s.activity(), Kept: s.kept}
+		Origin: s.originSession(), Command: s.in.Command, OpenedBy: "person", Visibility: VisibilityOther, Terminal: s.terminal,
+		Activity: "idle", Kept: s.kept}
+	switch {
+	case s.in.Origin != "" || s.shellChild():
+		v.OpenedBy = "session"
+	case s.in.Command != "":
+		v.OpenedBy = "hub"
+	}
 	switch {
 	case s.terminal != "":
 		v.Visibility = VisibilityDesk
@@ -176,8 +154,13 @@ func (e *Engine) viewLocked(s *localSessionState) LocalSession {
 		v.Visibility = VisibilityBackground
 	}
 	if s.busy {
-		v.State = "busy"
-	} else if !s.idleSince.IsZero() {
+		v.State, v.Activity = "busy", "working"
+		return v
+	}
+	if v.OpenedBy != "person" && s.everBusy {
+		v.Activity = "done" // a task session that worked and stopped
+	}
+	if !s.idleSince.IsZero() {
 		idle := s.idleSince.UTC()
 		v.IdleSince = &idle
 		if at, ok := e.autoCloseAt(s); ok {
@@ -198,7 +181,7 @@ func (s *localSessionState) originSession() string {
 
 // autoCloseAt is when mm closes s on its own, if ever. Store lock held.
 func (e *Engine) autoCloseAt(s *localSessionState) (at time.Time, ok bool) {
-	idle := e.childIdleClose()
+	idle := cmp.Or(e.opt.ChildIdleClose, DefaultChildIdleClose)
 	switch {
 	case s.busy || s.kept || s.closing || s.idleSince.IsZero():
 	case s.shellChild():
@@ -290,7 +273,7 @@ func (e *Engine) takeLaunchedLocked(s *localSessionState) {
 // held.
 func (e *Engine) takeTaskLocked(s *localSessionState, t *pendingTask) {
 	// The title the opener gave names the child unless its Agent named it.
-	if t.title != "" && plainSessionField(t.title, 80) && !localSecret(t.title) && s.label == defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd) {
+	if showable(t.title, 80) != "" && s.label == defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd) {
 		s.label = t.title
 	}
 	if t.text == "" {
@@ -336,7 +319,7 @@ func (e *Engine) launchTaskLabel(l Launch) string {
 	item := LocalInboxItem{ID: l.Task, From: l.OriginSession, Task: &LocalTask{Company: l.Company}}
 	e.sessions.mu.Lock()
 	if origin := e.sessions.all[l.OriginSession]; origin != nil {
-		item.FromLabel, item.FromHarness = origin.in.Label, origin.in.Harness
+		item = origin.signed(item)
 	}
 	e.sessions.mu.Unlock()
 	return taskLabel(item)
@@ -358,22 +341,9 @@ func (e *Engine) launchAgent(ctx context.Context, l Launch) (string, error) {
 }
 
 func (e *Engine) launch(ctx context.Context, l Launch) (string, error) {
-	if e.opt.Desk != nil && l.Harness() == "pi" && !e.personaRoot() {
-		parent := ""
-		if l.OriginSession != "" {
-			parent = e.sessionTerminal(ctx, l.OriginSession)
-		}
-		var labels map[string]string
-		if parent == "" {
-			// No parent terminal: a Desktop space linked to the folder or
-			// project, else the Background group.
-			if space, ok := e.offerSessionOpen(ctx, l); ok {
-				labels = map[string]string{"herdr.space": space, deskLabelSpace: space}
-			} else {
-				labels = map[string]string{deskLabelBackground: "1"}
-			}
-		}
-		address, err := e.startInDesk(ctx, l, parent, labels)
+	// mm only launches Pi.
+	if e.opt.Desk != nil && !e.personaRoot() {
+		address, err := e.startInDesk(ctx, l)
 		if err == nil {
 			return "herdr-core:" + address, nil
 		}
@@ -391,9 +361,6 @@ func (e *Engine) launch(ctx context.Context, l Launch) (string, error) {
 	return e.opt.Launcher.Start(l)
 }
 
-// Harness is the Agent a launch runs; mm only launches Pi.
-func (l Launch) Harness() string { return "pi" }
-
 // personaRoot reports a MEGAMIND_HOME whose Agent home is not this user's:
 // its Agents stay headless, out of the person's Desk.
 func (e *Engine) personaRoot() bool {
@@ -408,27 +375,32 @@ func (e *Engine) personaRoot() bool {
 	return err != nil || !samePath(own, agentHome)
 }
 
-func (e *Engine) startInDesk(ctx context.Context, l Launch, parent string, extra map[string]string) (string, error) {
+func (e *Engine) startInDesk(ctx context.Context, l Launch) (string, error) {
+	labels := map[string]string{deskLabelCommand: l.CommandID}
+	parent := ""
+	if l.OriginSession != "" {
+		labels[deskLabelOrigin] = l.OriginSession
+		parent = e.sessionTerminal(ctx, l.OriginSession)
+	}
+	if parent == "" {
+		// No parent terminal: a Desktop space linked to the folder or
+		// project, else the Background group.
+		if space, ok := e.offerSessionOpen(ctx, l); ok {
+			labels["herdr.space"], labels[deskLabelSpace] = space, space
+		} else {
+			labels[deskLabelBackground] = "1"
+		}
+	}
 	if !validCommandID(l.CommandID) {
 		return "", errors.New("invalid command id")
 	}
-	exe := "pi"
-	if custom := os.Getenv("MEGAMIND_AGENT_COMMAND"); custom != "" {
-		exe = custom
-	}
+	exe := cmp.Or(os.Getenv("MEGAMIND_AGENT_COMMAND"), "pi")
 	if path, err := exec.LookPath(exe); err == nil {
 		exe = path
 	}
 	env := l.env()
 	if home := os.Getenv("MEGAMIND_HOME"); home != "" {
 		env["MEGAMIND_HOME"] = home
-	}
-	labels := map[string]string{deskLabelCommand: l.CommandID}
-	if l.OriginSession != "" {
-		labels[deskLabelOrigin] = l.OriginSession
-	}
-	for k, v := range extra {
-		labels[k] = v
 	}
 	argv := []string{exe}
 	if runtime.GOOS == "windows" && strings.HasSuffix(strings.ToLower(exe), ".cmd") {
@@ -486,10 +458,7 @@ func (e *Engine) offerSessionOpen(ctx context.Context, l Launch) (string, bool) 
 		return "", false
 	}
 	space, found := strings.CutPrefix(res.Terminal, "herdr-space:")
-	if !found || space == "" || len(space) > 128 || !plainSessionField(space, 128) {
-		return "", false
-	}
-	return space, true
+	return space, found && space != "" && len(space) <= 128 && plainSessionField(space, 128)
 }
 
 // sessionTerminal is the Desk terminal of a session, found now if needed.
@@ -582,13 +551,13 @@ func (e *Engine) resolveTerminals(ctx context.Context, now bool) {
 		return
 	}
 	byPID := map[int]string{}
-	byAddress := map[string]DeskTerminal{}
+	kept := map[string]bool{}
 	byCommand := map[string]string{}
 	for _, t := range list {
 		if t.State != "live" || !deskAddress.MatchString(t.Address) {
 			continue
 		}
-		byAddress[t.Address] = t
+		kept[t.Address] = deskKept(t)
 		if t.PID > 0 {
 			byPID[t.PID] = t.Address
 		}
@@ -602,10 +571,7 @@ func (e *Engine) resolveTerminals(ctx context.Context, now bool) {
 		}
 	}
 	for _, s := range todo {
-		address := ""
-		if s.in.Command != "" {
-			address = byCommand[s.in.Command]
-		}
+		address := byCommand[s.in.Command]
 		if address == "" {
 			address = e.terminalOfProcess(ctx, s.in.PID, byPID, e.otherAgents(s))
 		}
@@ -615,7 +581,7 @@ func (e *Engine) resolveTerminals(ctx context.Context, now bool) {
 		e.sessions.mu.Lock()
 		if e.sessions.all[s.in.ID] == s && s.terminal == "" {
 			s.terminal = address
-			s.kept = deskKept(byAddress[address])
+			s.kept = kept[address]
 		}
 		e.sessions.mu.Unlock()
 	}
@@ -656,7 +622,10 @@ func (e *Engine) refreshKept(ctx context.Context) {
 	children := false
 	e.sessions.mu.Lock()
 	for _, s := range e.sessions.all {
-		children = children || s.terminal != "" && s.isChild()
+		if s.terminal != "" && s.isChild() {
+			children = true
+			break
+		}
 	}
 	e.sessions.mu.Unlock()
 	if !children {
@@ -666,13 +635,15 @@ func (e *Engine) refreshKept(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	kept := make(map[string]bool, len(list))
+	for _, t := range list {
+		kept[t.Address] = deskKept(t)
+	}
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	for _, t := range list {
-		for _, s := range e.sessions.all {
-			if s.terminal != "" && s.terminal == t.Address {
-				s.kept = deskKept(t)
-			}
+	for _, s := range e.sessions.all {
+		if keep, ok := kept[s.terminal]; ok && s.terminal != "" {
+			s.kept = keep
 		}
 	}
 }
@@ -682,7 +653,10 @@ func (e *Engine) sweepChildren(ctx context.Context) {
 	now := e.opt.Now()
 	reasons := map[*localSessionState]string{}
 	e.sessions.mu.Lock()
-	for _, s := range e.readyLocked() {
+	for _, s := range e.sessions.all {
+		if !s.isReady() {
+			continue
+		}
 		if s.in.Origin != "" && e.sessions.all[s.in.Origin] == nil && now.Sub(s.opening) > 5*time.Second {
 			s.orphan = true
 		}
@@ -864,32 +838,23 @@ func (e *Engine) LocalSessionListFor(ctx context.Context, viewer string) (LocalS
 }
 
 func (e *Engine) localSessionList(viewer *localSessionState) LocalSessionList {
-	out := LocalSessionList{Items: e.localSessionsFor(viewer)}
 	e.sessions.mu.Lock()
-	out.Closed = append([]ClosedSession{}, e.sessions.closed...)
+	out := LocalSessionList{Items: e.localSessionsFor(viewer), Closed: append([]ClosedSession{}, e.sessions.closed...)}
 	e.sessions.mu.Unlock()
+	out.Items = sortChildrenAfterParents(out.Items)
 	return out
 }
 
-// sortChildrenAfterParents orders sessions as a tree: each child right after
-// its origin (stable by id otherwise).
+// sortChildrenAfterParents takes the id-ordered list from readyLocked and
+// orders it as a tree, each child right after its origin.
 func sortChildrenAfterParents(list []LocalSession) []LocalSession {
-	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
-	present := map[string]bool{}
-	for _, s := range list {
-		present[s.ID] = true
-	}
-	children := map[string][]LocalSession{}
-	var roots []LocalSession
-	for _, s := range list {
-		if s.Origin != "" && present[s.Origin] && s.Origin != s.ID {
-			children[s.Origin] = append(children[s.Origin], s)
-		} else {
-			roots = append(roots, s)
-		}
+	children := make(map[string][]int)
+	seen := make(map[string]bool, len(list))
+	for i, s := range list {
+		seen[s.ID] = false
+		children[s.Origin] = append(children[s.Origin], i)
 	}
 	out := make([]LocalSession, 0, len(list))
-	seen := map[string]bool{}
 	var walk func(LocalSession, int)
 	walk = func(s LocalSession, depth int) {
 		if seen[s.ID] {
@@ -898,12 +863,14 @@ func sortChildrenAfterParents(list []LocalSession) []LocalSession {
 		seen[s.ID] = true
 		s.Depth = depth
 		out = append(out, s)
-		for _, c := range children[s.ID] {
-			walk(c, depth+1)
+		for _, i := range children[s.ID] {
+			walk(list[i], depth+1)
 		}
 	}
-	for _, r := range roots {
-		walk(r, 0)
+	for _, s := range list {
+		if _, present := seen[s.Origin]; !present || s.Origin == s.ID {
+			walk(s, 0)
+		}
 	}
 	for _, s := range list { // cycles
 		walk(s, 0)

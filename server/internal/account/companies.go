@@ -49,7 +49,11 @@ var slugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
 func slugOK(v string) bool {
 	return slugPattern.MatchString(v) && !strings.Contains(reservedSlugs, " "+v+" ")
 }
-func roleOK(r string) bool { return r == "owner" || r == "creator" }
+func requireRole(r string) {
+	if r != "owner" && r != "creator" {
+		fail(400, "invalid_role", "Use owner or creator")
+	}
+}
 func role(q queryer, slug, id string) (role string) {
 	scan(q.QueryRow(`SELECT role FROM memberships WHERE company=? AND account=? AND state='active'`, slug, id), &role)
 	return
@@ -77,9 +81,7 @@ func (s *Server) companyRoutes(m *http.ServeMux) {
 		p := s.bearer(r)
 		var input struct{ Role string }
 		decode(r, &input)
-		if !roleOK(input.Role) {
-			fail(400, "invalid_role", "Use owner or creator")
-		}
+		requireRole(input.Role)
 		s.changeMember(r.PathValue("slug"), p.ID, r.PathValue("account"), input.Role)
 		w.WriteHeader(204)
 	})
@@ -259,9 +261,7 @@ func (s *Server) makeInvite(slug, actor, email, r string) newInvite {
 			fail(400, "invalid_email", "Enter a valid email address")
 		}
 	}
-	if !roleOK(r) {
-		fail(400, "invalid_role", "Use owner or creator")
-	}
+	requireRole(r)
 	var result newInvite
 	s.write(func(tx *sql.Tx) {
 		requireMember(tx, slug, actor, true)

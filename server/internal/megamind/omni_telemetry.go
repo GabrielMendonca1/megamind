@@ -71,16 +71,14 @@ func omniTelemetryProps(in map[string]any) map[string]any {
 		}
 	}
 	sort.Strings(keys)
-	if len(keys) > omniTelemetryMaxProps {
-		keys = keys[:omniTelemetryMaxProps]
-	}
+	keys = keys[:min(len(keys), omniTelemetryMaxProps)]
 	out := make(map[string]any, len(keys))
 	for _, k := range keys {
-		if s, ok := in[k].(string); ok {
-			out[omniTelemetryTruncate(k)] = omniTelemetryTruncate(s)
-		} else {
-			out[omniTelemetryTruncate(k)] = in[k]
+		v := in[k]
+		if s, ok := v.(string); ok {
+			v = omniTelemetryTruncate(s)
 		}
+		out[omniTelemetryTruncate(k)] = v
 	}
 	return out
 }
@@ -99,8 +97,7 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, omniTelemetryBodyLimit)
 	raw, err := io.ReadAll(e.Request.Body)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			return e.JSON(http.StatusRequestEntityTooLarge, map[string]string{"error": "too_large"})
 		}
 		return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid"})
@@ -115,7 +112,6 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 		return e.JSON(http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
 	}
 	common := body.Common
-	dropped := 0
 	type pending struct {
 		record  *core.Record
 		eventID string
@@ -124,12 +120,10 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 	for _, event := range body.Events {
 		ts, err := time.Parse(time.RFC3339, event.TS)
 		if !omniTelemetryNames[event.Name] || err != nil || ts.IsZero() || len(event.EventID) > omniTelemetryMaxID {
-			dropped++
 			continue
 		}
 		props := omniTelemetryProps(event.Props)
 		if enc, err := json.Marshal(props); err != nil || len(enc) > omniTelemetryMaxProp {
-			dropped++
 			continue
 		}
 		record := core.NewRecord(collection)
@@ -139,7 +133,7 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 		}
 		record.Set("name", event.Name)
 		record.Set("event_id", event.EventID)
-		record.Set("ts", ts.UTC().Format("2006-01-02 15:04:05.000Z"))
+		record.Set("ts", omniDate(ts))
 		record.Set("props", props)
 		record.Set("app_version", omniTelemetryTruncate(common.AppVersion))
 		record.Set("platform", omniTelemetryTruncate(common.Platform))
@@ -150,12 +144,10 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 		record.Set("session_id", omniTelemetryTruncate(common.SessionID))
 		batch = append(batch, pending{record, event.EventID})
 	}
-	accepted := 0
 	err = e.App.RunInTransaction(func(tx core.App) error {
 		if f := checkDeviceWrite(tx, user, device); f != nil {
 			return f
 		}
-		accepted = 0
 		for _, p := range batch {
 			if p.eventID != "" {
 				var n int
@@ -164,14 +156,12 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 					return err
 				}
 				if n > 0 {
-					accepted++
-					continue
+					continue // duplicates are already stored; they count as accepted
 				}
 			}
 			if err := tx.Save(p.record); err != nil {
 				return err
 			}
-			accepted++
 		}
 		return nil
 	})
@@ -182,7 +172,7 @@ func (t *omniTelemetry) ingest(e *core.RequestEvent) error {
 		e.App.Logger().Warn("omni telemetry: batch not stored", "error", err)
 		return e.JSON(http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
 	}
-	return e.JSON(http.StatusAccepted, map[string]int{"accepted": accepted, "dropped": dropped})
+	return e.JSON(http.StatusAccepted, map[string]int{"accepted": len(batch), "dropped": len(body.Events) - len(batch)})
 }
 
 func omniTelemetryCleanup(app core.App) error {

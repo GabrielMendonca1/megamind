@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,7 +73,7 @@ type OnboardConflict struct {
 type savedOnboardPlan struct {
 	plan       OnboardPlan
 	account    string
-	catalog    string
+	catalog    []byte
 	stamps     map[string]diskStamp
 	identities map[string][2]uint64
 }
@@ -94,12 +95,8 @@ func (e *Engine) onboardOwnershipLocked() map[string]onboardOwnership {
 		if p, ok := paths[path]; ok {
 			return p
 		}
-		p, err := canonicalOnboardPath(path)
-		if err != nil {
-			p = path
-		}
-		paths[path] = p
-		return p
+		paths[path] = onboardPathOrOriginal(path)
+		return paths[path]
 	}
 	for account, a := range e.st.Accounts {
 		for slug, p := range a.Prefs {
@@ -117,23 +114,38 @@ func (e *Engine) onboardOwnershipLocked() map[string]onboardOwnership {
 	return out
 }
 
+// The exported fields form the catalog snapshot checked on apply. Project's
+// omitempty hides empty repo_keys, so also record their presence in order.
+type onboardSnapshot struct {
+	Companies   []onboardCompanyInput
+	Owned       map[string]onboardOwnership
+	ScanRoots   []string
+	HasRepoKeys []bool
+
+	account     string
+	unavailable []string
+	catalog     []byte
+}
+
 // Read all catalogs even for a filtered plan: a different company's catalog
 // can disqualify a name match or turn a remote match into a conflict.
-// The companies of a server that does not answer are left out while another
-// server's are read; they are the last result but one.
-func (e *Engine) onboardInputs(ctx context.Context, dry bool) (string, []onboardCompanyInput, map[string]onboardOwnership, string, []string, error) {
+// Omit a server that does not answer only while another one does.
+func (e *Engine) onboardInputs(ctx context.Context, slug string, dry bool) (*onboardSnapshot, error) {
+	views := e.Companies()
+	if slug != "" && !slices.ContainsFunc(views, func(v CompanyView) bool { return v.Slug == slug }) {
+		return nil, ErrOnboardNotFound
+	}
 	e.mu.Lock()
-	account := e.st.Active
-	scanRoots := slices.Clone(e.st.ScanRoots)
-	owned := e.onboardOwnershipLocked()
+	s := &onboardSnapshot{account: e.st.Active, ScanRoots: slices.Clone(e.st.ScanRoots), Owned: e.onboardOwnershipLocked()}
 	e.mu.Unlock()
-	companies := []onboardCompanyInput{}
-	answered, unavailable := map[string]bool{}, []CompanyView{}
+	answered := map[string]bool{}
+	var unavailable []CompanyView
 	var failure error
-	for _, v := range e.Companies() {
+	for _, v := range views {
 		catalog, err := e.projects(ctx, v.Slug, !dry)
 		if err != nil {
-			unavailable, failure = append(unavailable, v), fmt.Errorf("%s catalog: %w", v.Slug, err)
+			unavailable = append(unavailable, v)
+			failure = fmt.Errorf("%s catalog: %w", v.Slug, err)
 			continue
 		}
 		answered[v.Origin] = true
@@ -141,25 +153,25 @@ func (e *Engine) onboardInputs(ctx context.Context, dry bool) (string, []onboard
 		// Stream state and sync diagnostics are not catalog changes.
 		v.Stream = ""
 		v.SyncError = ""
-		companies = append(companies, onboardCompanyInput{v, catalog})
+		s.Companies = append(s.Companies, onboardCompanyInput{v, catalog})
 	}
-	var left []string
 	for _, v := range unavailable {
 		if len(answered) == 0 || answered[v.Origin] {
-			return "", nil, nil, "", nil, failure
+			return nil, failure
 		}
-		left = append(left, v.Slug)
+		s.unavailable = append(s.unavailable, v.Slug)
 	}
-	// Preserve the distinction between an absent repo_keys and an explicit
-	// empty list, even though Project's view uses omitempty.
-	keys := make([][][]string, len(companies))
-	for i, c := range companies {
+	if dry {
+		return s, nil // No apply, so no catalog comparison.
+	}
+	for _, c := range s.Companies {
 		for _, p := range c.Catalog {
-			keys[i] = append(keys[i], p.RepoKeys)
+			s.HasRepoKeys = append(s.HasRepoKeys, p.RepoKeys != nil)
 		}
 	}
-	raw, err := json.Marshal([]any{companies, owned, keys, scanRoots})
-	return account, companies, owned, string(raw), left, err
+	var err error
+	s.catalog, err = json.Marshal(s)
+	return s, err
 }
 
 func (e *Engine) onboardFS() OnboardFS {
@@ -183,14 +195,11 @@ func (e *Engine) OnboardDryRun(ctx context.Context, slug string) (OnboardPlan, e
 
 func (e *Engine) onboardPlanLocked(ctx context.Context, slug string, dry bool) (OnboardPlan, error) {
 	p := OnboardPlan{GeneratedAt: e.opt.Now().UTC(), Companies: []OnboardCompany{}}
-	if slug != "" && !slices.ContainsFunc(e.Companies(), func(v CompanyView) bool { return v.Slug == slug }) {
-		return p, ErrOnboardNotFound
-	}
-	account, companies, owned, catalog, unavailable, err := e.onboardInputs(ctx, dry)
+	s, err := e.onboardInputs(ctx, slug, dry)
 	if err != nil {
 		return p, err
 	}
-	p.Unavailable = unavailable
+	p.Unavailable = s.unavailable
 	home := e.opt.OnboardHome
 	if home == "" {
 		home, err = os.UserHomeDir()
@@ -209,33 +218,28 @@ func (e *Engine) onboardPlanLocked(ctx context.Context, slug string, dry bool) (
 			*target = append(*target, f)
 		}
 	}
-	for _, f := range e.OnboardScanRoots() {
+	for _, f := range s.ScanRoots {
 		addRoot(&roots, f)
 	}
-	for i := range companies {
-		c := &companies[i]
-		c.View.BaseFolder = owned[c.View.Slug].Base
+	for _, c := range s.Companies {
 		for _, f := range c.View.Projects {
 			addRoot(&mapped, f)
 		}
 		for _, f := range c.View.ScanRoots {
 			addRoot(&roots, f)
 		}
-		for i, p := range c.Catalog {
-			c.Catalog[i].Folder = owned[c.View.Slug].Projects[p.ID]
-		}
 	}
 	slices.Sort(mapped)
 	slices.Sort(roots)
 	roots = slices.Compact(roots)
 	repos := map[string]localRepo{}
-	if len(companies) > 0 {
+	if len(s.Companies) > 0 {
 		repos, p.Partial = scanOnboard(ctx, fsys, e.opt.Now, home, mapped, roots)
 	}
 	if err := ctx.Err(); err != nil {
 		return p, err
 	}
-	p.Companies = matchOnboard(companies, owned, home, roots, fsys, repos, slug)
+	p.Companies = s.matchOnboard(home, roots, fsys, repos, slug)
 	p.ID = randomHex(16)
 	if dry {
 		return p, nil
@@ -246,11 +250,10 @@ func (e *Engine) onboardPlanLocked(ctx context.Context, slug string, dry bool) (
 		if path == "" {
 			return
 		}
-		if r, ok := repos[path]; ok {
+		if r, ok := repos[onboardPathKey(path)]; ok && r.folder == path {
 			stamps[path] = r.stamp
 		} else {
-			r, _ := readOnboardPath(fsys, path)
-			stamps[path] = r.stamp
+			stamps[path], _, _ = readOnboardPath(fsys, path)
 		}
 	}
 	for _, c := range p.Companies {
@@ -267,7 +270,6 @@ func (e *Engine) onboardPlanLocked(ctx context.Context, slug string, dry bool) (
 			if m.Movable != nil && !*m.Movable {
 				continue
 			}
-			stamp(m.From)
 			stamp(m.To)
 			id, err := onboardIdentity(m.From)
 			info, _ := os.Lstat(m.From)
@@ -295,9 +297,9 @@ func (e *Engine) onboardPlanLocked(ctx context.Context, slug string, dry bool) (
 	if err := json.Unmarshal(data, &approved); err != nil {
 		return p, err
 	}
-	e.onboard[p.ID] = &savedOnboardPlan{plan: approved, account: account, catalog: catalog, stamps: stamps, identities: identities}
+	e.onboard[p.ID] = &savedOnboardPlan{plan: approved, account: s.account, catalog: s.catalog, stamps: stamps, identities: identities}
 	if !approved.Partial {
-		e.rememberOnboardMissing(account, approved.Companies)
+		e.rememberOnboardMissing(s.account, approved.Companies)
 	}
 	return p, nil
 }
@@ -311,8 +313,10 @@ func projectKeys(p ProjectView) []string {
 	for _, key := range raw {
 		if p.RepoKeys == nil {
 			key = normalizeRepoKey(key)
+		} else if len(key) > 200 || !onboardRepoKey.MatchString(key) {
+			continue
 		}
-		if len(key) <= 200 && onboardRepoKey.MatchString(key) && !slices.Contains(out, key) {
+		if key != "" && !slices.Contains(out, key) {
 			out = append(out, key)
 		}
 	}
@@ -320,175 +324,160 @@ func projectKeys(p ProjectView) []string {
 }
 
 type onboardProject struct {
-	slug string
-	view ProjectView
-	keys []string
+	slug     string
+	view     ProjectView
+	keys     []string
+	hits     []matchCandidate
+	conflict bool
 }
 
 type matchCandidate struct {
-	repo    localRepo
-	key, by string
+	folder, key, by string
+	priority        int
+	head            time.Time
 }
 
-func matchOnboard(input []onboardCompanyInput, owned map[string]onboardOwnership, home string, roots []string, fsys OnboardFS, repos map[string]localRepo, filter string) []OnboardCompany {
-	companies := []OnboardCompany{}
-	byCompany := map[string]int{}
-	var projects []onboardProject
-	byKey, byName := map[string][]int{}, map[string][]int{}
-	for _, in := range input {
+func (a matchCandidate) compare(b matchCandidate) int {
+	return cmp.Or(
+		cmp.Compare(a.priority, b.priority),
+		b.head.Compare(a.head),
+		strings.Compare(a.folder, b.folder),
+	)
+}
+
+// Keep the first matching remote per project, or the first catalog key
+// with that basename when matching by name.
+type projectHits map[*onboardProject]string
+
+func (hits projectHits) add(p *onboardProject, key string) {
+	if hits[p] == "" {
+		hits[p] = key
+	}
+}
+
+func (s *onboardSnapshot) matchOnboard(home string, roots []string, fsys OnboardFS, repos map[string]localRepo, filter string) []OnboardCompany {
+	companies := make([]OnboardCompany, len(s.Companies))
+	byCompany := map[string]*OnboardCompany{}
+	var projects []*onboardProject
+	byKey := map[string][]*onboardProject{}
+	for i, in := range s.Companies {
 		v := in.View
-		base := onboardBase(fsys, home, v)
-		byCompany[v.Slug] = len(companies)
-		companies = append(companies, OnboardCompany{Slug: v.Slug, Name: v.Name, Base: base, Matched: []OnboardMatch{}, Missing: []OnboardMissing{}, Conflicts: []OnboardConflict{}})
-		for _, p := range in.Catalog {
-			i := len(projects)
-			keys := projectKeys(p)
-			projects = append(projects, onboardProject{v.Slug, p, keys})
-			for _, k := range keys {
-				byKey[k] = append(byKey[k], i)
-				name := filepath.Base(k)
-				byName[name] = append(byName[name], i)
+		v.BaseFolder = s.Owned[v.Slug].Base
+		companies[i] = OnboardCompany{
+			Slug: v.Slug, Name: v.Name, Base: onboardBase(fsys, home, v),
+			Matched: []OnboardMatch{}, Missing: []OnboardMissing{}, Conflicts: []OnboardConflict{},
+		}
+		byCompany[v.Slug] = &companies[i]
+		for _, view := range in.Catalog {
+			view.Folder = s.Owned[v.Slug].Projects[view.ID]
+			p := &onboardProject{slug: v.Slug, view: view, keys: projectKeys(view)}
+			projects = append(projects, p)
+			for _, key := range p.keys {
+				byKey[key] = append(byKey[key], p)
 			}
 		}
 	}
-	paths := make([]string, 0, len(repos))
-	for folder := range repos {
-		paths = append(paths, folder)
-	}
-	slices.Sort(paths)
-	candidates := make([][]matchCandidate, len(projects))
-	conflicts := map[int]bool{}
-	register := func(folder string, hits map[int]matchCandidate) {
+	register := func(repo localRepo, hits projectHits, by string) {
+		folder := repo.folder
 		slugs := map[string]bool{}
-		names := []string{}
-		for i := range hits {
-			p := projects[i]
+		for p := range hits {
 			slugs[p.slug] = true
-			names = append(names, p.slug+"/"+p.view.ID)
 		}
 		// A valid existing map stays put even if another catalog now includes it.
 		// Report the conflict, but don't propose an action for that folder.
 		if len(slugs) > 1 {
+			var names []string
+			for p := range hits {
+				names = append(names, p.slug+"/"+p.view.ID)
+			}
 			slices.Sort(names)
 			for slug := range slugs {
-				c := &companies[byCompany[slug]]
+				c := byCompany[slug]
 				c.Conflicts = append(c.Conflicts, OnboardConflict{folder, names})
 			}
 		}
-		for i, hit := range hits {
-			if (len(slugs) > 1 || ownedFolder(owned, projects[i].slug, folder)) && hit.by != "already_mapped" {
-				conflicts[i] = true
+		for p, key := range hits {
+			hit := matchCandidate{folder: folder, key: key, by: by}
+			if by == "remote" && samePath(p.view.Folder, folder) {
+				hit.by = "already_mapped"
+			} else if len(slugs) > 1 || ownedFolder(s.Owned, p.slug, folder) {
+				p.conflict = true
 				continue
 			}
-			candidates[i] = append(candidates[i], hit)
+			if repo.stamp.head != nil {
+				hit.head = repo.stamp.head.ModTime()
+			}
+			p.hits = append(p.hits, hit)
 		}
 	}
 	var nameOnly []string
-	for _, folder := range paths {
-		repo := repos[folder]
-		hits := map[int]matchCandidate{}
+	for pathKey, repo := range repos {
+		hits := projectHits{}
 		for _, key := range repo.keys {
-			for _, i := range byKey[key] {
-				if _, ok := hits[i]; ok {
-					continue
-				}
-				by := "remote"
-				if samePath(projects[i].view.Folder, folder) {
-					by = "already_mapped"
-				}
-				hits[i] = matchCandidate{repo, key, by}
+			for _, p := range byKey[key] {
+				hits.add(p, key)
 			}
 		}
 		if len(hits) == 0 {
-			nameOnly = append(nameOnly, folder)
+			nameOnly = append(nameOnly, pathKey)
 		} else {
-			register(folder, hits)
+			register(repo, hits, "remote")
 		}
 	}
-	needsName := make([]bool, len(projects))
-	for i := range projects {
-		needsName[i] = len(candidates[i]) == 0 && !conflicts[i]
-	}
-	for _, folder := range nameOnly {
-		repo := repos[folder]
-		hits := map[int]matchCandidate{}
-		name := strings.ToLower(filepath.Base(folder))
-		for _, i := range byName[name] {
-			if !needsName[i] {
-				continue
-			}
-			for _, k := range projects[i].keys {
-				if filepath.Base(k) == name {
-					hits[i] = matchCandidate{repo, k, "name"}
-					break
-				}
-			}
+	// Freeze eligibility before the name pass: all clones of the same
+	// name are alternatives, even after the first one has matched.
+	byName := map[string]projectHits{}
+	for _, p := range projects {
+		if len(p.hits) != 0 || p.conflict {
+			continue
 		}
-		register(folder, hits)
+		for _, key := range p.keys {
+			name := filepath.Base(key)
+			if byName[name] == nil {
+				byName[name] = projectHits{}
+			}
+			byName[name].add(p, key)
+		}
+	}
+	for _, pathKey := range nameOnly {
+		repo := repos[pathKey]
+		register(repo, byName[strings.ToLower(filepath.Base(repo.folder))], "name")
 	}
 
-	for i, p := range projects {
-		c := &companies[byCompany[p.slug]]
-		hits := candidates[i]
-		if len(hits) == 0 {
-			if !conflicts[i] {
+	for _, p := range projects {
+		c := byCompany[p.slug]
+		if len(p.hits) == 0 {
+			if !p.conflict {
 				c.Missing = append(c.Missing, onboardMissing(p, c.Base))
 			}
 			continue
 		}
-		foreignBase := func(folder string) bool {
-			for _, other := range companies {
-				if other.Slug != p.slug && within(folder, other.Base) {
-					return true
+		if len(p.hits) > 1 {
+			// Prefer a mapped clone, then ordinary clones, then those in
+			// another company's base. Compute containment only once per hit.
+			for i, hit := range p.hits {
+				if hit.by == "already_mapped" {
+					p.hits[i].priority = -1
+				} else if slices.ContainsFunc(companies, func(other OnboardCompany) bool {
+					return other.Slug != p.slug && within(hit.folder, other.Base)
+				}) {
+					p.hits[i].priority = 1
 				}
 			}
-			return false
+			slices.SortFunc(p.hits, matchCandidate.compare)
 		}
-		slices.SortFunc(hits, func(a, b matchCandidate) int {
-			rank := func(c matchCandidate) int {
-				switch c.by {
-				case "already_mapped":
-					return 0
-				case "remote":
-					return 1
-				default:
-					return 2
-				}
-			}
-			if d := rank(a) - rank(b); d != 0 {
-				return d
-			}
-			if foreignBase(a.repo.folder) != foreignBase(b.repo.folder) {
-				if foreignBase(a.repo.folder) {
-					return 1
-				}
-				return -1
-			}
-			mt := func(c matchCandidate) time.Time {
-				if c.repo.stamp.head != nil {
-					return c.repo.stamp.head.ModTime()
-				}
-				return time.Time{}
-			}
-			if d := mt(b).Compare(mt(a)); d != 0 {
-				return d
-			}
-			return strings.Compare(a.repo.folder, b.repo.folder)
-		})
-		best := hits[0]
-		alt := []string{}
-		for _, x := range hits[1:] {
-			if x.by == best.by || (best.by == "already_mapped" && x.by == "remote") {
-				alt = append(alt, x.repo.folder)
-			}
+		best := p.hits[0]
+		alt := make([]string, 0, len(p.hits)-1)
+		for _, x := range p.hits[1:] {
+			alt = append(alt, x.folder)
 		}
-		c.Matched = append(c.Matched, OnboardMatch{p.view.ID, p.view.Title, best.repo.folder, best.key, best.by, alt})
+		c.Matched = append(c.Matched, OnboardMatch{p.view.ID, p.view.Title, best.folder, best.key, best.by, alt})
 	}
 	out := []OnboardCompany{}
 	for _, c := range companies {
 		if filter == "" || filter == c.Slug {
 			slices.SortFunc(c.Conflicts, func(a, b OnboardConflict) int { return strings.Compare(a.Folder, b.Folder) })
-			c.Layout = layoutOnboard(c, home, roots, owned, fsys)
+			c.Layout = layoutOnboard(c, home, roots, s.Owned, fsys)
 			out = append(out, c)
 		}
 	}
@@ -528,14 +517,10 @@ func onboardBase(fsys OnboardFS, home string, v CompanyView) string {
 			}
 		}
 	}
-	path := filepath.Join(home, "Megamind", name)
-	if p, err := canonicalOnboardPath(path); err == nil {
-		return p
-	}
-	return path
+	return onboardPathOrOriginal(filepath.Join(home, "Megamind", name))
 }
 
-func onboardMissing(p onboardProject, base string) OnboardMissing {
+func onboardMissing(p *onboardProject, base string) OnboardMissing {
 	m := OnboardMissing{ProjectID: p.view.ID, Title: p.view.Title}
 	for _, repo := range p.view.Repos {
 		if name := githubCloneName(repo); name != "" {
@@ -588,7 +573,7 @@ func layoutOnboard(c OnboardCompany, home string, roots []string, owned map[stri
 	}
 	var proposed []OnboardMove
 	for _, m := range c.Matched {
-		if m.By == "already_mapped" || within(m.Folder, c.Base) || within(c.Base, m.Folder) || ownedFolder(owned, c.Slug, m.Folder) {
+		if m.By == "already_mapped" || overlapOnboardPath(m.Folder, c.Base) || ownedFolder(owned, c.Slug, m.Folder) {
 			continue
 		}
 		container := onboardContainer(m.Folder, home, roots)
@@ -596,38 +581,27 @@ func layoutOnboard(c OnboardCompany, home string, roots []string, owned map[stri
 		if err != nil || rel == "." {
 			continue
 		}
-		to := filepath.Join(c.Base, rel)
-		move := OnboardMove{From: m.Folder, To: to}
-		if resolved, err := canonicalOnboardPath(to); err == nil {
-			move.To = resolved
-		}
+		move := OnboardMove{From: m.Folder, To: onboardPathOrOriginal(filepath.Join(c.Base, rel))}
 		if !filepath.IsLocal(rel) || !insideOnboardBase(c.Base, move.To) {
-			blocked := false
-			move.Movable = &blocked
+			move.Movable = new(false)
 			move.Reason = "outside_base"
-		}
-		if move.Movable == nil && ownedFolder(owned, c.Slug, move.To) {
+		} else if ownedFolder(owned, c.Slug, move.To) {
 			continue
 		}
 		proposed = append(proposed, move)
 	}
 	slices.SortFunc(proposed, func(a, b OnboardMove) int { return strings.Compare(a.From, b.From) })
 	for _, m := range proposed {
-		collision := false
-		for _, prev := range l.Moves {
-			if within(m.From, prev.From) || within(m.To, prev.To) || within(prev.To, m.To) {
-				collision = true
-				break
-			}
+		if slices.ContainsFunc(l.Moves, func(prev OnboardMove) bool {
+			return within(m.From, prev.From) || overlapOnboardPath(m.To, prev.To)
+		}) {
+			continue
 		}
-		if !collision {
-			if cross, _ := onboardCrossVolume(fsys, m.From, m.To); m.Movable == nil && cross {
-				movable := false
-				m.Movable = &movable
-				m.Reason = crossVolume
-			}
-			l.Moves = append(l.Moves, m)
+		if cross, _ := onboardCrossVolume(fsys, m.From, m.To); m.Movable == nil && cross {
+			m.Movable = new(false)
+			m.Reason = crossVolume
 		}
+		l.Moves = append(l.Moves, m)
 	}
 	if len(l.Moves) > 0 {
 		l.Choices = append(l.Choices, "organize")

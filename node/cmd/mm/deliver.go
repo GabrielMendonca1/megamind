@@ -57,10 +57,7 @@ func runDeliver(layout paths.Layout, args []string, out io.Writer) error {
 	sessionFlag := fs.String("session", "", "mm session (codex-wake)")
 	threadFlag := fs.String("thread", "", "Codex thread (codex-wake)")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
+		return flagError(err)
 	}
 	if !mcp.ValidHarness(*harness) {
 		return errors.New("usage: mm deliver --harness claude-code|codex|gemini --event start|prompt|stop|wait")
@@ -127,10 +124,10 @@ func runDeliver(layout paths.Layout, args []string, out io.Writer) error {
 	if err := client.Do(ctx, http.MethodGet, path+"?notices=1", nil, &d); err != nil {
 		return quietHook(err)
 	}
-	if *event == "start" && len(d.Items) == 0 && len(d.Notices) == 0 {
-		return writeHook(out, *harness, *event, intro(opened.ID), nil)
-	}
 	if len(d.Items) == 0 && len(d.Notices) == 0 {
+		if *event == "start" {
+			return writeHook(out, *harness, *event, intro(opened.ID), nil)
+		}
 		return nil
 	}
 	text := deliveryText(d.Items)
@@ -165,10 +162,9 @@ func writeHook(out io.Writer, harness, event, text string, notices []string) err
 		o["systemMessage"] = strings.Join(notices, "\n")
 	}
 	if text != "" {
-		switch event {
-		case "stop":
+		if event == "stop" {
 			o["decision"], o["reason"] = "block", text
-		default:
+		} else {
 			name := map[string]string{"start": "SessionStart", "prompt": "UserPromptSubmit"}[event]
 			if harness == "gemini" && event == "prompt" {
 				name = "BeforeAgent"
@@ -179,9 +175,7 @@ func writeHook(out io.Writer, harness, event, text string, notices []string) err
 	if len(o) == 0 {
 		return nil
 	}
-	b, _ := json.Marshal(o)
-	_, err := fmt.Fprintln(out, string(b))
-	return err
+	return json.NewEncoder(out).Encode(o)
 }
 
 // waitDeliveries long-polls as the session's waiter and gives take each
@@ -192,8 +186,7 @@ func waitDeliveries(ctx context.Context, client *api.Client, path string, maxWai
 	for time.Now().Before(end) && ctx.Err() == nil {
 		var d engine.Delivery
 		err := client.Do(ctx, http.MethodGet, path+"?wait_s=25&waiter=1", nil, &d)
-		var apiErr *api.Error
-		if errors.As(err, &apiErr) && (apiErr.Code == "superseded" || apiErr.Code == "not_found") {
+		if apiErr, ok := errors.AsType[*api.Error](err); ok && (apiErr.Code == "superseded" || apiErr.Code == "not_found") {
 			return nil
 		}
 		if err != nil {
@@ -233,11 +226,8 @@ func clientPID() int {
 	}
 	for range 3 {
 		out, err := exec.Command("ps", "-o", "ppid=,comm=", "-p", strconv.Itoa(pid)).Output()
-		if err != nil {
-			return pid
-		}
 		fields := strings.Fields(string(out))
-		if len(fields) < 2 {
+		if err != nil || len(fields) < 2 {
 			return pid
 		}
 		switch filepath.Base(fields[1]) {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -83,139 +83,66 @@ func (c *Company) Skills(ctx context.Context, account string, conn *Connection, 
 			return nil, omniFail("rate_limited")
 		}
 		omniTouchDevice(c.app, device)
-	} else {
-		member, err := memberFind(c.app, "account", account)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, omniFail("not_a_member")
-		}
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		if _, f := omniCurrentUser(c.app, member.GetString("user")); f != nil {
-			return nil, f
-		}
+	} else if _, f := c.accountUser(account); f != nil {
+		return nil, f
 	}
-	prefix := "skill://" + Tenant(c.app) + "/"
-	label := func(uri string) string { return prefix + strings.TrimPrefix(uri, "skill://") }
-	if uri != "" {
-		rest, ok := strings.CutPrefix(uri, prefix)
-		if !ok {
-			return nil, ErrNoSkill
-		}
-		uri = "skill://" + rest
+	company := Tenant(c.app)
+	if uri != "" && !strings.HasPrefix(uri, "skill://"+company+"/") {
+		return nil, ErrNoSkill
 	}
-	params, _ := json.Marshal(map[string]string{"uri": uri})
-	result, err := skillRequest(skillDirs(c.app), method, params)
+	result, err := serveSkills(skillDirs(c.app), company, method, uri)
 	if errors.Is(err, fs.ErrNotExist) {
 		err = ErrNoSkill
 	}
-	if err != nil {
-		return nil, err
-	}
-	entry := func(e skillEntry) skillEntry {
-		e.Company, e.URI = Tenant(c.app), label(e.URI)
-		for i := range e.Files {
-			e.Files[i].URI = label(e.Files[i].URI)
-		}
-		return e
-	}
-	switch v := result; method {
-	case "skills/get":
-		v["skill"] = entry(v["skill"].(skillEntry))
-	case "skills/list":
-		list := []any{}
-		for _, e := range v["skills"].([]skillEntry) {
-			list = append(list, entry(e))
-		}
-		v["skills"] = list
-	case "resources/list":
-		list := []any{}
-		for _, r := range v["resources"].([]map[string]any) {
-			r["uri"] = label(r["uri"].(string))
-			list = append(list, r)
-		}
-		v["resources"] = list
-	case "resources/read":
-		content := v["contents"].([]any)[0].(map[string]any)
-		content["uri"] = label(content["uri"].(string))
-	}
-	return result, nil
+	return result, err
 }
 
 // SkillList is the answer of a list with the entries of several companies.
 func SkillList(key string, entries []any) map[string]any { return skillResult(key, entries) }
 
-func skillRequest(dirs []string, method string, params json.RawMessage) (result map[string]any, err error) {
-	if method != "skills/list" && method != "resources/list" {
-		for _, dir := range dirs {
-			if result, err = skillsIn(dir, method, params); err == nil || !errors.Is(err, errSkill) && !errors.Is(err, fs.ErrNotExist) {
-				break
-			}
-		}
-		return result, err
-	}
-	entries, resources, seen := []skillEntry{}, []map[string]any{}, map[string]bool{}
-	for _, dir := range dirs {
-		if result, err = skillsIn(dir, method, params); err != nil {
-			return nil, err
-		}
-		if method == "skills/list" {
-			for _, e := range result["skills"].([]skillEntry) {
-				if !seen[e.URI] {
-					entries, seen[e.URI] = append(entries, e), true
-				}
-			}
-			continue
-		}
-		for _, r := range result["resources"].([]map[string]any) {
-			if uri := r["uri"].(string); !seen[uri] {
-				resources, seen[uri] = append(resources, r), true
-			}
-		}
-	}
-	if method == "skills/list" {
-		return skillResult("skills", entries), nil
-	}
-	return skillResult("resources", resources), nil
-}
-
-func skillsIn(dir, method string, params json.RawMessage) (map[string]any, error) {
+func skillRequest(dirs []string, method string, params json.RawMessage) (map[string]any, error) {
 	var p struct{ URI, Cursor string }
 	if len(params) > 0 && json.Unmarshal(params, &p) != nil || p.Cursor != "" {
 		return nil, errSkill
 	}
+	return serveSkills(dirs, "", method, p.URI)
+}
+
+// The company endpoint uses skill://name/file. Account requests include
+// the company before name. Build each URI once, in the caller's namespace.
+func serveSkills(dirs []string, company, method, uri string) (map[string]any, error) {
 	list := method == "skills/list" || method == "resources/list"
 	var wanted string
 	if !list {
-		u, err := url.Parse(p.URI)
+		local := uri
+		if company != "" {
+			local = "skill://" + strings.TrimPrefix(uri, "skill://"+company+"/")
+		}
+		u, err := url.Parse(local)
 		if err != nil || u.Scheme != "skill" || !skillName.MatchString(u.Host) {
 			return nil, errSkill
 		}
 		wanted = u.Host
 	}
-	entries := []skillEntry{}
-	resources := []map[string]any{}
-	// The configured catalog itself and individual skill directories must not be links.
-	st, err := os.Lstat(dir)
-	if err == nil && !st.IsDir() {
-		return nil, errSkill
-	}
-	if err != nil && !(list && errors.Is(err, fs.ErrNotExist)) {
-		return nil, err
-	}
-	if err == nil {
-		root, err := os.OpenRoot(dir)
+	entries := []any{}
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		// Neither a catalog nor a skill directory may be a link.
+		st, err := os.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		defer root.Close()
-		opened, err := root.Stat(".")
+		root, err := skillRoot(st, dir, os.OpenRoot)
+		if !list && skillMissing(err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		if !os.SameFile(st, opened) {
-			return nil, errSkill
-		}
+		defer root.Close() // at most the operator and published catalogs
 		names := []string{wanted}
 		if list {
 			names = nil
@@ -233,20 +160,26 @@ func skillsIn(dir, method string, params json.RawMessage) (map[string]any, error
 			if len(name) > 64 || !skillName.MatchString(name) {
 				continue
 			}
-			e, content, err := loadSkill(root, name, p.URI)
+			e, content, err := loadSkill(root, name, company, uri)
+			if skillMissing(err) {
+				continue
+			}
 			if err != nil {
-				if list && (errors.Is(err, errSkill) || errors.Is(err, fs.ErrNotExist)) {
+				return nil, err
+			}
+			if list {
+				if seen[name] {
 					continue
 				}
-				return nil, err
+				seen[name] = true
 			}
 			switch method {
 			case "skills/list":
 				entries = append(entries, e)
 			case "resources/list":
-				resources = append(resources, map[string]any{"uri": e.URI, "name": name, "description": e.Front["description"], "mimeType": "text/markdown"})
+				entries = append(entries, map[string]any{"uri": e.URI, "name": name, "description": e.Front["description"], "mimeType": "text/markdown"})
 			case "skills/get":
-				if p.URI == e.URI {
+				if uri == e.URI {
 					return skillResult("skill", e), nil
 				}
 			case "resources/read":
@@ -256,13 +189,35 @@ func skillsIn(dir, method string, params json.RawMessage) (map[string]any, error
 			}
 		}
 	}
-	if method == "skills/list" {
-		return skillResult("skills", entries), nil
-	}
-	if method == "resources/list" {
-		return skillResult("resources", resources), nil
+	if list {
+		return SkillList(strings.TrimSuffix(method, "/list"), entries), nil
 	}
 	return nil, errSkill
+}
+
+func skillMissing(err error) bool {
+	return errors.Is(err, errSkill) || errors.Is(err, fs.ErrNotExist)
+}
+
+// Check identity after opening so a replacement between Lstat and OpenRoot
+// cannot redirect the walk.
+func skillRoot(st fs.FileInfo, dir string, open func(string) (*os.Root, error)) (*os.Root, error) {
+	if !st.IsDir() {
+		return nil, errSkill
+	}
+	r, err := open(dir)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := r.Stat(".")
+	if err == nil && !os.SameFile(st, opened) {
+		err = errSkill
+	}
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
 }
 
 // Read only regular files, bounded even during replacement. OpenRoot confines
@@ -293,29 +248,27 @@ func skillBytes(r *os.Root, file string, limit int64) ([]byte, error) {
 	}
 	return b, err
 }
-func loadSkill(catalog *os.Root, name, want string) (skillEntry, map[string]any, error) {
-	uri := func(file string) string { return (&url.URL{Scheme: "skill", Host: name, Path: "/" + file}).String() }
-	e := skillEntry{URI: uri("SKILL.md")}
+func loadSkill(catalog *os.Root, name, company, want string) (skillEntry, map[string]any, error) {
+	base := url.URL{Scheme: "skill", Host: name}
+	if company != "" {
+		base.Host, base.Path = company, "/"+name
+	}
+	uri := func(file string) string {
+		u := base
+		u.Path += "/" + file // literal %, # and ? in file names must be escaped
+		return u.String()
+	}
+	e := skillEntry{Company: company, URI: uri("SKILL.md")}
 	var content map[string]any
 	st, err := catalog.Lstat(name)
 	if err != nil {
 		return e, nil, err
 	}
-	if !st.IsDir() {
-		return e, nil, errSkill
-	}
-	r, err := catalog.OpenRoot(name)
+	r, err := skillRoot(st, name, catalog.OpenRoot)
 	if err != nil {
 		return e, nil, err
 	}
 	defer r.Close()
-	opened, err := r.Stat(".")
-	if err != nil {
-		return e, nil, err
-	}
-	if !os.SameFile(st, opened) {
-		return e, nil, errSkill
-	}
 	ignored := map[string]bool{".skillignore": true}
 	b, err := skillBytes(r, ".skillignore", 65536)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -342,8 +295,9 @@ func loadSkill(catalog *os.Root, name, want string) (skillEntry, map[string]any,
 			return nil
 		}
 		if strings.Contains("/"+strings.ToLower(file), "/references/") {
+			base := strings.ToLower(d.Name())
 			for _, word := range []string{"login", "credential", "secret", "password"} {
-				if strings.Contains(strings.ToLower(d.Name()), word) {
+				if strings.Contains(base, word) {
 					return nil
 				}
 			}
@@ -391,22 +345,20 @@ func parseSkillFront(b []byte, name string) (map[string]any, error) {
 	if lines[0] != "---" {
 		return nil, errSkill
 	}
-	for i, line := range lines[1:] {
-		if line != "---" {
-			continue
-		}
-		var front map[string]any
-		if yaml.Unmarshal([]byte(strings.Join(lines[1:i+1], "\n")), &front) != nil || front["name"] != name {
-			return nil, errSkill
-		}
-		desc, _ := front["description"].(string)
-		if strings.TrimSpace(desc) == "" || len([]rune(desc)) > 1024 {
-			return nil, errSkill
-		}
-		if _, err := json.Marshal(front); err != nil {
-			return nil, errSkill
-		}
-		return front, nil
+	end := slices.Index(lines[1:], "---")
+	if end < 0 {
+		return nil, errSkill
 	}
-	return nil, errSkill
+	var front map[string]any
+	if yaml.Unmarshal([]byte(strings.Join(lines[1:1+end], "\n")), &front) != nil || front["name"] != name {
+		return nil, errSkill
+	}
+	desc, _ := front["description"].(string)
+	if strings.TrimSpace(desc) == "" || utf8.RuneCountInString(desc) > 1024 {
+		return nil, errSkill
+	}
+	if _, err := json.Marshal(front); err != nil {
+		return nil, errSkill
+	}
+	return front, nil
 }

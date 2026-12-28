@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -276,10 +277,7 @@ func (e *Engine) loseTasksLocked(s *localSessionState) {
 		if t.Child != s.in.ID || t.final() {
 			return false
 		}
-		t.Gone, t.GoneAt, t.Label = s.gone, e.opt.Now(), s.label
-		if t.Gone == "" {
-			t.Gone = endedClosed
-		}
+		t.Gone, t.GoneAt, t.Label = cmp.Or(s.gone, endedClosed), e.opt.Now(), s.label
 		if s.unbound {
 			t.GoneAt = t.GoneAt.Add(taskRestartGrace - taskGoneGrace)
 		}
@@ -310,9 +308,9 @@ func (e *Engine) endTaskLocked(t *startedTask, state, by string) {
 }
 
 func lastAnswer(turns []TranscriptTurn) string {
-	for i := len(turns) - 1; i >= 0; i-- {
-		if turns[i].Role == "assistant" {
-			return turns[i].Text
+	for _, turn := range slices.Backward(turns) {
+		if turn.Role == "assistant" {
+			return turn.Text
 		}
 	}
 	return ""
@@ -394,23 +392,22 @@ func (e *Engine) ReportResult(ctx context.Context, id string, in SessionResult) 
 			}
 			continue // one final state: a retry changes nothing
 		}
-		if by != endedReported && t.EndedBy == by && t.Text == resultText(in.Text) && !t.Excerpt {
+		text := resultText(in.Text)
+		if by != endedReported && t.EndedBy == by && t.Text == text && !t.Excerpt {
 			continue // a client that got no answer sends it again
 		}
-		if text := resultText(in.Text); text != "" {
+		if text != "" {
 			t.Text, t.Excerpt = text, false
 		}
 		t.Interrupted, t.Label = in.Outcome == "interrupted", s.label
 		e.endTaskLocked(t, state, by)
 		e.answerOpenerLocked(t)
 	}
-	if !found {
-		if in.Task != "" {
-			return ErrSessionNotFound
-		}
-		return nil
+	if found {
+		e.saveStartedLocked()
+	} else if in.Task != "" {
+		return ErrSessionNotFound
 	}
-	e.saveStartedLocked()
 	return nil
 }
 
@@ -544,9 +541,8 @@ func (e *Engine) taskResultSent(sent startedTask, err error) {
 	if t == nil || t.Seq != sent.Seq {
 		return // something newer goes next
 	}
-	var refused *remote.ToolError
 	code := ""
-	if errors.As(err, &refused) {
+	if refused, ok := errors.AsType[*remote.ToolError](err); ok {
 		code = refused.Code
 	}
 	switch {

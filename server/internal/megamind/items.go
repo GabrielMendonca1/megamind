@@ -73,19 +73,15 @@ func itemMayTransition(from, to string, by itemRole, result string) (ok bool, re
 		}
 		return false, "transition"
 	}
+	required := roleRecipient
 	switch to {
 	case stateCancelled:
-		if by != roleSender {
-			return false, "forbidden"
-		}
+		required = roleSender
 	case stateExpired:
-		if by != roleSweep {
-			return false, "forbidden"
-		}
-	default:
-		if by != roleRecipient {
-			return false, "forbidden"
-		}
+		required = roleSweep
+	}
+	if by != required {
+		return false, "forbidden"
 	}
 	if from == stateOpen && (to == stateDone || to == stateFailed) && strings.TrimSpace(result) == "" {
 		return false, "result_required"
@@ -139,13 +135,14 @@ func itemFindKind(app core.App, id string, kinds ...string) (*core.Record, error
 // itemAddress is the item's address as the old wire spells it: session,
 // device or actor (a person), and its value.
 func itemAddress(r *core.Record) (kind, value string) {
-	switch {
-	case r.GetString("to_session") != "":
-		return "session", r.GetString("to_session")
-	case r.GetString("to_device") != "":
-		return "device", r.GetString("to_device")
-	case r.GetString("to_person") != "":
-		return "actor", r.GetString("to_person")
+	if session := r.GetString("to_session"); session != "" {
+		return "session", session
+	}
+	if device := r.GetString("to_device"); device != "" {
+		return "device", device
+	}
+	if person := r.GetString("to_person"); person != "" {
+		return "actor", person
 	}
 	return "", ""
 }
@@ -165,16 +162,15 @@ func itemSetAddress(r *core.Record, kind, value, owner string) {
 	}
 }
 
-// itemAddressSQL matches rows of alias addressed by kind to the bound param.
-func itemAddressSQL(alias, kind, param string) string {
-	p := alias + "."
+// itemAddressSQL matches a queue entry m addressed to the bound value.
+func itemAddressSQL(kind string) string {
 	switch kind {
 	case "session":
-		return p + "to_session = {:" + param + "}"
+		return "m.to_session = {:v}"
 	case "device":
-		return "(" + p + "to_device = {:" + param + "} AND " + p + "to_session = '')"
+		return "m.to_device = {:v} AND m.to_session = ''"
 	case "actor":
-		return "(" + p + "to_person = {:" + param + "} AND " + p + "to_session = '' AND " + p + "to_device = '')"
+		return "m.to_person = {:v} AND m.to_session = '' AND m.to_device = ''"
 	}
 	return "1 = 0"
 }
@@ -195,13 +191,11 @@ func itemData(r *core.Record) map[string]any {
 }
 
 func itemDataString(r *core.Record, key string) string {
-	v, _ := itemData(r)[key].(string)
-	return v
+	return omniArgString(itemData(r), key)
 }
 
 func itemDataBool(r *core.Record, key string) bool {
-	v, _ := itemData(r)[key].(bool)
-	return v
+	return itemData(r)[key] == true
 }
 
 // itemSetData sets (or with nil removes) keys of the item's data.
@@ -240,10 +234,7 @@ func itemByClient(app core.App, person, clientID string) (*core.Record, error) {
 // itemRequestID is the client's request id of an item (the key without scope).
 func itemRequestID(r *core.Record) string {
 	id := r.GetString("client_id")
-	if i := strings.LastIndex(id, ":"); i >= 0 {
-		return id[i+1:]
-	}
-	return id
+	return id[strings.LastIndex(id, ":")+1:]
 }
 
 // --- receipts ---
@@ -340,8 +331,6 @@ func itemSweep(app core.App, what, query string, p dbx.Params, do func(tx core.A
 		}
 	}
 }
-
-var errItemNotFound = errors.New("item not found")
 
 // itemsDeletePlace deletes every item of a place (its files and receipts too).
 func itemsDeletePlace(app core.App, place string) error {

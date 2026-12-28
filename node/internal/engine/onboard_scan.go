@@ -55,37 +55,42 @@ type localRepo struct {
 	stamp  diskStamp
 }
 
-func readOnboardPath(fsys OnboardFS, folder string) (localRepo, bool) {
-	r := localRepo{folder: folder}
-	r.stamp.info, _ = fsys.Lstat(folder)
-	if r.stamp.info == nil || !r.stamp.info.IsDir() {
-		return r, false
+// Only the scan parses remotes. Stale-plan checks need the same bounded
+// config digest, even when the file is too large to use for matching.
+func readOnboardPath(fsys OnboardFS, folder string) (stamp diskStamp, config []byte, skip bool) {
+	stamp.info, _ = fsys.Lstat(folder)
+	if stamp.info == nil || !stamp.info.IsDir() {
+		return stamp, nil, true
 	}
 	git := filepath.Join(folder, ".git")
 	info, err := fsys.Lstat(git)
 	if err != nil {
-		return r, !errors.Is(err, fs.ErrNotExist)
+		return stamp, nil, !errors.Is(err, fs.ErrNotExist)
 	}
 	// Linked worktrees (and redirected Git directories) are not scanned.
 	if !info.IsDir() {
-		return r, true
+		return stamp, nil, true
 	}
-	r.stamp.repo = true
-	r.stamp.head, _ = fsys.Lstat(filepath.Join(git, "HEAD"))
+	stamp.repo = true
+	stamp.head, _ = fsys.Lstat(filepath.Join(git, "HEAD"))
 	cfg := filepath.Join(git, "config")
-	if fi, err := fsys.Lstat(cfg); err == nil && fi.Mode().IsRegular() {
-		if f, err := fsys.Open(cfg); err == nil {
-			data, err := io.ReadAll(io.LimitReader(f, onboardConfigLimit+1))
-			f.Close()
-			if err == nil {
-				r.stamp.config = sha256.Sum256(data)
-				if len(data) <= onboardConfigLimit {
-					r.keys = onboardRemotes(data)
-				}
-			}
-		}
+	if fi, err := fsys.Lstat(cfg); err != nil || !fi.Mode().IsRegular() {
+		return stamp, nil, false
 	}
-	return r, false
+	f, err := fsys.Open(cfg)
+	if err != nil {
+		return stamp, nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, onboardConfigLimit+1))
+	if err != nil {
+		return stamp, nil, false
+	}
+	stamp.config = sha256.Sum256(data)
+	if len(data) > onboardConfigLimit {
+		return stamp, nil, false
+	}
+	return stamp, data, false
 }
 
 var onboardRepoKey = regexp.MustCompile(`^[a-z0-9.-]+(/[a-z0-9._-]+){2}$`)
@@ -93,8 +98,8 @@ var onboardRepoKey = regexp.MustCompile(`^[a-z0-9.-]+(/[a-z0-9._-]+){2}$`)
 // normalizeRepoKey mirrors omniNormalizeRepoKey on the hub.
 func normalizeRepoKey(s string) string {
 	s = strings.ReplaceAll(strings.TrimSpace(s), `\`, "/")
-	if i := strings.Index(s, "://"); i >= 0 {
-		s = s[i+3:]
+	if _, rest, ok := strings.Cut(s, "://"); ok {
+		s = rest
 	}
 	if at := strings.LastIndex(s, "@"); at >= 0 && !strings.Contains(s[:at], "/") {
 		s = s[at+1:]
@@ -112,6 +117,9 @@ func normalizeRepoKey(s string) string {
 
 // Parse only remote URL values. Includes and command-valued settings are ignored.
 func onboardRemotes(data []byte) []string {
+	if len(data) == 0 {
+		return nil
+	}
 	var keys []string
 	inRemote := false
 	sc := bufio.NewScanner(bytes.NewReader(data))
@@ -133,25 +141,22 @@ func onboardRemotes(data []byte) []string {
 		}
 		var value strings.Builder
 		quoted, escaped := false, false
+	url:
 		for _, r := range strings.TrimSpace(v) {
-			if escaped {
+			switch {
+			case escaped:
 				if r != '\\' && r != '"' {
 					value.WriteRune('\\')
 				}
-				value.WriteRune(r)
 				escaped = false
-				continue
-			}
-			if r == '\\' {
+			case r == '\\':
 				escaped = true
 				continue
-			}
-			if r == '"' {
+			case r == '"':
 				quoted = !quoted
 				continue
-			}
-			if !quoted && (r == '#' || r == ';') {
-				break
+			case !quoted && (r == '#' || r == ';'):
+				break url
 			}
 			value.WriteRune(r)
 		}
@@ -171,7 +176,6 @@ type onboardScan struct {
 	home     string
 	visited  map[string]int
 	repos    map[string]localRepo // keyed by platform path equivalence
-	dirs     int
 	partial  bool
 }
 
@@ -184,11 +188,7 @@ func scanOnboard(ctx context.Context, fsys OnboardFS, now func() time.Time, home
 	for _, root := range extra {
 		s.walk(ctx, root, -1)
 	}
-	repos := make(map[string]localRepo, len(s.repos))
-	for _, r := range s.repos {
-		repos[r.folder] = r
-	}
-	return repos, s.partial
+	return s.repos, s.partial
 }
 
 func (s *onboardScan) stopped(ctx context.Context) bool {
@@ -199,7 +199,11 @@ func (s *onboardScan) stopped(ctx context.Context) bool {
 }
 
 func skipOnboard(path, home string) bool {
-	if within(path, filepath.Join(string(filepath.Separator), "Volumes")) || within(path, filepath.Join(home, "Library")) {
+	// Roots are canonical and children come from filepath.Join. Compare the
+	// first component instead of walking every ancestor for each exclusion.
+	const sep = string(filepath.Separator)
+	first, _, _ := strings.Cut(strings.TrimPrefix(path, sep), sep)
+	if samePath(first, "Volumes") {
 		return true
 	}
 	relative := strings.TrimPrefix(path, filepath.VolumeName(path))
@@ -209,22 +213,20 @@ func skipOnboard(path, home string) bool {
 			return false
 		}
 		relative, _ = filepath.Rel(home, path)
-	}
-	for component := range strings.SplitSeq(relative, string(filepath.Separator)) {
-		lower := strings.ToLower(component)
-		if runtime.GOOS == "windows" && insideProfile && (lower == "appdata" || strings.HasPrefix(lower, "onedrive")) {
+		first, _, _ := strings.Cut(relative, sep)
+		if samePath(first, "Library") {
 			return true
 		}
-		switch lower {
-		case "node_modules", "vendor":
+	}
+	for component := range strings.SplitSeq(relative, sep) {
+		lower := strings.ToLower(component)
+		if lower == "node_modules" || lower == "vendor" || strings.HasPrefix(component, ".") {
 			return true
-		case "$recycle.bin":
-			if runtime.GOOS == "windows" {
+		}
+		if runtime.GOOS == "windows" {
+			if lower == "$recycle.bin" || insideProfile && (lower == "appdata" || strings.HasPrefix(lower, "onedrive")) {
 				return true
 			}
-		}
-		if strings.HasPrefix(component, ".") {
-			return true
 		}
 	}
 	return false
@@ -239,24 +241,21 @@ func (s *onboardScan) walk(ctx context.Context, path string, depth int) {
 	if ok && (prior == -1 || (depth >= 0 && prior >= depth)) {
 		return
 	}
-	if !ok {
-		if s.dirs >= onboardDirLimit {
-			s.partial = true
-			return
-		}
-		s.dirs++
+	if !ok && len(s.visited) >= onboardDirLimit {
+		s.partial = true
+		return
 	}
 	s.visited[key] = depth
-	r, skip := readOnboardPath(s.fs, path)
-	if r.stamp.repo {
+	stamp, config, skip := readOnboardPath(s.fs, path)
+	if stamp.repo {
 		if _, seen := s.repos[key]; !seen {
-			s.repos[key] = r
+			s.repos[key] = localRepo{folder: path, keys: onboardRemotes(config), stamp: stamp}
 		}
 		if path != s.home {
 			return
 		}
 	}
-	if skip || depth == 0 || r.stamp.info == nil || !r.stamp.info.IsDir() {
+	if skip || depth == 0 {
 		return
 	}
 	f, err := s.fs.Open(path)

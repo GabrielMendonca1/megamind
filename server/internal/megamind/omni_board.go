@@ -36,12 +36,13 @@ func omniBoardWrite(s omniScope, project, task, kind, text, session, via string)
 }
 
 func omniBoardItem(app core.App, r *core.Record, now time.Time) map[string]any {
-	item := map[string]any{"id": r.Id, "kind": itemDataString(r, "note"), "text": r.GetString("body"),
-		"by": omniHandleOrName(app, r.GetString("from_person"), itemDataString(r, "from_name")), "at": omniV8Ago(r.GetDateTime("created").Time(), now)}
+	data := itemData(r)
+	item := map[string]any{"id": r.Id, "kind": omniArgString(data, "note"), "text": r.GetString("body"),
+		"by": omniHandleOrName(app, r.GetString("from_person"), omniArgString(data, "from_name")), "at": omniV8Ago(r.GetDateTime("created").Time(), now)}
 	if task := r.GetString("title"); task != "" {
 		item["task"] = task
 	}
-	if via := itemDataString(r, "via"); via == "hub" {
+	if via := data["via"]; via == "hub" {
 		item["via"] = via
 	}
 	return item
@@ -104,9 +105,9 @@ func omniToolClaim(s omniScope, a map[string]any) (any, *omniFailure) {
 	if f != nil {
 		return nil, f
 	}
-	areas := []string{}
-	for _, area := range omniArgStrings(a, "areas") {
-		areas = append(areas, omniNormArea(area))
+	areas := omniArgStrings(a, "areas")
+	for i, area := range areas {
+		areas[i] = omniNormArea(area)
 	}
 	return omniClaim(s, agent, project, omniArgString(a, "repo_key"), omniArgString(a, "task"), cmp.Or(omniArgString(a, "mode"), "exclusive"), areas, a["takeover"] == true)
 }

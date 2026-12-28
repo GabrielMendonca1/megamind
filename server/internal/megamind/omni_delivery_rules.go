@@ -70,48 +70,40 @@ func omniDeadAgentSession(app core.App, a *core.Record, now time.Time) bool {
 
 // omniSameProjectSQL matches a session (alias a) to a project, where "" and
 // "unscoped" are the same: no project, the person's home.
-func omniSameProjectSQL(alias, param string) string {
-	return "(CASE WHEN {:" + param + "} IN ('', 'unscoped') THEN " + alias + ".project IN ('', 'unscoped') ELSE " + alias + ".project = {:" + param + "} END)"
-}
+const omniSameProjectSQL = "(CASE WHEN {:project} IN ('', 'unscoped') THEN a.project IN ('', 'unscoped') ELSE a.project = {:project} END)"
 
-// omniSessionHeir is the live session that inherits the items of a dead
-// session: same owner, same project, same kind (personal or not); pinned
-// first, then the latest human input, then the most recently seen.
-func omniSessionHeir(app core.App, dead *core.Record, now time.Time) (*core.Record, error) {
-	if isTeamSession(dead) {
+// omniSessionTaker is the addressed session or its live heir: same owner,
+// project and kind (personal or not); pinned first, then the latest human
+// input, then the most recently seen. No heir means the item waits.
+func omniSessionTaker(app core.App, a *core.Record, now time.Time) (*core.Record, error) {
+	if !omniDeadAgentSession(app, a, now) {
+		return a, nil
+	}
+	if isTeamSession(a) {
 		return nil, nil // its next session reads the thread
 	}
-	p := dbx.Params{"owner": dead.GetString("owner"), "dead": dead.GetString("session_id"), "project": dead.GetString("project"), "hidden": dead.GetBool("hidden")}
-	omniPersonPresenceParams(app, p, now)
-	var session string
-	err := app.DB().NewQuery(`SELECT a.session_id FROM mm_agents a WHERE a.owner = {:owner} AND ` + omniPersonLive + `
-  AND a.harness IN ('pi','claude-code','codex') AND a.session_id != {:dead} AND a.hidden = {:hidden} AND ` + omniSameProjectSQL("a", "project") + `
-  AND NOT EXISTS (SELECT 1 FROM mm_devices d WHERE d.id = a.device AND d.source = 'oauth')
- ORDER BY ` + omniPersonFirst).Bind(p).Row(&session)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return sessionFind(app, session)
+	filter := `a.harness IN ('pi','claude-code','codex') AND a.session_id != {:dead} AND a.hidden = {:hidden} AND ` + omniSameProjectSQL + `
+ AND NOT EXISTS (SELECT 1 FROM mm_devices d WHERE d.id = a.device AND d.source = 'oauth')`
+	return omniFirstPersonSession(app, a.GetString("owner"), now, filter, dbx.Params{
+		"dead": a.GetString("session_id"), "project": a.GetString("project"), "hidden": a.GetBool("hidden"),
+	})
 }
 
 // omniSessionDestination applies the dead-session rule to a session address.
 // It returns the session to store, and dead=true when the addressed session
 // has ended with no heir yet (the item keeps the address and waits).
-func omniSessionDestination(app core.App, session string, now time.Time) (string, bool, error) {
+func omniSessionDestination(app core.App, session string, now time.Time, answer bool) (string, bool, error) {
 	a, err := sessionFind(app, session)
-	if errors.Is(err, sql.ErrNoRows) {
-		return session, false, nil
-	}
 	if err != nil {
+		if answer || errors.Is(err, sql.ErrNoRows) {
+			return session, false, nil
+		}
 		return "", false, err
 	}
-	if !omniDeadAgentSession(app, a, now) {
+	if answer && (a.GetString("harness") == omniImplicitHarness && !omniPersonalSessionRow(a) || omniChatIsDesktop(a)) {
 		return session, false, nil
 	}
-	heir, err := omniSessionHeir(app, a, now)
+	heir, err := omniSessionTaker(app, a, now)
 	if err != nil {
 		return "", false, err
 	}

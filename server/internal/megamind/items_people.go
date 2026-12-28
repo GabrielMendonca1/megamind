@@ -41,12 +41,25 @@ const omniPersonFirst = `a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pi
 // omniPersonMayTake: a session with input always qualifies; a session without
 // input yet qualifies only while none of the owner's other live sessions (in
 // scope) has input, and only while it is active.
-func omniPersonMayTake(owner string, scope ...string) string {
-	other := strings.NewReplacer("a.", "b.").Replace(omniPersonLive + " AND " + omniPersonHasInput)
-	if len(scope) > 0 && scope[0] != "" {
-		other += " AND " + scope[0]
-	}
+func omniPersonMayTake(owner, scope string) string {
+	other := strings.ReplaceAll(omniPersonLive+" AND "+omniPersonHasInput, "a.", "b.") + " AND " + scope
 	return "(" + omniPersonHasInput + " OR (a.last_seen >= {:person_active} AND NOT EXISTS (SELECT 1 FROM mm_agents b WHERE b.owner = " + owner + " AND " + other + ")))"
+}
+
+// Load the winning session directly, with the same ordering as itemWinnerSQL.
+func omniFirstPersonSession(app core.App, owner string, now time.Time, filter string, p dbx.Params) (*core.Record, error) {
+	p["owner"] = owner
+	omniPersonPresenceParams(app, p, now)
+	var a core.Record
+	err := app.RecordQuery("mm_agents").Where(dbx.NewExp(
+		"id = (SELECT a.id FROM mm_agents a WHERE a.owner = {:owner} AND "+omniPersonLive+" AND "+filter+" ORDER BY "+omniPersonFirst+")", p)).One(&a)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
 }
 
 func omniOwnerKnowsProjectSQL(row, owner string) string {
