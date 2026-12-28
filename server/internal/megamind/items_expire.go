@@ -160,6 +160,9 @@ func omniExpireRequests(app core.App, now time.Time) {
 		if f := itemAnsweredWith(tx, r, omniRequestHandler{keepPending: true}, nil); f != nil {
 			return f
 		}
+		if isWorker(r) {
+			return teamEnded(tx, r, now)
+		}
 		return nil
 	})
 }

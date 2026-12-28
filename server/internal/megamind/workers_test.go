@@ -66,13 +66,13 @@ func (c *workCase) begun() map[string]teamLaunched {
 }
 
 // news is what mm hears when it says that a run works.
-func (c *workCase) news(r teamLaunched, seen int) (rev int, texts []string) {
+func (c *workCase) news(r teamLaunched, seen int) (texts []string) {
 	c.t.Helper()
 	out := omniJSON(c.t, c.request("POST", "/api/omni/teams/runs/"+r.id, c.credential, map[string]any{"state": "working", "cost": 0.1, "seen": seen}), 200)
 	for _, n := range out["news"].([]any) {
 		texts = append(texts, n.(map[string]any)["kind"].(string)+": "+n.(map[string]any)["text"].(string))
 	}
-	return int(out["rev"].(float64)), texts
+	return texts
 }
 
 func (c *workCase) told() string {
@@ -92,10 +92,9 @@ func TestWorkersWork(t *testing.T) {
 	require.Equal(t, "conflict", c.refuses("end_workers", map[string]any{"task": task, "status": "done", "result": "All good"}))
 
 	c.call("correct_workers", map[string]any{"task": task, "text": "Round each invoice before the sum"})
-	rev, news := c.news(a, 0)
-	require.Equal(t, 1, rev)
+	news := c.news(a, 0)
 	require.Equal(t, []string{"correction: Round each invoice before the sum"}, news)
-	_, news = c.news(a, 1)
+	news = c.news(a, 1)
 	require.Empty(t, news)
 	seen := c.call("read_workers", map[string]any{"task": task})
 	require.Equal(t, "received by 1 of 2 workers at work", seen["last_correction"])
@@ -258,9 +257,9 @@ func TestWorkersBounds(t *testing.T) {
 		require.True(t, c.refused(a, name, args), name)
 	}
 	c.tool(t, c.credential, "send_message", map[string]any{"session_id": a, "to": "board", "body": "The total lives in sum.go"})
-	_, news := c.news(runs["B"], 0)
+	news := c.news(runs["B"], 0)
 	require.Equal(t, []string{"finding: The total lives in sum.go"}, news)
-	_, news = c.news(runs["A"], 0)
+	news = c.news(runs["A"], 0)
 	require.Empty(t, news, "its own")
 	require.Equal(t, 1, len(c.call("read_workers", map[string]any{"task": task})["findings"].([]any)))
 	require.NotContains(t, c.told(), "sum.go")

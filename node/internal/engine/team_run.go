@@ -386,7 +386,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		return fail(code)
 	}
 	prompt := args.Prompt
-	if run.Kind == "work" {
+	if run.Kind == "work" && !run.Worker {
 		prompt = "<memory>\n" + cmp.Or(strings.TrimSpace(run.Memory), "Empty: this is your first task.") + "\n</memory>\n\n" + prompt
 	}
 	launch, err := e.teamLaunch(run, prompt)

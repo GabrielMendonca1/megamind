@@ -197,7 +197,7 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 		return omniFail("upstream_unavailable")
 	}
 	// The command runs on that person's computer, with their logins.
-	if !memberIsOwner(tx, user) || r.GetString("from_person") != user.Id {
+	if r.GetString("from_person") != user.Id || !memberIsOwner(tx, user) && (t == nil || t.task == nil || !boardWriter(tx, user.Id)) { // workers are of whoever started them
 		return &omniFailure{Code: "forbidden", Message: "Only the owner whose computer runs this team decides."}
 	}
 	if !yes {
@@ -266,6 +266,11 @@ func approvalReport(tx core.App, r *core.Record, state string, exit int, output 
 	case "started":
 		if r.GetString("state") != stateAccepted {
 			return &omniFailure{Code: "conflict", Message: "This already started."}
+		}
+		if t, err := teamFind(tx, teamOf(r)); err != nil {
+			return omniFail("upstream_unavailable")
+		} else if t != nil && t.task != nil && !workMay(tx, t.task) {
+			return omniFail("forbidden")
 		}
 		r.Set("state", stateInProgress)
 		r.Set("updated", now)

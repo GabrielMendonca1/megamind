@@ -106,7 +106,7 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 			return f
 		}
 		action, name := form.Get("action"), form.Get("name")
-		if action != "message" && action != "cancel" && !memberIsOwner(tx, user) {
+		if action != "message" && action != "cancel" && action != "approve" && action != "decline" && !memberIsOwner(tx, user) {
 			return omniFail("forbidden")
 		}
 		now := time.Now()
@@ -368,7 +368,7 @@ func pageApprovals(app core.App, user *core.Record, owner bool, labels map[strin
 		// The data can include a large diff. Decode it once for all the fields.
 		data := itemData(r)
 		a := pageApproval{Team: omniArgString(data, "team"), Title: r.GetString("title"), Project: r.GetString("project")}
-		if id := r.GetString("from_person"); !owner || id != user.Id {
+		if id := r.GetString("from_person"); id != user.Id || !owner && !workerName.MatchString(a.Team) {
 			a.WaitingFor = "the team owner"
 			if u, err := app.FindRecordById("users", id); err == nil {
 				a.WaitingFor = omniOwnerName(u)

@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -41,6 +42,9 @@ const (
 	workerGoalMax     = 3000
 	workerNewsMax     = 50 // of one answer to mm
 )
+
+// jsonBytes is what s takes in a command: JSON writes some characters longer.
+func jsonBytes(s string) int { raw, _ := json.Marshal(s); return len(raw) - 2 }
 
 var workerName = regexp.MustCompile(`^w-[a-z0-9]{15}$`)
 
@@ -100,8 +104,10 @@ func workSpent(runs []*core.Record, now time.Time) (spent, held float64) {
 	for _, r := range runs {
 		cost := workFloat(r, "cost")
 		spent += cost
-		if workRunLive(r, now) {
-			held += max(workFloat(r, "share")-cost, 0)
+		if rest := max(workFloat(r, "share")-cost, 0); workRunLive(r, now) {
+			held += rest
+		} else if itemDataString(r, "closing") != "" {
+			spent += rest // its mm never said what it cost
 		}
 	}
 	return spent, held
@@ -135,8 +141,8 @@ func workerStart(tx core.App, id string, now time.Time) (bool, error) {
 		return false, err
 	}
 	owner := task.GetString("from_person")
-	if !boardWriter(tx, owner) || !workSees(tx, task, owner) {
-		return false, workStop(tx, task, "Megamind stopped this: who started it may no longer work in this project.", now)
+	if !workMay(tx, task) {
+		return false, workStop(tx, task, workNoRight, now)
 	}
 	desktop := directoryLatestDesktop(tx, owner, itemDataString(task, "device"), now)
 	if desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), workersFeature) {
@@ -173,8 +179,8 @@ func workerStart(tx core.App, id string, now time.Time) (bool, error) {
 		}
 		if waits, err := teamChildren(tx, w.Id, true); err != nil {
 			return false, err
-		} else if len(waits) > 0 && !itemDataBool(w, "nudged") {
-			continue
+		} else if len(waits) > 0 && (!itemDataBool(w, "nudged") || slices.ContainsFunc(waits, func(c *core.Record) bool { return c.GetString("state") == stateInProgress })) {
+			continue // also after a correction: what a running command did is part of what comes next
 		}
 		if itemDataString(w, "access") == accessChange {
 			if other, err := workWriter(tx, task.GetString("project"), w.Id, now); err != nil {
@@ -191,7 +197,7 @@ func workerStart(tx core.App, id string, now time.Time) (bool, error) {
 	budget := workFloat(task, "budget")
 	spent, held := workSpent(runs, now)
 	left := budget - spent - held
-	if left < workerShareMin {
+	if left < workerShareMin-workerShareMin/1000 { // floats: a tenth of a cent is no reason
 		if held > 0 || workFloat(task, "told_budget") == budget {
 			return false, nil // what the live runs do not use is for the next one
 		}
@@ -205,7 +211,15 @@ func workerStart(tx core.App, id string, now time.Time) (bool, error) {
 	if err != nil || t == nil {
 		return false, errors.Join(err, errors.New("no worker "+teamOf(ready[0])))
 	}
-	return true, teamLaunch(tx, t, ready[0], left/float64(min(free, len(ready))), now)
+	return true, teamLaunch(tx, t, ready[0], left/float64(max(1, min(free, len(ready)+1, int(left/workerShareMin+0.001)))), now)
+}
+
+const workNoRight = "Megamind stopped this: who started it may no longer work in this project."
+
+// workMay: who runs the task may still work in its project.
+func workMay(app core.App, task *core.Record) bool {
+	owner := task.GetString("from_person")
+	return boardWriter(app, owner) && workSees(app, task, owner)
 }
 
 // workSees: a project the person cannot see any more, also one that is gone.
@@ -220,8 +234,8 @@ func workSees(app core.App, task *core.Record, user string) bool {
 
 // workWriter is the worker other than except that holds the project: one that
 // changes it, began and has not ended. One that was stopped still does while
-// its mm closes it or an action it asked for runs. A paused task holds nothing
-// more than that.
+// its mm closes it or an action it asked for runs. So does one of a paused task,
+// whose work is half done: ending the task gives the project free.
 func workWriter(tx core.App, project, except string, now time.Time) (*core.Record, error) {
 	rows, err := teamItems(tx, `+items.place = 'board' AND items.project = {:p} AND items.id != {:id} AND json_extract(items.data, '$.access') = 'change' AND COALESCE(json_extract(items.data, '$.runs'), 0) > 0
  AND (items.state IN ('open','accepted','in_progress')
@@ -231,24 +245,10 @@ func workWriter(tx core.App, project, except string, now time.Time) (*core.Recor
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range rows {
-		if itemTerminal(r.GetString("state")) {
-			return r, nil
-		}
-		t, err := workerFind(tx, teamOf(r))
-		if err != nil {
-			return nil, err
-		}
-		if t != nil && t.Enabled {
-			return r, nil
-		}
-		if live, err := teamLiveRuns(tx, teamOf(r)); err != nil {
-			return nil, err
-		} else if len(live) > 0 {
-			return r, nil
-		}
+	if len(rows) == 0 {
+		return nil, nil
 	}
-	return nil, nil
+	return rows[0], nil
 }
 
 // workTell says something to the conversation the task came from. One that
@@ -278,19 +278,27 @@ func workerEnded(tx core.App, w *core.Record, now time.Time) error {
 		return err
 	}
 	if w.GetString("state") == stateDone && itemDataString(w, "access") == accessChange && itemDataString(w, "commit") != "" {
-		itemSetData(task, "commit", itemDataString(w, "commit"), "branch", itemDataString(w, "branch"))
+		branch := itemDataString(w, "branch")
+		if branch == "" && itemDataString(w, "commit") == itemDataString(task, "commit") {
+			branch = itemDataString(task, "branch")
+		}
+		itemSetData(task, "commit", itemDataString(w, "commit"), "branch", branch)
 	}
 	task.Set("updated", now)
 	if err := tx.Save(task); err != nil {
 		return err
 	}
 	open, err := workersOf(tx, task.Id, true)
-	if err != nil || w.GetString("state") == stateCancelled {
+	if err != nil {
 		return err
 	}
 	if len(open) > 0 {
 		if w.GetString("state") != stateFailed {
 			return nil // its result is there when the last one ends
+		}
+		itemSetData(w, "told", true)
+		if err := tx.Save(w); err != nil {
+			return err
 		}
 		return workTell(tx, task, fmt.Sprintf("has a worker that failed, %q (%s). %d still work.\n\n%s", boardTitle(w), w.Id, len(open), omniV8Trunc(itemResult(w), 2500)), now)
 	}
@@ -336,7 +344,8 @@ func workNewsAfter(app core.App, task string, seq int, except string) (out []wor
 	err = app.RecordQuery(omniItems).Where(dbx.NewExp("items.reply_to = {:id} AND items.place = 'board' AND items.kind = 'note' AND json_extract(items.data, '$.seq') > {:seq}", dbx.Params{"id": task, "seq": seq})).
 		OrderBy("json_extract(items.data, '$.seq')").All(&rows)
 	for _, r := range rows {
-		n := workNews{workInt(r, "seq"), itemDataString(r, "news"), cmp.Or(itemDataString(r, "worker_title"), itemDataString(r, "from_name")), r.GetString("body"), itemDataString(r, "worker")}
+		by := strings.Join(strings.Fields(cmp.Or(itemDataString(r, "worker_title"), itemDataString(r, "from_name"))), " ")
+		n := workNews{workInt(r, "seq"), itemDataString(r, "news"), by, r.GetString("body"), itemDataString(r, "worker")}
 		if except == "" || n.from != except {
 			out = append(out, n)
 		}
@@ -398,6 +407,12 @@ func workerNews(app core.App, r *core.Record) (any, *omniFailure) {
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
+	if !workMay(app, task) {
+		if err := workStop(app, task, workNoRight, time.Now()); err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		return nil, omniFailCommit(omniFail("conflict"))
+	}
 	news, err := workNewsAfter(app, task.Id, workInt(r, "seen"), itemDataString(r, "task"))
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
@@ -412,7 +427,25 @@ func workerNews(app core.App, r *core.Record) (any, *omniFailure) {
 	if news == nil {
 		news = []workNews{}
 	}
-	return map[string]any{"rev": workInt(task, "rev"), "news": news}, nil
+	return map[string]any{"news": news}, nil
+}
+
+// workerReportCheck holds what mm says of a worker's run to what can be true.
+func workerReportCheck(tx core.App, r *core.Record, in *teamRunIn) *omniFailure {
+	task, err := itemFindKind(tx, itemDataString(r, "work"), itemAsk)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if in.Seen > workInt(task, "seq") {
+		return boardInvalid("seen", "a number the task has")
+	}
+	in.Cost = max(in.Cost, workFloat(r, "cost")) // money that was spent stays spent
+	if t, err := teamFind(tx, teamOf(r)); err != nil {
+		return omniFail("upstream_unavailable")
+	} else if t != nil && t.access == accessRead {
+		in.Commit, in.Branch, in.Changed = "", "", false
+	}
+	return nil
 }
 
 // workerStale: the task was corrected after what this run knew.
@@ -440,35 +473,42 @@ func approvalsClose(tx core.App, where string, p dbx.Params, why string, now tim
 	return len(rows), nil
 }
 
-// projectFrozen is who froze the project, or "".
-func projectFrozen(app core.App, project string) (string, error) {
+// projectFrozen is the freeze that holds the project, or nil.
+func projectFrozen(app core.App, project string) (*core.Record, error) {
 	if project == "" {
-		return "", nil
+		return nil, nil
 	}
 	rows, err := app.FindRecordsByFilter(omniItems, "kind = 'note' && project = {:p} && (data ~ {:on} || data ~ {:off})", "-created,-@rowid", 1, 0,
 		dbx.Params{"p": project, "on": `"note":"freeze"`, "off": `"note":"unfreeze"`})
 	if err != nil || len(rows) == 0 || itemDataString(rows[0], "note") != "freeze" {
-		return "", err
+		return nil, err
 	}
-	return cmp.Or(itemDataString(rows[0], "from_name"), "Somebody"), nil
+	return rows[0], nil
 }
 
 // approvalHeld says why nothing of this project may be approved now.
 func approvalHeld(tx core.App, project string) *omniFailure {
-	who, err := projectFrozen(tx, project)
+	freeze, err := projectFrozen(tx, project)
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
-	if who != "" {
-		return &omniFailure{Code: "conflict", Message: "The project is frozen by " + who + ". Nothing in it can be approved until that is lifted, and then it is asked again."}
+	if freeze != nil {
+		return &omniFailure{Code: "conflict", Message: "The project is frozen by " + itemDataString(freeze, "from_name") + ". Nothing in it can be approved until that is lifted, and then it is asked again."}
 	}
 	return nil
 }
 
-// workerReviewed: a commit of a worker is approved only after its review. One
-// that begins at accepted work and adds nothing has it.
+// workerReviewed: a commit of a worker is approved only after its review. What
+// the project or the task had before the worker came needs none.
 func workerReviewed(app core.App, t *team, r *core.Record, commit, base string) *omniFailure {
-	if t.task == nil || commit == "" || commit == base || commit == itemDataString(t.task, "commit") {
+	if t.task == nil || commit == "" || commit == itemDataString(t.task, "commit") {
+		return nil
+	}
+	w, err := itemFindKind(app, strings.TrimPrefix(t.Name, "w-"), itemAsk)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if commit == base && itemDataString(w, "commit") == "" {
 		return nil
 	}
 	if approvalReviewed(app, r) != "" {
@@ -545,7 +585,11 @@ func workerPrompt(app core.App, t *team, w *core.Record, kind, run string, room 
 	}
 	section("decisions_of_the_project", workNewest(decisions, room/6))
 	section("other_workers_reported", workNewest(ended, room/3))
-	section("other_workers_found", workNewest(findings, room/6))
+	found := workNewest(findings, room/6)
+	if len(found) < len(strings.Join(findings, "\n\n")) {
+		found = "Only the last ones. All: read_board with post " + t.task.Id + ".\n\n" + found
+	}
+	section("other_workers_found", found)
 	soFar, _, err := teamSoFar(app, w)
 	if err != nil {
 		return "", err
@@ -640,8 +684,8 @@ func workersIn(a map[string]any) (out []workerIn, f *omniFailure) {
 		switch {
 		case !omniArgTitle(w.Title):
 			return nil, field("title", "text, 1 to 200 characters")
-		case w.Brief == "" || len(w.Brief) > workerBriefMax || !omniNoNUL(w.Brief):
-			return nil, field("brief", fmt.Sprintf("text, 1 to %d bytes", workerBriefMax))
+		case w.Brief == "" || jsonBytes(w.Brief) > workerBriefMax || !omniNoNUL(w.Brief):
+			return nil, field("brief", fmt.Sprintf("text, 1 to %d bytes as JSON, where <, > and & take six", workerBriefMax))
 		case w.Access != accessRead && w.Access != accessChange:
 			return nil, field("access", "read or change")
 		case !teamModel.MatchString(w.Model):
@@ -662,10 +706,8 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, f
 	}
 	now, key := time.Now(), itemClient(agent.GetString("session_id"), s.callID("workers", a))
-	if r, err := itemByClient(s.app, s.user.Id, key); err == nil && isWorkTask(r) {
-		return workView(s, r, now) // the same call again
-	} else if err == nil && isWorker(r) {
-		task, f := workFind(s, itemDataString(r, "parent"))
+	if r, err := itemByClient(s.app, s.user.Id, key); err == nil { // the same call again
+		task, f := workFind(s, r.Id)
 		if f != nil {
 			return nil, f
 		}
@@ -695,18 +737,29 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		if task, f = workFind(s, id); f != nil {
 			return nil, f
 		}
+		calls, _ := itemData(task)["calls"].([]any)
+		if slices.Contains(calls, any(key)) {
+			return workView(s, task, now)
+		}
 		if f := cmp.Or(workOwner(s, task), workOpen(task)); f != nil {
 			return nil, f
 		}
-		itemSetData(task, "paused", nil, "device", s.device.Id)
+		if at := itemDataString(task, "device"); at != s.device.Id {
+			if runs, err := workRuns(s.app, "json_extract(items.data, '$.work') = {:t}", dbx.Params{"t": task.Id}); err != nil {
+				return nil, omniFail("upstream_unavailable")
+			} else if len(runs) > 0 {
+				return nil, &omniFailure{Code: "conflict", Message: "The work of this task is on another computer of yours, " + teamDeviceLabel(s.app, map[string]string{}, at) + ".", Hint: "Go on there. Here you can read it, correct it and end it."}
+			}
+		}
+		itemSetData(task, "paused", nil, "device", s.device.Id, "calls", append(calls[max(0, len(calls)-49):], key))
 		task.Set("from_session", agent.GetString("session_id")) // who goes on with it is who hears of it
 	} else {
 		if len(workers) == 0 {
 			return nil, boardInvalid("workers", "one worker or more")
 		}
 		title, goal := strings.TrimSpace(omniArgString(a, "title")), strings.TrimSpace(omniArgString(a, "goal"))
-		if goal == "" || len(goal) > workerGoalMax || !omniNoNUL(goal) {
-			return nil, boardInvalid("goal", fmt.Sprintf("what must be true at the end, 1 to %d bytes", workerGoalMax))
+		if goal == "" || jsonBytes(goal) > workerGoalMax || !omniNoNUL(goal) {
+			return nil, boardInvalid("goal", fmt.Sprintf("what must be true at the end, 1 to %d bytes as JSON, where <, > and & take six", workerGoalMax))
 		}
 		_, project, f := omniProjectCaller(s, a)
 		if f != nil {
@@ -737,6 +790,12 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, &omniFailure{Code: "unsupported_feature", Message: "This computer cannot run workers now.", Hint: "It needs a current mm that is connected, on macOS or on Linux with Landlock. Do the work in this session, and say so."}
 	}
 	if given {
+		runs, err := workRuns(s.app, "json_extract(items.data, '$.work') = {:t}", dbx.Params{"t": task.Id})
+		if err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		spent, held := workSpent(runs, now)
+		budget = max(budget, spent+held) // what runs already have is not taken back
 		itemSetData(task, "budget", budget, "told_budget", nil)
 	}
 	if atOnce > 0 {
@@ -760,7 +819,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 	if err := s.app.Save(task); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	for i, w := range workers {
+	for _, w := range workers {
 		if f := omniSecretScan([]any{w.Title, w.Brief}, nil); f != nil {
 			return nil, f
 		}
@@ -777,9 +836,6 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		r.Set("state", stateOpen)
 		r.Set("updated", now)
 		r.Set("expires_at", now.Add(boardTaskLife))
-		if !isNew && i == 0 {
-			r.Set("client_id", key)
-		}
 		itemSetData(r, "team", "w-"+r.Id, "parent", task.Id, "access", w.Access, "model", w.Model, "reviewer", w.Reviewer, "web", w.Web)
 		if err := s.app.Save(r); err != nil {
 			return nil, omniFail("upstream_unavailable")
@@ -794,15 +850,6 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, f
 	}
 	return workView(s, task, now)
-}
-
-func workCorrections(news []workNews) (n int) {
-	for _, v := range news {
-		if v.Kind == newsCorrection {
-			n++
-		}
-	}
-	return n
 }
 
 func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
@@ -825,8 +872,8 @@ func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, omniFail("forbidden")
 	}
 	text := strings.TrimSpace(omniArgString(a, "text"))
-	if text == "" || len(text) > correctionMax || !omniNoNUL(text) {
-		return nil, boardInvalid("text", fmt.Sprintf("the correction, 1 to %d bytes", correctionMax))
+	if text == "" || jsonBytes(text) > correctionMax || !omniNoNUL(text) {
+		return nil, boardInvalid("text", fmt.Sprintf("the correction, 1 to %d bytes as JSON, where <, > and & take six", correctionMax))
 	}
 	if f := omniSecretScan(text, nil); f != nil {
 		return nil, f
@@ -835,13 +882,13 @@ func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	size := len(text)
+	size, count := jsonBytes(text), 1
 	for _, n := range old {
 		if n.Kind == newsCorrection {
-			size += len(n.Text)
+			size, count = size+jsonBytes(n.Text), count+1
 		}
 	}
-	if size > correctionsMax || workCorrections(old) >= workerNewsMax/2 {
+	if size > correctionsMax || count > workerNewsMax/2 {
 		return nil, omniFailHint("rate_limited", "This task was corrected too often for a worker to follow. End it, and start one whose goal has all of it.")
 	}
 	who := boardAuthor{user: s.user, device: s.device, agent: agent}
@@ -986,36 +1033,44 @@ func workToolFreeze(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, omniFail("forbidden")
 	}
 	on, _ := a["on"].(bool)
-	now, reason := time.Now(), strings.TrimSpace(omniArgString(a, "reason"))
+	now, reason, key := time.Now(), strings.TrimSpace(omniArgString(a, "reason")), itemClient(agent.GetString("session_id"), s.requestID)
 	if reason == "" || len(reason) > 1000 || !omniNoNUL(reason) {
 		return nil, boardInvalid("reason", "text, 1 to 1000 bytes")
 	}
-	by, err := projectFrozen(s.app, project)
+	freeze, err := projectFrozen(s.app, project)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	out := map[string]any{"project": project, "frozen": on}
-	if !on {
-		if by == "" {
-			return out, nil
-		}
-		if by != omniOwnerName(s.user) && !memberIsOwner(s.app, s.user) {
-			return nil, &omniFailure{Code: "forbidden", Message: "Only " + by + " or an owner of the company lifts this."}
-		}
+	// Only an id tells a retry from somebody who freezes, lifts and freezes again.
+	if _, err := itemByClient(s.app, s.user.Id, key); key != "" && err == nil {
+		return map[string]any{"project": project, "frozen": freeze != nil}, nil
 	}
-	kind := "unfreeze"
+	out := map[string]any{"project": project, "frozen": on}
+	if on == (freeze != nil) {
+		return out, nil // while it is frozen nothing new was asked, and it stays with who froze it
+	}
+	kind := "freeze"
 	if on {
-		kind = "freeze"
-		// Also when it is frozen already: asked again, it holds again.
 		n, err := approvalsClose(s.app, "items.project = {:p}", dbx.Params{"p": project}, "The project was frozen: "+reason, now)
 		if err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 		out["closed_approvals"] = n
+	} else {
+		kind = "unfreeze"
+		if freeze.GetString("from_person") != s.user.Id && !memberIsOwner(s.app, s.user) {
+			return nil, &omniFailure{Code: "forbidden", Message: "Only " + itemDataString(freeze, "from_name") + " or an owner of the company lifts this."}
+		}
 	}
 	r, f := omniBoardWrite(s, project, "", kind, reason, agent.GetString("session_id"), omniBoardVia(s))
 	if f != nil {
 		return nil, f
+	}
+	if key != "" {
+		r.Set("client_id", key)
+		if err := s.app.Save(r); err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
 	}
 	boardChanged(s.app, r)
 	return out, teamsStepped(s.app, now)
@@ -1045,6 +1100,9 @@ func workBrief(app core.App, person string, now time.Time) ([]map[string]any, er
 	}
 	out := []map[string]any{}
 	for _, task := range slices.Backward(tasks) {
+		if !workSees(app, task, person) {
+			continue
+		}
 		workers, err := workersOf(app, task.Id, false)
 		if err != nil {
 			return nil, err
@@ -1105,7 +1163,7 @@ func workShown(app core.App, task *core.Record, now time.Time) (map[string]any, 
 	if boardState(task) == "taken" {
 		out["state"] = "running"
 	}
-	if itemDataBool(task, "paused") {
+	if itemDataBool(task, "paused") && !itemTerminal(task.GetString("state")) {
 		out["state"] = "paused"
 	}
 	if len(revisions) > 0 {
@@ -1124,8 +1182,8 @@ func workShown(app core.App, task *core.Record, now time.Time) (map[string]any, 
 	if err != nil {
 		return nil, err
 	}
-	if frozen != "" {
-		out["project_frozen_by"] = frozen
+	if frozen != nil {
+		out["project_frozen_by"] = itemDataString(frozen, "from_name")
 	}
 	open, live, received, approvals, list := 0, 0, 0, []map[string]any{}, []map[string]any{}
 	for _, w := range workers {

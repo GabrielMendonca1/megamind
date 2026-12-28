@@ -208,6 +208,9 @@ func omniV8StatusMe(s omniScope) (map[string]any, *omniFailure) {
 		if r.GetString("place") == boardPlace && !boardSees(s.app, r, s.user.Id) {
 			continue
 		}
+		if isWorker(r) || isWorkTask(r) || itemDataString(r, "work") != "" {
+			continue // under workers
+		}
 		item := map[string]any{"id": r.Id, "to": omniV8RequestTo(s.app, r), "title": r.GetString("title"), "state": askWireState(r.GetString("state"))}
 		if res := itemResult(r); res != "" {
 			item["result"] = omniV8Trunc(res, 200)

@@ -332,7 +332,7 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 	}
 	in := maps.Clone(args)
 	maps.Copy(in, extras)
-	if omniUUID.MatchString(requestID) && (name == "send_message" || name == "start_session" || name == "delegate_task" || name == "start_workers" || name == "correct_workers") {
+	if omniUUID.MatchString(requestID) && (name == "send_message" || name == "start_session" || name == "delegate_task" || name == "start_workers" || name == "correct_workers" || name == "freeze_project") {
 		s.requestID = requestID
 	}
 	s.session, s.task = session, params.Meta[omniMCPTaskMeta]

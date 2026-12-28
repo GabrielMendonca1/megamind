@@ -83,9 +83,6 @@ func (c *teamFix) workerServer(news ...remote.WorkerNews) map[string][]remote.Te
 		}
 		var out remote.TeamRunUpdate
 		for _, n := range news {
-			if n.Kind == "correction" {
-				out.Rev = n.Seq
-			}
 			if n.Seq > *report.Seen {
 				out.News = append(out.News, n)
 			}

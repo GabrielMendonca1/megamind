@@ -157,7 +157,8 @@ func (e *Engine) teamStart(ctx context.Context, folder string) (string, error) {
 func (e *Engine) teamClone(ctx context.Context, r *teamRun) error {
 	if _, err := os.Lstat(r.Work); err == nil {
 		head, err := e.teamGit(ctx, r, "rev-parse", "HEAD")
-		if err == nil {
+		// Nothing of a read worker is kept, and it must look at the commit the server says it does.
+		if err == nil && (r.Access != "read" || r.Commit == "" || strings.TrimSpace(head) == r.Commit) {
 			r.Base = strings.TrimSpace(head)
 			return nil
 		}
@@ -224,8 +225,13 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 	if _, err := gitInProject(ctx, r.Folder, "cat-file", "-e", head+"^{commit}"); err != nil {
 		bundle := filepath.Join(r.tmp(), "take-"+r.Command+".bundle")
 		defer os.Remove(bundle)
-		// What the project already has need not travel. HEAD may be on any branch.
-		if _, err := e.teamGit(ctx, r, "bundle", "create", "--quiet", bundle, "HEAD", "^"+r.Base); err != nil {
+		// What the project already has need not travel: after a stop that is less
+		// than what this run began with. HEAD may be on any branch.
+		args := []string{"bundle", "create", "--quiet", bundle, "HEAD"}
+		if _, err := gitInProject(ctx, r.Folder, "cat-file", "-e", r.Base+"^{commit}"); err == nil {
+			args = append(args, "^"+r.Base)
+		}
+		if _, err := e.teamGit(ctx, r, args...); err != nil {
 			return "", err
 		}
 		if info, err := os.Lstat(bundle); err != nil || !info.Mode().IsRegular() {
@@ -238,8 +244,14 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 	if head == r.Base && r.Commit == "" {
 		return head, nil // nothing was committed: no branch for it
 	}
-	if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", "refs/heads/"+r.branch(), head); err != nil {
-		return "", fmt.Errorf("git update-ref: %w", err)
+	refs := []string{"refs/heads/" + r.branch()}
+	if r.Worker { // later workers begin at it, also after the person deleted the branch
+		refs = append(refs, "refs/megamind/"+r.branch())
+	}
+	for _, ref := range refs {
+		if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", ref, head); err != nil {
+			return "", fmt.Errorf("git update-ref: %w", err)
+		}
 	}
 	return head, nil
 }
@@ -252,6 +264,11 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 	r := e.teamRunCopy(command)
 	if r == nil || r.Kind != "work" || r.Access == "read" {
 		return nil, &TeamError{"conflict", "This session has no task any more."}
+	}
+	if r.Worker {
+		if err := e.workerCurrent(ctx, r); err != nil {
+			return nil, err
+		}
 	}
 	if localSecret(act) || localSecret(why) || localSecret(title) {
 		return nil, &TeamError{"secret_detected", "It contains a credential. The command runs with the person's own logins: leave it out."}

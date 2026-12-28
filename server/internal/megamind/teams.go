@@ -83,12 +83,12 @@ func teamsSeen(app core.App, viewer string) (out []team, err error) {
 
 // teamFind is the team of that name, or nil.
 func teamFind(app core.App, name string) (*team, error) {
-	if workerName.MatchString(name) {
-		return workerFind(app, name)
-	}
 	var t team
 	err := app.DB().NewQuery("SELECT * FROM teams WHERE name = {:n}").Bind(dbx.Params{"n": name}).One(&t)
 	if errors.Is(err, sql.ErrNoRows) {
+		if workerName.MatchString(name) {
+			return workerFind(app, name)
+		}
 		return nil, nil
 	}
 	return &t, err

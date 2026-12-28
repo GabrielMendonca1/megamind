@@ -237,6 +237,16 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		return nil
 	}
 	now := time.Now()
+	run, err := teamRunOf(tx, who.session())
+	if err != nil {
+		return nil, nil, false, omniFail("upstream_unavailable")
+	}
+	if run != nil && itemDataString(run, "work") == "" {
+		run = nil
+	}
+	if run != nil { // a worker tells the others of its task, and nobody else
+		in.ReplyTo, in.Ask = itemDataString(run, "work"), false
+	}
 	kind := itemNote
 	if in.Ask {
 		kind = itemAsk
@@ -254,16 +264,6 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		itemSetData(r, "note", "note")
 	}
 	omniStoreDirectAttachments(r, files)
-	run, err := teamRunOf(tx, who.session())
-	if err != nil {
-		return nil, nil, false, omniFail("upstream_unavailable")
-	}
-	if run != nil && itemDataString(run, "work") == "" {
-		run = nil
-	}
-	if run != nil { // a worker speaks to the others of its task, and nowhere else
-		in.ReplyTo = itemDataString(run, "work")
-	}
 	if in.ReplyTo != "" {
 		if post, f = boardFind(tx, in.ReplyTo, who.user.Id); f != nil {
 			f.Field = "reply_to"

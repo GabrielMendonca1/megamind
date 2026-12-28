@@ -541,13 +541,13 @@ func teamRunReport(tx core.App, r *core.Record, in teamRunIn, now time.Time) *om
 	if in.Cost < 0 || in.Seen < 0 || len(in.Text) > teamResultMax || !omniNoNUL(in.Text) || in.Commit != "" && !gitCommit.MatchString(in.Commit) {
 		return omniFail("invalid_request")
 	}
-	itemSetData(r, "cost", in.Cost)
 	if itemDataString(r, "work") != "" {
-		if in.State == "working" {
-			in.Seen = max(in.Seen, workInt(r, "seen")) // the end says what was read, which may be less
+		if f := workerReportCheck(tx, r, &in); f != nil {
+			return f
 		}
 		itemSetData(r, "seen", in.Seen)
 	}
+	itemSetData(r, "cost", in.Cost)
 	if in.Model != "" {
 		itemSetData(r, "ran", in.Model)
 	}
@@ -605,11 +605,17 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 	by, text, session := itemDataString(r, "ended_by"), cmp.Or(itemResult(r), itemDataString(r, "reason")), r.GetString("to_session")
 	reported := by == endedReported
 	if commit := itemDataString(r, "commit"); commit != "" && kind == runWork {
-		itemSetData(task, "commit", commit, "branch", itemDataString(r, "branch"))
+		branch := itemDataString(r, "branch")
+		if branch == "" && commit == itemDataString(task, "commit") {
+			branch = itemDataString(task, "branch") // nothing new, on the branch it is on
+		}
+		itemSetData(task, "commit", commit, "branch", branch)
 	}
-	if stale, err := workerStale(tx, r); err != nil {
+	stale, err := workerStale(tx, r)
+	if err != nil {
 		return err
-	} else if stale && reported {
+	}
+	if stale && reported {
 		itemSetData(task, "nudged", true)
 	} else if reported && t.task != nil {
 		itemSetData(task, "rev", workInt(r, "seen"))
@@ -666,6 +672,9 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 				return teamEnd(tx, task, session, stateFailed, fmt.Sprintf("The review refused this %d times. Its last findings:\n%s\n\nThe last report:\n%s", rounds, omniV8Trunc(text, 3000), itemDataString(task, "report")), now)
 			}
 		}
+	case stale && by != endedError && by != endedNeverStarted:
+		// No failure of the worker, and no review of a report on the old task.
+		itemSetData(task, "review", nil, "last", "The task changed while it worked, and its session ended before a report on that.")
 	case by == endedLimit && t.task != nil:
 		itemSetData(task, "last", "It used its share of the budget.") // workersStep gives the next one what is left
 	case by == endedLimit:
@@ -906,6 +915,9 @@ func teamGive(tx core.App, r *core.Record, name string, who boardAuthor) *omniFa
 	if err != nil || t == nil {
 		return omniFail("upstream_unavailable")
 	}
+	if t.task != nil {
+		return omniLookupMiss(tx, "team", name) // it has one assignment
+	}
 	itemSetData(r, "team", name)
 	r.Set("project", t.Project)
 	run, err := teamRunOf(tx, who.session())
@@ -969,10 +981,6 @@ func teamNudge(tx core.App, post *core.Record, who boardAuthor, now time.Time) *
 		return omniFail("upstream_unavailable")
 	} else if run != nil && teamOf(run) == teamOf(post) {
 		return nil // its own words
-	}
-	// What was asked before is of the task as it was: a yes to it would not know this.
-	if _, err := approvalsClose(tx, "json_extract(items.data, '$.parent') = {:id}", dbx.Params{"id": post.Id}, "Somebody wrote in the thread after this was asked. Read it, and ask again if it is still right.", now); err != nil {
-		return omniFail("upstream_unavailable")
 	}
 	fresh, err := itemFindKind(tx, post.Id, itemAsk)
 	if err != nil {

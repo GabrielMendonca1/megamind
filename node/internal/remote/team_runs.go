@@ -25,7 +25,6 @@ type TeamRunReport struct {
 }
 
 type TeamRunUpdate struct {
-	Rev  int          `json:"rev"`
 	News []WorkerNews `json:"news"`
 }
 
@@ -48,29 +47,16 @@ func (h *Hub) TeamRun(ctx context.Context, c Company, bearer, id string, r TeamR
 	// Check the bytes before Unmarshal can replace bad UTF-8. Never take part
 	// of a batch: its last number would hide anything we left out.
 	bad := errors.New("invalid worker news")
-	out := TeamRunUpdate{Rev: -1}
-	if !utf8.Valid(raw) || json.Unmarshal(raw, &out) != nil || out.Rev < 0 || len(out.News) > 256 {
+	var out TeamRunUpdate
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &out) != nil || len(out.News) > 256 {
 		return TeamRunUpdate{}, bad
 	}
-	last, revision := *r.Seen, *r.Seen
+	last := *r.Seen
 	for _, n := range out.News {
-		if n.Seq <= last || n.Text == "" || len(n.Text) > 32<<10 || len(n.By) > 512 || strings.ContainsRune(n.Text, 0) || strings.ContainsAny(n.By, "\x00\r\n") {
-			return TeamRunUpdate{}, bad
-		}
-		switch n.Kind {
-		case "correction":
-			revision = n.Seq
-		case "finding":
-			if n.By == "" {
-				return TeamRunUpdate{}, bad
-			}
-		default:
+		if n.Seq <= last || n.Text == "" || len(n.Text) > 32<<10 || strings.ContainsRune(n.Text+n.By, 0) || n.Kind != "correction" && n.Kind != "finding" {
 			return TeamRunUpdate{}, bad
 		}
 		last = n.Seq
-	}
-	if revision != max(*r.Seen, out.Rev) {
-		return TeamRunUpdate{}, bad // a revision without its correction
 	}
 	return out, nil
 }

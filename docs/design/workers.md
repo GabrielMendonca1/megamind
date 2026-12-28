@@ -40,13 +40,19 @@ A worker has none of them: a worker never starts workers.
 
 - At most `max_parallel` runs of a task at once (3, at most 8), and 8 of one person.
 - One `change` worker at a time in a project, over all tasks. It holds the project
-  from its first run until it ends. `read` workers run beside it; no commit of
+  from its first run until it ends, also while its task is paused, while mm closes it
+  and while an approved action of it runs. Ending the task gives the project free. `read` workers run beside it; no commit of
   theirs leaves their copy.
 - A `change` worker begins at the last accepted commit of its task, and needs a
   reviewer of another model.
-- `budget_usd` for the whole task. A run gets a share that no other live run has.
+- `budget_usd` for the whole task. A run gets a share that no other live run
+  has, and one share stays free for a worker added later. What a stopped session did
+  not say it cost counts as spent. The budget is never less than what runs already have.
 - A run needs a computer of the person that announces `workers_v1`, which means a box.
-- Who loses the project, or the right to write, loses the runs with it.
+- The task stays on the computer where its work is. From another one the person reads,
+  corrects and ends it.
+- Who loses the project, or the right to write, loses the runs with it, at the next
+  word of mm and before any approved action.
 
 ## Corrections
 
@@ -67,7 +73,8 @@ and no revision: others hear it, and nobody has to start again.
    and another run goes on from there.
 5. A correction closes every approval of the task that has not begun.
 6. A worker that had finished earlier stays finished, at its older revision. The task
-   cannot end as `done` until a worker has finished at the present one.
+   cannot end as `done` until a worker has finished at the present one, and that worker
+   made the accepted commit or began at it.
 
 Received is not applied. The reviewer gets every correction in its prompt and must
 refuse work that does not follow them.
@@ -77,8 +84,14 @@ refuse work that does not follow them.
 As for teams: the worker asks with `request_approval`, a person approves in the browser,
 mm runs it once. A correction or a freeze **closes** the open approvals in the same
 transaction, so nothing that comes later, such as an unfreeze, can bring one back. mm
-asks again right before it runs, and a closed one is refused. While a project is
-frozen nothing in it can be approved. A commit of a worker needs its review first.
+asks again right before it runs, and a closed one is refused. A worker that has not read
+a correction is shown it instead of asking. While a project is frozen nothing in it can
+be approved; who froze it or an owner of the company lifts that. A commit of a worker
+needs its review first. Who started the task decides: the command runs on their computer
+with their logins.
+
+Accepted commits stay under `refs/megamind/team/` in the project's repository, so that
+deleting a branch takes no work away from later workers.
 
 ## The conversation
 
@@ -107,7 +120,7 @@ seq     the highest number the prompt has
 the answer is 200, for everything else 204 as before:
 
 ```json
-{"rev": 4, "news": [{"seq": 4, "kind": "correction", "by": "Ana", "text": "Round each invoice before summing."}]}
+{"news": [{"seq": 4, "kind": "correction", "by": "Ana", "text": "Round each invoice before summing."}]}
 ```
 
 `kind` is `correction` or `finding`. `news` has only what is above `seen`, oldest first,
