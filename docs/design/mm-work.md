@@ -27,24 +27,24 @@ ARCA                                                          ARCA › Push the 
 ◆ 1 thing waits for you                                       This would run
 ❯ Push the changelog to main   shop   Mac of Gabriel            ┃ git push origin HEAD:main
 
-● Gabriel on megamind and agent   Leo on mainframe   …          │ on        Mac of Gabriel, in shop
-                                                                │ commit    1d9e6e2aaaaaaaaaaa
-            Gabriel            Leo                 Daniel       ✓ reviewed  by gpt-6.2-sol
-               │                │                     │         │ why       Reviewed and asked for.
-    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮    │            ╭───━━━──┤
-    │          ┃     ╭┄┄┄┄┄┆┄┄┄┄┼┄┄┄┄┄┄┄╮    │        ┆         ◆ You decide, in the browser. Nothing runs before that.
-    │          ┃     ┆     ┆    │       ┆    │        ┆
-   ●••       ●●●•••  •     ••  ●●•      ••  ●••       ••      Files
-   •••       ••••••            •••          •••                 │ added     CHANGELOG.md
-   ••        •••••             ••
-  agent      megamind     mainframe      shop        site     Changes
-1 working    3 working    2 working    1 working    2 runs      ╭ CHANGELOG.md
-                                                                │ + Every invoice is rounded to cents before the sum.
+● Gabriel on megamind and agent   Leo on mainframe              │ on        Mac of Gabriel, in shop
+  Daniel on shop                                                │ commit    1d9e6e2aaaaaaaaaaa
+                                                                ✓ reviewed  by gpt-6.2-sol
+            Gabriel            Leo                 Daniel       │ why       Reviewed and asked for.
+               │                │                     │
+    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮    ┃            ╭─━━━────┤         ◆ You decide, in the browser. Nothing runs before that.
+    │          │     ╭┄┄┄┄┄┆┄┄┄┄┼┄┄┄┄┄┄┄╮    │        ┆
+    │          ┃     ┆     ┆    ┃       ┆    │        ┆       Files
+   ●••       ●●●•••  •     ••  ●●•      ••  ●••       ••        │ added     CHANGELOG.md
+   •••       ••••••            •••          •••
+   ••        •••••             ••                             Changes
+  agent      megamind     mainframe      shop        site       ╭ CHANGELOG.md
+1 working    3 working    2 working    1 working    2 runs      │ + Every invoice is rounded to cents before the sum.
                                                                 │ - old
 ```
 A task, and a worker. With nothing to show, one sentence at the same place says why and what to do.
 ```text
-ARCA › Invoice totals a cent wrong                            ARCA › Invoice totals a c… › Cause of the one-cent error
+ARCA › Invoice totals a cent wro…  ◆ 1 thing waits for you    ARCA › Invoice totals a c… › Cau…  ◆ 1 thing waits for you
 
 ✓ done   shop   by ana                                        ✓ done   only reads
 $1.21 of $3.50  ━━━━━━━━━━━━──────────────────────            has version 2 of 2

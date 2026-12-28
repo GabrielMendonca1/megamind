@@ -79,7 +79,7 @@ func (p *page) list(entries []entry) {
 		room -= sizes[columns] + 3
 		columns++
 	}
-	name = max(8, name+min(0, room))
+	name = max(min(8, name), name+min(0, room))
 	for _, e := range entries {
 		if e.name == "" {
 			p.lines = append(p.lines, e.lead)

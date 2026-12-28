@@ -47,7 +47,7 @@ func (v *View) waits() piece {
 
 // people is the graph, below the same in words: who is on what now.
 func (v *View) people(p *page) {
-	works, index, used, busy := map[string]int{}, map[string]int{}, map[color]bool{}, false
+	works, used, busy := map[string]int{}, map[color]bool{}, false
 	heads, clusters, links := []head{}, []cluster{}, []link{}
 	who, projects := slices.Clone(v.All.People), slices.Clone(v.All.Projects) // those at work first
 	for _, x := range projects {
@@ -57,13 +57,13 @@ func (v *View) people(p *page) {
 	}
 	slices.SortStableFunc(who, func(a, b Person) int { return works[b.ID] - works[a.ID] })
 	slices.SortStableFunc(projects, func(a, b Project) int { return btoi(b.Working > 0) - btoi(a.Working > 0) })
-	for i, u := range who {
+	for _, u := range who {
 		c := crowd + color(u.Color%people)
 		for n := 0; used[c] && n < people; n++ { // the same one every time, but never one of somebody else here
 			c = crowd + (c-crowd+1)%people
 		}
 		heads = append(heads, head{name: clean(u.Name), color: c, live: works[u.ID] > 0})
-		used[c], index[u.ID] = true, i
+		used[c] = true
 	}
 	for _, lit := range []bool{true, false} { // each person has what goes on now at the top
 		for i, x := range projects {
@@ -72,26 +72,19 @@ func (v *View) people(p *page) {
 				if x.Working > 0 {
 					c.note, busy = say(live, "%d working", x.Working), true
 				}
-				for _, m := range x.Marks {
-					if h, ok := index[m.By]; ok {
-						c.dots = append(c.dots, dot{h, m.Live})
-					}
-				}
 				clusters = append(clusters, c)
 			}
 			for h, u := range who {
-				n := [2]int{}
-				on := 0
+				n, on, l := [2]int{}, 0, link{from: h, to: i, live: lit}
 				for _, m := range x.Marks {
 					if m.By == u.ID {
 						n[btoi(m.Session)]++
-						on += btoi(m.Live)
+						on, l.dots = on+btoi(m.Live), append(l.dots, m.Live)
 					}
 				}
-				if n[0]+n[1] == 0 || lit != (on > 0) {
+				if len(l.dots) == 0 || lit != (on > 0) {
 					continue
 				}
-				l := link{from: h, to: i, live: lit}
 				if lit {
 					l.facts = append(l.facts, say(live, "%d working", on))
 				}
@@ -120,16 +113,26 @@ func (v *View) people(p *page) {
 		if n := len(on); n > 3 {
 			on = append(on[:2:2], fmt.Sprintf("%d more", n-2))
 		}
-		where := strings.Join(on[:len(on)-1], ", ")
-		if where != "" {
-			where += " and "
-		}
-		one := line{heads[h].title(), say(ink, " on %s", where+on[len(on)-1])}
-		if len(words) > 1 && words.width()+one.width() > p.width {
+		whole, gap := heads[h].title().text+" on "+strings.Join(on, ", ")+"and", "   " // each person on one line, if it has room
+		if len(words) > 1 && words.width()+3+textWidth(whole) > p.width {
 			p.add(words...)
-			words = line{say(ink, "  ")}
+			words, gap = line{say(ink, " ")}, " "
+		} else if len(words) == 1 {
+			gap = ""
 		}
-		words = append(append(words, one...), say(ink, "   "))
+		words = append(words, say(ink, "%s", gap), heads[h].title(), say(ink, " on"))
+		for i, name := range on {
+			if i > 0 && i == len(on)-1 {
+				name = "and " + name
+			} else if i < len(on)-2 {
+				name += ","
+			}
+			if words.width()+1+textWidth(name) > p.width {
+				p.add(words...)
+				words = line{say(ink, "   ")}
+			}
+			words = append(words, say(ink, " %s", name))
+		}
 	}
 	if len(words) == 1 && busy {
 		words = append(words, strong(say(ink, "Somebody is working now.")))

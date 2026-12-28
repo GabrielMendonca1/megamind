@@ -82,8 +82,8 @@ func (v *View) task(p *page) {
 		for _, w := range t.Workers {
 			if w.Version == n {
 				mark := stateMark(w.State)
-				links = append(links, link{len(heads), len(clusters), w.working(), []piece{say(mark.color, "%s %s", mark.text, w.now()), say(soft, "%s", dollars(w.cost())), say(soft, "%s", w.run()),
-					say(soft, "%s", model(w.Model)), say(soft, "%s", w.does())}, place{kind: "worker", task: t.Task, worker: w.ID}})
+				links = append(links, link{from: len(heads), to: len(clusters), live: w.working(), open: place{kind: "worker", task: t.Task, worker: w.ID}, facts: []piece{say(mark.color, "%s %s", mark.text, w.now()), say(soft, "%s", dollars(w.cost())), say(soft, "%s", w.run()),
+					say(soft, "%s", model(w.Model)), say(soft, "%s", w.does())}})
 				clusters = append(clusters, cluster{name: clean(w.Title)})
 			}
 		}
