@@ -162,13 +162,8 @@ func omniCloseSession(s omniScope, agent *core.Record) (string, error) {
 		args["pid_birth"] = birth.Time().Format(time.RFC3339Nano)
 	}
 	// Close presence now, but queue this close after cancelling older controls.
-	if err := omniMarkSessionClosed(s.app, agent, now); err != nil {
-		return "", err
-	}
-	r, err := newCommand(s, "close", agent.GetString("device"), session, args, now, now.Add(20*time.Second))
-	if err != nil {
-		return "", err
-	}
+	check(omniMarkSessionClosed(s.app, agent, now))
+	r := must(newCommand(s, "close", agent.GetString("device"), session, args, now, now.Add(20*time.Second)))
 	return r.Id, s.app.Save(r)
 }
 

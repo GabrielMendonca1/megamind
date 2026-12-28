@@ -298,9 +298,7 @@ func sessionTaskStopped(app core.App, person, opener, session string) error {
 			continue
 		}
 		itemSetData(r, "stopped", true)
-		if err := app.Save(r); err != nil {
-			return err
-		}
+		check(app.Save(r))
 	}
 	return err
 }

@@ -553,14 +553,9 @@ func workerStale(tx core.App, r *core.Record) (bool, error) {
 // whole project. Closed stays closed: an old yes never counts
 // again, whatever is lifted or corrected later.
 func approvalsClose(tx core.App, where string, p dbx.Params, why string, now time.Time) (int, error) {
-	rows, err := teamItems(tx, "items.place = 'approval' AND items.state IN ('open','accepted') AND "+where, p)
-	if err != nil {
-		return 0, err
-	}
+	rows := must(teamItems(tx, "items.place = 'approval' AND items.state IN ('open','accepted') AND "+where, p))
 	for _, r := range rows {
-		if err := approvalClose(tx, r, stateCancelled, why, now); err != nil {
-			return 0, err
-		}
+		check(approvalClose(tx, r, stateCancelled, why, now))
 	}
 	return len(rows), nil
 }
@@ -727,10 +722,7 @@ func workDecisions(app core.App, project string) (out []string, err error) {
 
 // workCaller is the conversation that uses a tool of workers.
 func workCaller(s omniScope) (*core.Record, *omniFailure) {
-	session, f := omniCallerSession(s)
-	if f != nil {
-		return nil, f
-	}
+	session := must(omniCallerSession(s))
 	return omniSession(s, session)
 }
 
@@ -1026,10 +1018,7 @@ func workToolEnd(s omniScope, a map[string]any) (any, *omniFailure) {
 
 // workMayEnd refuses to call a task done that is not.
 func workMayEnd(app core.App, task *core.Record) *omniFailure {
-	workers, err := workersOf(app, task.Id, false)
-	if err != nil {
-		return omniFail("upstream_unavailable")
-	}
+	workers := must(workersOf(app, task.Id, false))
 	open, newest, commit := 0, -1, itemDataString(task, "commit")
 	for _, w := range workers {
 		switch {
@@ -1064,10 +1053,7 @@ func workFreeze(s omniScope, a map[string]any, on bool) (any, *omniFailure) {
 	if reason == "" || len(reason) > 1000 || !omniNoNUL(reason) {
 		return nil, boardInvalid("text", "why, 1 to 1000 bytes")
 	}
-	freeze, err := projectFrozen(s.app, project)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	freeze := must(projectFrozen(s.app, project))
 	// Only an id tells a retry from somebody who freezes, lifts and freezes again.
 	if _, err := itemByClient(s.app, s.user.Id, key); key != "" && err == nil {
 		return map[string]any{"project": project, "frozen": freeze != nil}, nil
@@ -1078,10 +1064,7 @@ func workFreeze(s omniScope, a map[string]any, on bool) (any, *omniFailure) {
 	}
 	kind := "freeze"
 	if on {
-		n, err := approvalsClose(s.app, "items.project = {:p}", dbx.Params{"p": project}, "The project was frozen: "+reason, now)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		n := must(approvalsClose(s.app, "items.project = {:p}", dbx.Params{"p": project}, "The project was frozen: "+reason, now))
 		out["closed_approvals"] = n
 	} else {
 		kind = "unfreeze"
@@ -1089,15 +1072,10 @@ func workFreeze(s omniScope, a map[string]any, on bool) (any, *omniFailure) {
 			return nil, &omniFailure{Code: "forbidden", Message: "Only " + itemDataString(freeze, "from_name") + " or an owner of the company lifts this."}
 		}
 	}
-	r, f := omniBoardWrite(s, project, "", kind, reason, agent.GetString("session_id"), omniBoardVia(s))
-	if f != nil {
-		return nil, f
-	}
+	r := must(omniBoardWrite(s, project, "", kind, reason, agent.GetString("session_id"), omniBoardVia(s)))
 	if key != "" {
 		r.Set("client_id", key)
-		if err := s.app.Save(r); err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		check(s.app.Save(r))
 	}
 	boardChanged(s.app, r)
 	return out, teamsStepped(s.app, now)
@@ -1139,10 +1117,7 @@ func workBrief(app core.App, person string, now time.Time) ([]map[string]any, er
 
 // workView is a task as the Agent that runs it sees it.
 func workView(s omniScope, task *core.Record, now time.Time) (any, *omniFailure) {
-	out, err := workShown(s.app, task, s.user.Id, now)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	out := must(workShown(s.app, task, s.user.Id, now))
 	return out, nil
 }
 

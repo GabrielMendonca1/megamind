@@ -276,16 +276,11 @@ func omniOperatorSend(s omniScope, in sendInput, args map[string]any, target *om
 	}
 	in.to = target.agent.GetString("session_id")
 	if attach {
-		var f *omniFailure
-		if in.files, f = omniLoadOperatorAttachments(s, args); f != nil {
-			return nil, f
-		}
+		in.files = must(omniLoadOperatorAttachments(s, args))
 	}
 	if target.agent.GetString("agent_protocol") == "v7" && speak {
 		in.operator, in.repo = true, target.agent.GetString("repo_key")
-		if f := omniStrictScan([]any{in.title, in.body}, in.files); f != nil {
-			return nil, f
-		}
+		check(omniStrictScan([]any{in.title, in.body}, in.files))
 	}
 	return omniSend(s, in, target)
 }

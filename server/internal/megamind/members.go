@@ -48,9 +48,7 @@ func memberCheck(app core.App, user string) *omniFailure {
 // membersActive are the users that memberCheck lets in, in one query: for lists.
 func membersActive(app core.App) (map[string]bool, error) {
 	ids := []string{}
-	if err := app.DB().NewQuery("SELECT user FROM mm_members WHERE state = 'active'").Column(&ids); err != nil {
-		return nil, err
-	}
+	check(app.DB().NewQuery("SELECT user FROM mm_members WHERE state = 'active'").Column(&ids))
 	active := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		active[id] = true

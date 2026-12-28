@@ -87,10 +87,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 	deviceLabels := omniDeviceLabels(s.app, slices.Collect(maps.Values(sessionsByOwner))...)
 	orgAccess := omniOrgAccessMap(s.app)
 
-	active, err := membersActive(s.app)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	active := must(membersActive(s.app))
 	people := []map[string]any{}
 	for _, user := range directory {
 		if !active[user.Id] {

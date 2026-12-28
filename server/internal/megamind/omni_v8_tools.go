@@ -147,12 +147,9 @@ func omniV8StatusSession(s omniScope, now time.Time) (string, *omniFailure) {
 		return id, nil
 	}
 	implicit := omniImplicitSessionID(s.device.Id)
-	rows, err := s.app.FindRecordsByFilter("mm_agents", `owner = {:o} && device = {:d} && closed = false &&
+	rows := must(s.app.FindRecordsByFilter("mm_agents", `owner = {:o} && device = {:d} && closed = false &&
 		(session_id = {:i} || (harness != 'mcp' && last_seen >= {:since}))`, "", 0, 0,
-		dbx.Params{"o": s.user.Id, "d": s.device.Id, "i": implicit, "since": omniDate(now.Add(-omniIdleWindow))})
-	if err != nil {
-		return "", omniFail("upstream_unavailable")
-	}
+		dbx.Params{"o": s.user.Id, "d": s.device.Id, "i": implicit, "since": omniDate(now.Add(-omniIdleWindow))}))
 	var hello string
 	count := 0
 	for _, r := range rows {
@@ -172,10 +169,7 @@ func omniV8StatusSession(s omniScope, now time.Time) (string, *omniFailure) {
 
 func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 	now := time.Now()
-	caller, f := omniV8StatusSession(s, now)
-	if f != nil {
-		return nil, f
-	}
+	caller := must(omniV8StatusSession(s, now))
 	sessions := []map[string]any{}
 	shown, appOnline := omniShownSessions(omniRecentSessions(s.app, s.user.Id, now), s.user.Id, now)
 	for _, r := range shown {
@@ -187,10 +181,7 @@ func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 	unread, _ := omniV8Unread(s)
 	asks := []map[string]any{}
 	// The task of one of their sessions is not for the person to answer.
-	open, err := s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && to_person = {:u} && client_id !~ 'open:%' && (state = 'open' || state = 'accepted' || state = 'in_progress')", "-created", 10, 0, dbx.Params{"u": s.user.Id})
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	open := must(s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && to_person = {:u} && client_id !~ 'open:%' && (state = 'open' || state = 'accepted' || state = 'in_progress')", "-created", 10, 0, dbx.Params{"u": s.user.Id}))
 	for _, r := range open {
 		item := map[string]any{"id": r.Id, "from": omniV8RequestFrom(r), "title": r.GetString("title"), "state": askWireState(r.GetString("state")), "at": omniV8Ago(r.GetDateTime("created").Time(), now)}
 		if p := r.GetString("project"); p != "" {
@@ -199,11 +190,8 @@ func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 		asks = append(asks, item)
 	}
 	delegations := []map[string]any{}
-	outbox, err := s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && from_person = {:u} && place != 'approval' && data !~ '\"access\":' && data !~ '\"workers\":true' && data !~ '\"work\":' && (state = 'open' || state = 'accepted' || state = 'in_progress' || updated >= {:since})", "-created", 10, 0,
-		dbx.Params{"u": s.user.Id, "since": omniDate(now.Add(-48 * time.Hour))})
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	outbox := must(s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && from_person = {:u} && place != 'approval' && data !~ '\"access\":' && data !~ '\"workers\":true' && data !~ '\"work\":' && (state = 'open' || state = 'accepted' || state = 'in_progress' || updated >= {:since})", "-created", 10, 0,
+		dbx.Params{"u": s.user.Id, "since": omniDate(now.Add(-48 * time.Hour))}))
 	for _, r := range outbox {
 		if r.GetString("place") == boardPlace && !boardSees(s.app, r, s.user.Id) {
 			continue
@@ -226,9 +214,7 @@ func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 		"inbox":       map[string]any{"unread": unread, "asks_for_me": asks},
 		"delegations": delegations,
 	}
-	if out["board"], err = boardCounts(s.app, s.user.Id); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	out["board"] = must(boardCounts(s.app, s.user.Id))
 	if claims := omniClaimsOf(s.app, "from_person = {:v}", s.user.Id, now, s.user.Id); len(claims) > 0 {
 		out["claims"] = claims
 	}
@@ -262,18 +248,12 @@ func omniV8Unread(s omniScope) (int, error) {
 
 func omniV8StatusProject(s omniScope, project string) (any, *omniFailure) {
 	now := time.Now()
-	record, f := omniVisibleProject(s.app, s.user, project)
-	if f != nil {
-		return nil, f
-	}
+	record := must(omniVisibleProject(s.app, s.user, project))
 	info := omniProjectInfo(project, record)
 	byHandle := map[string][]map[string]any{}
 	handles := omniChatHandleIndex(s.app, omniChatDirectoryUsers(s.app))
-	agents, err := s.app.FindRecordsByFilter("mm_agents", "project = {:p} && closed = false && last_seen >= {:since} && harness != 'mcp' && harness != 'desktop'", "-last_seen", omniListLimit, 0,
-		dbx.Params{"p": project, "since": omniDate(now.Add(-omniRecentWindow))})
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	agents := must(s.app.FindRecordsByFilter("mm_agents", "project = {:p} && closed = false && last_seen >= {:since} && harness != 'mcp' && harness != 'desktop'", "-last_seen", omniListLimit, 0,
+		dbx.Params{"p": project, "since": omniDate(now.Add(-omniRecentWindow))}))
 	for _, r := range agents {
 		owner := r.GetString("owner")
 		if r.GetBool("hidden") && owner != s.user.Id {
@@ -522,9 +502,7 @@ func omniToolDelegate(s omniScope, a map[string]any) (any, *omniFailure) {
 		if agent != nil {
 			sender = agent.GetString("project")
 		}
-		if project, f = omniPersonProject(s.app, sender, value, project); f != nil {
-			return nil, f
-		}
+		project = must(omniPersonProject(s.app, sender, value, project))
 	}
 	if unknown != nil {
 		return nil, unknown
@@ -852,14 +830,9 @@ func omniToolStartSession(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 	} else {
 		if s.session != "" {
-			if _, f := omniSession(s, s.session); f != nil {
-				return nil, f
-			}
+			must(omniSession(s, s.session))
 		}
-		var f *omniFailure
-		if origin, f = omniCallerSession(s); f != nil {
-			return nil, f
-		}
+		origin = must(omniCallerSession(s))
 	}
 	args := map[string]any{"harness": "pi"}
 	for _, k := range []string{"cwd", "harness", "prompt", "title"} {

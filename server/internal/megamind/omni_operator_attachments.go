@@ -248,9 +248,7 @@ func omniLoadOperatorAttachments(s omniScope, args map[string]any) ([]*omniChatA
 			if err != nil {
 				return nil, omniFail("invalid_request")
 			}
-			if f := add(omniArgString(m, "name"), omniArgString(m, "mime"), data); f != nil {
-				return nil, f
-			}
+			check(add(omniArgString(m, "name"), omniArgString(m, "mime"), data))
 		}
 	}
 	for _, id := range in {
@@ -265,13 +263,8 @@ func omniLoadOperatorAttachments(s omniScope, args map[string]any) ([]*omniChatA
 		if total+row.Size > omniDirectAttachmentTotal {
 			return nil, omniFail("invalid_request")
 		}
-		data, err := omniOperatorUploadRange(s.app, id, 0, row.Size)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		if f := add(row.Name, row.Mime, data); f != nil {
-			return nil, f
-		}
+		data := must(omniOperatorUploadRange(s.app, id, 0, row.Size))
+		check(add(row.Name, row.Mime, data))
 	}
 	return files, nil
 }

@@ -71,9 +71,7 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 	if target.kind == "person" {
 		in.hold = true
 		if in.replyTo == "" { // a reply follows its thread
-			if in.project, f = omniPersonProject(s.app, sender, target.user.Id, project); f != nil {
-				return nil, f
-			}
+			in.project = must(omniPersonProject(s.app, sender, target.user.Id, project))
 		}
 	}
 	if unknown != nil {

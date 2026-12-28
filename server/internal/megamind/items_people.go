@@ -82,14 +82,11 @@ func omniSavePersonPresence(app core.App, agent *core.Record, now time.Time) err
 	if omniChatIsDesktop(agent) || agent.GetString("harness") == "mcp" {
 		return app.Save(agent)
 	}
-	online, err := omniPersonOnline(app, agent.GetString("owner"), now)
-	if err != nil {
-		return err
-	}
+	online := must(omniPersonOnline(app, agent.GetString("owner"), now))
 	if err := app.Save(agent); err != nil || online {
 		return err
 	}
-	_, err = app.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
+	_, err := app.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
  AND item IN (SELECT m.id FROM items m WHERE m.to_session = '' AND m.to_device = '' AND m.to_person = {:owner} AND (m.place = '' OR m.place != {:channel})
   AND (m.kind = 'message' OR (m.kind = 'ask' AND m.state IN ('open','accepted'))) AND NOT (m.kind = 'message' AND m.place = '' AND (m.reply_to != '' OR m.thread != '')))`).
 		Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": Tenant(app)}).Execute()

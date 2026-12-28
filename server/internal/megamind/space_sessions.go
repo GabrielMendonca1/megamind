@@ -179,9 +179,7 @@ func spaceWorkAgent(s omniScope) (*core.Record, *omniFailure) {
 	if s.device.GetString("source") != "oauth" {
 		return omniSession(s, s.session)
 	}
-	if f := omniCan(s, omniOwnerScope, nil); f != nil {
-		return nil, f
-	}
+	check(omniCan(s, omniOwnerScope, nil))
 	a := omniOperatorSession(s, s.session)
 	if a == nil {
 		return nil, omniFail("forbidden")
