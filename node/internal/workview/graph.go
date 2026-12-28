@@ -261,17 +261,23 @@ func broad(width, pitch int, heads []head, clusters []cluster, links []link) (li
 		return nil, nil
 	}
 	slices.SortStableFunc(row, func(a, b int) int { return want(a) - want(b) })
-	for n, was := 0, []int(nil); n < 100 && !slices.Equal(was, name); n++ {
-		was = slices.Clone(name)
-		for i, h := range row {
-			if i > 0 {
-				if d := name[row[i-1]] + size[row[i-1]] + 2 - name[h]; d > 0 {
-					name[row[i-1]], name[h] = name[row[i-1]]-d/2, name[h]+d-d/2
-				}
-			}
-			name[h] = max(0, min(name[h], width-size[h]))
+	apart := func(ahead, back []int) { // two cells between names: pushed to the right only, and to the left only
+		next, last := 0, width
+		for _, h := range row {
+			ahead[h] = max(next, ahead[h])
+			next = ahead[h] + size[h] + 2
+		}
+		for _, h := range slices.Backward(row) {
+			back[h] = min(last-size[h], back[h])
+			last = back[h] - 2
 		}
 	}
+	back := slices.Clone(name)
+	apart(name, back)
+	for h := range name {
+		name[h] = (name[h] + back[h]) / 2 // between the two
+	}
+	apart(name, name) // and into the window again
 	for _, h := range row {
 		far := func(x int) int { return max(x-want(h), want(h)-x) }
 		trunk[h] = -width
@@ -280,7 +286,9 @@ func broad(width, pitch int, heads []head, clusters []cluster, links []link) (li
 				trunk[h] = x
 			}
 		}
-		trunk[h] = max(trunk[h], name[h])
+		if trunk[h] < 0 { // every letter stands over the thread of somebody else
+			return nil, nil
+		}
 	}
 
 	// Each person goes sideways on a level of their own, the one above whose thread is then crossed less.
