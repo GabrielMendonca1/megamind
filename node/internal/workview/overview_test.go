@@ -3,6 +3,7 @@ package workview
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 )
@@ -52,5 +53,50 @@ func TestOverviewAtAGlance(t *testing.T) {
 	}
 	if s := strings.Join(screen(), "\n"); !strings.Contains(s, "Somebody is working now.") {
 		t.Error(s)
+	}
+}
+
+// With any company from 60 columns on, neither the words nor the graph cut a name or a line.
+func TestPeopleCutsNothing(t *testing.T) {
+	names := []string{"Gabriel", "Leo", "Daniel", "Ana Clara Monteiro", "Bo", "Fernanda", "日本", "Christina"}
+	places := []string{"megamind", "mainframe", "agent", "shop", "site", "invoice-handbook", "billing", "docs", "mobile-app", "infra", "data-import", "website-2027", "support", "research", "payments", "translations", "search", "design-system", "ops", "archive"}
+	for seed := range int64(40) {
+		r := rand.New(rand.NewSource(seed))
+		for _, people := range []int{1, 3, 8} {
+			for _, projects := range []int{1, 6, 20} {
+				all := &Overview{}
+				for i, name := range names[:people] {
+					all.People = append(all.People, Person{ID: name, Name: name, Color: i})
+				}
+				for _, place := range places[:projects] {
+					marks, working := []string{}, 0
+					for _, h := range r.Perm(people)[:1+r.Intn(min(3, people))] {
+						on := r.Intn(2)
+						working += on
+						for i := range 1 + r.Intn(20) {
+							marks = append(marks, fmt.Sprintf(`{"by":%q,"live":%t}`, names[h], i < on))
+						}
+					}
+					x := Project{}
+					if err := json.Unmarshal([]byte(fmt.Sprintf(`{"project":%q,"working":%d,"runs":%d,"marks":[%s]}`, place, working, len(marks), strings.Join(marks, ","))), &x); err != nil {
+						t.Fatal(err)
+					}
+					all.Projects = append(all.Projects, x)
+				}
+				for _, width := range []int{58, 78, 108, 198} {
+					p := &page{width: width}
+					(&View{All: all}).people(p)
+					s := text(p.lines)
+					for _, l := range p.lines {
+						if l.width() > width {
+							s += fmt.Sprintf("… %d in %q\n", l.width(), text([]line{l}))
+						}
+					}
+					if strings.Contains(s, "…") {
+						t.Fatalf("seed %d, %d people, %d projects, %d cells:\n%s", seed, people, projects, width, s)
+					}
+				}
+			}
+		}
 	}
 }

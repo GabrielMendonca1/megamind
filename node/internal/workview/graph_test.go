@@ -16,10 +16,7 @@ func someGraph(r *rand.Rand, people, projects int) (heads []head, clusters []clu
 	for i := range projects {
 		c := cluster{name: fmt.Sprintf("project-%d", i), note: say(soft, "9 runs")}
 		for _, h := range r.Perm(people)[:1+r.Intn(min(3, people))] {
-			for range 1 + r.Intn(30) {
-				c.dots = append(c.dots, dot{from: h})
-			}
-			links = append(links, link{from: h, to: i, live: r.Intn(2) == 0, facts: []piece{say(soft, "9 runs")}})
+			links = append(links, link{from: h, to: i, live: r.Intn(2) == 0, dots: make([]bool, 1+r.Intn(30)), facts: []piece{say(soft, "9 runs")}})
 		}
 		clusters = append(clusters, c)
 	}
@@ -89,13 +86,10 @@ func TestFewThreadsCross(t *testing.T) {
 		heads := []head{{name: "Ana", color: crowd}, {name: "Bo", color: crowd + 1}, {name: "Cleo", color: crowd + 2}}
 		clusters := []cluster{}
 		for i := range 6 {
-			c := cluster{name: fmt.Sprintf("p%d", i), note: say(soft, "1 run")}
-			for _, l := range links {
-				if l.to == i {
-					c.dots = append(c.dots, dot{from: l.from})
-				}
-			}
-			clusters = append(clusters, c)
+			clusters = append(clusters, cluster{name: fmt.Sprintf("p%d", i), note: say(soft, "1 run")})
+		}
+		for i := range links {
+			links[i].dots = make([]bool, 1)
 		}
 		return text(broad(110, 0, 1, heads, clusters, links))
 	}
