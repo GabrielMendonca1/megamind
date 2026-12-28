@@ -33,8 +33,10 @@ func onboard(layout paths.Layout, args []string, in io.Reader, out, diagnostics 
 		return errors.New("use mm onboard [--company slug] [--json] [--dry-run|--yes] [--scan-root dir] or mm onboard --undo <plan_id>")
 	}
 	ctx := context.Background()
-	if _, err := api.Dial(layout); err != nil && *dry {
-		return errors.New("mm onboard --dry-run requires a running daemon; start mm daemon first")
+	if *dry {
+		if _, err := api.Dial(layout); err != nil {
+			return errors.New("mm onboard --dry-run requires a running daemon; start mm daemon first")
+		}
 	}
 	n, err := reach(layout)
 	if err != nil {
@@ -88,12 +90,9 @@ func onboard(layout paths.Layout, args []string, in io.Reader, out, diagnostics 
 	if err != nil {
 		return err
 	}
-	if *dry {
-		return writeJSON(out, plan)
-	}
 	display := out
-	if *jsonPlan {
-		if err := writeJSON(out, plan); err != nil {
+	if *dry || *jsonPlan {
+		if err := writeJSON(out, plan); err != nil || *dry {
 			return err
 		}
 		display = diagnostics

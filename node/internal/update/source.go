@@ -108,10 +108,7 @@ func sameFile(a, b string) bool {
 // WriteMarker saves the marker atomically (0600).
 func WriteMarker(path string, m Marker) error {
 	if m == (Marker{}) {
-		if err := fsx.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+		return fsx.Remove(path)
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {

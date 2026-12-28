@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -23,13 +24,11 @@ import (
 func runMCP(layout paths.Layout, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	harness := fs.String("harness", "gemini", "client harness: pi, claude-code, codex, gemini, antigravity")
-	readOnly := fs.Bool("read-only", envBool("MEGAMIND_MCP_READ_ONLY"), "list only the read tools (env MEGAMIND_MCP_READ_ONLY)")
+	defaultReadOnly, _ := strconv.ParseBool(os.Getenv("MEGAMIND_MCP_READ_ONLY"))
+	readOnly := fs.Bool("read-only", defaultReadOnly, "list only the read tools (env MEGAMIND_MCP_READ_ONLY)")
 	toolsets := fs.String("toolsets", os.Getenv("MEGAMIND_MCP_TOOLSETS"), "list only these toolsets: read,write,sessions,board,spaces (env MEGAMIND_MCP_TOOLSETS)")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
+		return flagError(err)
 	}
 	if fs.NArg() != 0 || !mcp.ValidHarness(*harness) {
 		return errors.New("usage: mm mcp [--harness pi|claude-code|codex|gemini|antigravity] [--read-only] [--toolsets read,write,sessions,board,spaces]")
@@ -101,19 +100,11 @@ func ensureDaemon(ctx context.Context, layout paths.Layout) (*api.Client, error)
 		}
 		select {
 		case <-ctx.Done():
-			if startErr != nil {
-				return nil, fmt.Errorf("mm daemon did not become reachable: %w", startErr)
-			}
-			return nil, fmt.Errorf("mm daemon did not become reachable: %w", ctx.Err())
+			return nil, fmt.Errorf("mm daemon did not become reachable: %w", cmp.Or(startErr, ctx.Err()))
 		case startErr = <-exited:
 			// Another client may have won the root lock and not yet published api.json.
 			exited = nil
 		case <-tick.C:
 		}
 	}
-}
-
-func envBool(key string) bool {
-	v, _ := strconv.ParseBool(os.Getenv(key))
-	return v
 }

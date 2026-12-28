@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"slices"
@@ -81,12 +82,13 @@ func accountFrom(in doctorInput) accountBlock {
 	switch {
 	case r.State == stateSigningIn:
 		a.State, a.Summary = "signing_in", "Entrando: termine no navegador."
-	case !r.SignedIn && st.Account == nil:
-		a.State, a.Summary = "none", "Sem conta neste computador."
-		a.Next, a.Actions = "mm login", []string{"login"}
 	case !r.SignedIn:
-		a.State, a.Summary = "signed_out", "Conta desconectada"+who+"."
 		a.Next, a.Actions = "mm login", []string{"login"}
+		if st.Account == nil {
+			a.State, a.Summary = "none", "Sem conta neste computador."
+		} else {
+			a.State, a.Summary = "signed_out", "Conta desconectada"+who+"."
+		}
 	default:
 		a.State = "connected"
 		a.Summary = "Conta conectada" + who + ". " + readinessPT(r)
@@ -119,20 +121,13 @@ func readinessPT(r doctorReport) string {
 	case stateConnecting:
 		return name + "conectando."
 	case stateNotEnrolled:
-		return name + "este computador ainda não entrou: rode " + orDoctor(r.Command) + "."
+		return name + "este computador ainda não entrou: rode " + cmp.Or(r.Command, "mm doctor") + "."
 	case stateSignedOut:
 		return name + "o servidor encerrou a sessão: rode " + r.Command + "."
 	case stateFailed:
-		return name + "não conectou: rode " + orDoctor(r.Command) + "."
+		return name + "não conectou: rode " + cmp.Or(r.Command, "mm doctor") + "."
 	}
 	return r.Message
-}
-
-func orDoctor(cmd string) string {
-	if cmd == "" {
-		return "mm doctor"
-	}
-	return cmd
 }
 
 // accountLine is the one line of mm and mm status: account, companies,
@@ -196,8 +191,8 @@ func serverHost(site string) string { return strings.TrimPrefix(site, "https://"
 
 // readinessOnly drops the "Conta conectada (...)." lead of a summary.
 func readinessOnly(summary string) string {
-	if i := strings.Index(summary, ". "); i >= 0 && strings.HasPrefix(summary, "Conta conectada") {
-		return summary[i+2:]
+	if _, rest, ok := strings.Cut(summary, ". "); ok && strings.HasPrefix(summary, "Conta conectada") {
+		return rest
 	}
 	return summary
 }

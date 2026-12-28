@@ -81,10 +81,7 @@ func (d *Durable) load() (map[string][]byte, error) {
 
 func (d *Durable) save(m map[string][]byte) error {
 	if len(m) == 0 {
-		if err := os.Remove(d.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		return nil
+		return fsx.Remove(d.path)
 	}
 	if err := fsx.ProtectDir(filepath.Dir(d.path)); err != nil {
 		return err
@@ -180,13 +177,12 @@ func (d *Durable) Set(key, value string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, _ = d.seal(true) // while the store answers
-	if err := d.drop(key); err != nil {
-		d.unsaved[key] = value
-		return err
-	}
-	err := d.inner.Set(key, value)
-	if err == nil || d.keep(key, value) == nil {
-		return nil
+	err := d.drop(key)
+	if err == nil {
+		err = d.inner.Set(key, value)
+		if err == nil || d.keep(key, value) == nil {
+			return nil
+		}
 	}
 	d.unsaved[key] = value
 	return err

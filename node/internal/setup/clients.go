@@ -1,9 +1,9 @@
 package setup
 
 import (
+	"cmp"
 	"path/filepath"
 	"runtime"
-	"slices"
 )
 
 // client is what setup writes for one program: its MCP entry and its delivery
@@ -26,6 +26,12 @@ type hookSpec struct {
 	rewake  bool
 }
 
+var sessionHooks = []hookSpec{
+	{"SessionStart", "start", 15, false},
+	{"UserPromptSubmit", "prompt", 15, false},
+	{"Stop", "stop", 15, false},
+}
+
 // Delivery hooks (§10): each client gets what arrives for its session into
 // the live session by the means it offers, through `mm deliver`. Claude Code
 // also has a background asyncRewake waiter, which wakes an idle session when
@@ -34,7 +40,7 @@ type hookSpec struct {
 var clients = []client{
 	{name: "claude-code",
 		file:      home(".claude.json"),
-		edit:      jsonServer("mcpServers", claudeEntry),
+		edit:      jsonServer("claude-code"),
 		remove:    withoutServer("mcpServers"),
 		hooksFile: home(".claude", "settings.json"),
 		hooks: []hookSpec{
@@ -47,33 +53,34 @@ var clients = []client{
 		edit:      editTOML,
 		remove:    removeTOML,
 		hooksFile: func(o Options) string { return filepath.Join(o.codexDir(), "hooks.json") },
-		hooks:     []hookSpec{{"SessionStart", "start", 15, false}, {"UserPromptSubmit", "prompt", 15, false}, {"Stop", "stop", 15, false}}},
+		hooks:     sessionHooks},
 	{name: "gemini",
 		file:      home(".gemini", "settings.json"),
-		edit:      jsonServer("mcpServers", plainEntry("gemini")),
+		edit:      jsonServer("gemini"),
 		remove:    withoutServer("mcpServers"),
 		hooksFile: home(".gemini", "settings.json"),
 		hooks:     []hookSpec{{"SessionStart", "start", 15, false}, {"BeforeAgent", "prompt", 15, false}, {"AfterAgent", "stop", 15, false}}},
 	{name: "antigravity",
 		file:   home(".gemini", "antigravity", "mcp_config.json"),
-		edit:   jsonServer("mcpServers", plainEntry("antigravity")),
+		edit:   jsonServer("antigravity"),
 		remove: withoutServer("mcpServers")},
 	{name: "muse",
 		file:      Options.museSettings,
-		edit:      editMuse,
+		edit:      jsonServer("muse"),
 		remove:    withoutServer("mcp_servers"),
 		hooksFile: museHooksFile(),
-		hooks:     []hookSpec{{"SessionStart", "start", 15, false}, {"UserPromptSubmit", "prompt", 15, false}, {"Stop", "stop", 15, false}}},
+		hooks:     sessionHooks},
 	// The Agent finds mm by itself, through api.json.
 	{name: "pi"},
 }
 
 func clientNamed(name string) (client, bool) {
-	i := slices.IndexFunc(clients, func(c client) bool { return c.name == name })
-	if i < 0 {
-		return client{}, false
+	for _, c := range clients {
+		if c.name == name {
+			return c, true
+		}
 	}
-	return clients[i], true
+	return client{}, false
 }
 
 func home(path ...string) func(Options) string {
@@ -81,18 +88,12 @@ func home(path ...string) func(Options) string {
 }
 
 func (o Options) codexDir() string {
-	if o.CodexHome != "" {
-		return o.CodexHome
-	}
-	return filepath.Join(o.Home, ".codex")
+	return cmp.Or(o.CodexHome, filepath.Join(o.Home, ".codex"))
 }
 
 // museSettings is Muse Code's settings.json (MCP servers and hooks).
 func (o Options) museSettings() string {
-	dir := o.MuseConfig
-	if dir == "" {
-		dir = filepath.Join(o.Home, ".config", "muse")
-	}
+	dir := cmp.Or(o.MuseConfig, filepath.Join(o.Home, ".config", "muse"))
 	return filepath.Join(dir, "settings.json")
 }
 

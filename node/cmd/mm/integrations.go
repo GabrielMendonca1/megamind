@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -65,13 +66,22 @@ type integrationResult struct {
 	Message string `json:"message"`
 }
 
-// integration is one entry of the table: how to read its state, connect it
-// and disconnect it.
+// An executable identifies an MCP client installed by setup. The other
+// rows are personal agents (possibly many rows) and Pi (self-configuring).
 type integration struct {
-	name, title string
-	status      func(*integrationEnv) []integrationItem
-	connect     func(*integrationEnv, connectOptions) (integrationItem, string, error)
-	disconnect  func(*integrationEnv) (integrationItem, string, error)
+	name, title, bin string
+}
+
+func integrationTable() []integration {
+	return []integration{
+		{name: "agents"},
+		{"claude-code", "Claude Code", "claude"},
+		{"codex", "Codex", "codex"},
+		{"gemini", "Gemini CLI", "gemini"},
+		{"antigravity", "Antigravity", "antigravity"},
+		{"muse", "Muse Code", "muse"},
+		{name: "pi"},
+	}
 }
 
 type connectOptions struct {
@@ -86,79 +96,59 @@ type integrationEnv struct {
 	account *accountBlock // nil: unknown
 }
 
-func integrationTable() []integration {
-	table := []integration{{name: "agents", title: "Agentes pessoais", connect: agentsConnect("agents"), disconnect: agentsDisconnect("agents"),
-		status: func(env *integrationEnv) []integrationItem { return agentItems(agentList(env)) }}}
-	one := func(status func(*integrationEnv) integrationItem) func(*integrationEnv) []integrationItem {
-		return func(env *integrationEnv) []integrationItem { return []integrationItem{status(env)} }
-	}
-	for _, c := range mcpClients {
-		table = append(table, integration{name: c.name, title: c.title, status: one(c.status), connect: c.connect, disconnect: c.disconnect})
-	}
-	return append(table, integration{name: "pi", title: "Pi (Agent)", status: one(piItem)})
-}
-
-func agentsConnect(name string) func(*integrationEnv, connectOptions) (integrationItem, string, error) {
-	return func(env *integrationEnv, opt connectOptions) (integrationItem, string, error) {
-		return agentConnect(env, name, opt)
+func (it integration) items(env *integrationEnv) []integrationItem {
+	switch {
+	case it.bin != "":
+		return []integrationItem{it.status(env)}
+	case it.name == "agents":
+		return agentItems(agentList(env))
+	case it.name == "pi":
+		return []integrationItem{piItem(env)}
+	default:
+		return namedAgentItems(env, it.name)
 	}
 }
 
-func agentsDisconnect(name string) func(*integrationEnv) (integrationItem, string, error) {
-	return func(env *integrationEnv) (integrationItem, string, error) { return agentDisconnect(env, name) }
-}
-
-// findIntegration: a name that is not in the table may be a connected agent.
-func findIntegration(env *integrationEnv, name string) (integration, bool) {
-	for _, it := range integrationTable() {
-		if it.name == name {
-			return it, true
-		}
-	}
-	it := integration{name: name, title: name, disconnect: agentsDisconnect(name)}
+// A name outside the table may be a personal agent. Return nil only
+// for an unknown name; even a disconnected agent-ID row is addressable.
+func namedAgentItems(env *integrationEnv, name string) []integrationItem {
 	if strings.HasPrefix(name, "agents@") {
-		it.connect = agentsConnect(name)
-		it.status = func(env *integrationEnv) []integrationItem {
-			list, err := agentsAt(env, name)
-			return agentItems(list, err)[:1]
-		}
-		return it, true
-	}
-	if name == "duet" {
-		it.title, it.connect = "Duet", agentsConnect(name)
+		return agentItems(agentsAt(env, name))[:1]
 	}
 	list, err := agentList(env)
 	found, ambiguous := agentsNamed(allAgents(list), name)
-	it.status = func(*integrationEnv) (items []integrationItem) {
-		for _, a := range found {
-			items = append(items, agentItem(a))
+	if len(found) > 0 {
+		items := make([]integrationItem, len(found))
+		for i, a := range found {
+			items[i] = agentItem(a)
 		}
-		if len(items) == 0 {
-			item := agentItems(list, err)[0]
-			item.Name, item.Title = name, it.title
-			if err == nil {
-				item.State, item.Summary = "not_connected", "Não conectado."
-			}
-			items = []integrationItem{item}
-		}
-		return
+		return items
 	}
-	return it, name == "duet" || strings.HasPrefix(name, agentPrefix) || len(found) > 0 || ambiguous != nil
+	if name != "duet" && !strings.HasPrefix(name, agentPrefix) && ambiguous == nil {
+		return nil
+	}
+	item := agentItems(list, err)[0]
+	item.Name, item.Title = name, name
+	if name == "duet" {
+		item.Title = "Duet"
+	}
+	if err == nil {
+		item.State, item.Summary = "not_connected", "Não conectado."
+	}
+	return []integrationItem{item}
 }
 
 func integrations(layout paths.Layout, args []string, out io.Writer) error {
 	verb, name := "list", ""
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		switch args[0] {
-		case "connect", "disconnect":
+		if args[0] == "connect" || args[0] == "disconnect" {
 			verb, args = args[0], args[1:]
 			if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 				return errors.New(integrationsUsage)
 			}
-			name, args = args[0], args[1:]
-		default: // mm integrations <name> [--install|--renew] (0.3 forms)
-			name, args = args[0], args[1:]
 		}
+		// Also accepts mm integrations <name> [--install|--renew] (0.3).
+		name, args = args[0], args[1:]
 	}
 	fs := flag.NewFlagSet("integrations", flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -167,10 +157,7 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 	install := fs.Bool("install", false, "same as connect (older form)")
 	renew := fs.Bool("renew", false, "same as connect duet (older form)")
 	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
+		return flagError(err)
 	}
 	if fs.NArg() != 0 {
 		return errors.New(integrationsUsage)
@@ -186,16 +173,29 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		account = &a
 	}
 	env := newIntegrationEnv(layout, account)
-	if verb == "list" {
-		var table []integration
-		if name == "" {
-			table = integrationTable()
-		} else if it, ok := findIntegration(env, name); ok {
-			table = []integration{it}
-		} else {
+	table := integrationTable()
+	it := integration{name: name}
+	for _, entry := range table {
+		if entry.name == name {
+			it = entry
+			break
+		}
+	}
+	// A connector or explicit agent ID is known even if disconnected.
+	// Free-form names need a lookup before an action can be attempted.
+	connector := name == "agents" || name == "duet" || strings.HasPrefix(name, "agents@")
+	known := it.bin != "" || connector || (verb == "disconnect" && strings.HasPrefix(name, agentPrefix))
+	var items []integrationItem
+	switch {
+	case verb == "list" && name == "":
+		items = listIntegrations(env, table)
+	case verb == "list" || !known:
+		items = it.items(env)
+		if items == nil {
 			return fmt.Errorf("unknown integration %q\n%s", name, integrationsUsage)
 		}
-		items := listIntegrations(env, table)
+	}
+	if verb == "list" {
 		if *asJSON {
 			return writeJSON(out, integrationList{Version: integrationsVersion, Account: account, Integrations: items})
 		}
@@ -210,24 +210,18 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		printIntegrations(out, items, name == "")
 		return nil
 	}
-	it, ok := findIntegration(env, name)
-	if !ok {
-		return fmt.Errorf("unknown integration %q\n%s", name, integrationsUsage)
-	}
 	var item integrationItem
 	var msg string
 	var err error
 	switch {
-	case verb == "connect" && it.connect != nil:
-		opt := connectOptions{wait: !*asJSON && !*noWait}
-		if !*asJSON {
-			opt.out = out
-		}
-		item, msg, err = it.connect(env, opt)
-	case verb == "disconnect" && it.disconnect != nil:
-		item, msg, err = it.disconnect(env)
+	case it.bin != "":
+		item, msg, err = it.configure(env, verb)
+	case verb == "disconnect" && name != "pi":
+		item, msg, err = agentDisconnect(env, name)
+	case connector:
+		item, msg, err = agentConnect(env, name, connectOptions{wait: !*asJSON && !*noWait, out: out})
 	default:
-		item = it.status(env)[0]
+		item = items[0]
 		msg = "Nada a fazer: " + lowerFirst(item.Summary)
 	}
 	state := item.State
@@ -235,7 +229,7 @@ func integrations(layout paths.Layout, args []string, out io.Writer) error {
 		state, msg = "error", err.Error()
 	}
 	if *asJSON {
-		if werr := writeJSON(out, integrationResult{Version: integrationsVersion, Name: it.name, State: state, Message: msg}); werr != nil {
+		if werr := writeJSON(out, integrationResult{Version: integrationsVersion, Name: name, State: state, Message: msg}); werr != nil {
 			return werr
 		}
 		return err
@@ -258,7 +252,7 @@ func listIntegrations(env *integrationEnv, table []integration) []integrationIte
 	items := make([][]integrationItem, len(table))
 	var wg sync.WaitGroup
 	for i, it := range table {
-		wg.Go(func() { items[i] = it.status(env) })
+		wg.Go(func() { items[i] = it.items(env) })
 	}
 	wg.Wait()
 	return slices.Concat(items...)
@@ -293,18 +287,6 @@ func printIntegrations(out io.Writer, items []integrationItem, all bool) {
 	fmt.Fprintln(out, "Conectar: mm integrations connect NOME · Desconectar: mm integrations disconnect NOME")
 }
 
-func actionsFor(state string) []string {
-	switch state {
-	case "connected":
-		return []string{"disconnect"}
-	case "partial":
-		return []string{"connect", "disconnect"}
-	case "not_connected":
-		return []string{"connect"}
-	}
-	return []string{}
-}
-
 func lowerFirst(s string) string {
 	r, n := utf8.DecodeRuneInString(s)
 	if n == 0 {
@@ -315,109 +297,84 @@ func lowerFirst(s string) string {
 
 // ---- MCP clients (mm as an MCP server + delivery hooks) ----
 
-type mcpClient struct {
-	name, title string
-	bins        []string // executables that show the client is installed
-	dirs        func(setup.Options) []string
-}
-
-var mcpClients = []mcpClient{
-	{"claude-code", "Claude Code", []string{"claude"}, func(o setup.Options) []string { return []string{filepath.Join(o.Home, ".claude")} }},
-	{"codex", "Codex", []string{"codex"}, func(o setup.Options) []string {
-		if o.CodexHome != "" {
-			return []string{o.CodexHome}
-		}
-		return []string{filepath.Join(o.Home, ".codex")}
-	}},
-	{"gemini", "Gemini CLI", []string{"gemini"}, func(o setup.Options) []string { return []string{filepath.Join(o.Home, ".gemini")} }},
-	{"antigravity", "Antigravity", []string{"antigravity"}, func(o setup.Options) []string {
-		return []string{filepath.Join(o.Home, ".gemini", "antigravity"), "/Applications/Antigravity.app"}
-	}},
-	{"muse", "Muse Code", []string{"muse"}, func(o setup.Options) []string {
-		dir := o.MuseConfig
-		if dir == "" {
-			dir = filepath.Join(o.Home, ".config", "muse")
-		}
-		return []string{dir, "/Applications/Muse Code.app", "/Applications/Muse.app"}
-	}},
-}
-
-func (c mcpClient) installed(o setup.Options) bool {
-	for _, b := range c.bins {
-		if _, err := exec.LookPath(b); err == nil {
-			return true
-		}
+func (c integration) installed(o setup.Options) bool {
+	if _, err := exec.LookPath(c.bin); err == nil {
+		return true
 	}
-	for _, d := range c.dirs(o) {
-		if _, err := os.Stat(d); err == nil {
+	var dirs []string
+	switch c.name {
+	case "claude-code":
+		dirs = []string{filepath.Join(o.Home, ".claude")}
+	case "codex":
+		dirs = []string{cmp.Or(o.CodexHome, filepath.Join(o.Home, ".codex"))}
+	case "gemini":
+		dirs = []string{filepath.Join(o.Home, ".gemini")}
+	case "antigravity":
+		dirs = []string{filepath.Join(o.Home, ".gemini", "antigravity"), "/Applications/Antigravity.app"}
+	case "muse":
+		dir := cmp.Or(o.MuseConfig, filepath.Join(o.Home, ".config", "muse"))
+		dirs = []string{dir, "/Applications/Muse Code.app", "/Applications/Muse.app"}
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); err == nil {
 			return true
 		}
 	}
 	return false
 }
 
-func (c mcpClient) status(env *integrationEnv) integrationItem {
-	it := integrationItem{Name: c.name, Title: c.title, Details: []string{}}
+func (c integration) status(env *integrationEnv) integrationItem {
+	it := integrationItem{Name: c.name, Title: c.title, Details: []string{}, Actions: []string{}}
 	if env.err != nil {
 		it.State, it.Summary = "error", "Não foi possível localizar o mm: "+env.err.Error()
-		it.Actions = actionsFor(it.State)
 		return it
 	}
 	results, err := env.setup.Run(c.name, true)
-	created, unchanged := 0, 0
+	allNew, unchanged := true, true
 	for _, r := range results {
 		it.Details = append(it.Details, tildePath(r.File, env.setup.Home))
-		switch r.Action {
-		case "created":
-			created++
-		case "unchanged":
-			unchanged++
-		}
+		allNew = allNew && r.Action == "created"
+		unchanged = unchanged && r.Action == "unchanged"
 	}
 	it.Details = slices.Compact(it.Details)
 	switch {
 	case err != nil:
 		it.State, it.Summary = "error", "Configuração ilegível; nada foi alterado. Corrija o arquivo e tente de novo."
-	case unchanged == len(results):
+	case unchanged:
+		it.Actions = []string{"disconnect"}
 		it.State, it.Summary = "connected", "Conectado: o mm é servidor MCP e entrega as mensagens nas sessões."
-	case created == len(results) && !c.installed(env.setup):
+	case allNew && !c.installed(env.setup):
 		it.State, it.Summary = "unavailable", "Não encontrado neste computador."
-	case created == len(results):
+	case allNew:
+		it.Actions = []string{"connect"}
 		it.State, it.Summary = "not_connected", "Não conectado."
 	default:
+		it.Actions = []string{"connect", "disconnect"}
 		it.State, it.Summary = "partial", "Configuração incompleta ou de outro mm; conectar corrige."
 	}
-	it.Actions = actionsFor(it.State)
 	return it
 }
 
-func (c mcpClient) connect(env *integrationEnv, _ connectOptions) (integrationItem, string, error) {
+func (c integration) configure(env *integrationEnv, verb string) (integrationItem, string, error) {
 	if env.err != nil {
-		return c.status(env), "", env.err
+		return integrationItem{}, "", env.err
 	}
-	before := c.status(env)
-	if before.State == "connected" {
-		return before, "Já conectado.", nil
-	}
-	if _, err := env.setup.Run(c.name, false); err != nil {
-		return c.status(env), "", err
-	}
-	return c.status(env), fmt.Sprintf("Conectado. Abra uma sessão nova do %s para carregar o Megamind.", c.title), nil
-}
-
-func (c mcpClient) disconnect(env *integrationEnv) (integrationItem, string, error) {
-	if env.err != nil {
-		return c.status(env), "", env.err
+	if verb == "connect" {
+		if before := c.status(env); before.State == "connected" {
+			return before, "Já conectado.", nil
+		}
+		if _, err := env.setup.Run(c.name, false); err != nil {
+			return integrationItem{}, "", err
+		}
+		return c.status(env), fmt.Sprintf("Conectado. Abra uma sessão nova do %s para carregar o Megamind.", c.title), nil
 	}
 	results, err := env.setup.Remove(c.name)
 	if err != nil {
-		return c.status(env), "", err
+		return integrationItem{}, "", err
 	}
 	msg := "Já estava desconectado."
-	for _, r := range results {
-		if r.Action == "removed" {
-			msg = fmt.Sprintf("Desconectado: o Megamind saiu da configuração do %s (cópia de segurança ao lado de cada arquivo).", c.title)
-		}
+	if slices.ContainsFunc(results, func(r setup.Result) bool { return r.Action == "removed" }) {
+		msg = fmt.Sprintf("Desconectado: o Megamind saiu da configuração do %s (cópia de segurança ao lado de cada arquivo).", c.title)
 	}
 	return c.status(env), msg, nil
 }
@@ -493,7 +450,7 @@ func agentCall(env *integrationEnv, method, path string, out any) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	err = c.Do(ctx, method, "/v1/integrations/agents"+path, nil, out)
-	if apiErr := (*api.Error)(nil); path == "" && errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+	if apiErr, ok := errors.AsType[*api.Error](err); path == "" && ok && apiErr.Status == http.StatusNotFound {
 		return errDaemonOld
 	}
 	return err
@@ -568,8 +525,10 @@ func agentItems(list remote.AgentList, err error) (items []integrationItem) {
 			err = errors.New(l.Error)
 		}
 		rows := agentItemsAt(l, err)
-		if rows[0].Title += " em " + serverHost(l.Site); i > 0 {
-			rows[0].Name += "@" + serverHost(l.Site)
+		host := serverHost(l.Site)
+		rows[0].Title += " em " + host
+		if i > 0 {
+			rows[0].Name += "@" + host
 		}
 		items = append(items, rows...)
 	}
@@ -599,10 +558,7 @@ func agentItemsAt(list remote.AgentList, err error) []integrationItem {
 }
 
 func agentItem(a remote.Agent) integrationItem {
-	where := "um programa em um computador seu"
-	if a.Domain != "" {
-		where = a.Domain
-	}
+	where := cmp.Or(a.Domain, "um programa em um computador seu")
 	reach := slices.Clone(a.Companies)
 	if a.Personal {
 		reach = append(reach, "suas sessões pessoais")

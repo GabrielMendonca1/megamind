@@ -8,9 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -43,14 +44,13 @@ func namespace(root string) string {
 // Open picks the backend. MEGAMIND_VAULT=file forces the file vault.
 func Open(layout paths.Layout) (Vault, error) {
 	switch os.Getenv("MEGAMIND_VAULT") {
-	case "file":
-		return NewCached(NewFile(layout.VaultFile())), nil
 	case "", "native":
+		if v := native(namespace(layout.Root)); v != nil {
+			return NewCached(NewDurable(v, filepath.Join(layout.State, "vault-pending.json"))), nil
+		}
+	case "file":
 	default:
 		return nil, errors.New("MEGAMIND_VAULT must be file or native")
-	}
-	if v := native(namespace(layout.Root)); v != nil {
-		return NewCached(NewDurable(v, filepath.Join(layout.State, "vault-pending.json"))), nil
 	}
 	return NewCached(NewFile(layout.VaultFile())), nil
 }
@@ -121,35 +121,29 @@ func (c *Cached) Get(key string) (string, error) {
 		return "", errKey
 	}
 	c.mu.RLock()
-	e, ok := c.items[key]
-	sweeps := c.sweeps
+	e, sweeps := c.items[key], c.sweeps
 	c.mu.RUnlock()
-	if ok {
-		switch {
-		case e.state == entryFound:
-			return e.value, nil
-		case e.state == entryAbsent && c.since() < e.expires:
+	switch e.state { // a missing key has the zero state, entryUnknown
+	case entryFound:
+		return e.value, nil
+	case entryAbsent:
+		if c.since() < e.expires {
 			return "", ErrNotFound
 		}
 	}
 	v, err := c.inner.Get(key)
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	state := entryFound
+	if errors.Is(err, ErrNotFound) {
+		v, state = "", entryAbsent
+	} else if err != nil {
 		return "", err
 	}
 	c.mu.Lock()
-	if cur := c.items[key]; cur.seq == e.seq && c.sweeps == sweeps {
-		c.seq++
-		if err != nil {
-			c.recordTransientLocked(key, entryAbsent)
-		} else {
-			c.items[key] = cacheEntry{value: v, state: entryFound, seq: c.seq}
-		}
+	if c.items[key].seq == e.seq && c.sweeps == sweeps {
+		c.recordLocked(key, v, state)
 	}
 	c.mu.Unlock()
-	if err != nil {
-		return "", err
-	}
-	return v, nil
+	return v, err
 }
 
 // Set implements Vault.
@@ -159,12 +153,11 @@ func (c *Cached) Set(key, value string) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seq++
 	if err := c.inner.Set(key, value); err != nil {
-		c.recordTransientLocked(key, entryUnknown)
+		c.recordLocked(key, "", entryUnknown)
 		return err
 	}
-	c.items[key] = cacheEntry{value: value, state: entryFound, seq: c.seq}
+	c.recordLocked(key, value, entryFound)
 	return nil
 }
 
@@ -175,19 +168,22 @@ func (c *Cached) Delete(key string) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seq++
 	if err := c.inner.Delete(key); err != nil {
-		c.recordTransientLocked(key, entryUnknown)
+		c.recordLocked(key, "", entryUnknown)
 		return err
 	}
-	c.recordTransientLocked(key, entryAbsent)
+	c.recordLocked(key, "", entryAbsent)
 	return nil
 }
 
-// recordTransientLocked records an absence or an unknown state of key at
-// the current seq and sweeps every sweepEvery such records. mu must be held
-// for writing.
-func (c *Cached) recordTransientLocked(key string, state entryState) {
+// Every write or fill invalidates older reads of the same key. Only
+// transient entries count towards the next sweep. Hold mu for writing.
+func (c *Cached) recordLocked(key, value string, state entryState) {
+	c.seq++
+	if state == entryFound {
+		c.items[key] = cacheEntry{value: value, state: state, seq: c.seq}
+		return
+	}
 	now := c.since()
 	c.items[key] = cacheEntry{state: state, seq: c.seq, expires: now + absentTTL}
 	if c.transients++; c.transients < sweepEvery {
@@ -195,11 +191,9 @@ func (c *Cached) recordTransientLocked(key string, state entryState) {
 	}
 	c.transients = 0
 	c.sweeps++
-	for k, e := range c.items {
-		if e.state == entryUnknown || (e.state == entryAbsent && now >= e.expires) {
-			delete(c.items, k)
-		}
-	}
+	maps.DeleteFunc(c.items, func(_ string, e cacheEntry) bool {
+		return e.state == entryUnknown || (e.state == entryAbsent && now >= e.expires)
+	})
 }
 
 // File is a JSON map in one 0600 file. It is the Linux fallback and the test
@@ -282,11 +276,8 @@ func (f *File) Delete(key string) error {
 // Keys lists stored keys (tests).
 func (f *File) Keys() []string {
 	m, _ := f.load()
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+	keys := slices.AppendSeq(make([]string, 0, len(m)), maps.Keys(m))
+	slices.Sort(keys)
 	return keys
 }
 

@@ -36,23 +36,34 @@ func absent(err error, stderr string) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == 44 && strings.Count(strings.TrimSpace(stderr), "\n") == 0
 }
 
+// Run one bounded security(1) operation. Keep diagnostics separate from
+// the value and send the add command only through stdin.
+func security(input string, args ...string) (out, diagnostics string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), keychainTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, securityTool, args...)
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	data, err := cmd.Output()
+	return strings.TrimSpace(string(data)), strings.TrimSpace(stderr.String()), err
+}
+
 // Get implements Vault.
 func (k *Keychain) Get(key string) (string, error) {
 	if !validKey(key) {
 		return "", errKey
 	}
-	var out, errb bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), keychainTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, securityTool, "find-generic-password", "-s", service, "-a", k.account(key), "-w")
-	cmd.Stdout, cmd.Stderr = &out, &errb
-	if err := cmd.Run(); err != nil {
-		if absent(err, errb.String()) {
+	out, diag, err := security("", "find-generic-password", "-s", service, "-a", k.account(key), "-w")
+	if err != nil {
+		if absent(err, diag) {
 			return "", ErrNotFound
 		}
-		return "", fmt.Errorf("keychain read: %v: %s", err, strings.TrimSpace(errb.String()))
+		return "", fmt.Errorf("keychain read: %v: %s", err, diag)
 	}
-	raw, err := hex.DecodeString(strings.TrimSpace(out.String()))
+	raw, err := hex.DecodeString(out)
 	if err != nil {
 		return "", errors.New("keychain item is not an mm value")
 	}
@@ -65,19 +76,15 @@ func (k *Keychain) Set(key, value string) error {
 		return errKey
 	}
 	encoded := hex.EncodeToString([]byte(value))
-	var errb bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), keychainTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, securityTool, "-i")
-	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -l %s -w %s\n", service, k.account(key), service, encoded))
-	cmd.Stderr = &errb
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("keychain write: %v: %s", err, strings.TrimSpace(errb.String()))
+	input := fmt.Sprintf("add-generic-password -U -s %s -a %s -l %s -w %s\n", service, k.account(key), service, encoded)
+	_, diag, err := security(input, "-i")
+	if err != nil {
+		return fmt.Errorf("keychain write: %v: %s", err, diag)
 	}
 	// security -i reports failures only on stderr; confirm by reading back.
 	got, err := k.Get(key)
 	if err != nil || got != value {
-		return fmt.Errorf("keychain write not confirmed: %s", strings.TrimSpace(errb.String()))
+		return fmt.Errorf("keychain write not confirmed: %s", diag)
 	}
 	return nil
 }
@@ -87,16 +94,9 @@ func (k *Keychain) Delete(key string) error {
 	if !validKey(key) {
 		return errKey
 	}
-	var errb bytes.Buffer
-	ctx, cancel := context.WithTimeout(context.Background(), keychainTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, securityTool, "delete-generic-password", "-s", service, "-a", k.account(key))
-	cmd.Stderr = &errb
-	if err := cmd.Run(); err != nil {
-		if absent(err, errb.String()) {
-			return nil
-		}
-		return fmt.Errorf("keychain delete: %v: %s", err, strings.TrimSpace(errb.String()))
+	_, diag, err := security("", "delete-generic-password", "-s", service, "-a", k.account(key))
+	if err != nil && !absent(err, diag) {
+		return fmt.Errorf("keychain delete: %v: %s", err, diag)
 	}
 	return nil
 }

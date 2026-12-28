@@ -3,7 +3,6 @@
 package main
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"syscall"
@@ -19,20 +18,20 @@ const (
 )
 
 func spawn(exe string) (*exec.Cmd, error) {
-	for _, flags := range []uint32{detachedProcess | createNewProcessGroup | createBreakawayFromJob, detachedProcess | createNewProcessGroup} {
+	// The job of a scheduled task may refuse breakaway; retry inside it.
+	const flags = detachedProcess | createNewProcessGroup
+	var err error
+	for _, mode := range []uint32{flags | createBreakawayFromJob, flags} {
 		cmd := exec.Command(exe, os.Args[1:]...)
 		if os.Stderr != nil { // the same log, if this daemon has one (not under wscript)
 			cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 		}
-		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: flags, HideWindow: true}
-		if err := cmd.Start(); err == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: mode, HideWindow: true}
+		if err = cmd.Start(); err == nil {
 			return cmd, nil
-		} else if flags&createBreakawayFromJob == 0 {
-			return nil, err
 		}
-		// The job of a scheduled task may refuse breakaway; start inside it.
 	}
-	return nil, errors.New("unreachable")
+	return nil, err
 }
 
 // relaunch starts exe as a new detached daemon: Windows has no exec. While

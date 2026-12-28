@@ -29,7 +29,7 @@ import (
 // detached; a newer waiter for the same mm session supersedes it.
 
 func spawnCodexWaiter(sessionID, thread string) {
-	if thread == "" || !hookUUID.MatchString(thread) {
+	if !hookUUID.MatchString(thread) {
 		return
 	}
 	self, err := os.Executable()
@@ -37,7 +37,6 @@ func spawnCodexWaiter(sessionID, thread string) {
 		return
 	}
 	cmd := exec.Command(self, "deliver", "--harness", "codex", "--event", "codex-wake", "--session", sessionID, "--thread", thread)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	engine.Detach(cmd)
 	if cmd.Start() == nil {
 		_ = cmd.Process.Release()
@@ -76,11 +75,10 @@ func codexTurn(ctx context.Context, socket, thread, text string) error {
 		return err
 	}
 	defer conn.Close()
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
+	dl, _ := ctx.Deadline() // WithTimeout above
+	_ = conn.SetDeadline(dl)
 	key := make([]byte, 16)
-	_, _ = rand.Read(key)
+	rand.Read(key)
 	fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n", base64.StdEncoding.EncodeToString(key))
 	r := bufio.NewReader(conn)
 	status, err := r.ReadString('\n')
@@ -102,65 +100,55 @@ func codexTurn(ctx context.Context, socket, thread, text string) error {
 			msg["id"] = id
 		}
 		b, _ := json.Marshal(msg)
-		return wsWrite(conn, b)
-	}
-	await := func(id int) (json.RawMessage, error) {
+		if err := wsWrite(conn, b); err != nil || id == 0 {
+			return err // initialized is a notification, with no response
+		}
 		for {
 			b, err := wsRead(r, conn)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			var m struct {
-				ID     *int            `json:"id"`
-				Result json.RawMessage `json:"result"`
-				Error  *struct {
-					Message string `json:"message"`
-				} `json:"error"`
+				ID    *int                      `json:"id"`
+				Error *struct{ Message string } `json:"error"`
 			}
 			if json.Unmarshal(b, &m) != nil || m.ID == nil || *m.ID != id {
 				continue
 			}
 			if m.Error != nil {
-				return nil, errors.New(m.Error.Message)
+				return errors.New(m.Error.Message)
 			}
-			return m.Result, nil
+			return nil
 		}
 	}
 	if err := call(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "megamind-mm", "version": engine.Version}}); err != nil {
 		return err
 	}
-	if _, err := await(1); err != nil {
-		return err
-	}
 	_ = call(0, "initialized", nil)
 	input := []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}}
-	if err := call(2, "turn/start", map[string]any{"threadId": thread, "input": input}); err != nil {
-		return err
-	}
-	_, err = await(2)
-	return err
+	return call(2, "turn/start", map[string]any{"threadId": thread, "input": input})
 }
 
 func wsWrite(w io.Writer, payload []byte) error {
-	hdr := []byte{0x81}
 	n := len(payload)
+	frame := make([]byte, 1, n+14) // FIN/opcode, length (up to 9), mask
+	frame[0] = 0x81
 	switch {
 	case n < 126:
-		hdr = append(hdr, 0x80|byte(n))
+		frame = append(frame, 0x80|byte(n))
 	case n < 65536:
-		hdr = append(hdr, 0x80|126, byte(n>>8), byte(n))
+		frame = append(frame, 0x80|126, byte(n>>8), byte(n))
 	default:
-		hdr = append(hdr, 0x80|127)
-		hdr = binary.BigEndian.AppendUint64(hdr, uint64(n))
+		frame = append(frame, 0x80|127)
+		frame = binary.BigEndian.AppendUint64(frame, uint64(n))
 	}
 	mask := make([]byte, 4)
-	_, _ = rand.Read(mask)
-	hdr = append(hdr, mask...)
-	masked := make([]byte, n)
-	for i := range payload {
-		masked[i] = payload[i] ^ mask[i%4]
+	rand.Read(mask)
+	frame = append(frame, mask...)
+	for i, b := range payload {
+		frame = append(frame, b^mask[i%4])
 	}
-	_, err := w.Write(append(hdr, masked...))
+	_, err := w.Write(frame)
 	return err
 }
 
@@ -176,17 +164,15 @@ func wsRead(r *bufio.Reader, w io.Writer) ([]byte, error) {
 		n := uint64(h[1] & 0x7f)
 		switch n {
 		case 126:
-			var b [2]byte
-			if _, err := io.ReadFull(r, b[:]); err != nil {
+			var size uint16
+			if err := binary.Read(r, binary.BigEndian, &size); err != nil {
 				return nil, err
 			}
-			n = uint64(binary.BigEndian.Uint16(b[:]))
+			n = uint64(size)
 		case 127:
-			var b [8]byte
-			if _, err := io.ReadFull(r, b[:]); err != nil {
+			if err := binary.Read(r, binary.BigEndian, &n); err != nil {
 				return nil, err
 			}
-			n = binary.BigEndian.Uint64(b[:])
 		}
 		if n > 16<<20 {
 			return nil, errors.New("frame too large")
@@ -210,9 +196,7 @@ func wsRead(r *bufio.Reader, w io.Writer) ([]byte, error) {
 		case 0x8:
 			return nil, io.EOF
 		case 0x9: // ping -> pong (masked, as a client)
-			pong := []byte{0x8a, 0x80 | byte(len(data)&0x7f)}
-			m := make([]byte, 4)
-			pong = append(pong, m...)
+			pong := []byte{0x8a, 0x80 | byte(len(data)&0x7f), 0, 0, 0, 0}
 			_, _ = w.Write(append(pong, data[:min(len(data), 125)]...))
 			continue
 		case 0xa:
