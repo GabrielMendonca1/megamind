@@ -72,6 +72,7 @@ type TeamApproval struct {
 	Files   string `json:"files"`
 	Diff    string `json:"diff"`
 	Cut     bool   `json:"cut"`
+	Seen    *int   `json:"seen,omitempty"` // workers only: the last correction the session had read when it asked
 }
 
 func (h *Hub) TeamApproval(ctx context.Context, c Company, bearer, run string, a TeamApproval) (map[string]any, error) {

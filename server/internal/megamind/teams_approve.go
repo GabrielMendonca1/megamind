@@ -41,7 +41,8 @@ type approvalIn struct {
 	Branch  string `json:"branch"`
 	Files   string `json:"files"` // git diff --stat, for the person
 	Diff    string `json:"diff"`
-	Cut     bool   `json:"cut"` // the diff was longer than what is here
+	Cut     bool   `json:"cut"`  // the diff was longer than what is here
+	Seen    int    `json:"seen"` // of a worker: what it had read when it asked
 }
 
 // approvalDigest names what will run. The fields are JSON, so no two different
@@ -106,6 +107,7 @@ func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*
 	if f := workerReviewed(tx, t, r, in.Commit, in.Base); f != nil {
 		return nil, f
 	}
+	itemSetData(run, "seen", in.Seen) // the run may have heard more since it asked
 	if stale, err := workerStale(tx, run); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	} else if stale {

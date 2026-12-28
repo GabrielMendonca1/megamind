@@ -141,6 +141,9 @@ func sessionTaskNotStarted(tx core.App, r *core.Record, reason string) error {
 // sessionTaskFail is an end the server itself found out.
 func sessionTaskFail(tx core.App, r *core.Record, by string) error {
 	r.Set("state", stateFailed)
+	if itemDataString(r, "work") != "" && by != endedNeverStarted {
+		itemSetData(r, "closing", omniDate(time.Now())) // nobody said what it cost: workSpent
+	}
 	itemSetData(r, "ended_by", by, "interrupted", nil, "reply_from_owner_id", nil, "reply_from_via", nil)
 	if f := itemAnsweredWith(tx, r, omniRequestHandler{}, nil); f != nil {
 		return f

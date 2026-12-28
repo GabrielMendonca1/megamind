@@ -24,13 +24,13 @@ const reservedSlugs = " www api app id personal none custom me health companies 
 
 // companyPath is the company a request is for, or "". Its API and MCP are
 // under /api/<slug>/, its pages are /companies/<slug>/devices and
-// /teams, and the OAuth documents of that path after /.well-known/….
+// /teams and /work, and the OAuth documents of that path after /.well-known/….
 func companyPath(path string) string {
 	path = strings.TrimPrefix(path, "/.well-known/oauth-protected-resource")
 	path = strings.TrimPrefix(path, "/.well-known/oauth-authorization-server")
 	if rest, ok := strings.CutPrefix(path, "/companies/"); ok {
 		slug, page, _ := strings.Cut(rest, "/")
-		if (page == "devices" || page == "teams") && slugOK(slug) {
+		if (page == "devices" || page == "teams" || page == "work") && slugOK(slug) {
 			return slug
 		}
 		return ""

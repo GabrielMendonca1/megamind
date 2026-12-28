@@ -462,7 +462,11 @@ func teamSoFar(app core.App, task *core.Record) (soFar string, said []string, er
 		fmt.Fprintf(&out, "The reviewer did not accept your last report. Fix this, or show why it is wrong:\n%s\n\n", findings)
 	}
 	if last := itemDataString(task, "last"); last != "" {
-		fmt.Fprintf(&out, "Your last session did not finish this. Your copy of the project is as it left it. %s\n", last)
+		copied := " Your copy of the project is as it left it."
+		if itemDataString(task, "access") == accessRead {
+			copied = ""
+		}
+		fmt.Fprintf(&out, "Your last session did not finish this.%s %s\n", copied, last)
 	}
 	return out.String(), said, nil
 }
@@ -475,7 +479,9 @@ func teamState(r *core.Record) string {
 	switch r.GetString("state") {
 	case stateOpen:
 		return "waiting for a person"
-	case stateAccepted, stateInProgress:
+	case stateAccepted:
+		return "approved, not started yet"
+	case stateInProgress:
 		return "approved and running"
 	case stateDone:
 		return "approved and done"
@@ -604,7 +610,7 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 	}
 	by, text, session := itemDataString(r, "ended_by"), cmp.Or(itemResult(r), itemDataString(r, "reason")), r.GetString("to_session")
 	reported := by == endedReported
-	if commit := itemDataString(r, "commit"); commit != "" && kind == runWork {
+	if commit := itemDataString(r, "commit"); commit != "" && kind == runWork && (t.task == nil || itemDataString(r, "branch") != "" || itemDataString(task, "commit") != "") {
 		branch := itemDataString(r, "branch")
 		if branch == "" && commit == itemDataString(task, "commit") {
 			branch = itemDataString(task, "branch") // nothing new, on the branch it is on
@@ -650,7 +656,7 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			// Its end would cancel them. It is woken when they are answered.
 			itemSetData(task, "last", "It reported while something it had asked for was still open, so the report was not used: "+omniV8Trunc(text, 1500))
 		case kind == runWork:
-			itemSetData(task, "report", text, "author", cmp.Or(itemDataString(r, "ran"), itemDataString(r, "model")))
+			itemSetData(task, "report_rev", workInt(r, "seen"), "report", text, "author", cmp.Or(itemDataString(r, "ran"), itemDataString(r, "model")))
 			if t.Reviewer == "" {
 				return teamEnd(tx, task, session, stateDone, teamResult(tx, task, ""), now)
 			}
@@ -855,7 +861,7 @@ func teamEnded(tx core.App, task *core.Record, now time.Time) error {
 			}
 			continue
 		}
-		user, err := tx.FindRecordById("users", c.GetString("from_person"))
+		user, err := workPerson(tx, c.GetString("from_person"))
 		if err != nil {
 			return err
 		}

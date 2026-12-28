@@ -22,6 +22,7 @@ func registerTeams(app core.App, g *router.RouterGroup[*core.RequestEvent], root
 	page := "/companies/" + Tenant(app) + "/teams"
 	root.GET(page, teamsPageRoute)
 	root.POST(page, teamsPageRoute)
+	root.GET("/companies/"+Tenant(app)+"/work", workPageRoute)
 	teamsBind(app)
 }
 

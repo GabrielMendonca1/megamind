@@ -196,8 +196,9 @@ func TestWorkersApprovals(t *testing.T) {
 	task := c.start(changes("Fix"))
 	fix := c.begun()["Fix"]
 	path := "/api/omni/teams/runs/"
+	read := 0
 	ask := func(r teamLaunched, command string) (string, int) {
-		w := c.request("POST", path+r.id+"/approvals", c.credential, map[string]any{"title": "Merge", "why": "Right", "command": command, "commit": teamCommit})
+		w := c.request("POST", path+r.id+"/approvals", c.credential, map[string]any{"title": "Merge", "why": "Right", "command": command, "commit": teamCommit, "seen": read})
 		if w.Code != 200 {
 			return "", w.Code
 		}
@@ -234,7 +235,7 @@ func TestWorkersApprovals(t *testing.T) {
 	require.GreaterOrEqual(t, approve(next), 400)
 	_, code = ask(runs["Ship"], "git push 5")
 	require.Equal(t, 409, code, "it has not read the correction")
-	c.news(runs["Ship"], 1)
+	read = 1
 	last, code := ask(runs["Ship"], "git push 6")
 	require.Equal(t, 200, code)
 	require.Less(t, approve(last), 400)

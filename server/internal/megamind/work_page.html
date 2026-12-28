@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{if .Task}}{{.Task.title}}{{else}}Work{{end}} · {{.Name}} · Megamind</title>
+<link rel="stylesheet" href="/assets/site.css?v=7">
+<link rel="stylesheet" href="/assets/work.css?v=1">
+<main id="main" class="work">
+  <header>
+    <p><a href="/companies/{{.Slug}}">{{.Name}}</a> / {{if .Task}}<a href="/companies/{{.Slug}}/work">Work</a> / {{.Task.project}}{{else}}Work{{end}}</p>
+    <p>{{.Account}} · <a href="/companies/{{.Slug}}/teams">Approvals and teams</a></p>
+  </header>
+{{- if .Task}}
+  <h1>{{.Task.title}}</h1>
+  <p class="lead">{{.Task.goal}}</p>
+  <p><strong>{{.Task.state}}</strong> · by {{.Task.by}} · ${{printf "%.2f" .Task.spent_usd}} of ${{printf "%.2f" .Task.budget_usd}}{{with .Task.project_frozen_by}} · project frozen by {{.}}{{end}}</p>
+  <div class="scroll"><svg viewBox="0 0 1200 {{.Height}}" role="img" aria-label="Which worker has which version of the task">
+    {{range .Lines}}<path class="line {{if .Live}}has{{else}}old{{end}}" d="{{.Path}}"/>{{end}}
+    <circle class="center" cx="{{.Center.X}}" cy="{{.Center.Y}}" r="{{.Center.R}}"/>
+    <text class="version" x="{{.Center.X}}" y="{{.Center.Y}}" dy=".35em">v{{.Version}}</text>
+    {{range .Workers}}<circle class="node" cx="{{.X}}" cy="{{.Y}}" r="{{.R}}"/>
+    {{range .Dots}}<circle class="run{{.Color}}{{if .Live}} live{{end}}" cx="{{.X}}" cy="{{.Y}}" r="{{.R}}"><title>{{.Title}}</title></circle>{{end}}
+    <text class="name" x="{{.X}}" y="{{.LabelY}}">{{.Name}}</text><text class="note" x="{{.X}}" y="{{.NoteY}}">{{.Note}}</text>{{end}}
+  </svg></div>
+  <p class="legend"><span class="key work1"></span> work <span class="key work2"></span> review by another model <span class="key solid"></span> has this version. That it has it does not say that its work follows it.</p>
+  {{with .Task.approvals}}<section><h2>Approvals</h2>{{range .}}<p>{{.title}} · {{.state}}{{if .decide}} · <a href="/companies/{{$.Slug}}/teams">Read it and decide</a>{{end}}</p>{{end}}</section>{{end}}
+  {{with .Task.result}}<section><h2>Result</h2><pre>{{.}}</pre></section>{{end}}
+  <section><h2>What the task asks now</h2><ol class="versions"><li>the goal above</li>{{range .Task.corrections}}<li>{{.by}}: {{.text}}</li>{{end}}</ol></section>
+  <section><h2>Workers</h2>{{range .Task.workers}}<details><summary>{{.title}} · {{.state}}</summary><p>{{.model}} · {{if eq .access "read"}}investigates{{else}}changes the project{{end}}{{with .accepted_by}} · accepted by {{.}}{{end}}</p>{{with .result}}<pre>{{.}}</pre>{{end}}</details>{{end}}</section>
+  {{with .Task.findings}}<section><h2>What they told each other</h2>{{range .}}<p>{{.}}</p>{{end}}</section>{{end}}
+{{- else}}
+  <h1>Work</h1>
+  {{if .Projects}}
+  <div class="scroll"><svg viewBox="0 0 1200 {{.Height}}" role="img" aria-label="Who works on which project">
+    {{range .Lines}}<path class="line c{{.Color}} {{if .Live}}now{{end}}" d="{{.Path}}"/>{{end}}
+    {{range .Bars}}<text class="person" x="{{.X}}" y="24">{{.Name}}</text><text class="count" x="{{.TextX}}" y="24">{{.Note}}</text><rect class="c{{.Color}}" x="{{.X}}" y="34" width="{{.W}}" height="7"/>{{end}}
+    {{range .Projects}}<circle class="project" cx="{{.X}}" cy="{{.Y}}" r="14"/>
+    {{range .Dots}}<circle class="dot c{{.Color}}{{if .Live}} live{{end}}" cx="{{.X}}" cy="{{.Y}}" r="{{.R}}"><title>{{.Title}}</title></circle>{{end}}
+    <text class="name" x="{{.X}}" y="{{.LabelY}}">{{.Name}}</text><text class="note" x="{{.X}}" y="{{.NoteY}}">{{.Note}}</text>{{end}}
+  </svg></div>
+  <p class="legend">One dot is one run or open session of the last 7 days, in the color of its person. Larger dots work now.{{if .Quiet}} Projects without any: {{.Quiet}}.{{end}}</p>
+  {{else}}<p>No work this week. Hand something off to your Agent and it shows here.</p>{{end}}
+  <section><h2>Tasks</h2>
+  {{if .Tasks}}<div class="scroll"><table><thead><tr><th>Task<th>Project<th>By<th>State<th>Workers<th>Spent<th>Last change</thead><tbody>
+    {{range .Tasks}}<tr><td><a href="?task={{.ID}}">{{.Title}}</a><td>{{.Project}}<td>{{.By}}<td>{{.State}}<td>{{.Workers}}<td>{{.Spent}}<td>{{.At}}</tr>
+    {{end}}</tbody></table></div>{{else}}<p>No task ran with workers yet.</p>{{end}}</section>
+  <p class="sources">WhatsApp and Gmail are not connected to work yet.</p>
+{{- end}}
+</main>

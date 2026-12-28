@@ -907,7 +907,7 @@ func boardThread(app core.App, post *core.Record, viewer string) (map[string]any
 // Every turn of a session reads the counts: the + keeps SQLite on the index of
 // the state, away from the finished posts.
 var boardCountsSQL = `SELECT COALESCE(sum(state = 'open'), 0), COALESCE(sum(` + boardTakenSQL + `), 0) FROM items
- WHERE kind = 'ask' AND +place = 'board' AND state IN ('open','accepted','in_progress') AND ` + boardSeesSQL("project", "viewer")
+ WHERE kind = 'ask' AND +place = 'board' AND state IN ('open','accepted','in_progress') AND json_extract(data, '$.access') IS NULL AND ` + boardSeesSQL("project", "viewer")
 
 // boardCounts are the open and taken tasks a person sees.
 func boardCounts(app core.App, viewer string) (map[string]any, error) {

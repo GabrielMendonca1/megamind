@@ -157,8 +157,8 @@ func (e *Engine) teamStart(ctx context.Context, folder string) (string, error) {
 func (e *Engine) teamClone(ctx context.Context, r *teamRun) error {
 	if _, err := os.Lstat(r.Work); err == nil {
 		head, err := e.teamGit(ctx, r, "rev-parse", "HEAD")
-		// Nothing of a read worker is kept, and it must look at the commit the server says it does.
-		if err == nil && (r.Access != "read" || r.Commit == "" || strings.TrimSpace(head) == r.Commit) {
+		// Nothing of a read worker is kept: it looks at the project as it is, not as it left it.
+		if err == nil && r.Access != "read" {
 			r.Base = strings.TrimSpace(head)
 			return nil
 		}
@@ -222,7 +222,9 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 	if !gitCommitRule.MatchString(head) {
 		return "", errors.New("HEAD is not a commit")
 	}
+	known := true
 	if _, err := gitInProject(ctx, r.Folder, "cat-file", "-e", head+"^{commit}"); err != nil {
+		known = false
 		bundle := filepath.Join(r.tmp(), "take-"+r.Command+".bundle")
 		defer os.Remove(bundle)
 		// What the project already has need not travel: after a stop that is less
@@ -241,7 +243,7 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 			return "", fmt.Errorf("git fetch: %w", err)
 		}
 	}
-	if head == r.Base && r.Commit == "" {
+	if head == r.Base && r.Commit == "" && known {
 		return head, nil // nothing was committed: no branch for it
 	}
 	refs := []string{"refs/heads/" + r.branch()}
@@ -274,6 +276,9 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 		return nil, &TeamError{"secret_detected", "It contains a credential. The command runs with the person's own logins: leave it out."}
 	}
 	in := remote.TeamApproval{Title: title, Why: why, Command: act}
+	if r.Worker {
+		in.Seen = &r.Read
+	}
 	if r.Folder != "" {
 		if left, err := e.teamGit(ctx, r, "status", "--porcelain", "--untracked-files=normal"); err != nil || strings.TrimSpace(left) != "" {
 			return nil, &TeamError{"uncommitted_changes", "A person approves a commit. Commit your changes, or remove them, and ask again:\n" + oneLine(left, 600)}

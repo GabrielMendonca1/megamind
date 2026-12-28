@@ -182,6 +182,9 @@ func omniV8StatusMe(s omniScope) (map[string]any, *omniFailure) {
 	sessions := []map[string]any{}
 	shown, appOnline := omniShownSessions(omniRecentSessions(s.app, s.user.Id, now), s.user.Id, now)
 	for _, r := range shown {
+		if workerName.MatchString(strings.TrimPrefix(r.GetString("directory_spawn_target"), teamSessionTarget)) {
+			continue // of a task, under workers
+		}
 		sessions = append(sessions, omniV8SessionItem(s.app, r, now, true, true))
 	}
 	unread, _ := omniV8Unread(s)
@@ -199,7 +202,7 @@ func omniV8StatusMe(s omniScope) (map[string]any, *omniFailure) {
 		asks = append(asks, item)
 	}
 	delegations := []map[string]any{}
-	outbox, err := s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && from_person = {:u} && (state = 'open' || state = 'accepted' || state = 'in_progress' || updated >= {:since})", "-created", 10, 0,
+	outbox, err := s.app.FindRecordsByFilter(omniItems, "kind = 'ask' && from_person = {:u} && place != 'approval' && data !~ '\"access\":' && data !~ '\"workers\":true' && data !~ '\"work\":' && (state = 'open' || state = 'accepted' || state = 'in_progress' || updated >= {:since})", "-created", 10, 0,
 		dbx.Params{"u": s.user.Id, "since": omniDate(now.Add(-48 * time.Hour))})
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
@@ -207,9 +210,6 @@ func omniV8StatusMe(s omniScope) (map[string]any, *omniFailure) {
 	for _, r := range outbox {
 		if r.GetString("place") == boardPlace && !boardSees(s.app, r, s.user.Id) {
 			continue
-		}
-		if isWorker(r) || isWorkTask(r) || itemDataString(r, "work") != "" {
-			continue // under workers
 		}
 		item := map[string]any{"id": r.Id, "to": omniV8RequestTo(s.app, r), "title": r.GetString("title"), "state": askWireState(r.GetString("state"))}
 		if res := itemResult(r); res != "" {

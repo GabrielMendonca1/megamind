@@ -125,3 +125,13 @@ the answer is 200, for everything else 204 as before:
 
 `kind` is `correction` or `finding`. `news` has only what is above `seen`, oldest first,
 and never what this worker wrote.
+
+The approval request of a worker carries `seen` too, as it was when the session asked: a
+correction that arrives while mm prepares the diff refuses the request.
+
+## The page
+
+`/companies/<slug>/work` draws what is recorded and changes nothing: people, their
+projects and one dot for each run or open session of 7 days. `?task=<id>` draws one task:
+its version in the middle, its workers around it, and a line to each that has this
+version. Who does not see a project sees nothing of it, no name and no count.

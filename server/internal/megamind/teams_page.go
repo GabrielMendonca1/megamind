@@ -199,6 +199,7 @@ type teamsPageData struct {
 	Name, Slug, Account, Error string
 	Owner, Writer, AnyOn       bool
 	Approvals                  []pageApproval
+	Mine                       int // of them, for this person to decide
 	Teams                      []pageTeam
 	New                        teamEditor
 }
@@ -244,6 +245,9 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 	labels := map[string]string{}
 	if v.Approvals, err = pageApprovals(app, user, v.Owner, labels); err != nil {
 		return nil, err
+	}
+	for _, a := range v.Approvals {
+		v.Mine += btoi(a.WaitingFor == "")
 	}
 	if v.Owner {
 		if v.New, err = newTeamEditor(app, user, len(teams) == 0, labels, now); err != nil {
@@ -359,7 +363,7 @@ func pageTeamTasks(app core.App, name, user string) ([]pageTeamTask, error) {
 }
 
 func pageApprovals(app core.App, user *core.Record, owner bool, labels map[string]string) ([]pageApproval, error) {
-	rows, err := teamItems(app, "items.place = 'approval' AND items.state = 'open' AND "+boardSeesSQL("items.project", "viewer"), dbx.Params{"viewer": user.Id})
+	rows, err := teamItems(app, "items.place = 'approval' AND items.state = 'open' AND items.expires_at > {:now} AND "+boardSeesSQL("items.project", "viewer"), dbx.Params{"viewer": user.Id, "now": omniDate(time.Now())})
 	if err != nil {
 		return nil, err
 	}

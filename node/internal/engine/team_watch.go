@@ -204,8 +204,10 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 		}
 	}
 	if r.Kind == "work" && !r.GivenUp {
-		if memory, ok := e.readTeamMemory(r); ok && !r.Worker {
-			report.Memory = &memory
+		if !r.Worker {
+			if memory, ok := e.readTeamMemory(r); ok {
+				report.Memory = &memory
+			}
 		}
 		if r.Folder != "" && r.Access != "read" {
 			commit, err := e.takeTeamCommits(ctx, r)
@@ -219,7 +221,10 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 				report.Commit, report.Branch, report.Changed = commit, r.branch(), commit != r.Base
 			}
 			if commit == r.Base && r.Commit == "" {
-				report.Branch = ""
+				// Also what an earlier session committed before it was stopped has the branch.
+				if at, err := gitInProject(ctx, r.Folder, "rev-parse", "--verify", "--quiet", "refs/heads/"+r.branch()); err != nil || strings.TrimSpace(string(at)) != commit {
+					report.Branch = ""
+				}
 			}
 		}
 	}

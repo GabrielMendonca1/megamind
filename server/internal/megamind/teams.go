@@ -132,7 +132,7 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 	invalid := func(field, expected string) *omniFailure { return boardInvalid(field, expected) }
 	t.Job, t.ScheduleText = strings.TrimSpace(t.Job), strings.TrimSpace(t.ScheduleText)
 	switch {
-	case !teamName.MatchString(t.Name) || workerName.MatchString(t.Name) || t.Name == Tenant(tx) || t.Name == boardPlace || t.Name == approvalPlace || teamHandleTaken(tx, t.Name):
+	case !teamName.MatchString(t.Name) || t.Name == Tenant(tx) || t.Name == boardPlace || t.Name == approvalPlace || teamHandleTaken(tx, t.Name):
 		return invalid("name", "a name nobody else has: small letters, numbers and -")
 	case t.Job == "" || len(t.Job) > teamJobMax || !omniNoNUL(t.Job):
 		return invalid("job", fmt.Sprintf("what the team is for, up to %d characters", teamJobMax))
@@ -176,6 +176,9 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 	old, err := teamFind(tx, t.Name)
 	if err != nil {
 		return omniFail("upstream_unavailable")
+	}
+	if old == nil && workerName.MatchString(t.Name) || old != nil && old.task != nil {
+		return invalid("name", "a name that does not look like a worker's")
 	}
 	if old != nil {
 		if !teamSeenBy(tx, old, user) {
