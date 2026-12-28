@@ -201,7 +201,7 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 		if slices.Contains(mcp.AliasNames(), tool.Name) || !mcp.Known(tool.Name) {
 			t.Errorf("a new client sees the old name %s", tool.Name)
 		}
-		if len(tool.Description) >= 250 && (tool.Name != "start_workers" || len(tool.Description) > 260) || tool.Annotations["readOnlyHint"] == nil || tool.Annotations["destructiveHint"] == nil || tool.Annotations["idempotentHint"] == nil || tool.Annotations["openWorldHint"] == nil {
+		if len(tool.Description) >= 250 || tool.Annotations["readOnlyHint"] == nil || tool.Annotations["destructiveHint"] == nil || tool.Annotations["idempotentHint"] == nil || tool.Annotations["openWorldHint"] == nil {
 			t.Errorf("%s: description %d chars, annotations %v", tool.Name, len(tool.Description), tool.Annotations)
 		}
 		for _, key := range []string{"session_id", "from_session_id", "to_session_id"} {

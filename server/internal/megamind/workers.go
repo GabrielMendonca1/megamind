@@ -402,8 +402,12 @@ func workerNews(app core.App, r *core.Record) (any, *omniFailure) {
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	if len(news) > workerNewsMax {
-		news = news[:workerNewsMax]
+	for i := 0; len(news) > workerNewsMax && i < len(news); { // the oldest findings give way, a correction never
+		if news[i].Kind == newsFinding {
+			news = slices.Delete(news, i, i+1)
+		} else {
+			i++
+		}
 	}
 	if news == nil {
 		news = []workNews{}
@@ -792,6 +796,15 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 	return workView(s, task, now)
 }
 
+func workCorrections(news []workNews) (n int) {
+	for _, v := range news {
+		if v.Kind == newsCorrection {
+			n++
+		}
+	}
+	return n
+}
+
 func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 	agent, f := workCaller(s)
 	if f != nil {
@@ -828,7 +841,7 @@ func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 			size += len(n.Text)
 		}
 	}
-	if size > correctionsMax {
+	if size > correctionsMax || workCorrections(old) >= workerNewsMax/2 {
 		return nil, omniFailHint("rate_limited", "This task was corrected too often for a worker to follow. End it, and start one whose goal has all of it.")
 	}
 	who := boardAuthor{user: s.user, device: s.device, agent: agent}

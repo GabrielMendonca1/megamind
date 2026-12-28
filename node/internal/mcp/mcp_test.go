@@ -32,7 +32,7 @@ func TestCatalogMatchesContract(t *testing.T) {
 }
 
 // The size budget of what a model reads: at most 25 tools and 6k tokens
-// (bytes/4) for the default list, every description under 250 characters except start_workers (260),
+// (bytes/4) for the default list, every description under 250 characters,
 // every tool fully annotated, flat strict schemas.
 func TestCatalogBudget(t *testing.T) {
 	listed := map[string]bool{}
@@ -47,7 +47,7 @@ func TestCatalogBudget(t *testing.T) {
 	t.Logf("full list: %d tools, %d bytes, %d tokens (bytes/4)", len(all.tools), len(b), len(b)/4)
 	destructive := 0
 	for _, d := range catalog {
-		if len(d.Description) >= 250 && (d.Name != "start_workers" || len(d.Description) > 260) {
+		if len(d.Description) >= 250 {
 			t.Errorf("%s: description has %d characters", d.Name, len(d.Description))
 		}
 		for _, k := range []string{"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"} {
@@ -73,8 +73,8 @@ func TestCatalogBudget(t *testing.T) {
 			}
 		}
 	}
-	if destructive != 2 || definition("stop_session").Annotations["destructiveHint"] != true || definition("end_workers").Annotations["destructiveHint"] != true {
-		t.Fatalf("destructiveHint must mark only stop_session and end_workers (%d tools)", destructive)
+	if destructive != 1 || definition("stop_session").Annotations["destructiveHint"] != true {
+		t.Fatalf("destructiveHint must mark stop_session alone (%d tools)", destructive)
 	}
 }
 
