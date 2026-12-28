@@ -4,8 +4,10 @@
 package workview
 
 import (
+	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -28,7 +30,9 @@ type View struct {
 	Company   int
 	All       *Overview
 	One       *Task
-	Err       error
+	AllAt     time.Time // when All came, and One
+	OneAt     time.Time
+	Err       error // why there is nothing newer: a Trouble
 	Look      Look
 	Beat      int // counts up while something may move, 0 when nothing may
 
@@ -43,6 +47,11 @@ type View struct {
 	typing         bool
 	moves          bool
 }
+
+// Trouble says what happened, and the one thing to do.
+type Trouble struct{ What, Do string }
+
+func (t Trouble) Error() string { return t.What + " " + t.Do }
 
 // Moves says if something on the screen is alive.
 func (v *View) Moves() bool { return v.moves }
@@ -206,16 +215,38 @@ func (v *View) page(width int) (*page, []string) {
 		trail = append(trail, "Keys")
 		p.help()
 	case v.Err == nil:
-		p.prose(soft, "Loading…")
-	}
-	if v.Err != nil {
-		p.add()
-		p.prose(bad, "Not up to date: "+v.Err.Error())
+		p.prose(soft, "Asking the server for the work. This takes a moment.")
 	}
 	for i := range trail {
 		trail[i] = clean(strings.ReplaceAll(trail[i], "\n", " "))
 	}
 	return p, trail
+}
+
+// trouble stands above everything while there is nothing newer, with the age of what is below.
+func (v *View) trouble(width int) []line {
+	if v.Err == nil {
+		return nil
+	}
+	p, t := &page{width: width}, Trouble{What: v.Err.Error()}
+	errors.As(v.Err, &t)
+	p.hang(ink, t.What, strong(say(bad, "✗ ")), say(ink, "  "))
+	p.hang(ink, t.Do, say(ink, "  "), say(ink, "  "))
+	since, there := v.AllAt, v.All != nil
+	if v.at.task != "" {
+		since, there = v.OneAt, v.One != nil
+	}
+	if there {
+		age := "less than a minute"
+		if d := time.Since(since); d >= 2*time.Hour {
+			age = plural(int(d.Hours()), "hour")
+		} else if d >= time.Minute {
+			age = plural(int(d.Minutes()), "minute")
+		}
+		p.add(strong(say(ink, "  What you see is %s old.", age)))
+	}
+	p.add()
+	return p.lines
 }
 
 // Print is the whole place, once, for a pipe.
@@ -235,7 +266,8 @@ func (v *View) Print(width int) string {
 func (v *View) Draw(width, height int) string {
 	inner := max(20, width-2)
 	p, trail := v.page(inner)
-	v.height = max(1, height-4)
+	wrong := v.trouble(inner)
+	v.height = max(1, height-4-len(wrong))
 	choose := func(row int) {
 		if len(p.rows) > 0 && row != v.at.pick {
 			v.at.pick = row
@@ -264,7 +296,7 @@ func (v *View) Draw(width, height int) string {
 			choose(first)
 		}
 	}
-	v.rows, v.moves, v.chosen, v.pull = p.rows, p.moves, p.chosen, false
+	v.rows, v.moves, v.chosen, v.pull = p.rows, p.moves && v.Err == nil, p.chosen, false // what is old does not move
 	v.choose(v.at.pick)
 
 	var b strings.Builder
@@ -300,6 +332,10 @@ func (v *View) Draw(width, height int) string {
 	b.WriteString("\r\n")
 	row(nil, nil)
 	b.WriteString("\r\n")
+	for _, l := range wrong {
+		row(l, nil)
+		b.WriteString("\r\n")
+	}
 	for i := range v.height {
 		l := line{}
 		if at := v.offset + i; at < len(p.lines) {
@@ -335,7 +371,7 @@ func (v *View) footer(width, below int) (keys, more line) {
 	if n := len(v.Companies); n > 1 {
 		all = slices.Insert(all, 1, [2]string{"tab", clean(v.Companies[(v.Company+1)%n])})
 	}
-	if v.at.kind == "" && v.filter == "" {
+	if v.at.kind == "" && v.filter == "" && len(v.rows) > 0 {
 		all = slices.Insert(all, 1, [2]string{"/", "find"})
 	}
 	if len(v.rows) > 0 {

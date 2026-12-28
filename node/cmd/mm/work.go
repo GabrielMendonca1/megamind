@@ -47,11 +47,11 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	c, err := api.Dial(layout)
 	if err != nil {
-		return errors.New("mm is not running on this computer: start it with mm daemon")
+		return workTrouble(err, "")
 	}
 	var companies []engine.CompanyView
 	if err := c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &companies); err != nil {
-		return err
+		return workTrouble(err, "mm")
 	}
 	view, folder := &workview.View{}, ""
 	here, _ := os.Getwd()
@@ -70,7 +70,7 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 		}
 	}
 	if len(view.Companies) == 0 {
-		return errors.New("this computer is in no company yet (mm login)")
+		return workview.Trouble{What: "This computer is in no company yet.", Do: "Run mm login."}
 	}
 	if *company != "" && view.Companies[view.Company] != *company {
 		return fmt.Errorf("%s is not a company of this computer", *company)
@@ -82,10 +82,12 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		err = c.Do(ctx, http.MethodGet, path, nil, &raw)
 		var e *api.Error
-		if errors.As(err, &e) && e.Code == "unsupported_feature" {
-			err = fmt.Errorf("the server of %s needs an update for mm work", slug)
+		if err != nil && ctx.Err() == nil && (!errors.As(err, &e) || e.Status == http.StatusUnauthorized) { // mm may have started again, at another address
+			if again, dialed := api.Dial(layout); dialed == nil {
+				err = again.Do(ctx, http.MethodGet, path, nil, &raw)
+			}
 		}
-		return raw, err
+		return raw, workTrouble(err, slug)
 	}
 
 	terminal, isFile := out.(*os.File)
@@ -122,18 +124,41 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 
 func workTake(v *workview.View, task string, raw []byte) error {
 	all, one := new(workview.Overview), new(workview.Task) // new ones: what an answer leaves out is not what was there before
-	if task != "" {
-		err := json.Unmarshal(raw, one)
-		if err == nil {
-			v.One = one
-		}
+	if task != "" && json.Unmarshal(raw, one) == nil {
+		v.One, v.OneAt = one, time.Now()
+	} else if task == "" && json.Unmarshal(raw, all) == nil {
+		v.All, v.AllAt = all, time.Now()
+	} else {
+		return workview.Trouble{What: "The server sent something this mm cannot read.", Do: "Run mm update."}
+	}
+	return nil
+}
+
+// workTrouble says in plain words what happened, and the one thing to do.
+func workTrouble(err error, company string) error {
+	var e *api.Error
+	server := "The server of " + company
+	switch {
+	case err == nil, errors.Is(err, context.Canceled):
 		return err
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &e) && e.Code == "hub_unavailable":
+		return workview.Trouble{What: server + " does not answer.", Do: "Check your network. mm work goes on trying."}
+	case e == nil:
+		return workview.Trouble{What: "mm is not running on this computer.", Do: "Open the Megamind app or run mm daemon."}
+	case e.Code == "unsupported_feature":
+		return workview.Trouble{What: server + " is too old to show the work.", Do: "Ask its owner to update it."}
+	case e.Code == "not_enrolled", e.Status == http.StatusUnauthorized, e.Code == "sign_in_required":
+		return workview.Trouble{What: "You are not signed in to " + company + " any more.", Do: "Run mm login."}
+	case e.Code == "vault_unavailable":
+		return workview.Trouble{What: "mm cannot reach your login: the keychain is locked.", Do: "Unlock this computer. mm work goes on trying."}
+	case e.Status == http.StatusForbidden:
+		return workview.Trouble{What: "You may not see this work in " + company + ".", Do: "Ask its owner."}
+	case e.Status == http.StatusNotFound && e.Code != "":
+		return workview.Trouble{What: "This task is not in " + company + ", or you may not see it.", Do: "Go back and choose another one."}
+	case e.Status == http.StatusNotFound:
+		return workview.Trouble{What: "The mm that runs here is older than this one.", Do: "Restart the Megamind app or mm daemon."}
 	}
-	err := json.Unmarshal(raw, all)
-	if err == nil {
-		v.All = all
-	}
-	return err
+	return workview.Trouble{What: server + " has a problem.", Do: "Wait a moment: mm work goes on trying. If it stays, tell its owner."}
 }
 
 func workScreen(ctx context.Context, v *workview.View, task string, out *os.File, get func(context.Context, string, string) (json.RawMessage, error)) error {
@@ -159,9 +184,10 @@ func workScreen(ctx context.Context, v *workview.View, task string, out *os.File
 	}
 	answers, keys := make(chan answer, 1), make(chan string)
 	aside(func() { readKeys(os.Stdin, keys) })
-	view, cancel := v, context.CancelFunc(func() {})
+	view, asking, cancel := v, false, context.CancelFunc(func() {})
 	defer func() { cancel() }()
 	load := func() { // the last question is the one that counts
+		asking = true
 		cancel()
 		var one context.Context
 		one, cancel = context.WithTimeout(ctx, 15*time.Second)
@@ -209,8 +235,10 @@ func workScreen(ctx context.Context, v *workview.View, task string, out *os.File
 			return nil
 		case r := <-broken:
 			panic(r)
-		case <-tick.C:
-			load()
+		case <-tick.C: // a slow server gets its time to answer
+			if !asking {
+				load()
+			}
 		case <-beat.C:
 			if !still && view.Moves() {
 				view.Beat++
@@ -224,6 +252,7 @@ func workScreen(ctx context.Context, v *workview.View, task string, out *os.File
 			if a.company != view.Companies[view.Company] || a.task != view.Task() || errors.Is(a.err, context.Canceled) {
 				continue
 			}
+			asking = false
 			if view.Err = a.err; a.err == nil {
 				view.Err = workTake(view, a.task, a.raw)
 			}

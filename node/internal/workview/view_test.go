@@ -2,8 +2,10 @@ package workview
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 const overview = `{"company":"Omni","people":[{"id":"a","name":"Ana","color":0},{"id":"b","name":"日本\u001b[2J","color":9}],
@@ -67,7 +69,7 @@ func TestKeysWalk(t *testing.T) {
 	if v.Key("enter") != Load || v.Task() != "t1" {
 		t.Fatal("enter did not open the task")
 	}
-	draw("Loading")
+	draw("Asking the server")
 	if err := json.Unmarshal([]byte(oneTask), &v.One); err != nil {
 		t.Fatal(err)
 	}
@@ -90,5 +92,43 @@ func TestWrap(t *testing.T) {
 		if got := strings.Join(wrap(tc.in, 8), "|"); got != tc.want {
 			t.Errorf("%q: %q", tc.in, got)
 		}
+	}
+}
+
+// When something is wrong, it says so above everything, wherever the window is,
+// and what was there stays with its age.
+func TestTrouble(t *testing.T) {
+	wrong := Trouble{"The server does not answer.", "Check your network."}
+	v := &View{Companies: []string{"omni"}, Err: wrong}
+	if s := v.Draw(60, 20); !strings.Contains(s, "✗ The server does not answer.") || !strings.Contains(s, "Check your network.") || strings.Contains(s, "old") || strings.Contains(s, "Asking") {
+		t.Error(s)
+	}
+	v = newView(t)
+	v.Err = wrong
+	for age, want := range map[time.Duration]string{time.Second: "less than a minute old", 90 * time.Second: "1 minute old", time.Hour: "60 minutes old", 50 * time.Hour: "50 hours old"} {
+		v.AllAt = time.Now().Add(-age)
+		if s := v.Draw(60, 20); !strings.Contains(s, "What you see is "+want) || !strings.Contains(s, "❯ Push") {
+			t.Errorf("%v\n%s", age, s)
+		}
+	}
+	v.Key("G")
+	s := v.Draw(60, 20)
+	if !strings.Contains(s, "✗ The server does not answer.") || !strings.Contains(s, "Second") || len(strings.Split(s, "\r\n")) != 20 {
+		t.Errorf("below, it is out of sight\n%s", s)
+	}
+	if v.Moves() {
+		t.Error("what is old moves")
+	}
+	v.Err = nil
+	if s := v.Draw(60, 20); strings.Contains(s, "✗") || !v.Moves() {
+		t.Errorf("not over\n%s", s)
+	}
+	v.Err = errors.New("something\x1b[2J")
+	if s := v.Draw(60, 20); strings.Contains(s, "\x1b") || !strings.Contains(s, "✗ something") {
+		t.Error(s)
+	}
+	v = &View{All: &Overview{Company: "Omni"}}
+	if s := v.Draw(60, 20); !strings.Contains(s, "Nobody worked on anything") || !strings.Contains(s, "Hand work to your Agent") {
+		t.Error(s)
 	}
 }

@@ -7,6 +7,11 @@ import (
 )
 
 func (v *View) overview(p *page) {
+	if len(v.All.Projects)+len(v.All.Tasks)+len(v.All.Approvals) == 0 {
+		p.add(strong(say(ink, "Nobody worked on anything in the last 7 days.")))
+		p.prose(soft, "Hand work to your Agent and it shows here.")
+		return
+	}
 	list := []entry{}
 	for _, a := range v.All.Approvals {
 		if !v.finds(a.Title, a.Project) {
@@ -29,7 +34,7 @@ func (v *View) overview(p *page) {
 		p.prose(ink, "Nothing here has “"+v.filter+"”.")
 	}
 	if len(v.All.Tasks) == 0 && v.filter == "" {
-		p.prose(soft, "None in the last 7 days. Hand work to your Agent and it shows here.")
+		p.prose(soft, "None in the last 7 days.")
 	}
 	for _, t := range v.All.Tasks {
 		if !v.findsTask(t) {

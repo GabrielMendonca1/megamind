@@ -42,7 +42,7 @@ ARCA                                                          ARCA › Push the 
 1 working    3 working    2 working    1 working    2 runs      │ + Every invoice is rounded to cents before the sum.
                                                                 │ - old
 ```
-A task, and a worker. With nothing to show, one sentence at the same place says why and what to do.
+A task, and a worker. When nothing new comes, the top says ✗ why, what to do and how old the rest is.
 ```text
 ARCA › Invoice totals a cent wro…  ◆ 1 thing waits for you    ARCA › Invoice totals a c… › Cau…  ◆ 1 thing waits for you
 

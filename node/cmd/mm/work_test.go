@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
 
+	"megamind/node/internal/api"
 	"megamind/node/internal/workview"
 )
 
@@ -55,5 +58,32 @@ func TestWorkTake(t *testing.T) {
 	}
 	if err := workTake(v, "", []byte(`{`)); err == nil || v.All == nil || v.All.Approvals[0].ID != "b" {
 		t.Error("a broken answer took away what was there")
+	}
+}
+
+// Each thing that goes wrong says what happened and what to do, in words of its own.
+func TestWorkTrouble(t *testing.T) {
+	seen := map[string]bool{}
+	for do, err := range map[string]error{
+		"mm daemon": errors.New("connection refused"), "network": &api.Error{Status: 502, Code: "hub_unavailable"}, "update it": &api.Error{Status: 501, Code: "unsupported_feature"},
+		"mm login": &api.Error{Status: 404, Code: "not_enrolled"}, "Unlock": &api.Error{Status: 503, Code: "vault_unavailable"}, "Ask its owner.": &api.Error{Status: 403, Code: "forbidden"},
+		"another one": &api.Error{Status: 404, Code: "not_found"}, "Restart": &api.Error{Status: 404}, "tell its owner": &api.Error{Status: 500, Code: "hub_error"},
+	} {
+		var got workview.Trouble
+		if !errors.As(workTrouble(err, "arca"), &got) || got.What == "" || !strings.Contains(got.Do, do) || seen[got.What] {
+			t.Errorf("%v: %+v", err, got)
+		}
+		if seen[got.What] = true; strings.Contains(got.Error(), "_") || strings.Contains(got.Error(), "refused") {
+			t.Errorf("not plain words: %v", got)
+		}
+	}
+	if got := workTrouble(&api.Error{Status: 401, Code: "hub_error"}, "arca"); !strings.Contains(got.Error(), "mm login") {
+		t.Error(got)
+	}
+	if got := workTrouble(context.DeadlineExceeded, "arca"); !strings.Contains(got.Error(), "does not answer") {
+		t.Error(got)
+	}
+	if err := workTrouble(context.Canceled, "arca"); err != context.Canceled || workTrouble(nil, "arca") != nil {
+		t.Error("what is no trouble became one")
 	}
 }
