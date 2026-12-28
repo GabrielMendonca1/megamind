@@ -272,14 +272,8 @@ func omniPersonHoldElapsed(r *core.Record, now time.Time) bool {
 }
 
 func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
-	session, f := omniCallerSession(s)
-	if f != nil {
-		return nil, f
-	}
-	agent, f := omniSession(s, session)
-	if f != nil {
-		return nil, f
-	}
+	session := must(omniCallerSession(s))
+	agent := must(omniSession(s, session))
 	status := omniArgString(args, "status")
 	result := omniArgString(args, "result")
 	id := omniArgString(args, "id")
@@ -294,6 +288,7 @@ func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
 	addressed := omniReplyMayAnswer(r, agent, s.device.Id, s.user.Id)
 	by := omniRequestHandler{session: session, senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
 	sender := r.GetString("from_person") == s.user.Id
+	var f *omniFailure
 	switch {
 	case isTeamRun(r): // what it cost must count: its mm ends it, or who gave the task cancels that
 		f = teamTaskFailure(r)
@@ -313,9 +308,7 @@ func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
 		by.actorSession = !omniChatIsDesktop(agent) && kindIsPerson(r)
 		f = omniRequestTransition(s.app, r, status, result, by)
 	}
-	if f != nil {
-		return nil, f
-	}
+	check(f)
 	item := omniRequestItem(s.app, r, s.user.Id)
 	// Finishing a peer request records a handoff for the humans. The whole
 	// company can read one: not what a session answers whoever opened it.

@@ -51,18 +51,11 @@ func omniToolHello(s omniScope, args map[string]any) (any, *omniFailure) {
 		if args["open_command_id"] != nil || args["harness"] != "pi" || args["agent_protocol"] != "v7" || args["hidden"] == true {
 			return nil, omniFail("invalid_request")
 		}
-		if f := directoryLinkSpawn(s, spawn, args); f != nil {
-			return nil, f
-		}
+		check(directoryLinkSpawn(s, spawn, args))
 	}
-	session, f := omniRegisterAgent(s, args)
-	if f != nil {
-		return nil, f
-	}
+	session := must(omniRegisterAgent(s, args))
 	if id := omniArgString(args, "open_command_id"); id != "" {
-		if f := omniLinkOpen(s, id, omniArgString(args, "session_id")); f != nil {
-			return nil, f
-		}
+		check(omniLinkOpen(s, id, omniArgString(args, "session_id")))
 	}
 	if origin := omniOpenOrigin(s.app, s.user.Id, omniArgString(args, "session_id")); origin != "" {
 		session["origin_session_id"] = origin
@@ -145,10 +138,7 @@ func omniToolWho(s omniScope, args map[string]any) (any, *omniFailure) {
 // bye: a handoff, and the session leaves list_sessions at once instead of
 // lingering for the rest of the presence window.
 func omniToolBye(s omniScope, args map[string]any) (any, *omniFailure) {
-	agent, f := omniSession(s, omniArgString(args, "session_id"))
-	if f != nil {
-		return nil, f
-	}
+	agent := must(omniSession(s, omniArgString(args, "session_id")))
 	id := agent.Id
 	if !agent.GetBool("hidden") {
 		branch, paths := agent.GetString("branch"), omniStringList(agent, "paths")
@@ -158,10 +148,7 @@ func omniToolBye(s omniScope, args map[string]any) (any, *omniFailure) {
 		if _, ok := args["paths"]; ok {
 			paths = omniCleanPaths(omniArgStrings(args, "paths"))
 		}
-		handoff, f := omniCreateHandoff(s, agent, omniArgString(args, "summary"), branch, paths)
-		if f != nil {
-			return nil, f
-		}
+		handoff := must(omniCreateHandoff(s, agent, omniArgString(args, "summary"), branch, paths))
 		id = handoff.Id
 	}
 	if omniMarkSessionClosed(s.app, agent, time.Now()) != nil {

@@ -266,13 +266,56 @@ func registerComputer(tx core.App, owner, label, hash, source string, now time.T
 	return device, tx.Save(device)
 }
 
+// A tool runs in one transaction: what refuses it, or breaks, ends it whole.
+// must and check do that from any depth; deviceWork gives the refusal back. Only
+// what runs inside deviceWork may use them.
+type stop struct {
+	f     *omniFailure
+	cause error // what broke, for the log: the caller only hears upstream_unavailable
+}
+
+type failure interface {
+	comparable
+	error
+}
+
+func check[E failure](err E) {
+	var none E
+	if err == none {
+		return
+	}
+	if f, ok := any(err).(*omniFailure); ok {
+		panic(stop{f: f})
+	}
+	panic(stop{omniFail("upstream_unavailable"), err})
+}
+
+func must[T any, E failure](v T, err E) T {
+	check(err)
+	return v
+}
+
 // deviceWork runs work in the same writer as a removal, after checking the
 // member and the computer again: a removal followed at once by a rejoin must
 // not let an old credential finish.
 func deviceWork(s omniScope, work func(omniScope) (any, *omniFailure)) (any, *omniFailure) {
 	var result any
 	var refused *omniFailure
-	err := s.app.RunInTransaction(func(tx core.App) error {
+	err := s.app.RunInTransaction(func(tx core.App) (err error) {
+		defer func() {
+			switch p := recover().(type) {
+			case nil:
+			case stop:
+				if p.cause != nil {
+					tx.Logger().Warn("megamind tool failed", "error", p.cause)
+				}
+				if refused = p.f; !refused.commit {
+					err = refused
+				}
+			default:
+				panic(p)
+			}
+		}()
 		if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
 			return f
 		}

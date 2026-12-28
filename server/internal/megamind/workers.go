@@ -794,22 +794,13 @@ func workersIn(a map[string]any) (out []workerIn, f *omniFailure) {
 }
 
 func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
-	agent, f := workCaller(s)
-	if f != nil {
-		return nil, f
-	}
+	agent := must(workCaller(s))
 	now, key := time.Now(), itemClient(agent.GetString("session_id"), s.callID("workers", a))
 	if r, err := itemByClient(s.app, s.user.Id, key); err == nil { // the same call again
-		task, f := workFind(s, r.Id)
-		if f != nil {
-			return nil, f
-		}
+		task := must(workFind(s, r.Id))
 		return workView(s, task, now)
 	}
-	workers, f := workersIn(a)
-	if f != nil {
-		return nil, f
-	}
+	workers := must(workersIn(a))
 	who := boardAuthor{user: s.user, device: s.device, agent: agent}
 	if !boardWriter(s.app, s.user.Id) || agent.GetBool("hidden") {
 		return nil, omniFail("forbidden")
@@ -827,9 +818,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		if a["goal"] != nil || a["title"] != nil || a["project"] != nil {
 			return nil, omniFailHint("invalid_request", "A task that exists keeps its title, goal and project. Change what it asks for with correct_workers.")
 		}
-		if task, f = workFind(s, id); f != nil {
-			return nil, f
-		}
+		task = must(workFind(s, id))
 		calls, _ := itemData(task)["calls"].([]any)
 		call := strings.ReplaceAll(hashUUID(key), "-", "")[:12]
 		if slices.Contains(calls, any(call)) {
@@ -838,9 +827,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		if len(calls) >= 400 {
 			return nil, omniFailHint("rate_limited", "This task was changed too often. End it and start another with what you know now.")
 		}
-		if f := cmp.Or(workOwner(s, task), workOpen(task)); f != nil {
-			return nil, f
-		}
+		check(cmp.Or(workOwner(s, task), workOpen(task)))
 		if at := itemDataString(task, "device"); at != s.device.Id {
 			if runs, err := workRuns(s.app, "json_extract(items.data, '$.work') = {:t}", dbx.Params{"t": task.Id}); err != nil {
 				return nil, omniFail("upstream_unavailable")
@@ -867,10 +854,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		} else if len(tasks) >= 20 {
 			return nil, omniFailHint("rate_limited", "Too many tasks are open. End some first (read_workers).")
 		}
-		r, err := itemNew(s.app, itemAsk)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		r := must(itemNew(s.app, itemAsk))
 		task = r
 		task.Id = core.GenerateDefaultRandomId()
 		who.sign(task)
@@ -886,10 +870,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 	if desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), workersFeature) {
 		return nil, &omniFailure{Code: "unsupported_feature", Message: "This computer cannot run workers now.", Hint: "It needs a current mm that is connected, on macOS or on Linux with Landlock. Do the work in this session, and say so."}
 	}
-	runs, err := workRuns(s.app, "json_extract(items.data, '$.work') = {:t}", dbx.Params{"t": task.Id})
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	runs := must(workRuns(s.app, "json_extract(items.data, '$.work') = {:t}", dbx.Params{"t": task.Id}))
 	if atOnce > 0 { // neither limit goes below what already runs
 		live := 0
 		for _, r := range runs {
@@ -902,32 +883,20 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		budget = max(budget, spent+held)
 		itemSetData(task, "budget", budget, "told_budget", nil)
 	}
-	if f := omniSecretScan([]any{task.GetString("title"), task.GetString("body")}, nil); f != nil {
-		return nil, f
-	}
+	check(omniSecretScan([]any{task.GetString("title"), task.GetString("body")}, nil))
 	if len(workers) > 0 {
 		itemSetData(task, "told_budget", nil)
 	}
-	all, err := workersOf(s.app, task.Id, false)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	all := must(workersOf(s.app, task.Id, false))
 	if len(all)+len(workers) > workersPerTask {
 		return nil, omniFailHint("rate_limited", fmt.Sprintf("A task has at most %d workers in its life. End it and start another with what you know now.", workersPerTask))
 	}
 	task.Set("updated", now)
 	isNew := task.IsNew()
-	if err := s.app.Save(task); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	check(s.app.Save(task))
 	for _, w := range workers {
-		if f := omniSecretScan([]any{w.Title, w.Brief}, nil); f != nil {
-			return nil, f
-		}
-		r, err := itemNew(s.app, itemAsk)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		check(omniSecretScan([]any{w.Title, w.Brief}, nil))
+		r := must(itemNew(s.app, itemAsk))
 		r.Id = core.GenerateDefaultRandomId()
 		who.sign(r)
 		r.Set("place", boardPlace)
@@ -938,18 +907,14 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		r.Set("updated", now)
 		r.Set("expires_at", now.Add(boardTaskLife))
 		itemSetData(r, "team", "w-"+r.Id, "parent", task.Id, "access", w.Access, "model", w.Model, "reviewer", w.Reviewer, "web", w.Web)
-		if err := s.app.Save(r); err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		check(s.app.Save(r))
 	}
 	if isNew {
 		boardMoved(s.app, task, "")
 	} else {
 		boardChanged(s.app, task)
 	}
-	if f := teamsStepped(s.app, now); f != nil {
-		return nil, f
-	}
+	check(teamsStepped(s.app, now))
 	return workView(s, task, now)
 }
 
@@ -963,21 +928,13 @@ func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 	if omniArgString(a, "task") == "" || a["project"] != nil {
 		return nil, omniFailHint("invalid_request", "Pass task for a correction, or freeze (true or false) and maybe project.")
 	}
-	agent, f := workCaller(s)
-	if f != nil {
-		return nil, f
-	}
-	task, f := workFind(s, omniArgString(a, "task"))
-	if f != nil {
-		return nil, f
-	}
+	agent := must(workCaller(s))
+	task := must(workFind(s, omniArgString(a, "task")))
 	now, key := time.Now(), itemClient(agent.GetString("session_id"), s.callID("correct", a))
 	if _, err := itemByClient(s.app, s.user.Id, key); err == nil {
 		return workView(s, task, now)
 	}
-	if f := workOpen(task); f != nil {
-		return nil, f
-	}
+	check(workOpen(task))
 	if !boardWriter(s.app, s.user.Id) || agent.GetBool("hidden") {
 		return nil, omniFail("forbidden")
 	}
@@ -985,13 +942,8 @@ func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 	if text == "" || jsonBytes(text) > correctionMax || !omniNoNUL(text) {
 		return nil, boardInvalid("text", fmt.Sprintf("the correction, 1 to %d bytes as JSON, where <, > and & take six", correctionMax))
 	}
-	if f := omniSecretScan(text, nil); f != nil {
-		return nil, f
-	}
-	old, err := workNewsAfter(s.app, task.Id, 0, "")
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	check(omniSecretScan(text, nil))
+	old := must(workNewsAfter(s.app, task.Id, 0, ""))
 	size, count := jsonBytes(text), 1
 	for _, n := range old {
 		if n.Kind == newsCorrection {
@@ -1002,65 +954,38 @@ func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, omniFailHint("rate_limited", "This task was corrected too often for a worker to follow. End it, and start one whose goal has all of it.")
 	}
 	who := boardAuthor{user: s.user, device: s.device, agent: agent}
-	r, err := itemNew(s.app, itemNote)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	r := must(itemNew(s.app, itemNote))
 	who.sign(r)
 	r.Set("body", redact.Text(text))
 	r.Set("updated", now)
 	r.Set("client_id", key)
 	itemSetData(r, "note", "note")
-	if err := workNumber(s.app, task, r, newsCorrection); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
-	if f := boardEntry(s.app, task, r, now); f != nil {
-		return nil, f
-	}
-	workers, err := workersOf(s.app, task.Id, true)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	check(workNumber(s.app, task, r, newsCorrection))
+	check(boardEntry(s.app, task, r, now))
+	workers := must(workersOf(s.app, task.Id, true))
 	for _, w := range workers {
 		if _, err := approvalsClose(s.app, "json_extract(items.data, '$.parent') = {:w}", dbx.Params{"w": w.Id}, "The task was corrected after this was asked. Ask again if it is still right.", now); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
-		live, err := teamLiveRuns(s.app, teamOf(w))
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		live := must(teamLiveRuns(s.app, teamOf(w)))
 		if len(live) == 0 && itemDataBool(w, "review") { // it reported on the old task: no review of that
 			itemSetData(w, "nudged", true)
-			if err := s.app.Save(w); err != nil {
-				return nil, omniFail("upstream_unavailable")
-			}
+			check(s.app.Save(w))
 		}
 	}
-	if err := boardTell(s.app, task, who, fmt.Sprintf("%s corrected your task with workers %q (id %s):\n\n%s", omniOwnerName(s.user), boardTitle(task), task.Id, text), now, task.GetString("from_session")); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
-	if f := teamsStepped(s.app, now); f != nil {
-		return nil, f
-	}
+	check(boardTell(s.app, task, who, fmt.Sprintf("%s corrected your task with workers %q (id %s):\n\n%s", omniOwnerName(s.user), boardTitle(task), task.Id, text), now, task.GetString("from_session")))
+	check(teamsStepped(s.app, now))
 	return workView(s, task, now)
 }
 
 func workToolEnd(s omniScope, a map[string]any) (any, *omniFailure) {
-	agent, f := workCaller(s)
-	if f != nil {
-		return nil, f
-	}
-	task, f := workFind(s, omniArgString(a, "task"))
-	if f != nil {
-		return nil, f
-	}
+	agent := must(workCaller(s))
+	task := must(workFind(s, omniArgString(a, "task")))
 	now, status, result := time.Now(), omniArgString(a, "status"), strings.TrimSpace(omniArgString(a, "result"))
 	if itemTerminal(task.GetString("state")) && task.GetString("state") == status {
 		return workView(s, task, now)
 	}
-	if f := workOpen(task); f != nil {
-		return nil, f
-	}
+	check(workOpen(task))
 	if !boardWriter(s.app, s.user.Id) || agent.GetBool("hidden") {
 		return nil, omniFail("forbidden")
 	}
@@ -1078,9 +1003,7 @@ func workToolEnd(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 	}
 	if status != stateCancelled { // anybody who sees it may stop it: that is the safe direction
-		if f := workOwner(s, task); f != nil {
-			return nil, f
-		}
+		check(workOwner(s, task))
 		if result == "" {
 			return nil, boardInvalid("result", "what came out, with its evidence")
 		}
@@ -1088,9 +1011,7 @@ func workToolEnd(s omniScope, a map[string]any) (any, *omniFailure) {
 		return nil, boardInvalid("decisions", "none when a task is stopped")
 	}
 	if status == stateDone {
-		if f := workMayEnd(s.app, task); f != nil {
-			return nil, f
-		}
+		check(workMayEnd(s.app, task))
 	}
 	for _, d := range decisions {
 		if _, f := omniBoardWrite(s, task.GetString("project"), "", "decision", d, agent.GetString("session_id"), omniBoardVia(s)); f != nil {
@@ -1098,12 +1019,8 @@ func workToolEnd(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 	}
 	who := boardAuthor{user: s.user, device: s.device, agent: agent}
-	if f := boardEnd(s.app, task, who, status, result, now); f != nil {
-		return nil, f
-	}
-	if err := teamEnded(s.app, task, now); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	check(boardEnd(s.app, task, who, status, result, now))
+	check(teamEnded(s.app, task, now))
 	return workView(s, task, now)
 }
 
@@ -1189,16 +1106,10 @@ func workFreeze(s omniScope, a map[string]any, on bool) (any, *omniFailure) {
 func workToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 	now := time.Now()
 	if id := omniArgString(a, "task"); id != "" {
-		task, f := workFind(s, id)
-		if f != nil {
-			return nil, f
-		}
+		task := must(workFind(s, id))
 		return workView(s, task, now)
 	}
-	list, err := workBrief(s.app, s.user.Id, now)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	list := must(workBrief(s.app, s.user.Id, now))
 	return map[string]any{"tasks": list}, nil
 }
 

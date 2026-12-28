@@ -218,26 +218,16 @@ func omniFollowReadInbox(s omniScope, a map[string]any, payload any) any {
 
 // omniToolSpaces is list_spaces.
 func omniToolSpaces(s omniScope, a map[string]any) (any, *omniFailure) {
-	if f := omniCan(s, omniOwnerScope, nil); f != nil {
-		return nil, f
-	}
+	check(omniCan(s, omniOwnerScope, nil))
 	return spaceView(s, "", omniArgString(a, "project"))
 }
 
 // omniToolReadSpace: one Space's members and live work, and its messages.
 func omniToolReadSpace(s omniScope, a map[string]any) (any, *omniFailure) {
-	if f := omniCan(s, omniOwnerScope, nil); f != nil {
-		return nil, f
-	}
+	check(omniCan(s, omniOwnerScope, nil))
 	id := omniArgString(a, "space")
-	space, f := spaceView(s, id, "")
-	if f != nil {
-		return nil, f
-	}
-	messages, f := personConversation(s, "space:"+id, omniArgString(a, "since"))
-	if f != nil {
-		return nil, f
-	}
+	space := must(spaceView(s, id, ""))
+	messages := must(personConversation(s, "space:"+id, omniArgString(a, "since")))
 	return map[string]any{"space": space, "messages": messages}, nil
 }
 

@@ -336,22 +336,13 @@ func boardBrief(items []map[string]any) []map[string]any {
 // company's.
 func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 	session, _ := omniCallerSession(s)
-	sight, err := teamSees(s.app, session, s.user.Id)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	sight := must(teamSees(s.app, session, s.user.Id))
 	if id := omniArgString(a, "post"); id != "" {
-		post, f := boardFind(s.app, id, sight.viewer)
-		if f != nil {
-			return nil, f
-		}
+		post := must(boardFind(s.app, id, sight.viewer))
 		if !sight.sees(post.GetString("project")) {
 			return nil, boardMiss(s.app, id)
 		}
-		out, err := boardThread(s.app, post, sight.viewer)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		out := must(boardThread(s.app, post, sight.viewer))
 		return out, nil
 	}
 	project := omniArgString(a, "project")
@@ -366,15 +357,9 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, f
 		}
 	} else {
-		claims, err := boardClaims(s, sight, time.Now())
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		claims := must(boardClaims(s, sight, time.Now()))
 		out["claims"] = claims
-		teams, err := teamsBrief(s.app, "", sight)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		teams := must(teamsBrief(s.app, "", sight))
 		if len(teams) > 0 {
 			out["teams"] = teams
 		}
