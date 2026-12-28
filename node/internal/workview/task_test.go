@@ -68,3 +68,45 @@ func TestTask(t *testing.T) {
 		at = next
 	}
 }
+
+// A worker's way says who worked, who reviewed, how often it was redone, where it is now and what each step cost.
+func TestFlow(t *testing.T) {
+	run := func(kind, model string, cost float64) Run { return Run{Run: kind, Model: model, Cost: cost} }
+	work, review, again := run("work", "a/opus", 0.25), run("review", "o/sol", 0.5), run("work", "a/terra\x1b[2J\u202e", 1)
+	now := again
+	now.Live = true
+	for _, tc := range []struct {
+		w    Worker
+		want string
+	}{
+		{Worker{State: "waits for its turn"}, ""},
+		{Worker{State: "failed", Runs: []Run{work, work}}, "○ work   2 runs, $0.50   opus"},
+		{Worker{State: "done", AcceptedBy: "o/sol", Runs: []Run{work, review, again, review, work, review}},
+			"  ╭─── redone 2× ────╮\n  ▼                  │\n○ work ───────────► ○ review ───► ✓ accepted\n  3 runs, $1.50      3 runs, $1.50\n  opus, terra[2J     sol"},
+		{Worker{State: "working", Runs: []Run{work, review, now}},
+			"  ╭─── redone 1× ────╮\n  ▼                  │\n● work ───────────► ○ review\n  2 runs, $1.25      $0.50\n  opus, terra[2J     sol"},
+		{Worker{State: "waits for a person to approve", Runs: []Run{work, review}}, "○ work ──────► ○ review ───► ◆ waits for approval\n  $0.25         $0.50\n  opus          sol"},
+		{Worker{State: "waits: another worker changes this project now and for long", Runs: []Run{work, review}}, "○ work ──────► ○ review\n  $0.25         $0.50\n  opus          sol"}, // no room for the end: the state above has it
+	} {
+		p := &page{width: 58}
+		p.flow(tc.w)
+		if got := strings.TrimSuffix(text(p.lines), "\n"); got != tc.want {
+			t.Errorf("%s: got\n%s\nwant\n%s", tc.w.State, got, tc.want)
+		}
+		for width := 58; width < 200; width++ {
+			p := &page{width: width}
+			p.flow(tc.w)
+			for _, l := range p.lines {
+				if l.width() > width {
+					t.Errorf("%d cells in %d: %s", l.width(), width, text([]line{l}))
+				}
+			}
+		}
+	}
+	v := newView(t)
+	v.Open("t")
+	v.One = &Task{Version: 1, Workers: []Worker{{Title: "Fix", State: "done", Version: 1, Runs: []Run{work, review, work, review}}, {Title: "Read", State: "done", Version: 1, Runs: []Run{work}}}}
+	if s := v.Draw(100, 30); !strings.Contains(s, "$1.50   redone 1×") || !strings.Contains(s, "$0.25   1 run") {
+		t.Error(s)
+	}
+}
