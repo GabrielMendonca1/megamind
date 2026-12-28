@@ -75,7 +75,7 @@ func TestMCPToolMatrix(t *testing.T) {
 			owner, _ := a.enroll(t)
 			me, other := uuid.NewString(), uuid.NewString()
 			desktop := uuid.NewString()
-			omniHello(t, a, owner, map[string]any{"session_id": desktop, "harness": "desktop", "label": "Owner desktop", "features": []any{"operator_open_project"}, "mapped_projects": []any{"mainframe"}})
+			omniHello(t, a, owner, map[string]any{"session_id": desktop, "harness": "desktop", "label": "Owner desktop", "features": []any{"operator_open_project", "teams_v1", "workers_v1"}, "mapped_projects": []any{"mainframe"}})
 			omniHello(t, a, owner, map[string]any{"session_id": me, "label": "Matrix caller"})
 			omniHello(t, a, owner, map[string]any{"session_id": other, "label": "Matrix helper"})
 			space := ""
@@ -93,6 +93,13 @@ func TestMCPToolMatrix(t *testing.T) {
 			}
 			// A request from the helper to the caller, to answer in one call.
 			ask := a.tool(t, owner, "delegate_task", map[string]any{"session_id": other, "to": me, "title": "Sum", "body": "2+2"})
+			workers := map[string]any{"project": "mainframe", "goal": "Find it", "workers": []any{map[string]any{"title": "Look", "brief": "Look", "access": "read", "model": "openai/worker"}}}
+			work := map[string]any{}
+			for k, v := range workers {
+				work[k] = v
+			}
+			work["session_id"] = me
+			task := a.tool(t, owner, "start_workers", work)["task"]
 			caller, token := me, owner
 			if m.readonly {
 				user, _, credential := omniChatPartner(t, a, "reader@example.com", "reader", "Reader laptop")
@@ -136,7 +143,7 @@ func TestMCPToolMatrix(t *testing.T) {
 			require.Less(t, len(instructions), 600)
 			switch {
 			case m.readonly || m.query == "?read_only=true":
-				require.Equal(t, []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board"}, names)
+				require.Equal(t, []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "read_workers"}, names)
 			case m.query == "?toolsets=board,sessions":
 				require.Equal(t, []string{"list_sessions", "read_session", "read_board", "start_session", "steer_session", "stop_session", "claim_area", "release_area", "post_note"}, names)
 			default:
@@ -175,6 +182,11 @@ func TestMCPToolMatrix(t *testing.T) {
 				"claim_area":       {"task": "login", "areas": []any{"server/"}, "project": "mainframe"},
 				"release_area":     {"task": "login", "project": "mainframe"},
 				"post_note":        {"kind": "note", "text": "noted", "project": "mainframe"},
+				"read_workers":     {"task": task},
+				"start_workers":    workers,
+				"correct_workers":  {"task": task, "text": "In cents"},
+				"end_workers":      {"task": task, "status": "cancelled"},
+				"freeze_project":   {"project": "mainframe", "on": true, "reason": "Closing"},
 				"list_spaces":      {},
 				"read_space":       {"space": space},
 				"set_space_work":   {"goal": "ship", "tasks": []any{map[string]any{"title": "tests", "state": "working"}}},

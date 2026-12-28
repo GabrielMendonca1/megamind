@@ -42,7 +42,8 @@ const (
 // boardRootSQL: the posts of the board, without the entries of threads and
 // the claim notes the hub writes (claims are listed on their own).
 const boardRootSQL = `((items.place = 'board' AND items.kind IN ('ask','note') AND items.thread = '')
- OR (items.kind = 'note' AND items.place = '' AND COALESCE(json_extract(items.data, '$.via'), '') != 'hub'))`
+ OR (items.kind = 'note' AND items.place = '' AND COALESCE(json_extract(items.data, '$.via'), '') != 'hub'))
+ AND json_extract(items.data, '$.access') IS NULL`
 
 // boardAtSQL is the last change of a post; the notes of post_note have none.
 const boardAtSQL = `(CASE WHEN items.updated = '' THEN items.created ELSE items.updated END)`
@@ -253,6 +254,16 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		itemSetData(r, "note", "note")
 	}
 	omniStoreDirectAttachments(r, files)
+	run, err := teamRunOf(tx, who.session())
+	if err != nil {
+		return nil, nil, false, omniFail("upstream_unavailable")
+	}
+	if run != nil && itemDataString(run, "work") == "" {
+		run = nil
+	}
+	if run != nil { // a worker speaks to the others of its task, and nowhere else
+		in.ReplyTo = itemDataString(run, "work")
+	}
 	if in.ReplyTo != "" {
 		if post, f = boardFind(tx, in.ReplyTo, who.user.Id); f != nil {
 			f.Field = "reply_to"
@@ -264,8 +275,16 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		if f := stays(post.GetString("project")); f != nil {
 			return nil, nil, false, f
 		}
+		if isWorkTask(post) {
+			if f := workEntry(tx, post, r, run); f != nil {
+				return nil, nil, false, f
+			}
+		}
 		if f := boardEntry(tx, post, r, now); f != nil {
 			return nil, nil, false, f
+		}
+		if run != nil {
+			return r, post, false, nil // the conversation reads it when it looks
 		}
 		text := fmt.Sprintf("Reply on the board post %q (id %s):\n\n%s\n\nAnswer in its thread: send_message to board with reply_to %s.", boardTitle(post), post.Id, in.Body, post.Id)
 		if err := boardTell(tx, post, who, text, now, post.GetString("from_session"), post.GetString("assignee")); err != nil {
@@ -476,6 +495,9 @@ func boardTake(tx core.App, id string, who boardAuthor, state string, now time.T
 	if err != nil {
 		return nil, boardMiss(tx, id)
 	}
+	if isWorkTask(r) {
+		return nil, workTaskFailure()
+	}
 	if isTeamTask(r) {
 		return nil, teamTaskFailure(r)
 	}
@@ -559,7 +581,7 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 // boardAnswers: the answer to a board task goes to the session that posted it
 // only when that session did not end the task itself and still may see it.
 func boardAnswers(app core.App, ask *core.Record, by omniRequestHandler) bool {
-	if itemDataString(ask, "parent") != "" {
+	if itemDataString(ask, "parent") != "" { // of a worker its conversation is told by workerEnded
 		return false // a team asked: its next session is told (teamSoFar)
 	}
 	return ask.GetString("place") != boardPlace || by.session != ask.GetString("from_session") && boardSees(app, ask, ask.GetString("from_person"))
@@ -567,7 +589,7 @@ func boardAnswers(app core.App, ask *core.Record, by omniRequestHandler) bool {
 
 // boardTakerGone says why the taker lost the task, or "".
 func boardTakerGone(app core.App, r *core.Record, now time.Time) string {
-	if !boardTaken(r) || isTeamTask(r) {
+	if !boardTaken(r) || isTeamTask(r) || isWorkTask(r) {
 		return "" // a team sleeps between its sessions
 	}
 	user := itemDataString(r, "taken_by")

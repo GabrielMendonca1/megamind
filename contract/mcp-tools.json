@@ -759,7 +759,7 @@
       "mm_props": [
         "company"
       ],
-      "description": "Split a goal over temporary workers that go on without you, each in its own copy of the project. Returns the task id at once; you are told when they end, when one fails and when a person must decide. With task: add workers to it, raise its limits or resume it.",
+      "description": "Split a goal over temporary workers that go on without you, each in its own copy of the project. Returns a task id at once; you hear when they end, one fails or a person must decide. With task: add workers, raise its limits or resume it.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -905,7 +905,7 @@
       "mm_props": [
         "company"
       ],
-      "description": "Finish a task that runs with workers (done or failed), or stop all of it now (cancelled). done is refused while a worker is at work or nothing was finished after the last correction.",
+      "description": "Finish a task that runs with workers (done or failed), or stop all of it now (cancelled). done is refused while a worker is at work or nobody checked the result against the last correction.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -947,7 +947,7 @@
       },
       "annotations": {
         "readOnlyHint": false,
-        "destructiveHint": true,
+        "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": false
       }

@@ -154,6 +154,9 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 		}
 		return boardEndedByPerson(tx, r, who, stateCancelled, "", now)
 	case "done", "failed":
+		if isWorkTask(r) {
+			return workTaskFailure()
+		}
 		if isTeamTask(r) {
 			return teamTaskFailure(r)
 		}
@@ -171,7 +174,7 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 
 // boardEndedByPerson is boardEnd by somebody who is not the team it was for.
 func boardEndedByPerson(tx core.App, r *core.Record, who boardAuthor, state, result string, now time.Time) *omniFailure {
-	if f := boardEnd(tx, r, who, state, result, now); f != nil || !isTeamTask(r) {
+	if f := boardEnd(tx, r, who, state, result, now); f != nil || !isTeamTask(r) && !isWorkTask(r) {
 		return f
 	}
 	if err := teamEnded(tx, r, now); err != nil {
@@ -294,6 +297,9 @@ func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string)
 	case "done", "failed":
 		if strings.TrimSpace(result) == "" {
 			return nil, boardInvalid("result", "what came out, with its evidence (a PR, a commit, a file)")
+		}
+		if isWorkTask(r) {
+			return nil, workTaskFailure()
 		}
 		if isTeamTask(r) {
 			return nil, teamTaskFailure(r)

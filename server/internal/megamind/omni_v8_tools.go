@@ -231,6 +231,11 @@ func omniV8StatusMe(s omniScope) (map[string]any, *omniFailure) {
 	if claims := omniClaimsOf(s.app, "from_person = {:v}", s.user.Id, now, s.user.Id); len(claims) > 0 {
 		out["claims"] = claims
 	}
+	if tasks, err := workBrief(s.app, s.user.Id, now); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	} else if len(tasks) > 0 {
+		out["workers"] = tasks
+	}
 	return out, nil
 }
 

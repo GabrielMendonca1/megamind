@@ -47,6 +47,18 @@ type team struct {
 	FiredAt      string  `db:"fired_at" json:"-"`
 	Created      string  `db:"created" json:"-"`
 	Updated      string  `db:"updated" json:"-"`
+
+	// Of a worker (workers.go), which has no row: its task and what it may do.
+	task   *core.Record
+	access string
+}
+
+// called is its name in what people read.
+func (t *team) called() string {
+	if t.task != nil {
+		return "The worker"
+	}
+	return "@" + t.Name
 }
 
 func teamsAll(app core.App) (out []team, err error) {
@@ -71,6 +83,9 @@ func teamsSeen(app core.App, viewer string) (out []team, err error) {
 
 // teamFind is the team of that name, or nil.
 func teamFind(app core.App, name string) (*team, error) {
+	if workerName.MatchString(name) {
+		return workerFind(app, name)
+	}
 	var t team
 	err := app.DB().NewQuery("SELECT * FROM teams WHERE name = {:n}").Bind(dbx.Params{"n": name}).One(&t)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -85,7 +100,7 @@ func teamAddress(app core.App, to string) string {
 	if !ok {
 		return ""
 	}
-	if t, err := teamFind(app, name); err != nil || t == nil {
+	if t, err := teamFind(app, name); err != nil || t == nil || t.task != nil { // nobody writes to a worker by name
 		return ""
 	}
 	return name
@@ -117,7 +132,7 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 	invalid := func(field, expected string) *omniFailure { return boardInvalid(field, expected) }
 	t.Job, t.ScheduleText = strings.TrimSpace(t.Job), strings.TrimSpace(t.ScheduleText)
 	switch {
-	case !teamName.MatchString(t.Name) || t.Name == Tenant(tx) || t.Name == boardPlace || t.Name == approvalPlace || teamHandleTaken(tx, t.Name):
+	case !teamName.MatchString(t.Name) || workerName.MatchString(t.Name) || t.Name == Tenant(tx) || t.Name == boardPlace || t.Name == approvalPlace || teamHandleTaken(tx, t.Name):
 		return invalid("name", "a name nobody else has: small letters, numbers and -")
 	case t.Job == "" || len(t.Job) > teamJobMax || !omniNoNUL(t.Job):
 		return invalid("job", fmt.Sprintf("what the team is for, up to %d characters", teamJobMax))
@@ -222,7 +237,11 @@ func teamsStop(tx core.App, now time.Time) (int, error) {
 			return 0, err
 		}
 	}
-	return int(n), teamCancelRuns(tx, "", now)
+	paused, err := workersStop(tx, now)
+	if err != nil {
+		return 0, err
+	}
+	return int(n) + paused, teamCancelRuns(tx, "", now)
 }
 
 // teamRemove forgets a team; its open tasks end, for nobody will do them.

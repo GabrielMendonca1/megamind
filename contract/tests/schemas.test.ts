@@ -36,7 +36,7 @@ describe("schemas", () => {
   test("the catalog: flat strict schemas, typed props, short descriptions, full annotations", () => {
     const names = catalog.tools.map((t: any) => t.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names.length).toBeLessThanOrEqual(25);
+    expect(names.length).toBeLessThanOrEqual(26);
     for (const t of catalog.tools) {
       expect(t.description.length).toBeLessThan(250);
       expect(["read", "write"]).toContain(t.group);
