@@ -160,6 +160,8 @@ type request struct {
 	json    any
 	form    url.Values
 	out     any
+	// A server without news may answer 204 instead of JSON.
+	allowNoContent bool
 	// timeout replaces RequestTimeout for a long poll.
 	timeout time.Duration
 }
@@ -219,7 +221,7 @@ func do(ctx context.Context, client *http.Client, r request) error {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return statusError(req, resp.StatusCode, raw)
 	}
-	if r.out != nil {
+	if r.out != nil && !(r.allowNoContent && resp.StatusCode == http.StatusNoContent) {
 		if len(raw) == 0 {
 			return errors.New("empty Megamind response")
 		}
