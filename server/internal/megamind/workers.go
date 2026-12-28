@@ -33,6 +33,7 @@ const (
 	workersAtOnce     = 3  // runs of a task at the same time, unless it says otherwise
 	workersAtOnceMax  = 8  // of a task, and of a person over all tasks
 	workersPerTask    = 40 // over its whole life
+	workerAwayMax     = 2  // errors of a model before its work goes to another
 	workersBudget     = 10.0
 	workerShareMin    = 0.10 // less than this buys no useful run
 	correctionMax     = 2000

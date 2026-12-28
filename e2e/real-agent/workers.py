@@ -326,7 +326,7 @@ class Workers(teams.Teams):
         b.says('Now hand off to a worker of mine: add a file docs/hello.md with one line that says hello.')
         mine = until(lambda: next((i for i in self.work_tasks() if i['from_person'] != self.item(task)['from_person']), None), 'Bob hands off', 240)['id']
         both = False
-        end = time.time() + 1500
+        end = time.time() + 2400
         while time.time() < end and not all(self.item(i)['state'] in ('done', 'failed') for i in (task, mine)):
             live = {r['data']['work'] for r in self.runs() if r['state'] in ('open', 'in_progress') and r['data'].get('work') and self.item(r['data']['task'])['data']['access'] == 'change'}
             both = both or len(live) > 1

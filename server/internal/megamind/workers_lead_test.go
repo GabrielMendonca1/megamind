@@ -111,7 +111,7 @@ func TestModelAwayEndsWorker(t *testing.T) {
 	c := newWorkCase(t)
 	task := c.start(changes("Fix"))
 	c.reports(c.begun()["Fix"], "done", teamReport, "seen", 0, "commit", teamCommit, "branch", "team/x")
-	for i := range 3 {
+	for i := range 2 {
 		if i > 0 {
 			c.reviewSQL("UPDATE items SET data = json_remove(data, '$.next_at') WHERE json_extract(data, '$.access') = 'change'")
 			c.sweep(time.Now())
