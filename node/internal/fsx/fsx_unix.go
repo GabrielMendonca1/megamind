@@ -10,6 +10,8 @@ import (
 
 const isWindows = false
 
+func inUse(error) bool { return false }
+
 func restrict(path string) error { return os.Chmod(path, 0o700) }
 
 func syncDir(dir string) {

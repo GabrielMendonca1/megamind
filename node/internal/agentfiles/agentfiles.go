@@ -124,10 +124,7 @@ func (f *Files) Remove(account, slug string) error {
 	if !ValidSlug(slug) {
 		return errors.New("invalid slug")
 	}
-	if err := fsx.Remove(f.ConfigPath(account, slug)); err != nil {
-		return err
-	}
-	return fsx.Remove(f.TokenPath(account, slug))
+	return errors.Join(fsx.Remove(f.TokenPath(account, slug)), fsx.Remove(f.ConfigPath(account, slug)))
 }
 
 // CompanyJSON renders the profile exactly as JSON.stringify would.
