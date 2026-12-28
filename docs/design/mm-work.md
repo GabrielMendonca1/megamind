@@ -17,7 +17,7 @@ Signs        ● now  ○ • before  ◆ waits for you  ✓ done  ✗ failed  �
 | people | 8 colors of their own; a dashed thread is faint | `#A99BFF` `#F58FC0` `#4FD1B5` … | `#5F45C8` `#B02671` `#08705F` … |
 
 The terminal says if its ground is light. No boxes, no filled areas: space and columns separate. Each person has a line
-for every project; with room, people stand side by side. A project of two people hangs on both threads.
+for every project; with room, people stand side by side. A shared project hangs on each of their threads and says with whom.
 
 Overview, and an approval. There the words of others stand behind a bar (↳: their line goes on), so they can not pass for
 the screen; hidden letters show as [U+202E]. The key to approve will stand in the line "You decide".
@@ -31,14 +31,14 @@ ARCA                                                          ARCA › Push the 
   Daniel on shop                                                │ on        Mac of Gabriel, in shop
                                                                 │ commit    1d9e6e2aaaaaaaaaaa
 Gabriel                                                         ✓ reviewed  by gpt-6.2-sol
-├── megamind    ●●●••••••••••••••   3 working   17 runs         │ why       Reviewed and asked for.
-├── agent       ●•••••••            1 working   8 runs
-╰┄┄ mainframe   ••                  2 runs                      ◆ You decide, in the browser. Nothing runs before that.
+├── megamind    ●●●••••••••••••   3 working   with Leo          │ why       Reviewed and asked for.
+├── agent       ●•••••••          1 working
+╰┄┄ mainframe   ••                2 runs      with Leo          ◆ You decide, in the browser. Nothing runs before that.
 
 Leo                                                           Files
-├── mainframe   ●●••••••            2 working   8 runs          │ A CHANGELOG.md
-├┄┄ megamind    •                   1 run
-╰┄┄ shop        ••                  2 runs                    Changes
+├── mainframe   ●●••••••          2 working   with Gabriel      │ A CHANGELOG.md
+├┄┄ megamind    •                 1 run       with Gabriel
+╰┄┄ shop        ••                2 runs      with Daniel     Changes
                                                                 ╭ CHANGELOG.md
 Daniel                                                          │ + Every invoice is rounded to cents before the sum.
 ```

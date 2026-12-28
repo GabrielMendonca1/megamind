@@ -20,17 +20,10 @@ type line []piece
 // A color is a role. docs/design/mm-work.md says what each is for.
 type color int
 
-const (
-	ink   color = iota // the terminal's own
-	soft               // what can wait
-	rule               // what only separates
-	live               // work that goes on now
-	you                // what waits for the person, and nothing else
-	good               // done, added
-	bad                // failed, taken out
-	code               // paths and commands
-	crowd              // the first of the people
-)
+// ink is the terminal's own, soft can wait, rule only separates, live is work that goes on now, you is what
+// waits for the person and nothing else, good is done or added, bad is failed or taken out, code is for paths
+// and commands, and crowd is the first of the people.
+const ink, soft, rule, live, you, good, bad, code, crowd color = 0, 1, 2, 3, 4, 5, 6, 7, 8
 
 const people = 8
 
@@ -184,10 +177,12 @@ func (p *page) list(entries []entry) {
 			sizes[i] = max(sizes[i], textWidth(f.text))
 		}
 	}
-	name = pick(sizes[0] > 0, min(name, p.width-used-pick(dots > 0, 8, 0)-min(sizes[0], 12)-3), name) // the first fact always has room
-	dots = min(dots, max(5, p.width-used-name-15))
-	columns, room := 0, p.width-used-name-pick(dots > 0, dots+3, 0)
-	for ; columns < len(sizes) && room >= min(sizes[columns], 8)+3; columns++ { // a long one is cut, a short one stays away
+	// Where there are dots the name comes first: they show by themselves if work goes on. Elsewhere the first fact always has room.
+	name = min(name, p.width-used-pick(dots > 0, 4, min(sizes[0], 12)+3))
+	free := p.width - used - name
+	dots = min(dots, max(1, pick(free < sizes[0]+7, free-3, min(free-sizes[0]-6, max(5, free-sizes[0]-sizes[1]-9)))))
+	columns, room := 0, free-pick(dots > 0, dots+3, 0)
+	for ; columns < len(sizes) && room >= pick(columns == 0, min(sizes[columns], 8), sizes[columns])+3; columns++ { // the first is cut when it is long, the others stay away
 		sizes[columns] = min(sizes[columns], room-3)
 		room -= sizes[columns] + 3
 	}
@@ -234,8 +229,8 @@ func (p *page) graph(all []person) {
 	for _, x := range all {
 		longest = max(longest, len(x.holds))
 		for _, e := range x.holds {
-			need = max(need, textWidth(e.name)+27)                          // the thread, some dots and what goes on
-			most = pick(e.to == (place{}), max(1, (p.width+6)/(need+6)), 1) // rows to choose from stay in one column
+			need = max(need, textWidth(e.name)+27)                                                                 // the thread, some dots and what goes on. In a wide window a long name may leave only dots
+			most = pick(e.to == (place{}), max(1, (p.width+6)/(need+6), min(p.width/50, (p.width+6)/(need-9))), 1) // rows to choose from stay in one column
 		}
 	}
 	longest = pick(len(all) == 1, (longest+most-1)/most, longest) // somebody alone goes on in the next column, two people would mix

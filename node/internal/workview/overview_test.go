@@ -60,7 +60,7 @@ func TestOverviewAtAGlance(t *testing.T) {
 func company(t testing.TB, r *rand.Rand, people, projects int) *Overview {
 	t.Helper()
 	names := []string{"Gabriel", "Leo", "Daniel", "Ana Clara Monteiro", "Bo", "Fernanda", "日本", "Christina", "Marcelo", "Priscila", "X", "Zé"}
-	places := []string{"megamind", "mainframe", "agent", "shop", "site", "invoice-handbook", "billing", "docs", "mobile-app", "infra", "data-import", "website-2027", "support", "research", "payments", "translations", "search", "design-system", "ops", "archive"}
+	places := []string{"megamind", "mainframe", "agent", "shop", "site", "long-project-name-for-the-warehouse", "billing", "docs", "mobile-app", "infra", "data-import", "website-2027", "support", "research", "payments", "translations", "search", "design-system", "ops", "archive"}
 	all := &Overview{}
 	r.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
 	for i, name := range names[:people] {
