@@ -17,7 +17,7 @@ Signs        ● now  ○ • before  ◆ waits for you  ✓ done  ✗ failed  �
 | people | 8 colors of their own; a dashed thread is 60% of its color | `#A99BFF` `#F58FC0` `#4FD1B5` … | `#5F45C8` `#B02671` `#08705F` … |
 
 The terminal says if its ground is light. No boxes, no filled areas: space and columns separate. Names stand side by
-side when all fit; else (many projects, a small window, every task) a line for each, and the names above as steps.
+side when all fit and few threads cross; else, and in every task, a line for each, with the names above as steps.
 
 Overview, and an approval. The key to approve will stand in the line "You decide".
 ```text
@@ -28,14 +28,14 @@ ARCA                                                          ARCA › Push the 
                                                               This would run
 ● 3 people at work on 4 projects                                ┃ git push origin HEAD:main
 
-            Gabriel           Leo                  Daniel       │ on       Mac of Gabriel, in shop
-               │               ┃                      │         │ commit   1d9e6e2aaaaaaaaaaa
-    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮   ┃            ╭──────━━━┤         ✓ reviewed by gpt-6.2-sol
-    ┃          ┃     ╭┄┄┄┄┄┆┄┄┄┼┄┄┄┄┄┄┄┄┄╮  │         ┆         │
-    ┃          ┃     ┆     ┆   │         ┆  │         ┆         ◆ You decide, in the browser. Nothing runs before that.
-   ●••       ●●●•••  •     •  ●●•        •  ●•        •
-   •••       ••••••        •  •••        •  ••        •       Files
-   ••        •••••            ••            ••                  added    CHANGELOG.md
+            Gabriel            Leo                 Daniel       │ on       Mac of Gabriel, in shop
+               │                │                     │         │ commit   1d9e6e2aaaaaaaaaaa
+    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮    │            ╭━━━─────┤         ✓ reviewed by gpt-6.2-sol
+    │          │     ╭┄┄┄┄┄┆┄┄┄┄┼┄┄┄┄┄┄┄╮    │        ┆         │
+    │          │     ┆     ┆    ┃       ┆    │        ┆         ◆ You decide, in the browser. Nothing runs before that.
+   ●••       ●●●•••  •     ••  ●●•      ••  ●••       ••
+   •••       ••••••            •••          •••               Files
+   ••        •••••             ••                               added    CHANGELOG.md
   agent      megamind     mainframe      shop        site
 1 working    3 working    2 working    1 working    2 runs    Changes
                                                                 CHANGELOG.md

@@ -52,6 +52,19 @@ func (p *page) list(entries []entry) {
 			sizes[i] = max(sizes[i], textWidth(f.text))
 		}
 	}
+	all := 0
+	for _, n := range sizes {
+		all += n + 3
+	}
+	if airy := 2*dots - 1; used+name+airy+3+all <= p.width { // with room, the dots stand apart
+		for i, e := range entries {
+			entries[i].dots = nil
+			for _, d := range e.dots {
+				entries[i].dots = append(entries[i].dots, d, say(ink, " "))
+			}
+		}
+		dots = airy
+	}
 	name, dots = min(name, p.width*6/10), min(dots, max(5, p.width-used-name-20))
 	columns, room := 0, p.width-used-name-btoi(dots > 0)*(dots+3)
 	if len(sizes) > 0 && room >= 11 { // a long state is cut, the others stay away when they do not fit
