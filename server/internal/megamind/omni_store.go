@@ -29,7 +29,6 @@ const (
 	omniOpenRequestLimit  = 100 // open requests (sent/accepted/in_progress) per destination
 	omniHandoffsPerDay    = 200 // handoffs per session per rolling day
 	omniMCPRequestsPerMin = 120 // MCP calls per device per minute
-	omniInboxPageSize     = 50
 	omniOverlapPaths      = 20
 	omniAckBatch          = 50
 	omniListLimit         = 100
@@ -203,13 +202,17 @@ func omniTargetDevices(app core.App, kind, value string) []string {
 	return nil
 }
 
+func (s omniScope) ownsSession(agent *core.Record) bool {
+	return agent.GetString("device") == s.device.Id && agent.GetString("owner") == s.user.Id
+}
+
 // omniSession loads the caller's own agent record and refreshes its presence.
 func omniSession(s omniScope, sessionID string) (*core.Record, *omniFailure) {
 	agent, err := sessionFind(s.app, sessionID)
 	if err != nil {
 		return nil, omniLookupMiss(s.app, "caller_session", sessionID)
 	}
-	if agent.GetString("device") != s.device.Id || agent.GetString("owner") != s.user.Id {
+	if !s.ownsSession(agent) {
 		return nil, omniFail("forbidden")
 	}
 	now := time.Now()
@@ -379,40 +382,15 @@ func omniMappedDevices(s omniScope, now time.Time) map[string][]map[string]any {
 	return out
 }
 
-// omniRegisterAgent creates or refreshes the presence of a session.
-func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniFailure) {
-	sessionID := omniArgString(args, "session_id")
-
-	now := time.Now()
-	paths := omniCleanPaths(omniArgStrings(args, "paths"))
-	agent, err := sessionFind(s.app, sessionID)
-	isNew := errors.Is(err, sql.ErrNoRows)
-	if err != nil && !isNew {
-		return nil, omniFail("upstream_unavailable")
-	}
-	if !isNew && (agent.GetString("device") != s.device.Id || agent.GetString("owner") != s.user.Id) {
-		return nil, omniFail("forbidden") // do not inspect a foreign session's hidden state
-	}
-	var existing *core.Record
-	if !isNew {
-		existing = agent
-	}
-	spaceID, spaceWarning, f := spaceLinkHello(s, existing, args)
-	if f != nil {
-		return nil, f
-	}
-	if args["hidden"] == true {
-		// A personal pane of a v7 runtime; an existing session cannot become one.
-		if args["agent_protocol"] != "v7" || !omniGuardedRuntime(s, omniArgString(args, "harness")) || !isNew && !agent.GetBool("hidden") {
-			return nil, omniFail("invalid_request")
-		}
-	}
-
-	if err != nil {
+// presence prepares the shared fields of an implicit caller or a hello.
+// Only pass an existing agent after checking its owner and device.
+func (s omniScope) presence(agent *core.Record, id string, now time.Time) (*core.Record, *omniFailure) {
+	if agent == nil {
+		var err error
 		if agent, err = newRecord(s.app, "mm_agents"); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
-		agent.Set("session_id", sessionID)
+		agent.Set("session_id", id)
 		agent.Set("registered_at", now)
 		agent.Set("status_since", now)
 	}
@@ -420,11 +398,50 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 	agent.Set("owner", s.user.Id)
 	agent.Set("owner_name", omniOwnerName(s.user))
 	agent.Set("device_label", s.device.GetString("label"))
+	agent.Set("last_seen", now)
+	return agent, nil
+}
+
+// omniRegisterAgent creates or refreshes the presence of a session.
+func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniFailure) {
+	sessionID := omniArgString(args, "session_id")
+
+	now := time.Now()
+	agent, err := sessionFind(s.app, sessionID)
+	isNew := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !isNew {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if isNew {
+		agent = nil
+	} else if !s.ownsSession(agent) {
+		return nil, omniFail("forbidden") // do not inspect a foreign session's hidden state
+	}
+	spaceID, spaceWarning, f := spaceLinkHello(s, agent, args)
+	if f != nil {
+		return nil, f
+	}
+	// A personal pane requires a guarded v7 runtime; an existing session cannot become one.
+	harness := omniArgString(args, "harness")
+	protocol := omniArgString(args, "agent_protocol")
+	repo := omniArgString(args, "repo_key")
+	if args["hidden"] == true && !isNew && !agent.GetBool("hidden") {
+		return nil, omniFail("invalid_request")
+	}
+	if args["hidden"] == true || protocol != "" || repo != "" {
+		if protocol != "v7" || !omniGuardedRuntime(s, harness) {
+			return nil, omniFail("invalid_request")
+		}
+	}
+	agent, f = s.presence(agent, sessionID, now)
+	if f != nil {
+		return nil, f
+	}
 	agent.Set("project", omniArgString(args, "project_id"))
 	if target := omniArgString(args, "directory_spawn_target"); target != "" {
 		agent.Set("directory_spawn_target", target)
 	}
-	agent.Set("harness", omniArgString(args, "harness"))
+	agent.Set("harness", harness)
 	// Feature omission on a fresh hello is an explicit downgrade.
 	agent.Set("desktop_features", args["features"])
 	agent.Set("desktop_projects", args["mapped_projects"])
@@ -434,10 +451,10 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 			agent.Set(k, strings.TrimSpace(omniArgString(args, k)))
 		}
 	}
+	var paths []string
 	if _, ok := args["paths"]; ok {
+		paths = omniCleanPaths(omniArgStrings(args, "paths"))
 		agent.Set("paths", paths)
-	} else {
-		paths = omniStringList(agent, "paths")
 	}
 	if idle, ok := args["idle"].(bool); ok {
 		if idle != agent.GetBool("idle") {
@@ -459,13 +476,8 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 			agent.Set("last_prompt_at", now)
 		}
 	}
-	if omniArgString(args, "agent_protocol") != "" || omniArgString(args, "repo_key") != "" {
-		if !omniGuardedRuntime(s, agent.GetString("harness")) || args["agent_protocol"] != "v7" {
-			return nil, omniFail("invalid_request")
-		}
-	}
-	agent.Set("agent_protocol", omniArgString(args, "agent_protocol"))
-	agent.Set("repo_key", omniArgString(args, "repo_key"))
+	agent.Set("agent_protocol", protocol)
+	agent.Set("repo_key", repo)
 	latest := agent.GetDateTime("last_input_at").Time()
 	if latest.After(now) {
 		// A heartbeat alone is not human input. Clear invalid stored values
@@ -513,7 +525,6 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 		return nil, omniFail("upstream_unavailable")
 	}
 	agent.Set("closed", closing != nil && !isNew)
-	agent.Set("last_seen", now)
 	// A heartbeat may have loaded this row before a concurrent Space join
 	// or work update. Do not write back a stale link or snapshot.
 	if !isNew && spaceSessionsEnabled(s.app) {
@@ -535,6 +546,9 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 			dbx.Params{"p": project, "s": sessionID, "since": omniDate(now.Add(-omniActiveWindow))})
 		if err != nil {
 			return nil, omniFail("upstream_unavailable")
+		}
+		if paths == nil {
+			paths = omniStringList(agent, "paths")
 		}
 		for _, peer := range peers {
 			shared := omniAreaIntersect(paths, omniStringList(peer, "paths"))
@@ -587,9 +601,9 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 // Neither has presence: hello and set_space_work are
 // refused. bye closes a session identity (replies then follow the ended
 // session rule). A non-nil result is the whole answer.
-func omniPersonalCaller(s omniScope, name string, meta omniMCPMeta) (any, *omniFailure) {
+func omniPersonalCaller(s omniScope, name string, meta map[string]any) (any, *omniFailure) {
 	id := s.session
-	personal, _ := meta[omniPersonalMeta].(map[string]any)
+	personal := asMap(meta[omniPersonalMeta])
 	device := id != "" && id == omniPersonalSessionID(s.device.Id)
 	if id == "" || !device && personal == nil {
 		return nil, nil
@@ -620,7 +634,7 @@ func omniPersonalCaller(s omniScope, name string, meta omniMCPMeta) (any, *omniF
 		return nil, f
 	}
 	folder, _ := personal["folder"].(string)
-	if !omniStringIs(omniLabel)(folder) {
+	if !omniLabel(folder) {
 		folder = ""
 	}
 	_, f := omniEnsureImplicit(s, id, "Personal agent", omniPersonalSessionClient, folder)
@@ -633,7 +647,7 @@ const omniPersonalSessionClient = "mm/personal-session"
 // omniPersonalSessionRow is a session identity of omniPersonalCaller: it
 // receives the replies to what it sent, unlike the other mcp rows.
 func omniPersonalSessionRow(a *core.Record) bool {
-	return a != nil && a.GetString("harness") == omniImplicitHarness && a.GetString("client") == omniPersonalSessionClient
+	return omniImplicit(a) && a.GetString("client") == omniPersonalSessionClient
 }
 
 // omniOwnPersonalThread: the owner answers, from another session or the

@@ -238,13 +238,12 @@ var omniValidPaths = omniList(0, 100, omniStringIs(func(s string) bool {
 }))
 
 // One row per argument a tool accepts: the allowed name, whether the caller
-// must send it, the check its value has to pass and the JSON type advertised
-// by tools/list. This table is the only place a tool's argument contract lives.
+// must send it, the check its value has to pass and the shape to report on error.
 type omniArg struct {
 	name     string
 	required bool
 	ok       func(any) bool
-	typ      string
+	expected string
 }
 
 // Reusable checks over decoded JSON values (strings are string, numbers float64).
@@ -274,25 +273,8 @@ func omniList(min, max int, ok func(any) bool) func(any) bool {
 }
 
 func omniBool(v any) bool { _, ok := v.(bool); return ok }
-func omniOneOf(checks ...func(any) bool) func(any) bool {
-	return func(v any) bool {
-		for _, check := range checks {
-			if check(v) {
-				return true
-			}
-		}
-		return false
-	}
-}
-func omniAll(checks ...func(any) bool) func(any) bool {
-	return func(v any) bool {
-		for _, check := range checks {
-			if !check(v) {
-				return false
-			}
-		}
-		return true
-	}
+func omniAll(first, second func(any) bool) func(any) bool {
+	return func(v any) bool { return first(v) && second(v) }
 }
 
 var (
@@ -306,10 +288,13 @@ var (
 	omniArgBody      = omniAll(omniText(1, omniMessageBodyLimit), omniStringIs(omniNoNUL))
 	omniArgResult    = omniAll(omniText(0, omniMessageBodyLimit), omniStringIs(omniNoNUL))
 	// chat_read cursor: the id of a message already read or an RFC3339 instant.
-	omniArgChatSince = omniOneOf(omniArgRecordID, omniStringIs(func(s string) bool {
+	omniArgChatSince = omniStringIs(func(s string) bool {
+		if omniRecordID.MatchString(s) {
+			return true
+		}
 		_, err := time.Parse(time.RFC3339, s)
 		return err == nil
-	}))
+	})
 	// `to`/`with`: one free-form line the server resolves (§ omni_address.go).
 	omniArgAddress6 = omniAll(omniText(1, 200), omniStringIs(omniNote))
 )
@@ -334,6 +319,12 @@ func omniValidAsk(v any) bool {
 	return omniArgTitle(ask["title"])
 }
 
+var (
+	sessionArg = omniArg{"session_id", true, omniArgUUID, "UUID of one of your sessions"}
+	branchArg  = omniArg{"branch", false, omniStringIs(omniBranch), "single-line git branch name"}
+	pathsArg   = omniArg{"paths", false, omniValidPaths, "array of repo-relative paths"}
+)
+
 // omniRuntimeArgs are the tools called by the runtimes (mm and the desktop
 // app), never listed to a model. Optional string arguments accept the empty
 // string to clear the stored value.
@@ -342,27 +333,34 @@ var omniRuntimeArgs = map[string][]omniArg{
 		{"upload_id", false, omniStringIs(omniOAuthValidSecret), "string"}, {"name", true, omniText(1, 1000), "string"}, {"mime", true, omniText(1, 200), "string"},
 		{"size", true, omniInt(1, omniChatAttachmentSize), "integer"}, {"sha256", true, omniText(64, 64), "string"},
 		{"offset", true, omniInt(0, omniChatAttachmentSize), "integer"}, {"chunk_base64", true, omniText(1, 4*((omniUploadChunkLimit+2)/3)), "string"}},
-	"command_result": {{"session_id", false, omniArgUUID, "string"}, {"command_id", true, omniArgRecordID, "string"}, {"ok", true, omniBool, "boolean"}, {"error_code", false, omniText(1, 100), "string"}, {"transcript", false, omniValidTranscript, "array"}},
-	"time_report":    {{"days", true, omniValidTimeDays, "array"}},
+	"command_result": {
+		{"session_id", false, omniArgUUID, "UUID of one of your sessions"},
+		{"command_id", true, omniArgRecordID, "15-character record id"}, {"ok", true, omniBool, "boolean"},
+		{"error_code", false, omniText(1, 100), "string"}, {"transcript", false, omniValidTranscript, "array"}},
+	"time_report": {{"days", true, omniValidTimeDays, "array"}},
 	"hello": {
-		{"session_id", true, omniArgUUID, "string"}, {"open_command_id", false, omniArgRecordID, "string"}, {"spawn_command", false, omniArgRecordID, "string"}, {"features", false, directoryDesktopFeatures, "array"}, {"mapped_projects", false, directoryMappedProjects, "array"}, {"kinds", false, omniArgReadKinds, "array"}, {"project_id", false, omniMatch(directoryProjectID), "string"},
-		{"harness", true, omniEnum(omniHarnesses...), "one of: " + strings.Join(omniHarnesses, ", ")}, {"label", true, omniStringIs(omniLabel), "string"},
-		{"note", false, omniStringIs(omniNote), "string"}, {"branch", false, omniStringIs(omniBranch), "string"},
+		sessionArg, {"open_command_id", false, omniArgRecordID, "string"}, {"spawn_command", false, omniArgRecordID, "string"},
+		{"features", false, directoryDesktopFeatures, "array"}, {"mapped_projects", false, directoryMappedProjects, "array"}, {"kinds", false, omniArgReadKinds, "array"},
+		{"project_id", false, omniMatch(directoryProjectID), "project id (letters, digits, - and _; max 64)"},
+		{"harness", true, omniEnum(omniHarnesses...), "one of: " + strings.Join(omniHarnesses, ", ")},
+		{"label", true, omniStringIs(omniLabel), "single line, 8 to 80 characters"},
+		{"note", false, omniStringIs(omniNote), "string"}, branchArg,
 		{"idle", false, omniBool, "boolean"}, {"last_prompt", false, omniStringIs(omniPromptPreview), "string"},
-		{"cwd", false, omniStringIs(omniCwd), "string"},
+		{"cwd", false, omniStringIs(omniCwd), "absolute path"},
 		{"agent_protocol", false, omniEnum("v7"), "string"}, {"hidden", false, omniBool, "boolean"}, {"repo_key", false, omniMatch(omniRepoKey), "string"},
-		{"last_input_at", false, omniArgInputAt, "string"}, {"inbox_pin", false, omniBool, "boolean"}, {"pid", false, omniInt(1, 2147483647), "integer"}, {"pid_birth", false, omniArgInputAt, "string"},
-		{"client", false, omniStringIs(omniValidAgentClient), "string"}, {"paths", false, omniValidPaths, "array"},
+		{"last_input_at", false, omniArgInputAt, "string"}, {"inbox_pin", false, omniBool, "boolean"},
+		{"pid", false, omniInt(1, 2147483647), "integer"}, {"pid_birth", false, omniArgInputAt, "string"},
+		{"client", false, omniStringIs(omniValidAgentClient), "string"}, pathsArg,
 		{"space_id", false, omniArgSpaceID, "string"}},
 	"bye": {
-		{"session_id", true, omniArgUUID, "string"},
-		{"summary", true, omniArgBody, "string"},
-		{"branch", false, omniStringIs(omniBranch), "string"}, {"paths", false, omniValidPaths, "array"}},
+		sessionArg,
+		{"summary", true, omniArgBody, "text, 1 to 8192 bytes"},
+		branchArg, pathsArg},
 }
 
 // omniSendArgs are the arguments of POST /send with files.
 var omniSendArgs = []omniArg{
-	{"session_id", true, omniArgUUID, "string"}, {"to", true, omniArgAddress6, "string"},
+	sessionArg, {"to", true, omniArgAddress6, "string"},
 	{"human", false, omniBool, "boolean"},
 	{"hold_when_offline", false, omniBool, "boolean"},
 	{"attachments", false, omniOperatorAttachmentShape, "array"}, {"attachment_ids", false, omniOperatorAttachmentIDs, "array"},
@@ -373,37 +371,22 @@ var omniSendArgs = []omniArg{
 // It names the failing field and the shape it accepts, so the caller can
 // correct one argument instead of guessing.
 func omniCheckArgs(tool string, specs []omniArg, a map[string]any) *omniFailure {
-	invalid := func(field, expected, hint string) *omniFailure {
-		return omniFailField("invalid_request", field, expected, hint)
-	}
-	names := []string{}
-	for _, spec := range specs {
-		names = append(names, spec.name)
-		expected := cmp.Or(omniArgExpectations[spec.name], spec.typ)
+	names := make([]string, len(specs))
+	for i, spec := range specs {
+		names[i] = spec.name
 		if v, exists := a[spec.name]; !exists && spec.required {
-			return invalid(spec.name, expected, "Add "+spec.name+".")
+			return omniFailField("invalid_request", spec.name, spec.expected, "Add "+spec.name+".")
 		} else if exists && !spec.ok(v) {
-			return invalid(spec.name, expected, "Fix "+spec.name+".")
+			return omniFailField("invalid_request", spec.name, spec.expected, "Fix "+spec.name+".")
 		}
 	}
 	for k := range a {
 		if !slices.Contains(names, k) {
 			slices.Sort(names)
-			return invalid(k, "one of: "+strings.Join(names, ", "), "Remove "+k+"; it is not an argument of "+tool+".")
+			return omniFailField("invalid_request", k, "one of: "+strings.Join(names, ", "), "Remove "+k+"; it is not an argument of "+tool+".")
 		}
 	}
 	return nil
-}
-
-var omniArgExpectations = map[string]string{
-	"session_id": "UUID of one of your sessions",
-	"project_id": "project id (letters, digits, - and _; max 64)",
-	"command_id": "15-character record id",
-	"label":      "single line, 8 to 80 characters",
-	"cwd":        "absolute path",
-	"branch":     "single-line git branch name",
-	"paths":      "array of repo-relative paths",
-	"summary":    "text, 1 to 8192 bytes",
 }
 
 type omniRPC struct {
@@ -414,7 +397,8 @@ type omniRPC struct {
 }
 
 func (c *Company) registerRoutes(se *core.ServeEvent) {
-	g := se.Router.Group(APIPrefix(se.App))
+	prefix := APIPrefix(se.App)
+	g := se.Router.Group(prefix)
 	bindOmniHTTPErrorEnvelope(g)
 	g.BindFunc(func(e *core.RequestEvent) error {
 		e.Response.Header().Set("Cache-Control", "no-store")
@@ -426,11 +410,11 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 		limit := int64(omniBodyLimit)
 		if omniChatIsMultipart(e) {
 			limit = omniChatUploadLimit
-			if e.Request.URL.Path == APIPrefix(se.App)+"/send" {
+			if e.Request.URL.Path == prefix+"/send" {
 				limit = omniDirectAttachmentTotal + (1 << 20)
 			}
 		}
-		if path := e.Request.URL.Path; strings.HasPrefix(path, APIPrefix(se.App)+"/teams/runs/") && strings.HasSuffix(path, "/approvals") {
+		if path := e.Request.URL.Path; strings.HasPrefix(path, prefix+"/teams/runs/") && strings.HasSuffix(path, "/approvals") {
 			limit = approvalBody
 		}
 		if e.Request.ContentLength > max(limit, 32<<20) {
@@ -450,11 +434,9 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 			se.App.Logger().Warn("omni telemetry: retention failed", "error", err)
 		}
 	})
-	devices := newOmniDevices()
-	c.devices = devices
-	events := newOmniEvents()
-	c.events = events
-	events.bind(se.App)
+	c.devices = newOmniDevices()
+	c.events = newOmniEvents()
+	c.events.bind(se.App)
 	omniEventsBind(se.App)
 	omniWakeBind(se.App)
 	g.GET("/health", omniHealth)
@@ -463,7 +445,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	c.projects = registerCompanyProjects(se.App, g)
 	registerCompanyOps(g)
 	omniChatBindHandleRule(se.App)
-	g.POST("/mcp", devices.mcp)
+	g.POST("/mcp", c.devices.mcp)
 	g.GET("/mcp", omniMCPGet)
 	g.GET("/me/operator-grants", omniOperatorList("mm_operator_grants"))
 	g.DELETE("/me/operator-grants/{id}", omniOperatorRevoke)
@@ -476,7 +458,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	registerOmniOAuth(se, g)
 	g.POST("/telemetry", newOmniTelemetry().ingest)
 	registerOmniDesktopRoutes(se)
-	g.GET("/events", events.stream)
+	g.GET("/events", c.events.stream)
 
 	g.GET("/me/requests", omniUserRequestsList)
 	g.POST("/me/requests/{id}/reply", omniUserRequestReply)
@@ -492,10 +474,10 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	g.GET("/messages/{id}/attachments/{name}", omniDirectAttachmentRoute(itemMessage))
 	g.GET("/requests/{id}/attachments/{name}", omniDirectAttachmentRoute(itemAsk))
 
-	g.POST("/devices/enrollments", devices.start)
-	g.POST("/devices/enrollments/{id}/poll", devices.poll)
+	g.POST("/devices/enrollments", c.devices.start)
+	g.POST("/devices/enrollments/{id}/poll", c.devices.poll)
 	for _, action := range []string{"inspect", "approve", "deny"} {
-		g.POST("/devices/enrollments/"+action, devices.enrollmentAction(action))
+		g.POST("/devices/enrollments/"+action, c.devices.enrollmentAction(action))
 	}
 	g.PUT("/devices/ssh-key", omniDeviceSSHKey)
 	g.DELETE("/devices/ssh-key", omniDeviceSSHKey)
@@ -503,15 +485,15 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	g.GET("/devices/ssh-ca", omniSSHCAPublic)
 	g.POST("/devices/ssh-cert", omniSSHGrant)
 	g.GET("/owners/ssh-keys", omniOwnersSSHKeys)
-	g.GET("/devices", devices.list)
+	g.GET("/devices", c.devices.list)
 	page := "/companies/" + Tenant(se.App) + "/devices"
-	se.Router.GET(page, devices.page)
-	se.Router.POST(page, devices.page)
+	se.Router.GET(page, c.devices.page)
+	se.Router.POST(page, c.devices.page)
 	// Registered before /devices/{id}/revoke so id=self never reaches it.
-	g.POST("/devices/self/revoke", devices.selfRevoke)
-	g.POST("/devices/{id}/revoke", devices.revoke)
+	g.POST("/devices/self/revoke", c.devices.selfRevoke)
+	g.POST("/devices/{id}/revoke", c.devices.revoke)
 	g.PUT("/devices/{id}/operator", omniDeviceOperatorRoute)
-	g.POST("/devices/rotate", devices.rotate)
+	g.POST("/devices/rotate", c.devices.rotate)
 }
 
 func omniEnrollmentCleanup(app core.App) {

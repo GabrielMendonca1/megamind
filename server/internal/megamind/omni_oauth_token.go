@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -84,7 +83,7 @@ func omniOAuthGrant(app core.App, collection, secret string, client *core.Record
 	if !omniOAuthValidSecret(secret) {
 		return nil, errOmniOAuthGrant
 	}
-	r, err := app.FindFirstRecordByFilter(collection, "secret_hash = {:hash}", dbx.Params{"hash": omniHash(secret)})
+	r, err := app.FindFirstRecordByData(collection, "secret_hash", omniHash(secret))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errOmniOAuthGrant
 	}

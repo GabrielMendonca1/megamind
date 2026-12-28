@@ -17,12 +17,15 @@ type omniAliasHit struct {
 	Last time.Time `json:"last"`
 }
 
+type omniAliasCounts struct {
+	Names map[string]*omniAliasHit `json:"names"`
+	Since time.Time                `json:"since"`
+}
+
 type omniAliasHits struct {
 	sync.Mutex
-	loaded bool
-	Since  time.Time                `json:"since"`
-	Names  map[string]*omniAliasHit `json:"names"`
-	saved  time.Time
+	omniAliasCounts
+	saved time.Time
 }
 
 const omniAliasHitsFile = "mcp_alias_hits.json"
@@ -31,17 +34,14 @@ const omniAliasHitsFile = "mcp_alias_hits.json"
 func omniAliasLoad(app core.App) *omniAliasHits {
 	hits := &stateOf(app).aliases
 	hits.Lock()
-	if hits.loaded {
+	if hits.Names != nil {
 		return hits
 	}
-	hits.loaded = true
-	hits.Since, hits.Names = time.Now().UTC(), map[string]*omniAliasHit{}
-	var stored struct {
-		Since time.Time                `json:"since"`
-		Names map[string]*omniAliasHit `json:"names"`
-	}
+	var stored omniAliasCounts
 	if b, err := os.ReadFile(filepath.Join(app.DataDir(), omniAliasHitsFile)); err == nil && json.Unmarshal(b, &stored) == nil && stored.Names != nil {
-		hits.Since, hits.Names = stored.Since, stored.Names
+		hits.omniAliasCounts = stored
+	} else {
+		hits.Since, hits.Names = time.Now().UTC(), map[string]*omniAliasHit{}
 	}
 	return hits
 }
@@ -60,7 +60,7 @@ func omniMCPAliasHit(app core.App, name string) {
 	hit.Last = time.Now().UTC()
 	if time.Since(hits.saved) >= time.Minute {
 		hits.saved = time.Now()
-		b, _ := json.Marshal(map[string]any{"since": hits.Since, "names": hits.Names})
+		b, _ := json.Marshal(hits.omniAliasCounts)
 		_ = os.WriteFile(filepath.Join(app.DataDir(), omniAliasHitsFile), b, 0o600)
 	}
 }
