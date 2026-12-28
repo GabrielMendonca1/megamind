@@ -113,13 +113,10 @@ func omniSessionSweep(app core.App) {
 		}
 		age := now.Sub(agent.GetDateTime("last_seen").Time())
 		state := "stalled"
-		if agent.GetBool("idle") {
-			if age < omniEventLostAfter {
-				continue
-			}
+		if age >= omniEventLostAfter {
 			state = "lost"
-		} else if age >= omniEventLostAfter {
-			state = "lost"
+		} else if agent.GetBool("idle") {
+			continue
 		}
 		id := agent.GetString("session_id")
 		var last string
@@ -152,14 +149,12 @@ func omniEventUserName(app core.App, id string) string {
 
 // omniEventsBind writes the session rows and runs the sweeps.
 func omniEventsBind(app core.App) {
-	app.OnRecordAfterCreateSuccess("mm_agents").BindFunc(func(e *core.RecordEvent) error {
+	changed := func(e *core.RecordEvent) error {
 		omniSessionChanged(e.App, e.Record)
 		return e.Next()
-	})
-	app.OnRecordAfterUpdateSuccess("mm_agents").BindFunc(func(e *core.RecordEvent) error {
-		omniSessionChanged(e.App, e.Record)
-		return e.Next()
-	})
+	}
+	app.OnRecordAfterCreateSuccess("mm_agents").BindFunc(changed)
+	app.OnRecordAfterUpdateSuccess("mm_agents").BindFunc(changed)
 	every(app, "omni-event-log", "* * * * *", func() { omniSessionSweep(app) })
 	every(app, "omni-event-log-prune", "23 * * * *", func() { eventsPrune(app) })
 }
@@ -197,7 +192,6 @@ type omniEventRecord struct {
 	At       int64  `db:"at"`
 	Kind     string `db:"kind"`
 	Item     string `db:"item"`
-	Session  string `db:"session"`
 	Place    string `db:"place"`
 	Audience string `db:"audience"`
 	Data     string `db:"data"`
@@ -253,11 +247,10 @@ func (v *omniEventViewer) post(id string) bool {
 }
 
 func (v *omniEventViewer) visible(r omniEventRecord) bool {
-	audience := strings.TrimSpace(r.Audience)
 	mine := strings.Contains(r.Audience, " p:"+v.user+" ")
 	switch r.Kind {
 	case "session.turn_finished", "session.status":
-		if strings.Contains(audience, "p:") && !mine {
+		if strings.Contains(r.Audience, "p:") && !mine {
 			return false // a personal session: its owner only
 		}
 		return v.room(strings.TrimPrefix(r.Place, "project:"))
@@ -288,15 +281,10 @@ func omniEventFeed(s omniScope, p EventQuery) (EventPage, *omniFailure) {
 	if p.After == nil || *p.After < 0 {
 		return EventPage{Events: []Event{}, Cursor: head}, nil
 	}
-	after := *p.After
-	truncated := false
-	if after > head {
-		// A cursor from the future (another hub, a restored backup): start over.
-		after, truncated = head, true
-	}
-	if after < pruned {
-		after, truncated = pruned, true
-	}
+	// A restored backup can put a cursor ahead of head; retention can put
+	// it behind the last pruned event. Both lose part of the feed.
+	after := max(pruned, min(*p.After, head))
+	truncated := after != *p.After
 	if p.MinAt > 0 {
 		var skipped int64
 		_ = s.app.DB().NewQuery(`SELECT COALESCE(MAX(seq),0) FROM events WHERE seq > {:after} AND at < {:min}`).Bind(dbx.Params{"after": after, "min": p.MinAt}).Row(&skipped)
@@ -308,7 +296,7 @@ func omniEventFeed(s omniScope, p EventQuery) (EventPage, *omniFailure) {
 	deadline := time.Now().Add(wait)
 	for {
 		var rows []omniEventRecord
-		if err := s.app.DB().NewQuery(`SELECT seq,at,kind,item,session,place,audience,data FROM events WHERE seq > {:after} ORDER BY seq LIMIT {:scan}`).
+		if err := s.app.DB().NewQuery(`SELECT seq,at,kind,item,place,audience,data FROM events WHERE seq > {:after} ORDER BY seq LIMIT {:scan}`).
 			Bind(dbx.Params{"after": after, "scan": omniEventScan}).All(&rows); err != nil {
 			return EventPage{}, omniFail("upstream_unavailable")
 		}

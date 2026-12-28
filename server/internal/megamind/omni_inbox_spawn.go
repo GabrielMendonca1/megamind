@@ -39,23 +39,10 @@ func omniCheckSelfDestination(app core.App, r *core.Record, now time.Time) *omni
 	return nil
 }
 
-// omniSpawnWanted: an unread open ask for a person (never the owner's
-// own through their client).
-func omniSpawnWanted(app core.App, r *core.Record) bool {
-	if r.GetString("kind") != itemAsk || !kindIsPerson(r) || itemRead(app, r) {
-		return false
-	}
-	if omniOAuthSelfItem(r) {
-		return false
-	}
-	state := r.GetString("state")
-	return state == stateOpen || state == stateAccepted
-}
-
 // omniEnsureInboxSession asks the person's desktop to open a session for an
-// ask nobody can take.
+// unread open ask nobody can take (never the owner's own through their client).
 func omniEnsureInboxSession(app core.App, r *core.Record, now time.Time) error {
-	if !omniSpawnWanted(app, r) {
+	if !omniPendingPersonRequest(r) || omniOAuthSelfItem(r) || itemRead(app, r) {
 		return nil
 	}
 	if taker, err := itemPersonSession(app, r, r.GetString("to_person"), now); err != nil || taker != nil {
