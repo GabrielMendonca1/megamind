@@ -6,10 +6,12 @@ package workview
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 type place struct {
@@ -27,27 +29,22 @@ type spot struct {
 // View is what the person looks at. Its owner loads Company and Task() and
 // sets All, One, Err and Look; Key changes it and Draw shows it.
 type View struct {
-	Companies []string
-	Company   int
-	All       *Overview
-	One       *Task
-	AllAt     time.Time // when All came, and One
-	OneAt     time.Time
-	Err       error // why there is nothing newer: a Trouble
-	Look      Look
+	Companies    []string
+	Company      int
+	All          *Overview
+	One          *Task
+	AllAt, OneAt time.Time // when they came
+	Err          error     // why there is nothing newer: a Trouble
+	Look         Look
 
-	at             spot
-	back           []spot
-	rows           []place
-	offset, height int
-	chosen         int    // the line of the chosen row
-	follow         bool   // the person chose a row: the window goes where it is
-	pull           bool   // the person moved the window: the chosen row comes along
-	filter         string // of the overview
-	typing         bool
-	beat           int
-	flows          []flow
-	heavy          map[point]piece // the cells of the screen that move now, as they were
+	at                     spot
+	back                   []spot
+	rows                   []place
+	offset, height, chosen int    // the first line in the window, how many it has, the one of the chosen row
+	follow, pull           bool   // the window goes to the row the person chose, or the row comes along with the window
+	filter                 string // of the overview
+	typing, moves          bool
+	beat                   int
 }
 
 // Trouble says what happened, and the one thing to do.
@@ -55,163 +52,92 @@ type Trouble struct{ What, Do string }
 
 func (t Trouble) Error() string { return t.What + " " + t.Do }
 
-// Beat moves what is alive one step on. It gives what to write over the last
-// Draw: only the cells that change. What is not up to date does not move.
-func (v *View) Beat() string {
-	next := map[point]piece{}
-	for k, f := range v.flows {
-		for i := range 3 {
-			at := (v.beat+7*k)%(len(f.path)+12) - i
-			if v.Err != nil || at < 0 || at >= len(f.path) || f.path[at].text == "" {
-				continue
-			}
-			if x, y := f.path[at].x, f.path[at].y-v.offset; y >= 0 && y < v.height {
-				next[point{x + 2, y + 3}] = say(f.color, "%s", f.path[at].text)
-			}
-		}
-	}
-	v.beat++
-	return v.move(next)
-}
-
-// Rest puts what moves back as Draw gave it.
-func (v *View) Rest() string { return v.move(nil) }
-
-func (v *View) move(next map[point]piece) string {
-	var b strings.Builder
-	write := func(at point, p piece) {
-		fmt.Fprintf(&b, "\x1b[%d;%dH", at.y, at.x)
-		line{p}.write(&b, v.Look)
-	}
-	for at, p := range v.heavy {
-		if _, on := next[at]; !on {
-			write(at, p)
-		}
-	}
-	for at, p := range next {
-		if _, on := v.heavy[at]; !on {
-			p.text = map[string]string{"│": "┃", "─": "━"}[p.text]
-			write(at, p)
-		}
-	}
-	v.heavy = next
-	return b.String()
-}
+// Beat moves what is alive one step on, for the next Draw, and says if there is
+// anything: what is not up to date does not move.
+func (v *View) Beat() bool { v.beat++; return v.moves && v.Err == nil }
 
 // Task is the task to load, or "" for the overview.
 func (v *View) Task() string { return v.at.task }
 
-// Open starts at a task instead of the overview.
-func (v *View) Open(task string) {
-	if task != "" {
-		v.at.place = place{kind: "task", task: task}
-	}
-}
+// Open starts at a task, or at the overview.
+func (v *View) Open(task string) { v.at.place = place{kind: pick(task == "", "", "task"), task: task} }
 
+// Action is what to do after a key. Load is for another place: load it, then draw.
 type Action int
 
-const (
-	None Action = iota
-	Redraw
-	Load // another place: load it, then draw
-	Quit
-)
+const Redraw, Load, Quit Action = 0, 1, 2
+
+// find takes a key for what the person looks for, and says if it was one.
+func (v *View) find(key string) bool {
+	switch text := []rune(v.filter); {
+	case key == "enter", key == "esc":
+		v.typing, v.filter = false, pick(key == "esc", "", v.filter)
+		return true
+	case key == "backspace":
+		v.typing, v.filter = len(text) > 0, string(text[:max(0, len(text)-1)])
+	case key == "space", utf8.RuneCountInString(key) == 1 && unicode.IsPrint([]rune(key)[0]):
+		v.filter += pick(key == "space", " ", key)
+	default:
+		return false
+	}
+	v.at, v.offset = spot{}, 0
+	return true
+}
 
 // Key takes one key: a letter, or up, down, left, right, enter, esc, space, tab,
 // backspace, home, end, pageup, pagedown, wheelup, wheeldown and quit. "light" and
 // "dark" say what the terminal is.
 func (v *View) Key(key string) Action {
-	if text := []rune(v.filter); v.typing {
-		edit := true
-		switch {
-		case key == "enter" || key == "esc":
-			if v.typing = false; key == "esc" {
-				v.filter = ""
-			}
-			return Redraw
-		case key == "backspace":
-			v.typing, text = len(text) > 0, text[:max(0, len(text)-1)]
-		case key == "space":
-			text = append(text, ' ')
-		case len([]rune(key)) == 1 && unicode.IsPrint([]rune(key)[0]):
-			text = append(text, []rune(key)...)
-		default:
-			edit = false
+	if v.typing && v.find(key) {
+		return Redraw
+	}
+	if n, ok := map[string]int{"pageup": 2 - v.height, "pagedown": v.height - 2, "space": v.height - 2, "wheelup": -3, "wheeldown": 3, "home": -1 << 30, "g": -1 << 30, "end": 1 << 30, "G": 1 << 30}[key]; ok {
+		if v.offset, v.follow, v.pull = max(0, v.offset+n), false, true; n*n > 1<<40 {
+			v.choose(pick(n > 0, len(v.rows)-1, 0))
 		}
-		if edit {
-			v.filter, v.at.pick, v.at.on, v.offset = string(text), 0, place{}, 0
-			return Redraw
-		}
+		return Redraw
 	}
 	switch key {
 	case "light", "dark":
 		v.Look.Light = key == "light"
 	case "q", "quit":
 		return Quit
-	case "up", "k":
-		v.step(-1)
-	case "down", "j":
-		v.step(1)
-	case "pageup":
-		v.scroll(2 - v.height)
-	case "pagedown", "space":
-		v.scroll(v.height - 2)
-	case "wheelup":
-		v.scroll(-3)
-	case "wheeldown":
-		v.scroll(3)
-	case "home", "g":
-		v.scroll(-v.offset)
-		v.choose(0)
-	case "end", "G":
-		v.scroll(1 << 30)
-		v.choose(len(v.rows) - 1)
+	case "up", "k", "down", "j":
+		v.step(pick(key == "up" || key == "k", -1, 1))
 	case "/":
-		if v.at.kind != "" || v.All == nil {
-			return None
-		}
-		v.typing = true
+		v.typing = v.at.kind == "" && v.All != nil
 	case "?":
 		if v.at.kind == "help" {
 			return v.Key("esc")
 		}
-		v.back = append(v.back, v.at)
-		v.at, v.offset, v.follow = spot{place: place{kind: "help", task: v.at.task}}, 0, false
+		v.open(place{kind: "help", task: v.at.task})
 	case "tab":
-		if len(v.Companies) < 2 {
-			return None
+		if n := len(v.Companies); n > 1 {
+			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look}
+			return Load
 		}
-		*v = View{Companies: v.Companies, Company: (v.Company + 1) % len(v.Companies), Look: v.Look, heavy: v.heavy}
-		return Load
 	case "enter", "right", "l":
-		if v.at.pick >= len(v.rows) {
-			return None
+		if v.at.pick < len(v.rows) {
+			v.open(v.rows[v.at.pick])
+			return Load
 		}
-		next := v.rows[v.at.pick]
-		v.back = append(v.back, v.at)
-		if next.task != v.at.task {
-			v.One = nil
-		}
-		v.at, v.offset, v.follow = spot{place: next}, 0, false
-		return Load
 	case "esc", "left", "h", "backspace":
-		if v.at.kind == "" && v.filter != "" {
+		if n := len(v.back) - 1; v.at.kind == "" && v.filter != "" {
 			v.filter = ""
-			break
+		} else if n >= 0 {
+			v.at, v.back, v.offset, v.follow = v.back[n], v.back[:n], 0, true
+			return Load
+		} else if key == "esc" {
+			return Quit
 		}
-		if len(v.back) == 0 {
-			if key == "esc" {
-				return Quit
-			}
-			return None
-		}
-		v.at, v.back = v.back[len(v.back)-1], v.back[:len(v.back)-1]
-		v.offset, v.follow = 0, true
-		return Load
-	default:
-		return None
 	}
 	return Redraw
+}
+
+func (v *View) open(to place) {
+	v.One = pick(to.task == v.at.task, v.One, nil)
+	v.back = append(v.back, v.at)
+	v.at, v.offset, v.follow = spot{place: to}, 0, false
 }
 
 func (v *View) choose(row int) {
@@ -222,26 +148,19 @@ func (v *View) choose(row int) {
 
 // step goes to the next row, and on through the text when there is none.
 func (v *View) step(n int) {
-	switch last := len(v.rows) - 1; {
-	case last >= 0 && n > 0 && v.chosen >= v.offset+v.height: // it is below the window: show it first
-		v.follow = true
-	case last < 0, n > 0 && v.at.pick == last, n < 0 && (v.at.pick == 0 || v.chosen < v.offset):
-		v.offset, v.follow = v.offset+n, false
-	default:
+	last, below := len(v.rows)-1, v.chosen >= v.offset+v.height
+	v.follow = last >= 0 && (n < 0 && v.at.pick > 0 && v.chosen >= v.offset || n > 0 && (below || v.at.pick < last))
+	if !v.follow {
+		v.offset += n
+	} else if n < 0 || !below { // else show it first
 		v.choose(v.at.pick + n)
-		v.follow = true
 	}
 }
 
-// scroll moves the window, and Draw takes the chosen row along.
-func (v *View) scroll(n int) { v.offset, v.follow, v.pull = v.offset+n, false, true }
-
 func (v *View) page(width int) (*page, []string) {
-	p, trail := &page{width: width, pick: v.at.pick}, []string{"mm work"}
+	p, trail := &page{width: width, pick: v.at.pick, beat: pick(v.Err == nil, v.beat, 0)}, []string{slices.Concat(v.Companies, []string{"mm work"})[v.Company]}
 	if v.All != nil {
 		trail[0] = v.All.Company
-	} else if len(v.Companies) > 0 {
-		trail[0] = v.Companies[v.Company]
 	}
 	switch {
 	case v.at.kind == "" && v.All != nil:
@@ -255,12 +174,11 @@ func (v *View) page(width int) (*page, []string) {
 		trail = append(trail, v.One.Title, v.worker(p))
 	case v.at.kind == "help":
 		trail = append(trail, "Keys")
-		p.help()
+		p.prose(ink, "↑ ↓  j k                choose, or read on\nenter → l               open\nesc ← h                 back\nspace  page keys  wheel  a page, or a few lines\n"+
+			"g   G                   the start, the end\n/                       find tasks and projects\ntab                     the next company\nq                       leave\n\n"+
+			"● works now   ○ • before   ◆ waits for you\n✓ done   ✗ failed   – stopped\n\nTo mark text with the mouse, hold alt or shift.")
 	case v.Err == nil:
 		p.prose(soft, "Asking the server for the work. This takes a moment.")
-	}
-	for i := range trail {
-		trail[i] = clean(strings.ReplaceAll(trail[i], "\n", " "))
 	}
 	return p, trail
 }
@@ -272,20 +190,12 @@ func (v *View) trouble(width int) []line {
 	}
 	p, t := &page{width: width}, Trouble{What: v.Err.Error()}
 	errors.As(v.Err, &t)
-	p.hang(ink, t.What, strong(say(bad, "✗ ")), say(ink, "  "))
-	p.hang(ink, t.Do, say(ink, "  "), say(ink, "  "))
-	since, there := v.AllAt, v.All != nil
-	if v.at.task != "" {
-		since, there = v.OneAt, v.One != nil
-	}
-	if there {
-		age := "less than a minute"
-		if d := time.Since(since); d >= 2*time.Hour {
-			age = plural(int(d.Hours()), "hour")
-		} else if d >= time.Minute {
-			age = plural(int(d.Minutes()), "minute")
-		}
-		p.add(strong(say(ink, "  What you see is %s old.", age)))
+	p.hang(ink, t.What, strong(bad, "✗ "), pad(2))
+	p.hang(ink, t.Do, pad(2), pad(2))
+	since, there := pick(v.at.task == "", v.AllAt, v.OneAt), pick(v.at.task == "", v.All != nil, v.One != nil)
+	if d := time.Since(since); there {
+		age := pick(d < 2*time.Hour, plural(int(d.Minutes()), "minute"), plural(int(d.Hours()), "hour"))
+		p.add(strong(ink, "  What you see is "+pick(d < time.Minute, "less than a minute", age)+" old."))
 	}
 	p.add()
 	return p.lines
@@ -295,13 +205,11 @@ func (v *View) trouble(width int) []line {
 func (v *View) Print(width int) string {
 	p, trail := v.page(width)
 	var b strings.Builder
-	b.WriteString(strings.Join(trail, " › ") + "\n\n")
-	for _, l := range p.lines {
-		var one strings.Builder
-		l.write(&one, v.Look)
-		b.WriteString(strings.TrimRight(one.String(), " ") + "\n")
+	for _, l := range append([]line{{say(ink, clean(strings.Join(trail, " › ")))}, nil}, p.lines...) {
+		l.write(&b, v.Look)
+		b.WriteString("\n")
 	}
-	return b.String()
+	return regexp.MustCompile(` +\n`).ReplaceAllString(b.String(), "\n")
 }
 
 // Draw is a screen of exactly height lines, each as wide as the window.
@@ -316,133 +224,226 @@ func (v *View) Draw(width, height int) string {
 			p, trail = v.page(inner)
 		}
 	}
-	if row := slices.Index(p.rows, v.at.on); row >= 0 { // wherever it is now
-		choose(row)
-	} else {
-		choose(min(v.at.pick, len(p.rows)-1))
-	}
+	row := slices.Index(p.rows, v.at.on) // wherever it is now
+	choose(pick(row >= 0, row, min(v.at.pick, len(p.rows)-1)))
 	if v.follow && len(p.rows) > 0 {
-		v.offset = max(p.chosen-v.height+2, min(v.offset, p.chosen-1))
-		if v.at.pick == 0 && p.chosen < v.height {
-			v.offset = 0
-		}
+		v.offset = pick(v.at.pick == 0 && p.chosen < v.height, 0, max(p.chosen-v.height+2, min(v.offset, p.chosen-1)))
 	}
 	v.offset = max(0, min(v.offset, len(p.lines)-v.height))
-	if in := func(at int) bool { return at >= v.offset && at < v.offset+v.height }; v.pull && !in(p.chosen) {
-		if first := slices.IndexFunc(p.at, in); first >= 0 && p.chosen < v.offset {
-			choose(first)
-		} else if first >= 0 {
-			for first+1 < len(p.at) && in(p.at[first+1]) {
-				first++
-			}
-			choose(first)
-		}
+	in := func(at int) bool { return at >= v.offset && at < v.offset+v.height }
+	if first := slices.IndexFunc(p.at, in); v.pull && first >= 0 && !in(p.chosen) {
+		choose(first)
 	}
-	v.rows, v.flows, v.chosen, v.pull = p.rows, p.flows, p.chosen, false
+	v.rows, v.chosen, v.pull, v.moves = p.rows, p.chosen, false, p.moves
 	v.choose(v.at.pick)
 
+	where, waits, last := line{}, piece{}, len(trail)-1
+	for _, name := range trail[:last] {
+		where = append(where, say(soft, cut(clean(name), max(12, inner/3))+" › "))
+	}
+	if where = append(where, strong(ink, clean(trail[last]))); v.All != nil && len(v.All.Approvals) == 0 {
+		waits = say(soft, "nothing waits for you")
+	} else if v.All != nil && v.at.kind != "approval" && (v.offset > 0 || v.at.kind != "" || v.filter != "") {
+		waits = v.waits() // it stays in sight
+	}
+	size := textWidth(waits.text)
+	screen := append([]line{where.cut(inner-size-2).to(inner-size, waits), nil}, wrong...)
+	screen = append(screen, append(p.lines, make([]line, v.height)...)[v.offset:v.offset+v.height]...)
 	var b strings.Builder
-	row := func(left, right line) { // both on one line, the right one goes when there is no room
-		if left.width()+right.width()+2 > inner {
-			right = nil
-		}
-		left = left.cut(inner)
-		all := append(line{say(ink, " ")}, left...)
-		all = append(all, say(ink, "%s", strings.Repeat(" ", max(0, inner-left.width()-right.width()))))
-		append(append(all, right...), say(ink, " ")).write(&b, v.Look)
+	for i, l := range append(screen, nil, v.footer(inner, len(p.lines)-v.offset-v.height)) {
+		b.WriteString(pick(i > 0, "\r\n", ""))
+		append(line{pad(1)}, l.cut(inner).to(inner+1)...).write(&b, v.Look)
 	}
-	where := line{}
-	for _, name := range trail[:len(trail)-1] {
-		where = append(where, say(soft, "%s › ", cut(name, max(12, inner/3))))
-	}
-	where = append(where, strong(say(ink, "%s", trail[len(trail)-1])))
-	waits := line{}
-	if v.All != nil && len(v.All.Approvals) > 0 && v.at.kind != "approval" && (v.offset > 0 || v.at.kind != "" || v.filter != "") { // it stays in sight
-		waits = line{v.waits()}
-	} else if v.All != nil && len(v.All.Approvals) == 0 && v.at.kind == "" {
-		waits = line{say(soft, "nothing waits for you")}
-	}
-	for _, x := range p.parts { // the file of the lines at the top
-		if name := []rune(x.name); v.offset > 0 && x.line < v.offset+2 {
-			for textWidth(string(name)) > inner/2 {
-				name = name[1:]
-			}
-			waits = line{bar, say(code, "%s", string(name))}
-		}
-	}
-	row(where.cut(inner-waits.width()-2), waits)
-	b.WriteString("\r\n")
-	row(nil, nil)
-	b.WriteString("\r\n")
-	for _, l := range wrong {
-		row(l, nil)
-		b.WriteString("\r\n")
-	}
-	for i := range v.height {
-		l := line{}
-		if at := v.offset + i; at < len(p.lines) {
-			l = p.lines[at]
-		}
-		row(l, nil)
-		b.WriteString("\r\n")
-	}
-	row(nil, nil)
-	b.WriteString("\r\n")
-	row(v.footer(inner, len(p.lines)-v.offset-v.height))
 	return b.String()
 }
 
 // footer has the keys that do something here. In a small window ? tells the others.
-func (v *View) footer(width, below int) (keys, more line) {
-	if below > 0 {
-		more = line{say(soft, "↓ %d more", below)}
+func (v *View) footer(width, below int) line {
+	keys, more, rows, find := line{}, say(soft, pick(below > 0, fmt.Sprintf("↓ %d more", below), "")), len(v.rows) > 0, v.typing || v.at.kind == "" && v.filter != ""
+	if find {
+		keys = line{strong(live, "/ "), say(ink, v.filter+pick(v.typing, "▏", " ")), pad(2)}
 	}
-	if v.typing {
-		return line{strong(say(live, "/ ")), say(ink, "%s", v.filter), say(live, "▏"), say(soft, "   enter keep   esc clear")}, more
-	}
-	leave := "leave"
-	if len(v.back) > 0 {
-		leave = "back"
-	} else if v.filter != "" {
-		keys, leave = line{strong(say(live, "/ ")), say(ink, "%s   ", v.filter)}, "clear"
-	}
-	all := [][2]string{{"↑↓", "scroll"}, {"?", "keys"}, {"esc", leave}}
-	if v.at.kind == "help" {
-		all = slices.Delete(all, 1, 2)
-	}
-	if n := len(v.Companies); n > 1 {
-		all = slices.Insert(all, 1, [2]string{"tab", clean(v.Companies[(v.Company+1)%n])})
-	}
-	if v.at.kind == "" && v.filter == "" && len(v.rows) > 0 {
-		all = slices.Insert(all, 1, [2]string{"/", "find"})
-	}
-	if len(v.rows) > 0 {
-		all = slices.Insert(all, 1, [2]string{"enter", "open"})
-		all[0][1] = "choose"
-	}
-	for _, less := range []string{"", "tab", "↑↓", "/"} {
-		l := slices.Clone(keys)
-		all = slices.DeleteFunc(all, func(k [2]string) bool { return k[0] == less })
-		for i, k := range all {
-			l = append(l, say(ink, "%s%s", strings.Repeat(" ", 3*min(i, 1)), k[0]), say(soft, " %s", k[1]))
-		}
-		if l.width()+more.width()+2 <= width || less == "/" {
-			return l, more
+	for _, k := range [][2]string{{pick(width >= 70 && !v.typing, "↑↓", ""), pick(rows, "choose", "scroll")}, {pick(rows || v.typing, "enter", ""), pick(v.typing, "keep", "open")},
+		{pick(rows && v.at.kind == "" && !find, "/", ""), "find"}, {pick(width >= 70 && len(v.Companies) > 1 && !v.typing, "tab", ""), "company"},
+		{pick(v.typing, "", "?"), "keys"}, {"esc", pick(find, "clear", pick(len(v.back) > 0, "back", "leave"))}} {
+		if k[0] != "" {
+			keys = append(keys, say(ink, k[0]), say(soft, " "+k[1]), pad(3))
 		}
 	}
-	return keys, more
+	return keys.cut(width-textWidth(more.text)).to(width-textWidth(more.text), more)
 }
 
-func (p *page) help() {
-	for _, k := range [][2]string{
-		{"↑ ↓   j k", "choose, or read on"}, {"enter → l", "open"}, {"esc ← h", "back"}, {"space  page keys  wheel", "a page, or a few lines"},
-		{"g   G", "the start, the end"}, {"/", "find tasks and projects"}, {"tab", "the next company"}, {"q", "leave"},
-	} {
-		p.add(strong(say(ink, "%-25s", k[0])), say(soft, "%s", k[1]))
+func (v *View) overview(p *page) {
+	if len(v.All.Projects)+len(v.All.Tasks)+len(v.All.Approvals) == 0 {
+		p.prose(ink, "Nobody worked on anything in the last 7 days.")
+		p.prose(soft, "Hand work to your Agent and it shows here.")
+		return
 	}
-	p.heading("Signs")
-	p.add(strong(say(live, "● ")), say(soft, "works now   "), say(ink, "○ • "), say(soft, "before   "), strong(say(you, "◆ ")), say(soft, "waits for you"))
-	p.add(say(good, "✓ "), say(soft, "done   "), say(bad, "✗ "), say(soft, "failed   "), say(ink, "– "), say(soft, "stopped"))
+	mine, tasks := []entry{}, []entry{}
+	for _, a := range v.All.Approvals {
+		if v.finds(a.Title, a.Project) {
+			mine = append(mine, entry{to: place{kind: "approval", approval: a.ID}, name: clean(a.Title), facts: []piece{say(soft, clean(a.Project)), say(soft, clean(a.Computer))}})
+		}
+	}
+	for _, t := range v.All.Tasks {
+		mark := stateMark(t.State)
+		e := entry{to: place{kind: "task", task: t.Task}, lead: line{mark, pad(1)}, name: clean(t.Title)}
+		for i, f := range []string{t.State, t.Project, t.At, t.By, dollars(t.Spent), plural(t.Workers, "worker")} {
+			e.facts = append(e.facts, say(pick(i == 0 && mark.color != good, mark.color, soft), clean(f)))
+		}
+		if v.finds(t.Title, t.Project, t.By, t.State) {
+			tasks = append(tasks, e)
+		}
+	}
+	slices.SortStableFunc(tasks, func(a, b entry) int { return pick(b.lead[0].color == live, 1, 0) - pick(a.lead[0].color == live, 1, 0) }) // what goes on now
+	if len(mine) > 0 {
+		p.add(v.waits())
+		p.list(mine)
+	}
+	if v.people(p); len(tasks) > 0 || v.filter == "" {
+		p.heading("Tasks")
+		p.list(tasks)
+	} else if len(p.lines) == 0 {
+		p.prose(ink, "Nothing here has “"+v.filter+"”.")
+	}
+	if len(v.All.Tasks) == 0 && v.filter == "" {
+		p.prose(soft, "None in the last 7 days.")
+	}
+}
+
+// finds says if what the person looks for is in one of the texts.
+func (v *View) finds(texts ...string) bool {
+	return strings.Contains(strings.ToLower(strings.Join(texts, "\n")), strings.ToLower(strings.TrimSpace(v.filter)))
+}
+
+// waits says how much the person has to decide.
+func (v *View) waits() piece {
+	return strong(you, "◆ "+plural(len(v.All.Approvals), "thing")+pick(len(v.All.Approvals) == 1, " waits", " wait")+" for you")
+}
+
+// people is the graph, below the same in words: who is on what now.
+func (v *View) people(p *page) {
+	name, works, busy := map[string]string{}, map[string]int{}, false
+	who, all, words := slices.Clone(v.All.People), []person{}, []string{}
+	for _, u := range who {
+		name[u.ID] = u.Name
+	}
+	projects := slices.DeleteFunc(slices.Clone(v.All.Projects), func(x Project) bool {
+		names := x.Project
+		for _, m := range x.Marks {
+			names += "\n" + name[m.By]
+		}
+		return !v.finds(names)
+	})
+	if len(projects) == 0 && v.filter != "" {
+		return
+	} else if len(p.lines) > 0 {
+		p.add()
+	}
+	for _, x := range projects {
+		for _, m := range x.Marks {
+			works[m.By], busy = pick(m.Live, 1, works[m.By]), busy || m.Live
+		}
+	}
+	slices.SortStableFunc(who, func(a, b Person) int { return works[b.ID] - works[a.ID] }) // those at work first
+	for _, u := range who {
+		c := crowd + color(u.Color%people) // the same one every time
+		x, on := person{title: piece{text: clean(u.Name), color: c, bold: works[u.ID] > 0, dim: works[u.ID] == 0}}, []string{}
+		for _, at := range projects {
+			e, working := entry{name: clean(at.Project)}, 0
+			for _, m := range at.Marks {
+				if m.By == u.ID {
+					working += pick(m.Live, 1, 0)
+					e.dots = append(e.dots, piece{text: pick(m.Live, "●", "•"), color: c, bold: m.Live})
+				}
+			}
+			if e.live = working > 0; e.live {
+				e.facts, on = append(e.facts, say(live, fmt.Sprintf("%d working", working))), append(on, e.name)
+			}
+			if at.Runs+at.Sessions == len(at.Marks) { // the server sends no more than 60 marks
+				e.facts = append(e.facts, say(soft, plural(len(e.dots), pick(at.Sessions == 0, "run", pick(at.Runs == 0, "session", "time")))))
+			}
+			if len(e.dots) > 0 {
+				x.holds = append(x.holds, e)
+			}
+		}
+		slices.SortStableFunc(x.holds, func(a, b entry) int { return pick(b.live, 1, 0) - pick(a.live, 1, 0) })
+		if n := len(on); n > 3 {
+			on = append(on[:2:2], fmt.Sprintf("%d more", n-2))
+		}
+		if last := len(on) - 1; last >= 0 {
+			words = append(words, x.title.text+" on "+strings.Join(on[:last], ", ")+pick(last > 0, " and ", "")+on[last])
+		}
+		all = append(all, x)
+	}
+	if len(words) > 0 {
+		p.hang(ink, strings.Join(words, " · "), strong(live, "● "), pad(2))
+	} else {
+		p.prose(ink, pick(busy, "Somebody is working now.", "Nobody is working now. "+pick(len(projects) > 0, "Below is the last 7 days.", "Nobody did in the last 7 days.")))
+	}
 	p.add()
-	p.prose(soft, "To mark text with the mouse, hold alt or shift.")
+	p.graph(all)
+}
+
+// Overview is GET /person/work.
+type Overview struct {
+	Company   string
+	People    []Person
+	Projects  []Project
+	Tasks     []Listed
+	Approvals []Approval
+}
+
+// Listed is a task in the overview.
+type Listed struct {
+	Task, Title, By, Project, State, At string
+	Workers                             int
+	Spent                               float64 `json:"spent_usd"`
+}
+
+type Person struct {
+	ID, Name string
+	Color    int
+}
+
+type Project struct {
+	Project                 string
+	Working, Runs, Sessions int
+	Marks                   []Mark
+}
+
+// Mark is one run or session of a person in a project.
+type Mark struct {
+	By   string
+	Live bool
+}
+
+type Approval struct {
+	ID, Title, Why, Project, Computer, Command, Commit, Files, Diff string
+	Reviewed                                                        string `json:"reviewed_by"`
+	Cut                                                             bool
+}
+
+// Task is GET /person/work?task=.
+type Task struct {
+	Task, Title, Goal, Project, By, State, Result, Branch string
+	Version                                               int
+	Spent                                                 float64 `json:"spent_usd"`
+	Budget                                                float64 `json:"budget_usd"`
+	FrozenBy                                              string  `json:"project_frozen_by"`
+	Workers                                               []Worker
+	Corrections                                           []struct{ By, Text string }
+}
+
+type Worker struct {
+	ID, Title, State, Access, Model, Result string
+	Version                                 int
+	AcceptedBy                              string `json:"accepted_by"`
+	Runs                                    []Run  `json:"run_list"`
+}
+
+type Run struct {
+	Run, Model string
+	Cost       float64 `json:"cost_usd"`
+	Live       bool
 }

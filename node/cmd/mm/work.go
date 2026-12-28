@@ -25,25 +25,17 @@ import (
 	"megamind/node/internal/workview"
 )
 
-const (
-	workUsage = "usage: mm work [TASK] [--company SLUG] [--json]"
-	workEvery = 5 * time.Second
-	workBeat  = 150 * time.Millisecond
-)
-
 // runWork shows who works on what. In a terminal it stays open and up to date;
 // elsewhere it prints once.
 func runWork(layout paths.Layout, args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("work", flag.ContinueOnError)
+	fs, task := flag.NewFlagSet("work", flag.ContinueOnError), ""
 	fs.SetOutput(io.Discard)
-	company := fs.String("company", "", "")
-	asJSON := fs.Bool("json", false, "")
-	task := ""
+	company, asJSON := fs.String("company", "", ""), fs.Bool("json", false, "")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		task, args = args[0], args[1:]
 	}
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
-		return errors.New(workUsage)
+		return errors.New("usage: mm work [TASK] [--company SLUG] [--json]")
 	}
 	c, err := api.Dial(layout)
 	if err != nil {
@@ -53,33 +45,28 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	if err := c.Do(context.Background(), http.MethodGet, "/v1/companies", nil, &companies); err != nil {
 		return workTrouble(err, "mm")
 	}
-	view, folder := &workview.View{}, ""
+	view, folder, found := &workview.View{}, "", *company == ""
 	here, _ := os.Getwd()
 	for _, x := range companies {
 		if !x.Enrolled {
 			continue
 		}
-		view.Companies = append(view.Companies, x.Slug)
+		if view.Companies = append(view.Companies, x.Slug); x.Slug == *company {
+			view.Company, found = len(view.Companies)-1, true
+		}
 		for _, dir := range x.Projects { // the company of this folder comes first
-			if rel, err := filepath.Rel(dir, here); *company == "" && err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && len(dir) > len(folder) {
+			if rel, err := filepath.Rel(dir, here); *company == "" && err == nil && filepath.IsLocal(rel) && len(dir) > len(folder) {
 				folder, view.Company = dir, len(view.Companies)-1
 			}
-		}
-		if x.Slug == *company {
-			view.Company = len(view.Companies) - 1
 		}
 	}
 	if len(view.Companies) == 0 {
 		return workview.Trouble{What: "This computer is in no company yet.", Do: "Run mm login."}
-	}
-	if *company != "" && view.Companies[view.Company] != *company {
+	} else if !found {
 		return fmt.Errorf("%s is not a company of this computer", *company)
 	}
 	get := func(ctx context.Context, slug, task string) (raw json.RawMessage, err error) {
-		path := "/v1/companies/" + url.PathEscape(slug) + "/work"
-		if task != "" {
-			path += "?" + url.Values{"task": {task}}.Encode()
-		}
+		path := strings.TrimSuffix("/v1/companies/"+url.PathEscape(slug)+"/work?"+url.Values{"task": {task}}.Encode(), "?task=")
 		err = c.Do(ctx, http.MethodGet, path, nil, &raw)
 		var e *api.Error
 		if err != nil && ctx.Err() == nil && (!errors.As(err, &e) || e.Status == http.StatusUnauthorized) { // mm may have started again, at another address
@@ -90,34 +77,26 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 		return raw, workTrouble(err, slug)
 	}
 
-	terminal, isFile := out.(*os.File)
-	screen := false
-	if isFile {
-		_, _, screen = termSize(terminal)
-	}
-	if ground := os.Getenv("COLORFGBG"); strings.HasSuffix(ground, ";15") || strings.HasSuffix(ground, ";7") {
-		view.Look.Light = true // until the terminal says it itself
-	}
-	view.Look.Colors = screen && os.Getenv("NO_COLOR") == ""
-	if screen && !*asJSON {
+	view.Open(task)
+	terminal, _ := out.(*os.File)
+	if _, _, screen := termSize(terminal); screen && !*asJSON {
+		ground := os.Getenv("COLORFGBG") // until the terminal says it itself
+		view.Look = workview.Look{Colors: os.Getenv("NO_COLOR") == "", Light: strings.HasSuffix(ground, ";15") || strings.HasSuffix(ground, ";7")}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer stop() // from here on, whatever ends it gives the terminal back
 		if restore, err := termRaw(); err == nil {
 			defer restore()
-			return workScreen(ctx, view, task, terminal, get)
+			return workScreen(ctx, view, terminal, get)
 		}
 	}
 	raw, err := get(context.Background(), view.Companies[view.Company], task)
 	if err != nil {
 		return err
-	}
-	if *asJSON {
+	} else if *asJSON {
 		return writeJSON(out, raw)
-	}
-	if err := workTake(view, task, raw); err != nil {
+	} else if err := workTake(view, task, raw); err != nil {
 		return err
 	}
-	view.Open(task)
 	_, err = io.WriteString(out, view.Print(100))
 	return err
 }
@@ -136,151 +115,106 @@ func workTake(v *workview.View, task string, raw []byte) error {
 
 // workTrouble says in plain words what happened, and the one thing to do.
 func workTrouble(err error, company string) error {
-	var e *api.Error
-	server := "The server of " + company
-	switch {
-	case err == nil, errors.Is(err, context.Canceled):
+	e, server := &api.Error{}, "The server of "+company
+	if err == nil || errors.Is(err, context.Canceled) {
 		return err
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &e) && e.Code == "hub_unavailable":
-		return workview.Trouble{What: server + " does not answer.", Do: "Check your network. mm work goes on trying."}
-	case e == nil:
-		return workview.Trouble{What: "mm is not running on this computer.", Do: "Open the Megamind app or run mm daemon."}
-	case e.Code == "unsupported_feature":
-		return workview.Trouble{What: server + " is too old to show the work.", Do: "Ask its owner to update it."}
-	case e.Code == "not_enrolled", e.Status == http.StatusUnauthorized, e.Code == "sign_in_required":
-		return workview.Trouble{What: "You are not signed in to " + company + " any more.", Do: "Run mm login."}
-	case e.Code == "vault_unavailable":
-		return workview.Trouble{What: "mm cannot reach your login: the keychain is locked.", Do: "Unlock this computer. mm work goes on trying."}
-	case e.Status == http.StatusForbidden:
-		return workview.Trouble{What: "You may not see this work in " + company + ".", Do: "Ask its owner."}
-	case e.Status == http.StatusNotFound && e.Code != "":
-		return workview.Trouble{What: "This task is not in " + company + ", or you may not see it.", Do: "Go back and choose another one."}
-	case e.Status == http.StatusNotFound:
-		return workview.Trouble{What: "The mm that runs here is older than this one.", Do: "Restart the Megamind app or mm daemon."}
 	}
-	return workview.Trouble{What: server + " has a problem.", Do: "Wait a moment: mm work goes on trying. If it stays, tell its owner."}
+	answered := errors.As(err, &e)
+	for _, t := range []struct {
+		is       bool
+		what, do string
+	}{
+		{errors.Is(err, context.DeadlineExceeded) || e.Code == "hub_unavailable", server + " does not answer.", "Check your network. mm work goes on trying."},
+		{!answered, "mm is not running on this computer.", "Open the Megamind app or run mm daemon."},
+		{e.Code == "unsupported_feature", server + " is too old to show the work.", "Ask its owner to update it."},
+		{e.Code == "not_enrolled" || e.Status == 401 || e.Code == "sign_in_required", "You are not signed in to " + company + " any more.", "Run mm login."},
+		{e.Code == "vault_unavailable", "mm cannot reach your login: the keychain is locked.", "Unlock this computer. mm work goes on trying."},
+		{e.Status == 403, "You may not see this work in " + company + ".", "Ask its owner."},
+		{e.Status == 404 && e.Code != "", "This task is not in " + company + ", or you may not see it.", "Go back and choose another one."},
+		{e.Status == 404, "The mm that runs here is older than this one.", "Restart the Megamind app or mm daemon."},
+		{true, server + " has a problem.", "Wait a moment: mm work goes on trying. If it stays, tell its owner."},
+	} {
+		if t.is {
+			return workview.Trouble{What: t.what, Do: t.do}
+		}
+	}
+	return err
 }
 
-func workScreen(ctx context.Context, v *workview.View, task string, out *os.File, get func(context.Context, string, string) (json.RawMessage, error)) error {
+func workScreen(ctx context.Context, view *workview.View, out *os.File, get func(context.Context, string, string) (json.RawMessage, error)) error {
 	// A screen of its own, no cursor, no line that goes on in the next one, the wheel, and the color of the ground, please.
 	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J\x1b]11;?\a")
 	defer fmt.Fprint(out, "\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l")
-	broken := make(chan any, 1)
-	aside := func(do func()) { // a panic there ends the program here, where the terminal is given back
+	answers, keys, asking, cancel := make(chan func()), make(chan string), false, context.CancelFunc(func() {})
+	defer func() { cancel() }()
+	broken := func() { // a panic aside ends the program here, where the terminal is given back
+		if r := recover(); r != nil {
+			trace := debug.Stack()
+			answers <- func() { panic(fmt.Sprintf("%v\n%s", r, trace)) }
+		}
+	}
+	go func() { defer broken(); readKeys(os.Stdin, keys) }()
+	load := func() { // the last question is the one that counts
+		cancel()
+		one, stop := context.WithTimeout(ctx, 15*time.Second)
+		slug, id := view.Companies[view.Company], view.Task()
+		asking, cancel = true, stop
 		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					broken <- fmt.Sprintf("%v\n%s", r, debug.Stack())
+			defer broken()
+			raw, err := get(one, slug, id)
+			answers <- func() {
+				if slug != view.Companies[view.Company] || id != view.Task() || errors.Is(err, context.Canceled) {
+					return
 				}
-			}()
-			do()
+				if asking, view.Err = false, err; err == nil {
+					view.Err = workTake(view, id, raw)
+				}
+			}
 		}()
 	}
-
-	type answer struct {
-		company, task string
-		raw           json.RawMessage
-		err           error
-	}
-	answers, keys := make(chan answer, 1), make(chan string)
-	aside(func() { readKeys(os.Stdin, keys) })
-	view, asking, cancel := v, false, context.CancelFunc(func() {})
-	defer func() { cancel() }()
-	load := func() { // the last question is the one that counts
-		asking = true
-		cancel()
-		var one context.Context
-		one, cancel = context.WithTimeout(ctx, 15*time.Second)
-		slug, id := view.Companies[view.Company], view.Task()
-		aside(func() {
-			raw, err := get(one, slug, id)
-			select {
-			case answers <- answer{slug, id, raw, err}:
-			case <-ctx.Done():
-			}
-		})
-	}
-	show := func(s string) { // at once, so that nobody sees half of it
-		if s != "" {
-			fmt.Fprint(out, "\x1b[?2026h"+s+"\x1b[?2026l")
-		}
-	}
-	last, wide := []string{}, 0
-	draw := func() { // only the lines that changed
-		w, h, ok := termSize(out)
-		if !ok {
-			w, h = 100, 30
-		}
-		b := strings.Builder{}
-		b.WriteString(view.Rest())
-		lines := strings.Split(view.Draw(w, h), "\r\n")
-		if len(lines) != len(last) || w != wide {
-			last, wide = make([]string, len(lines)), w
-			b.WriteString("\x1b[2J")
-		}
-		for i, l := range lines {
-			if l != last[i] {
-				fmt.Fprintf(&b, "\x1b[%d;1H%s", i+1, l)
-			}
-		}
-		last = lines
-		show(b.String())
-	}
-	view.Open(task)
-	load()
-	draw()
-	tick, size := time.NewTicker(workEvery), time.NewTicker(300*time.Millisecond)
-	defer tick.Stop()
-	defer size.Stop()
-	beat := time.NewTicker(workBeat)
+	still := !view.Look.Colors || os.Getenv("MM_NO_MOTION") != ""
+	beat := time.NewTicker(250 * time.Millisecond)
 	defer beat.Stop()
-	still := !v.Look.Colors || os.Getenv("MM_NO_MOTION") != ""
-	for {
+	load()
+	last, wide, beats := []string{}, 0, 0
+	for changed := true; ; {
+		if w, h, ok := termSize(out); ok && (changed || w != wide || h != len(last)) { // a long diff costs time to draw
+			b, lines := "", strings.Split(view.Draw(w, h), "\r\n")
+			if len(lines) != len(last) || w != wide {
+				last, wide, b = make([]string, len(lines)), w, "\x1b[2J"
+			}
+			for i, l := range lines { // only those that changed, at once, so that nobody sees half of it
+				if l != last[i] {
+					b += fmt.Sprintf("\x1b[%d;1H%s", i+1, l)
+				}
+			}
+			if last = lines; b != "" {
+				fmt.Fprint(out, "\x1b[?2026h"+b+"\x1b[?2026l")
+			}
+		}
+		changed = true
 		select {
 		case <-ctx.Done():
 			return nil
-		case r := <-broken:
-			panic(r)
-		case <-tick.C: // a slow server gets its time to answer
-			if !asking {
-				load()
-			}
+		case take := <-answers:
+			take()
 		case <-beat.C:
-			if !still {
-				show(view.Beat())
-			}
-		case <-size.C: // only a window that changed its size: a long diff costs time to draw
-			if w, h, ok := termSize(out); ok && (w != wide || h != len(last)) {
-				draw()
-			}
-		case a := <-answers:
-			if a.company != view.Companies[view.Company] || a.task != view.Task() || errors.Is(a.err, context.Canceled) {
-				continue
-			}
-			asking = false
-			if view.Err = a.err; a.err == nil {
-				view.Err = workTake(view, a.task, a.raw)
-			}
-			draw()
-		case key, ok := <-keys:
-			if !ok {
-				return nil
-			}
-			switch view.Key(key) {
-			case workview.Quit:
-				return nil
-			case workview.Load:
+			beats, changed = beats+1, !still && view.Beat()
+			if beats%20 == 0 && !asking { // every 5 seconds. A slow server gets its time to answer
 				load()
-				draw()
-			case workview.Redraw:
-				draw()
+			}
+		case key, ok := <-keys:
+			if action := view.Key(key); !ok || action == workview.Quit {
+				return nil
+			} else if action == workview.Load {
+				load()
 			}
 		}
 	}
 }
 
 var keyNames = map[string]string{"\x1b": "esc", "\r": "enter", "\n": "enter", " ": "space", "\t": "tab", "\x03": "quit", "\x7f": "backspace", "\b": "backspace",
-	"[A": "up", "[B": "down", "[C": "right", "[D": "left", "[5~": "pageup", "[6~": "pagedown", "[H": "home", "[F": "end", "[1~": "home", "[4~": "end"}
+	"[A": "up", "[B": "down", "[C": "right", "[D": "left", "[5~": "pageup", "[6~": "pagedown", "[H": "home", "[F": "end", "[1~": "home", "[4~": "end", "[<64;": "wheelup", "[<65;": "wheeldown"}
 
 var sequence = regexp.MustCompile(`^\x1b(?:\[M...|\[[0-?]*[ -/]*[@-~]|O.|\][^\a\x1b]*(?:\a|\x1b\\))`)
 
@@ -304,12 +238,8 @@ func readKeys(in io.Reader, keys chan<- string) {
 				}
 			} else if ground, ok := strings.CutPrefix(key, "\x1b]11;rgb:"); ok {
 				name = map[bool]string{true: "light", false: "dark"}[len(ground) > 5 && ground[5] >= '8'] // its green says most
-			} else if strings.HasPrefix(key, "\x1b[<64;") {
-				name = "wheelup"
-			} else if strings.HasPrefix(key, "\x1b[<65;") {
-				name = "wheeldown"
 			} else {
-				name = keyNames[strings.Replace(key[1:], "O", "[", 1)]
+				name = keyNames[strings.Replace(strings.SplitAfter(key, ";")[0][1:], "O", "[", 1)]
 			}
 			if b = b[len(key):]; name != "" {
 				keys <- name

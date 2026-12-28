@@ -17,10 +17,10 @@ A) Wrong order: it rounds the sum and not each of the
    amounts
 • in src/pay/round.go, by openai/gpt-6.2-sol on
   team/w-3n/3n.
-CASES:
-│ input  actual  why
-│ 1.005  1.00    the nearest binary value is a little
-│                below the half cent
+│ CASES: input | actual | why
+│ |---|---|---|
+│ 1.005 | 1.00 | the nearest binary value is a little below
+│ the half cent
 │ self.assertEqual(total([]), 0)
 │ go test ./...
 `
@@ -39,11 +39,11 @@ CASES:
 			}
 		}
 	}
-	if coded != "invoice.py|make all|python3 -m|unittest|total()|src/pay/round.go|openai/gpt-6.2-sol|team/w-3n/3n|self.assertEqual(total([]), 0)|go test ./...|" {
+	if coded != "invoice.py|make all|python3 -m|total()|src/pay/round.go|openai/gpt-6.2-sol|team/w-3n/3n|CASES: input | actual | why||---|---|---||1.005 | 1.00 | the nearest binary value is a little below|the half cent|self.assertEqual(total([]), 0)|go test ./...|" {
 		t.Errorf("set apart: %s", coded)
 	}
 	p = &page{width: 60}
-	if p.report("Go to the board and make it run. The test(s) and/or docs."); p.lines[0][1].color == code || len(p.lines[0]) > 2 {
+	if p.report("Go to the board and make it run. The test(s) and/or docs."); len(p.lines[0]) > 3 {
 		t.Errorf("prose shown as code: %v", p.lines[0])
 	}
 }

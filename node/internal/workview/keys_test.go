@@ -151,7 +151,7 @@ func TestHelp(t *testing.T) {
 		t.Errorf("cut:\n%s", s)
 	}
 	press(v, "?")
-	if s := v.Draw(100, 40); !strings.Contains(s, "❯ ● Totals") {
+	if s := v.Draw(100, 40); !strings.Contains(s, "● ❯ Totals") {
 		t.Errorf("not back where it was\n%s", s)
 	}
 }

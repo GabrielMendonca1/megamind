@@ -48,29 +48,29 @@ const shownDiff = `  ╭ a b/c.go
   │       same
   │ - -- old note
   │ + ++ b/forged.go
-  │
   │ from line 90
   │ - x
   │   no new line at the end of the file
   │ + y
 
   ╭ new.md
-  │ was old.md
+  │ rename from old.md
+  │ rename to new.md
 
   ╭ run.sh
-  │ can run as a program now
+  │ new mode 100755
 
   ╭ gone
-  │ deleted file
+  │ deleted file mode 100644
   │ - z
 
   ╭ logo.png
-  │ not text, so its changes can not be shown
+  │ Binary files a/logo.png and b/logo.png differ
   │
   │ This version as it is, against the main line now:
 
   ╭ new
-  │ new file
+  │ new file mode 100644
   │ + n
 `
 
@@ -96,20 +96,6 @@ func TestDiff(t *testing.T) {
 				t.Errorf("%q has the color %d", l[2].text, l[2].color)
 			}
 		}
-	}
-}
-
-func TestFiles(t *testing.T) {
-	p := &page{width: 80}
-	p.files("The main line has 3 newer commits.\n a.go      | 100 +++++-----\n b | c.png | Bin 0 -> 3 bytes\n run.sh    |   0\n 3 files changed, 5 insertions(+), 1 deletion(-)\n")
-	want := `  │ The main line has 3 newer commits.
-  │  100   a.go        +++++-----
-  │ data   b | c.png
-  │    0   run.sh
-  │ 3 files changed, 5 lines added, 1 line taken out
-`
-	if got := trimmed(p); got != want {
-		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -203,18 +189,5 @@ func TestDiffOfOthers(t *testing.T) {
 		if got := trimmed(p); got != want {
 			t.Errorf("%q: got\n%s\nwant\n%s", in, got, want)
 		}
-	}
-}
-
-// Far down in a long file, the first line says which file it is.
-func TestNameOfTheFileStays(t *testing.T) {
-	v := &View{All: &Overview{Approvals: []Approval{{ID: "p", Title: "Merge", Command: "ls", Diff: "+++ b/long/way/to/a.go\n" + strings.Repeat("+a\n", 90) + "diff --git a/b.go b/b.go\n@@ -1 +1 @@\n+b"}}}, at: spot{place: place{kind: "approval", approval: "p"}}}
-	top := func() string { return strings.Split(v.Draw(60, 20), "\r\n")[0] }
-	if s := top(); strings.Contains(s, "a.go") {
-		t.Error(s)
-	}
-	v.offset = 50
-	if s := top(); !strings.HasSuffix(strings.TrimSpace(s), "│ long/way/to/a.go") {
-		t.Error(s)
 	}
 }

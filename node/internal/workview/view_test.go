@@ -65,7 +65,7 @@ func TestKeysWalk(t *testing.T) {
 	v.Key("esc")
 	draw()
 	v.Key("down")
-	draw("❯ ● Totals")
+	draw("● ❯ Totals")
 	if v.Key("enter") != Load || v.Task() != "t1" {
 		t.Fatal("enter did not open the task")
 	}
@@ -78,7 +78,7 @@ func TestKeysWalk(t *testing.T) {
 	draw("What changed: nothing", "only reads")
 	v.Key("esc")
 	v.Key("esc")
-	draw("❯ ● Totals") // back where it was
+	draw("● ❯ Totals") // back where it was
 	if v.Key("tab") != Load || v.Company != 1 || v.All != nil {
 		t.Error("tab did not go to the other company")
 	}
