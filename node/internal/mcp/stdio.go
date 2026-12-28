@@ -3,6 +3,7 @@ package mcp
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,11 +11,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
-
-	"crypto/rand"
 )
 
 // Session describes the client process that owns the stdio connection.
@@ -86,8 +84,9 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		}
 	}
 	path := sessionPath(session.ID)
-	var epMu sync.Mutex
-	current := func() Endpoint { epMu.Lock(); defer epMu.Unlock(); return ep }
+	// The heartbeat follows the same endpoint as the input loop.
+	var current atomic.Pointer[Endpoint]
+	current.Store(&ep)
 	// reconnect follows a restarted daemon: the new endpoint, this session
 	// attached again under the same id.
 	reconnect := func(ctx context.Context) bool {
@@ -95,7 +94,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 			return false
 		}
 		next, ok := session.Redial(ctx)
-		if !ok || next == current() {
+		if !ok || next == *current.Load() {
 			return false
 		}
 		attachCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -103,9 +102,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		if _, err := next.do(attachCtx, http.MethodPost, "/v1/sessions/attach", attachBody(session), ""); err != nil {
 			return false
 		}
-		epMu.Lock()
-		ep = next
-		epMu.Unlock()
+		current.Store(&next)
 		return true
 	}
 	heartCtx, stopHeart := context.WithCancel(ctx)
@@ -113,15 +110,14 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 	var busy atomic.Bool
 	go func() {
 		defer close(heartDone)
-		ticks := time.NewTicker(30 * time.Second)
-		defer ticks.Stop()
+		ticks := time.Tick(30 * time.Second)
 		for {
 			select {
 			case <-heartCtx.Done():
 				return
-			case <-ticks.C:
+			case <-ticks:
 				tickCtx, cancel := context.WithTimeout(heartCtx, 5*time.Second)
-				_, _ = current().do(tickCtx, http.MethodPut, path, raw(object{"busy": busy.Load()}), "")
+				_, _ = current.Load().do(tickCtx, http.MethodPut, path, raw(object{"busy": busy.Load()}), "")
 				cancel()
 			}
 		}
@@ -132,7 +128,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		// EOF and signal cancellation both need a final close request.
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if _, err := current().do(closeCtx, http.MethodDelete, path, nil, ""); runErr == nil {
+		if _, err := current.Load().do(closeCtx, http.MethodDelete, path, nil, ""); runErr == nil {
 			runErr = err
 		}
 	}()
@@ -149,9 +145,9 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		} else {
 			busy.Store(req.Method == "tools/call")
 			requestCtx, cancel := context.WithTimeout(ctx, 70*time.Second)
-			wire, err = current().do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
+			wire, err = current.Load().do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
 			if daemonGone(err) && reconnect(requestCtx) {
-				wire, err = current().do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
+				wire, err = current.Load().do(requestCtx, http.MethodPost, mcpPath, scan.Bytes(), protocol)
 			}
 			cancel()
 			busy.Store(false)
@@ -164,8 +160,7 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 		}
 		if len(wire) > 0 {
 			// Compact to one line even if the daemon changes JSON formatting.
-			var compact json.RawMessage = wire
-			if _, err := out.Write(append(raw(compact), '\n')); err != nil {
+			if _, err := out.Write(append(raw(json.RawMessage(wire)), '\n')); err != nil {
 				return err
 			}
 		}
@@ -176,14 +171,10 @@ func RunStdio(ctx context.Context, ep Endpoint, session Session, in io.Reader, o
 // daemonGone reports a daemon that is not there any more (restarted on a
 // new port, or with a new token), as opposed to an answer it gave.
 func daemonGone(err error) bool {
-	if err == nil {
-		return false
-	}
-	var failure *localError
-	if errors.As(err, &failure) {
+	if failure, ok := errors.AsType[*localError](err); ok {
 		return failure.status == http.StatusUnauthorized
 	}
-	return true
+	return err != nil
 }
 
 func stdioQuery(session Session) string {
@@ -198,11 +189,8 @@ func stdioQuery(session Session) string {
 }
 
 func attachBody(session Session) json.RawMessage {
-	body := object{"session_id": session.ID, "harness": session.Harness, "cwd": session.CWD, "pid": session.PID}
-	if session.Space != "" {
-		body["space"] = session.Space
-	}
-	return raw(body)
+	session.HubPresence = "" // only the old /v1/sessions route takes it
+	return raw(session)
 }
 
 func negotiated(wire []byte) string {

@@ -35,8 +35,7 @@ var startRefusals = append([]refusal{
 func sessionID(r *http.Request) string { return strings.ToLower(r.PathValue("id")) }
 
 // waitSeconds reads ?wait_s=, at most 25.
-func waitSeconds(r *http.Request) (time.Duration, bool) {
-	v := r.URL.Query().Get("wait_s")
+func waitSeconds(v string) (time.Duration, bool) {
 	if v == "" {
 		return 0, true
 	}
@@ -108,11 +107,11 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 		return out, err
 	})
 	get("GET /v1/sessions/{id}/deliveries", func(r *http.Request) (any, error) {
-		wait, ok := waitSeconds(r)
+		q := r.URL.Query()
+		wait, ok := waitSeconds(q.Get("wait_s"))
 		if !ok {
 			return nil, badRequest(nil)
 		}
-		q := r.URL.Query()
 		return e.Deliver(r.Context(), sessionID(r), wait, q.Get("waiter") == "1", q.Get("notices") == "1")
 	})
 	type receipt struct {
@@ -123,8 +122,7 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 	}, sessionRefusals...))
 	m.HandleFunc("POST /v1/local/sessions/start", tell(sessionBody, func(r *http.Request, in engine.LocalStart) (any, error) {
 		out, err := e.StartLocalSession(r.Context(), in)
-		var code *engine.LocalStartError
-		if errors.As(err, &code) {
+		if code, ok := errors.AsType[*engine.LocalStartError](err); ok {
 			err = refused{409, code.Code, err}
 		}
 		return out, err
@@ -134,11 +132,12 @@ func (s *Server) sessionRoutes(m *http.ServeMux) {
 		return e.SendLocal(r.Context(), in)
 	}, sessionRefusals...))
 	get("GET /v1/sessions/{id}/inbox", func(r *http.Request) (any, error) {
-		wait, ok := waitSeconds(r)
+		q := r.URL.Query()
+		wait, ok := waitSeconds(q.Get("wait_s"))
 		if !ok {
 			return nil, engine.ErrSessionInput
 		}
-		return e.LocalInbox(r.Context(), sessionID(r), r.URL.Query().Get("cursor"), wait)
+		return e.LocalInbox(r.Context(), sessionID(r), q.Get("cursor"), wait)
 	})
 	type page struct {
 		Cursor *string `json:"cursor"`

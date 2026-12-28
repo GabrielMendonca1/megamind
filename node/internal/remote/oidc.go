@@ -12,8 +12,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"megamind/node/internal/agentfiles"
@@ -143,20 +145,12 @@ func (o *OIDC) SignIn(ctx context.Context, open func(authorizeURL string) error,
 	}
 	host := listener.Addr().String()
 	redirect := "http://" + host + "/callback"
-	type result struct {
-		code string
-		err  error
-	}
-	done := make(chan result, 1)
+	// The first matching callback wins, including a refusal (empty code).
+	var received atomic.Bool
+	done := make(chan string, 1)
 	// outcome carries the final result of the sign-in back to the
 	// browser tab, so the page says whether sign-in actually worked.
 	outcome := make(chan error, 1)
-	var once sync.Once
-	finish := func(r result) bool {
-		won := false
-		once.Do(func() { won = true; done <- r })
-		return won
-	}
 	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		matches := r.Method == http.MethodGet && r.Host == host && r.URL.Path == "/callback" && q.Get("state") == state
@@ -165,17 +159,18 @@ func (o *OIDC) SignIn(ctx context.Context, open func(authorizeURL string) error,
 			callbackPage(w, http.StatusBadRequest, callbackInvalid)
 			return
 		}
+		first := received.CompareAndSwap(false, true)
+		if first {
+			done <- code
+		}
 		if code == "" {
-			finish(result{err: errors.New("Megamind sign-in did not complete")})
 			callbackPage(w, http.StatusBadRequest, callbackFailed)
 			return
 		}
-		if !finish(result{code: code}) {
+		if !first {
 			callbackPage(w, http.StatusOK, callbackPending)
 			return
 		}
-		wait := time.NewTimer(CallbackWait)
-		defer wait.Stop()
 		select {
 		case err := <-outcome:
 			if err != nil && !IsSignedInWarning(err) {
@@ -183,7 +178,7 @@ func (o *OIDC) SignIn(ctx context.Context, open func(authorizeURL string) error,
 				return
 			}
 			callbackPage(w, http.StatusOK, callbackDone)
-		case <-wait.C:
+		case <-time.After(CallbackWait):
 			callbackPage(w, http.StatusOK, callbackPending)
 		case <-r.Context().Done():
 		}
@@ -194,12 +189,7 @@ func (o *OIDC) SignIn(ctx context.Context, open func(authorizeURL string) error,
 		defer cancel()
 		_ = server.Shutdown(shutdown)
 	}()
-	defer func() {
-		select {
-		case outcome <- err:
-		default:
-		}
-	}()
+	defer func() { outcome <- err }()
 	auth, _ := url.Parse(d.AuthorizationEndpoint)
 	q := auth.Query()
 	for k, v := range map[string]string{
@@ -213,18 +203,16 @@ func (o *OIDC) SignIn(ctx context.Context, open func(authorizeURL string) error,
 	if err := open(auth.String()); err != nil {
 		return "", Tokens{}, fmt.Errorf("could not open the browser: %w", err)
 	}
-	timer := time.NewTimer(LoginTimeout)
-	defer timer.Stop()
-	var r result
+	var code string
 	select {
-	case r = <-done:
-	case <-timer.C:
+	case code = <-done:
+		if code == "" {
+			return "", Tokens{}, errors.New("Megamind sign-in did not complete")
+		}
+	case <-time.After(LoginTimeout):
 		return "", Tokens{}, errors.New("Megamind sign-in timed out")
 	case <-ctx.Done():
 		return "", Tokens{}, ctx.Err()
-	}
-	if r.err != nil {
-		return "", Tokens{}, r.err
 	}
 	timeout := o.exchangeTimeout
 	if timeout <= 0 {
@@ -232,7 +220,7 @@ func (o *OIDC) SignIn(ctx context.Context, open func(authorizeURL string) error,
 	}
 	exchangeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	tokens, err = o.token(exchangeCtx, d.TokenEndpoint, url.Values{"grant_type": {"authorization_code"}, "code": {r.code}, "redirect_uri": {redirect}, "code_verifier": {verifier}})
+	tokens, err = o.token(exchangeCtx, d.TokenEndpoint, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "code_verifier": {verifier}})
 	if err != nil {
 		return "", Tokens{}, err
 	}
@@ -264,7 +252,7 @@ func (o *OIDC) jwks(ctx context.Context, uri string, force bool) ([]jwk, error) 
 }
 
 func (o *OIDC) verifyIDToken(ctx context.Context, jwksURI, token, nonce string) (string, error) {
-	parts := strings.Split(token, ".")
+	parts := strings.SplitN(token, ".", 4)
 	if len(parts) != 3 {
 		return "", errors.New("invalid Megamind ID token")
 	}
@@ -322,11 +310,7 @@ func (o *OIDC) verifyIDToken(ctx context.Context, jwksURI, token, nonce string) 
 	} else if json.Unmarshal(claims.Aud, &audiences) != nil {
 		return "", errors.New("invalid Megamind ID token audience")
 	}
-	hasClient := false
-	for _, a := range audiences {
-		hasClient = hasClient || a == ClientID
-	}
-	if claims.Iss != o.Issuer || !hasClient || (len(audiences) > 1 && claims.Azp == "") || (claims.Azp != "" && claims.Azp != ClientID) ||
+	if claims.Iss != o.Issuer || !slices.Contains(audiences, ClientID) || (len(audiences) > 1 && claims.Azp == "") || (claims.Azp != "" && claims.Azp != ClientID) ||
 		claims.Exp <= float64(o.Now().Unix()) || claims.Nonce != nonce || !agentfiles.AccountID.MatchString(claims.Sub) {
 		return "", errors.New("invalid Megamind ID token claims")
 	}
