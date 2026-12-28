@@ -323,15 +323,15 @@ func (v *View) waits() piece {
 
 // people is the graph, below the same in words: who is on what now.
 func (v *View) people(p *page) {
-	name, works, busy := map[string]string{}, map[string]int{}, false
+	by, works, busy := map[string]Person{}, map[string]int{}, false
 	who, all, words := slices.Clone(v.All.People), []person{}, []string{}
 	for _, u := range who {
-		name[u.ID] = u.Name
+		by[u.ID] = u
 	}
 	projects := slices.DeleteFunc(slices.Clone(v.All.Projects), func(x Project) bool {
 		names := x.Project
 		for _, m := range x.Marks {
-			names += "\n" + name[m.By]
+			names += "\n" + by[m.By].Name
 		}
 		return !v.finds(names)
 	})
@@ -350,18 +350,22 @@ func (v *View) people(p *page) {
 		c := crowd + color(u.Color%people) // the same one every time
 		x, on := person{title: piece{text: clean(u.Name), color: c, bold: works[u.ID] > 0, dim: works[u.ID] == 0}}, []string{}
 		for _, at := range projects {
-			e, working := entry{name: clean(at.Project)}, 0
+			e, working, others := entry{name: clean(at.Project)}, 0, map[string]piece{}
 			for _, m := range at.Marks {
 				if m.By == u.ID {
 					working += pick(m.Live, 1, 0)
 					e.dots = append(e.dots, piece{text: pick(m.Live, "●", "•"), color: c, bold: m.Live})
+				} else if o, ok := by[m.By]; ok {
+					others[o.ID] = say(crowd+color(o.Color%people), "with "+clean(o.Name))
 				}
 			}
-			if e.live = working > 0; e.live {
-				e.facts, on = append(e.facts, say(live, fmt.Sprintf("%d working", working))), append(on, e.name)
+			with := say(soft, pick(len(others) > 0, fmt.Sprintf("with %d others", len(others)), ""))
+			for _, o := range others {
+				with = pick(len(others) == 1, o, with)
 			}
-			if at.Runs+at.Sessions == len(at.Marks) { // the server sends no more than 60 marks
-				e.facts = append(e.facts, say(soft, plural(len(e.dots), pick(at.Sessions == 0, "run", pick(at.Runs == 0, "session", "time")))))
+			count := pick(at.Runs+at.Sessions == len(at.Marks), plural(len(e.dots), pick(at.Sessions == 0, "run", pick(at.Runs == 0, "session", "time"))), "") // the server sends no more than 60 marks
+			if e.facts = []piece{say(soft, count), with}; working > 0 {
+				e.live, e.facts, on = true, []piece{say(live, fmt.Sprintf("%d working", working)), with, say(soft, count)}, append(on, e.name)
 			}
 			if len(e.dots) > 0 {
 				x.holds = append(x.holds, e)
