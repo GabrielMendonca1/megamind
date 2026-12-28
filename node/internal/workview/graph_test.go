@@ -40,7 +40,7 @@ func TestGraphFits(t *testing.T) {
 			for _, width := range []int{60, 80, 110, 200} {
 				p := &page{width: width}
 				heads, clusters, links := someGraph(r, people, projects)
-				p.graph(1, heads, clusters, links)
+				p.graph(heads, clusters, links)
 				s := text(p.lines)
 				for _, l := range p.lines {
 					if l.width() > width {
@@ -73,9 +73,12 @@ func TestThreadsStayApart(t *testing.T) {
 	if got, want := text(c.lines()), " │  ┆    \n ╰──┆──╮ \n    ┆  │ \n    ┆  │ \n"; got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
-	c.drop(true, 4, 0, walk(point{1, 0}, point{1, 1}, point{7, 1}, point{7, 3}))
-	if got := text(c.lines()); !strings.Contains(got, "━") {
-		t.Errorf("nothing moves in\n%s", got)
+	got := ""
+	for _, x := range c.flow(0, walk(point{1, 0}, point{1, 1}, point{7, 1}, point{7, 3})).path {
+		got += x.text + "."
+	}
+	if want := "│..─.─..─.─..│.│."; got != want { // the corners and the crossing stay as they are
+		t.Errorf("what moves runs along %q, not %q", got, want)
 	}
 }
 
@@ -91,7 +94,8 @@ func TestFewThreadsCross(t *testing.T) {
 		for i := range links {
 			links[i].dots = make([]bool, 1)
 		}
-		return text(broad(110, 0, 1, heads, clusters, links))
+		lines, _ := broad(110, 1, heads, clusters, links)
+		return text(lines)
 	}
 	s := draw(link{from: 0, to: 5}, link{from: 0, to: 2}, link{from: 1, to: 0}, link{from: 1, to: 3}, link{from: 2, to: 1}, link{from: 2, to: 4})
 	if s == "" || strings.Count(strings.Split(s, "\n")[1], "┆") != 3 || strings.ContainsAny(s, "┼") {
@@ -143,6 +147,6 @@ func TestWhoIsAtWorkComesFirst(t *testing.T) {
 func BenchmarkGraph(b *testing.B) {
 	heads, clusters, links := someGraph(rand.New(rand.NewSource(1)), 8, 6)
 	for b.Loop() {
-		(&page{width: 200}).graph(1, heads, clusters, links)
+		(&page{width: 200}).graph(heads, clusters, links)
 	}
 }

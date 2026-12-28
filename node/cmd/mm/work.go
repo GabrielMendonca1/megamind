@@ -28,7 +28,7 @@ import (
 const (
 	workUsage = "usage: mm work [TASK] [--company SLUG] [--json]"
 	workEvery = 5 * time.Second
-	workBeat  = 120 * time.Millisecond
+	workBeat  = 150 * time.Millisecond
 )
 
 // runWork shows who works on what. In a terminal it stays open and up to date;
@@ -174,13 +174,20 @@ func workScreen(ctx context.Context, v *workview.View, task string, out *os.File
 			}
 		})
 	}
+	show := func(s string) { // at once, so that nobody sees half of it
+		if s != "" {
+			fmt.Fprint(out, "\x1b[?2026h"+s+"\x1b[?2026l")
+		}
+	}
 	last, wide := []string{}, 0
 	draw := func() { // only the lines that changed
 		w, h, ok := termSize(out)
 		if !ok {
 			w, h = 100, 30
 		}
-		lines, b := strings.Split(view.Draw(w, h), "\r\n"), strings.Builder{}
+		b := strings.Builder{}
+		b.WriteString(view.Rest())
+		lines := strings.Split(view.Draw(w, h), "\r\n")
 		if len(lines) != len(last) || w != wide {
 			last, wide = make([]string, len(lines)), w
 			b.WriteString("\x1b[2J")
@@ -190,9 +197,8 @@ func workScreen(ctx context.Context, v *workview.View, task string, out *os.File
 				fmt.Fprintf(&b, "\x1b[%d;1H%s", i+1, l)
 			}
 		}
-		if last = lines; b.Len() > 0 {
-			fmt.Fprint(out, "\x1b[?2026h"+b.String()+"\x1b[?2026l")
-		}
+		last = lines
+		show(b.String())
 	}
 	view.Open(task)
 	load()
@@ -212,9 +218,8 @@ func workScreen(ctx context.Context, v *workview.View, task string, out *os.File
 		case <-tick.C:
 			load()
 		case <-beat.C:
-			if !still && view.Moves() {
-				view.Beat++
-				draw()
+			if !still {
+				show(view.Beat())
 			}
 		case <-size.C: // only a window that changed its size: a long diff costs time to draw
 			if w, h, ok := termSize(out); ok && (w != wide || h != len(last)) {

@@ -174,7 +174,7 @@ func (v *View) people(p *page) {
 	}
 	p.add(words...)
 	p.add()
-	p.graph(v.Beat, heads, clusters, links)
+	p.graph(heads, clusters, links)
 }
 
 func counted(runs, sessions int) string {

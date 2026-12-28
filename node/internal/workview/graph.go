@@ -43,7 +43,26 @@ type point struct{ x, y int }
 type cell struct {
 	piece
 	dirs, owner int
-	hot         bool
+}
+
+// flow is a lit thread on the page: what moves runs along it. A cell with no
+// sign is a corner, or where another thread goes over it.
+type flow struct {
+	color color
+	path  []sign
+}
+
+type sign struct {
+	point
+	text string
+}
+
+func (f flow) shift(x, y int) flow {
+	f.path = slices.Clone(f.path)
+	for i := range f.path {
+		f.path[i].x, f.path[i].y = f.path[i].x+x, f.path[i].y+y
+	}
+	return f
 }
 
 type canvas struct {
@@ -121,17 +140,20 @@ func (c *canvas) thread(owner int, color color, live bool, path []point) {
 	}
 }
 
-// drop makes a short stretch of a live thread heavy: it runs down, beat by beat.
-func (c *canvas) drop(live bool, beat, late int, path []point) {
-	for i := range 3 {
-		if n := (beat+7*late)%(len(path)+12) - i; live && beat > 0 && n >= 0 && n < len(path) {
-			c.at(path[n]).hot = true
+// flow is the thread along a path, once all are drawn.
+func (c *canvas) flow(owner int, path []point) (f flow) {
+	for _, p := range path {
+		at, x := c.at(p), sign{point: p}
+		if f.color = cmp.Or(f.color, at.color); at.owner == owner && (at.dirs == up|down || at.dirs == left|right) {
+			x.text = string(strokes[0][at.dirs])
 		}
+		f.path = append(f.path, x)
 	}
+	return f
 }
 
-// strokes has the sign for each set of directions: lit, dashed and heavy.
-var strokes = [3][]rune{[]rune(" ╵╶╰╷│╭├╴╯─┴╮┤┬┼"), []rune(" ╵╶╰╷┆╭├╴╯┄┴╮┤┬┼"), []rune(" ╵╶╰╷┃╭├╴╯━┴╮┤┬┼")}
+// strokes has the sign for each set of directions: lit and dashed.
+var strokes = [2][]rune{[]rune(" ╵╶╰╷│╭├╴╯─┴╮┤┬┼"), []rune(" ╵╶╰╷┆╭├╴╯┄┴╮┤┬┼")}
 
 func (c *canvas) lines() (out []line) {
 	for _, row := range c.cells {
@@ -141,13 +163,7 @@ func (c *canvas) lines() (out []line) {
 			case x.owner < 0: // the second half of a wide rune
 				continue
 			case x.dirs != 0:
-				style := 0
-				if x.dim {
-					style = 1
-				} else if x.hot {
-					style = 2
-				}
-				x.text = string(strokes[style][x.dirs])
+				x.text = string(strokes[btoi(x.dim)][x.dirs])
 			case x.text == "":
 				x.text = " "
 			}
@@ -177,7 +193,7 @@ const (
 
 // broad has the people in a row above and their projects in a row below, with
 // dots every pitch cells. It is nil when a name does not fit, or in a tangle.
-func broad(width, beat, pitch int, heads []head, clusters []cluster, links []link) []line {
+func broad(width, pitch int, heads []head, clusters []cluster, links []link) (lines []line, flows []flow) {
 	links = slices.Clone(links)
 	slices.SortStableFunc(links, func(a, b link) int { return a.from - b.from })
 	cols := func(l link) int { return max(min(len(l.dots), dotRows), (min(len(l.dots), dotMost)+dotRows-1)/dotRows) }
@@ -192,7 +208,7 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 		total += sizes[i]
 	}
 	if total > width {
-		return nil
+		return nil, nil
 	}
 
 	// Projects go under who holds them, and people over what they hold, until both agree.
@@ -242,7 +258,7 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 		}
 	}
 	if names > width {
-		return nil
+		return nil, nil
 	}
 	slices.SortStableFunc(row, func(a, b int) int { return want(a) - want(b) })
 	for n, was := 0, []int(nil); n < 100 && !slices.Equal(was, name); n++ {
@@ -296,29 +312,34 @@ func broad(width, beat, pitch int, heads []head, clusters []cluster, links []lin
 		c.put(name[h], 0, heads[h].title())
 	}
 	slices.SortStableFunc(links, func(a, b link) int { return btoi(a.live) - btoi(b.live) }) // the lit ones on top
+	paths := make([][]point, len(links))
 	for i, l := range links {
 		y := level[l.from] + 1
-		path := walk(point{trunk[l.from], 1}, point{trunk[l.from], y}, point{l.port, y}, point{l.port, end})
-		c.thread(l.from, heads[l.from].color, l.live, path)
-		c.drop(l.live, beat, i, path)
+		paths[i] = walk(point{trunk[l.from], 1}, point{trunk[l.from], y}, point{l.port, y}, point{l.port, end})
+		c.thread(l.from, heads[l.from].color, l.live, paths[i])
 		for n, lit := range l.dots[:min(len(l.dots), dotMost)] {
 			c.put(l.port+(n%cols(l)-(cols(l)-1)/2)*pitch, end+1+n/cols(l), heads[l.from].dot(lit))
 			deep = max(deep, n/cols(l)+1)
 		}
 	}
 	if len(c.crossed) > tangle {
-		return nil
+		return nil, nil
 	}
 	for i, one := range clusters {
 		c.put(center[i]-textWidth(one.name)/2, end+deep+1, strong(say(ink, "%s", one.name)))
 		c.put(center[i]-textWidth(one.note.text)/2, end+deep+2, one.note)
 	}
-	return c.lines()
+	for i, l := range links {
+		if l.live {
+			flows = append(flows, c.flow(l.from, paths[i]))
+		}
+	}
+	return c.lines(), flows
 }
 
 // tree has each person with a line for every project below, so that nothing
 // ever crosses. With room it goes on in more columns.
-func (p *page) tree(beat int, heads []head, clusters []cluster, links []link) {
+func (p *page) tree(heads []head, clusters []cluster, links []link) {
 	need, longest, of := 0, 0, make([][]link, len(heads))
 	for _, l := range links {
 		of[l.from] = append(of[l.from], l)
@@ -350,7 +371,7 @@ func (p *page) tree(beat int, heads []head, clusters []cluster, links []link) {
 				if used > 0 {
 					*last, used = append(*last, entry{}), used+1
 				}
-				*last, used = append(append(*last, entry{lead: title}), branches(beat, h, heads[h], clusters, part)...), used+len(part)+1
+				*last, used = append(append(*last, entry{lead: title}), branches(heads[h], clusters, part)...), used+len(part)+1
 			}
 		}
 	}
@@ -363,6 +384,9 @@ func (p *page) tree(beat int, heads []head, clusters []cluster, links []link) {
 		q.width, q.dense = (whole.width-6*(len(columns)-1))/len(columns), len(columns) > 1
 		q.list(entries)
 		if at := i * (q.width + 6); i > 0 {
+			for _, f := range q.flows {
+				p.flows = append(p.flows, f.shift(at, top))
+			}
 			for n, l := range q.lines {
 				if top+n == len(p.lines) {
 					p.add()
@@ -375,19 +399,22 @@ func (p *page) tree(beat int, heads []head, clusters []cluster, links []link) {
 }
 
 // branches are the lines of one person, hanging on their thread.
-func branches(beat, late int, h head, clusters []cluster, links []link) (out []entry) {
+func branches(h head, clusters []cluster, links []link) (out []entry) {
 	c := &canvas{width: 4}
+	path := func(k int) []point { return walk(point{0, 0}, point{0, k + 1}, point{2, k + 1}) } // from the name on
 	for _, lit := range []bool{false, true} {
 		for k, l := range links {
-			if path := walk(point{0, 0}, point{0, k + 1}, point{2, k + 1}); l.live == lit {
-				c.thread(0, h.color, lit, path)
-				c.drop(lit, beat, k+late, path)
+			if l.live == lit {
+				c.thread(0, h.color, lit, path(k))
 			}
 		}
 	}
 	threads := c.lines()
 	for k, l := range links {
 		e := entry{to: l.open, lead: threads[k+1], name: clusters[l.to].name, facts: l.facts}
+		if l.live {
+			e.flow = c.flow(0, path(k)[1:]).shift(0, -k-1)
+		}
 		for _, lit := range l.dots {
 			e.dots = append(e.dots, h.dot(lit))
 		}
@@ -397,18 +424,20 @@ func branches(beat, late int, h head, clusters []cluster, links []link) (out []e
 }
 
 // graph draws people (or versions), what they hold, and the threads between.
-func (p *page) graph(beat int, heads []head, clusters []cluster, links []link) {
+func (p *page) graph(heads []head, clusters []cluster, links []link) {
 	if len(links) == 0 {
 		return
 	}
-	p.moves = p.moves || slices.ContainsFunc(links, func(l link) bool { return l.live })
 	for pitch := 2; pitch > 0 && links[0].open == (place{}); pitch-- {
-		if out := broad(p.width, beat, pitch, heads, clusters, links); out != nil {
-			p.lines = append(p.lines, out...)
+		if lines, flows := broad(p.width, pitch, heads, clusters, links); lines != nil {
+			for _, f := range flows {
+				p.flows = append(p.flows, f.shift(0, len(p.lines)))
+			}
+			p.lines = append(p.lines, lines...)
 			return
 		}
 	}
-	p.tree(beat, heads, clusters, links)
+	p.tree(heads, clusters, links)
 }
 
 func btoi(b bool) int {
