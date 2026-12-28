@@ -164,11 +164,13 @@ func runApprove(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	terminal, _ := out.(*os.File)
+	width, _, _ := termSize(terminal)
 	for _, w := range all.Approvals {
 		if what != "" && w.ID != what {
 			continue
 		}
-		fmt.Fprintln(out, workview.ApprovalText(w))
+		fmt.Fprintln(out, workview.ApprovalText(w, width))
 		if what == "" {
 			fmt.Fprintf(out, "Yes: mm approve %s --company %s\nNo:  mm approve %[1]s --no --company %[2]s\n\n", w.ID, a.company.Slug)
 			continue

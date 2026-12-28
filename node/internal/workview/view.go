@@ -237,9 +237,9 @@ func (v *View) trouble(width int) []line {
 	return p.lines
 }
 
-// ApprovalText is one request, whole, for a pipe or a plain terminal.
-func ApprovalText(a Approval) string {
-	return (&View{Companies: []string{"For you"}, All: &Overview{Company: "For you", Approvals: []Approval{a}}, at: spot{place: place{kind: "approval", approval: a.ID}}, printed: true}).Print(100)
+// ApprovalText is one request, whole. In a pipe width is 0: no line is broken.
+func ApprovalText(a Approval, width int) string {
+	return (&View{Companies: []string{"For you"}, All: &Overview{Company: "For you", Approvals: []Approval{a}}, at: spot{place: place{kind: "approval", approval: a.ID}}, printed: true}).Print(pick(width > 0, width, 1<<20))
 }
 
 // Print is the whole place, once, for a pipe.

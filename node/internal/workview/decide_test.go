@@ -41,7 +41,8 @@ func TestDecide(t *testing.T) {
 	if s := v.Draw(100, 40); !strings.Contains(s, "Approved.") || v.Asked() != nil {
 		t.Fatalf("after it:\n%s", s)
 	}
-	if s := ApprovalText(Approval{ID: "x", Command: "ls"}); strings.Contains(s, "You decide") || !strings.Contains(s, "┃ ls") {
+	long := "git push" + strings.Repeat(" origin", 60)
+	if s := ApprovalText(Approval{ID: "x", Command: long}, 0); strings.Contains(s, "You decide") || !strings.Contains(s, "┃ "+long+"\n") {
 		t.Fatalf("printed:\n%s", s)
 	}
 }
