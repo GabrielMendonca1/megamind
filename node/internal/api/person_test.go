@@ -13,7 +13,7 @@ func TestPersonRoutes(t *testing.T) {
 	c, hub := proxyFixture(t)
 	const base = "/v1/companies/lumen"
 	for _, tc := range []struct{ method, path, body string }{
-		{"GET", "/people", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/@enzo/messages?since=abc", ""}, {"POST", "/messages", `{"to":"@enzo","body":"oi"}`}, {"POST", "/requests", `{"to":"@enzo","project_id":"catalog","title":"Check","body":"please check"}`}, {"GET", "/spaces?project=catalog", ""}, {"GET", "/spaces/abc", ""}, {"POST", "/spaces", `{"project":"catalog","name":"test","branch":"main"}`}, {"POST", "/spaces/abc/join", ""}, {"POST", "/spaces/abc/leave", ""}, {"DELETE", "/spaces/abc", ""}} {
+		{"GET", "/people", ""}, {"GET", "/work?task=abc", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/@enzo/messages?since=abc", ""}, {"POST", "/messages", `{"to":"@enzo","body":"oi"}`}, {"POST", "/requests", `{"to":"@enzo","project_id":"catalog","title":"Check","body":"please check"}`}, {"GET", "/spaces?project=catalog", ""}, {"GET", "/spaces/abc", ""}, {"POST", "/spaces", `{"project":"catalog","name":"test","branch":"main"}`}, {"POST", "/spaces/abc/join", ""}, {"POST", "/spaces/abc/leave", ""}, {"DELETE", "/spaces/abc", ""}} {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
 			onHub(hub, func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.RequestURI() != "/api/lumen/person"+tc.path || r.Method != tc.method {

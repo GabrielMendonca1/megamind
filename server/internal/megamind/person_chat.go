@@ -38,6 +38,7 @@ func personRoute(fn func(*core.RequestEvent, omniScope) error) func(*core.Reques
 func registerPersonRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 	registerSpaceRoutes(g)
 	g.GET("/people", personRoute(personPeople))
+	g.GET("/work", personRoute(personWork))
 	g.GET("/conversations", personRoute(personConversations))
 	g.GET("/conversations/{with}/messages", personRoute(personMessages))
 	g.POST("/messages", personRoute(personSend))

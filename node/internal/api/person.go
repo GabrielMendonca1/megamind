@@ -21,7 +21,7 @@ type personRoute struct{ method, path, query string }
 // Dynamic segments are validated before they become part of a hub URL.
 func (s *Server) personRoutes(m *http.ServeMux) {
 	for _, route := range []personRoute{
-		{"GET", "/people", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/{with}/messages", "since"}, {"POST", "/messages", ""}, {"POST", "/requests", ""},
+		{"GET", "/people", ""}, {"GET", "/work", "task"}, {"GET", "/conversations", ""}, {"GET", "/conversations/{with}/messages", "since"}, {"POST", "/messages", ""}, {"POST", "/requests", ""},
 		{"GET", "/spaces", "project"}, {"GET", "/spaces/{id}", ""}, {"POST", "/spaces", ""}, {"POST", "/spaces/{id}/join", ""}, {"POST", "/spaces/{id}/leave", ""}, {"PATCH", "/spaces/{id}", ""}, {"DELETE", "/spaces/{id}", ""}} {
 		handle := limited(30*time.Second, func(w http.ResponseWriter, r *http.Request) {
 			out, err := s.personRequest(w, r, route)

@@ -69,6 +69,7 @@ Usage:
   mm skills remove NAME [--company SLUG]
   mm teams [--json]                      the teams of your companies: state and spend
   mm teams stop                          close every team session here and turn all teams off
+  mm work [TASK] [--company SLUG] [--json]  who works on what: people, projects, tasks and workers
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root
   mm update [--check]                    install a newer mm now (the daemon also does it by itself)
@@ -102,6 +103,7 @@ var commands = map[string]command{
 	"deliver":      runDeliver,
 	"skills":       runSkills,
 	"teams":        runTeams,
+	"work":         runWork,
 	"setup":        runSetup,
 	"integrations": integrations,
 	"login":        login,

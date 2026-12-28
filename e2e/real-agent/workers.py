@@ -296,10 +296,10 @@ class Workers(teams.Teams):
 
     def keep(self):
         super().keep()
-        page = lambda query='': self.ana.browser.request('GET', f'{self.site}/companies/{CO}/work{query}', 200, timeout=20)[2]
-        (OUT / 'work.html').write_text(page())
+        view = lambda *task: self.ana.mm('work', *task)
+        (OUT / 'work.txt').write_text(view())
         for i in self.work_tasks():
-            (OUT / f'work-{i["id"]}.html').write_text(page(f'?task={i["id"]}'))
+            (OUT / f'work-{i["id"]}.txt').write_text(view(i['id']))
         for f in (self.ana.home / '.agent/sessions').rglob('*.jsonl'):
             shutil.copy(f, OUT / f'chat-{f.name}')
         for f in self.ana.root.rglob('runs/*/sessions/**/*.jsonl'):

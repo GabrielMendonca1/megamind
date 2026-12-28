@@ -130,9 +130,10 @@ and never what this worker wrote.
 The approval request of a worker carries `seen` too, as it was when the session asked: a
 correction that arrives while mm prepares the diff refuses the request.
 
-## The page
+## The view
 
-`/companies/<slug>/work` draws what is recorded and changes nothing: people, their
-projects and one dot for each run or open session of 7 days. `?task=<id>` draws one task:
-its version in the middle, its workers around it, and a line to each that has this
-version. Who does not see a project sees nothing of it, no name and no count.
+`mm work` draws in the terminal what is recorded and changes nothing: people, their
+projects and one dot for each run or open session of 7 days. Enter opens a task: its
+version at the top, its workers below, and a line to each that has this version. The data
+is `GET /person/work[?task=]`; piped, it prints once, and `--json` gives the data. Who does not see a project sees nothing of
+it, no name and no count. There is no web page.
