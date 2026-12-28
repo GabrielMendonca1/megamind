@@ -20,7 +20,7 @@ type workCase struct {
 
 func newWorkCase(t *testing.T) *workCase {
 	c := &workCase{&teamCase{newTeamsPage(t), t, ""}, uuid.NewString()}
-	omniHello(t, c.omniTestAPI, c.credential, map[string]any{"session_id": uuid.NewString(), "harness": "desktop", "label": "Office desktop", "features": []string{"teams_v1", "workers_v1"}, "mapped_projects": []any{"mainframe"}})
+	omniHello(t, c.omniTestAPI, c.credential, map[string]any{"session_id": uuid.NewString(), "harness": "desktop", "label": "Office desktop", "features": []string{"teams_v1", "workers_v1", "operator_open_project"}, "mapped_projects": []any{"mainframe"}})
 	c.hello(c.chat)
 	return c
 }
@@ -221,11 +221,11 @@ func TestWorkersApprovals(t *testing.T) {
 		return c.request("POST", "/api/omni/teams/acts/"+id, c.credential, map[string]any{"state": state, "exit": 0, "output": "pushed"}).Code
 	}
 	require.Less(t, approve(old), 400)
-	require.Equal(t, float64(1), c.call("freeze_project", map[string]any{"project": "mainframe", "on": true, "reason": "Closing the month"})["closed_approvals"])
+	require.Equal(t, float64(1), c.call("correct_workers", map[string]any{"project": "mainframe", "freeze": true, "text": "Closing the month"})["closed_approvals"])
 	require.Equal(t, 409, act(old, "started"), "approved, but frozen before it began")
 	_, code = ask(runs["Ship"], "git push 3")
 	require.Equal(t, 409, code)
-	c.call("freeze_project", map[string]any{"project": "mainframe", "on": false, "reason": "Closed"})
+	c.call("correct_workers", map[string]any{"project": "mainframe", "freeze": false, "text": "Closed"})
 	require.Equal(t, 409, act(old, "started"), "lifting revives nothing")
 	require.GreaterOrEqual(t, approve(old), 400)
 
@@ -252,7 +252,6 @@ func TestWorkersBounds(t *testing.T) {
 		"start_workers":   {"project": "mainframe", "goal": "More", "workers": []any{reads("C")}},
 		"correct_workers": {"task": task, "text": "Do less"},
 		"end_workers":     {"task": task, "status": "cancelled"},
-		"freeze_project":  {"project": "mainframe", "on": true, "reason": "Mine"},
 		"delegate_task":   {"to": "@bob", "title": "Do", "body": "this"},
 	} {
 		require.True(t, c.refused(a, name, args), name)

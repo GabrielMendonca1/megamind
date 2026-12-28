@@ -30,9 +30,8 @@ item, so sandbox, copy, review, approval, cost and restart are the code of teams
 |---|---|
 | `start_workers` | Starts a task with its first workers, or with `task` adds workers to one, raises its limits or resumes it |
 | `read_workers` | One task as it is now, or the open ones |
-| `correct_workers` | Changes what the task asks for |
+| `correct_workers` | Changes what the task asks for, or with `freeze` holds every protected action of a project and lifts that |
 | `end_workers` | Finishes the task (`done`, `failed`) or stops everything (`cancelled`) |
-| `freeze_project` | Holds every protected action of a project, or lifts that |
 
 A worker has none of them: a worker never starts workers. Starting, correcting and
 ending need the same permission as opening, steering and closing a session.
@@ -80,6 +79,11 @@ and no revision: others hear it, and nobody has to start again.
 Received is not applied. The reviewer gets every correction in its prompt and must
 refuse work that does not follow them.
 
+A second review is narrower than the first. It gets what the last one refused and the
+commit that was refused, and checks that this is right now and what changed since. Only
+that, a correction not followed, or a wrong result, lost data or an open door is a reason
+to refuse again. The rest it names, and accepts.
+
 ## Protected actions
 
 As for teams: the worker asks with `request_approval`, a person approves in the browser,
@@ -97,9 +101,16 @@ deleting a branch takes no work away from later workers.
 ## The conversation
 
 `start_workers` answers at once. The session that started the task is told when the last
-worker ends, when one fails and when a person must decide. If it is closed, the work
-that was given goes on and nothing new starts. Any later session of the person finds
-the task with `read_workers`.
+worker ends, when one fails and when a person must decide. Any later session of the
+person finds the task with `read_workers`.
+
+**If that session is closed**, the work that was given goes on. When its last worker has
+ended and nobody came back for two minutes, Megamind asks the task's computer to open a
+session of the person's Agent, which takes the next step and closes. That happens once for
+each time all workers end, and at most 10 times in a task, so a step that needs the person
+waits for them. It needs the permission to open sessions, and the budget of the task still
+bounds its workers. What that session costs itself is not in the budget, as with the
+terminal. It is not opened when the budget is used up: only the person raises it.
 
 `end_workers` can carry `decisions`. They go to the project's board, and later
 workers of the project get the newest ones in their prompt. Nothing of the conversation

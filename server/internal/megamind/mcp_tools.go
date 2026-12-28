@@ -102,7 +102,6 @@ func init() {
 		"start_workers":    {run: workToolStart, scope: "open"},
 		"correct_workers":  {run: workToolCorrect, scope: "speak"},
 		"end_workers":      {run: workToolEnd, scope: "close"},
-		"freeze_project":   {run: workToolFreeze},
 		"claim_area":       {run: omniToolClaim},
 		"release_area":     {run: omniToolRelease},
 		"post_note":        {run: omniToolNote},

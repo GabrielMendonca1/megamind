@@ -299,7 +299,7 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 	// Every state-changing control or coordination call is audited, for
 	// device credentials as for OAuth clients.
 	switch name {
-	case "start_session", "steer_session", "stop_session", "delegate_task", "claim_area", "release_area", "post_note", "start_workers", "correct_workers", "end_workers", "freeze_project":
+	case "start_session", "steer_session", "stop_session", "delegate_task", "claim_area", "release_area", "post_note", "start_workers", "correct_workers", "end_workers":
 		operator = true
 	case "read_session":
 		operator = omniArgString(args, "view") == "transcript"

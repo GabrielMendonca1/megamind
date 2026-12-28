@@ -186,7 +186,6 @@ func TestMCPToolMatrix(t *testing.T) {
 				"start_workers":    workers,
 				"correct_workers":  {"task": task, "text": "In cents"},
 				"end_workers":      {"task": task, "status": "cancelled"},
-				"freeze_project":   {"project": "mainframe", "on": true, "reason": "Closing"},
 				"list_spaces":      {},
 				"read_space":       {"space": space},
 				"set_space_work":   {"goal": "ship", "tasks": []any{map[string]any{"title": "tests", "state": "working"}}},

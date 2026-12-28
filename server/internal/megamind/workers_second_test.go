@@ -20,9 +20,9 @@ func TestSecondNoOpLiftRetry(t *testing.T) {
 	r := c.begun()["Ship"]
 	lift := reviewFreeze(false)
 	// The first call succeeds, but its response is lost. A new freeze intervenes.
-	require.Equal(t, false, c.call("freeze_project", lift)["frozen"])
-	require.Equal(t, true, c.call("freeze_project", reviewFreeze(true))["frozen"])
-	assert.Equal(t, true, c.call("freeze_project", lift)["frozen"], "a retry must not undo a later freeze")
+	require.Equal(t, false, c.call("correct_workers", lift)["frozen"])
+	require.Equal(t, true, c.call("correct_workers", reviewFreeze(true))["frozen"])
+	assert.Equal(t, true, c.call("correct_workers", lift)["frozen"], "a retry must not undo a later freeze")
 	w := c.request("POST", "/api/omni/teams/runs/"+r.id+"/approvals", c.credential, map[string]any{"title": "Publish", "why": "Ready", "command": "make publish"})
 	assert.Equal(t, 409, w.Code, w.Body.String())
 }

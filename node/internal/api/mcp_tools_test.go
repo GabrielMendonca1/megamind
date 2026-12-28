@@ -42,7 +42,6 @@ func mmCases(local, child, cwd string) map[string]map[string]any {
 		"start_workers":    {"title": "Login", "goal": "Find the cause", "project": "site", "budget_usd": 1.5, "workers": []map[string]any{{"title": "Check logs", "brief": "Find errors", "access": "read", "model": "a/b"}}},
 		"correct_workers":  {"task": "abcdefghijklmno", "text": "Check yesterday only"},
 		"end_workers":      {"task": "abcdefghijklmno", "status": "cancelled"},
-		"freeze_project":   {"project": "site", "on": true, "reason": "during review"},
 		"claim_area":       {"task": "login", "areas": []string{"server/"}, "project": "site"},
 		"release_area":     {"task": "login"},
 		"post_note":        {"kind": "note", "text": "noted"},
@@ -100,7 +99,7 @@ type mmMode struct {
 
 func TestMCPToolMatrix(t *testing.T) {
 	local := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "send_message", "reply_request", "start_session", "steer_session", "stop_session"}
-	all := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "send_message", "reply_request", "delegate_task", "start_session", "steer_session", "stop_session", "claim_area", "release_area", "post_note", "read_workers", "start_workers", "correct_workers", "end_workers", "freeze_project"}
+	all := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "send_message", "reply_request", "delegate_task", "start_session", "steer_session", "stop_session", "claim_area", "release_area", "post_note", "read_workers", "start_workers", "correct_workers", "end_workers"}
 	reads := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "read_workers"}
 	modes := []mmMode{
 		{name: "no company", want: exactly(local)},

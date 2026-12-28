@@ -293,6 +293,20 @@ Check: it does what the task asked, all of it; the proof holds when you run it y
 You see the project and the thread, not the session that did the work, its home folder or what it did elsewhere. Refuse for what you found wrong. What you had no way to check is no reason to refuse: say in your result what it is, so that the reader knows nobody checked it.
 Finish with reply_request, id %s. status done: it holds, and the result says in two or three sentences what you ran and saw. status failed: it does not hold, and the result lists what is wrong and how you know.`
 
+// reviewAgain narrows every review after the first: one that finds something new
+// each time never ends.
+func reviewAgain(task *core.Record) string {
+	text := itemDataString(task, "refused")
+	if text == "" {
+		return ""
+	}
+	since := "what changed since then"
+	if commit := itemDataString(task, "refused_commit"); commit != "" {
+		since = "what changed since commit " + commit + " (git diff)"
+	}
+	return "An earlier report was refused for what is below. Check that each point is right now, or that the report shows it was no fault, and check " + since + ". Refuse only for one of these points, for a fault that change brought, for a part of the task or a correction that is not done, or for a wrong result, lost data or an open door you can show. Name anything else you find in your result, and accept.\n\n" + omniV8Trunc(text, 3000)
+}
+
 // teamPrompt fits what grows with the work (the task, the report and the thread)
 // into room. mm puts the memory before it, from the same command.
 func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left float64, room int) (string, error) {
@@ -345,6 +359,7 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 	if kind == runReview {
 		fmt.Fprintf(&b, reviewRules+"\n\n", run)
 		section("task", about)
+		section("refused_before", reviewAgain(task))
 		section("report", omniV8Trunc(itemDataString(task, "report"), max(room/2, 500)))
 		section("thread", thread()) // what people wrote since is part of the task
 		return b.String(), nil
@@ -670,7 +685,7 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			return teamEnd(tx, task, session, stateDone, teamResult(tx, task, text), now)
 		default:
 			rounds := omniArgInt(itemData(task), "rounds", 0) + 1
-			itemSetData(task, "review", nil, "rounds", rounds, "findings", text)
+			itemSetData(task, "review", nil, "rounds", rounds, "findings", text, "refused", text, "refused_commit", itemDataString(task, "commit"))
 			if err := boardSystem(tx, task, "The reviewer did not accept the report:\n"+text, now); err != nil {
 				return err
 			}

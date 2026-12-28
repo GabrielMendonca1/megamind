@@ -58,7 +58,7 @@ func (c *workCase) reviewCorrect(task string) {
 }
 
 func reviewFreeze(on bool) map[string]any {
-	return map[string]any{"project": "mainframe", "on": on, "reason": "Release window", "request_id": uuid.NewString()}
+	return map[string]any{"project": "mainframe", "freeze": on, "text": "Release window", "request_id": uuid.NewString()}
 }
 
 func TestReviewFreezeReplay(t *testing.T) {
@@ -66,12 +66,12 @@ func TestReviewFreezeReplay(t *testing.T) {
 	task := c.start(changes("Ship"))
 	r := c.begun()["Ship"]
 	freeze, lift := reviewFreeze(true), reviewFreeze(false)
-	c.call("freeze_project", freeze)
-	c.call("freeze_project", freeze)
+	c.call("correct_workers", freeze)
+	c.call("correct_workers", freeze)
 	assert.Equal(t, "1", c.text(`SELECT count(*) FROM items WHERE json_extract(data,'$.note')='freeze'`))
-	c.call("freeze_project", lift)
-	c.call("freeze_project", reviewFreeze(true))
-	c.call("freeze_project", lift) // delayed retry of the first lift
+	c.call("correct_workers", lift)
+	c.call("correct_workers", reviewFreeze(true))
+	c.call("correct_workers", lift) // delayed retry of the first lift
 	assert.NotEmpty(t, c.call("read_workers", map[string]any{"task": task})["project_frozen_by"])
 	w := c.request("POST", "/api/omni/teams/runs/"+r.id+"/approvals", c.credential, map[string]any{"title": "Publish", "why": "Ready", "command": "make publish"})
 	assert.Equal(t, 409, w.Code, "a later freeze must still block new requests")
@@ -91,15 +91,15 @@ func TestReviewFreezeIdentity(t *testing.T) {
 				// With no explicit handle both display names are the email local part.
 				c.reviewSQL(`UPDATE users SET handle='' WHERE email LIKE 'alex@%'`)
 			}
-			a.call("freeze_project", reviewFreeze(true))
+			a.call("correct_workers", reviewFreeze(true))
 			if mode == "second freeze" {
-				require.Equal(t, "forbidden", b.refuses("freeze_project", reviewFreeze(false)))
+				require.Equal(t, "forbidden", b.refuses("correct_workers", reviewFreeze(false)))
 				again := reviewFreeze(true)
 				again["session_id"] = b.chat
 				// A redundant freeze may be refused or succeed; it must not transfer authority.
-				omniJSON(t, b.mcpCall(b.credential, "freeze_project", again), 200)
+				omniJSON(t, b.mcpCall(b.credential, "correct_workers", again), 200)
 			}
-			require.Equal(t, "forbidden", b.refuses("freeze_project", reviewFreeze(false)))
+			require.Equal(t, "forbidden", b.refuses("correct_workers", reviewFreeze(false)))
 		})
 	}
 }
