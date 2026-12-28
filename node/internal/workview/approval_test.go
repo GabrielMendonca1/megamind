@@ -147,7 +147,7 @@ func TestNothingPretends(t *testing.T) {
 		want, _ := approvalLines(t, Approval{Command: "ls", Why: "w", Computer: "c", Project: "p", Commit: "1", Files: "f", Diff: "+d", Title: "t"}, width)
 		for name, a := range map[string]Approval{
 			"command": {Command: "ls" + screen}, "why": {Why: screen}, "computer": {Computer: screen}, "project": {Project: screen},
-			"commit": {Commit: screen}, "files": {Files: screen + "\nA " + screen + "\n x | 1 +" + screen}, "title": {Title: screen},
+			"commit": {Commit: screen}, "reviewer": {Reviewed: screen}, "files": {Files: screen + "\nA " + screen + "\n x | 1 +" + screen}, "title": {Title: screen},
 			"diff": {Diff: screen + strings.ReplaceAll(screen, "\n", "\n+") + "\ndiff --git a/x b/x" + screen + "\n+++ b/" + screen + "\n@@ -1 +7 @@ " + screen},
 		} {
 			if a.Diff == "" {
@@ -157,6 +157,11 @@ func TestNothingPretends(t *testing.T) {
 				a.Files = "f"
 			}
 			got, all := approvalLines(t, a, width)
+			if name == "reviewer" { // the one line of ours that says something else then
+				for i := range got {
+					got[i] = strings.Replace(got[i], "✓ reviewed  by", "✗ reviewed  by nobody", 1)
+				}
+			}
 			if strings.Join(got, "\n") != strings.Join(want, "\n") {
 				t.Errorf("%s at %d cells: the program seems to say\n%s", name, width, strings.Join(got, "\n"))
 			}

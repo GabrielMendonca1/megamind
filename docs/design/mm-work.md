@@ -17,7 +17,7 @@ Signs        ● now  ○ • before  ◆ waits for you  ✓ done  ✗ failed  �
 | people | 8 colors of their own; a dashed thread is 60% of its color | `#A99BFF` `#F58FC0` `#4FD1B5` … | `#5F45C8` `#B02671` `#08705F` … |
 
 The terminal says if its ground is light. No boxes, no filled areas: space and columns separate. Names stand side by
-side when all fit; else (many projects, a small window, every task) a line for each, and the names above as steps.
+side when all fit and few threads cross; else, and in every task, a line for each, with the names above as steps.
 
 Overview, and an approval. There the words of others stand behind a bar (↳: their line goes on), so they can not pass for
 the screen; hidden letters show as [U+202E]. The key to approve will stand in the line "You decide".
@@ -29,14 +29,14 @@ ARCA                                                          ARCA › Push the 
 
 ● 3 people at work on 4 projects                                │ on        Mac of Gabriel, in shop
                                                                 │ commit    1d9e6e2aaaaaaaaaaa
-            Gabriel           Leo                  Daniel       ✓ reviewed  by gpt-6.2-sol
-               │               ┃                      │         │ why       Reviewed and asked for.
-    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮   ┃            ╭──────━━━┤
-    ┃          ┃     ╭┄┄┄┄┄┆┄┄┄┼┄┄┄┄┄┄┄┄┄╮  │         ┆         ◆ You decide, in the browser. Nothing runs before that.
-    ┃          ┃     ┆     ┆   │         ┆  │         ┆
-   ●••       ●●●•••  •     •  ●●•        •  ●•        •       Files
-   •••       ••••••        •  •••        •  ••        •         │ added     CHANGELOG.md
-   ••        •••••            ••            ••
+            Gabriel            Leo                 Daniel       ✓ reviewed  by gpt-6.2-sol
+               │                │                     │         │ why       Reviewed and asked for.
+    ╭──────────┼┄┄┄┄┄┄┄┄┄┄┄╮    │            ╭━━━─────┤
+    │          │     ╭┄┄┄┄┄┆┄┄┄┄┼┄┄┄┄┄┄┄╮    │        ┆         ◆ You decide, in the browser. Nothing runs before that.
+    │          │     ┆     ┆    ┃       ┆    │        ┆
+   ●••       ●●●•••  •     ••  ●●•      ••  ●••       ••      Files
+   •••       ••••••            •••          •••                 │ added     CHANGELOG.md
+   ••        •••••             ••
   agent      megamind     mainframe      shop        site     Changes
 1 working    3 working    2 working    1 working    2 runs      ╭ CHANGELOG.md
                                                                 │ + Every invoice is rounded to cents before the sum.
