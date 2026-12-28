@@ -27,7 +27,7 @@ func omniSmokeOAuthToken(tx core.App, ownerEmail string) (string, error) {
 	if _, f := omniCurrentUser(tx, user.Id); f != nil {
 		return "", fmt.Errorf("user %s is not active", ownerEmail)
 	}
-	client, err := tx.FindFirstRecordByFilter("mm_oauth_clients", "client_id = {:id}", dbx.Params{"id": omniSmokeOAuthClientID})
+	client, err := tx.FindFirstRecordByData("mm_oauth_clients", "client_id", omniSmokeOAuthClientID)
 	if err != nil {
 		client, err = omniOAuthAddClient(tx, omniSmokeOAuthClientID, "Megamind smoke", []string{"http://127.0.0.1/smoke"}, false)
 	}
@@ -52,11 +52,11 @@ func omniSmokeOAuthToken(tx core.App, ownerEmail string) (string, error) {
 
 // omniSmokeOAuthRevoke revokes every device of the smoke client.
 func omniSmokeOAuthRevoke(tx core.App) error {
-	client, err := tx.FindFirstRecordByFilter("mm_oauth_clients", "client_id = {:id}", dbx.Params{"id": omniSmokeOAuthClientID})
+	client, err := tx.FindFirstRecordByData("mm_oauth_clients", "client_id", omniSmokeOAuthClientID)
 	if err != nil {
 		return nil
 	}
 	_, err = tx.DB().NewQuery(`UPDATE mm_devices SET revoked_at = {:now} WHERE oauth_client = {:c} AND (revoked_at IS NULL OR revoked_at = '')`).
-		Bind(dbx.Params{"now": time.Now().UTC().Format("2006-01-02 15:04:05.000Z"), "c": client.Id}).Execute()
+		Bind(dbx.Params{"now": omniDate(time.Now()), "c": client.Id}).Execute()
 	return err
 }

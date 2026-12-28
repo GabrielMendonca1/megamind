@@ -86,8 +86,9 @@ func (s *companyState) begin() (end func(), ok bool) {
 
 // background runs fn in a goroutine while the company is open.
 func background(app core.App, fn func(ctx context.Context)) {
-	if end, ok := stateOf(app).begin(); ok {
-		go func() { defer end(); fn(stateOf(app).ctx) }()
+	s := stateOf(app)
+	if end, ok := s.begin(); ok {
+		go func() { defer end(); fn(s.ctx) }()
 	}
 }
 
@@ -101,10 +102,27 @@ func every(app core.App, id, schedule string, fn func()) {
 	})
 }
 
-func newApp(dir string, settings Settings) core.App {
+// openDB bootstraps and migrates the database without routes or background
+// work. Admin and Smoke can run beside the server.
+func openDB(dir string, settings Settings) (core.App, error) {
 	app := core.NewBaseApp(core.BaseAppConfig{DataDir: dir, DBConnect: connect})
 	app.Store().Set(companyKey, newState(settings))
-	return app
+	err := app.Bootstrap()
+	if err == nil {
+		err = app.RunAllMigrations()
+	}
+	if err != nil {
+		discardApp(app)
+		return nil, err
+	}
+	return app, nil
+}
+
+func discardApp(app core.App) {
+	s := stateOf(app)
+	s.stop()
+	s.work.Wait()
+	_ = app.ResetBootstrapState()
 }
 
 // connect is PocketBase's own, except that a transaction takes the write lock
@@ -117,24 +135,19 @@ func connect(path string) (*dbx.DB, error) {
 
 // Open opens the company stored in dir, creating or migrating its database.
 func Open(dir string, settings Settings) (*Company, error) {
-	app := newApp(dir, settings)
+	app, err := openDB(dir, settings)
+	if err != nil {
+		return nil, err
+	}
 	c := &Company{app: app}
 	if err := c.start(); err != nil {
-		stateOf(app).stop()
-		stateOf(app).work.Wait()
-		_ = app.ResetBootstrapState()
+		discardApp(app)
 		return nil, err
 	}
 	return c, nil
 }
 
 func (c *Company) start() error {
-	if err := c.app.Bootstrap(); err != nil {
-		return err
-	}
-	if err := c.app.RunAllMigrations(); err != nil {
-		return err
-	}
 	// Only the company's own routes: PocketBase's API and admin are not served.
 	r := router.NewRouter(func(w http.ResponseWriter, r *http.Request) (*core.RequestEvent, router.EventCleanupFunc) {
 		e := &core.RequestEvent{App: c.app}

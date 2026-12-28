@@ -26,7 +26,11 @@ func omniOAuthMakePendingRoom(tx core.App, now time.Time) error {
 		OrderBy("last_used_at", "id").Limit(count - omniOAuthPendingLimit + 1).All(&oldest); err != nil {
 		return err
 	}
-	for _, client := range oldest {
+	return deleteOAuthClients(tx, oldest)
+}
+
+func deleteOAuthClients(tx core.App, clients []*core.Record) error {
+	for _, client := range clients {
 		if err := tx.Delete(client); err != nil {
 			return err
 		}
@@ -72,11 +76,6 @@ func omniOAuthCleanup(app core.App) error {
 		if err != nil {
 			return err
 		}
-		for _, client := range stale {
-			if err := tx.Delete(client); err != nil {
-				return err
-			}
-		}
-		return nil
+		return deleteOAuthClients(tx, stale)
 	})
 }
