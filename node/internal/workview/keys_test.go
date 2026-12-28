@@ -1,0 +1,157 @@
+package workview
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func press(v *View, keys ...string) (last Action) {
+	for _, k := range keys {
+		last = v.Key(k)
+		v.Draw(80, 20)
+	}
+	return last
+}
+
+func manyTasks(ids ...int) *Overview {
+	o := &Overview{Company: "Omni", People: []Person{{ID: "l", Name: "Leo"}}, Projects: []Project{{Project: "shop", Runs: 1, Marks: []Mark{{By: "l"}}}, {Project: "site", Runs: 1}}}
+	for _, i := range ids {
+		o.Tasks = append(o.Tasks, Listed{Task: fmt.Sprint("t", i), Title: fmt.Sprint("Work ", i), State: "done", Project: "shop"})
+	}
+	return o
+}
+
+func upTo(n int) (all []int) {
+	for i := range n {
+		all = append(all, i)
+	}
+	return all
+}
+
+func chosen(t *testing.T, v *View, want string) {
+	t.Helper()
+	s := v.Draw(80, 20)
+	at := strings.Index(s, "❯")
+	if at < 0 && want == "" {
+		return
+	}
+	if at < 0 || !strings.Contains(strings.Split(s[at:], "\r\n")[0], want+" ") {
+		t.Errorf("%s is not chosen in\n%s", want, s)
+	}
+}
+
+// A refresh that brings another order, or takes other rows away, leaves the
+// person on the row they chose, also when they come back to it.
+func TestChosenRowSurvives(t *testing.T) {
+	v := &View{All: manyTasks(upTo(40)...)}
+	v.Draw(80, 20)
+	press(v, "down", "down", "down")
+	chosen(t, v, "Work 3")
+	other := upTo(40)
+	slices.Reverse(other)
+	v.All = manyTasks(other...)
+	v.All.Approvals = []Approval{{ID: "p", Title: "Push"}}
+	chosen(t, v, "Work 3")
+	press(v, "enter")
+	v.One = &Task{Task: "t3", Title: "Work 3"}
+	v.All = manyTasks(5, 3, 4)
+	press(v, "esc")
+	chosen(t, v, "Work 3")
+	v.All = manyTasks(5, 4) // it is gone: the one at its place
+	chosen(t, v, "Work 4")
+	v.All = &Overview{}
+	press(v, "down", "up", "enter", "G", "g")
+}
+
+func TestKeysMove(t *testing.T) {
+	v := &View{All: manyTasks(upTo(40)...)}
+	v.Draw(80, 20)
+	press(v, "G")
+	chosen(t, v, "Work 39")
+	press(v, "k", "up")
+	chosen(t, v, "Work 37")
+	press(v, "g")
+	chosen(t, v, "Work 0")
+	press(v, "pagedown", "pagedown")
+	if s := v.Draw(80, 20); !strings.Contains(s, "❯") {
+		t.Errorf("the chosen row did not come along:\n%s", s)
+	}
+	press(v, "pageup", "pageup", "pageup", "end", "home")
+	chosen(t, v, "Work 0")
+	before := v.offset
+	press(v, "wheeldown")
+	if v.offset != before+3 {
+		t.Errorf("the wheel moved %d lines", v.offset-before)
+	}
+	press(v, "wheelup")
+
+	// Below the last worker there is more to read, and the way back is the same.
+	v = &View{at: spot{place: place{kind: "task", task: "t"}}, One: &Task{Task: "t", Title: "T", Version: 1, Goal: strings.Repeat("goal\n", 60), Workers: []Worker{{ID: "a", Title: "First", Version: 1}, {ID: "b", Title: "Second", Version: 1}}}}
+	v.Draw(80, 20)
+	press(v, "down")
+	chosen(t, v, "Second")
+	press(v, slices.Repeat([]string{"j"}, 30)...)
+	if v.offset != 30 {
+		t.Errorf("30 keys down, %d lines", v.offset)
+	}
+	press(v, slices.Repeat([]string{"k"}, 40)...)
+	chosen(t, v, "First")
+	if v.offset != 0 {
+		t.Errorf("not back at the start: %d", v.offset)
+	}
+}
+
+func TestFind(t *testing.T) {
+	v := &View{All: manyTasks(upTo(40)...)}
+	v.All.Approvals = []Approval{{ID: "p", Title: "Push it", Project: "site"}}
+	v.Draw(80, 20)
+	press(v, "/", "W", "o", "r", "k", "space", "3", "x", "\x01", "backspace", "7")
+	s := v.Draw(80, 20)
+	for want, on := range map[string]bool{"Work 37": true, "Work 3 ": false, "Push it": false, "◆ 1 thing waits for you": true, "/ Work 37▏": true, "site": false} {
+		if strings.Contains(s, want) != on {
+			t.Errorf("%q: %v\n%s", want, !on, s)
+		}
+	}
+	if press(v, "enter"); press(v, "enter") != Load || v.Task() != "t37" {
+		t.Error("enter did not open what was found")
+	}
+	press(v, "esc")
+	chosen(t, v, "Work 37")
+	press(v, "esc")
+	chosen(t, v, "Work 37") // in the whole list again
+	if s := v.Draw(80, 20); strings.Contains(s, "/ Work") {
+		t.Errorf("still looking\n%s", s)
+	}
+	press(v, "/", "l", "e", "o")
+	if s := v.Draw(80, 20); !strings.Contains(s, "shop") || strings.Contains(s, "site") {
+		t.Errorf("not the projects of Leo\n%s", s)
+	}
+	press(v, "q", "q")
+	if s := v.Draw(80, 20); !strings.Contains(s, "Nothing here has “leoqq”.") {
+		t.Error(s)
+	}
+	if press(v, "esc", "esc") != Quit {
+		t.Error("esc does not leave")
+	}
+}
+
+func TestHelp(t *testing.T) {
+	v := newView(t)
+	v.Draw(80, 24)
+	press(v, "down", "?")
+	s := v.Draw(60, 20)
+	for _, want := range []string{"Keys", "j k", "wheel", "/ ", "tab", "g   G", "page keys", "waits for you"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("no %q in\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "…") {
+		t.Errorf("cut:\n%s", s)
+	}
+	press(v, "?")
+	if s := v.Draw(100, 40); !strings.Contains(s, "❯ ● Totals") {
+		t.Errorf("not back where it was\n%s", s)
+	}
+}

@@ -2,15 +2,18 @@ package workview
 
 // Overview is GET /person/work.
 type Overview struct {
-	Company  string
-	People   []Person
-	Projects []Project
-	Tasks    []struct {
-		Task, Title, By, Project, State, At string
-		Workers                             int
-		Spent                               float64 `json:"spent_usd"`
-	}
+	Company   string
+	People    []Person
+	Projects  []Project
+	Tasks     []Listed
 	Approvals []Approval
+}
+
+// Listed is a task in the overview.
+type Listed struct {
+	Task, Title, By, Project, State, At string
+	Workers                             int
+	Spent                               float64 `json:"spent_usd"`
 }
 
 type Person struct {
@@ -21,10 +24,13 @@ type Person struct {
 type Project struct {
 	Project                 string
 	Working, Runs, Sessions int
-	Marks                   []struct {
-		By            string
-		Live, Session bool
-	}
+	Marks                   []Mark
+}
+
+// Mark is one run or session of a person in a project.
+type Mark struct {
+	By            string
+	Live, Session bool
 }
 
 type Approval struct {
