@@ -64,7 +64,8 @@ func cleanTurns(turns []TranscriptTurn) []TranscriptTurn {
 // sessionTurnsLocked is the session's transcript with the deliveries the
 // client's snapshot does not already show, in time order. Store lock held.
 func (e *Engine) sessionTurnsLocked(s *localSessionState) []TranscriptTurn {
-	out := append([]TranscriptTurn(nil), s.transcript...)
+	out := make([]TranscriptTurn, 0, len(s.transcript)+len(s.received))
+	out = append(out, s.transcript...)
 	for _, r := range s.received {
 		if slices.ContainsFunc(s.transcript, func(t TranscriptTurn) bool { return sameTurnText(t.Text, r.turn.Text) }) {
 			continue
@@ -89,11 +90,17 @@ func sameTurnText(a, b string) bool {
 }
 
 func lastRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
+	// A comparison only needs the tail, even for a 24,000-character turn.
+	start := len(s)
+	for start > 0 && n > 0 {
+		_, width := utf8.DecodeLastRuneInString(s[:start])
+		start -= width
+		n--
 	}
-	r := []rune(s)
-	return string(r[len(r)-n:])
+	if start > 0 && !utf8.ValidString(s[start:]) {
+		return string([]rune(s[start:]))
+	}
+	return s[start:]
 }
 
 // transcriptLines renders turns as "role: text" lines.

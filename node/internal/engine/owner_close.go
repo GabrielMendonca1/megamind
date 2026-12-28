@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -108,9 +109,8 @@ func (e *Engine) recordClosed(s *localSessionState, reason string) ClosedSession
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	closed := ClosedSession{ID: s.in.ID, Label: s.label, Cwd: s.in.Cwd, Origin: s.originSession(), Reason: reason, ClosedAt: e.opt.Now().UTC(), Resume: resumeArgv(s)}
-	e.sessions.closed = append([]ClosedSession{closed}, e.sessions.closed...)
-	if len(e.sessions.closed) > 32 {
-		e.sessions.closed = e.sessions.closed[:32]
-	}
+	const keep = 32
+	recent := e.sessions.closed
+	e.sessions.closed = slices.Insert(recent[:min(len(recent), keep-1)], 0, closed)
 	return closed
 }

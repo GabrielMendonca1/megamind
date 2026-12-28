@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -58,7 +57,7 @@ func readStoredInbox(path string) (data storedLocalInbox, err error) {
 		return data, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 16<<20 {
-		return data, fmt.Errorf("invalid local inbox file")
+		return data, errors.New("invalid local inbox file")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -69,11 +68,7 @@ func readStoredInbox(path string) (data storedLocalInbox, err error) {
 }
 
 func (e *Engine) deleteLocalInbox(id string) error {
-	err := os.Remove(e.inboxPath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return fsx.Remove(e.inboxPath(id))
 }
 
 // Live processes may resume their inbox after a daemon crash. Files from
@@ -96,7 +91,7 @@ func (e *Engine) gcLocalInboxes() {
 		}
 		if data.PID > 0 && data.PID <= math.MaxInt32 && data.Account == e.st.Active {
 			p, err := e.process(context.Background(), data.PID)
-			if !errors.Is(err, os.ErrProcessDone) && (err != nil || p.birth.IsZero() || data.Birth.IsZero() || p.birth.Equal(data.Birth)) {
+			if !processEnded(data.Birth, p.birth, err) {
 				continue
 			}
 		}
@@ -116,21 +111,19 @@ func (e *Engine) loadLocalInbox(s *localSessionState, lookupErr error) error {
 	}
 	// A different PID is a different process whatever its birth says; an
 	// unknown birth only spares the same PID.
-	if data.Account != s.account || data.PID != s.in.PID || errors.Is(lookupErr, os.ErrProcessDone) || (!s.birth.IsZero() && !data.Birth.IsZero() && !s.birth.Equal(data.Birth)) {
+	if data.Account != s.account || data.PID != s.in.PID || processEnded(data.Birth, s.birth, lookupErr) {
 		return e.deleteLocalInbox(s.in.ID)
 	}
 
 	// Preserve the last known birth if this lookup could not verify it.
-	if data.PID == s.in.PID {
-		s.inboxBirth = data.Birth
-	}
+	s.inboxBirth = data.Birth
 	if !localMessageID.MatchString(data.Key) || data.Acked > data.Issued || data.Issued > data.Next || len(data.Items) > maxLocalPending {
-		return fmt.Errorf("invalid local inbox state")
+		return errors.New("invalid local inbox state")
 	}
 	previous := data.Acked
 	for _, item := range data.Items {
 		if item.Seq <= previous || item.Seq > data.Next || item.Message.Control != nil {
-			return fmt.Errorf("invalid local inbox item")
+			return errors.New("invalid local inbox item")
 		}
 		item.Message.seq, item.Message.workerSeq = item.Seq, item.WorkerSeq
 		if answer := item.Message.Result; answer != nil { // written by an older mm

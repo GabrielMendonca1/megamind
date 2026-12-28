@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,10 +57,7 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 	if !originSessionID.MatchString(in.From) || utf8.RuneCountInString(in.Prompt) > 64000 || utf8.RuneCountInString(in.Title) > 256 {
 		return LocalStarted{}, ErrSessionInput
 	}
-	if in.Harness == "" {
-		in.Harness = "pi"
-	}
-	if in.Harness != "pi" {
+	if in.Harness != "" && in.Harness != "pi" {
 		return LocalStarted{}, ErrLocalStartHarness
 	}
 	wait := localStartDefaultWait
@@ -75,9 +71,6 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 	from, err := e.findSession(ctx, in.From)
 	if err != nil {
 		return LocalStarted{}, err
-	}
-	if !filepath.IsAbs(in.Cwd) {
-		return LocalStarted{}, ErrLocalStartFolder
 	}
 	cwd, err := CanonicalFolder(in.Cwd)
 	if err != nil {
@@ -128,8 +121,7 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 func (e *Engine) awaitLaunched(ctx context.Context, id, cwd string, since time.Time, wait time.Duration) *LocalStartSession {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	tick := time.NewTicker(200 * time.Millisecond)
-	defer tick.Stop()
+	tick := time.Tick(200 * time.Millisecond)
 	for {
 		if s := e.launchedSession(id, cwd, since); s != nil {
 			return s
@@ -137,7 +129,7 @@ func (e *Engine) awaitLaunched(ctx context.Context, id, cwd string, since time.T
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-tick.C:
+		case <-tick:
 		}
 	}
 }
@@ -167,7 +159,7 @@ func (e *Engine) launchedSession(id, cwd string, since time.Time) *LocalStartSes
 type LocalStartError struct{ Code string }
 
 func (e *LocalStartError) Error() string {
-	return fmt.Sprintf("local session_start failed: %s", e.Code)
+	return "local session_start failed: " + e.Code
 }
 
 // localWorktree creates a fresh worktree of the Git repository that holds
@@ -189,8 +181,9 @@ func (e *Engine) localWorktree(ctx context.Context, folder, id string, w Worktre
 	if code != "" {
 		return "", code
 	}
-	if info, err := os.Stat(filepath.Join(wt, rel)); err != nil || !info.IsDir() {
+	path := filepath.Join(wt, rel)
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
 		return wt, "" // an untracked subfolder does not exist in the fresh worktree
 	}
-	return filepath.Join(wt, rel), ""
+	return path, ""
 }

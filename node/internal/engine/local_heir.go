@@ -27,7 +27,6 @@ type endedLocalSession struct {
 	company, project, cwd string
 	at                    time.Time
 	// A personal session stays listed, ended, for a while (personal.go).
-	personal       bool
 	harness, label string
 	opened         time.Time
 	turns          []TranscriptTurn
@@ -47,55 +46,47 @@ func (e *Engine) recordEndedLocked(s *localSessionState) {
 	}
 	ended := endedLocalSession{account: s.account, company: s.company, project: s.project, cwd: s.in.Cwd, at: e.opt.Now()}
 	if s.company == "" {
-		ended.personal, ended.harness, ended.label, ended.opened = true, s.in.Harness, s.label, s.opening
+		ended.harness, ended.label, ended.opened = s.in.Harness, s.label, s.opening
 		ended.turns = e.sessionTurnsLocked(s)
 	}
 	e.sessions.ended[s.in.ID] = ended
 }
 
-// localHeir returns the heir of the ended session id for the sender from,
-// ErrNotYourSession when that session was another account's, or
-// ErrSessionNotFound.
-func (e *Engine) localHeir(id string, from *localSessionState) (*localSessionState, error) {
+// localHeir looks up the ended session and its heir together. If there is no
+// heir, the sender may open one only in the folder checked here.
+func (e *Engine) localHeir(id string, from *localSessionState) (*localSessionState, endedLocalSession, error) {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
 	ended, ok := e.sessions.ended[id]
 	if !ok {
-		return nil, ErrSessionNotFound
+		return nil, ended, ErrSessionNotFound
 	}
 	if ended.account != from.account {
-		return nil, ErrNotYourSession
+		return nil, ended, ErrNotYourSession
 	}
 	var best *localSessionState
-	for _, s := range e.readyLocked() {
+	for _, s := range e.readyLocked() { // sorted by id, the tie breaker
 		if s == from || s.in.ID == id || s.account != ended.account || s.company != ended.company {
 			continue
 		}
-		if ended.project != "" && s.project != ended.project || ended.project == "" && (s.project != "" || s.in.Cwd != ended.cwd) {
+		if s.project != ended.project || ended.project == "" && s.in.Cwd != ended.cwd {
 			continue
 		}
-		if best == nil || inputAfter(s, best) {
+		if best == nil || s.inputTime().After(best.inputTime()) {
 			best = s
 		}
 	}
-	if best == nil {
-		return nil, ErrSessionNotFound
+	if best == nil && ended.cwd == "" {
+		return nil, ended, ErrSessionNotFound
 	}
-	return best, nil
+	return best, ended, nil
 }
 
-func inputAfter(a, b *localSessionState) bool {
-	var at, bt time.Time
-	if a.lastInput != nil {
-		at = *a.lastInput
+func (s *localSessionState) inputTime() time.Time {
+	if s.lastInput == nil {
+		return time.Time{}
 	}
-	if b.lastInput != nil {
-		bt = *b.lastInput
-	}
-	if !at.Equal(bt) {
-		return at.After(bt)
-	}
-	return a.in.ID < b.in.ID
+	return *s.lastInput
 }
 
 // otherOwner reports whether the session id (live, else ended) is bound to
@@ -106,17 +97,8 @@ func (e *Engine) otherOwner(s *localSessionState, id string) bool {
 	if other := e.sessions.all[id]; other != nil {
 		return !sameOwner(s, other)
 	}
-	if ended, ok := e.sessions.ended[id]; ok {
-		return ended.account != s.account
-	}
-	return false
-}
-
-func (e *Engine) endedLocal(id string) (endedLocalSession, bool) {
-	e.sessions.mu.Lock()
-	defer e.sessions.mu.Unlock()
 	ended, ok := e.sessions.ended[id]
-	return ended, ok && ended.cwd != ""
+	return ok && ended.account != s.account
 }
 
 // openForEnded starts a session in the ended session's folder with the
