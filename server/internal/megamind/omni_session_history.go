@@ -1,11 +1,12 @@
 package megamind
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/base64"
 	"errors"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,7 @@ import (
 // their latest reply; closed sessions have no dedicated close timestamp.
 type omniSessionHistoryItem struct {
 	Kind        string            `json:"kind"`
-	At          string            `json:"at"`
+	At          time.Time         `json:"at"`
 	ID          string            `json:"id"`
 	Title       string            `json:"title,omitempty"`
 	Body        string            `json:"body,omitempty"`
@@ -38,10 +39,7 @@ type omniSessionHistoryItem struct {
 // GET /sessions/{session_id}/history. Public presence/requests/handoffs have
 // partner-wide visibility, but chat keeps the caller's own DM membership.
 func omniSessionHistoryRoute(e *core.RequestEvent) error {
-	user, _, f := omniDeviceUser(e)
-	if f != nil {
-		user, f = omniBrowserUser(e)
-	}
+	user, f := omniChatReader(e)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
@@ -120,6 +118,7 @@ func omniSessionHistory(app core.App, user *core.Record, sessionID string, limit
 func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, limit int, before, cursorAt time.Time, cursorKind, cursorID string, attestOwner bool) (map[string]any, *omniFailure) {
 	items := make([]omniSessionHistoryItem, 0)
 	var sessionOwner string
+	handle := pageHandles(app)
 	add := func(kind string, r *core.Record, at time.Time) {
 		if at.IsZero() || (!before.IsZero() && !at.Before(before)) {
 			return
@@ -128,7 +127,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			(kind < cursorKind || (kind == cursorKind && r.Id >= cursorID)))) {
 			return
 		}
-		item := omniSessionHistoryItem{Kind: kind, At: at.UTC().Format(time.RFC3339Nano), ID: r.Id, Body: r.GetString("body")}
+		item := omniSessionHistoryItem{Kind: kind, At: at.UTC(), ID: r.Id, Body: r.GetString("body")}
 		owner := r.GetString("from_person")
 		switch kind {
 		case "closed":
@@ -146,7 +145,7 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 		switch kind {
 		case "report", "steer":
 			session := r.GetString("from_session")
-			item.From = omniFrom("agent", omniHandleOfSession(app, session), itemDataString(r, "from_label"), session)
+			item.From = omniFrom("agent", handle(session), itemDataString(r, "from_label"), session)
 			item.Ref, item.ReplyRef = r.Id, r.GetString("thread")
 			toKind, toValue := itemAddress(r)
 			if toKind == "session" {
@@ -173,11 +172,13 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			}
 		case "reply":
 			item.Body = itemResult(r)
-			owner = omniRequestUpdateOwner(r)
 			authorSession := r.GetString("assignee")
-			if item.Body != "" {
+			if item.Body == "" {
+				owner = omniRequestUpdateOwner(r)
+			} else {
 				// Older results have no author session; don't infer it from the latest handler.
-				owner, authorSession = itemDataString(r, "result_owner_id"), itemDataString(r, "result_session_id")
+				data := itemData(r)
+				owner, authorSession = omniArgString(data, "result_owner_id"), omniArgString(data, "result_session_id")
 			}
 			if own && owner == user.Id {
 				item.From = omniOwnedSessionFrom(app, authorSession, owner)
@@ -261,25 +262,18 @@ func omniSessionHistoryQuery(app core.App, user *core.Record, sessionID string, 
 			add(source.kind, r, r.GetDateTime(source.field).Time())
 		}
 	}
-	// Parse instead of comparing RFC3339 strings: fractional seconds have
-	// variable width. The kind/id order makes equal instants deterministic.
-	sort.Slice(items, func(i, j int) bool {
-		a, _ := time.Parse(time.RFC3339Nano, items[i].At)
-		b, _ := time.Parse(time.RFC3339Nano, items[j].At)
-		if !a.Equal(b) {
-			return a.After(b)
-		}
-		if items[i].Kind != items[j].Kind {
-			return items[i].Kind < items[j].Kind
-		}
-		return items[i].ID > items[j].ID
+	// Sort instants, not RFC3339 strings (variable-width fractions); the
+	// kind/id order makes ties deterministic.
+	slices.SortFunc(items, func(a, b omniSessionHistoryItem) int {
+		return cmp.Or(b.At.Compare(a.At), cmp.Compare(a.Kind, b.Kind), cmp.Compare(b.ID, a.ID))
 	})
 	var nextBefore, nextCursor any
 	if len(items) > limit {
 		items = items[:limit]
 		last := items[len(items)-1]
-		nextBefore = last.At
-		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(last.At + "|" + last.Kind + "|" + last.ID))
+		stamp := last.At.Format(time.RFC3339Nano)
+		nextBefore = stamp
+		nextCursor = base64.RawURLEncoding.EncodeToString([]byte(stamp + "|" + last.Kind + "|" + last.ID))
 	}
 	return map[string]any{"session": session, "items": items, "next_before": nextBefore, "next_cursor": nextCursor}, nil
 }

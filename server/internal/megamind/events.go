@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"strings"
@@ -52,18 +53,19 @@ func eventsChanged(app core.App) <-chan struct{} {
 // eventAudience joins tokens in the stored form (" a b ").
 func eventAudience(tokens []string) string {
 	seen := map[string]bool{}
-	out := []string{}
+	var out strings.Builder
 	for _, t := range tokens {
 		if t == "" || strings.HasSuffix(t, ":") || seen[t] {
 			continue
 		}
 		seen[t] = true
-		out = append(out, t)
+		out.WriteByte(' ')
+		out.WriteString(t)
 	}
-	if len(out) == 0 {
-		return ""
+	if out.Len() != 0 {
+		out.WriteByte(' ')
 	}
-	return " " + strings.Join(out, " ") + " "
+	return out.String()
 }
 
 // eventAppend writes one row. Callers pass the transaction of the change.
@@ -77,10 +79,7 @@ func eventAppend(app core.App, ev itemEvent) {
 	if err != nil {
 		return
 	}
-	kind := ev.Kind
-	if kind == "" {
-		kind = "hint"
-	}
+	kind := cmp.Or(ev.Kind, "hint")
 	_, err = app.DB().NewQuery(`INSERT INTO events(at,kind,item,session,place,audience,data) VALUES({:at},{:kind},{:item},{:session},{:place},{:audience},{:data})`).
 		Bind(dbx.Params{"at": time.Now().UnixMilli(), "kind": kind, "item": ev.Item, "session": ev.Session, "place": ev.Place,
 			"audience": eventAudience(ev.Audience), "data": string(raw)}).Execute()
@@ -115,25 +114,23 @@ func eventsPrune(app core.App) {
 func eventsWait(app core.App, seq int64, deadline time.Time, done <-chan struct{}) bool {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
 	for {
 		changed := eventsChanged(app)
 		if head, _ := eventsHead(app); head > seq {
 			return true
 		}
-		wait := time.Until(deadline)
-		if wait <= 0 {
+		if !time.Now().Before(deadline) {
 			return false
 		}
-		timer := time.NewTimer(wait)
 		select {
 		case <-changed:
 		case <-tick.C:
 		case <-timer.C:
 		case <-done:
-			timer.Stop()
 			return false
 		}
-		timer.Stop()
 	}
 }
 

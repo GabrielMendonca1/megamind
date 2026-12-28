@@ -1,11 +1,11 @@
 package megamind
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +27,7 @@ const (
 	omniChatDirectory   = 200 // users scanned for handle resolution / chat_members
 )
 
-// as "app online", but it executes nothing: it is never a wake target. Old
+// The desktop presence counts as "app online", but it executes nothing: it is never a wake target. Old
 // builds announced themselves as harness "pi" with this exact note, so both
 // shapes are recognised.
 const (
@@ -39,13 +39,8 @@ func omniChatIsDesktop(agent *core.Record) bool {
 	if agent == nil {
 		return false
 	}
-	switch agent.GetString("harness") {
-	case omniChatDesktopHarness:
-		return true
-	case "pi":
-		return agent.GetString("note") == omniChatDesktopNote
-	}
-	return false
+	harness := agent.GetString("harness")
+	return harness == omniChatDesktopHarness || harness == "pi" && agent.GetString("note") == omniChatDesktopNote
 }
 
 // A person handle: lowercase, set by the admin in users.handle; without it the
@@ -93,11 +88,11 @@ func omniChatDerivedHandle(app core.App, user *core.Record) string {
 // has no addressable handle (empty) until the admin sets users.handle.
 func omniChatHandleIndex(app core.App, users []*core.Record) map[string]string {
 	out := map[string]string{}
-	explicit := map[string]struct{}{}
+	explicit := map[string]bool{}
 	derived := map[string][]string{}
 	for _, u := range users {
 		if h := omniChatExplicitHandle(u); h != "" {
-			explicit[h] = struct{}{}
+			explicit[h] = true
 			out[u.Id] = h
 			continue
 		}
@@ -106,13 +101,9 @@ func omniChatHandleIndex(app core.App, users []*core.Record) map[string]string {
 		}
 	}
 	for handle, ids := range derived {
-		if len(ids) != 1 {
-			continue // two people with the same local-part: neither is addressable
+		if len(ids) == 1 && !explicit[handle] {
+			out[ids[0]] = handle
 		}
-		if _, taken := explicit[handle]; taken {
-			continue
-		}
-		out[ids[0]] = handle
 	}
 	return out
 }
@@ -150,14 +141,10 @@ func omniChatDirectoryUsers(app core.App) []*core.Record {
 	if err != nil {
 		return nil
 	}
-	out := make([]*core.Record, 0, len(users))
-	for _, u := range users {
-		switch u.GetString("role") {
-		case "admin", "user", "readonly":
-			out = append(out, u)
-		}
-	}
-	return out
+	return slices.DeleteFunc(users, func(u *core.Record) bool {
+		role := u.GetString("role")
+		return role != "admin" && role != "user" && role != "readonly"
+	})
 }
 
 // omniChatUserByHandle resolves a handle to its PB user. An explicit
@@ -174,80 +161,42 @@ func omniChatUserByHandle(app core.App, input string) (*core.Record, *omniFailur
 		}
 		return nil, omniLookupMiss(app, "handle", input)
 	}
-	matches := []*core.Record{}
+	var match *core.Record
 	for _, u := range omniChatDirectoryUsers(app) {
 		if omniChatExplicitHandle(u) == "" && omniChatDerivedHandle(app, u) == handle {
-			matches = append(matches, u)
+			if match != nil {
+				return nil, omniFail("conflict")
+			}
+			match = u
 		}
 	}
-	if len(matches) > 1 {
-		// Ambiguous until the admin sets users.handle on one of them.
-		return nil, omniFail("conflict")
-	}
-	if len(matches) == 1 {
-		return matches[0], nil
+	if match != nil {
+		return match, nil
 	}
 	return nil, omniLookupMiss(app, "handle", input)
 }
 
-// omniChatPair sorts the two PB ids of a DM, so both sides compute the same
-// channel id and the same member_a/member_b pair.
-func omniChatPair(a, b string) (string, string) {
-	if a > b {
-		return b, a
-	}
-	return a, b
-}
-
+// Sort the pair so both sides compute the same DM channel.
 func omniChatDM(a, b string) string {
-	a, b = omniChatPair(a, b)
-	return "dm:" + a + ":" + b
+	return "dm:" + min(a, b) + ":" + max(a, b)
 }
 
-// omniChatMention is one @token of the body: a person (@enzo) or the agent of
-// a person (@enzo-pi, @enzo-agente).
-type omniChatMention struct {
-	handle string
-	agent  bool
-}
-
-// omniChatMentions parses the body once: the stored mentions list and the wake
-// targets come from the same pass.
-func omniChatParseMentions(body string) []omniChatMention {
-	out := []omniChatMention{}
-	seen := map[string]struct{}{}
+// The stored mentions and the wake targets both name people in order of
+// appearance: @enzo, @enzo-pi and @enzo-agente all reach the same person.
+func omniChatParseMentions(body string) []string {
+	out := []string{}
+	seen := map[string]bool{}
 	for _, m := range omniChatMentionPattern.FindAllStringSubmatch(body, -1) {
 		token := strings.TrimRight(m[2], "-")
-		agent := false
 		for _, suffix := range []string{"-pi", "-agente"} {
-			if base := strings.TrimSuffix(token, suffix); base != token && omniChatHandlePattern.MatchString(base) {
-				token, agent = base, true
+			if base, ok := strings.CutSuffix(token, suffix); ok && omniChatHandlePattern.MatchString(base) {
+				token = base
 				break
 			}
 		}
-		if !omniChatHandlePattern.MatchString(token) {
-			continue
-		}
-		key := token
-		if agent {
-			key += "-pi"
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, omniChatMention{handle: token, agent: agent})
-	}
-	return out
-}
-
-// omniChatHandles is what the mentions column stores: the handles named in the
-// body, without the agent suffix, in order of appearance.
-func omniChatHandles(mentions []omniChatMention) []string {
-	out := []string{}
-	for _, m := range mentions {
-		if !slices.Contains(out, m.handle) {
-			out = append(out, m.handle)
+		if !seen[token] && omniChatHandlePattern.MatchString(token) {
+			seen[token] = true
+			out = append(out, token)
 		}
 	}
 	return out
@@ -276,11 +225,8 @@ func omniChatTarget(app core.App, self *core.Record, to, input string, allowSelf
 	var partner *core.Record
 	switch {
 	case omniActorAddress.MatchString(to):
-		user, err := app.FindRecordById("users", strings.TrimPrefix(to, "actor:pb:"))
-		if err != nil {
-			return "", nil, omniLookupMiss(app, "actor", input)
-		}
-		if _, f := omniCurrentUser(app, user.Id); f != nil {
+		user, f := omniCurrentUser(app, strings.TrimPrefix(to, "actor:pb:"))
+		if f != nil {
 			return "", nil, omniLookupMiss(app, "actor", input)
 		}
 		partner = user
@@ -319,30 +265,38 @@ func omniChatPostRoute(e *core.RequestEvent) error {
 	if role := user.GetString("role"); role != "admin" && role != "user" {
 		return omniError(e, "forbidden")
 	}
+	var input struct {
+		Channel   string `json:"channel"`
+		Body      string `json:"body"`
+		ReplyTo   string `json:"reply_to,omitempty"`
+		ToSession string `json:"to_session,omitempty"`
+	}
+	var attachments []*omniChatAttachment
 	if multipart {
 		// Count attempts as well as saved posts: invalid uploads must not get
 		// an unlimited number of body parses or bypass the quota in parallel.
-		bucket := e.App.Store().GetOrSet("omni.chat.upload_rate", func() any { return &omniRateBucket{} }).(*omniRateBucket)
-		if !bucket.rate(e, []string{user.Id}, []int{omniChatPostsPerMin}) {
+		if !omniUploadAllowed(e, "omni.chat.upload_rate", user.Id) {
 			return omniError(e, "rate_limited")
 		}
 		if f := omniChatCheckRate(e.App, user.Id); f != nil {
 			return omniWriteError(e, f)
 		}
-	}
-	channel, body, replyTo, toSession, attachments, f := omniChatPostInput(e)
-	// The spilled temp files of a multipart post are read while the record is
-	// saved, so they are only dropped once the post is answered.
-	defer func() {
-		if e.Request.MultipartForm != nil {
-			_ = e.Request.MultipartForm.RemoveAll()
+		defer omniRemoveUploads(e)
+		if err := e.Request.ParseMultipartForm(omniChatUploadMemory); err != nil {
+			return omniError(e, "invalid_request")
 		}
-	}()
-	if f != nil {
-		return omniWriteError(e, f)
+		attachments, f = omniChatUploads(e.Request.MultipartForm.File["attachments"])
+		if f != nil {
+			return omniWriteError(e, f)
+		}
+		input.Channel = e.Request.FormValue("channel")
+		input.Body = e.Request.FormValue("body")
+		input.ReplyTo = e.Request.FormValue("reply_to")
+		input.ToSession = e.Request.FormValue("to_session")
+	} else if omniDecode(e, &input) != nil {
+		return omniError(e, "invalid_request")
 	}
 	author, requestID := omniChatAuthor{user: user, kind: "human"}, ""
-	guard := func(tx core.App) *omniFailure { return checkBrowserWrite(e, tx, user) }
 	if device != nil {
 		agent, f := omniSession(omniScope{app: e.App, user: user, device: device}, e.Request.FormValue("session_id"))
 		if f != nil {
@@ -351,43 +305,15 @@ func omniChatPostRoute(e *core.RequestEvent) error {
 		author = omniChatAuthor{user: user, device: device, kind: "agent", session: agent.GetString("session_id"),
 			label: agent.GetString("label"), project: agent.GetString("project")}
 		requestID = e.Request.FormValue("request_id")
-		guard = func(core.App) *omniFailure { return nil } // omniChatPostTx checks the computer
-	} else if channel != Tenant(e.App) && !omniChatHandlePattern.MatchString(channel) {
+	} else if input.Channel != Tenant(e.App) && !omniChatHandlePattern.MatchString(input.Channel) {
 		return omniError(e, "invalid_request")
 	}
 	// An attachment is content of its own: only then may the body be empty.
-	if (len(body) < 1 && len(attachments) == 0) || len(body) > omniMessageBodyLimit || !omniNoNUL(body) ||
-		(requestID != "" && !omniUUID.MatchString(requestID)) || (replyTo != "" && !omniRecordID.MatchString(replyTo)) {
+	if (input.Body == "" && len(attachments) == 0) || len(input.Body) > omniMessageBodyLimit || !omniNoNUL(input.Body) ||
+		(requestID != "" && !omniUUID.MatchString(requestID)) || (input.ReplyTo != "" && !omniRecordID.MatchString(input.ReplyTo)) {
 		return omniError(e, "invalid_request")
 	}
-	payload, f := omniChatPostFiles(e.App, author, channel, channel, body, requestID, replyTo, toSession, attachments, guard)
-	if f != nil {
-		return omniWriteError(e, f)
-	}
-	return e.JSON(http.StatusOK, payload)
-}
-
-func omniChatPostInput(e *core.RequestEvent) (string, string, string, string, []*omniChatAttachment, *omniFailure) {
-	if omniChatIsMultipart(e) {
-		if err := e.Request.ParseMultipartForm(omniChatUploadMemory); err != nil {
-			return "", "", "", "", nil, omniFail("invalid_request")
-		}
-		attachments, f := omniChatUploads(e.Request.MultipartForm.File["attachments"])
-		if f != nil {
-			return "", "", "", "", nil, f
-		}
-		return e.Request.FormValue("channel"), e.Request.FormValue("body"), e.Request.FormValue("reply_to"), e.Request.FormValue("to_session"), attachments, nil
-	}
-	var input struct {
-		Channel   string `json:"channel"`
-		Body      string `json:"body"`
-		ReplyTo   string `json:"reply_to,omitempty"`
-		ToSession string `json:"to_session,omitempty"`
-	}
-	if omniDecode(e, &input) != nil {
-		return "", "", "", "", nil, omniFail("invalid_request")
-	}
-	return input.Channel, input.Body, input.ReplyTo, input.ToSession, nil, nil
+	return personAnswer(e)(omniChatPostFiles(e, author, input.Channel, input.Channel, input.Body, requestID, input.ReplyTo, input.ToSession, attachments))
 }
 
 // GET /api/omni/chat/channels — PB users only. Messages are listed and streamed
@@ -441,10 +367,11 @@ func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]m
 			return "", nil
 		}
 		at := omniStamp(r.GetDateTime("created").Time())
-		return at, map[string]any{"id": r.Id, "author_kind": itemDataString(r, "author_kind"),
-			"author_name": itemDataString(r, "author_name"), "author_label": itemDataString(r, "author_label"),
+		data := itemData(r)
+		return at, map[string]any{"id": r.Id, "author_kind": omniArgString(data, "author_kind"),
+			"author_name": omniArgString(data, "author_name"), "author_label": omniArgString(data, "author_label"),
 			"author_session": r.GetString("from_session"), "body": omniTruncateRunes(r.GetString("body"), 200),
-			"body_placeholder": omniChatBodyIsPlaceholder(r), "created_at": at}
+			"body_placeholder": omniChatStoredAttachments(r).placeholder(r), "created_at": at}
 	}
 	groupAt, groupLast := last(Tenant(app))
 	items := []map[string]any{{"channel": Tenant(app), "kind": "group", "handle": "", "name": Name(app),
@@ -457,10 +384,7 @@ func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]m
 		if partner.Id == user.Id && at == "" {
 			continue
 		}
-		name := omniOwnerName(partner)
-		if name == "" {
-			name = handles[partner.Id]
-		}
+		name := cmp.Or(omniOwnerName(partner), handles[partner.Id])
 		// handle "" when the person has none: the DM channel still exists (the
 		// browser addresses it by channel id), it just cannot be addressed by
 		// handle from an agent.
@@ -472,15 +396,11 @@ func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]m
 		dms = append(dms, map[string]any{"channel": channel, "kind": "space", "name": name, "handle": "", "last_message_at": at, "last_message": msg})
 	}
 	// Most recent conversation first; the ones never used keep a stable order.
-	sort.SliceStable(dms, func(i, j int) bool {
-		left, right := dms[i]["last_message_at"].(string), dms[j]["last_message_at"].(string)
-		if left != right {
-			return left > right
-		}
-		if dms[i]["handle"] == dms[j]["handle"] {
-			return dms[i]["channel"].(string) < dms[j]["channel"].(string)
-		}
-		return dms[i]["handle"].(string) < dms[j]["handle"].(string)
+	slices.SortStableFunc(dms, func(a, b map[string]any) int {
+		return cmp.Or(
+			cmp.Compare(b["last_message_at"].(string), a["last_message_at"].(string)),
+			cmp.Compare(a["handle"].(string), b["handle"].(string)),
+			cmp.Compare(a["channel"].(string), b["channel"].(string)))
 	})
 	return append(items, dms...), nil
 }
@@ -490,10 +410,7 @@ func chatChannels(app core.App, user *core.Record, extra map[string]string) ([]m
 // An id cursor must itself be visible and mention this user. The id tie-break
 // prevents lost messages when several posts have the same creation time.
 func omniChatMentionsRoute(e *core.RequestEvent) error {
-	user, _, f := omniDeviceUser(e)
-	if f != nil {
-		user, f = omniBrowserUser(e)
-	}
+	user, f := omniChatReader(e)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
@@ -525,30 +442,9 @@ func omniChatMentionsRoute(e *core.RequestEvent) error {
 		"person": `"` + handle + `"`, "agent": `"` + handle + `-pi"`}
 	// Messages of another user's private room are not in the feed.
 	filter += omniHiddenRoomsFilter(e.App, user.Id, params)
-	// Newest first by (created, rowid): same-millisecond rows keep their
-	// insertion order, the ID cursor's rowid is resolved in the query.
-	var page dbx.Expression
-	if since != "" {
-		if omniRecordID.MatchString(since) {
-			lookup := dbx.Params{"id": since}
-			for key, value := range params {
-				lookup[key] = value
-			}
-			cursor, err := e.App.FindFirstRecordByFilter(omniItems, "("+filter+") && id = {:id}", lookup)
-			if err != nil {
-				return omniError(e, "not_found")
-			}
-			page = dbx.NewExp("([[items.created]] < {:at} OR ([[items.created]] = {:at} AND "+
-				"items.rowid < (SELECT rowid FROM {{items}} WHERE id = {:id})))",
-				dbx.Params{"at": cursor.GetString("created"), "id": cursor.Id})
-		} else {
-			at, _ := time.Parse(time.RFC3339, since)
-			page = dbx.NewExp("[[items.created]] < {:at}", dbx.Params{"at": omniDate(at)})
-		}
-	}
-	records, err := omniFindPage(e.App, filter, page, true, limit+1, params)
-	if err != nil {
-		return omniError(e, "upstream_unavailable")
+	records, f := omniFindPage(e.App, filter, params, nil, since, limit+1, true)
+	if f != nil {
+		return omniWriteError(e, f)
 	}
 	if len(records) > limit {
 		next = records[limit-1].Id
