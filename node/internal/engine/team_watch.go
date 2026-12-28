@@ -186,7 +186,11 @@ func teamRunRefused(err error) bool {
 
 // settleTeamRun closes the session, then measures what it leaves.
 func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
-	if e.stopTeamRun(ctx, host, r) != nil {
+	if err := e.stopTeamRun(ctx, host, r); err != nil {
+		if !r.watch.stuck {
+			r.watch.stuck = true
+			e.logf("mm: team @%s: its session does not end, mm goes on trying: %v", r.Team, err)
+		}
 		return
 	}
 	e.teamGone(ctx, r.Session)
@@ -293,6 +297,9 @@ func (e *Engine) sendTeamRun(ctx context.Context, r *teamRun) {
 		}
 		e.dropTeamRun(r)
 	default:
+		if r.watch.tries == 0 {
+			e.logf("mm: team @%s: its end is not at the server yet, mm goes on trying: %v", r.Team, err)
+		}
 		r.watch.retry = e.opt.Now().Add(min(2*time.Second<<min(r.watch.tries, 5), time.Minute))
 		r.watch.tries++
 	}

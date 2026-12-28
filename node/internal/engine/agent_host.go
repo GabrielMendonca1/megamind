@@ -308,7 +308,7 @@ func runAgentHost(input io.Reader, publish func(string, []byte) error) error {
 		}
 		stopMu.Lock()
 		defer stopMu.Unlock()
-		if stopped || reaped || !host.Agent.ownsProcess(ctx, want, lookupProcess) || ctx.Err() != nil {
+		if stopped || reaped || !host.Agent.hosts(ctx, want, lookupProcess) || ctx.Err() != nil {
 			return false
 		}
 		if err := stopAgentTree(ctx, cmd.Process, want.PID); err != nil {

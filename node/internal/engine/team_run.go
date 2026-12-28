@@ -144,6 +144,7 @@ type teamWatch struct {
 	told  time.Time
 	tries int
 	retry time.Time
+	stuck bool // its session does not end, and the log has it
 }
 
 type teamStore struct {
