@@ -6,7 +6,7 @@ so nothing changes for a repository that sets none.
 
 | Variable | Job | Hosted fallback |
 |---|---|---|
-| `CI_RUNNER_SERVER` | `CI / check` (server tests, the one-server acceptance and mm 0.5.0 upgrade tests, contract tests, shell checks) | `ubuntu-24.04` |
+| `CI_RUNNER_SERVER` | `CI` server lanes (`server`, `race`, `acceptance`, `upgrade`, `contract`, `scripts`); forks, module tests and the `check` aggregate always use GitHub-hosted runners | `ubuntu-24.04` |
 | `MM_RUNNER_MACOS` | `mm desktop smoke / mm (macos)` | `macos-latest` |
 | `MM_RUNNER_WINDOWS` | `mm desktop smoke / mm (windows-powershell)` and `mm (windows-pwsh)` | `windows-latest` |
 
@@ -20,8 +20,9 @@ gh variable delete MM_RUNNER_MACOS -R GabrielMendonca1/megamind   # back to host
 
 ## What a self-hosted runner needs
 
-- `CI / check`: bash, git, jq, ssh-keygen, shellcheck and a C toolchain. Go and
-  bun are installed by the workflow. It runs on macOS or Linux.
+- `CI` server lanes: bash, git, jq, ssh-keygen, shellcheck, Python 3, OpenSSL
+  and a C toolchain. Go and Bun are installed where needed. Each lane can run
+  on macOS or Linux. A single runner processes jobs serially; see [CI speed](ci-speed.md).
 - `mm desktop smoke`: git, bash (Git Bash on Windows), openssl and PowerShell 7
   (`pwsh`); the `windows-powershell` job also uses Windows PowerShell 5.1.
 
