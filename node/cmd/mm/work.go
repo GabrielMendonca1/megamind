@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,9 +12,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"megamind/node/internal/api"
 	"megamind/node/internal/engine"
@@ -96,9 +98,11 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	view.Look.Colors = screen && os.Getenv("NO_COLOR") == ""
 	if screen && !*asJSON {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop() // from here on, whatever ends it gives the terminal back
 		if restore, err := termRaw(); err == nil {
 			defer restore()
-			return workScreen(view, task, terminal, get)
+			return workScreen(ctx, view, task, terminal, get)
 		}
 	}
 	raw, err := get(context.Background(), view.Companies[view.Company], task)
@@ -117,18 +121,36 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 }
 
 func workTake(v *workview.View, task string, raw []byte) error {
-	if task == "" {
-		return json.Unmarshal(raw, &v.All)
+	all, one := new(workview.Overview), new(workview.Task) // new ones: what an answer leaves out is not what was there before
+	if task != "" {
+		err := json.Unmarshal(raw, one)
+		if err == nil {
+			v.One = one
+		}
+		return err
 	}
-	v.One = nil
-	return json.Unmarshal(raw, &v.One)
+	err := json.Unmarshal(raw, all)
+	if err == nil {
+		v.All = all
+	}
+	return err
 }
 
-func workScreen(v *workview.View, task string, out *os.File, get func(context.Context, string, string) (json.RawMessage, error)) error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
-	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[2J\x1b]11;?\a") // no line goes on in the next one; the last asks for the color of the ground
-	defer fmt.Fprint(out, "\x1b[?7h\x1b[?25h\x1b[?1049l")
+func workScreen(ctx context.Context, v *workview.View, task string, out *os.File, get func(context.Context, string, string) (json.RawMessage, error)) error {
+	// A screen of its own, no cursor, no line that goes on in the next one, the wheel, and the color of the ground, please.
+	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J\x1b]11;?\a")
+	defer fmt.Fprint(out, "\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l")
+	broken := make(chan any, 1)
+	aside := func(do func()) { // a panic there ends the program here, where the terminal is given back
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					broken <- fmt.Sprintf("%v\n%s", r, debug.Stack())
+				}
+			}()
+			do()
+		}()
+	}
 
 	type answer struct {
 		company, task string
@@ -136,7 +158,7 @@ func workScreen(v *workview.View, task string, out *os.File, get func(context.Co
 		err           error
 	}
 	answers, keys := make(chan answer, 1), make(chan string)
-	go readKeys(os.Stdin, keys)
+	aside(func() { readKeys(os.Stdin, keys) })
 	view, cancel := v, context.CancelFunc(func() {})
 	defer func() { cancel() }()
 	load := func() { // the last question is the one that counts
@@ -144,13 +166,13 @@ func workScreen(v *workview.View, task string, out *os.File, get func(context.Co
 		var one context.Context
 		one, cancel = context.WithTimeout(ctx, 15*time.Second)
 		slug, id := view.Companies[view.Company], view.Task()
-		go func() {
+		aside(func() {
 			raw, err := get(one, slug, id)
 			select {
 			case answers <- answer{slug, id, raw, err}:
 			case <-ctx.Done():
 			}
-		}()
+		})
 	}
 	last, wide := []string{}, 0
 	draw := func() { // only the lines that changed
@@ -185,6 +207,8 @@ func workScreen(v *workview.View, task string, out *os.File, get func(context.Co
 		select {
 		case <-ctx.Done():
 			return nil
+		case r := <-broken:
+			panic(r)
 		case <-tick.C:
 			load()
 		case <-beat.C:
@@ -221,39 +245,43 @@ func workScreen(v *workview.View, task string, out *os.File, get func(context.Co
 	}
 }
 
-var keyNames = map[string]string{"\x1b": "esc", "\r": "enter", "\n": "enter", " ": "space", "\t": "tab", "\x03": "q", "\x7f": "left",
-	"\x1b[A": "up", "\x1b[B": "down", "\x1b[C": "right", "\x1b[D": "left", "\x1bOA": "up", "\x1bOB": "down", "\x1bOC": "right", "\x1bOD": "left", "\x1b[5~": "pageup", "\x1b[6~": "pagedown"}
+var keyNames = map[string]string{"\x1b": "esc", "\r": "enter", "\n": "enter", " ": "space", "\t": "tab", "\x03": "quit", "\x7f": "backspace", "\b": "backspace",
+	"[A": "up", "[B": "down", "[C": "right", "[D": "left", "[5~": "pageup", "[6~": "pagedown", "[H": "home", "[F": "end", "[1~": "home", "[4~": "end"}
 
-// readKeys names what the terminal sends. A sequence comes in one read; several
-// keys may come in one too.
+var sequence = regexp.MustCompile(`^\x1b(?:\[M...|\[[0-?]*[ -/]*[@-~]|O.|\][^\a\x1b]*(?:\a|\x1b\\))`)
+
+// readKeys names what the terminal sends. One read may bring several keys, and
+// the last one may be cut: its rest comes with the next read.
 func readKeys(in io.Reader, keys chan<- string) {
 	defer close(keys)
-	buf := make([]byte, 256)
+	buf, kept := make([]byte, 1024), 0
 	for {
-		n, err := in.Read(buf)
-		for b := buf[:n]; len(b) > 0; {
-			size := 1
-			if len(b) > 2 && (b[1] == '[' || b[1] == 'O' || b[1] == ']') && b[0] == 0x1b {
-				size = 3
-				if b[1] != 'O' { // until its last byte
-					ends := func(r rune) bool { return b[1] == '[' && r >= '@' && r <= '~' || b[1] == ']' && r < ' ' }
-					size = len(b)
-					if i := bytes.IndexFunc(b[2:], ends); i >= 0 {
-						size = i + 3
-					}
-				}
-				if ground := string(b[:size]); strings.HasPrefix(ground, "\x1b]11;rgb:") && len(ground) > 16 {
-					keys <- map[bool]string{true: "light", false: "dark"}[ground[10] >= '8']
-				}
+		n, err := in.Read(buf[kept:])
+		b := buf[:kept+n]
+		for len(b) > 0 {
+			key, name := string(sequence.Find(b)), ""
+			if key == "" && b[0] == 0x1b && (len(b) > 1 && strings.IndexByte("[O]", b[1]) >= 0 || kept+n == len(buf)) && len(b) < len(buf)/2 && err == nil {
+				break // cut
 			}
-			if name := keyNames[string(b[:size])]; name != "" {
+			if key == "" {
+				r, size := utf8.DecodeRune(b)
+				if key, name = string(b[:size]), keyNames[string(b[:size])]; name == "" && r != utf8.RuneError {
+					name = key
+				}
+			} else if ground, ok := strings.CutPrefix(key, "\x1b]11;rgb:"); ok {
+				name = map[bool]string{true: "light", false: "dark"}[len(ground) > 5 && ground[5] >= '8'] // its green says most
+			} else if strings.HasPrefix(key, "\x1b[<64;") {
+				name = "wheelup"
+			} else if strings.HasPrefix(key, "\x1b[<65;") {
+				name = "wheeldown"
+			} else {
+				name = keyNames[strings.Replace(key[1:], "O", "[", 1)]
+			}
+			if b = b[len(key):]; name != "" {
 				keys <- name
-			} else if size == 1 {
-				keys <- string(b[:1])
 			}
-			b = b[size:]
 		}
-		if err != nil {
+		if kept = copy(buf, b); err != nil {
 			return
 		}
 	}

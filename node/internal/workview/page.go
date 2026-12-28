@@ -11,6 +11,7 @@ type page struct {
 	width, pick, chosen int
 	lines               []line
 	rows                []place
+	at                  []int // the line of each row
 	moves               bool
 	parts               []part // the files of a diff
 	dense               bool   // one of several columns: the dots look the same in all
@@ -93,7 +94,7 @@ func (p *page) list(entries []entry) {
 		}
 		l, title := slices.Clone(e.lead), say(ink, "%s", cut(e.name, name))
 		if mark := "  "; e.to != (place{}) {
-			if p.rows = append(p.rows, e.to); len(p.rows)-1 == p.pick {
+			if p.rows, p.at = append(p.rows, e.to), append(p.at, len(p.lines)); len(p.rows)-1 == p.pick {
 				p.chosen, mark, title.bold = len(p.lines), "❯ ", true
 			}
 			l = append(l, strong(say(ink, "%s", mark)))

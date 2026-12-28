@@ -116,7 +116,7 @@ func TestFiles(t *testing.T) {
 func approvalLines(t *testing.T, a Approval, width int) (ours []string, all string) {
 	t.Helper()
 	a.ID = "p"
-	v := &View{All: &Overview{Company: "Omni", Approvals: []Approval{a}}, at: place{kind: "approval", approval: "p"}}
+	v := &View{All: &Overview{Company: "Omni", Approvals: []Approval{a}}, at: spot{place: place{kind: "approval", approval: "p"}}}
 	p := &page{width: width}
 	v.approval(p)
 	all = text(p.lines)
@@ -182,7 +182,7 @@ func TestApprovalSays(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, all)
 		}
 	}
-	v := &View{All: &Overview{}, at: place{kind: "approval", approval: "gone"}}
+	v := &View{All: &Overview{}, at: spot{place: place{kind: "approval", approval: "gone"}}}
 	if s := v.Print(80); !strings.Contains(s, "decided or closed") {
 		t.Error(s)
 	}
@@ -208,7 +208,7 @@ func TestDiffOfOthers(t *testing.T) {
 
 // Far down in a long file, the first line says which file it is.
 func TestNameOfTheFileStays(t *testing.T) {
-	v := &View{All: &Overview{Approvals: []Approval{{ID: "p", Title: "Merge", Command: "ls", Diff: "+++ b/long/way/to/a.go\n" + strings.Repeat("+a\n", 90) + "diff --git a/b.go b/b.go\n@@ -1 +1 @@\n+b"}}}, at: place{kind: "approval", approval: "p"}}
+	v := &View{All: &Overview{Approvals: []Approval{{ID: "p", Title: "Merge", Command: "ls", Diff: "+++ b/long/way/to/a.go\n" + strings.Repeat("+a\n", 90) + "diff --git a/b.go b/b.go\n@@ -1 +1 @@\n+b"}}}, at: spot{place: place{kind: "approval", approval: "p"}}}
 	top := func() string { return strings.Split(v.Draw(60, 20), "\r\n")[0] }
 	if s := top(); strings.Contains(s, "a.go") {
 		t.Error(s)

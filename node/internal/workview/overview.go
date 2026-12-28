@@ -9,20 +9,32 @@ import (
 func (v *View) overview(p *page) {
 	list := []entry{}
 	for _, a := range v.All.Approvals {
+		if !v.finds(a.Title, a.Project) {
+			continue
+		}
 		list = append(list, entry{to: place{kind: "approval", approval: a.ID}, name: clean(a.Title), facts: []piece{say(soft, "%s", clean(a.Project)), say(soft, "%s", clean(a.Computer))}})
 	}
 	if len(list) > 0 {
-		p.add(v.waits())
+		if v.filter == "" {
+			p.add(v.waits())
+		} else { // how many there are in all is above
+			p.add(strong(say(you, "◆ For you")))
+		}
 		p.list(list)
-		p.add()
 	}
 	v.people(p)
-	p.heading("Tasks")
-	if len(v.All.Tasks) == 0 {
+	if list = nil; v.filter == "" || slices.ContainsFunc(v.All.Tasks, v.findsTask) {
+		p.heading("Tasks")
+	} else if len(p.lines) == 0 {
+		p.prose(ink, "Nothing here has “"+v.filter+"”.")
+	}
+	if len(v.All.Tasks) == 0 && v.filter == "" {
 		p.prose(soft, "None in the last 7 days. Hand work to your Agent and it shows here.")
 	}
-	list = nil
 	for _, t := range v.All.Tasks {
+		if !v.findsTask(t) {
+			continue
+		}
 		mark := stateMark(t.State)
 		e := entry{to: place{kind: "task", task: t.Task}, sign: mark, name: clean(t.Title)}
 		for _, f := range []string{t.State, t.Project, t.At, t.By, dollars(t.Spent), plural(t.Workers, "worker")} {
@@ -37,6 +49,13 @@ func (v *View) overview(p *page) {
 	p.list(list)
 }
 
+// finds says if what the person looks for is in one of the texts.
+func (v *View) finds(texts ...string) bool {
+	return strings.Contains(strings.ToLower(strings.Join(texts, "\n")), strings.ToLower(strings.TrimSpace(v.filter)))
+}
+
+func (v *View) findsTask(t Listed) bool { return v.finds(t.Title, t.Project, t.By, t.State) }
+
 // waits says how much the person has to decide.
 func (v *View) waits() piece {
 	if n := len(v.All.Approvals); n != 1 {
@@ -50,6 +69,15 @@ func (v *View) people(p *page) {
 	works, used, busy := map[string]int{}, map[color]bool{}, false
 	heads, clusters, links := []head{}, []cluster{}, []link{}
 	who, projects := slices.Clone(v.All.People), slices.Clone(v.All.Projects) // those at work first
+	projects = slices.DeleteFunc(projects, func(x Project) bool {
+		names := x.Project
+		for _, u := range who {
+			if slices.ContainsFunc(x.Marks, func(m Mark) bool { return m.By == u.ID }) {
+				names += "\n" + u.Name
+			}
+		}
+		return !v.finds(names)
+	})
 	for _, x := range projects {
 		for _, m := range x.Marks {
 			works[m.By] = max(works[m.By], btoi(m.Live))
@@ -94,6 +122,11 @@ func (v *View) people(p *page) {
 				links = append(links, l)
 			}
 		}
+	}
+	if len(clusters) == 0 && v.filter != "" {
+		return
+	} else if len(p.lines) > 0 {
+		p.add()
 	}
 	if len(clusters) == 0 {
 		p.add(strong(say(ink, "Nobody worked on a project in the last 7 days.")))
