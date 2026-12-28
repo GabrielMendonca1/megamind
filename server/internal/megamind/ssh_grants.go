@@ -93,6 +93,10 @@ func omniSSHGrant(e *core.RequestEvent) error {
 	if !sshGrantLimits.public.rate(e, []string{"ssh-cert-ip:" + omniIP(e)}, []int{120}) {
 		return omniError(e, "rate_limited")
 	}
+	// Known before what it sends is read; the transaction below decides.
+	if _, _, f := omniDeviceUser(e); f != nil {
+		return omniWriteError(e, f)
+	}
 	var input struct {
 		Target  string `json:"target"`
 		Session string `json:"session_id"`

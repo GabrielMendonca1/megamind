@@ -74,6 +74,7 @@ func TestHeadlessProcessHelper(t *testing.T) {
 		handle, err := h.Start(Launch{CommandID: "survivor", Cwd: root, Input: "test prompt"})
 		must(t, err)
 		fmt.Println(handle)
+		// lint:testclock a process that lives until the test ends it
 		time.Sleep(30 * time.Second) // the test kills this launcher without cleanup
 	case "wrapper":
 		exe, err := os.Executable()
@@ -89,6 +90,7 @@ func TestHeadlessProcessHelper(t *testing.T) {
 		// Exercise SIGKILL escalation on Unix, not just a cooperative exit.
 		signal.Ignore(syscall.SIGTERM)
 		fmt.Printf("%d %s\n", os.Getpid(), time.Now().Format(time.RFC3339Nano))
+		// lint:testclock a process that lives until the test ends it
 		time.Sleep(30 * time.Second)
 	case "agent":
 		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
@@ -132,6 +134,11 @@ func TestHeadlessStopAfterLauncherDies(t *testing.T) {
 	})
 	must(t, cmd.Process.Kill())
 	_ = cmd.Wait()
+	// lint:testclock an Agent that ends with its launcher does so soon after it
+	time.Sleep(300 * time.Millisecond)
+	if p, err := lookupProcess(context.Background(), pid); err != nil || p.birth.IsZero() {
+		t.Fatalf("the Agent ended with the launcher: %+v %v", p, err)
+	}
 	if err := restarted.Stop(context.Background(), pid, birth.Add(-time.Minute)); err != ErrNotLaunched {
 		t.Fatalf("Stop with wrong birth = %v", err)
 	}

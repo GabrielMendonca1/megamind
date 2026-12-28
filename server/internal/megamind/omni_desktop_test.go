@@ -272,6 +272,7 @@ func (w *omniSlowResponse) Unwrap() http.ResponseWriter { return w.ResponseWrite
 func (w *omniSlowResponse) Write(p []byte) (int, error) {
 	if w.delay {
 		w.delay = false
+		// lint:testclock the slow connection of this test
 		time.Sleep(250 * time.Millisecond)
 	}
 	return w.ResponseWriter.Write(p)
@@ -282,6 +283,7 @@ type omniSlowArtifact struct{ delayed bool }
 func (r *omniSlowArtifact) Read(p []byte) (int, error) {
 	if !r.delayed {
 		r.delayed = true
+		// lint:testclock the slow connection of this test
 		time.Sleep(250 * time.Millisecond)
 	}
 	return omniArtifactReader{}.Read(p)

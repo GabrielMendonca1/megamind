@@ -73,6 +73,8 @@ func omniMCPDefByName(name string) *omniMCPDef {
 // follow is the waiting part (outside any transaction); waits names the
 // argument with the seconds it holds.
 type omniMCPTool struct {
+	// before is the slow part of run that needs no transaction.
+	before func(s omniScope, a map[string]any) omniScope
 	run    func(s omniScope, a map[string]any) (any, *omniFailure)
 	follow func(s omniScope, a map[string]any, payload any) any
 	waits  string
@@ -106,7 +108,7 @@ func init() {
 		"set_space_work":   {run: omniToolSpaceWork},
 		// Those of the runtimes (omniRuntimeArgs). attachment_upload is also in
 		// the catalog, for a client that may attach (omniMCPAttach).
-		"attachment_upload": {run: omniOperatorUpload},
+		"attachment_upload": {before: omniScanUpload, run: omniOperatorUpload},
 		"hello":             {run: omniToolHello},
 		"bye":               {run: omniToolBye},
 		"time_report":       {run: omniToolTimeReport},

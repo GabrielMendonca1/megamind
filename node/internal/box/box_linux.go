@@ -53,7 +53,7 @@ var canIsolate = sync.OnceValue(func() bool {
 	c := exec.Command("/bin/ls", "/")
 	c.SysProcAttr = userNS()
 	c.Env = environment()
-	return c.Run() == nil
+	return c.Run() == nil // lint:lostreason any failure means no isolation here
 })
 
 func prepare(c *exec.Cmd, web bool) {

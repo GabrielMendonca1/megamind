@@ -147,6 +147,7 @@ func TestOnboardDryRunDenialLeavesFilesUntouched(t *testing.T) {
 		t.Fatal("catalog denial was hidden")
 	}
 	// The denial path queues device removal on the engine's worker.
+	// lint:testclock nothing may happen meanwhile
 	time.Sleep(250 * time.Millisecond)
 	if got := snapshot(); !reflect.DeepEqual(got, old) {
 		t.Fatal("dry-run altered the filesystem or persisted state")

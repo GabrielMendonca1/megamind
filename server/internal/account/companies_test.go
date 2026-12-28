@@ -261,6 +261,7 @@ func TestCompanyCatchesUpAfterACrash(t *testing.T) {
 		}
 	}
 	later := secret(32)
+	// lint:testclock two rows with their own millisecond
 	time.Sleep(2 * time.Millisecond)
 	status(t, f.register(access(f.authenticate(t, owner, appClient, loopback)), "acme", later), 200)
 	f.restart(t)

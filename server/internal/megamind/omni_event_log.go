@@ -123,8 +123,9 @@ func omniSessionSweep(app core.App) {
 		}
 		id := agent.GetString("session_id")
 		var last string
-		_ = app.DB().NewQuery(`SELECT json_extract(data,'$.state') FROM events WHERE session = {:s} AND kind = 'session.status' ORDER BY seq DESC LIMIT 1`).
+		err := app.DB().NewQuery(`SELECT json_extract(data,'$.state') FROM events WHERE session = {:s} AND kind = 'session.status' ORDER BY seq DESC LIMIT 1`).
 			Bind(dbx.Params{"s": id}).Row(&last)
+		logLookup(app, "last session state", err)
 		s := stateOf(app)
 		s.downMu.Lock()
 		s.down[id] = state
@@ -222,7 +223,11 @@ func (v *omniEventViewer) room(key string) bool {
 			Key   string `db:"key"`
 			Owner string `db:"private_owner"`
 		}
-		_ = v.app.DB().NewQuery(`SELECT key, private_owner FROM mm_projects WHERE private_owner != ''`).All(&rows)
+		if err := v.app.DB().NewQuery(`SELECT key, private_owner FROM mm_projects WHERE private_owner != ''`).All(&rows); err != nil {
+			v.private = nil // asked again for the next event
+			v.app.Logger().Warn("megamind private projects not read", "error", err)
+			return false
+		}
 		for _, r := range rows {
 			v.private[r.Key] = r.Owner
 		}
@@ -299,7 +304,9 @@ func omniEventFeed(s omniScope, p EventQuery) (EventPage, *omniFailure) {
 	}
 	if p.MinAt > 0 {
 		var skipped int64
-		_ = s.app.DB().NewQuery(`SELECT COALESCE(MAX(seq),0) FROM events WHERE seq > {:after} AND at < {:min}`).Bind(dbx.Params{"after": after, "min": p.MinAt}).Row(&skipped)
+		if err := s.app.DB().NewQuery(`SELECT COALESCE(MAX(seq),0) FROM events WHERE seq > {:after} AND at < {:min}`).Bind(dbx.Params{"after": after, "min": p.MinAt}).Row(&skipped); err != nil {
+			return EventPage{}, omniFail("upstream_unavailable")
+		}
 		if skipped > after {
 			after, truncated = skipped, true
 		}

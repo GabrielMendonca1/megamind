@@ -660,7 +660,7 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request, id json.Ra
 	cur = s.heads(ctx, g, sub, cur)
 	sse := newSSE(w)
 	send := func(method string, params map[string]any) bool {
-		return sse.send(notification(method, id, params)) == nil
+		return sse.send(notification(method, id, params)) == nil // lint:lostreason the reader is gone, nobody to tell
 	}
 	pages := make(chan sourcePage, len(sub.sources))
 	followCtx, stop := context.WithCancel(ctx)

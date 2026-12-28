@@ -143,7 +143,7 @@ func omniChatPostTx(app core.App, author omniChatAuthor, to, input, body, reques
 			return nil, omniChatSelfSessionFailure()
 		}
 		if omniChatIsDesktop(direct) {
-			return nil, &omniFailure{Code: "invalid_request", Message: "to_session must name an agent session, not the desktop app."}
+			return nil, &omniFailure{Code: "invalid_request", Message: "A message goes to an agent session, not to the desktop app."}
 		}
 	}
 	if requestID != "" {
@@ -252,7 +252,8 @@ func omniChatResponse(app core.App, message *core.Record, woken []map[string]any
 	if message.GetString("place") != Tenant(app) && message.GetString("to_person") != "" && message.GetString("to_person") != message.GetString("from_person") {
 		now := time.Now()
 		if message.GetString("to_session") == "" {
-			a, _ := itemPersonSession(app, message, message.GetString("to_person"), now)
+			a, err := itemPersonSession(app, message, message.GetString("to_person"), now)
+			logLookup(app, "session of a person", err)
 			delivery = omniPersonDelivery(a, now)
 			if a == nil {
 				omniWithHeldReason(app, delivery, message.GetString("to_person"), message.GetString("project"))
@@ -291,7 +292,8 @@ func omniChatDelivery(app core.App, woken []map[string]any) map[string]any {
 	result := map[string]any{"state": "held"}
 	now := time.Now()
 	for _, wake := range woken {
-		a, _ := sessionFind(app, omniArgString(wake, "session_id"))
+		a, err := sessionFind(app, omniArgString(wake, "session_id"))
+		logLookup(app, "session", err)
 		d := omniDelivery(a, now)
 		if d["state"] == "live" {
 			return d
@@ -361,8 +363,10 @@ func omniChatWake(app core.App, message *core.Record, author omniChatAuthor, par
 		if a != nil {
 			session = a.GetString("session_id")
 			var pending int
-			_ = app.DB().NewQuery(`SELECT count(*) FROM receipts rc JOIN items m ON m.id = rc.item WHERE rc.session = {:s} AND rc.read_at = '' AND m.place != ''`).
-				Bind(dbx.Params{"s": session}).Row(&pending)
+			if err := app.DB().NewQuery(`SELECT count(*) FROM receipts rc JOIN items m ON m.id = rc.item WHERE rc.session = {:s} AND rc.read_at = '' AND m.place != ''`).
+				Bind(dbx.Params{"s": session}).Row(&pending); err != nil {
+				return nil, omniFail("upstream_unavailable")
+			}
 			if pending >= omniChatWakeQueue {
 				// An agent is told to wait; a person's own post is kept,
 				// unbound, for the recipient's next session.

@@ -1,7 +1,9 @@
 package megamind
 
 import (
+	"database/sql"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -135,7 +137,8 @@ func itemAnsweredWith(tx core.App, r *core.Record, by omniRequestHandler, save f
 	eventAppend(tx, itemEvent{Kind: "request.updated", Item: r.Id, Audience: audience, Hint: "request_update", Data: data})
 	if r.GetString("state") == stateAccepted && kindIsPerson(r) && by.keepPending {
 		// Accepted in the app: wake the session that will receive it.
-		if a, _ := itemPersonSession(tx, r, recipient, now); a != nil {
+		a, err := itemPersonSession(tx, r, recipient, now)
+		if logLookup(tx, "session of a person", err); a != nil {
 			eventAppend(tx, itemEvent{Item: r.Id, Audience: []string{"d:" + a.GetString("device")}, Hint: "request"})
 		}
 	}
@@ -201,8 +204,11 @@ func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.T
 // an OAuth client) keeps its answers.
 func omniAnswerDestination(app core.App, session string, now time.Time) (string, bool, error) {
 	a, err := sessionFind(app, session)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return session, false, nil
+	}
+	if err != nil {
+		return "", false, err
 	}
 	if a.GetString("harness") == omniImplicitHarness && !omniPersonalSessionRow(a) || omniChatIsDesktop(a) {
 		return session, false, nil
@@ -433,9 +439,13 @@ func omniUserRequestsList(e *core.RequestEvent) error {
 		last := records[len(records)-1]
 		next = base64.RawURLEncoding.EncodeToString([]byte(last.GetDateTime("created").String() + "|" + last.Id))
 	}
+	page, err := pageOf(e.App, records)
+	if err != nil {
+		return omniError(e, "upstream_unavailable")
+	}
 	items := make([]map[string]any, 0, len(records))
 	for _, r := range records {
-		items = append(items, omniUserRequestItem(e.App, r, user.Id))
+		items = append(items, omniUserRequestItem(page, r, user.Id))
 	}
 	return e.JSON(http.StatusOK, map[string]any{"items": items, "next_cursor": next})
 }
@@ -508,9 +518,12 @@ func omniUserRequestReply(e *core.RequestEvent) error {
 		}
 		id := e.Request.PathValue("id")
 		r, err := itemFindKind(tx, id, itemAsk)
-		if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			failure = omniLookupMiss(e.App, "request", id)
 			return nil
+		}
+		if err != nil {
+			return err
 		}
 		failure = omniUserRequestTransition(tx, r, input.Status, input.Result, user, device)
 		if failure != nil && failure.Code == "upstream_unavailable" {

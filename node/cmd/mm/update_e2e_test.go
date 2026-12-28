@@ -194,6 +194,7 @@ func TestSelfUpdateEndToEnd(t *testing.T) {
 	if prev, err := os.ReadFile(update.Previous(exe, runtime.GOOS == "windows")); err != nil || !bytes.Equal(prev, builds["1.0.0"]) {
 		t.Fatalf("previous binary not kept: %v", err)
 	}
+	// lint:testclock nothing may happen meanwhile
 	time.Sleep(time.Second)
 	if c, err := api.Dial(layout); err != nil || c.Endpoint.Version != "1.0.0" {
 		t.Fatalf("the daemon restarted with a delivery in flight: %+v %v", c, err)
@@ -229,6 +230,7 @@ func TestSelfUpdateEndToEnd(t *testing.T) {
 		t.Fatalf("binary after rollback: %q %v", out, err)
 	}
 	downloads := rel.Gets("1.0.2/" + asset)
+	// lint:testclock nothing may happen meanwhile
 	time.Sleep(2 * time.Second)
 	if rel.Gets("1.0.2/"+asset) != downloads || downloads != 1 {
 		t.Fatalf("a version that failed was downloaded again: %d then %d", downloads, rel.Gets("1.0.2/"+asset))

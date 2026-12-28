@@ -48,7 +48,8 @@ func itemCreated(app core.App, r *core.Record, now time.Time) error {
 			audience = append(audience, "d:"+d)
 		}
 		if kind == "actor" {
-			if a, _ := itemPersonSession(app, r, value, now); a != nil {
+			a, err := itemPersonSession(app, r, value, now)
+			if logLookup(app, "session of a person", err); a != nil {
 				audience = append(audience, "d:"+a.GetString("device"))
 			}
 		}
@@ -178,8 +179,10 @@ func messageCreate(s omniScope, in sendInput, kind, value string, parent *core.R
 		value, waitsForHeir = heir, dead
 	}
 	var queued int
-	_ = s.app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'message' AND m.place = '' AND " + itemAddressSQL("m", kind, "v") + " AND " + itemUnreadSQL("m")).
-		Bind(dbx.Params{"v": value}).Row(&queued)
+	if err := s.app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'message' AND m.place = '' AND " + itemAddressSQL("m", kind, "v") + " AND " + itemUnreadSQL("m")).
+		Bind(dbx.Params{"v": value}).Row(&queued); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
 	if queued >= omniQueueLimit {
 		return nil, omniFail("rate_limited")
 	}
@@ -359,8 +362,10 @@ func askSave(app core.App, r *core.Record, ttl time.Duration) *omniFailure {
 	now := time.Now()
 	kind, value := itemAddress(r)
 	var open int
-	_ = app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", kind, "v") + " AND m.state IN ('open','accepted','in_progress')").
-		Bind(dbx.Params{"v": value}).Row(&open)
+	if err := app.DB().NewQuery("SELECT count(*) FROM items m WHERE m.kind = 'ask' AND " + itemAddressSQL("m", kind, "v") + " AND m.state IN ('open','accepted','in_progress')").
+		Bind(dbx.Params{"v": value}).Row(&open); err != nil {
+		return omniFail("upstream_unavailable")
+	}
 	if open >= omniOpenRequestLimit {
 		return omniFail("rate_limited")
 	}
@@ -435,8 +440,10 @@ func omniReplyMayAnswer(r, agent *core.Record, device, user string) bool {
 // omniCreateHandoff records what a session finished, for the humans.
 func omniCreateHandoff(s omniScope, agent *core.Record, summary, branch string, paths []string) (*core.Record, *omniFailure) {
 	var day int
-	_ = s.app.DB().NewQuery("SELECT count(*) FROM items WHERE kind = 'handoff' AND from_session = {:s} AND created >= {:since}").
-		Bind(dbx.Params{"s": agent.GetString("session_id"), "since": omniDate(time.Now().Add(-24 * time.Hour))}).Row(&day)
+	if err := s.app.DB().NewQuery("SELECT count(*) FROM items WHERE kind = 'handoff' AND from_session = {:s} AND created >= {:since}").
+		Bind(dbx.Params{"s": agent.GetString("session_id"), "since": omniDate(time.Now().Add(-24 * time.Hour))}).Row(&day); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
 	if day >= omniHandoffsPerDay {
 		return nil, omniFail("rate_limited")
 	}

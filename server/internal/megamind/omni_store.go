@@ -56,6 +56,8 @@ type omniScope struct {
 	// them in _meta, never a model as arguments. "" when it sends none.
 	session, requestID string
 	task               any
+	// upload is what omniScanUpload found, before the transaction.
+	upload *omniUploadScan
 	// full: the caller (mm, a runtime, an old client) gets whole payloads,
 	// not the stripped and capped answer for a model.
 	full bool
@@ -214,8 +216,9 @@ func omniSession(s omniScope, sessionID string) (*core.Record, *omniFailure) {
 	}
 	now := time.Now()
 	if now.Sub(agent.GetDateTime("last_seen").Time()) > 30*time.Second {
-		_, _ = s.app.DB().NewQuery("UPDATE mm_agents SET last_seen = {:now} WHERE id = {:id}").
+		_, err := s.app.DB().NewQuery("UPDATE mm_agents SET last_seen = {:now} WHERE id = {:id}").
 			Bind(dbx.Params{"now": omniDate(now), "id": agent.Id}).Execute()
+		logLookup(s.app, "session presence", err)
 		agent.Set("last_seen", now)
 	}
 	return agent, nil

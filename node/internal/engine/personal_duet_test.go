@@ -82,6 +82,7 @@ func TestPersonalReadNewestWholeMessages(t *testing.T) {
 			omitted    int
 		}{
 			{`{"max_chars":200}`, "user: Olá\nassistant: " + answer, 1},
+			{`{"max_chars":205}`, "user: Olá\nassistant: " + answer, 1}, // room for a piece of the first, not for all of it
 			{`{"max_chars":20}`, "assistant: ãããããããã…", 2},
 			{`{}`, "user: antiga\nuser: Olá\nassistant: " + answer, 0},
 		} {

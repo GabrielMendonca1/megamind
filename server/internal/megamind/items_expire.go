@@ -67,8 +67,10 @@ func omniRehome(app core.App, owner string, now time.Time) {
 				Bind(dbx.Params{"heir": heir, "id": r.ID, "dead": r.Session}).Execute(); err != nil {
 				app.Logger().Warn("megamind rehome failed", "item", r.ID, "error", err)
 			}
-			_, _ = app.DB().NewQuery("UPDATE receipts SET session = {:heir}, lease_until = '' WHERE item = {:id} AND read_at = ''").
-				Bind(dbx.Params{"heir": heir, "id": r.ID}).Execute()
+			if _, err := app.DB().NewQuery("UPDATE receipts SET session = {:heir}, lease_until = '' WHERE item = {:id} AND read_at = ''").
+				Bind(dbx.Params{"heir": heir, "id": r.ID}).Execute(); err != nil {
+				app.Logger().Warn("megamind rehome failed", "item", r.ID, "error", err)
+			}
 			if moved, err := itemFind(app, r.ID); err == nil {
 				eventAppend(app, itemEvent{Item: moved.Id, Audience: []string{"d:" + omniOwnerDevice(app, heir)}, Hint: "message"})
 			}
@@ -137,7 +139,7 @@ func omniExpireRequests(app core.App, now time.Time) {
 	itemSweep(app, "omni expiry", `SELECT id FROM items WHERE kind = 'ask' AND state IN ('open','accepted','in_progress') AND NOT (place = 'board' AND state != 'open') AND (
   (expires_at <= {:now} AND NOT (`+itemPersonAddressed("items")+` AND state IN ('open','accepted') AND `+itemUnreadSQL("items")+`))
   OR (created <= {:cutoff} AND `+itemPersonAddressed("items")+` AND state IN ('open','accepted') AND `+itemUnreadSQL("items")+`))
- ORDER BY expires_at LIMIT 200`, dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))}, func(tx core.App, r *core.Record) error {
+ ORDER BY expires_at, id LIMIT 200`, dbx.Params{"now": omniDate(now), "cutoff": omniDate(now.Add(-omniPersonMaxHold))}, func(tx core.App, r *core.Record) error {
 		pending := omniPendingPersonRequest(r) && !itemRead(tx, r)
 		aged := pending && omniPersonHoldElapsed(r, now)
 		board := r.GetString("place") == boardPlace
@@ -189,7 +191,7 @@ func omniExpire(app core.App) {
   OR (kind = 'handoff' AND created <= {:stale}))`
 	for {
 		var withFiles []*core.Record
-		if err := app.RecordQuery(omniItems).Where(dbx.NewExp("json_array_length(attachments) > 0 AND "+over, p)).OrderBy("expires_at").Limit(int64(omniChatExpireBatch)).All(&withFiles); err != nil || len(withFiles) == 0 {
+		if err := app.RecordQuery(omniItems).Where(dbx.NewExp("json_array_length(attachments) > 0 AND "+over, p)).OrderBy("expires_at", "id").Limit(int64(omniChatExpireBatch)).All(&withFiles); err != nil || len(withFiles) == 0 {
 			break
 		}
 		deleted := 0

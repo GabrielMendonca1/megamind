@@ -300,6 +300,7 @@ func TestTimedOutLoginDoesNotCommitLate(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("login err = %v, want deadline exceeded", err)
 	}
+	// lint:testclock nothing may happen meanwhile
 	time.Sleep(300 * time.Millisecond) // let the abandoned confirmation run
 	if st := h.e.Status(); st.Account == nil || st.Account.ID != accA {
 		t.Fatalf("account switched after a failed login: %+v", st.Account)

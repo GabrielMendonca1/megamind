@@ -341,6 +341,9 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 	}
 	var after []func(core.App)
 	s.after = &after
+	if tool.before != nil {
+		s = tool.before(s, in)
+	}
 	payload, f := deviceWork(s, func(work omniScope) (any, *omniFailure) {
 		if out, f := omniPersonalCaller(work, name, params.Meta); out != nil || f != nil {
 			return out, f

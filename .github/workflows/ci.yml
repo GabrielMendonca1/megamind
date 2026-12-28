@@ -6,6 +6,44 @@ permissions:
   contents: read
 
 jobs:
+  tests-of-the-change:
+    # A pull request that takes a test away says why, and its own tests run
+    # many times before they can stop everybody (lint/cmd/prtests).
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: go1.26.3
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache-dependency-path: '*/go.sum'
+      - run: cd lint && go run ./cmd/prtests -run "$BASE"
+  lint:
+    # The rules past bugs taught us (lint/): database errors dropped, pages with
+    # no order between equal rows, answers read without a limit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: go1.26.3
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache-dependency-path: '*/go.sum'
+      - run: bash lint/run.sh
+
   check:
     # Repository variable CI_RUNNER_SERVER holds a JSON runs-on value, e.g.
     # ["self-hosted","macOS","megamind"]. Empty falls back to the hosted runner.
@@ -46,6 +84,10 @@ jobs:
       - name: Contract tests (real server)
         # Builds the server and runs contract/tests (bun) offline.
         run: bash contract/run.sh
+      - name: What the check of production may touch
+        run: bun test e2e/prod-matrix.test.ts
+      - name: The next Go (encoding/json v2)
+        run: bash server/scripts/tests/next-go-test.sh
       - name: Check shell scripts
         shell: bash
         run: |

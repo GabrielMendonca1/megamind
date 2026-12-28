@@ -367,7 +367,7 @@ func TestTeamActOnce(t *testing.T) {
 	c.post("done")
 	path := filepath.Join(c.e.teamActsDir(), actID+".json")
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("record: %v, %v", info, err)
 	}
 	raw, err := os.ReadFile(path)
@@ -461,6 +461,7 @@ func TestTeamActStartTimeout(t *testing.T) {
 			t.Fatal(code)
 		}
 		c.e.bg.Wait()
+		// lint:testclock the clock of synctest, not of the machine
 		if elapsed := time.Since(start); elapsed != 2*time.Minute || offline.tries < 2 {
 			t.Fatalf("%d start attempts in %v", offline.tries, elapsed)
 		}

@@ -148,6 +148,7 @@ func TestConnectionEventsEndWithTheMembership(t *testing.T) {
 			page, err := a.app.Events(ctx, conn, megamind.EventQuery{After: &head.Cursor, Wait: 10 * time.Second})
 			out <- read{page, err}
 		}()
+		// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 		time.Sleep(200 * time.Millisecond)
 		return out
 	}

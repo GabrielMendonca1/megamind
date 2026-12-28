@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{if eq . "Meu Megamind"}}Meu Megamind{{else}}{{if .}}{{.}} · {{end}}Megamind{{end}}</title>
-<link rel="icon" href="/assets/fila.svg?v=2" type="image/svg+xml">
+<link rel="icon" href="/assets/fila.svg?v=1822f8bd" type="image/svg+xml">
 <link rel="icon" href="/assets/fila-branca.svg" type="image/svg+xml" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="/assets/manifest.json">
-<link rel="stylesheet" href="/assets/site.css?v=7">
+<link rel="stylesheet" href="/assets/site.css?v=a6f3b17e">
 {{end}}
 
 {{define "page"}}{{template "head" .}}
@@ -23,7 +23,7 @@
     <a class="brand" href="/app">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="/assets/fila-branca.svg">
-        <img src="/assets/fila.svg?v=2" alt="" width="32" height="32">
+        <img src="/assets/fila.svg?v=1822f8bd" alt="" width="32" height="32">
       </picture>Megamind
     </a>
     {{if eq . "Meu Megamind"}}<button class="account" popovertarget="account" aria-label="Minha conta">{{template "icon" "user"}}<span>Conta</span> {{template "icon" "down"}}</button>

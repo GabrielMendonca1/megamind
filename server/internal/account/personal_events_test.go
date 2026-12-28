@@ -87,6 +87,7 @@ func TestPersonalEventsFollowReports(t *testing.T) {
 	go func() {
 		done <- f.s.personalFeed(t.Context(), me, megamind.EventQuery{After: &cur, Wait: 10 * time.Second})
 	}()
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(100 * time.Millisecond)
 	put(a(true))
 	put(a(false))

@@ -36,9 +36,11 @@ func TestOpenSessionNotBlockedByHeldFolder(t *testing.T) {
 		_, err := h.e.OpenSession(ctx, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: held, PID: os.Getpid()})
 		slow <- err
 	}()
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(50 * time.Millisecond)
 	start := time.Now()
 	h.open(t, SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: free, PID: os.Getpid()})
+	// lint:testclock far from both: the fault it looks for takes much longer
 	if time.Since(start) > 1500*time.Millisecond {
 		t.Fatalf("an open waited for another session's folder: %s", time.Since(start))
 	}

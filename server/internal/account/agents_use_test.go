@@ -676,6 +676,7 @@ func TestAgentEventsStreamAndWait(t *testing.T) {
 	began := time.Now()
 	finish(sessionB)
 	finish(sessionA)
+	// lint:testclock far from both: the fault it looks for takes much longer
 	if ev := next(frames, "notifications/events/event"); ev["data"].(map[string]any)["session_id"] != sessionA || ev["cursor"] == nil || time.Since(began) > 3*time.Second {
 		t.Fatalf("%v after %v", ev, time.Since(began))
 	}
@@ -684,8 +685,10 @@ func TestAgentEventsStreamAndWait(t *testing.T) {
 	}
 
 	// The same wait as a tool, for agents without the extension.
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	go func() { time.Sleep(300 * time.Millisecond); finish(sessionA) }()
 	began = time.Now()
+	// lint:testclock far from both: the fault it looks for takes much longer
 	if out := f.tool(t, token, awaitToolName, map[string]any{"session": sessionA, "timeout_s": 10}); !strings.Contains(out, `"expirou":false`) || !strings.Contains(out, sessionA) || time.Since(began) > 5*time.Second {
 		t.Fatalf("%s after %v", out, time.Since(began))
 	}
@@ -714,6 +717,7 @@ func TestAgentEventsStreamAndWait(t *testing.T) {
 		w := f.mcpRaw("/mcp", token, "tools/call", map[string]any{"name": awaitToolName, "arguments": map[string]any{"timeout_s": 60}})
 		waited <- w.Body.String()
 	}()
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(200 * time.Millisecond)
 	began = time.Now()
 	last := count(f.s.readDB, `SELECT max(seq) FROM personal_events`)
@@ -749,6 +753,7 @@ func TestAgentEventsEndWithTheMembership(t *testing.T) {
 		w := f.mcpRaw("/mcp", token, "tools/call", map[string]any{"name": awaitToolName, "arguments": map[string]any{"empresa": "acme", "tipo": "megamind.session.status", "timeout_s": 30}})
 		waited <- w.Body.String()
 	}()
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(300 * time.Millisecond)
 	f.s.changeMember("acme", f.accountOf(ana).ID, f.accountOf(bob).ID, "")
 	f.session(t, "acme", acme, sessionC, true)
@@ -1419,6 +1424,7 @@ func TestAgentPersonalConnector(t *testing.T) {
 		t.Fatal(cmd)
 	}
 	began := time.Now()
+	// lint:testclock far from both: the fault it looks for takes much longer
 	if out, failed := f.toolAt(t, at, token, "mac_exec", map[string]any{"comando": "sleep fake", "timeout_segundos": 1}); !failed || !strings.Contains(out, "Tempo limite") || time.Since(began) > 4*time.Second {
 		t.Fatal(out)
 	}
@@ -1581,9 +1587,10 @@ func TestMergedReadsAreParallelAndBounded(t *testing.T) {
 	token, _ := f.connects(t, ana, "Muse", museCallback, url.Values{"company": {"acme", "gamma"}})
 	f.all(t, token, "read_inbox", nil)
 	began := time.Now()
-	f.all(t, token, "read_inbox", map[string]any{"wait_s": 2})
-	if took := time.Since(began); took < 1900*time.Millisecond || took > 3800*time.Millisecond {
-		t.Fatalf("two companies, 2 s each: %s", took)
+	f.all(t, token, "read_inbox", map[string]any{"wait_s": 5})
+	// lint:testclock one after the other they take 10 s: 4 s are left for a busy machine
+	if took := time.Since(began); took < 4900*time.Millisecond || took > 9*time.Second {
+		t.Fatalf("two companies, 5 s each: %s", took)
 	}
 	for i := range 4 {
 		for slug, session := range map[string]string{"acme": sessionC, "gamma": sessionD} {

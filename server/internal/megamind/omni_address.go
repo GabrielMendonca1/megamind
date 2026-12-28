@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -67,7 +68,56 @@ func (t omniTarget) address() (kind, value string) {
 	return "", ""
 }
 
+// pageRows is app with the sessions and people of a page of items already
+// read, so that showing the page does not look them up row by row.
+type pageRows struct {
+	core.App
+	sessions, users map[string]*core.Record
+}
+
+func pageOf(app core.App, items []*core.Record) (core.App, error) {
+	page := pageRows{App: app, sessions: map[string]*core.Record{}, users: map[string]*core.Record{}}
+	sessions, users := map[any]bool{}, map[string]bool{}
+	for _, r := range items {
+		for _, field := range []string{"from_session", "to_session", "assignee"} {
+			if id := r.GetString(field); id != "" {
+				sessions[id] = true
+			}
+		}
+		for _, field := range []string{"from_person", "to_person"} {
+			if id := r.GetString(field); id != "" {
+				users[id] = true
+			}
+		}
+	}
+	found := []*core.Record{}
+	if err := app.RecordQuery("mm_agents").AndWhere(dbx.In("session_id", slices.Collect(maps.Keys(sessions))...)).All(&found); err != nil {
+		return nil, err
+	}
+	for _, r := range found {
+		page.sessions[r.GetString("session_id")] = r
+	}
+	people, err := app.FindRecordsByIds("users", slices.Collect(maps.Keys(users)))
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range people {
+		page.users[r.Id] = r
+	}
+	return page, nil
+}
+
+func (p pageRows) FindRecordById(collection any, id string, filters ...func(*dbx.SelectQuery) error) (*core.Record, error) {
+	if r := p.users[id]; r != nil && collection == "users" && len(filters) == 0 {
+		return r, nil
+	}
+	return p.App.FindRecordById(collection, id, filters...)
+}
+
 func sessionFind(app core.App, id string) (*core.Record, error) {
+	if page, ok := app.(pageRows); ok && page.sessions[id] != nil {
+		return page.sessions[id], nil
+	}
 	return app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
 }
 

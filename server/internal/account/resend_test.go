@@ -145,7 +145,8 @@ func TestResendTimesOut(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected timeout")
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
+	// lint:testclock an answer takes 5 s here: one that is waited for is seen
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
 		t.Fatalf("took %v", elapsed)
 	}
 	if f.calls.Load() != 3 {

@@ -95,6 +95,7 @@ func TestOIDCCommitStartedOutlivesDeadline(t *testing.T) {
 			if !BeginCommit(ctx) {
 				return errors.New("commit refused before the deadline")
 			}
+			// lint:testclock past a deadline the test itself set
 			time.Sleep(300 * time.Millisecond)
 			return nil
 		})
@@ -105,6 +106,7 @@ func TestOIDCCommitStartedOutlivesDeadline(t *testing.T) {
 	refused := make(chan bool, 1)
 	_, _, err = o.SignIn(context.Background(), func(u string) error { go func() { _ = site.Authorize("acc_aaaaaaaaaaaaaaaaaaaa", u) }(); return nil },
 		func(ctx context.Context, _ string, _ Tokens) error {
+			// lint:testclock past a deadline the test itself set
 			time.Sleep(300 * time.Millisecond)
 			refused <- !BeginCommit(ctx)
 			return nil

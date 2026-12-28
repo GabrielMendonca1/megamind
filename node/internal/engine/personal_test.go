@@ -94,6 +94,7 @@ func TestPersonalTurnEndReportedAtOnce(t *testing.T) {
 	eventually(t, "busy reported", busy(true))
 	must(t, h.e.HeartbeatSession(ctx, personal, SessionHeartbeat{Busy: &no}))
 	eventually(t, "idle reported", busy(false))
+	// lint:testclock far from both: the fault it looks for takes much longer
 	if time.Since(began) >= personalReportEvery {
 		t.Fatalf("turn end took %v, the periodic interval", time.Since(began))
 	}

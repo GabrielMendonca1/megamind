@@ -61,6 +61,7 @@ func TestOmniV7AckWaitingForWriterCannotCommitExpiredLease(t *testing.T) {
 			response = a.mcpCall(bob, "read_inbox", map[string]any{"session_id": sessionTwo, "cursor": batch["cursor"]})
 		}()
 		<-started
+		// lint:testclock past a deadline the test itself set
 		time.Sleep(time.Until(deadline) + 30*time.Millisecond)
 		return nil
 	}))

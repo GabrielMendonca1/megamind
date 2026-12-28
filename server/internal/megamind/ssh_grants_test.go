@@ -89,6 +89,7 @@ func TestDeviceSSHGrants(t *testing.T) {
 		signer, err := ssh.NewCertSigner(cert, device)
 		require.NoError(t, err)
 		require.NoError(t, dial(signer))
+		// lint:testclock past the end the certificate itself says
 		time.Sleep(time.Until(time.Unix(int64(cert.ValidBefore)+1, 0)))
 		require.ErrorContains(t, dial(signer), "unable to authenticate")
 	} else {

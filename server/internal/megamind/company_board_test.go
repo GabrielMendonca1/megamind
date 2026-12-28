@@ -1176,6 +1176,27 @@ func TestBoardOffersNotToASessionWithATask(t *testing.T) {
 	require.Equal(t, 1, offered("two"))
 }
 
+// Right after a start every taker looks gone: the computers have not said yet
+// that their sessions live. The minute's work waits for them.
+func TestBoardKeepsTakenTasksAtTheStart(t *testing.T) {
+	f := newBoard(t)
+	bobs := f.session(f.bob, "Bob at work", "")
+	id := f.task(f.ana, "slow", "")
+	f.reply(f.bob, bobs, id, "accepted", "")
+	f.silent(bobs, time.Hour) // as long as the server was away
+	ran := false
+	for _, job := range f.app.Cron().Jobs() {
+		if job.Id() == "megamind-board" {
+			job.Run()
+			ran = true
+		}
+	}
+	require.True(t, ran)
+	r, err := f.app.FindRecordById("items", id)
+	require.NoError(t, err)
+	require.Equal(t, []string{"accepted", bobs}, []string{r.GetString("state"), r.GetString("assignee")})
+}
+
 // Every minute and every turn: the finished posts of years are not read.
 func TestBoardUsesTheStateIndex(t *testing.T) {
 	f := newBoard(t)

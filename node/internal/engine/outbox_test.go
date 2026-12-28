@@ -81,3 +81,42 @@ func TestOutboxPersistsAcrossRestart(t *testing.T) {
 		}
 	}
 }
+
+// Whatever way the server says no, the draft stays: the text in it exists
+// nowhere else.
+func TestARefusedDraftIsKept(t *testing.T) {
+	h, _, _ := proxyHarness(t)
+	ctx := t.Context()
+	id := mcp.NewUUID()
+	_, err := h.e.OpenSession(ctx, SessionOpen{ID: id, Harness: "pi", Cwd: t.TempDir(), PID: os.Getpid()})
+	must(t, err)
+	call := mcp.CallParams{Name: "reply_request", Arguments: map[string]json.RawMessage{"session_id": jsonString(id),
+		"id": jsonString("req_1"), "status": jsonString("done"), "result": jsonString("the answer")}}
+	draft := func() {
+		h.e.outbox.mu.Lock()
+		defer h.e.outbox.mu.Unlock()
+		h.e.outbox.items = map[string]*outboxEntry{"out_1": {Account: accA, Call: call,
+			Item: OutboxItem{ID: "out_1", Company: "lumen", RequestID: "req_1", Status: "done", Result: "the answer", CreatedAt: h.e.opt.Now()}}}
+	}
+	for name, refuse := range map[string]func(){
+		"a refusal with a code": func() { h.site.ReplyRefusal, h.site.ReplyFailure, h.site.Down = "conflict", "", 0 },
+		"a failure in words":    func() { h.site.ReplyRefusal, h.site.ReplyFailure, h.site.Down = "", "No room for this.", 0 },
+		"no server":             func() { h.site.ReplyRefusal, h.site.ReplyFailure, h.site.Down = "", "", 503 },
+	} {
+		h.site.Lock(refuse)
+		draft()
+		if _, err := h.e.SendOutbox(ctx, "out_1", nil); err == nil {
+			t.Errorf("%s counts as sent", name)
+		}
+		if left := h.e.outboxFor(accA).Items; len(left) != 1 || left[0].Result != "the answer" {
+			t.Errorf("%s: the draft is gone: %+v", name, left)
+		}
+	}
+	h.site.Lock(func() { h.site.ReplyRefusal, h.site.ReplyFailure, h.site.Down = "", "", 0 })
+	draft()
+	_, err = h.e.SendOutbox(ctx, "out_1", nil)
+	must(t, err)
+	if left := h.e.outboxFor(accA).Items; len(left) != 0 {
+		t.Fatalf("a sent draft stays: %+v", left)
+	}
+}

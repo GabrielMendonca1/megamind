@@ -271,6 +271,7 @@ func TestInviteMailConcurrentRunsSendOnce(t *testing.T) {
 		go func() { defer wg.Done(); f.s.deliverInvite(inv.ID) }()
 	}
 	<-started
+	// lint:testclock the others wait by now; one that comes later finds the same
 	time.Sleep(50 * time.Millisecond)
 	close(block)
 	wg.Wait()

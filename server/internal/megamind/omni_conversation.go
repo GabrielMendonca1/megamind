@@ -42,7 +42,8 @@ func omniPickDeviceSession(agents []*core.Record, project string, now time.Time,
 }
 
 func omniDeviceSession(app core.App, deviceID, project string, now time.Time, liveOnly, stamped bool) *core.Record {
-	agents, _ := omniDeviceCandidates(app, deviceID, now)
+	agents, err := omniDeviceCandidates(app, deviceID, now)
+	logLookup(app, "sessions of a computer", err)
 	return omniPickDeviceSession(agents, project, now, liveOnly, stamped)
 }
 
