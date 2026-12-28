@@ -61,6 +61,10 @@ func statusError(req *http.Request, status int, raw []byte) *StatusError {
 	flag := e.Flag
 	if m, ok := e.Error.(map[string]any); ok {
 		code, _ = m["code"].(string)
+		if message, _ := m["message"].(string); message != "" {
+			hint, _ := m["hint"].(string)
+			e.Message = strings.TrimSpace(message + " " + hint)
+		}
 		if detail, ok := m["detail"].(map[string]any); ok {
 			if nested, _ := detail["flag"].(string); safeFlag.MatchString(nested) {
 				flag = nested

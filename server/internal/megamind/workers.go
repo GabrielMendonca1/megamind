@@ -595,7 +595,7 @@ func workerReviewed(app core.App, t *team, r *core.Record, commit, base string) 
 	if approvalReviewed(app, r) != "" {
 		return nil
 	}
-	return &omniFailure{Code: "conflict", Message: "This commit was not reviewed yet.", Hint: "Report your work now and name this step under Needs. It can be asked for once the work is accepted."}
+	return &omniFailure{Code: "conflict", Message: "This commit was not reviewed yet.", Hint: "Report your work as done now and name this step under Needs. Megamind has it reviewed then, and a worker that starts from the accepted commit can ask. The verdict of another worker does not count."}
 }
 
 // --- what a worker is told ---
