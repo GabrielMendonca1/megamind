@@ -703,11 +703,11 @@ func TestTeamPromptHasTheMemory(t *testing.T) {
 // Only a computer with the Agent and a box says that it runs teams.
 func TestTeamsFeatureNeedsTheAgent(t *testing.T) {
 	newTeamFix(t)
-	if !slices.Contains(sessionFeatures(), TeamsFeature) {
+	if !slices.Contains(sessionFeatures(), TeamsFeature) || !slices.Contains(sessionFeatures(), WorkersFeature) {
 		t.Fatal("this computer runs teams")
 	}
 	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
-	if slices.Contains(sessionFeatures(), TeamsFeature) {
+	if slices.Contains(sessionFeatures(), TeamsFeature) || slices.Contains(sessionFeatures(), WorkersFeature) {
 		t.Fatal("teams without an Agent")
 	}
 }

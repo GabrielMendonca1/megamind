@@ -71,6 +71,14 @@ func (c *teamCost) read(dir string) {
 	})
 }
 
+func (r *teamRun) measure() (float64, string) {
+	w := r.watch
+	w.costMu.Lock()
+	defer w.costMu.Unlock()
+	w.cost.read(r.sessionsDir())
+	return w.cost.usd, w.cost.model
+}
+
 // sweepTeams looks at every run: called every two seconds, one at a time.
 func (e *Engine) sweepTeams(ctx context.Context) {
 	if !e.teams.sweeping.TryLock() {
@@ -108,7 +116,7 @@ func (e *Engine) sweepTeams(ctx context.Context) {
 // watchTeamRun decides whether a run is over, and why.
 func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 	now := e.opt.Now()
-	r.watch.cost.read(r.sessionsDir())
+	cost, model := r.measure()
 	over := ""
 	e.mu.Lock()
 	active := e.st.Active == r.Account
@@ -132,7 +140,7 @@ func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 	switch {
 	case reported && (!alive || !busy || now.Sub(said) > teamLastWords):
 		over = endedReported
-	case r.Budget > 0 && r.watch.cost.usd >= r.Budget:
+	case r.Budget > 0 && cost >= r.Budget:
 		over = endedLimit
 	case now.Sub(r.Started) > teamRunMax:
 		over = endedTimeout
@@ -160,7 +168,7 @@ func (e *Engine) watchTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 		return
 	}
 	r.watch.told = now
-	err := e.tellTeamRun(ctx, r, remote.TeamRunReport{State: "working", Cost: r.watch.cost.usd, Model: r.watch.cost.model})
+	err := e.workingTeamRun(ctx, r, cost, model)
 	if teamRunRefused(err) {
 		// Stopped, cancelled or given up there. mm ends it and has nothing to say.
 		if e.stopTeamRun(ctx, host, r) != nil {
@@ -182,8 +190,11 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 		return
 	}
 	e.teamGone(ctx, r.Session)
-	r.watch.cost.read(r.sessionsDir())
-	report := remote.TeamRunReport{State: "ended", EndedBy: r.Over, Text: r.Text, Cost: r.watch.cost.usd, Model: r.watch.cost.model}
+	cost, model := r.measure()
+	report := remote.TeamRunReport{State: "ended", EndedBy: r.Over, Text: r.Text, Cost: cost, Model: model}
+	if r.Worker {
+		report.Seen = &r.Read
+	}
 	switch r.Over {
 	case endedReported:
 		report.Status = r.Outcome
@@ -196,7 +207,7 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 		if memory, ok := e.readTeamMemory(r); ok {
 			report.Memory = &memory
 		}
-		if r.Folder != "" {
+		if r.Folder != "" && r.Access != "read" {
 			commit, err := e.takeTeamCommits(ctx, r)
 			if err != nil {
 				e.logf("mm: team @%s: its commits stay in %s: %v", r.Team, r.Work, err)
@@ -252,10 +263,10 @@ func (e *Engine) teamLease(ctx context.Context, r *teamRun) (*HubProxy, error) {
 	return lease, nil
 }
 
-func (e *Engine) tellTeamRun(ctx context.Context, r *teamRun, report remote.TeamRunReport) error {
+func (e *Engine) tellTeamRun(ctx context.Context, r *teamRun, report remote.TeamRunReport) (remote.TeamRunUpdate, error) {
 	lease, err := e.teamLease(ctx, r)
 	if err != nil {
-		return err
+		return remote.TeamRunUpdate{}, err
 	}
 	defer lease.Close()
 	return e.hub.TeamRun(lease.ctx, lease.Company, lease.bearer, r.ID, report)
@@ -263,7 +274,7 @@ func (e *Engine) tellTeamRun(ctx context.Context, r *teamRun, report remote.Team
 
 // sendTeamRun says the end until the server has it.
 func (e *Engine) sendTeamRun(ctx context.Context, r *teamRun) {
-	err := e.tellTeamRun(ctx, r, *r.Report)
+	_, err := e.tellTeamRun(ctx, r, *r.Report)
 	switch {
 	case err == nil || teamRunRefused(err):
 		e.dropTeamRun(r)

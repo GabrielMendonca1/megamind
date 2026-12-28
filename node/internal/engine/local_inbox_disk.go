@@ -26,8 +26,9 @@ type storedLocalInbox struct {
 	Items   []storedLocalItem `json:"items"`
 }
 type storedLocalItem struct {
-	Seq     uint64         `json:"seq"`
-	Message LocalInboxItem `json:"message"`
+	Seq       uint64         `json:"seq"`
+	Message   LocalInboxItem `json:"message"`
+	WorkerSeq int            `json:"worker_seq,omitempty"`
 }
 
 func (e *Engine) inboxPath(id string) string {
@@ -41,7 +42,7 @@ func (e *Engine) saveLocalInbox(s *localSessionState, items []LocalInboxItem, is
 	data := storedLocalInbox{PID: s.in.PID, Birth: birth, Account: s.account, Key: s.cursorKey, Next: s.nextItem, Issued: issued, Acked: acked}
 	for _, item := range items {
 		if item.Control == nil {
-			data.Items = append(data.Items, storedLocalItem{item.seq, item})
+			data.Items = append(data.Items, storedLocalItem{item.seq, item, item.workerSeq})
 		}
 	}
 	raw, err := json.Marshal(data)
@@ -131,7 +132,7 @@ func (e *Engine) loadLocalInbox(s *localSessionState, lookupErr error) error {
 		if item.Seq <= previous || item.Seq > data.Next || item.Message.Control != nil {
 			return fmt.Errorf("invalid local inbox item")
 		}
-		item.Message.seq = item.Seq
+		item.Message.seq, item.Message.workerSeq = item.Seq, item.WorkerSeq
 		if answer := item.Message.Result; answer != nil { // written by an older mm
 			item.Message.Body, answer.Text = redact.Text(item.Message.Body), redact.Text(answer.Text)
 		}

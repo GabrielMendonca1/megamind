@@ -95,6 +95,7 @@ type LocalInboxItem struct {
 	// OtherAccount: the sender is bound to another account than this session.
 	OtherAccount bool `json:"other_account,omitempty"`
 	seq          uint64
+	workerSeq    int // last note of a worker steer, not the local cursor
 }
 
 // localLabel is the label of a local message (not a task or a control).
@@ -276,7 +277,7 @@ func (e *Engine) LocalInbox(ctx context.Context, id, cursor string, wait time.Du
 					items[i].Label = taskLabel(items[i])
 				} else if items[i].Result != nil {
 					items[i].Label = resultLabel(items[i])
-				} else if items[i].Control == nil && items[i].FromHarness != ownerHarness {
+				} else if items[i].Control == nil && items[i].FromHarness != ownerHarness && items[i].workerSeq == 0 {
 					items[i].Label = localLabel(items[i])
 				}
 			}
@@ -356,6 +357,9 @@ func (e *Engine) AckLocal(ctx context.Context, id, cursor string) error {
 	}
 	s.acked = seq
 	for _, item := range s.inbox[:n] {
+		if item.workerSeq != 0 {
+			e.ackWorker(s.in.Command, id, item.workerSeq)
+		}
 		if item.Control == nil {
 			e.Bus.Publish("local_message_receipt", LocalMessageReceipt{item.ID, item.From, id, "delivered"})
 		}
