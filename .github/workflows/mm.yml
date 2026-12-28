@@ -65,7 +65,12 @@ jobs:
         # Both hosted Windows legs use windows-latest and the same Go and
         # environment here. Only smoke selects an installer and autostart.
         # Run once on windows-powershell; custom runner pools may differ.
-        if: matrix.name != 'windows-pwsh' || vars.MM_RUNNER_WINDOWS != ''
+        # CI / go (node) covers hosted Mac pushes and PRs, including the
+        # release test. Dispatch has no CI run; custom pools still test locally.
+        if: >-
+          (matrix.name != 'windows-pwsh' || vars.MM_RUNNER_WINDOWS != '') &&
+          (matrix.name != 'macos' || vars.MM_RUNNER_MACOS != '' ||
+           (github.event_name != 'push' && github.event_name != 'pull_request'))
         working-directory: node
         env:
           # macOS also builds a release with release.sh and checks that mm's

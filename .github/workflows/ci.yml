@@ -145,8 +145,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # mm.yml tests node on every system. Its engine tests take over 10
-          # minutes under the race detector.
+          # Also owns hosted Mac native tests for mm.yml pushes and PRs.
+          # The engine tests take over 10 minutes under the race detector.
           - {module: node, os: macos-latest, race: ''}
           - {module: website, os: ubuntu-24.04, race: '-race'}
           - {module: installer, os: ubuntu-24.04, race: '-race'}
@@ -156,12 +156,18 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.3'
-          # These modules currently have no go.sum.
+          # These modules currently have no go.sum. Only node has release.sh;
+          # keep its native test cache distinct from mm.yml's smoke builds.
           cache-dependency-path: |
             ${{ matrix.module }}/go.mod
             ${{ matrix.module }}/go.sum
+            ${{ matrix.module }}/release.sh
       - name: Vet and test
         working-directory: ${{ matrix.module }}
+        env:
+          # Exercise release.sh and updater verification with a temporary key,
+          # even if mm.yml is filtered out.
+          MM_TEST_RELEASE_SCRIPT: ${{ matrix.module == 'node' && '1' || '' }}
         run: |
           go vet ./...
           go test -count=1 ${{ matrix.race }} -timeout 20m ./...
