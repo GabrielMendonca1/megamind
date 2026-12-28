@@ -11,7 +11,7 @@ var apart = regexp.MustCompile("`[^`]+`" +
 	`|\b(?:python3?|node|go|git|npm|npx|pnpm|yarn|cargo|docker|pip3?|pytest|curl|bash|make)(?: (?:test|build|vet|run|install|log|diff|show|status|push|pull|fetch|merge|rebase|commit|checkout|add|exec)\b)?(?: -{1,2}[\w=.-]+(?: [\w./:=-]*\w)?)+` +
 	`|\b(?:go|git|npm|pnpm|yarn|cargo|docker) (?:test|build|vet|log|diff|status|push|pull|fetch|rebase|commit|checkout|install)\b` +
 	`|\b[\w.]+\(\)|\b\w+(?:\.\w+)+\([^()\s]*\)|\b[a-z]\w*\.[A-Z]\w+` +
-	`|[~.]?(?:/[\w.@+-]+){2,}/?|(?:[\w.@+-]+/)+[\w@+-]+\.\w{1,5}\b|\b[\w-]+\.(?:go|py|js|mjs|ts|tsx|css|html|md|json|yml|yaml|toml|sh|sql|txt)\b`)
+	`|(?:[~.]|[\w.@+-]+)?(?:/[\w.@+-]*\w){2,}/?|(?:[\w.@+-]+/)+[\w@+-]+(?:\.[\w-]*\w)+|\b[\w-]+\.(?:go|py|js|mjs|ts|tsx|css|html|md|json|yml|yaml|toml|sh|sql|txt)\b`)
 
 var (
 	item  = regexp.MustCompile(`^\s*([-*•]|\d{1,2}[.)]|[A-Za-z]\)|\(\w\))\s+`)

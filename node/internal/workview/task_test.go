@@ -9,13 +9,14 @@ import (
 // A report keeps every word, and its titles, lists, tables and commands stand apart.
 func TestReport(t *testing.T) {
 	p := &page{width: 60}
-	p.report("ROOT CAUSE: invoice.py line 6. Run `make all` or python3 -m unittest to see total() fail.\nA) Wrong order: it rounds the sum and not each of the amounts\n- in src/pay/round.go\n" +
+	p.report("ROOT CAUSE: invoice.py line 6. Run `make all` or python3 -m unittest to see total() fail.\nA) Wrong order: it rounds the sum and not each of the amounts\n- in src/pay/round.go, by openai/gpt-6.2-sol on team/w-3n/3n.\n" +
 		"CASES: input | actual | why\n|---|---|---|\n1.005 | 1.00 | the nearest binary value is a little below the half cent\nself.assertEqual(total([]), 0)\n```\ngo test ./...\n```")
 	want := `ROOT CAUSE: invoice.py line 6. Run make all or python3 -m
 unittest to see total() fail.
 A) Wrong order: it rounds the sum and not each of the
    amounts
-• in src/pay/round.go
+• in src/pay/round.go, by openai/gpt-6.2-sol on
+  team/w-3n/3n.
 CASES:
 │ input  actual  why
 │ 1.005  1.00    the nearest binary value is a little
@@ -38,7 +39,7 @@ CASES:
 			}
 		}
 	}
-	if coded != "invoice.py|make all|python3 -m|unittest|total()|src/pay/round.go|self.assertEqual(total([]), 0)|go test ./...|" {
+	if coded != "invoice.py|make all|python3 -m|unittest|total()|src/pay/round.go|openai/gpt-6.2-sol|team/w-3n/3n|self.assertEqual(total([]), 0)|go test ./...|" {
 		t.Errorf("set apart: %s", coded)
 	}
 	p = &page{width: 60}

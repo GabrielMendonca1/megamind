@@ -59,9 +59,10 @@ func TestOverviewAtAGlance(t *testing.T) {
 // company is made up: who works on what, and how much, comes from r.
 func company(t *testing.T, r *rand.Rand, people, projects int) *Overview {
 	t.Helper()
-	names := []string{"Gabriel", "Leo", "Daniel", "Ana Clara Monteiro", "Bo", "Fernanda", "日本", "Christina"}
+	names := []string{"Gabriel", "Leo", "Daniel", "Ana Clara Monteiro", "Bo", "Fernanda", "日本", "Christina", "Marcelo", "Priscila", "X", "Zé"}
 	places := []string{"megamind", "mainframe", "agent", "shop", "site", "invoice-handbook", "billing", "docs", "mobile-app", "infra", "data-import", "website-2027", "support", "research", "payments", "translations", "search", "design-system", "ops", "archive"}
 	all := &Overview{}
+	r.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
 	for i, name := range names[:people] {
 		all.People = append(all.People, Person{ID: name, Name: name, Color: i})
 	}
@@ -85,7 +86,7 @@ func company(t *testing.T, r *rand.Rand, people, projects int) *Overview {
 
 // With any company from 60 columns on, neither the words nor the graph cut a name or a line.
 func TestPeopleCutsNothing(t *testing.T) {
-	for seed := range int64(40) {
+	for seed := range int64(60) {
 		r := rand.New(rand.NewSource(seed))
 		for _, people := range []int{1, 3, 8} {
 			for _, projects := range []int{1, 6, 20} {
@@ -97,6 +98,13 @@ func TestPeopleCutsNothing(t *testing.T) {
 					for _, l := range p.lines {
 						if l.width() > width {
 							s += fmt.Sprintf("… %d in %q\n", l.width(), text([]line{l}))
+						}
+					}
+					for _, a := range all.People { // two names never read as one
+						for _, b := range all.People {
+							if strings.Contains(s, a.Name+b.Name) || strings.Contains(s, a.Name+" "+b.Name) {
+								s += "… " + a.Name + b.Name
+							}
 						}
 					}
 					if strings.Contains(s, "…") {
