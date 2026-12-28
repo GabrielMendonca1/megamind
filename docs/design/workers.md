@@ -1,0 +1,114 @@
+# Workers
+
+A person tells their Agent what they want. The Agent, in that same conversation,
+splits the work and starts **workers**: temporary sessions, each with one
+assignment. There is no new agent to create, no permanent specialist and no
+service that thinks. The Agent decides; Megamind keeps the task and holds the
+limits. When the work ends the workers are gone, and the project keeps the
+decisions.
+
+**Rule for every line below:** if an Agent that forgets it only wastes effort, it
+is an instruction to the Agent. If forgetting it could do harm, lose work or
+mislead a person, Megamind holds it.
+
+## What it is made of
+
+| Part | What holds it |
+|---|---|
+| The task: goal, owner, limits, revision | an ask with `place` `board`, `data.workers` `true`, taken by the person from the start |
+| One worker: its assignment, model, reviewer | an ask with `place` `board`, `data.parent` the task, `data.team` `w-<its id>` |
+| One session of a worker | a *run*, exactly as a team's ([teams.md](teams.md)) |
+| A correction, or what a worker found | a note in the thread of the task with `data.seq` |
+| A freeze of a project | a note with `data.note` `freeze` or `unfreeze` |
+
+No table and no migration. `teamFind("w-…")` makes a `team` value from the worker's
+item, so sandbox, copy, review, approval, cost and restart are the code of teams.
+
+## Tools of the Agent
+
+| Tool | Does |
+|---|---|
+| `start_workers` | Starts a task with its first workers, or with `task` adds workers to one, raises its limits or resumes it |
+| `read_workers` | One task as it is now, or the open ones |
+| `correct_workers` | Changes what the task asks for |
+| `end_workers` | Finishes the task (`done`, `failed`) or stops everything (`cancelled`) |
+| `freeze_project` | Holds every protected action of a project, or lifts that |
+
+A worker has none of them: a worker never starts workers.
+
+## Limits, held by the server
+
+- At most `max_parallel` runs of a task at once (3, at most 8), and 8 of one person.
+- One `change` worker at a time in a project, over all tasks. It holds the project
+  from its first run until it ends. `read` workers run beside it; no commit of
+  theirs leaves their copy.
+- A `change` worker begins at the last accepted commit of its task, and needs a
+  reviewer of another model.
+- `budget_usd` for the whole task. A run gets a share that no other live run has.
+- A run needs a computer of the person that announces `workers_v1`, which means a box.
+- Who loses the project, or the right to write, loses the runs with it.
+
+## Corrections
+
+Everything all workers must know has a number, `seq`, in the thread of the task. A
+correction also becomes the task's revision, `rev`. What a worker finds has a number
+and no revision: others hear it, and nobody has to start again.
+
+1. mm says every few seconds, with the cost, the highest number its session has
+   **received** (`seen`). The answer has what is newer.
+2. mm gives that to the session as a steer and counts it as received when the
+   session took it. Each run counts for itself, also two of one person.
+3. Handed over is not read: a steer can still wait in the queue of a session that is
+   writing its report. So mm asks the server before it takes a report, and refuses the
+   first report after each correction with the text of the correction in the refusal.
+   The model has then read it. If the work already follows it, the report is sent again.
+4. The end of a run says as `seen` only what was read that way or was in the prompt.
+   The server checks once more: a run that ends with `seen` below `rev` is not used,
+   and another run goes on from there.
+5. A correction closes every approval of the task that has not begun.
+6. A worker that had finished earlier stays finished, at its older revision. The task
+   cannot end as `done` until a worker has finished at the present one.
+
+Received is not applied. The reviewer gets every correction in its prompt and must
+refuse work that does not follow them.
+
+## Protected actions
+
+As for teams: the worker asks with `request_approval`, a person approves in the browser,
+mm runs it once. A correction or a freeze **closes** the open approvals in the same
+transaction, so nothing that comes later, such as an unfreeze, can bring one back. mm
+asks again right before it runs, and a closed one is refused. While a project is
+frozen nothing in it can be approved. A commit of a worker needs its review first.
+
+## The conversation
+
+`start_workers` answers at once. The session that started the task is told when the last
+worker ends, when one fails and when a person must decide. If it is closed, the work
+that was given goes on and nothing new starts. Any later session of the person finds
+the task with `read_workers`.
+
+`end_workers` can carry `decisions`. They go to the project's board, and later
+workers of the project get the newest ones in their prompt. Nothing of the conversation
+goes anywhere by itself.
+
+## The words between server and mm
+
+Feature `workers_v1`, announced by mm next to `teams_v1`.
+
+`team_run` of an open command has three more fields for a worker:
+
+```text
+worker  true
+access  "read" or "change"
+seq     the highest number the prompt has
+```
+
+`POST /teams/runs/{id}` takes `seen` (integer, optional). For a worker that is `working`
+the answer is 200, for everything else 204 as before:
+
+```json
+{"rev": 4, "news": [{"seq": 4, "kind": "correction", "by": "Ana", "text": "Round each invoice before summing."}]}
+```
+
+`kind` is `correction` or `finding`. `news` has only what is above `seen`, oldest first,
+and never what this worker wrote.
