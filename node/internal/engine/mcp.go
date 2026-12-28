@@ -21,23 +21,19 @@ import (
 func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (mcp.Reply, error) {
 	lease, err := e.mcpLease(ctx, slug, method, params)
 	if err != nil {
-		var upstream *remote.ToolError
-		if errors.As(err, &upstream) && (len(upstream.Result) > 0 || len(upstream.RPCError) > 0) {
+		if upstream, ok := errors.AsType[*remote.ToolError](err); ok && (len(upstream.Result) > 0 || len(upstream.RPCError) > 0) {
 			return mcp.Reply{Result: upstream.Result, Error: upstream.RPCError}, nil
 		}
-		var status *remote.StatusError
-		if errors.As(err, &status) {
+		if status, ok := errors.AsType[*remote.StatusError](err); ok {
 			return mcp.HubHTTPFailure(status.Status, status.Code), nil
 		}
 		return mcp.Reply{}, err
 	}
 	defer lease.Close()
 
-	if method == "tools/call" {
-		if p, ok := params.(mcp.CallParams); ok {
-			if held, ok := e.maybeHoldOutbox(ctx, slug, lease, p); ok {
-				return held, nil
-			}
+	if p, ok := params.(mcp.CallParams); ok && method == "tools/call" {
+		if held, ok := e.maybeHoldOutbox(lease, p); ok {
+			return held, nil
 		}
 	}
 
@@ -47,8 +43,7 @@ func (e *Engine) MCPHub(ctx context.Context, slug, method string, params any) (m
 // callLeased is one MCP call of a leased company.
 func (e *Engine) callLeased(lease *HubProxy, method string, params any) (mcp.Reply, error) {
 	reply, err := mcp.CallHub(lease.ctx, e.hub.HTTP, lease.Company.MCPURL, lease.bearer, method, lease.callParams(params))
-	var status mcp.HubHTTPError
-	if errors.As(err, &status) && (int(status) == http.StatusUnauthorized || int(status) == http.StatusForbidden) {
+	if status, ok := errors.AsType[mcp.HubHTTPError](err); ok && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
 		e.hubDenied(lease.account, lease.slug, lease.bearer)
 	}
 	return reply, err
@@ -133,9 +128,7 @@ func callerSession(p mcp.CallParams) string {
 	if id, _ := meta[mcp.SessionMeta].(string); id != "" {
 		return id
 	}
-	var id string
-	_ = json.Unmarshal(p.Arguments["session_id"], &id)
-	return id
+	return jsonStringArg(p.Arguments, "session_id")
 }
 
 // personal reports whether the session belongs to no company: its folder is
@@ -153,11 +146,8 @@ func personalSessionRefusal(slug string) json.RawMessage {
 // callParams substitutes the device identity for the caller's session id
 // when the lease acts as the device (see mcpLease). Other params pass as is.
 func (p *HubProxy) callParams(params any) any {
-	if p == nil || p.asDevice == "" {
-		return params
-	}
 	call, ok := params.(mcp.CallParams)
-	if !ok {
+	if !ok || p.asDevice == "" {
 		return params
 	}
 	out := mcp.CallParams{Name: call.Name, Arguments: maps.Clone(call.Arguments)}

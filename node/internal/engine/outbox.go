@@ -13,7 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,13 +82,6 @@ type outboxStore struct {
 	items map[string]*outboxEntry
 }
 
-func (e *Engine) outboxHoldDuration() time.Duration {
-	if e.opt.OutboxHold > 0 {
-		return e.opt.OutboxHold
-	}
-	return defaultOutboxHold
-}
-
 // countDown schedules the auto-send of a draft after d.
 func (e *Engine) countDown(entry *outboxEntry, d time.Duration) {
 	send := func() { e.autoSendOutbox(entry.Item.ID) }
@@ -103,32 +96,24 @@ func (e *Engine) outboxChanged(company string) {
 	e.Bus.Publish("outbox", map[string]string{"company": company})
 }
 
-func (e *Engine) outboxHoldSeconds() int { return max(1, int(e.outboxHoldDuration()/time.Second)) }
+func (e *Engine) outboxHoldSeconds() int { return max(1, int(e.opt.OutboxHold/time.Second)) }
 
 func (e *Engine) outboxAutoEnabled() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.st.OutboxAuto == nil {
-		return true
-	}
-	return *e.st.OutboxAuto
+	return e.st.OutboxAuto == nil || *e.st.OutboxAuto
 }
 
 func (e *Engine) outboxOwnerLabel(account string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if a := e.st.Accounts[account]; a != nil {
-		if name := strings.TrimSpace(a.Identity.Name); name != "" {
-			return name
-		}
-		if email := strings.TrimSpace(a.Identity.Email); email != "" {
-			if before, _, ok := strings.Cut(email, "@"); ok && before != "" {
-				return before
-			}
-			return email
-		}
+	a := e.st.Accounts[account]
+	if a == nil {
+		return "the user"
 	}
-	return "the user"
+	email := strings.TrimSpace(a.Identity.Email)
+	local, _, _ := strings.Cut(email, "@")
+	return cmp.Or(strings.TrimSpace(a.Identity.Name), local, email, "the user")
 }
 
 // Outbox returns the current auto-reply setting and queued drafts.
@@ -154,11 +139,8 @@ func (e *Engine) outboxFor(account string) OutboxView {
 		items = append(items, entry.Item)
 	}
 	e.outbox.mu.Unlock()
-	sort.Slice(items, func(i, j int) bool {
-		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
-			return items[i].CreatedAt.Before(items[j].CreatedAt)
-		}
-		return items[i].ID < items[j].ID
+	slices.SortFunc(items, func(a, b OutboxItem) int {
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
 	})
 	return OutboxView{
 		Auto:        auto,
@@ -277,17 +259,25 @@ func (e *Engine) autoSendOutbox(id string) {
 // maybeHoldOutbox intercepts final replies (`done` / `failed` with non-empty
 // result) to requests coming from another person (`from_owner != me`) and holds
 // them in mm's local outbox instead of sending them immediately to the hub.
-func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubProxy, p mcp.CallParams) (mcp.Reply, bool) {
-	reqID, status, result, ok := parseOutboxCandidate(p)
-	if !ok {
+func (e *Engine) maybeHoldOutbox(lease *HubProxy, p mcp.CallParams) (mcp.Reply, bool) {
+	if p.Name != "reply_request" {
 		return mcp.Reply{}, false
 	}
-
+	status := jsonStringArg(p.Arguments, "status")
+	if status != "done" && status != "failed" {
+		return mcp.Reply{}, false
+	}
+	reqID := jsonStringArg(p.Arguments, "id")
+	result := jsonStringArg(p.Arguments, "result")
+	if reqID == "" || strings.TrimSpace(result) == "" {
+		return mcp.Reply{}, false
+	}
+	slug := lease.slug
 	myUser := e.deviceUser(lease.account, slug)
 	if myUser == "" {
 		return mcp.Reply{}, false
 	}
-	req, found := e.lookupOpenHubRequest(ctx, lease, reqID)
+	req, found := lease.lookupOpenHubRequest(reqID)
 	if !found {
 		return mcp.Reply{}, false
 	}
@@ -299,7 +289,7 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 	}
 
 	now := e.opt.Now().UTC()
-	auto, hold := e.outboxAutoEnabled(), e.outboxHoldDuration()
+	auto, hold := e.outboxAutoEnabled(), e.opt.OutboxHold
 	requestID := cmp.Or(req.ID, reqID)
 
 	e.outbox.mu.Lock()
@@ -349,25 +339,6 @@ func (e *Engine) maybeHoldOutbox(ctx context.Context, slug string, lease *HubPro
 	return mcp.Reply{Result: resBytes}, true
 }
 
-func parseOutboxCandidate(p mcp.CallParams) (reqID, status, result string, ok bool) {
-	if p.Name != "reply_request" {
-		return "", "", "", false
-	}
-	status = jsonStringArg(p.Arguments, "status")
-	if status != "done" && status != "failed" {
-		return "", "", "", false
-	}
-	result = jsonStringArg(p.Arguments, "result")
-	if strings.TrimSpace(result) == "" {
-		return "", "", "", false
-	}
-	reqID = jsonStringArg(p.Arguments, "id")
-	if reqID == "" {
-		return "", "", "", false
-	}
-	return reqID, status, result, true
-}
-
 func jsonStringArg(args map[string]json.RawMessage, key string) (s string) {
 	_ = json.Unmarshal(args[key], &s)
 	return s
@@ -376,10 +347,8 @@ func jsonStringArg(args map[string]json.RawMessage, key string) (s string) {
 func (e *Engine) deviceUser(account, slug string) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if a := e.st.Accounts[account]; a != nil {
-		if d := a.Devices[slug]; d != nil {
-			return d.User
-		}
+	if d := e.st.Accounts[account].device(slug); d != nil {
+		return d.User
 	}
 	return ""
 }
@@ -393,12 +362,12 @@ type hubInboxRequest struct {
 	FromOwnerName string `json:"from_owner_name"`
 }
 
-func (e *Engine) lookupOpenHubRequest(ctx context.Context, lease *HubProxy, id string) (hubInboxRequest, bool) {
+func (lease *HubProxy) lookupOpenHubRequest(id string) (hubInboxRequest, bool) {
 	apiBase := lease.Company.API()
 	if apiBase == "" {
 		return hubInboxRequest{}, false
 	}
-	status, raw, err := lease.request(ctx, http.MethodGet, apiBase+"/me/requests?box=inbox&status=open&limit=100", nil)
+	status, raw, err := lease.request(http.MethodGet, apiBase+"/me/requests?box=inbox&status=open&limit=100", nil)
 	if err != nil || status != http.StatusOK {
 		return hubInboxRequest{}, false
 	}
@@ -418,7 +387,7 @@ func (e *Engine) lookupOpenHubRequest(ctx context.Context, lease *HubProxy, id s
 
 // request sends JSON to the company's server as this device and reads the
 // answer, up to 1 MiB.
-func (p *HubProxy) request(ctx context.Context, method, address string, body any) (int, []byte, error) {
+func (p *HubProxy) request(method, address string, body map[string]string) (int, []byte, error) {
 	var in io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -427,7 +396,7 @@ func (p *HubProxy) request(ctx context.Context, method, address string, body any
 		}
 		in = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, address, in)
+	req, err := http.NewRequestWithContext(p.ctx, method, address, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -452,10 +421,7 @@ type OutboxHubError struct {
 }
 
 func (e *OutboxHubError) Error() string {
-	if e.Message != "" {
-		return "hub refused the reply: " + e.Message
-	}
-	return "hub refused the reply: " + e.Code
+	return "hub refused the reply: " + cmp.Or(e.Message, e.Code)
 }
 
 // refusalIn reads the error of a hub's answer, or nil.
@@ -524,7 +490,7 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry *outboxEntry) (json
 	if entry.Item.Result != "" {
 		body["result"] = entry.Item.Result
 	}
-	status, raw, err := lease.request(ctx, http.MethodPost, lease.Company.API()+"/me/requests/"+url.PathEscape(entry.Item.RequestID)+"/reply", body)
+	status, raw, err := lease.request(http.MethodPost, lease.Company.API()+"/me/requests/"+url.PathEscape(entry.Item.RequestID)+"/reply", body)
 	if err != nil {
 		return nil, err
 	}

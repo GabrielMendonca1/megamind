@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,15 +54,16 @@ type ServerView struct {
 }
 
 func (a *Account) serverViews() []ServerView {
+	counts := make(map[string]int)
+	for _, c := range a.Companies {
+		counts[c.Origin()]++
+	}
 	out := []ServerView{}
 	for _, s := range a.present() {
-		v := ServerView{Site: s.Site, Account: s.Identity, SignedIn: s.SignedIn, Error: s.Error}
-		for _, c := range a.Companies {
-			if c.Origin() == s.Site {
-				v.Companies++
-			}
-		}
-		out = append(out, v)
+		out = append(out, ServerView{
+			Site: s.Site, Account: s.Identity, SignedIn: s.SignedIn,
+			Error: s.Error, Companies: counts[s.Site],
+		})
 	}
 	return out
 }
@@ -69,17 +71,21 @@ func (a *Account) serverViews() []ServerView {
 // Status reports the engine state.
 func (e *Engine) Status() StatusView {
 	e.mu.Lock()
-	v := StatusView{Features: []string{"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2", "chat_person_v1", "spaces_v1", "person_requests_v1", "outbox_v1", "account_outbox_v1", "usage_v1", "agent_providers_v1", "agent_accounts_v1", AccountBoundCompanyWrites, SpaceSessionsFeature, WholeTurnsFeature, SessionResultsFeature}, Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(), Site: e.st.Site, Servers: []ServerView{},
-		Login: e.login, PendingRevocations: len(e.st.Pending)}
-	if v.Site == "" {
-		v.Site = e.opt.Site
+	v := StatusView{
+		Features: []string{
+			"sessions_v1", "context_v1", "local_messages_v1", "mcp_v1", "hub_proxy_v1", "hub_proxy_v2",
+			"chat_person_v1", "spaces_v1", "person_requests_v1", "outbox_v1", "account_outbox_v1",
+			"usage_v1", "agent_providers_v1", "agent_accounts_v1", AccountBoundCompanyWrites,
+			SpaceSessionsFeature, WholeTurnsFeature, SessionResultsFeature,
+		},
+		Version: Version, PID: os.Getpid(), Root: e.opt.Layout.Root, Vault: e.opt.Vault.Name(),
+		Site: cmp.Or(e.st.Site, e.opt.Site), Servers: []ServerView{},
+		Login: e.login, PendingRevocations: len(e.st.Pending),
 	}
-	if v.Login.State == "" {
-		v.Login.State = "idle"
-	}
+	v.Login.State = cmp.Or(v.Login.State, "idle")
 	if a := e.st.Accounts[e.st.Active]; a != nil {
-		id := a.Identity
-		v.Account, v.SignedIn, v.Companies = &id, a.SignedIn, len(a.Companies)
+		v.Account = new(a.Identity)
+		v.SignedIn, v.Companies = a.SignedIn, len(a.Companies)
 		v.Site, v.Servers = a.site(), a.serverViews()
 		if s := a.home(); s != nil {
 			v.Home = s.Site
@@ -167,13 +173,11 @@ func (e *Engine) Accounts() []AccountView {
 			SignedIn: a.SignedIn, Companies: len(a.Companies), Servers: a.serverViews()})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Active != out[j].Active {
-			return out[i].Active
+		a, b := out[i], out[j]
+		if a.Active != b.Active {
+			return a.Active
 		}
-		if out[i].Email != out[j].Email {
-			return out[i].Email < out[j].Email
-		}
-		return out[i].ID < out[j].ID
+		return cmp.Or(cmp.Compare(a.Email, b.Email), cmp.Compare(a.ID, b.ID)) < 0
 	})
 	return out
 }
@@ -211,14 +215,13 @@ func (e *Engine) projects(ctx context.Context, slug string, handleDenial bool) (
 	if e.st.Active != lease.account {
 		return nil, errors.New("the account changed")
 	}
-	prefs := e.st.Accounts[lease.account].Prefs[slug]
-	out := make([]ProjectView, 0, len(catalog))
-	for _, p := range catalog {
-		v := ProjectView{Project: p}
-		if prefs != nil {
-			v.Folder = prefs.Projects[p.ID]
-		}
-		out = append(out, v)
+	var folders map[string]string
+	if prefs := e.st.Accounts[lease.account].Prefs[slug]; prefs != nil {
+		folders = prefs.Projects
+	}
+	out := make([]ProjectView, len(catalog))
+	for i, p := range catalog {
+		out[i] = ProjectView{Project: p, Folder: folders[p.ID]}
 	}
 	return out, nil
 }
@@ -237,8 +240,8 @@ func (e *Engine) byeDevice(ctx context.Context, slug string) (*HubProxy, error) 
 		if a == nil || !a.SignedIn {
 			return
 		}
-		if dev := a.Devices[slug]; dev != nil && !dev.Retired && a.serving(dev.Company) != nil {
-			return account, binding{dev: dev, accountEpoch: a.epoch, deviceEpoch: dev.epoch}, dev.Company
+		if b, err := a.deviceBinding(slug); err == nil {
+			return account, b, b.dev.Company
 		}
 		return
 	}
@@ -383,17 +386,11 @@ func (e *Engine) updatePrefs(slug, folder string, change func(*Prefs)) (string, 
 		return "", errors.New("this folder belongs to another company or account")
 	}
 	previous := a.Prefs[slug]
-	p := defaultPrefs()
-	if c, ok := a.company(slug); ok {
-		p.Server = c.Origin()
-	}
-	if previous != nil {
-		*p = *previous
-		p.Projects = maps.Clone(previous.Projects)
-	}
-	change(p)
+	p := *a.prefs(slug)
+	p.Projects = maps.Clone(p.Projects)
+	change(&p)
 	p.Dirty = true
-	a.Prefs[slug] = p
+	a.Prefs[slug] = &p
 	if err := e.saveLocked(); err != nil {
 		if previous == nil {
 			delete(a.Prefs, slug)
@@ -407,16 +404,20 @@ func (e *Engine) updatePrefs(slug, folder string, change func(*Prefs)) (string, 
 
 func belongsToOther(a *Account, slug, folder string) bool {
 	for other, p := range a.Prefs {
-		if other == slug {
-			continue
-		}
-		if samePath(p.BaseFolder, folder) {
+		if other != slug && p.matchesFolder(folder, samePath) {
 			return true
 		}
-		for _, f := range p.Projects {
-			if samePath(f, folder) {
-				return true
-			}
+	}
+	return false
+}
+
+func (p *Prefs) matchesFolder(path string, match func(string, string) bool) bool {
+	if match(path, p.BaseFolder) {
+		return true
+	}
+	for _, folder := range p.Projects {
+		if match(path, folder) {
+			return true
 		}
 	}
 	return false
@@ -436,10 +437,10 @@ var windowsDrive = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 
 // NativeFolder refuses network paths, NUL bytes and paths of another OS.
 func NativeFolder(path string) bool {
-	if strings.ContainsRune(path, 0) || strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//") ||
-		strings.HasPrefix(path, `/\`) || strings.HasPrefix(path, `\/`) {
+	if strings.ContainsRune(path, 0) || strings.HasPrefix(path, "//") {
 		return false
 	}
+	// Windows requires a drive letter; elsewhere even one backslash is forbidden.
 	if runtime.GOOS == "windows" {
 		return windowsDrive.MatchString(path) && !strings.Contains(path[2:], ":")
 	}

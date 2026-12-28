@@ -103,25 +103,14 @@ type Pending struct {
 // stateVersion 1 was mm 0.5.0's (from050.go).
 const stateVersion = 2
 
-func newState() *State {
-	return &State{Version: stateVersion, Accounts: map[string]*Account{}, Pending: []*Pending{}}
-}
-
-func defaultPrefs() *Prefs {
-	return &Prefs{AutoOpen: "projects", Projects: map[string]string{}, Dirty: true}
-}
-
 func loadState(path string) (*State, error) {
+	st := &State{}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return newState(), nil
-	}
-	if err != nil {
+		st.Version = stateVersion
+	} else if err != nil {
 		return nil, err
-	}
-	st := newState()
-	st.Version = 0
-	if err := json.Unmarshal(data, st); err != nil {
+	} else if err := json.Unmarshal(data, st); err != nil {
 		return nil, err
 	}
 	if st.Accounts == nil {
@@ -167,13 +156,21 @@ func (a *Account) company(slug string) (remote.Company, bool) {
 func (a *Account) prefs(slug string) *Prefs {
 	p := a.Prefs[slug]
 	if p == nil {
-		p = defaultPrefs()
+		p = &Prefs{AutoOpen: "projects", Projects: map[string]string{}, Dirty: true}
 		if c, ok := a.company(slug); ok {
 			p.Server = c.Origin()
 		}
 		a.Prefs[slug] = p
 	}
 	return p
+}
+
+// device returns nil for an unknown account or an unenrolled company.
+func (a *Account) device(slug string) *Device {
+	if a == nil {
+		return nil
+	}
+	return a.Devices[slug]
 }
 
 // devicesOf lists the companies this computer is registered in at one server,

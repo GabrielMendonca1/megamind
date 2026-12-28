@@ -68,9 +68,17 @@ func (e *Engine) bindingLocked(account, slug string) (binding, error) {
 	if account != e.st.Active || a == nil || !a.SignedIn || a.leaving {
 		return binding{}, ErrHubProxyAccountChanged
 	}
-	_, allowed := a.company(slug)
+	if _, allowed := a.company(slug); !allowed {
+		return binding{}, ErrSessionNotFound
+	}
+	return a.deviceBinding(slug)
+}
+
+// deviceBinding is also used by byeDevice, after an account starts
+// leaving or a company disappears from its list.
+func (a *Account) deviceBinding(slug string) (binding, error) {
 	dev := a.Devices[slug]
-	if !allowed || dev == nil || dev.Retired || a.serving(dev.Company) == nil {
+	if dev == nil || dev.Retired || a.signedInAt(dev.Company.Origin()) == nil {
 		return binding{}, ErrSessionNotFound
 	}
 	return binding{dev: dev, accountEpoch: a.epoch, deviceEpoch: dev.epoch}, nil
