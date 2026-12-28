@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"megamind/node/internal/remote"
 )
@@ -67,12 +66,7 @@ type PersonalSpace struct {
 var (
 	personalSpaceID   = regexp.MustCompile(`^[A-Za-z0-9_./:-]{1,128}$`)
 	personalSpaceWord = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	personalSpaceOps  = map[string]bool{"create": true, "rename": true, "delete": true, "visibility": true}
 )
-
-func plainSpaceName(s string) bool {
-	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= 100 && plainSessionField(s, 100) && !localSecret(s)
-}
 
 // checkSpaceArgs validates the arguments of a space operation before the
 // Desktop sees them.
@@ -80,13 +74,13 @@ func checkSpaceArgs(op string, a PersonalSpaceArgs) bool {
 	if a.Space != "" && !personalSpaceID.MatchString(a.Space) {
 		return false
 	}
-	if a.Name != "" && !plainSpaceName(a.Name) {
+	if a.Name != "" && (strings.TrimSpace(a.Name) == "" || showable(a.Name, 100) == "") {
 		return false
 	}
 	if a.Company != "" && !personalSpaceWord.MatchString(a.Company) || a.Project != "" && !personalSpaceWord.MatchString(a.Project) {
 		return false
 	}
-	if a.Branch != "" && (!plainSessionField(a.Branch, 200) || strings.ContainsAny(a.Branch, " \t") || localSecret(a.Branch)) {
+	if a.Branch != "" && (strings.ContainsAny(a.Branch, " \t") || showable(a.Branch, 200) == "") {
 		return false
 	}
 	if a.Folder != "" && (!NativeFolder(a.Folder) || !plainSessionField(a.Folder, 1024)) {
@@ -96,13 +90,10 @@ func checkSpaceArgs(op string, a PersonalSpaceArgs) bool {
 		return false
 	}
 	// Sharing names the company and project of the company Space.
-	shared := a.Visibility == "company"
-	if shared && (a.Company == "" || a.Project == "") {
+	if a.Visibility == "company" && (a.Company == "" || a.Project == "") {
 		return false
 	}
 	switch op {
-	case "list":
-		return a == PersonalSpaceArgs{}
 	case "create":
 		return a.Space == "" && a.Name != ""
 	case "rename":
@@ -123,17 +114,14 @@ func (e *Engine) personalSpaces(ctx context.Context, cmd remote.PersonalCommand)
 	}
 	op := a.Op
 	if cmd.Kind == "spaces" {
-		if op != "" {
+		if a != (PersonalSpaceArgs{}) {
 			return nil, "invalid_request"
 		}
 		op = "list"
-	} else if !personalSpaceOps[op] {
+	} else if !checkSpaceArgs(op, a) {
 		return nil, "invalid_request"
 	}
 	a.Op = ""
-	if !checkSpaceArgs(op, a) {
-		return nil, "invalid_request"
-	}
 	if a.Folder != "" {
 		folder, err := CanonicalFolder(a.Folder)
 		if err != nil {
@@ -207,7 +195,10 @@ func personalSpacesAnswer(op string, raw json.RawMessage) (any, string) {
 		}
 		out := []PersonalSpace{}
 		for _, s := range in.Spaces {
-			if s, ok := clean(s); ok && len(out) < personalSpacesMax {
+			if len(out) == personalSpacesMax {
+				break
+			}
+			if s, ok := clean(s); ok {
 				out = append(out, s)
 			}
 		}

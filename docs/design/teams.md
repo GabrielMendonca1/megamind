@@ -79,7 +79,8 @@ The limits are outside the Agent, in mm and in the server.
   board as the whole company does, not with its owner's eyes; only a team of a private
   project sees that project, and what it writes stays there.
 - **Settings and approvals** need an owner signed in with a browser. A computer's
-  credential, which agents use, is refused.
+  credential, which agents use, is refused. An approval can also be given in the terminal,
+  see below.
 - **Stop** is the exception, because it is the safe direction: `mm teams stop`
   ends the sessions on this computer at once, with what they left in the background,
   and turns every team off. What was
@@ -100,6 +101,18 @@ in branches and tags comes back to the project; a branch that is checked out the
 has other commits stays, and the output says so. The team is woken with the output. If mm stops in the
 middle it is never run again: the team is told that nobody knows how it ended.
 
+**In the terminal.** `mm approve` shows the same request. A yes there is signed by a key in
+the Mac's security chip (`node/internal/presence`), which signs only after the person's
+fingerprint or password, so an Agent that has the whole account still cannot make one. The
+signature covers the company, the computer, the request and its digest. `mm approve setup`
+makes the key once, and the person lets it in on the Teams page, signed in, when the page
+and the terminal show the same code. A no needs no proof, because it only stops something.
+Elsewhere (Linux, Windows, a Mac without the chip) the browser stays the way. mm carries a
+small helper for this that only a Mac can build (`node/presence.sh`); releases need it.
+
+What is left: a program of the person's account could show its own fingerprint question
+with another text. Confirm only when you just asked for it.
+
 ## What a team writes
 
 A report has three parts, checked by mm: `What changed:`, `Proof:` and `Needs:`.
@@ -109,7 +122,7 @@ A report has three parts, checked by mm: `What changed:`, `Proof:` and `Needs:`.
 - **The owner's own computer is trusted.** Cost, model, commit and diff are what its mm
   says. An Agent of the owner outside a team, which has their whole account, could say
   something else with the computer's credential. It still cannot approve: that needs the
-  browser, and the approved command and commit are checked again before they run.
+  browser or the person's fingerprint, and the approved command and commit are checked again before they run.
 - **Services on this computer.** On macOS the box cannot tell a server the team started
   from another one on 127.0.0.1, so a database without a password there can be reached.
 - **The last answer.** The limit is looked at every two seconds, and by the session itself

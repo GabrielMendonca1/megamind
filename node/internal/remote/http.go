@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -61,35 +62,28 @@ func statusError(req *http.Request, status int, raw []byte) *StatusError {
 	flag := e.Flag
 	if m, ok := e.Error.(map[string]any); ok {
 		code, _ = m["code"].(string)
+		if message, _ := m["message"].(string); message != "" {
+			hint, _ := m["hint"].(string)
+			e.Message = strings.TrimSpace(message + " " + hint)
+		}
 		if detail, ok := m["detail"].(map[string]any); ok {
-			if nested, _ := detail["flag"].(string); safeFlag(nested) {
+			if nested, _ := detail["flag"].(string); safeFlag.MatchString(nested) {
 				flag = nested
 			}
 		}
 	}
 	out := &StatusError{Status: status, Code: code, Method: req.Method, Path: req.URL.EscapedPath(), Message: e.Message}
-	if code == "feature_disabled" && safeFlag(flag) {
+	if code == "feature_disabled" && safeFlag.MatchString(flag) {
 		out.Flag = flag
 	}
 	return out
 }
 
-func safeFlag(s string) bool {
-	if len(s) == 0 || len(s) > 64 {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
-			return false
-		}
-	}
-	return true
-}
+var safeFlag = regexp.MustCompile(`^[A-Z0-9_]{1,64}$`)
 
 // HTTPStatus returns the status of a StatusError, or 0.
 func HTTPStatus(err error) int {
-	var s *StatusError
-	if errors.As(err, &s) {
+	if s, ok := errors.AsType[*StatusError](err); ok {
 		return s.Status
 	}
 	return 0
@@ -165,6 +159,8 @@ type request struct {
 	json    any
 	form    url.Values
 	out     any
+	// A server without news may answer 204 instead of JSON.
+	allowNoContent bool
 	// timeout replaces RequestTimeout for a long poll.
 	timeout time.Duration
 }
@@ -188,11 +184,7 @@ func do(ctx context.Context, client *http.Client, r request) error {
 	case r.form != nil:
 		body, contentType = strings.NewReader(r.form.Encode()), "application/x-www-form-urlencoded"
 	}
-	method := r.method
-	if method == "" {
-		method = http.MethodGet
-	}
-	req, err := http.NewRequestWithContext(ctx, method, r.url, body)
+	req, err := http.NewRequestWithContext(ctx, r.method, r.url, body) // empty method means GET
 	if err != nil {
 		return err
 	}
@@ -224,7 +216,7 @@ func do(ctx context.Context, client *http.Client, r request) error {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return statusError(req, resp.StatusCode, raw)
 	}
-	if r.out != nil {
+	if r.out != nil && !(r.allowNoContent && resp.StatusCode == http.StatusNoContent) {
 		if len(raw) == 0 {
 			return errors.New("empty Megamind response")
 		}

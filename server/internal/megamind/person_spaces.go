@@ -136,17 +136,7 @@ func spaceView(s omniScope, id, inProject string) (map[string]any, *omniFailure)
 				if !exact && branch != "" && spaceBranch != "" && branch != spaceBranch {
 					continue
 				}
-				state := omniSessionStatus(a, now)
-				sessions = append(sessions, map[string]any{
-					"session_id": a.GetString("session_id"),
-					"project":    key,
-					"branch":     branch,
-					"label":      a.GetString("label"),
-					"note":       ownerText(a, s.user.Id, "note"),
-					"state":      state,
-					"busy":       state == "working",
-					"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),
-				})
+				sessions = append(sessions, personAgent(a, s.user.Id, key, omniSessionStatus(a, now)))
 			}
 			role := "member"
 			if u == ownerID {
@@ -184,29 +174,25 @@ func spaceLastActive(app core.App, rows []*core.Record) (map[string]time.Time, e
 		ids = append(ids, r.Id)
 		channels = append(channels, "space:"+r.Id)
 	}
-	type stamp struct {
-		Key string `db:"k"`
-		At  string `db:"at"`
-	}
-	var messages, sessions []stamp
-	if err := app.DB().Select("place AS k", "MAX(created) AS at").From(omniItems).
-		Where(dbx.In("place", channels...)).GroupBy("place").All(&messages); err != nil {
-		return nil, err
-	}
-	if err := app.DB().Select("space AS k", "MAX(last_seen) AS at").From("mm_agents").
-		Where(dbx.In("space", ids...)).GroupBy("space").All(&sessions); err != nil {
-		return nil, err
-	}
-	later := func(id, at string) {
-		if t, err := types.ParseDateTime(at); err == nil && t.Time().After(out[id]) {
-			out[id] = t.Time()
+	// Keep the two bounded sets separate: a single IN list containing both
+	// can exceed SQLite's parameter limit.
+	for _, query := range []*dbx.SelectQuery{
+		app.DB().Select("place AS k", "MAX(created) AS at").From(omniItems).Where(dbx.In("place", channels...)).GroupBy("place"),
+		app.DB().Select("space AS k", "MAX(last_seen) AS at").From("mm_agents").Where(dbx.In("space", ids...)).GroupBy("space"),
+	} {
+		var stamps []struct {
+			Key string `db:"k"`
+			At  string `db:"at"`
 		}
-	}
-	for _, m := range messages {
-		later(strings.TrimPrefix(m.Key, "space:"), m.At)
-	}
-	for _, a := range sessions {
-		later(a.Key, a.At)
+		if err := query.All(&stamps); err != nil {
+			return nil, err
+		}
+		for _, s := range stamps {
+			id := strings.TrimPrefix(s.Key, "space:")
+			if t, err := types.ParseDateTime(s.At); err == nil && t.Time().After(out[id]) {
+				out[id] = t.Time()
+			}
+		}
 	}
 	return out, nil
 }
@@ -214,11 +200,16 @@ func spaceLastActive(app core.App, rows []*core.Record) (map[string]time.Time, e
 func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 	return func(e *core.RequestEvent, s omniScope) error {
 		var in struct{ Project, Name, Branch string }
-		if action == "create" && (omniDecode(e, &in) != nil || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Branch) == "" || len(in.Name) > 100 || len(in.Branch) > 255 || !omniNoNUL(in.Name+in.Branch)) {
-			return omniError(e, "invalid_request")
-		}
-		if action == "rename" && (omniDecode(e, &in) != nil || strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || !omniNoNUL(in.Name) || strings.ContainsAny(in.Name, "\r\n")) {
-			return omniError(e, "invalid_request")
+		if action == "create" || action == "rename" {
+			if omniDecode(e, &in) != nil || strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || !omniNoNUL(in.Name) {
+				return omniError(e, "invalid_request")
+			}
+			if action == "create" && (strings.TrimSpace(in.Branch) == "" || len(in.Branch) > 255 || !omniNoNUL(in.Branch)) {
+				return omniError(e, "invalid_request")
+			}
+			if action == "rename" && strings.ContainsAny(in.Name, "\r\n") {
+				return omniError(e, "invalid_request")
+			}
 		}
 		id := e.Request.PathValue("id")
 		err := s.app.RunInTransaction(func(tx core.App) error {
@@ -251,20 +242,17 @@ func spaceMutation(action string) func(*core.RequestEvent, omniScope) error {
 				return f
 			}
 			members := r.GetStringSlice("members")
+			if (action == "delete" || action == "rename") && r.GetString("owner") != s.user.Id {
+				return omniFail("forbidden")
+			}
 			switch action {
 			case "delete":
-				if r.GetString("owner") != s.user.Id {
-					return omniFail("forbidden")
-				}
 				// The Space's posts go with it.
 				if err := itemsDeletePlace(tx, "space:"+r.Id); err != nil {
 					return err
 				}
 				return tx.Delete(r)
 			case "rename":
-				if r.GetString("owner") != s.user.Id {
-					return omniFail("forbidden")
-				}
 				r.Set("name", strings.TrimSpace(in.Name))
 				return tx.Save(r)
 			case "join":

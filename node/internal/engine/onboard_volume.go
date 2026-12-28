@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-func (onboardOS) Volume(path string) (string, error) { return onboardVolume(path) }
-func (onboardOS) Rename(from, to string) error       { return onboardRename(from, to) }
-
 const crossVolume = "cross_volume"
 
 // The destination may not exist yet. Its volume is the volume of the nearest
@@ -19,16 +16,16 @@ func onboardCrossVolume(fsys OnboardFS, from, to string) (bool, error) {
 	if !strings.EqualFold(filepath.VolumeName(from), filepath.VolumeName(to)) {
 		return true, nil
 	}
-	volumes, ok := fsys.(interface{ Volume(string) (string, error) })
-	if !ok {
-		volumes = onboardOS{}
+	volume := onboardVolume
+	if fs, ok := fsys.(interface{ Volume(string) (string, error) }); ok {
+		volume = fs.Volume
 	}
-	src, err := volumes.Volume(from)
+	src, err := volume(from)
 	if err != nil {
 		return false, err
 	}
 	for dir := to; ; dir = filepath.Dir(dir) {
-		dst, err := volumes.Volume(dir)
+		dst, err := volume(dir)
 		if errors.Is(err, fs.ErrNotExist) && filepath.Dir(dir) != dir {
 			continue
 		}
@@ -69,13 +66,11 @@ type onboardRenameResult struct {
 func (e *Engine) renameOnboard(m OnboardMove, identity [2]uint64) (onboardRenameResult, error) {
 	var override func(string, string) error
 	var afterSnapshot func(string, string)
-	if e.opt.OnboardFS != nil {
-		if fs, ok := e.opt.OnboardFS.(interface{ Rename(string, string) error }); ok {
-			override = fs.Rename
-		}
-		if fs, ok := e.opt.OnboardFS.(interface{ AfterRenameSnapshot(string, string) }); ok {
-			afterSnapshot = fs.AfterRenameSnapshot
-		}
+	if fs, ok := e.opt.OnboardFS.(interface{ Rename(string, string) error }); ok {
+		override = fs.Rename
+	}
+	if fs, ok := e.opt.OnboardFS.(interface{ AfterRenameSnapshot(string, string) }); ok {
+		afterSnapshot = fs.AfterRenameSnapshot
 	}
 	outcome, err := pinnedOnboardRename(m.From, m.To, identity, override, afterSnapshot)
 	return outcome, classifyOnboardMoveError(err, m)

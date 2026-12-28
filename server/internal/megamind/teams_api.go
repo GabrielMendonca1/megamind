@@ -131,7 +131,10 @@ func teamRunRoute(e *core.RequestEvent) error {
 		if itemTerminal(r.GetString("state")) {
 			return teamRunOver(tx, r, in, time.Now())
 		}
-		return nil, teamRunReport(tx, r, in, time.Now())
+		if f := teamRunReport(tx, r, in, time.Now()); f != nil || in.State != "working" {
+			return nil, f
+		}
+		return workerNews(tx, r)
 	})
 }
 

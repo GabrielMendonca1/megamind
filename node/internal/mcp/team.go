@@ -3,21 +3,20 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 )
 
-// Team is the MCP endpoint of a team's session: five tools, one company. It is
+// Team is the MCP endpoint of a team's session: at most five tools, one company. It is
 // apart from Server so that a tool added for people never reaches a team by
 // itself. The server checks the same again (teamMayCall).
 type Team struct {
-	Company, Session, Run string
-	Review                bool
-	Hub                   func(ctx context.Context, slug, method string, params any) (Reply, error)
-	Act                   TeamActs
+	Company, Session, Run, Access string
+	Review, Worker                bool
+	Hub                           func(ctx context.Context, slug, method string, params any) (Reply, error)
+	Act                           TeamActs
 }
 
 // TeamActs are what mm does itself. A code is a refusal the session can act on.
@@ -46,22 +45,32 @@ var teamTools = []object{
 		"title": text("what it does, in a few plain words"), "why": text("why it is right to do now, what it changes for people and how to undo it"), "command": text("the exact shell command")}),
 }
 
+var workerTools = []object{
+	teamTools[0], // read_board
+	teamTool("reply_request", "Finish your assignment with status done or failed and the result.", []any{"id", "status"}, object{
+		"id": text("the id your instructions name"), "status": object{"type": "string", "enum": []any{"done", "failed"}}, "result": text("the report, at most 6 KB")}),
+	teamTool("send_message", "Tell the other workers of this task something they need. Not for progress.", []any{"body"}, object{
+		"body": text("what the other workers need to know, in plain words")}),
+	teamTools[4], // request_approval
+}
+
 func (t *Team) offered() []object {
-	if t.Review {
-		return teamTools[:2]
+	tools := teamTools
+	if t.Worker {
+		tools = workerTools
+		if t.Access != "change" {
+			tools = tools[:3]
+		}
 	}
-	return teamTools
+	if t.Review {
+		return tools[:2]
+	}
+	return tools
 }
 
 func (t *Team) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
-	if err != nil {
-		http.Error(w, "invalid or oversized MCP request", http.StatusBadRequest)
+	b, ok := readRPC(w, r)
+	if !ok {
 		return
 	}
 	req, problem := parseRequest(b)
@@ -74,9 +83,7 @@ func (t *Team) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		problem = t.dispatch(r.WithContext(ctx), req)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(problem.wire(req.ID))
+	writeRPC(w, req.ID, problem)
 }
 
 func (t *Team) dispatch(r *http.Request, req request) Reply {
@@ -109,11 +116,12 @@ func (t *Team) call(r *http.Request, p CallParams) Reply {
 	if t.Session == "" {
 		return toolError("session_unbound", "Open the team's session before using its tools.", nil)
 	}
-	i := slices.IndexFunc(t.offered(), func(d object) bool { return d["name"] == p.Name })
+	tools := t.offered()
+	i := slices.IndexFunc(tools, func(d object) bool { return d["name"] == p.Name })
 	if i < 0 {
 		return toolError("not_available", "A team's session does not have "+p.Name+".", nil)
 	}
-	if bad := validate(asObject(t.offered()[i]["inputSchema"]), p.Arguments); bad.Result != nil {
+	if bad := validate(asObject(tools[i]["inputSchema"]), p.Arguments); bad.Result != nil {
 		return bad
 	}
 	hub := func(name string, args object) Reply {

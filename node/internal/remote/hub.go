@@ -51,7 +51,7 @@ func (h *Hub) SelfRevoke(ctx context.Context, c Company, bearer string) error {
 		// also answers 401 (its /devices/{id}/revoke wants a browser login),
 		// so confirm that the bearer is really dead before giving up on it.
 		probe := do(ctx, h.HTTP, request{url: c.API() + "/me/device-prefs", bearer: bearer})
-		if probe == nil || !Denied(probe) {
+		if !Denied(probe) {
 			return ErrRevokeUnconfirmed
 		}
 		return nil
@@ -168,15 +168,14 @@ func (h *Hub) callTool(ctx context.Context, c Company, bearer string, meta map[s
 	_ = json.Unmarshal(raw, &payload)
 	if failed {
 		code := "tool_error"
-		if e, ok := payload["error"].(map[string]any); ok {
-			if s, ok := e["code"].(string); ok {
-				code = s
-			}
+		e, _ := payload["error"].(map[string]any)
+		if s, ok := e["code"].(string); ok {
+			code = s
 		}
 		return nil, &ToolError{Code: code, Result: rpc.Result}
 	}
 	if payload == nil {
-		payload = map[string]any{}
+		return map[string]any{}, nil
 	}
 	return payload, nil
 }
@@ -222,10 +221,7 @@ func (h *Hub) Projects(ctx context.Context, c Company, bearer string) ([]Project
 	projects := []Project{}
 	items, _ := page["items"].([]any)
 	for _, raw := range items {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			continue
-		}
+		m, _ := raw.(map[string]any)
 		id, _ := m["id"].(string)
 		if !ProjectID.MatchString(id) || m["hidden"] == true {
 			continue
@@ -241,11 +237,10 @@ func (h *Hub) Projects(ctx context.Context, c Company, bearer string) ([]Project
 				}
 			}
 		}
-		if repos, ok := m["repos"].([]any); ok {
-			for _, r := range repos {
-				if s, ok := r.(string); ok && s != "" {
-					p.Repos = append(p.Repos, s)
-				}
+		repos, _ := m["repos"].([]any)
+		for _, repo := range repos {
+			if s, ok := repo.(string); ok && s != "" {
+				p.Repos = append(p.Repos, s)
 			}
 		}
 		projects = append(projects, p)

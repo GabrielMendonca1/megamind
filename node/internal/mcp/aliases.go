@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -231,13 +232,7 @@ var aliases = map[string]alias{
 // binding, else (unbound) from the old session argument.
 func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a alias, args map[string]json.RawMessage) Reply {
 	s.aliasHit(old)
-	if args == nil {
-		args = map[string]json.RawMessage{}
-	}
-	key := a.session
-	if key == "" {
-		key = "session_id"
-	}
+	key := cmp.Or(a.session, "session_id")
 	id := c.session
 	if named := strings.ToLower(arg(args, key)); id == "" {
 		id = named
@@ -247,9 +242,6 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 	lc := a.to(args)
 	if lc.refusal.Result != nil {
 		return lc.refusal
-	}
-	if id == "" {
-		return unbound()
 	}
 	me, r := s.identity(ctx, id)
 	if r.Result != nil {
@@ -269,10 +261,7 @@ func (s *Server) callAlias(ctx context.Context, c caller, v view, old string, a 
 			SpaceID string `json:"space_id"`
 		}
 		_ = json.Unmarshal(b, &linked)
-		space := linked.SpaceID
-		if space == "" {
-			space = linked.Space.ID
-		}
+		space := cmp.Or(linked.SpaceID, linked.Space.ID)
 		if err != nil || space == "" {
 			return toolError("not_linked", "This session is not linked to a Space.", nil)
 		}
@@ -315,10 +304,8 @@ func (t *turn) waitDelegated(ctx context.Context, sent Reply, seconds int) Reply
 	if r.Result != nil {
 		return sent
 	}
-	if out, ok := waited.(map[string]any); ok {
-		if ready, _ := out["ready"].([]any); len(ready) > 0 {
-			return t.answer(ready[0])
-		}
+	if ready, _ := asObject(waited)["ready"].([]any); len(ready) > 0 {
+		return t.answer(ready[0])
 	}
 	return sent
 }
@@ -348,21 +335,11 @@ func (t *turn) legacyCursor(cursor, from string) string {
 // withSessionArg is the unbound listing: every tool takes the caller's
 // session_id, as the old Agent extension tells its models.
 func withSessionArg(v view) view {
-	for i, t := range v.tools {
-		schema := cloneObject(t["inputSchema"].(object))
-		props, _ := schema["properties"].(map[string]any)
-		if props == nil {
-			props = map[string]any{}
-			schema["properties"] = props
-		}
+	for _, schema := range v.schemas {
+		props := asObject(schema["properties"])
 		props["session_id"] = object{"type": "string", "description": "Your session UUID (session_id in your instructions)."}
 		required, _ := schema["required"].([]any)
-		schema["required"] = append(required, "session_id")
-		name := t["name"].(string)
-		v.schemas[name] = schema
-		tool := maps.Clone(t)
-		tool["inputSchema"] = schema
-		v.tools[i] = tool
+		schema["required"] = append(slices.Clone(required), "session_id")
 	}
 	v.unbound = true
 	return v

@@ -35,6 +35,10 @@ if [ "$channel" = production ]; then
     changes=$(git status --porcelain --untracked-files=normal)
     [ -z "$changes" ] || { echo 'Production requires a clean checkout.' >&2; exit 1; }
 fi
+if [ "$channel" = production ] && [ "$(uname)" != Darwin ]; then
+    echo 'Production requires macOS: mm for Mac carries a helper only it can build.' >&2; exit 1
+fi
+./presence.sh
 base=${MM_RELEASES_OUT:-release-dist}
 mkdir -p "$base"
 [ ! -e "$base/$version" ] || { echo 'Release already exists.' >&2; exit 1; }

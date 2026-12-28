@@ -3,7 +3,6 @@ package megamind
 import (
 	"encoding/json"
 	"reflect"
-	"slices"
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -25,9 +24,18 @@ type omniPriorityEvent struct {
 
 // Task text + blocker identify a blockage; moving lines isn't a new blockage.
 func omniPriorityBlockDiff(a, b []omniPriorityBlocked) []omniPriorityBlocked {
-	return slices.DeleteFunc(append([]omniPriorityBlocked{}, a...), func(x omniPriorityBlocked) bool {
-		return slices.ContainsFunc(b, func(y omniPriorityBlocked) bool { return x.Text == y.Text && x.BlockedBy == y.BlockedBy })
-	})
+	type key struct{ text, blocker string }
+	seen := make(map[key]bool, len(b))
+	for _, block := range b {
+		seen[key{block.Text, block.BlockedBy}] = true
+	}
+	diff := []omniPriorityBlocked{}
+	for _, block := range a {
+		if !seen[key{block.Text, block.BlockedBy}] {
+			diff = append(diff, block)
+		}
+	}
+	return diff
 }
 
 func omniDiffPriority(old omniPriority, next *omniPriority, now time.Time) []omniPriorityEvent {
@@ -96,9 +104,6 @@ func omniSavePriorityContext(app core.App, id string, result omniProjectContext,
 		if err = tx.Save(p); err != nil {
 			return err
 		}
-		if len(events) == 0 {
-			return nil
-		}
 		for _, e := range events {
 			e.Project = p.GetString("key")
 			r, err := newRecord(tx, "mm_priority_events")
@@ -114,9 +119,7 @@ func omniSavePriorityContext(app core.App, id string, result omniProjectContext,
 				return err
 			}
 			delete(fields, "id")
-			for k, v := range fields {
-				r.Set(k, v)
-			}
+			r.Load(fields)
 			if err = tx.Save(r); err != nil {
 				return err
 			}

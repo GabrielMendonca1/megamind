@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,15 @@ func (h *Headless) hosts() string             { return filepath.Join(h.Layout.St
 func (h *Headless) hostFile(id string) string { return filepath.Join(h.hosts(), id+".json") }
 func (h *Headless) hostLock(id string) string { return filepath.Join(h.hosts(), id+".lock") }
 
+// checkHostLock returns fsx.ErrLocked while a host holds its command lock.
+func (h *Headless) checkHostLock(id string) error {
+	lock, err := fsx.TryLock(h.hostLock(id))
+	if err == nil {
+		_ = lock.Unlock()
+	}
+	return err
+}
+
 func (h *Headless) readHost(id string) (hostRecord, error) {
 	var host hostRecord
 	f, err := os.Open(h.hostFile(id))
@@ -67,7 +77,8 @@ func (h *Headless) readHost(id string) (hostRecord, error) {
 		return host, errors.New("Agent host record too large")
 	}
 	err = json.Unmarshal(data, &host)
-	if err == nil && (host.Version != hostProtocolVersion || host.CommandID != id || len(host.Token) != 64 || host.Port <= 0 || host.Port > 65535 || host.Agent.PID <= 0 || host.Agent.Birth.IsZero()) {
+	if err == nil && (host.Version != hostProtocolVersion || host.CommandID != id || len(host.Token) != 64 ||
+		host.Port <= 0 || host.Port > 65535 || host.Agent.PID <= 0 || host.Agent.Birth.IsZero()) {
 		err = errors.New("invalid Agent host record")
 	}
 	return host, err
@@ -97,7 +108,7 @@ func (h *Headless) start(l Launch, startupTimeout time.Duration) (string, error)
 	if handle, ok := existing(); ok {
 		return handle, nil
 	}
-	exe, args := h.command()
+	exe, args := agentCommand()
 	path, args, err := agentInvocation(runtime.GOOS, exec.LookPath, exe, append(args, l.Args...))
 	if err != nil {
 		return "", err
@@ -131,8 +142,7 @@ func (h *Headless) start(l Launch, startupTimeout time.Duration) (string, error)
 	go func() { exited <- cmd.Wait() }()
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
-	timeout := time.NewTimer(startupTimeout)
-	defer timeout.Stop()
+	timeout := time.After(startupTimeout)
 	for {
 		select {
 		case err := <-exited:
@@ -140,16 +150,12 @@ func (h *Headless) start(l Launch, startupTimeout time.Duration) (string, error)
 			if handle, ok := existing(); ok {
 				return handle, nil
 			}
-			lock, lockErr := fsx.TryLock(h.hostLock(l.CommandID))
-			if lockErr == nil {
-				_ = lock.Unlock()
-			}
-			if !errors.Is(lockErr, fsx.ErrLocked) {
+			if !errors.Is(h.checkHostLock(l.CommandID), fsx.ErrLocked) {
 				return "", fmt.Errorf("Agent host exited during startup (%v); see %s", err, logPath)
 			}
 			// The winner is still starting. Wait for its endpoint, not ours.
 			exited = nil
-		case <-timeout.C:
+		case <-timeout:
 			// This is only a deadline for the caller. Never kill the host:
 			// it must either publish the endpoint or kill and reap its child.
 			return "", fmt.Errorf("Agent host startup timed out; see %s", logPath)
@@ -208,10 +214,7 @@ func (h *Headless) Stop(ctx context.Context, pid int, birth time.Time) error {
 	}) {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return ErrNotLaunched
+	return cmp.Or(ctx.Err(), ErrNotLaunched)
 }
 
 // Owns reports whether a host of this root runs the Agent pid born at birth.
@@ -305,7 +308,7 @@ func runAgentHost(input io.Reader, publish func(string, []byte) error) error {
 		}
 		stopMu.Lock()
 		defer stopMu.Unlock()
-		if stopped || reaped || !host.Agent.ownsProcess(ctx, want, lookupProcess) || ctx.Err() != nil {
+		if stopped || reaped || !host.Agent.hosts(ctx, want, lookupProcess) || ctx.Err() != nil {
 			return false
 		}
 		if err := stopAgentTree(ctx, cmd.Process, want.PID); err != nil {

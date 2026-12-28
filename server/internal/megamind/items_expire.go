@@ -49,7 +49,7 @@ func omniRehome(app core.App, owner string, now time.Time) {
 	for _, r := range rows {
 		heir, seen := heirs[r.Session]
 		if !seen {
-			value, dead, err := omniSessionDestination(app, r.Session, now)
+			value, dead, err := omniSessionDestination(app, r.Session, now, false)
 			if err != nil {
 				app.Logger().Warn("megamind rehome failed", "session", r.Session, "error", err)
 				continue
@@ -161,6 +161,9 @@ func omniExpireRequests(app core.App, now time.Time) {
 		}
 		if f := itemAnsweredWith(tx, r, omniRequestHandler{keepPending: true}, nil); f != nil {
 			return f
+		}
+		if isWorker(r) {
+			return teamEnded(tx, r, now)
 		}
 		return nil
 	})

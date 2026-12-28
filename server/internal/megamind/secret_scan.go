@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -20,17 +21,12 @@ import (
 var omniCredential = regexp.MustCompile(`(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_[A-Za-z0-9_]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[A-Z0-9]{16}|sk-(?:proj-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{12,})\b|\b(?:https?|ssh)://[^/\s]+:[^/\s]+@|[?&](?:access_token|auth|client_secret|credential|key|password|secret|signature|token|x-amz-signature)=[^&#\s]+`)
 
 func omniSecretText(text string) bool {
-	for range 2 {
-		if omniCredential.MatchString(text) || omniDeploymentSecret(text) {
-			return true
-		}
-		decoded, err := url.PathUnescape(text)
-		if err != nil || decoded == text {
-			break
-		}
-		text = decoded
+	// Scan the literal and one URL-decoding, not a recursively decoded payload.
+	if omniCredential.MatchString(text) || omniDeploymentSecret(text) {
+		return true
 	}
-	return false
+	decoded, err := url.PathUnescape(text)
+	return err == nil && decoded != text && (omniCredential.MatchString(decoded) || omniDeploymentSecret(decoded))
 }
 
 // omniDeploymentSecret: text has a value of MEGAMIND_SECRET_VALUES.
@@ -54,11 +50,7 @@ func omniSecretValue(v any) bool {
 			}
 		}
 	case []any:
-		for _, v := range x {
-			if omniSecretValue(v) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(x, omniSecretValue)
 	case []map[string]any:
 		for _, v := range x {
 			if omniSecretValue(v) {

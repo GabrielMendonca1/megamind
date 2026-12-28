@@ -6,6 +6,7 @@
 package labels
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 )
@@ -17,46 +18,28 @@ func str(v any) string {
 	return strings.TrimSpace(s)
 }
 
-func first(values ...string) string {
-	for _, v := range values {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
-}
-
 // Hub returns the label and the text (label, blank line, body) of a hub item
 // delivered through read, or ok=false for items the model never sees
 // (controls).
 func Hub(item object, company string) (label, text string, ok bool) {
-	kind := first(str(item["kind"]), "message")
+	kind := cmp.Or(str(item["kind"]), "message")
 	if kind == "control" {
 		return "", "", false
 	}
-	id := first(str(item["id"]), str(item["message_id"]))
+	id := cmp.Or(str(item["id"]), str(item["message_id"]))
 	if id == "" {
 		return "", "", false
 	}
-	// A message is answered by its message id (send_message reply_to); the
-	// item id of a chat message is its delivery record.
-	if k := kind; k != "ask" && k != "request" && k != "reply" && k != "request_update" && k != "decision" && k != "approval_decision" && k != "task" {
-		_, ref, _ := strings.Cut(str(item["reply_ref"]), ":")
-		id = first(str(item["message_id"]), ref, id)
-	}
 	from, _ := item["from"].(map[string]any)
 	ask, _ := item["ask"].(map[string]any)
-	company = first(str(item["company"]), company)
-	authorKind := first(str(item["author_kind"]), str(from["kind"]))
-	person := first(str(item["author_name"]), str(item["from_owner_name"]), str(from["handle"]))
-	agent := first(str(item["author_label"]), str(item["from_label"]), str(from["label"]))
-	session := first(str(item["author_session"]), str(item["from_session"]), str(from["session_id"]))
-	project := first(str(item["project_id"]), str(item["project"]), str(item["repo"]))
-	if project == "unscoped" {
-		project = ""
-	}
-	title := first(str(item["title"]), str(ask["title"]))
-	status := first(str(item["status"]), str(ask["status"]))
+	company = cmp.Or(str(item["company"]), company)
+	authorKind := cmp.Or(str(item["author_kind"]), str(from["kind"]))
+	person := cmp.Or(str(item["author_name"]), str(item["from_owner_name"]), str(from["handle"]))
+	agent := cmp.Or(str(item["author_label"]), str(item["from_label"]), str(from["label"]))
+	session := cmp.Or(str(item["author_session"]), str(item["from_session"]), str(from["session_id"]))
+	project := cmp.Or(str(item["project_id"]), str(item["project"]), str(item["repo"]))
+	title := cmp.Or(str(item["title"]), str(ask["title"]))
+	status := cmp.Or(str(item["status"]), str(ask["status"]))
 	var what, how string
 	switch kind {
 	case "ask", "request":
@@ -70,18 +53,20 @@ func Hub(item object, company string) (label, text string, ok bool) {
 		what = "approval decision"
 	case "task":
 		what = "task"
-	case "channel":
-		what = "channel message"
 	default:
+		// A message is answered by its message id (send_message reply_to);
+		// the item id of a chat message is its delivery record.
+		_, ref, _ := strings.Cut(str(item["reply_ref"]), ":")
+		id = cmp.Or(str(item["message_id"]), ref, id)
 		what = "message"
-		if str(item["chat_kind"]) == "channel" {
+		if kind == "channel" || str(item["chat_kind"]) == "channel" {
 			what = "channel message"
 		}
 	}
 	var who string
 	switch authorKind {
 	case "human", "person":
-		who = first(person, "a person")
+		who = cmp.Or(person, "a person")
 		if agent != "" {
 			who += " (through agent " + agent + ")"
 		}
@@ -89,7 +74,7 @@ func Hub(item object, company string) (label, text string, ok bool) {
 	case "system":
 		who = "Megamind [system]"
 	default:
-		who = first(agent, "an agent")
+		who = cmp.Or(agent, "an agent")
 		if person != "" {
 			who += " (agent of " + person + ")"
 		}
@@ -103,7 +88,7 @@ func Hub(item object, company string) (label, text string, ok bool) {
 	if company != "" {
 		parts = append(parts, "company "+company)
 	}
-	if project != "" {
+	if project != "" && project != "unscoped" {
 		parts = append(parts, "project "+project)
 	}
 	if session != "" && authorKind != "system" {
@@ -140,29 +125,26 @@ func Hub(item object, company string) (label, text string, ok bool) {
 	parts = append(parts, "id "+id)
 	label = strings.Join(parts, " · ")
 	var body []string
-	if b := str(item["body"]); b != "" {
-		body = append(body, b)
+	content := str(item["body"])
+	if content != "" {
+		body = append(body, content)
 	}
-	if r := str(item["result"]); r != "" && r != str(item["body"]) {
+	if r := str(item["result"]); r != "" && r != content {
 		body = append(body, "Result: "+r)
 	}
 	if files := attachmentNames(item["attachments"]); len(files) > 0 {
 		body = append(body, "Attachments: "+strings.Join(files, ", "))
 	}
-	if len(body) == 0 {
-		body = []string{"(no text)"}
-	}
-	return label, label + "\n\n" + strings.Join(body, "\n\n"), true
+	return label, label + "\n\n" + cmp.Or(strings.Join(body, "\n\n"), "(no text)"), true
 }
 
 func attachmentNames(v any) []string {
 	list, _ := v.([]any)
 	var out []string
 	for _, a := range list {
-		if m, ok := a.(map[string]any); ok {
-			if n := str(m["name"]); n != "" {
-				out = append(out, n)
-			}
+		m, _ := a.(object)
+		if n := str(m["name"]); n != "" {
+			out = append(out, n)
 		}
 	}
 	return out
@@ -175,7 +157,7 @@ func Local(id, fromLabel, fromHarness, fromSession, replyTo string, ask, other b
 	if other {
 		origin = "[agent, this computer, another account's session]"
 	}
-	parts := []string{fmt.Sprintf("[megamind] local message from session %s (%s, %s) %s", first(fromLabel, "?"), first(fromHarness, "agent"), first(fromSession, "?"), origin)}
+	parts := []string{fmt.Sprintf("[megamind] local message from session %s (%s, %s) %s", cmp.Or(fromLabel, "?"), cmp.Or(fromHarness, "agent"), cmp.Or(fromSession, "?"), origin)}
 	if ask {
 		parts = append(parts, "reply awaited (send_message with reply_to "+id+")")
 	} else if replyTo != "" {
@@ -188,7 +170,7 @@ func Local(id, fromLabel, fromHarness, fromSession, replyTo string, ask, other b
 // Held is the one-line notice for an item kept in the person's inbox until a
 // session opens in its project. It is shown to the person, never to a model.
 func Held(item object) string {
-	what := first(str(item["kind"]), "item")
+	what := cmp.Or(str(item["kind"]), "item")
 	line := "[megamind] " + what
 	if t := str(item["title"]); t != "" {
 		line += " \"" + t + "\""
@@ -196,7 +178,7 @@ func Held(item object) string {
 	if n := str(item["author_name"]); n != "" {
 		line += " from " + n
 	}
-	line += " is waiting for a session in project " + first(str(item["project_id"]), "?")
+	line += " is waiting for a session in project " + cmp.Or(str(item["project_id"]), "?")
 	if c := str(item["company"]); c != "" {
 		line += " (" + c + ")"
 	}

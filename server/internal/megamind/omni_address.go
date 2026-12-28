@@ -118,7 +118,7 @@ func sessionFind(app core.App, id string) (*core.Record, error) {
 	if page, ok := app.(pageRows); ok && page.sessions[id] != nil {
 		return page.sessions[id], nil
 	}
-	return app.FindFirstRecordByFilter("mm_agents", "session_id = {:s}", dbx.Params{"s": id})
+	return app.FindFirstRecordByData("mm_agents", "session_id", id)
 }
 
 // omniRecentSessions lists the open sessions of one person inside the one-hour
@@ -177,10 +177,10 @@ func omniDeviceLabels(app core.App, agents ...[]*core.Record) map[string]string 
 // omniOrgAccessMap loads all org-access snapshots in one query to avoid N+1.
 func omniOrgAccessMap(app core.App) map[string]*core.Record {
 	out := map[string]*core.Record{}
-	if rs, err := app.FindAllRecords("mm_org_access"); err == nil {
-		for _, r := range rs {
-			out[r.GetString("user")] = r
-		}
+	rs, err := app.FindAllRecords("mm_org_access")
+	logLookup(app, "organization access", err)
+	for _, r := range rs {
+		out[r.GetString("user")] = r
 	}
 	return out
 }
@@ -210,14 +210,9 @@ func omniAddressCandidates(app core.App, now time.Time) []*core.Record {
 	if err != nil {
 		return nil
 	}
-	out := make([]*core.Record, 0, len(records))
-	for _, r := range records {
-		if omniChatIsDesktop(r) || omniImplicit(r) || r.GetBool("closed") {
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
+	return slices.DeleteFunc(records, func(r *core.Record) bool {
+		return !omniV8Listable(r) || r.GetBool("closed")
+	})
 }
 
 // omniAddressConflict turns an ambiguous match into the contract failure, with
@@ -267,7 +262,7 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 		if channel != Tenant(s.app) {
 			return nil, omniLookupMiss(s.app, "group", address) // the group channel is the only one
 		}
-		return &omniTarget{kind: "channel", channel: Tenant(s.app)}, nil
+		return &omniTarget{kind: "channel", channel: channel}, nil
 	case strings.HasPrefix(address, "@"):
 		user, f := omniChatUserByHandle(s.app, address)
 		if f != nil {
@@ -275,19 +270,15 @@ func omniResolve(s omniScope, address string) (*omniTarget, *omniFailure) {
 		}
 		return &omniTarget{kind: "person", user: user}, nil
 	case omniActorAddress.MatchString(address):
-		user, err := s.app.FindRecordById("users", strings.TrimPrefix(address, "actor:pb:"))
-		if err != nil {
-			return nil, omniLookupMiss(s.app, "actor", address)
-		}
-		if _, f := omniCurrentUser(s.app, user.Id); f != nil {
+		user, f := omniCurrentUser(s.app, strings.TrimPrefix(address, "actor:pb:"))
+		if f != nil {
 			return nil, omniLookupMiss(s.app, "actor", address)
 		}
 		return &omniTarget{kind: "person", user: user}, nil
 	case omniDeviceAddress.MatchString(address):
 		id := strings.TrimPrefix(address, "device:")
-		device, err := s.app.FindRecordById("mm_devices", id)
-		if err != nil || omniDeviceStatus(device) != "active" {
-			return nil, omniLookupMiss(s.app, "device", address)
+		if f := omniDestination(s.app, "device", id, address); f != nil {
+			return nil, f
 		}
 		return &omniTarget{kind: "device", deviceID: id}, nil
 	case omniUUID.MatchString(strings.ToLower(address)):
@@ -338,11 +329,12 @@ func omniClosedSessionOwner(s omniScope, session string) (string, *omniFailure) 
 // omniResolveToRead also finds a person who left the company: nobody can write
 // to them any more, but what they and the caller wrote to each other stays.
 func omniResolveToRead(s omniScope, address string) (*omniTarget, *omniFailure) {
+	address = strings.TrimSpace(address)
 	target, miss := omniResolve(s, address)
-	if miss == nil || miss.Code != "not_found" || !strings.HasPrefix(strings.TrimSpace(address), "@") {
+	if miss == nil || miss.Code != "not_found" || !strings.HasPrefix(address, "@") {
 		return target, miss
 	}
-	handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(address), "@"))
+	handle := strings.ToLower(strings.TrimPrefix(address, "@"))
 	users := omniChatDirectoryUsers(s.app)
 	for id, h := range omniChatHandleIndex(s.app, users) {
 		if h != handle || id == s.user.Id {

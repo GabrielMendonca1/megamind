@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,9 @@ func (e *Engine) writeOnboardJournal(id string, j *onboardJournal) error {
 // than one company in a plan uses the same catalog ID.
 func onboardSelections(p OnboardPlan, req OnboardSelection) (map[string]string, map[string]string, error) {
 	resolve := func(items []string, match bool) (map[string]string, error) {
+		if len(items) == 0 {
+			return nil, nil
+		}
 		byID := map[string][]string{}
 		available := map[string]bool{}
 		add := func(slug, id string) { key := slug + "/" + id; byID[id] = append(byID[id], key); available[key] = true }
@@ -153,16 +157,16 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 	if err != nil {
 		return out, err
 	}
-	current, _, owned, catalog, _, err := e.onboardInputs(ctx, false)
+	current, err := e.onboardInputs(ctx, "", false)
 	if err != nil {
 		return out, err
 	}
-	if current != saved.account || catalog != saved.catalog {
+	if current.account != saved.account || !bytes.Equal(current.catalog, saved.catalog) {
 		return out, ErrOnboardStale
 	}
 	for path, before := range saved.stamps {
-		now, _ := readOnboardPath(e.onboardFS(), path)
-		if !before.equal(now.stamp) {
+		now, _, _ := readOnboardPath(e.onboardFS(), path)
+		if !before.equal(now) {
 			return out, ErrOnboardStale
 		}
 		if err := onboardPathSafe(filepath.Dir(path)); err != nil {
@@ -178,7 +182,7 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 	}
 	fail := func(id string, err error) { out.Failed = append(out.Failed, OnboardFailure{id, err.Error()}) }
 	for _, c := range saved.plan.Companies {
-		moved := []OnboardMove{}
+		firstMove := len(out.Moved)
 		rejected := map[string]error{}
 		if req.Layout[c.Slug] == "organize" {
 			for _, m := range c.Layout.Moves {
@@ -195,12 +199,11 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 					rejected[m.From] = err
 					continue
 				}
-				err := e.journalRename(req.PlanID, &j, c.Slug, c.Base, m, saved.identities[m.From], owned)
+				err := e.journalRename(req.PlanID, &j, c.Slug, c.Base, m, saved.identities[m.From], current.Owned)
 				if err != nil {
 					rejected[m.From] = classifyOnboardMoveError(err, m)
 					continue
 				}
-				moved = append(moved, m)
 				out.Moved = append(out.Moved, m)
 			}
 		}
@@ -217,7 +220,7 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 				}
 			}
 			if err == nil {
-				folder := rebaseOnboardPath(m.Folder, moved)
+				folder := rebaseOnboardPath(m.Folder, out.Moved[firstMove:])
 				if err = onboardPathSafe(folder); err == nil {
 					_, err = e.mapProjectLocked(c.Slug, m.ProjectID, folder)
 				}
@@ -233,7 +236,7 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 			if id == "" {
 				continue
 			}
-			if err := e.cloneOnboard(ctx, c.Slug, m, owned); err != nil {
+			if err := e.cloneOnboard(ctx, c.Slug, m, current.Owned); err != nil {
 				fail(id, err)
 				continue
 			}
@@ -308,10 +311,7 @@ func (e *Engine) journalRename(id string, j *onboardJournal, slug, base string, 
 	if !insideOnboardBase(base, target) {
 		return onboardMoveError("outside_base", m)
 	}
-	if target != m.To {
-		return onboardMoveError(changedDuringMove.Error(), m)
-	}
-	if identity == ([2]uint64{}) {
+	if target != m.To || identity == ([2]uint64{}) {
 		return onboardMoveError(changedDuringMove.Error(), m)
 	}
 	if ownedFolder(owned, slug, m.From) || ownedFolder(owned, slug, m.To) {
@@ -380,12 +380,9 @@ func (e *Engine) onboardMoveAllowed(folder string) error {
 		if !ok || !validCommandID(id) {
 			continue
 		}
-		lock, err := fsx.TryLock(h.hostLock(id))
-		if err == nil {
-			_ = lock.Unlock()
+		if err := h.checkHostLock(id); err == nil {
 			continue
-		}
-		if !errors.Is(err, fsx.ErrLocked) {
+		} else if !errors.Is(err, fsx.ErrLocked) {
 			return err
 		}
 		host, err := h.readHost(id)
@@ -411,10 +408,7 @@ func (e *Engine) OnboardUndo(id string) ([]OnboardMove, error) {
 	if err != nil {
 		return restored, err
 	}
-	e.mu.Lock()
-	account, a := e.st.active()
-	e.mu.Unlock()
-	if j.Account != account {
+	if j.Account != e.activeAccount() {
 		return restored, ErrOnboardNotFound
 	}
 	for i := len(j.Moves) - 1; i >= 0; i-- {
@@ -431,23 +425,15 @@ func (e *Engine) OnboardUndo(id string) ([]OnboardMove, error) {
 		}
 		e.mu.Lock()
 		owned := e.onboardOwnershipLocked()
-		foreign := ownedFolder(owned, m.Slug, m.To) || ownedFolder(owned, m.Slug, m.From)
-		projects := map[string]string{}
-		if a != nil && a.Prefs[m.Slug] != nil {
-			for project, folder := range owned[m.Slug].Projects {
-				if within(folder, m.To) {
-					projects[project] = folder
-				}
-			}
-			foreign = foreign || within(owned[m.Slug].Base, m.To)
-		}
 		e.mu.Unlock()
-		if foreign {
+		company := owned[m.Slug]
+		if ownedFolder(owned, m.Slug, m.To) || ownedFolder(owned, m.Slug, m.From) || within(company.Base, m.To) {
 			return restored, errors.New("undo would relocate another mapping or a company base")
 		}
+		reverse := OnboardMove{From: m.To, To: m.From}
 		if identity, err := onboardIdentity(m.To); err == nil {
 			if identity != m.Identity {
-				return restored, onboardMoveError(changedDuringMove.Error(), OnboardMove{From: m.To, To: m.From})
+				return restored, onboardMoveError(changedDuringMove.Error(), reverse)
 			}
 			if err := onboardPathSafe(m.To); err != nil {
 				return restored, err
@@ -455,7 +441,6 @@ func (e *Engine) OnboardUndo(id string) ([]OnboardMove, error) {
 			if err := prepareOnboardTarget(m.From); err != nil {
 				return restored, err
 			}
-			reverse := OnboardMove{From: m.To, To: m.From}
 			if outcome, err := e.renameOnboard(reverse, m.Identity); err != nil {
 				switch outcome.outcome {
 				case onboardReverted:
@@ -471,10 +456,13 @@ func (e *Engine) OnboardUndo(id string) ([]OnboardMove, error) {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return restored, err
 		} else if identity, err := onboardIdentity(m.From); err != nil || identity != m.Identity {
-			return restored, onboardMoveError(changedDuringMove.Error(), OnboardMove{From: m.To, To: m.From})
+			return restored, onboardMoveError(changedDuringMove.Error(), reverse)
 		}
-		for project, folder := range projects {
-			before := rebaseOnboardPath(folder, []OnboardMove{{From: m.To, To: m.From}})
+		for project, folder := range company.Projects {
+			if !within(folder, m.To) {
+				continue
+			}
+			before := rebaseOnboardPath(folder, []OnboardMove{reverse})
 			if _, err := e.mapProjectLocked(m.Slug, project, before); err != nil {
 				return restored, err
 			}

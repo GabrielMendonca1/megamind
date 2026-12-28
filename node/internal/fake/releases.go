@@ -9,9 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -86,12 +87,7 @@ func (r *Releases) PublicKeyPEM() []byte {
 func Sums(version, channel string, bins map[string][]byte) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "version %s\nchannel %s\n", version, channel)
-	names := make([]string, 0, len(bins))
-	for name := range bins {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(bins)) {
 		sum := sha256.Sum256(bins[name])
 		fmt.Fprintf(&b, "%s  %s\n", hex.EncodeToString(sum[:]), name)
 	}

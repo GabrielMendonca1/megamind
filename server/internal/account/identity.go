@@ -56,6 +56,9 @@ func (s *Server) browser(r *http.Request) (a account) {
 	}
 	return
 }
+func (s *Server) sessionValid(q queryer, session, account string) bool {
+	return count(q, `SELECT count(*) FROM browser_sessions WHERE hash=? AND account=? AND expires_at>?`, session, account, s.unix()) == 1
+}
 func (s *Server) bearer(r *http.Request) account {
 	return s.bearerFrom(s.readDB, r)
 }
@@ -66,8 +69,11 @@ func (s *Server) bearerFrom(q queryer, r *http.Request) (p account) {
 	}
 	return
 }
-func allowed(q queryer, kind, email, ip string, now int64, emailLimit, ipLimit int) bool {
-	return emailAllowed(q, kind, email, now, emailLimit) && ipAllowed(q, kind, ip, now, ipLimit)
+func chargeLogin(tx *sql.Tx, kind, email, ip string, now int64, emailLimit, ipLimit int) {
+	if !emailAllowed(tx, kind, email, now, emailLimit) || !ipAllowed(tx, kind, ip, now, ipLimit) {
+		fail(429, "rate_limited", "Try again later")
+	}
+	exec(tx, `INSERT INTO login_limits VALUES(?,?,?,?)`, kind, email, ip, now)
 }
 func emailAllowed(q queryer, kind, email string, now int64, limit int) bool {
 	return count(q, `SELECT count(*) FROM login_limits WHERE kind=? AND email=? AND at>?`, kind, email, now-3600) < limit
@@ -116,12 +122,10 @@ func (s *Server) sendCode(w http.ResponseWriter, r *http.Request) {
 	v, e := rand.Int(rand.Reader, big.NewInt(1_000_000))
 	must(e)
 	code := fmt.Sprintf("%06d", v.Int64())
+	digest := s.codeMAC(key, email, code)
 	now, ip := s.unix(), megamind.ClientIP(r)
 	s.write(func(tx *sql.Tx) {
-		if !allowed(tx, "send", email, ip, now, 5, 20) {
-			fail(429, "rate_limited", "Try again later")
-		}
-		exec(tx, `INSERT INTO login_limits VALUES ('send',?,?,?)`, email, ip, now)
+		chargeLogin(tx, "send", email, ip, now, 5, 20)
 		// Do not accidentally reissue the previous six digits on a resend.
 		scan(tx.QueryRow(`SELECT code_hash,expires_at,email FROM login_codes WHERE txn=?`, key), &old, &expiry, &previousEmail)
 		if expiry <= now {
@@ -129,13 +133,13 @@ func (s *Server) sendCode(w http.ResponseWriter, r *http.Request) {
 		} else if count(tx, `SELECT attempts FROM login_attempts WHERE txn=?`, key) >= 10 {
 			fail(429, "rate_limited", "Try again after the challenge expires")
 		}
-		if old == s.codeMAC(key, email, code) {
+		if old == digest {
 			code = fmt.Sprintf("%06d", (v.Int64()+1)%1_000_000)
+			digest = s.codeMAC(key, email, code)
 		}
-		exec(tx, `INSERT INTO login_codes VALUES (?,?,?,?) ON CONFLICT(txn) DO UPDATE SET email=excluded.email,code_hash=excluded.code_hash,expires_at=excluded.expires_at`, key, email, s.codeMAC(key, email, code), now+600)
+		exec(tx, `INSERT INTO login_codes VALUES (?,?,?,?) ON CONFLICT(txn) DO UPDATE SET email=excluded.email,code_hash=excluded.code_hash,expires_at=excluded.expires_at`, key, email, digest, now+600)
 	})
 	setCookie(w, loginCookie, txn, 3600)
-	digest := s.codeMAC(key, email, code)
 	ref := "otp:" + hash(digest)
 	if err := s.sendTracked(ref, now+600, email, "Megamind login code", "Your Megamind login code: "+code+"\r\nVálido por 10 minutos. Não compartilhe este código.\r\n"); err != nil {
 		// Never overwrite a later send or resurrect a consumed challenge. Keep the
@@ -241,16 +245,15 @@ const loginLinkAge = 15 * 60
 
 func (s *Server) linkAccount(q queryer, token string) (a account) {
 	scan(q.QueryRow(`SELECT a.id,a.email FROM login_links l JOIN accounts a ON a.id=l.account WHERE l.hash=? AND l.expires_at>?`, hash(token), s.unix()), &a.ID, &a.Email)
+	if a.ID == "" {
+		fail(410, "link_expired", "This sign-in link was used or has expired")
+	}
 	return
 }
 
 // Opening the link only shows it: mail and chat scanners open links too.
 func (s *Server) showLoginLink(w http.ResponseWriter, r *http.Request) {
-	a := s.linkAccount(s.readDB, r.PathValue("token"))
-	if a.ID == "" {
-		fail(410, "link_expired", "This sign-in link was used or has expired")
-	}
-	render(w, "loginLink", a)
+	render(w, "loginLink", s.linkAccount(s.readDB, r.PathValue("token")))
 }
 
 func (s *Server) useLoginLink(w http.ResponseWriter, r *http.Request) {
@@ -258,9 +261,6 @@ func (s *Server) useLoginLink(w http.ResponseWriter, r *http.Request) {
 	token := secret(32)
 	s.write(func(tx *sql.Tx) {
 		a := s.linkAccount(tx, r.PathValue("token"))
-		if a.ID == "" {
-			fail(410, "link_expired", "This sign-in link was used or has expired")
-		}
 		exec(tx, `DELETE FROM login_links WHERE hash=?`, hash(r.PathValue("token")))
 		s.startSession(tx, r, token, a.ID)
 	})
@@ -319,17 +319,21 @@ func appRedirect(redirect string) bool {
 	return redirect == "megamind://auth/callback" || err == nil && port > 0 && port <= 65535 && redirect == "http://127.0.0.1:"+strconv.Itoa(port)+"/callback"
 }
 
+func uniqueParams(params url.Values, kind string) {
+	for _, v := range params {
+		if len(v) != 1 {
+			fail(400, "invalid_request", "Duplicate "+kind+" parameter")
+		}
+	}
+}
+
 func (s *Server) authorize(c connector) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil {
 			fail(400, "invalid_request", "Invalid authorization query")
 		}
-		for _, v := range q {
-			if len(v) != 1 {
-				fail(400, "invalid_request", "Duplicate authorization parameter")
-			}
-		}
+		uniqueParams(q, "authorization")
 		if c.personal() || q.Get("client_id") != appClient {
 			s.agentAuthorize(w, r, c, q)
 			return
@@ -419,11 +423,7 @@ func (s *Server) token(c connector) http.HandlerFunc {
 		if r.URL.RawQuery != "" {
 			fail(400, "invalid_request", "Use a form POST")
 		}
-		for _, v := range r.PostForm {
-			if len(v) != 1 {
-				fail(400, "invalid_request", "Duplicate token parameter")
-			}
-		}
+		uniqueParams(r.PostForm, "token")
 		get := r.PostForm.Get
 		client, now := get("client_id"), s.unix()
 		forAgent := c.personal() || client != appClient

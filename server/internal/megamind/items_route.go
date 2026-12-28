@@ -16,7 +16,7 @@ import (
 // and for push hints:
 //
 //  1. to_session: that session; once it ended (omniDeadAgentSession), its heir
-//     (omniSessionHeir); without an heir the item waits and the person's
+//     (omniSessionTaker); without an heir the item waits and the person's
 //     desktop is asked to open a session in the project.
 //  2. to_device: the device's live session for the item's project.
 //  3. a person (to_person only, or a receipt of a channel mention): the live
@@ -49,7 +49,7 @@ func itemWinnerSQL(row, owner string) string {
 	live += " AND (NOT (" + omniStampedPartsSQL(row+".parts") + ") OR (a.agent_protocol = 'v7' AND a.harness IN ('pi','claude-code','codex')))"
 	receipt := "SELECT rc.session FROM receipts rc WHERE rc.item = " + row + ".id AND rc.person = " + owner + " AND rc.session != ''"
 	scope := itemScopeSQL(row, "a", owner)
-	others := itemScopeSQL(row, "b", owner)
+	mayTake := omniPersonMayTake(owner, itemScopeSQL(row, "b", owner))
 	eligible := row + ".created > {:person_hold_cutoff}"
 	// A mention in the company channel without a project is a notice in the App.
 	eligible += " AND NOT (" + row + ".place = {:person_channel} AND " + row + ".project IN ('', 'unscoped') AND " + row + ".to_person = '')"
@@ -57,8 +57,9 @@ func itemWinnerSQL(row, owner string) string {
 	eligible += " AND NOT (" + row + ".kind = 'message' AND " + row + ".place = '' AND (" + row + ".reply_to != '' OR " + row + ".thread != ''))"
 	return "CASE WHEN " + eligible + " THEN COALESCE((" + receipt +
 		" AND rc.lease_until > {:person_now} AND EXISTS (SELECT 1" + live + " AND a.session_id = rc.session)), " +
-		"(SELECT a.session_id" + live + " AND a.session_id = " + itemOriginSQL(row, owner) + "), (SELECT a.session_id" + live + " AND " + scope + " AND " + omniPersonMayTake(owner, others) + " ORDER BY " + omniPersonFirst + "), (" +
-		receipt + " AND rc.lease_until = '' AND EXISTS (SELECT 1" + live + " AND " + scope + " AND a.session_id = rc.session AND " + omniPersonMayTake(owner, others) + "))) END"
+		"(SELECT a.session_id" + live + " AND a.session_id = " + itemOriginSQL(row, owner) + "), " +
+		"(SELECT a.session_id" + live + " AND " + scope + " AND " + mayTake + " ORDER BY " + omniPersonFirst + "), (" +
+		receipt + " AND rc.lease_until = '' AND EXISTS (SELECT 1" + live + " AND " + scope + " AND a.session_id = rc.session AND " + mayTake + "))) END"
 }
 
 // itemPersonSession is rule 3 for one item and person.
@@ -77,63 +78,35 @@ func itemPersonSession(app core.App, item *core.Record, owner string, now time.T
 	return a, err
 }
 
-// itemRoute is where an item lands now: the session (nil when it waits) and
-// whether it waits for a session (held). person names the recipient for an
-// item without a person address (a channel mention); "" means its to_person.
-func itemRoute(app core.App, item *core.Record, person string, now time.Time) (*core.Record, bool, error) {
-	switch kind, value := itemAddress(item); kind {
-	case "session":
-		a, err := sessionFind(app, value)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, true, nil
-		}
-		if err != nil {
-			return nil, false, err
-		}
-		if !omniDeadAgentSession(app, a, now) {
-			return a, false, nil
-		}
-		heir, err := omniSessionHeir(app, a, now)
-		return heir, heir == nil, err
-	case "device":
-		a := omniDeviceSession(app, value, item.GetString("project"), now, true, omniStampedParts(item))
-		return a, a == nil, nil
-	case "actor":
-		if person == "" {
-			person = value
-		}
-	}
-	if person == "" {
-		return nil, false, nil
-	}
-	a, err := itemPersonSession(app, item, person, now)
-	return a, a == nil, err
-}
-
-// itemDelivery is the sender's receipt of where an item is: live, queued or
-// held (with why it waits).
+// itemDelivery is the sender's receipt of where an addressed item lands:
+// live, queued or held (with why it waits). Mentions use itemPersonSession
+// for each recipient instead.
 func itemDelivery(app core.App, item *core.Record, now time.Time) map[string]any {
-	a, held, err := itemRoute(app, item, "", now)
-	if err != nil {
-		return map[string]any{"state": "held"}
-	}
-	kind, value := itemAddress(item)
-	var delivery map[string]any
-	if kind == "actor" {
-		delivery = omniPersonDelivery(a, now)
-		return omniWithHeldReason(app, delivery, value, item.GetString("project"))
-	}
-	if kind == "session" && held {
-		// Waiting for an heir in that project.
-		if dead, err := sessionFind(app, value); err == nil {
-			delivery = omniDelivery(dead, now)
-			if delivery["state"] != "held" {
-				delivery = map[string]any{"state": "held"}
-			}
-			return omniWithHeldReason(app, delivery, dead.GetString("owner"), dead.GetString("project"))
+	var a *core.Record
+	switch kind, value := itemAddress(item); kind {
+	case "actor":
+		target, err := itemPersonSession(app, item, value, now)
+		if err != nil {
+			return omniPersonDelivery(nil, now)
+		}
+		return omniWithHeldReason(app, omniPersonDelivery(target, now), value, item.GetString("project"))
+	case "device":
+		a = omniDeviceSession(app, value, item.GetString("project"), now, true, omniStampedParts(item))
+	case "session":
+		addressed, err := sessionFind(app, value)
+		if err != nil {
+			return omniDelivery(nil, now)
+		}
+		a, err = omniSessionTaker(app, addressed, now)
+		if err != nil {
+			return omniDelivery(nil, now)
+		}
+		if a == nil {
+			// Waiting for an heir in that project.
+			return omniWithHeldReason(app, omniDelivery(nil, now), addressed.GetString("owner"), addressed.GetString("project"))
 		}
 	}
-	delivery = omniDelivery(a, now)
+	delivery := omniDelivery(a, now)
 	if a != nil && a.GetBool("hidden") {
 		delete(delivery, "session_id")
 		delete(delivery, "session_label")
@@ -141,24 +114,16 @@ func itemDelivery(app core.App, item *core.Record, now time.Time) map[string]any
 	return delivery
 }
 
-// field comes from a fixed server-side column name, never from the wire.
-func omniIntakeMemberFilter(field string) string {
-	return "(" + field + " = '' OR " + field + " IN (SELECT id FROM users WHERE role IN ('user','admin','readonly')))"
-}
-
 // Device rows in a session's feed can specify only its project or no project.
 // Compute the four possible winners from one snapshot before bounding the feed.
-func omniDeviceIntakeBranch(s omniScope, agent *core.Record, now time.Time, intake bool) (string, error) {
-	if intake && !omniEligibleInboxSession(agent, now) {
-		return "1 = 0", nil
-	}
+func omniDeviceIntakeBranch(s omniScope, agent *core.Record, now time.Time) (string, error) {
 	candidates, err := omniDeviceCandidates(s.app, s.device.Id, now)
 	if err != nil {
 		return "", err
 	}
 	var branches []string
 	for _, stamped := range []bool{false, true} {
-		if stamped && !intake {
+		if stamped && !omniEligibleInboxSession(agent, now) {
 			continue
 		}
 		predicate := omniStampedPartsSQL("parts")
@@ -182,22 +147,13 @@ func omniDeviceIntakeBranch(s omniScope, agent *core.Record, now time.Time, inta
 // sent by the owner themself (an operator's "to myself"); without a project,
 // any of their sessions.
 func itemPersonPick(app core.App, owner, project string, now time.Time) *core.Record {
-	p := dbx.Params{"person_owner": owner, "project": project}
-	omniPersonPresenceParams(app, p, now)
 	scope := "1 = 1"
 	if project != "" {
-		scope = omniSameProjectSQL("a", "project")
+		scope = omniSameProjectSQL
 	}
-	var session string
-	err := app.DB().NewQuery(`SELECT a.session_id FROM mm_agents a WHERE a.owner = {:person_owner} AND ` + omniPersonLive + ` AND a.hidden = 0
-  AND ` + scope + ` AND ` + omniPersonMayTake("{:person_owner}", strings.NewReplacer("a.", "b.").Replace(scope)) + `
- ORDER BY ` + omniPersonFirst).Bind(p).Row(&session)
-	if err != nil {
-		return nil
-	}
-	a, err := sessionFind(app, session)
-	if err != nil {
-		return nil
-	}
+	other := strings.ReplaceAll(scope, "a.", "b.")
+	filter := "a.hidden = 0 AND " + scope + " AND " + omniPersonMayTake("{:owner}", other)
+	a, err := omniFirstPersonSession(app, owner, now, filter, dbx.Params{"project": project})
+	logLookup(app, "session of a person", err)
 	return a
 }

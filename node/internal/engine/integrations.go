@@ -26,21 +26,12 @@ type siteTarget struct {
 func (e *Engine) siteTargetAt(ctx context.Context, address string) (siteTarget, error) {
 	e.mu.Lock()
 	account, a := e.st.active()
-	var s *Server
-	if a != nil {
-		s = a.server(address)
-	}
-	signedIn := s != nil && s.SignedIn
+	signedIn := a != nil && a.signedInAt(address) != nil
 	e.mu.Unlock()
 	if !signedIn {
 		return siteTarget{}, ErrSignedOut
 	}
-	ep, err := e.at(address)
-	if err != nil {
-		return siteTarget{}, err
-	}
-	access, err := e.accessToken(ctx, account, address)
-	return siteTarget{access: access, site: ep.site}, err
+	return e.accessToken(ctx, account, address)
 }
 
 // Agents lists the personal agents and the address to connect one, of the home
@@ -64,11 +55,10 @@ func (e *Engine) Agents(ctx context.Context) (remote.AgentList, error) {
 		}
 		return
 	})
-	if len(servers) == 1 {
-		return lists[0], failed
+	if len(servers) > 1 {
+		lists[0].Others = lists[1:]
 	}
-	lists[0].Others = lists[1:]
-	return lists[0], nil
+	return lists[0], failed
 }
 
 // AgentDisconnect ends one agent's access at a server ("" is the home); the
@@ -103,8 +93,8 @@ func (e *Engine) SkillWrite(ctx context.Context, slug, name string, files map[st
 		return err
 	}
 	err = t.site.SkillWrite(ctx, t.access, slug, name, files)
-	var refused *remote.StatusError
-	if !errors.As(err, &refused) {
+	refused, ok := errors.AsType[*remote.StatusError](err)
+	if !ok {
 		return err
 	}
 	switch refused.Code {
@@ -136,13 +126,17 @@ func (e *Engine) Skills(ctx context.Context, method, uri string, companies []str
 	if a := e.st.Accounts[e.st.Active]; a != nil {
 		for _, slug := range companies {
 			c, ok := a.company(slug)
-			if !ok || a.serving(c) == nil {
+			if !ok {
 				continue
 			}
-			if of[c.Origin()] == nil {
-				servers = append(servers, c.Origin())
+			address := c.Origin()
+			if a.signedInAt(address) == nil {
+				continue
 			}
-			of[c.Origin()] = append(of[c.Origin()], slug)
+			if of[address] == nil {
+				servers = append(servers, address)
+			}
+			of[address] = append(of[address], slug)
 		}
 	}
 	e.mu.Unlock()
@@ -162,7 +156,7 @@ func (e *Engine) Skills(ctx context.Context, method, uri string, companies []str
 	}
 	if uri != "" { // one company's: only its server answers
 		for _, address := range servers {
-			if slices.ContainsFunc(of[address], func(slug string) bool { return strings.HasPrefix(uri, "skill://"+slug+"/") }) {
+			if ownsSkill(of[address], uri) {
 				return ask(address)
 			}
 		}
@@ -174,6 +168,12 @@ func (e *Engine) Skills(ctx context.Context, method, uri string, companies []str
 	}))
 }
 
+func ownsSkill(companies []string, uri string) bool {
+	return slices.ContainsFunc(companies, func(slug string) bool {
+		return strings.HasPrefix(uri, "skill://"+slug+"/")
+	})
+}
+
 type skillsAnswer struct {
 	reply mcp.Reply
 	err   error
@@ -183,7 +183,7 @@ type skillsAnswer struct {
 // skills of its own companies; one that failed is left out.
 func joinSkills(servers []string, of map[string][]string, answers []skillsAnswer) (mcp.Reply, error) {
 	var all map[string]json.RawMessage
-	rows := map[string][]json.RawMessage{"skills": nil, "resources": nil}
+	rows := map[string][]json.RawMessage{"skills": {}, "resources": {}}
 	for i, address := range servers {
 		var one map[string]json.RawMessage
 		if answers[i].err != nil || answers[i].reply.Error != nil || json.Unmarshal(answers[i].reply.Result, &one) != nil {
@@ -197,7 +197,7 @@ func joinSkills(servers []string, of map[string][]string, answers []skillsAnswer
 			_ = json.Unmarshal(one[key], &list)
 			for _, row := range list {
 				var item struct{ URI string }
-				if json.Unmarshal(row, &item) == nil && slices.ContainsFunc(of[address], func(slug string) bool { return strings.HasPrefix(item.URI, "skill://"+slug+"/") }) {
+				if json.Unmarshal(row, &item) == nil && ownsSkill(of[address], item.URI) {
 					rows[key] = append(rows[key], row)
 				}
 			}
@@ -208,7 +208,7 @@ func joinSkills(servers []string, of map[string][]string, answers []skillsAnswer
 	}
 	for key, list := range rows {
 		if all[key] != nil {
-			all[key], _ = json.Marshal(append([]json.RawMessage{}, list...))
+			all[key], _ = json.Marshal(list)
 		}
 	}
 	result, err := json.Marshal(all)

@@ -42,25 +42,29 @@ func connectorLabel(client string) string {
 	return prefix + omniTruncateRunes(client, 80-utf8.RuneCountInString(prefix+suffix)) + suffix
 }
 
+func (c *Company) accountUser(account string) (*core.Record, *omniFailure) {
+	member, err := memberFind(c.app, "account", account)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, omniFail("not_a_member")
+	}
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	return omniCurrentUser(c.app, member.GetString("user"))
+}
+
 // connected is the member behind conn and its device row, made on first use. A
 // row that was revoked is never made again: the person ended the connection in
 // this company, or left it.
 func (c *Company) connected(conn Connection) (user, device *core.Record, f *omniFailure) {
-	member, err := memberFind(c.app, "account", conn.Account)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, omniFail("not_a_member")
-	}
-	if err != nil {
-		return nil, nil, omniFail("upstream_unavailable")
-	}
-	if user, f = omniCurrentUser(c.app, member.GetString("user")); f != nil {
+	if user, f = c.accountUser(conn.Account); f != nil {
 		return nil, nil, f
 	}
 	hash := conn.hash()
-	find := func(app core.App) (*core.Record, error) { return connectionDevice(app, hash) }
-	if device, err = find(c.app); errors.Is(err, sql.ErrNoRows) {
+	var err error
+	if device, err = connectionDevice(c.app, hash); errors.Is(err, sql.ErrNoRows) {
 		err = c.app.RunInTransaction(func(tx core.App) error {
-			if device, err = find(tx); !errors.Is(err, sql.ErrNoRows) {
+			if device, err = connectionDevice(tx, hash); !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			if f := memberCheck(tx, user.Id); f != nil {
@@ -108,7 +112,7 @@ func connectionRows(tx core.App, conn Connection, owner, hash string) (*core.Rec
 func (c Connection) hash() string { return omniHash("connection\x00" + c.ID) }
 
 func connectionDevice(app core.App, hash string) (*core.Record, error) {
-	return app.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", dbx.Params{"hash": hash})
+	return app.FindFirstRecordByData("mm_devices", "credential_hash", hash)
 }
 
 // Ended reports whether conn was ended in this company alone.
@@ -239,7 +243,7 @@ func (c *Company) request(ctx context.Context, conn Connection, method string, p
 		return nil, omniFail("invalid_request")
 	}
 	reply, f := omniMCPAnswer(omniScope{app: c.app, user: user, device: device, done: ctx.Done()},
-		omniRPC{ID: json.RawMessage("1"), Method: method, Params: raw}, omniProtocolLegacy, "", func(time.Duration) {})
+		omniRPC{ID: json.RawMessage("1"), Method: method, Params: raw}, omniProtocolLegacy, func(time.Duration) {})
 	if f != nil {
 		return nil, f
 	}
@@ -283,9 +287,6 @@ func (c *Company) Call(ctx context.Context, conn Connection, tool string, args m
 	session, f := c.session(ctx, conn)
 	if f != nil {
 		return "", f
-	}
-	if args == nil {
-		args = map[string]any{}
 	}
 	result, f := c.request(ctx, conn, "tools/call", map[string]any{"name": tool, "arguments": args, "_meta": map[string]any{omniMCPSessionMeta: session}})
 	if f != nil {
@@ -333,7 +334,8 @@ func (c *Company) Profile(ctx context.Context, conn Connection) (Profile, error)
 		return Profile{}, f
 	}
 	features := omniFeatures(c.app)
-	return Profile{UserID: user.Id, Handle: omniChatHandleOf(c.app, user), Name: omniOwnerName(user), Features: slices.Sorted(slices.Values(features))}, nil
+	slices.Sort(features)
+	return Profile{UserID: user.Id, Handle: omniChatHandleOf(c.app, user), Name: omniOwnerName(user), Features: features}, nil
 }
 
 // Events reads the company's event log as conn may see it. The membership is
@@ -361,14 +363,7 @@ func (c *Company) Events(ctx context.Context, conn Connection, q EventQuery) (Ev
 // MachineUser is the user here of an account that may operate the company's
 // machines now: a listed operator, or every member with VM_MEMBERS=1.
 func (c *Company) MachineUser(account string, listed bool) (string, error) {
-	member, err := memberFind(c.app, "account", account)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", omniFail("not_a_member")
-	}
-	if err != nil {
-		return "", omniFail("upstream_unavailable")
-	}
-	user, f := omniCurrentUser(c.app, member.GetString("user"))
+	user, f := c.accountUser(account)
 	if f != nil {
 		return "", f
 	}

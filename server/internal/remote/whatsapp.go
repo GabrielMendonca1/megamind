@@ -139,7 +139,7 @@ func waObject(reply rpcReply, kind string) map[string]any {
 			}
 		}
 	}
-	if inner, ok := data[kind].(map[string]any); ok {
+	if inner := object(data, kind); inner != nil {
 		return inner
 	}
 	return data
@@ -158,10 +158,7 @@ func resolveWA(m *stdioMCP, tools []json.RawMessage, name string, args map[strin
 	}
 	p := waDestination{Text: text}
 	lookup := func(tool, key, id, kind string) (map[string]any, error) {
-		a := map[string]any{key: id}
-		if account != "" {
-			a["account"] = account
-		}
+		a := map[string]any{key: id, "account": account}
 		if err := validateWAArgs(tools, tool, a); err != nil {
 			return nil, err
 		}
@@ -397,8 +394,7 @@ func waOutcome(name string, reply rpcReply) (outcome, messageID string) {
 	}
 	id := firstWAString(structured, "message_uid", "id", "message_id")
 	if id == "" {
-		key, _ := structured["key"].(map[string]any)
-		id = firstWAString(key, "id")
+		id = firstWAString(object(structured, "key"), "id")
 	}
 	if id == "" && name != "message_react" {
 		return "unknown", ""

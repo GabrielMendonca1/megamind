@@ -62,9 +62,6 @@ func rpcResult(w http.ResponseWriter, id json.RawMessage, result any) {
 }
 
 func rpcFail(w http.ResponseWriter, status int, id json.RawMessage, err any) {
-	if len(id) == 0 {
-		id = json.RawMessage("null")
-	}
 	respond(w, status, map[string]any{"jsonrpc": "2.0", "id": id, "error": err})
 }
 
@@ -147,11 +144,12 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 			return
 		}
 		var rpc rpcRequest
-		if !json.Valid(data) {
+		err = json.Unmarshal(data, &rpc)
+		if _, badJSON := err.(*json.SyntaxError); badJSON {
 			rpcFail(w, 200, nil, rpcError{-32700, "Parse error", nil})
 			return
 		}
-		if json.Unmarshal(data, &rpc) != nil || rpc.JSONRPC != "2.0" || rpc.Method == "" {
+		if err != nil || rpc.JSONRPC != "2.0" || rpc.Method == "" {
 			rpcFail(w, 200, nil, rpcError{-32600, "Invalid Request", nil})
 			return
 		}
@@ -171,11 +169,15 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 			return
 		}
 		r = r.WithContext(ctx)
-		if header == mcpModern || rpcVersion(rpc) != "" {
-			s.mcpModern(w, r, rpc, g, c)
+		var meta rpcMeta
+		if len(rpc.Params) > 0 && json.Unmarshal(rpc.Params, &meta) != nil {
+			meta = rpcMeta{}
+		}
+		if header == mcpModern || meta.version() != "" {
+			s.mcpModern(w, r, rpc, meta, g, c)
 			return
 		}
-		if s.bothEras(w, r, rpc, g, c, func(result any) any { return result }) {
+		if s.bothEras(w, r, rpc, g, c, false) {
 			return
 		}
 		switch rpc.Method {
@@ -210,7 +212,7 @@ func (s *Server) mcp(c connector) http.HandlerFunc {
 }
 
 // bothEras answers the methods that mean the same in both, in the shape of one.
-func (s *Server) bothEras(w http.ResponseWriter, r *http.Request, rpc rpcRequest, g agent, c connector, shape func(any) any) bool {
+func (s *Server) bothEras(w http.ResponseWriter, r *http.Request, rpc rpcRequest, g agent, c connector, modern bool) bool {
 	var result, fault any
 	switch {
 	case rpc.Method == "ping":
@@ -227,9 +229,16 @@ func (s *Server) bothEras(w http.ResponseWriter, r *http.Request, rpc rpcRequest
 	}
 	if fault != nil {
 		rpcFail(w, 200, rpc.ID, fault)
-	} else {
-		rpcResult(w, rpc.ID, shape(result))
+		return true
 	}
+	if modern {
+		out := complete(c, result)
+		if rpc.Method == "tools/list" { // the catalog follows what the connection reaches
+			out["ttlMs"], out["cacheScope"] = 60000, "private"
+		}
+		result = out
+	}
+	rpcResult(w, rpc.ID, result)
 	return true
 }
 
@@ -255,13 +264,8 @@ type rpcMeta struct {
 	URI  *string        `json:"uri"`
 }
 
-func rpcVersion(rpc rpcRequest) string {
-	var p rpcMeta
-	if len(rpc.Params) > 0 && json.Unmarshal(rpc.Params, &p) == nil {
-		v, _ := p.Meta["io.modelcontextprotocol/protocolVersion"].(string)
-		return v
-	}
-	return ""
+func (p rpcMeta) version() string {
+	return dataString(p.Meta, "io.modelcontextprotocol/protocolVersion")
 }
 
 // knowsSkills: the client declared the skills extension. Only the 2026-07-28
@@ -292,8 +296,8 @@ func headerValue(v string) (string, bool) {
 // complete marks a result of the 2026-07-28 protocol.
 func complete(c connector, result any) map[string]any {
 	out, ok := result.(map[string]any)
-	if !ok {
-		raw, _ := json.Marshal(result)
+	if !ok { // WhatsApp forwards the tool's raw response.
+		raw, _ := result.(json.RawMessage)
 		if json.Unmarshal(raw, &out) != nil || out == nil {
 			out = map[string]any{}
 		}
@@ -308,11 +312,11 @@ func complete(c connector, result any) map[string]any {
 	return out
 }
 
-func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcRequest, g agent, c connector) {
+func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcRequest, p rpcMeta, g agent, c connector) {
 	refuse := func(status, code int, message string, data any) {
 		rpcFail(w, status, rpc.ID, rpcError{code, message, data})
 	}
-	header, version := r.Header.Get("MCP-Protocol-Version"), rpcVersion(rpc)
+	header, version := r.Header.Get("MCP-Protocol-Version"), p.version()
 	switch {
 	case version == "" || header == "":
 		refuse(400, codeHeaderMismatch, "Header mismatch: MCP-Protocol-Version and _meta io.modelcontextprotocol/protocolVersion are both required", nil)
@@ -329,8 +333,6 @@ func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 	}
 	switch rpc.Method {
 	case "tools/call", "events/poll", "events/stream", "events/subscribe", "events/unsubscribe", "prompts/get", "resources/read":
-		var p rpcMeta
-		_ = json.Unmarshal(rpc.Params, &p)
 		want := ""
 		if p.Name != nil {
 			want = *p.Name
@@ -343,13 +345,7 @@ func (s *Server) mcpModern(w http.ResponseWriter, r *http.Request, rpc rpcReques
 		}
 	}
 	answer := func(result any) { rpcResult(w, rpc.ID, complete(c, result)) }
-	if s.bothEras(w, r, rpc, g, c, func(result any) any {
-		out := complete(c, result)
-		if rpc.Method == "tools/list" { // the catalog follows what the connection reaches
-			out["ttlMs"], out["cacheScope"] = 60000, "private"
-		}
-		return out
-	}) {
+	if s.bothEras(w, r, rpc, g, c, true) {
 		return
 	}
 	if c.personal() && strings.HasPrefix(rpc.Method, "events/") {
@@ -448,12 +444,13 @@ func (s *Server) agentTools(w http.ResponseWriter, r *http.Request, rpc rpcReque
 	}
 	ctx := r.Context()
 	if call.Name != "" {
-		switch forThis := remote.PersonalTool(call.Name) == c.personal(); {
-		case !forThis:
+		personal := remote.PersonalTool(call.Name)
+		switch {
+		case personal != c.personal():
 			return textResult("Ferramenta desconhecida.", true), nil
 		case call.Name == awaitToolName: // it holds the call for as long as it was asked to
 			return s.awaitEvent(ctx, w, g, call.Arguments), nil
-		case remote.PersonalTool(call.Name) || remote.VMTool(call.Name):
+		case personal || remote.VMTool(call.Name):
 			return s.machineTool(ctx, w, g, call.Name, call.Arguments)
 		}
 	}

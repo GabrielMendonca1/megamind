@@ -1,8 +1,8 @@
 package account
 
 import (
+	"cmp"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +12,6 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -215,8 +214,11 @@ func (s *Server) fetchFeed(ctx context.Context, g agent, src agentCompany, after
 // stillAllowed: the connection is live and still reaches every source.
 func (s *Server) stillAllowed(id string, sources ...agentCompany) bool {
 	g, ok := s.liveAgent(id)
+	if !ok {
+		return false
+	}
 	now := s.eventSources(g)
-	return ok && !slices.ContainsFunc(sources, func(src agentCompany) bool { return !slices.Contains(now, src) })
+	return !slices.ContainsFunc(sources, func(src agentCompany) bool { return !slices.Contains(now, src) })
 }
 
 // --- cursor ---
@@ -224,8 +226,8 @@ func (s *Server) stillAllowed(id string, sources ...agentCompany) bool {
 type eventCursor map[string]int64
 
 func (c eventCursor) encode() string {
-	raw, _ := json.Marshal(map[string]int64(c))
-	return eventsCursorPref + base64.RawURLEncoding.EncodeToString(raw)
+	raw, _ := json.Marshal(c)
+	return eventsCursorPref + raw64.EncodeToString(raw)
 }
 
 func decodeCursor(s string) (eventCursor, bool) {
@@ -233,12 +235,9 @@ func decodeCursor(s string) (eventCursor, bool) {
 	if !ok || len(rest) > 4096 {
 		return nil, false
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(rest)
-	if err != nil {
-		return nil, false
-	}
-	c := eventCursor{}
-	if json.Unmarshal(raw, &c) != nil {
+	raw, err := raw64.DecodeString(rest)
+	var c eventCursor
+	if err != nil || json.Unmarshal(raw, &c) != nil {
 		return nil, false
 	}
 	for _, v := range c {
@@ -280,9 +279,6 @@ func (s *Server) newEventSub(g agent, name string, rawArgs json.RawMessage) (*ev
 		}
 	}
 	all := s.eventSources(g)
-	linked := func(id string) bool {
-		return slices.ContainsFunc(all, func(v agentCompany) bool { return v.ID == id })
-	}
 	var companies []any
 	switch v := args["empresa"].(type) {
 	case nil:
@@ -297,7 +293,7 @@ func (s *Server) newEventSub(g agent, name string, rawArgs json.RawMessage) (*ev
 		return nil, invalidParams("empresa must list ids")
 	}
 	for _, v := range companies {
-		if !linked(v.(string)) {
+		if findCompany(all, v.(string)) == nil {
 			return nil, eventForbidden("empresa " + v.(string) + " não está vinculada a este conector")
 		}
 	}
@@ -311,7 +307,7 @@ func (s *Server) newEventSub(g agent, name string, rawArgs json.RawMessage) (*ev
 			return nil, invalidParams(f[0] + " must be a non-empty string")
 		}
 		if src, rest, ok := strings.Cut(id, ":"); ok && (src == personalSource || slugOK(src)) {
-			if !linked(src) {
+			if findCompany(all, src) == nil {
 				return nil, eventForbidden(f[1] + " é de uma empresa não vinculada")
 			}
 			from, id = append(from, src), rest
@@ -416,7 +412,7 @@ func (s *Server) heads(ctx context.Context, g agent, sub *eventSub, cur eventCur
 	next := eventCursor{}
 	maps.Copy(next, cur)
 	maps.DeleteFunc(next, func(id string, _ int64) bool {
-		return !slices.ContainsFunc(sub.sources, func(src agentCompany) bool { return src.ID == id })
+		return findCompany(sub.sources, id) == nil
 	})
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -471,20 +467,16 @@ func (s *Server) collect(ctx context.Context, g agent, sub *eventSub, cur eventC
 			}
 		}
 	}
-	sort.SliceStable(matched, func(i, j int) bool { return matched[i].ev.At < matched[j].ev.At })
+	slices.SortStableFunc(matched, func(a, b sourceEvent) int { return cmp.Compare(a.ev.At, b.ev.At) })
 	if len(matched) > max {
 		// Hold each source with a held-back event at the last event handed out
 		// (or where it started); the rest comes on the next read.
-		last := map[string]int64{}
+		last := cur // heads gave us a private copy
 		for _, m := range matched[:max] {
 			last[m.src.ID] = m.ev.Seq
 		}
 		for _, m := range matched[max:] {
-			if seq, ok := last[m.src.ID]; ok {
-				next[m.src.ID] = seq
-			} else {
-				next[m.src.ID] = cur[m.src.ID]
-			}
+			next[m.src.ID] = last[m.src.ID]
 		}
 		matched, more = matched[:max], true
 	}
@@ -502,28 +494,25 @@ type eventRequest struct {
 	HeartbeatMs int64           `json:"heartbeatMs"`
 }
 
-// start is where a request reads from: its cursor (nil: now) and, with one, the
-// oldest event it takes.
-func (r eventRequest) start() (cur eventCursor, minAt int64, e *rpcError) {
-	if r.Cursor == nil || *r.Cursor == "" {
-		return nil, 0, nil
+// Resolve the subscription, its cursor (nil: now) and, with one, the oldest
+// event to read. Poll, push and webhook validate these in the same order.
+func (s *Server) startEvents(g agent, r eventRequest) (sub *eventSub, cur eventCursor, minAt int64, e *rpcError) {
+	sub, e = s.newEventSub(g, r.Name, r.Arguments)
+	if e != nil || r.Cursor == nil || *r.Cursor == "" {
+		return sub, nil, 0, e
 	}
 	cur, ok := decodeCursor(*r.Cursor)
 	if !ok {
-		return nil, 0, invalidParams("invalid cursor")
+		return nil, nil, 0, invalidParams("invalid cursor")
 	}
 	if r.MaxAgeMs > 0 {
 		minAt = time.Now().UnixMilli() - r.MaxAgeMs
 	}
-	return cur, minAt, nil
+	return sub, cur, minAt, nil
 }
 
 func (s *Server) eventsPoll(ctx context.Context, g agent, p eventRequest) (map[string]any, *rpcError) {
-	sub, e := s.newEventSub(g, p.Name, p.Arguments)
-	if e != nil {
-		return nil, e
-	}
-	cur, minAt, e := p.start()
+	sub, cur, minAt, e := s.startEvents(g, p)
 	if e != nil {
 		return nil, e
 	}
@@ -549,10 +538,10 @@ func (s *Server) eventsPoll(ctx context.Context, g agent, p eventRequest) (map[s
 
 var tooManyStreams = rpcError{codeExhausted, "ResourceExhausted", map[string]any{"limit": "streams", "max": streamsEach}}
 
+// Only the request goroutine writes to the stream.
 type sseWriter struct {
 	w   http.ResponseWriter
 	ctl *http.ResponseController
-	mu  sync.Mutex
 }
 
 func newSSE(w http.ResponseWriter) *sseWriter {
@@ -567,8 +556,6 @@ func newSSE(w http.ResponseWriter) *sseWriter {
 }
 
 func (s *sseWriter) write(text string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	_ = s.ctl.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if _, err := io.WriteString(s.w, text); err != nil {
 		return err
@@ -597,17 +584,17 @@ type sourcePage struct {
 	err  error
 }
 
-// follow long-polls each source of sub from cur and hands every page to out
-// until ctx ends. Errors back off; a source out of reach reports
-// errAgentGone through the page.
-func (s *Server) follow(ctx context.Context, g agent, sub *eventSub, cur eventCursor, minAt int64, out chan<- sourcePage) {
-	var wg sync.WaitGroup
+// follow starts a long poll per source until ctx ends. Read the starting
+// positions here, before the caller starts advancing cur. Errors back off;
+// a source out of reach reports errAgentGone through the page.
+func (s *Server) follow(ctx context.Context, g agent, sub *eventSub, cur eventCursor, minAt int64) <-chan sourcePage {
+	out := make(chan sourcePage, len(sub.sources))
 	for _, src := range sub.sources {
 		after, ok := cur[src.ID]
 		if !ok {
 			continue
 		}
-		wg.Go(func() {
+		go func() {
 			backoff, floor := feedRetryMin, minAt
 			for ctx.Err() == nil {
 				page, err := s.fetchFeed(ctx, g, src, &after, feedWait, floor, feedBatch)
@@ -630,19 +617,14 @@ func (s *Server) follow(ctx context.Context, g agent, sub *eventSub, cur eventCu
 				}
 				backoff, floor, after = feedRetryMin, 0, page.Cursor
 			}
-		})
+		}()
 	}
-	wg.Wait()
+	return out
 }
 
 func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request, id json.RawMessage, g agent, p eventRequest) {
 	ctx := r.Context()
-	sub, e := s.newEventSub(g, p.Name, p.Arguments)
-	if e != nil {
-		rpcFail(w, 200, id, e)
-		return
-	}
-	cur, minAt, e := p.start()
+	sub, cur, minAt, e := s.startEvents(g, p)
 	if e != nil {
 		rpcFail(w, 200, id, e)
 		return
@@ -662,10 +644,9 @@ func (s *Server) eventsStream(w http.ResponseWriter, r *http.Request, id json.Ra
 	send := func(method string, params map[string]any) bool {
 		return sse.send(notification(method, id, params)) == nil // lint:lostreason the reader is gone, nobody to tell
 	}
-	pages := make(chan sourcePage, len(sub.sources))
 	followCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	go s.follow(followCtx, g, sub, cur, minAt, pages)
+	pages := s.follow(followCtx, g, sub, cur, minAt)
 	// A gap before the client's cursor is told below, with the first read.
 	if !send("notifications/events/active", map[string]any{"cursor": cur.encode(), "truncated": false, "heartbeatMs": heartbeat.Milliseconds()}) {
 		return
@@ -744,10 +725,7 @@ func awaitToolSchema(ids []string, personal bool) map[string]any {
 
 func (s *Server) awaitEvent(base context.Context, w http.ResponseWriter, g agent, args map[string]any) any {
 	fail := func(text string) any { return textResult(text, true) }
-	name := "megamind.session.turn_finished"
-	if v, ok := args["tipo"].(string); ok && v != "" {
-		name = v
-	}
+	name := cmp.Or(dataString(args, "tipo"), "megamind.session.turn_finished")
 	timeout := awaitDefault
 	if raw, ok := args["timeout_s"]; ok {
 		v, err := strconv.Atoi(fmt.Sprint(raw))
@@ -781,18 +759,17 @@ func (s *Server) awaitEvent(base context.Context, w http.ResponseWriter, g agent
 		return fail("Não foi possível aguardar: " + reason + ".")
 	}
 	var cur eventCursor
-	if v, ok := args["cursor"].(string); ok && v != "" {
-		c, ok := decodeCursor(v)
+	if v := dataString(args, "cursor"); v != "" {
+		var ok bool
+		cur, ok = decodeCursor(v)
 		if !ok {
 			return fail("Cursor inválido: use o cursor devolvido pela chamada anterior.")
 		}
-		cur = c
 	}
 	cur = s.heads(ctx, g, sub, cur)
 	waitCtx, stop := context.WithTimeout(ctx, budget)
 	defer stop()
-	pages := make(chan sourcePage, len(sub.sources))
-	go s.follow(waitCtx, g, sub, cur, 0, pages)
+	pages := s.follow(waitCtx, g, sub, cur, 0)
 	events := []any{}
 	truncated := false
 	warnings := []string{}

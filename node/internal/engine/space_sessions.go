@@ -65,8 +65,8 @@ func (e *Engine) sessionSpaceFor(hint, account, company string) SessionSpace {
 // spaceHubReason maps a hub refusal of hello space_id to a session reason.
 // ok is false for failures unrelated to the Space.
 func spaceHubReason(err error) (string, bool) {
-	var toolErr *remote.ToolError
-	if !errors.As(err, &toolErr) {
+	toolErr, ok := errors.AsType[*remote.ToolError](err)
+	if !ok {
 		return "", false
 	}
 	var refused struct {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,14 @@ import (
 	"megamind/node/internal/setup"
 )
 
+// Setup, integrations, MCP and its hooks treat printing help as success.
+func flagError(err error) error {
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
+}
+
 func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("setup", flag.ContinueOnError)
 	flags.SetOutput(out)
@@ -23,10 +32,7 @@ func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 	dry := flags.Bool("dry-run", false, "show proposed changes without writing")
 	noHooks := flags.Bool("no-hooks", false, "configure only the MCP server, not the delivery hooks")
 	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return err
+		return flagError(err)
 	}
 	if flags.NArg() != 0 {
 		return errors.New("usage: mm setup [--client all|claude-code|codex|gemini|antigravity|muse|pi] [--dry-run] [--no-hooks]")
@@ -42,10 +48,7 @@ func runSetup(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	results, err := opt.Run(*client, *dry)
 	for _, r := range results {
-		backup := r.Backup
-		if backup == "" {
-			backup = "none"
-		}
+		backup := cmp.Or(r.Backup, "none")
 		fmt.Fprintf(out, "%s: %s — %s (%s); backup: %s\n", r.Client, r.File, r.Action, r.Reason, backup)
 		if r.Diff != "" {
 			fmt.Fprint(out, r.Diff)

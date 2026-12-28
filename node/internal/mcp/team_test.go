@@ -12,12 +12,16 @@ import (
 func TestTeamTools(t *testing.T) {
 	for _, tc := range []struct {
 		review bool
+		access string
 		want   []string
 	}{
-		{false, []string{"delegate_task", "read_board", "reply_request", "request_approval", "send_message"}},
-		{true, []string{"read_board", "reply_request"}},
+		{false, "", []string{"delegate_task", "read_board", "reply_request", "request_approval", "send_message"}},
+		{true, "", []string{"read_board", "reply_request"}},
+		{false, "read", []string{"read_board", "reply_request", "send_message"}},
+		{false, "change", []string{"read_board", "reply_request", "request_approval", "send_message"}},
+		{true, "change", []string{"read_board", "reply_request"}},
 	} {
-		team := Team{Review: tc.review}
+		team := Team{Review: tc.review, Worker: tc.access != "", Access: tc.access}
 		reply := team.dispatch(nil, request{Method: "tools/list"})
 		var list struct{ Tools []struct{ Name string } }
 		if err := json.Unmarshal(reply.Result, &list); err != nil {
@@ -29,7 +33,7 @@ func TestTeamTools(t *testing.T) {
 		}
 		slices.Sort(names)
 		if !slices.Equal(names, tc.want) {
-			t.Errorf("review=%v: %v, want %v", tc.review, names, tc.want)
+			t.Errorf("review=%v access=%q: %v, want %v", tc.review, tc.access, names, tc.want)
 		}
 	}
 }
@@ -99,6 +103,37 @@ func TestTeamCalls(t *testing.T) {
 		}
 		if json.Unmarshal(reply.Result, &result) != nil || result.IsError != (tc.want == "") || !slices.Equal(calls, want) {
 			t.Errorf("%s %v (session=%q review=%v): %v, want %v; reply %s", tc.name, tc.args, tc.session, tc.review, calls, want, reply.Result)
+		}
+	}
+}
+
+func TestWorkerCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args object
+		want string
+	}{
+		{"send_message", object{"body": "hi"}, `{"body":"hi","to":"board"}`},
+		{"send_message", object{"body": "hi", "reply_to": "other"}, ""},
+		{"reply_request", object{"id": "other", "status": "cancelled"}, ""},
+		{"delegate_task", object{"to": "@team", "title": "fix", "body": "it"}, ""},
+		{"request_approval", object{"title": "go", "why": "ready", "command": "true"}, ""},
+	} {
+		team := Team{Session: mine, Worker: true, Access: "read", Run: "run"}
+		var got string
+		team.Hub = func(_ context.Context, _, _ string, params any) (Reply, error) {
+			p := params.(CallParams)
+			if string(p.Meta) != string(raw(object{SessionMeta: mine})) {
+				t.Fatal("missing session")
+			}
+			got = string(raw(p.Arguments))
+			return toolResult("ok"), nil
+		}
+		params := object{"name": tc.name, "arguments": tc.args}
+		reply := team.dispatch(httptest.NewRequest("POST", "/mcp", nil), request{Method: "tools/call", Params: raw(params)})
+		var result struct{ IsError bool }
+		if json.Unmarshal(reply.Result, &result) != nil || result.IsError != (tc.want == "") || got != tc.want {
+			t.Errorf("%s %v: %s, want %s; reply %s", tc.name, tc.args, got, tc.want, reply.Result)
 		}
 	}
 }

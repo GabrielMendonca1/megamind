@@ -60,9 +60,10 @@ func stopNonce(deadline time.Time) string {
 
 func (h hostRecord) call(ctx context.Context, stop agentIdentity) (bool, error) {
 	now := time.Now()
+	probe := stop == (agentIdentity{})
 	limit := now.Add(hostControlTimeout)
-	if stop != (agentIdentity{}) {
-		limit = now.Add(hostStopTimeout + hostControlTimeout)
+	if !probe {
+		limit = limit.Add(hostStopTimeout)
 	}
 	ctx, cancel := context.WithDeadline(ctx, limit)
 	defer cancel()
@@ -78,8 +79,10 @@ func (h hostRecord) call(ctx context.Context, stop agentIdentity) (bool, error) 
 	defer stopOnCancel()
 	_ = conn.SetDeadline(handshake)
 	enc, dec := json.NewEncoder(conn), json.NewDecoder(io.LimitReader(conn, 2048))
-	client := randomHex(32)
-	if stop != (agentIdentity{}) {
+	var client string
+	if probe {
+		client = randomHex(32)
+	} else {
 		client = stopNonce(deadline)
 	}
 	if err := ctx.Err(); err != nil {

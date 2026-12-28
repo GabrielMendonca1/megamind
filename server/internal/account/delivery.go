@@ -62,7 +62,6 @@ func (s *Server) sendTracked(ref string, expires int64, to, subject, body string
 	state, messageHash, err := s.send(ref, 3, to, subject, body)
 	s.write(func(tx *sql.Tx) {
 		exec(tx, `INSERT OR REPLACE INTO mail_receipts(ref,message_hash,state,expires_at) VALUES(?,?,?,?)`, ref, messageHash, state, expires)
-		s.queueMailEvent(tx, messageHash)
 	})
 	return err
 }
@@ -154,10 +153,11 @@ func (s *Server) receiveMailEvent(w http.ResponseWriter, r *http.Request) {
 	if safeID(event.Data.ID) == "unknown" {
 		fail(400, "invalid_webhook", "Invalid message ID")
 	}
+	messageHash := hash(event.Data.ID)
 	// Deduplicate retries and ignore late, lower-priority delivery transitions.
 	s.writeRequest(r.Context(), func(tx *sql.Tx) {
-		exec(tx, `INSERT INTO mail_events VALUES(?,?,?) ON CONFLICT(message_hash) DO UPDATE SET phase=excluded.phase WHERE excluded.phase>mail_events.phase`, hash(event.Data.ID), phase, now+7*86400)
-		s.queueMailEvent(tx, hash(event.Data.ID))
+		exec(tx, `INSERT INTO mail_events VALUES(?,?,?) ON CONFLICT(message_hash) DO UPDATE SET phase=excluded.phase WHERE excluded.phase>mail_events.phase`, messageHash, phase, now+7*86400)
+		s.queueMailEvent(tx, messageHash)
 	})
 	s.kick()
 	w.WriteHeader(204)
@@ -208,11 +208,10 @@ const (
 )
 
 func inviteRetryDelay(attempt int) int64 {
-	d := int64(30) << (attempt - 1)
-	if attempt > 8 || d > inviteRetryCap {
+	if attempt >= 8 { // the eighth delay would already exceed one hour
 		return inviteRetryCap
 	}
-	return d
+	return int64(30) << (attempt - 1)
 }
 
 // deliverInvite sends one invitation email at most once per provider key.
@@ -228,7 +227,7 @@ func (s *Server) deliverInvite(id string) {
 	if keyed {
 		transport = "keyed"
 	}
-	var email, digest string
+	var email, digest, code string
 	var expires int64
 	attempt := 0
 	s.write(func(tx *sql.Tx) {
@@ -258,12 +257,13 @@ func (s *Server) deliverInvite(id string) {
  JOIN companies c ON c.slug=i.company JOIN memberships m ON m.company=c.slug AND m.account=i.inviter
  WHERE i.id=? AND i.revoked=0 AND i.used_at IS NULL AND i.expires_at>?
  AND c.state='active' AND m.state='active' AND m.role='owner'`, id, now), &email, &digest, &expires)
+		code = s.inviteCode(id, email)
 		switch {
 		case !eligible && maybeSent:
 			finish("uncertain", "invalidated")
 		case !eligible:
 			finish("cancelled", "invalidated")
-		case hash(s.inviteCode(id, email)) != digest:
+		case hash(code) != digest:
 			finish("failed", "code_mismatch")
 		case maybeSent && !(keyed && previous == "keyed" && first.Valid && now-first.Int64 < idempotencyWindow):
 			finish("uncertain", "not_idempotent")
@@ -281,7 +281,7 @@ func (s *Server) deliverInvite(id string) {
 	if attempt == 0 {
 		return
 	}
-	link := s.URL + "/invites/" + s.inviteCode(id, email)
+	link := s.URL + "/invites/" + code
 	subject, body := "Megamind invitation", "Abra o convite para entrar no Megamind: "+link+"\r\nEntre com este e-mail até "+date(expires)+". Não compartilhe o link.\r\n"
 	sent, messageHash, err := s.send(ref, 1, email, subject, body)
 	now = s.unix()

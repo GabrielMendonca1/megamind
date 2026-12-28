@@ -100,6 +100,10 @@ func init() {
 		"start_session":    {run: omniToolStartSession, follow: omniFollowStartSession, waits: "wait_s", scope: "open"},
 		"steer_session":    {run: omniToolSteerSession, scope: "speak"},
 		"stop_session":     {run: omniToolStopSession, scope: "close"},
+		"read_workers":     {run: workToolRead},
+		"start_workers":    {run: workToolStart, scope: "open"},
+		"correct_workers":  {run: workToolCorrect, scope: "speak"},
+		"end_workers":      {run: workToolEnd, scope: "close"},
 		"claim_area":       {run: omniToolClaim},
 		"release_area":     {run: omniToolRelease},
 		"post_note":        {run: omniToolNote},
@@ -371,6 +375,7 @@ var omniMCPChecks = map[string]struct {
 	"goal":                 {spaceWorkText(spaceWorkGoalRunes), "text up to 280 characters"},
 	"tasks":                {spaceWorkTasks, "up to 10 {title, state}"},
 	"delegate_task.to":     {omniAll(omniText(1, 200), omniStringIs(omniNote)), "session, @person, project:<id> or board"},
+	"start_workers.goal":   {omniAll(omniText(1, workerGoalMax), omniStringIs(omniNoNUL)), "text, 1 to 3000 characters"},
 	"start_session.branch": {omniValidWorktreeBranch, "safe git branch name (no .., no leading dot, no .lock)"},
 }
 
@@ -426,8 +431,8 @@ func omniMCPExpected(v any) string {
 		return "one of: " + strings.Join(values, ", ")
 	}
 	t, _ := schema["type"].(string)
-	if t == "integer" {
-		return fmt.Sprintf("integer %v to %v", schema["minimum"], schema["maximum"])
+	if t == "integer" || t == "number" {
+		return fmt.Sprintf(t+" %v to %v", schema["minimum"], schema["maximum"])
 	}
 	return t
 }
@@ -450,10 +455,10 @@ func omniMCPSchemaProblem(schema map[string]any, v any) string {
 		if n, ok := num("minLength"); ok && float64(utf8.RuneCountInString(s)) < n {
 			return fmt.Sprintf("shorter than %v characters", n)
 		}
-	case "integer":
+	case "integer", "number":
 		f, ok := v.(float64)
-		if !ok || f != math.Trunc(f) {
-			return "expected an integer"
+		if !ok || schema["type"] == "integer" && f != math.Trunc(f) {
+			return fmt.Sprintf("expected %v", map[any]string{"integer": "an integer", "number": "a number"}[schema["type"]])
 		}
 		if n, ok := num("minimum"); ok && f < n {
 			return fmt.Sprintf("below %v", n)
