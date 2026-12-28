@@ -186,7 +186,14 @@ func (v *View) Draw(width, height int) string {
 	for _, name := range trail[:len(trail)-1] {
 		where = append(where, say(soft, "%s › ", cut(name, max(12, inner/3))))
 	}
-	row(append(where, strong(say(ink, "%s", trail[len(trail)-1]))), nil)
+	where = append(where, strong(say(ink, "%s", trail[len(trail)-1])))
+	waits := line{}
+	if v.All != nil && len(v.All.Approvals) > 0 && v.at.kind != "approval" && (v.offset > 0 || v.at.kind != "") { // it stays in sight
+		waits = line{v.waits()}
+	} else if v.All != nil && len(v.All.Approvals) == 0 && v.at.kind == "" {
+		waits = line{say(soft, "nothing waits for you")}
+	}
+	row(where.cut(inner-waits.width()-2), waits)
 	b.WriteString("\r\n")
 	row(nil, nil)
 	b.WriteString("\r\n")
@@ -215,6 +222,7 @@ func (v *View) Draw(width, height int) string {
 	if n := len(p.lines) - v.offset - v.height; n > 0 {
 		more = line{say(soft, "↓ %d more", n)}
 	}
+	keys[len(keys)-1].text = strings.TrimRight(keys[len(keys)-1].text, " ")
 	row(keys, more)
 	return b.String()
 }

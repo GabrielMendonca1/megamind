@@ -2,6 +2,8 @@ package workview
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 )
 
 func (v *View) overview(p *page) {
@@ -9,8 +11,8 @@ func (v *View) overview(p *page) {
 	for _, a := range v.All.Approvals {
 		list = append(list, entry{to: place{kind: "approval", approval: a.ID}, name: clean(a.Title), facts: []piece{say(soft, "%s", clean(a.Project)), say(soft, "%s", clean(a.Computer))}})
 	}
-	if n := len(list); n > 0 {
-		p.add(strong(say(you, "◆ %s for you", map[bool]string{true: "1 thing waits", false: fmt.Sprintf("%d things wait", n)}[n == 1])))
+	if len(list) > 0 {
+		p.add(v.waits())
 		p.list(list)
 		p.add()
 	}
@@ -21,16 +23,29 @@ func (v *View) overview(p *page) {
 	}
 	list = nil
 	for _, t := range v.All.Tasks {
-		e := entry{to: place{kind: "task", task: t.Task}, sign: stateMark(t.State), name: clean(t.Title)}
+		mark := stateMark(t.State)
+		e := entry{to: place{kind: "task", task: t.Task}, sign: mark, name: clean(t.Title)}
 		for _, f := range []string{t.State, t.Project, t.At, t.By, dollars(t.Spent), plural(t.Workers, "worker")} {
 			e.facts = append(e.facts, say(soft, "%s", clean(f)))
 		}
+		if mark.color != good {
+			e.facts[0].color = mark.color
+		}
 		list = append(list, e)
 	}
+	slices.SortStableFunc(list, func(a, b entry) int { return btoi(b.sign.color == live) - btoi(a.sign.color == live) }) // what goes on now
 	p.list(list)
 }
 
-// people is the graph, below one line that says it in words.
+// waits says how much the person has to decide.
+func (v *View) waits() piece {
+	if n := len(v.All.Approvals); n != 1 {
+		return strong(say(you, "◆ %d things wait for you", n))
+	}
+	return strong(say(you, "◆ 1 thing waits for you"))
+}
+
+// people is the graph, below the same in words: who is on what now.
 func (v *View) people(p *page) {
 	all, index := v.All, map[string]int{}
 	heads, clusters, links, used := []head{}, []cluster{}, []link{}, map[color]bool{}
@@ -42,11 +57,11 @@ func (v *View) people(p *page) {
 		used[c], index[u.ID] = true, i
 		heads = append(heads, head{name: clean(u.Name), color: c})
 	}
-	busy, atWork := 0, 0
+	now := make([][]string, len(heads)) // where each one works
 	for i, x := range all.Projects {
 		c, on := cluster{name: clean(x.Project)}, map[int]bool{}
 		if x.Working > 0 {
-			busy, c.notes = busy+1, append(c.notes, say(live, "%d working", x.Working))
+			c.notes = append(c.notes, say(live, "%d working", x.Working))
 		}
 		if x.Runs > 0 || x.Sessions == 0 {
 			c.notes = append(c.notes, say(soft, "%s", plural(x.Runs, "run")))
@@ -61,21 +76,39 @@ func (v *View) people(p *page) {
 		}
 		for h, lit := range on {
 			links = append(links, link{h, i, lit})
-			if lit && !heads[h].live {
-				heads[h].live, atWork = true, atWork+1
+			if lit {
+				heads[h].live, now[h] = true, append(now[h], c.name)
 			}
 		}
 		clusters = append(clusters, c)
 	}
-	switch {
-	case len(clusters) == 0:
+	if len(clusters) == 0 {
 		p.add(strong(say(ink, "Nobody worked on a project in the last 7 days.")))
 		return
-	case busy == 0:
-		p.add(strong(say(ink, "Nobody is working now.")), say(soft, " This is the work of the last 7 days."))
-	default:
-		p.add(strong(say(live, "● ")), strong(say(ink, "%s at work on %s", map[bool]string{true: "1 person", false: fmt.Sprintf("%d people", atWork)}[atWork == 1], plural(busy, "project"))))
 	}
+	words := line{strong(say(live, "● "))}
+	for h, on := range now {
+		if len(on) == 0 {
+			continue
+		}
+		if n := len(on); n > 3 {
+			on = append(on[:2:2], fmt.Sprintf("%d more", n-2))
+		}
+		where := strings.Join(on[:len(on)-1], ", ")
+		if where != "" {
+			where += " and "
+		}
+		one := line{heads[h].title(), say(ink, " on %s", where+on[len(on)-1])}
+		if len(words) > 1 && words.width()+one.width() > p.width {
+			p.add(words...)
+			words = line{say(ink, "  ")}
+		}
+		words = append(append(words, one...), say(ink, "   "))
+	}
+	if len(words) == 1 {
+		words = line{strong(say(ink, "Nobody is working now.")), say(soft, " Below is the last 7 days.")}
+	}
+	p.add(words...)
 	p.add()
 	p.graph(v.Beat, heads, clusters, links)
 }

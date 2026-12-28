@@ -65,7 +65,10 @@ func (p *page) list(entries []entry) {
 		}
 		dots = airy
 	}
-	name, dots = min(name, p.width*6/10), min(dots, max(5, p.width-used-name-20))
+	if len(sizes) > 0 { // of the facts, the first one always has room
+		name = min(name, p.width-used-btoi(dots > 0)*8-min(sizes[0], 12)-3)
+	}
+	dots = min(dots, max(5, p.width-used-name-20))
 	columns, room := 0, p.width-used-name-btoi(dots > 0)*(dots+3)
 	if len(sizes) > 0 && room >= 11 { // a long state is cut, the others stay away when they do not fit
 		sizes[0] = min(sizes[0], room-3)

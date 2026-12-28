@@ -55,7 +55,7 @@ func TestKeysWalk(t *testing.T) {
 			}
 		}
 	}
-	draw("1 thing waits for you", "❯ Push", "1 working", "1 person at work on 1 project")
+	draw("1 thing waits for you", "❯ Push", "1 working", "● Ana on shop")
 	if v.Key("enter") != Load {
 		t.Fatal("enter did not open the approval")
 	}

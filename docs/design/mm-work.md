@@ -27,7 +27,7 @@ ARCA                                                          ARCA › Push the 
 ◆ 1 thing waits for you                                       This would run
 ❯ Push the changelog to main   shop   Mac of Gabriel            ┃ git push origin HEAD:main
 
-● 3 people at work on 4 projects                                │ on        Mac of Gabriel, in shop
+● Gabriel on megamind and agent   Leo on mainframe   …          │ on        Mac of Gabriel, in shop
                                                                 │ commit    1d9e6e2aaaaaaaaaaa
             Gabriel            Leo                 Daniel       ✓ reviewed  by gpt-6.2-sol
                │                │                     │         │ why       Reviewed and asked for.
