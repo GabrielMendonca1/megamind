@@ -37,6 +37,7 @@ type sessionCompanyMap struct {
 	folders map[string]string
 }
 type sessionCompanyKey struct{ account, slug, url string }
+type onboardCompanyKey struct{ account, slug string }
 type sessionCompanyBlock struct {
 	catalog []remote.Project
 	ops     remote.OpsView
@@ -109,15 +110,12 @@ func (e *Engine) refreshCompanyBlock(ctx context.Context, s *localSessionState, 
 func (e *Engine) rememberOnboardMissing(account string, companies []OnboardCompany) {
 	e.sessions.mu.Lock()
 	defer e.sessions.mu.Unlock()
-	if e.sessions.onboardMissing[account] == nil {
-		e.sessions.onboardMissing[account] = make(map[string]map[string]bool)
-	}
 	for _, c := range companies {
 		missing := make(map[string]bool, len(c.Missing))
 		for _, m := range c.Missing {
 			missing[m.ProjectID] = true
 		}
-		e.sessions.onboardMissing[account][c.Slug] = missing
+		e.sessions.onboardMissing[onboardCompanyKey{account, c.Slug}] = missing
 	}
 }
 
@@ -133,7 +131,7 @@ func (e *Engine) buildStaticContext(ctx context.Context, s *localSessionState, s
 	missing := make([]map[string]bool, len(snapshot))
 	e.sessions.mu.Lock()
 	for i, m := range snapshot {
-		missing[i] = e.sessions.onboardMissing[s.account][m.slug]
+		missing[i] = e.sessions.onboardMissing[onboardCompanyKey{s.account, m.slug}]
 	}
 	e.sessions.mu.Unlock()
 	var b strings.Builder
@@ -302,10 +300,9 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 		return ContextText{}, false, err
 	}
 	var git sessionGit
-	var hub sessionHubDelta
 	var wg sync.WaitGroup
 	wg.Go(func() { git = e.readSessionGit(ctx, s.in.Cwd) })
-	wg.Go(func() { hub = e.deltaHub(ctx, s) })
+	hub := e.deltaHub(ctx, s)
 	wg.Wait()
 	if err := ctx.Err(); err != nil {
 		return ContextText{}, false, err
@@ -328,12 +325,15 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 			alerts = append(alerts, collision(other.label, other.note, other.branch, other.busy))
 		}
 	}
+	pending := hub.unread
 	for _, item := range s.inbox {
 		if item.Control == nil {
-			titles = append(titles, oneLine(item.Body, 60))
+			pending++
+			if len(titles) < 3 {
+				titles = append(titles, oneLine(item.Body, 60))
+			}
 		}
 	}
-	pending := len(titles) + hub.unread
 	e.sessions.mu.Unlock()
 	for _, p := range hub.peers {
 		if !localIDs[p.id] {
@@ -386,8 +386,7 @@ func (e *Engine) SessionDelta(ctx context.Context, id, since string) (ContextTex
 	if s.handoff != "" && !slices.Contains(s.handoffHashes, value.Hash) {
 		const maxHandoffHashes = 16
 		if len(s.handoffHashes) == maxHandoffHashes {
-			copy(s.handoffHashes, s.handoffHashes[1:])
-			s.handoffHashes = s.handoffHashes[:maxHandoffHashes-1]
+			s.handoffHashes = slices.Delete(s.handoffHashes, 0, 1)
 		}
 		s.handoffHashes = append(s.handoffHashes, value.Hash)
 	}
@@ -451,6 +450,9 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 			}
 			if title := oneLine(str(item["title"]), 60); title != "" {
 				out.titles = append(out.titles, title)
+				if len(out.titles) == 3 {
+					break
+				}
 			}
 		}
 	})
@@ -459,10 +461,7 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 		seen := map[string]bool{}
 		for _, item := range objects(data["board"]) {
 			task := oneLine(str(item["task"]), 60)
-			if task == "" {
-				continue
-			}
-			if seen[task] {
+			if task == "" || seen[task] {
 				continue
 			}
 			seen[task] = true
@@ -474,19 +473,17 @@ func (e *Engine) deltaHub(ctx context.Context, s *localSessionState) (out sessio
 			}
 		}
 	})
-	wg.Go(func() {
-		data := call("list_sessions", map[string]any{"project": s.project})
-		for _, person := range objects(data["people"]) {
-			for _, item := range objects(person["sessions"]) {
-				id, status := str(item["session_id"]), str(item["status"])
-				if id == "" || id == s.in.ID || (status != "working" && status != "active" && status != "idle") {
-					continue
-				}
-				out.peers = append(out.peers, deltaPeer{id, str(item["label"]), str(item["note"]), str(item["branch"]), status})
+	data := call("list_sessions", map[string]any{"project": s.project})
+	for _, person := range objects(data["people"]) {
+		for _, item := range objects(person["sessions"]) {
+			id, status := str(item["session_id"]), str(item["status"])
+			if id == "" || id == s.in.ID || (status != "working" && status != "active" && status != "idle") {
+				continue
 			}
+			out.peers = append(out.peers, deltaPeer{id, str(item["label"]), str(item["note"]), str(item["branch"]), status})
 		}
-		sort.Slice(out.peers, func(i, j int) bool { return out.peers[i].id < out.peers[j].id })
-	})
+	}
+	sort.Slice(out.peers, func(i, j int) bool { return out.peers[i].id < out.peers[j].id })
 	wg.Wait()
 	return
 }
