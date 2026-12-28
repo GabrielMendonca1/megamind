@@ -12,7 +12,13 @@ type page struct {
 	lines               []line
 	rows                []place
 	moves               bool
-	dense               bool // one of several columns: the dots look the same in all
+	parts               []part // the files of a diff
+	dense               bool   // one of several columns: the dots look the same in all
+}
+
+type part struct {
+	line int
+	name string
 }
 
 func (p *page) add(l ...piece) { p.lines = append(p.lines, l) }

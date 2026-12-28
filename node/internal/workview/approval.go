@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -31,7 +32,7 @@ func (v *View) approval(p *page) string {
 	} else {
 		fact(say(good, "  ✓ "), "reviewed", "by "+a.Reviewed)
 	}
-	fact(bar, "why", cmp.Or(a.Why, "not said"))
+	fact(bar, "why", cmp.Or(strings.ReplaceAll(a.Why, "\r\n", "\n"), "not said"))
 	p.add()
 	p.add(strong(say(you, "  ◆ You decide")), say(soft, ", in the browser. Nothing runs before that.")) // the place for a key
 	if a.Files != "" {
@@ -40,7 +41,7 @@ func (v *View) approval(p *page) string {
 	}
 	p.heading("Changes")
 	if a.Diff != "" {
-		p.diff(a.Diff)
+		p.diff(strings.ReplaceAll(a.Diff, "\r\n", "\n")) // files of Windows
 	} else {
 		p.prose(soft, "  None came with it.")
 	}
@@ -58,9 +59,9 @@ var bar = say(rule, "  │ ")
 // for a part of the screen.
 func (p *page) quote(c color, s string, mark, label piece) {
 	next := say(ink, "%s", strings.Repeat(" ", textWidth(label.text)))
-	for _, l := range strings.Split(strings.TrimRight(s, "\r\n"), "\n") {
+	for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
 		first := mark
-		for _, row := range wrap(unmask(strings.TrimSuffix(l, "\r")), p.width-4-textWidth(label.text)) {
+		for _, row := range wrap(unmask(l), p.width-4-textWidth(label.text)) {
 			p.add(first, label, say(c, "%s", row))
 			first, label = say(rule, "  ↳ "), next
 		}
@@ -96,21 +97,29 @@ var (
 	fileMark = map[string]string{"A": "added", "M": "changed", "D": "deleted", "R": "renamed"}
 	gitWords = strings.NewReplacer(" insertions(+)", " lines added", " insertion(+)", " line added", " deletions(-)", " lines taken out", " deletion(-)", " line taken out",
 		"new mode 100755", "can run as a program now", "new mode 100644", "can not run as a program any more", "file mode 100644", "file", "file mode 100755", "file that can run", "file mode 120000", "link")
-	hunk = regexp.MustCompile(`^@@ -\S+ \+(\d+)\S* @@ ?(.*)`)
+	hunk = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)`)
 )
+
+// spelled is a name as people write it: git writes é as "\303\251".
+func spelled(name string) string {
+	if s, err := strconv.Unquote(name); err == nil && name[0] == '"' {
+		name = strings.ToValidUTF8(s, "?")
+	}
+	return unmask(name)
+}
 
 // files is what git diff --stat says: how many lines change in which file.
 func (p *page) files(s string) {
 	lines, most := strings.Split(strings.Trim(s, "\n"), "\n"), 0
 	for _, l := range lines {
 		if m := fileStat.FindStringSubmatch(l); m != nil {
-			most = max(most, textWidth(unmask(m[1])))
+			most = max(most, textWidth(spelled(m[1])))
 		}
 	}
 	for _, l := range lines {
 		letter, name, _ := strings.Cut(l, " ")
 		if m := fileStat.FindStringSubmatch(l); m != nil {
-			p.quote(code, m[1], bar, say(ink, "%4s   ", strings.Replace(m[2], "Bin", "data", 1)))
+			p.quote(code, spelled(m[1]), bar, say(ink, "%4s   ", strings.Replace(m[2], "Bin", "data", 1)))
 			if room, all := min(24, p.width-most-14), len(m[3]); room > 4 && all > 0 {
 				size := func(sign string) string {
 					return strings.Repeat(sign, (strings.Count(m[3], sign)*min(room, all)+all-1)/all)
@@ -128,55 +137,71 @@ func (p *page) files(s string) {
 	}
 }
 
+// diff counts the lines of each part, as git gives them, so that a line of a file
+// that looks like the name of the next one stays a line.
 func (p *page) diff(s string) {
-	named, top, was, start := false, true, "", len(p.lines) // top: where git says what file it is, before its lines
-	title := func(name string) {
-		if len(p.lines) > start {
+	title, was, old, added, start := "", "", 0, 0, len(p.lines)
+	name := func(s string) {
+		if s = strings.TrimSpace(s); s == title {
+			return
+		} else if len(p.lines) > start {
 			p.add()
 		}
-		p.quote(code, name, say(rule, "  ╭ "), piece{})
+		title, p.parts = s, append(p.parts, part{len(p.lines), s})
+		p.quote(code, s, say(rule, "  ╭ "), piece{})
 		p.lines[len(p.lines)-1][2].bold = true
-		named = true
+	}
+	count := func(s string) int { n, _ := strconv.Atoi(cmp.Or(s, "1")); return n }
+	path := func(s, side string) string {
+		s, _, _ = strings.Cut(s, "\t")
+		return strings.TrimPrefix(spelled(s), side)
 	}
 	for l := range strings.SplitSeq(strings.Trim(s, "\n"), "\n") {
-		sign, c := l[:min(1, len(l))], ink
+		sign, m := l[:min(1, len(l))], hunk.FindStringSubmatch(l)
+		top := old == 0 && added == 0 // git says what file it is, or what the next part is
 		is := func(start string) bool { return top && strings.HasPrefix(l, start) }
-		switch m := hunk.FindStringSubmatch(l); {
+		switch {
 		case strings.HasPrefix(l, "diff --git "): // no line of a file starts like this: theirs have a sign
-			named, top = false, true
-			if one, two := l[11:11+(len(l)-11)/2], l[12+(len(l)-11)/2:]; strings.Replace(one, "a/", "b/", 1) == two {
-				title(strings.Replace(one, "a/", "", 1))
+			title, old, added = "", 0, 0
+			if half := 11 + (len(l)-11)/2; path(l[11:half], "a/") == path(l[min(half+1, len(l)):], "b/") {
+				name(path(l[11:half], "a/"))
 			}
-		case is("rename from "):
-			was = l[12:]
+		case m != nil:
+			old, added = count(m[1]), count(m[3])
+			if m[2] > "1" { // else it is the start of the file
+				if len(p.lines) > start && p.lines[len(p.lines)-1][0] == bar {
+					p.add(bar)
+				}
+				p.quote(soft, "from line "+m[2]+strings.Replace(m[4], " ", ", in ", 1), bar, piece{})
+			}
+		case is("rename from "), is("--- "):
+			if was = l[4:]; sign == "r" {
+				was = l[12:]
+			}
 		case is("rename to "):
-			title(l[10:])
-			p.quote(soft, "was "+was, bar, piece{})
-		case is("+++ ") && !named:
-			title(strings.TrimPrefix(strings.TrimRight(l[4:], "\t\r"), "b/"))
-		case is("--- "), is("+++ "), is("index "), is("similarity "), is("old mode "):
+			name(spelled(l[10:]))
+			p.quote(soft, "was "+spelled(was), bar, piece{})
+		case is("+++ /dev/null"):
+			name(path(was, "a/"))
+		case is("+++ "):
+			name(path(l[4:], "b/"))
+		case is("index "), is("similarity "), is("old mode "):
 		case is("Binary files "):
 			p.quote(soft, "not text, so its changes can not be shown", bar, piece{})
-		case m != nil:
-			if !top {
-				p.add(bar)
-			}
-			if top = false; len(m[1]) > 1 || m[1] > "1" { // else it is the start of the file
-				p.quote(soft, "line "+m[1]+"   "+m[2], bar, piece{})
-			}
-		case sign == "+", sign == "-", sign == " ":
-			if c = soft; sign != " " {
-				c = map[string]color{"+": good, "-": bad}[sign]
-			}
-			p.quote(c, l[1:], bar, say(c, "%s ", sign))
-			top = false
+		case sign == "+":
+			added--
+			p.quote(good, l[1:], bar, say(good, "+ "))
+		case sign == "-":
+			old--
+			p.quote(bad, l[1:], bar, say(bad, "- "))
+		case sign == " ", l == "" && !top:
+			old, added = old-1, added-1
+			p.quote(soft, strings.TrimPrefix(l, " "), bar, say(soft, "  "))
 		case sign == "\\":
 			p.quote(soft, "no new line at the end of the file", bar, say(ink, "  "))
 		default:
-			if top {
-				c = soft
-			}
-			p.quote(c, gitWords.Replace(l), bar, piece{})
+			old, added = 0, 0
+			p.quote(ink, gitWords.Replace(l), bar, piece{})
 		}
 	}
 }

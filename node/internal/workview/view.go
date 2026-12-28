@@ -193,6 +193,14 @@ func (v *View) Draw(width, height int) string {
 	} else if v.All != nil && len(v.All.Approvals) == 0 && v.at.kind == "" {
 		waits = line{say(soft, "nothing waits for you")}
 	}
+	for _, x := range p.parts { // the file of the lines at the top
+		if name := []rune(x.name); v.offset > 0 && x.line < v.offset+2 {
+			for textWidth(string(name)) > inner/2 {
+				name = name[1:]
+			}
+			waits = line{bar, say(code, "%s", string(name))}
+		}
+	}
 	row(where.cut(inner-waits.width()-2), waits)
 	b.WriteString("\r\n")
 	row(nil, nil)

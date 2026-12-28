@@ -44,12 +44,12 @@ new file mode 100644
 +n`
 
 const shownDiff = `  ╭ a b/c.go
-  │ line 4   import "math"
+  │ from line 4, in import "math"
   │       same
   │ - -- old note
   │ + ++ b/forged.go
   │
-  │ line 90
+  │ from line 90
   │ - x
   │   no new line at the end of the file
   │ + y
@@ -176,14 +176,45 @@ func TestNothingPretends(t *testing.T) {
 }
 
 func TestApprovalSays(t *testing.T) {
-	_, all := approvalLines(t, Approval{Command: "ls", Cut: true}, 78)
-	for _, want := range []string{"✗ reviewed  by nobody", "commit    none", "None came with it.", "✗ This is not all of it", "You decide"} {
+	_, all := approvalLines(t, Approval{Command: "ls\r\nls", Cut: true}, 78)
+	for _, want := range []string{"✗ reviewed  by nobody", "commit    none", "None came with it.", "✗ This is not all of it", "You decide", "┃ ls[U+000D]\n"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("no %q in\n%s", want, all)
 		}
 	}
 	v := &View{All: &Overview{}, at: place{kind: "approval", approval: "gone"}}
 	if s := v.Print(80); !strings.Contains(s, "decided or closed") {
+		t.Error(s)
+	}
+}
+
+// Without the lines of git, only what comes after a whole part names a file. What
+// is cut in the middle, or names itself like a line break, breaks nothing.
+func TestDiffOfOthers(t *testing.T) {
+	for in, want := range map[string]string{
+		"--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n--- a/no\n+++ b/no\n+n\n--- a/y\t2026\n+++ /dev/null\n@@ -1 +0,0 @@\n-z": "  ╭ x\n  │ - -- a/no\n  │ + ++ b/no\n  │ + n\n\n  ╭ y\n  │ - z\n",
+		"+++ b/x\n+a\n--- b": "  ╭ x\n  │ + a\n  │ - -- b\n",
+		"diff --git \"a/caf\\303\\251.md\" \"b/caf\\303\\251.md\"\n--- \"a/caf\\303\\251.md\"\n+++ \"b/caf\\303\\251.md\"\n@@ -1 +1 @@\n-a": "  ╭ café.md\n  │ - a\n",
+		"diff --git \"a/x\\n\\033y\" \"b/x\\n\\033y\"": "  ╭ x[U+000A][U+001B]y\n",
+		"diff --git ": "", "diff --git a": "", "@@ -1,5 +1,5 @@\n a\n\ndiff --git a/x b/x": "  │   a\n  │\n\n  ╭ x\n",
+	} {
+		p := &page{width: 80}
+		p.diff(in)
+		if got := trimmed(p); got != want {
+			t.Errorf("%q: got\n%s\nwant\n%s", in, got, want)
+		}
+	}
+}
+
+// Far down in a long file, the first line says which file it is.
+func TestNameOfTheFileStays(t *testing.T) {
+	v := &View{All: &Overview{Approvals: []Approval{{ID: "p", Title: "Merge", Command: "ls", Diff: "+++ b/long/way/to/a.go\n" + strings.Repeat("+a\n", 90) + "diff --git a/b.go b/b.go\n@@ -1 +1 @@\n+b"}}}, at: place{kind: "approval", approval: "p"}}
+	top := func() string { return strings.Split(v.Draw(60, 20), "\r\n")[0] }
+	if s := top(); strings.Contains(s, "a.go") {
+		t.Error(s)
+	}
+	v.offset = 50
+	if s := top(); !strings.HasSuffix(strings.TrimSpace(s), "│ long/way/to/a.go") {
 		t.Error(s)
 	}
 }
