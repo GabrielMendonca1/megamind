@@ -256,7 +256,7 @@ class Workers(teams.Teams):
     def restart(self):
         """The server and mm restart in the middle; the same session goes on and hears a correction."""
         t = Terminal(self, 'restart')
-        t.says('Hand off to one worker: write docs/rounding.md, half a page on how this project rounds. Before anything else it must run exactly once: sleep 60 && echo once >> ~/began.txt')
+        t.says('Hand off to one worker: write docs/rounding.md, half a page on how this project rounds. Before anything else it must run exactly once, in its own home: sleep 60 && echo once >> ~/began.txt')
         until(lambda: subprocess.run(['pgrep', '-xf', 'sleep 60'], stdout=subprocess.PIPE).stdout, 'the command in the middle', 300)
         task = next(i['id'] for i in self.work_tasks()[-1:])
         before = self.agents()

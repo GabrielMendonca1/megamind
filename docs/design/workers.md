@@ -34,7 +34,8 @@ item, so sandbox, copy, review, approval, cost and restart are the code of teams
 | `end_workers` | Finishes the task (`done`, `failed`) or stops everything (`cancelled`) |
 | `freeze_project` | Holds every protected action of a project, or lifts that |
 
-A worker has none of them: a worker never starts workers.
+A worker has none of them: a worker never starts workers. Starting, correcting and
+ending need the same permission as opening, steering and closing a session.
 
 ## Limits, held by the server
 
