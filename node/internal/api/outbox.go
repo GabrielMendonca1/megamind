@@ -60,8 +60,7 @@ func (s *Server) outboxRoutes(m *http.ServeMux) {
 			return
 		}
 		reply, err := e.SendOutbox(r.Context(), r.PathValue("id"), in.Result)
-		var hub *engine.OutboxHubError
-		if errors.As(err, &hub) {
+		if hub, ok := errors.AsType[*engine.OutboxHubError](err); ok {
 			writeJSON(w, 409, map[string]any{"error": "hub_rejected", "message": err.Error(), "hub": hub})
 			return
 		}

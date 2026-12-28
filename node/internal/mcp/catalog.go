@@ -3,6 +3,7 @@ package mcp
 import (
 	_ "embed"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -63,6 +64,8 @@ type caller struct {
 	// bound: list as for a bound connection even without session (an
 	// aliased call names its session in its own arguments).
 	bound bool
+	// A tools/call needs only its own schema. Empty for the full listing.
+	onlyTool string
 }
 
 // view is what one caller sees: the listed tools, each with its schema.
@@ -76,11 +79,23 @@ type view struct {
 	unbound bool
 }
 
-func cloneObject(v object) object {
-	b, _ := json.Marshal(v)
-	var out object
-	_ = json.Unmarshal(b, &out)
-	return out
+// schema copies only the maps a listing edits. The catalog and nested
+// property definitions are shared read-only between concurrent requests.
+func (d *toolDef) schema(omit []string) object {
+	schema := maps.Clone(d.InputSchema)
+	props := maps.Clone(asObject(schema["properties"]))
+	for _, key := range d.AttachProps {
+		delete(props, key)
+	}
+	for _, key := range omit {
+		delete(props, key)
+	}
+	schema["properties"] = props
+	return schema
+}
+
+func (d *toolDef) describe(schema object) object {
+	return object{"name": d.Name, "description": d.Description, "inputSchema": schema, "annotations": d.Annotations}
 }
 
 // toolView builds the list for c: local tools always, company tools when a
@@ -89,6 +104,9 @@ func cloneObject(v object) object {
 func toolView(c caller, companies []string, hubListed map[string]bool) view {
 	v := view{schemas: map[string]object{}, companies: companies, hub: map[string]bool{}}
 	for _, d := range catalog {
+		if c.onlyTool != "" && d.Name != c.onlyTool {
+			continue
+		}
 		if d.Feature == "attach" {
 			continue // the personal agents' file upload: mm never offers it
 		}
@@ -102,26 +120,22 @@ func toolView(c caller, companies []string, hubListed map[string]bool) view {
 		if c.toolsets != nil && !slices.ContainsFunc(d.Toolsets, func(t string) bool { return c.toolsets[t] }) {
 			continue
 		}
-		schema := cloneObject(d.InputSchema)
-		props, _ := schema["properties"].(map[string]any)
-		for _, p := range d.AttachProps {
-			delete(props, p)
-		}
+		var omit []string
 		if !company {
-			for _, p := range d.CompanyProps {
-				delete(props, p)
-			}
+			omit = d.CompanyProps
 		}
-		if _, ok := props["company"].(map[string]any); ok {
-			if len(companies) < 2 || !company {
-				delete(props, "company")
-			} else {
-				props["company"].(map[string]any)["enum"] = stringsToAny(companies)
-			}
+		schema := d.schema(omit)
+		props := asObject(schema["properties"])
+		if !company || len(companies) < 2 {
+			delete(props, "company")
+		} else if choice := asObject(props["company"]); choice != nil {
+			choice = maps.Clone(choice)
+			choice["enum"] = stringsToAny(companies)
+			props["company"] = choice
 		}
 		v.schemas[d.Name] = schema
 		v.hub[d.Name] = company
-		v.tools = append(v.tools, object{"name": d.Name, "description": d.Description, "inputSchema": schema, "annotations": d.Annotations})
+		v.tools = append(v.tools, d.describe(schema))
 	}
 	return v
 }
@@ -175,12 +189,7 @@ func CompanyTools() []object {
 		if !d.company() || d.Feature == "attach" {
 			continue // a device is never offered the personal agents' file upload
 		}
-		schema := cloneObject(d.InputSchema)
-		props, _ := schema["properties"].(map[string]any)
-		for _, p := range append(slices.Clone(d.MMProps), d.AttachProps...) {
-			delete(props, p)
-		}
-		out = append(out, object{"name": d.Name, "description": d.Description, "inputSchema": schema, "annotations": d.Annotations})
+		out = append(out, d.describe(d.schema(d.MMProps)))
 	}
 	return out
 }

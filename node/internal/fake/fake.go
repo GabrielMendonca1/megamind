@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -61,7 +62,6 @@ type Server struct {
 	codes map[string]codeGrant
 	// refresh token -> account; spent tokens are remembered for reuse detection
 	refresh map[string]string
-	spent   map[string]bool
 	// spentBy remembers whose spent token it was (RevokeFamilyOnReuse).
 	spentBy  map[string]string
 	access   map[string]accessGrant
@@ -89,9 +89,7 @@ type Server struct {
 	ProxyHandler http.Handler
 	// PrefsDisabled lists slugs whose hub has device prefs turned off.
 	PrefsDisabled map[string]bool
-	// DenyEvents makes every events stream answer 403.
-	DenyEvents bool
-	AccessTTL  int
+	AccessTTL     int
 	// TokenStatus, when non-zero, makes the token endpoint answer that
 	// HTTP status (e.g. 502/503 from a proxy) without touching any grant.
 	TokenStatus int
@@ -144,7 +142,7 @@ type accessGrant struct {
 func New() *Server {
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	s := &Server{key: key, Members: map[string][]string{}, Names: map[string]string{}, Prefix: map[string]string{}, codes: map[string]codeGrant{},
-		refresh: map[string]string{}, spent: map[string]bool{}, access: map[string]accessGrant{}, Devices: map[string]*Device{},
+		refresh: map[string]string{}, access: map[string]accessGrant{}, Devices: map[string]*Device{},
 		Commands: map[string][]*Command{}, AccessTTL: 900, Projects: map[string][]map[string]any{}, streams: map[string][]chan string{},
 		spentBy: map[string]string{}, Seen: map[string]bool{}, hubUnknown: map[string]bool{}, counts: map[string]int{},
 		PersonalReports: map[string]map[string]any{}, PersonalResults: map[string]map[string]any{}}
@@ -170,10 +168,24 @@ func (s *Server) id() string {
 	return fmt.Sprintf("r%014d", s.nextID)
 }
 
+// These fields are always JSON arrays, even on an empty site.
+func nonNil[T any](items []T) []T {
+	if items == nil {
+		return []T{}
+	}
+	return items
+}
+
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func bodyMap(r *http.Request) map[string]any {
+	var in map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&in)
+	return in
 }
 
 func failw(w http.ResponseWriter, status int, code string) {
@@ -253,19 +265,14 @@ func (s *Server) Count(kind string) int {
 
 // hubMember is membership as the hub sees it.
 func (s *Server) hubMember(account, slug string) bool {
-	return s.member(account, slug) && !s.hubUnknown[account+"/"+slug]
+	return slices.Contains(s.Members[account], slug) && !s.hubUnknown[account+"/"+slug]
 }
-
-func (s *Server) member(account, slug string) bool { return slices.Contains(s.Members[account], slug) }
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	locked := true
-	defer func() {
-		if locked {
-			s.mu.Unlock()
-		}
-	}()
+	// Drop the lock early for streams and caller-provided handlers.
+	unlock := sync.OnceFunc(s.mu.Unlock)
+	defer unlock()
 	issuer := s.URL
 	p := r.URL.Path
 	s.Seen[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] = true
@@ -310,19 +317,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		case "refresh_token":
 			rt := f.Get("refresh_token")
 			s.Seen[rt] = true
-			if s.spent[rt] {
+			if who, spent := s.spentBy[rt]; spent {
 				s.Reused++
-				if who := s.spentBy[rt]; s.RevokeFamilyOnReuse && who != "" {
-					for k, a := range s.refresh {
-						if a == who {
-							delete(s.refresh, k)
-						}
-					}
-					for k, g := range s.access {
-						if g.account == who {
-							delete(s.access, k)
-						}
-					}
+				if s.RevokeFamilyOnReuse && who != "" {
+					maps.DeleteFunc(s.refresh, func(_, account string) bool { return account == who })
+					maps.DeleteFunc(s.access, func(_ string, grant accessGrant) bool { return grant.account == who })
 				}
 				failw(w, 400, "invalid_grant")
 				return
@@ -333,7 +332,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			delete(s.refresh, rt)
-			s.spent[rt] = true
 			s.spentBy[rt] = a
 			account = a
 		default:
@@ -376,7 +374,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		case a == "":
 			failw(w, 401, "unauthenticated")
 		case r.Method == http.MethodGet:
-			reply(w, 200, map[string]any{"address": s.URL + "/mcp", "agents": append([]map[string]any{}, s.Agents[a]...)})
+			reply(w, 200, map[string]any{"address": s.URL + "/mcp", "agents": nonNil(s.Agents[a])})
 		case i < 0:
 			failw(w, 404, "not_found")
 		default:
@@ -392,24 +390,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		rest := strings.TrimPrefix(p, "/api/me/personal/")
 		switch {
 		case r.Method == http.MethodPut && strings.HasPrefix(rest, "devices/"):
-			var in map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			s.PersonalReports[a+"/"+strings.TrimPrefix(rest, "devices/")] = in
+			s.PersonalReports[a+"/"+strings.TrimPrefix(rest, "devices/")] = bodyMap(r)
 			reply(w, 200, map[string]any{"ok": true})
 		case r.Method == http.MethodDelete && strings.HasPrefix(rest, "devices/"):
 			delete(s.PersonalReports, a+"/"+strings.TrimPrefix(rest, "devices/"))
 			w.WriteHeader(204)
 		case r.Method == http.MethodGet && strings.HasSuffix(rest, "/commands"):
-			cmds := s.PersonalQueue
+			reply(w, 200, map[string]any{"commands": nonNil(s.PersonalQueue)})
 			s.PersonalQueue = nil
-			if cmds == nil {
-				cmds = []map[string]any{}
-			}
-			reply(w, 200, map[string]any{"commands": cmds})
 		case r.Method == http.MethodPost && strings.HasSuffix(rest, "/result"):
-			var in map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			s.PersonalResults[strings.TrimSuffix(strings.TrimPrefix(rest, "commands/"), "/result")] = in
+			s.PersonalResults[strings.TrimSuffix(strings.TrimPrefix(rest, "commands/"), "/result")] = bodyMap(r)
 			w.WriteHeader(204)
 		default:
 			failw(w, 404, "not_found")
@@ -433,15 +423,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rows := []map[string]string{}
+		if s.Rows != nil {
+			reply(w, 200, s.Rows(a))
+			return
+		}
 		for _, slug := range s.Members[a] {
 			row := s.Row(slug)
 			if name := s.Names[slug]; name != "" {
 				row["name"] = name
 			}
 			rows = append(rows, row)
-		}
-		if s.Rows != nil {
-			rows = s.Rows(a)
 		}
 		reply(w, 200, rows)
 	case strings.HasPrefix(p, "/api/me/companies/") && strings.HasSuffix(p, "/devices"):
@@ -470,19 +461,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		for slug := range s.Names {
 			if rest, ok := strings.CutPrefix(p, s.prefix(slug)+"/"); ok {
-				if h := s.ProxyHandler; h != nil && (rest == "mcp" || rest == "events" || rest == "send" || rest == "chat" || rest == "devices/ssh-key" || rest == "devices/ssh-profile" || rest == "devices/ssh-ca" || rest == "devices/ssh-cert" || rest == "ops" || rest == "me/requests" || strings.HasPrefix(rest, "me/requests/") || rest == "me/mentions" || rest == "me/operator-grants" || strings.HasPrefix(rest, "me/operator-grants/") || rest == "me/operator-audit" || rest == "board" || strings.HasPrefix(rest, "board/") || rest == "telemetry" || rest == "chat/channels" || strings.HasPrefix(rest, "person/") || strings.Contains(rest, "/attachments/")) {
+				if h := s.ProxyHandler; h != nil && proxyPath(rest) {
 					if _, status := s.device(r, slug); status != 0 {
 						failw(w, status, "unauthenticated")
 						return
 					}
-					locked = false
-					s.mu.Unlock()
+					unlock()
 					h.ServeHTTP(w, r)
 					return
 				}
 				if rest == "events" {
-					locked = false
-					s.mu.Unlock()
+					unlock()
 					s.events(w, r, slug)
 					return
 				}
@@ -492,6 +481,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		failw(w, 404, "not_found")
 	}
+}
+
+func proxyPath(path string) bool {
+	switch path {
+	case "mcp", "events", "send", "chat", "devices/ssh-key", "devices/ssh-profile", "devices/ssh-ca", "devices/ssh-cert",
+		"ops", "me/requests", "me/mentions", "me/operator-grants", "me/operator-audit", "board", "telemetry", "chat/channels":
+		return true
+	}
+	return strings.HasPrefix(path, "me/requests/") || strings.HasPrefix(path, "me/operator-grants/") ||
+		strings.HasPrefix(path, "board/") || strings.HasPrefix(path, "person/") || strings.Contains(path, "/attachments/")
 }
 
 func bearerHash(r *http.Request) string {
@@ -506,10 +505,7 @@ func bearerHash(r *http.Request) string {
 // device authenticates a hub request; s.mu is held.
 func (s *Server) device(r *http.Request, slug string) (*Device, int) {
 	d := s.Devices[bearerHash(r)]
-	if d == nil || d.Slug != slug {
-		return nil, 401
-	}
-	if d.Revoked {
+	if d == nil || d.Slug != slug || d.Revoked {
 		return nil, 401
 	}
 	if !s.hubMember(d.Account, slug) {
@@ -553,9 +549,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		reply(w, 501, map[string]string{"error": "feature_disabled", "feature": "device_prefs", "flag": "MEGAMIND_DEVICE_PREFS"})
 	case rest == "me/device-prefs":
 		if r.Method == http.MethodPut {
-			var in map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			d.Prefs = in
+			d.Prefs = bodyMap(r)
 		}
 		reply(w, 200, d.Prefs)
 	case rest == "ops" && s.Ops != nil:
@@ -571,24 +565,21 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		}
 		_ = json.NewDecoder(r.Body).Decode(&rpc)
 		if rpc.Method == "tools/list" {
-			tools := []map[string]any{}
-			for _, t := range mcp.CompanyTools() {
+			tools := slices.DeleteFunc(mcp.CompanyTools(), func(t map[string]any) bool {
 				read, _ := t["annotations"].(map[string]any)["readOnlyHint"].(bool)
 				space := slices.Contains([]string{"list_spaces", "read_space", "set_space_work"}, t["name"].(string))
-				if (s.ReadOnlyRole && !read) || (space && !s.Spaces) {
-					continue
-				}
-				tools = append(tools, t)
-			}
+				return (s.ReadOnlyRole && !read) || (space && !s.Spaces)
+			})
 			reply(w, 200, map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"tools": tools}})
 			return
 		}
-		if rpc.Params.Arguments == nil {
-			rpc.Params.Arguments = map[string]any{}
+		args := rpc.Params.Arguments
+		if args == nil {
+			args = map[string]any{}
 		}
 		caller, _ := rpc.Params.Meta[mcp.SessionMeta].(string)
 		if caller == "" {
-			caller, _ = rpc.Params.Arguments["session_id"].(string)
+			caller, _ = args["session_id"].(string)
 		}
 		var payload any = map[string]any{}
 		isError := false
@@ -596,40 +587,37 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			d.Calls = make(map[string][]map[string]any)
 		}
 		if rpc.Params.Meta != nil {
-			rpc.Params.Arguments["_meta"] = rpc.Params.Meta
+			args["_meta"] = rpc.Params.Meta
 		}
-		d.Calls[rpc.Params.Name] = append(d.Calls[rpc.Params.Name], rpc.Params.Arguments)
+		d.Calls[rpc.Params.Name] = append(d.Calls[rpc.Params.Name], args)
 		switch rpc.Params.Name {
 		case "hello":
-			if s.RejectV7Hello && rpc.Params.Arguments["agent_protocol"] == "v7" {
+			if s.RejectV7Hello && args["agent_protocol"] == "v7" {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": "invalid_request", "message": "fixture hello rejected"}}
 				break
 			}
-			if _, ok := rpc.Params.Arguments["space_id"]; ok && s.SpaceRefusal != "" {
+			if _, ok := args["space_id"]; ok && s.SpaceRefusal != "" {
 				isError = true
 				payload = map[string]any{"error": map[string]any{"code": s.SpaceRefusal, "message": "fixture space refused", "detail": map[string]string{"reason": s.SpaceRefusalReason}}}
 				break
 			}
-			d.Hellos = append(d.Hellos, rpc.Params.Arguments)
+			d.Hellos = append(d.Hellos, args)
 			session := map[string]any{"owner_id": "u", "device_id": d.ID}
-			if space, ok := rpc.Params.Arguments["space_id"].(string); ok {
+			if space, ok := args["space_id"].(string); ok {
 				session["space_id"] = space
 			}
-			features := s.HelloFeatures
-			if features == nil {
-				features = []string{}
-			}
-			payload = map[string]any{"session": session, "features": features}
+			payload = map[string]any{"session": session, "features": nonNil(s.HelloFeatures)}
 		case "bye":
-			d.Byes = append(d.Byes, rpc.Params.Arguments)
+			d.Byes = append(d.Byes, args)
 		case "get_status":
-			if s.RequireStatusSession && caller != personalSessionID(d.ID) && rpc.Params.Meta["megamind/personal"] == nil && !slices.ContainsFunc(d.Hellos, func(args map[string]any) bool { return args["session_id"] == caller }) {
+			if s.RequireStatusSession && caller != personalSessionID(d.ID) && rpc.Params.Meta["megamind/personal"] == nil &&
+				!slices.ContainsFunc(d.Hellos, func(hello map[string]any) bool { return hello["session_id"] == caller }) {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": "not_found", "message": "No caller session with this id"}}
 				break
 			}
-			if rpc.Params.Arguments["scope"] == "project" {
+			if args["scope"] == "project" {
 				payload = s.ProjectStatus
 			} else {
 				payload = s.OwnStatus
@@ -638,7 +626,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 			payload = s.Who
 		case "read_inbox":
 			// A cursor marks its page delivered; the fixture then has nothing new.
-			if c, _ := rpc.Params.Arguments["cursor"].(string); c != "" {
+			if c, _ := args["cursor"].(string); c != "" {
 				payload = map[string]any{"items": []map[string]string{}, "cursor": c}
 			} else {
 				payload = map[string]any{"items": []map[string]string{{"id": "fixture-item"}}, "cursor": "fixture-cursor"}
@@ -653,8 +641,8 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		case "delegate_task":
 			payload = map[string]any{"id": "fixturetask0001", "state": "sent"}
 		case "wait_for":
-			payload = map[string]any{"ready": []any{}, "pending": rpc.Params.Arguments["ids"]}
-			if ids, _ := rpc.Params.Arguments["ids"].([]any); len(ids) == 1 && ids[0] == "fixturetask0001" {
+			payload = map[string]any{"ready": []any{}, "pending": args["ids"]}
+			if ids, _ := args["ids"].([]any); len(ids) == 1 && ids[0] == "fixturetask0001" {
 				payload = map[string]any{"ready": []any{map[string]any{"id": ids[0], "state": "done", "result": "fixture answer"}}, "pending": []any{}}
 			}
 		}
@@ -684,9 +672,7 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 		id := strings.TrimSuffix(strings.TrimPrefix(rest, "device/commands/"), "/result")
 		for _, c := range s.Commands[d.Hash] {
 			if c.ID == id && c.Status == "running" {
-				var in map[string]any
-				_ = json.NewDecoder(r.Body).Decode(&in)
-				c.Result, c.Status = in, "done"
+				c.Result, c.Status = bodyMap(r), "done"
 				w.WriteHeader(204)
 				return
 			}
@@ -700,21 +686,14 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 func (s *Server) events(w http.ResponseWriter, r *http.Request, slug string) {
 	s.mu.Lock()
 	d, status := s.device(r, slug)
-	deny := s.DenyEvents
-	var ch chan string
-	if d != nil && !deny {
-		ch = make(chan string, 8)
-		s.streams[d.Hash] = append(s.streams[d.Hash], ch)
-	}
-	s.mu.Unlock()
-	if deny {
-		failw(w, 403, "forbidden")
-		return
-	}
 	if d == nil {
+		s.mu.Unlock()
 		failw(w, status, "unauthenticated")
 		return
 	}
+	ch := make(chan string, 8)
+	s.streams[d.Hash] = append(s.streams[d.Hash], ch)
+	s.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(200)
 	fmt.Fprint(w, ": connected\n\n")
@@ -798,12 +777,12 @@ func (s *Server) Hint(account, slug, kind, data string) {
 func (s *Server) CloseStreams() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for hash, chs := range s.streams {
+	for _, chs := range s.streams {
 		for _, ch := range chs {
 			close(ch)
 		}
-		delete(s.streams, hash)
 	}
+	clear(s.streams)
 }
 
 // Row is a company as this server lists it.
@@ -827,9 +806,7 @@ func (s *Server) Copy(from *Server) {
 	defer from.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for token, account := range from.refresh {
-		s.refresh[token] = account
-	}
+	maps.Copy(s.refresh, from.refresh)
 }
 
 // Enroll registers a computer of account by its bearer.

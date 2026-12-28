@@ -61,7 +61,7 @@ func (c Company) Validate() error {
 	if !apiPrefix.MatchString(c.APIPrefix) {
 		return errors.New("invalid api_prefix")
 	}
-	for _, part := range strings.Split(c.APIPrefix, "/") {
+	for part := range strings.SplitSeq(c.APIPrefix, "/") {
 		if part == "." || part == ".." {
 			return errors.New("invalid api_prefix")
 		}
@@ -111,8 +111,8 @@ func (s *Site) Companies(ctx context.Context, access string) ([]Company, error) 
 		if err := c.Validate(); err != nil {
 			return nil, err
 		}
-		if c.Origin() != s.Issuer {
-			return nil, fmt.Errorf("%s lists company %q at another address, %s", s.Issuer, c.Slug, c.Origin())
+		if origin := c.Origin(); origin != s.Issuer {
+			return nil, fmt.Errorf("%s lists company %q at another address, %s", s.Issuer, c.Slug, origin)
 		}
 		if seen[c.Slug] {
 			return nil, errors.New("duplicate company")

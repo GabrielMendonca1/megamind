@@ -1,12 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -131,7 +131,7 @@ func sessionBody(w http.ResponseWriter, r *http.Request, out any) error {
 	if err := d.Decode(&raw); err != nil || len(raw) == 0 || raw[0] != '{' || d.Decode(new(any)) != io.EOF {
 		return badRequest(nil)
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if dec.Decode(out) != nil {
 		return badRequest(nil)

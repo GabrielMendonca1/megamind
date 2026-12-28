@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -56,30 +55,22 @@ var workerTools = []object{
 }
 
 func (t *Team) offered() []object {
+	tools := teamTools
 	if t.Worker {
-		if t.Review {
-			return workerTools[:2]
-		}
+		tools = workerTools
 		if t.Access != "change" {
-			return workerTools[:3]
+			tools = tools[:3]
 		}
-		return workerTools
 	}
 	if t.Review {
-		return teamTools[:2]
+		return tools[:2]
 	}
-	return teamTools
+	return tools
 }
 
 func (t *Team) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
-	if err != nil {
-		http.Error(w, "invalid or oversized MCP request", http.StatusBadRequest)
+	b, ok := readRPC(w, r)
+	if !ok {
 		return
 	}
 	req, problem := parseRequest(b)
@@ -92,9 +83,7 @@ func (t *Team) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		problem = t.dispatch(r.WithContext(ctx), req)
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(problem.wire(req.ID))
+	writeRPC(w, req.ID, problem)
 }
 
 func (t *Team) dispatch(r *http.Request, req request) Reply {
@@ -127,11 +116,12 @@ func (t *Team) call(r *http.Request, p CallParams) Reply {
 	if t.Session == "" {
 		return toolError("session_unbound", "Open the team's session before using its tools.", nil)
 	}
-	i := slices.IndexFunc(t.offered(), func(d object) bool { return d["name"] == p.Name })
+	tools := t.offered()
+	i := slices.IndexFunc(tools, func(d object) bool { return d["name"] == p.Name })
 	if i < 0 {
 		return toolError("not_available", "A team's session does not have "+p.Name+".", nil)
 	}
-	if bad := validate(asObject(t.offered()[i]["inputSchema"]), p.Arguments); bad.Result != nil {
+	if bad := validate(asObject(tools[i]["inputSchema"]), p.Arguments); bad.Result != nil {
 		return bad
 	}
 	hub := func(name string, args object) Reply {

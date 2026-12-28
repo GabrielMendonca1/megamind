@@ -27,11 +27,12 @@ func (s *Server) onboardRoutes(m *http.ServeMux) {
 		return scanRoots{roots}, err
 	}, onboardRefusals...))
 	m.HandleFunc("GET /v1/onboard/plan", ask(func(r *http.Request) (any, error) {
+		q := r.URL.Query()
 		plan := s.E.OnboardPlan
-		if r.URL.Query().Get("dry_run") == "true" {
+		if q.Get("dry_run") == "true" {
 			plan = s.E.OnboardDryRun
 		}
-		return plan(r.Context(), r.URL.Query().Get("company"))
+		return plan(r.Context(), q.Get("company"))
 	}, onboardRefusals...))
 	m.HandleFunc("POST /v1/onboard/apply", tell(looseBody, func(r *http.Request, in engine.OnboardSelection) (any, error) {
 		if in.PlanID == "" {
