@@ -110,6 +110,9 @@ func (v *View) Key(key string) Action {
 		return Redraw
 	}
 	if n, ok := map[string]int{"pageup": 2 - v.height, "pagedown": v.height - 2, "space": v.height - 2, "wheelup": -3, "wheeldown": 3, "home": -1 << 30, "g": -1 << 30, "end": 1 << 30, "G": 1 << 30}[key]; ok {
+		if v.at.kind == "network" && n*n < 1<<40 { // it turns pages
+			n = pick(n > 0, v.height, -v.height)
+		}
 		if v.offset, v.follow, v.pull = max(0, v.offset+n), false, true; n*n > 1<<40 {
 			v.choose(pick(n > 0, len(v.rows)-1, 0))
 		}
@@ -284,10 +287,11 @@ func (v *View) Draw(width, height int) string {
 		v.offset = pick(v.at.pick == 0 && p.chosen < v.height, 0, max(p.chosen-v.height+2, min(v.offset, p.chosen-1)))
 	}
 	if from, to := p.show[0], p.show[1]; v.follow && to > 0 {
-		v.offset = pick(to <= v.height, 0, max(to-v.height, min(v.offset, from)))
-		v.offset += pick(slices.Contains(p.loose, v.offset), 1, 0)
+		v.offset = pick(p.paged, from, pick(to <= v.height, 0, max(to-v.height, min(v.offset, from))))
 	}
-	v.offset = max(0, min(v.offset, len(p.lines)-v.height))
+	if v.offset = max(0, min(v.offset, len(p.lines)-v.height)); p.paged {
+		v.offset -= v.offset % v.height
+	}
 	in := func(at int) bool { return at >= v.offset && at < v.offset+v.height }
 	if first := slices.IndexFunc(p.at, in); v.pull && first >= 0 && !in(p.chosen) {
 		choose(first)
@@ -308,8 +312,12 @@ func (v *View) Draw(width, height int) string {
 	screen := append([]line{where.cut(inner-size-2).to(inner-size, waits), nil}, wrong...)
 	screen = append(append(screen, append(p.lines, make([]line, v.height)...)[v.offset:v.offset+v.height]...), p.foot...)
 	screen = screen[:min(len(screen), max(height-2, 0))]
+	pages := ""
+	if n := len(p.lines) / v.height; p.paged {
+		pages = fmt.Sprintf("page %d of %d", v.offset/v.height+1, n)
+	}
 	var b strings.Builder
-	for i, l := range append(screen, nil, v.footer(inner, len(p.lines)-v.offset-v.height)) {
+	for i, l := range append(screen, nil, v.footer(inner, len(p.lines)-v.offset-v.height, pages)) {
 		b.WriteString(pick(i > 0, "\r\n", ""))
 		append(line{pad(1)}, l.cut(inner).to(inner+1)...).write(&b, v.Look)
 	}
@@ -317,13 +325,13 @@ func (v *View) Draw(width, height int) string {
 }
 
 // footer has the keys that do something here. In a small window ? tells the others.
-func (v *View) footer(width, below int) line {
+func (v *View) footer(width, below int, pages string) line {
 	net := v.at.kind == "network"
-	keys, more, rows, find := line{}, say(soft, pick(below > 0, fmt.Sprintf("↓ %d more", below), "")), len(v.rows) > 0, v.typing || v.at.kind == "" && v.filter != ""
+	keys, more, rows, find := line{}, say(soft, pick(pages != "", pages, pick(below > 0, fmt.Sprintf("↓ %d more", below), ""))), len(v.rows) > 0, v.typing || v.at.kind == "" && v.filter != ""
 	if find {
 		keys = line{strong(live, "/ "), say(ink, v.filter+pick(v.typing, "▏", " ")), pad(2)}
 	}
-	for _, k := range [][2]string{{pick(width >= 70 && !v.typing, pick(net, "↑↓←→", "↑↓"), ""), pick(rows || net, "choose", "scroll")}, {pick(rows || v.typing, "enter", ""), pick(v.typing, "keep", "open")},
+	for _, k := range [][2]string{{pick(width >= 70 && !v.typing, pick(net, "↑↓←→", "↑↓"), ""), pick(rows || net, "choose", "scroll")}, {pick(pages != "" && below > 0 && (width >= 90 || len(v.Companies) < 2), "space", ""), "next page"}, {pick(rows || v.typing, "enter", ""), pick(v.typing, "keep", "open")},
 		{pick(rows && v.at.kind == "" && !find, "/", ""), "find"}, {pick((v.at.kind == "" || net) && v.All != nil && !v.typing, "n", ""), pick(net, "list", "network")}, {pick(width >= 70 && len(v.Companies) > 1 && !v.typing, "tab", ""), "company"},
 		{pick(v.Asked() != nil && v.signs() && !v.Deciding, "a", ""), "approve"}, {pick(v.Asked() != nil && !v.Deciding, "d", ""), "decline"},
 		{pick(v.typing, "", "?"), "keys"}, {"esc", pick(find, "clear", pick(net && v.chosenCluster() != nil, "all", pick(len(v.back) > 0, "back", "leave")))}} {

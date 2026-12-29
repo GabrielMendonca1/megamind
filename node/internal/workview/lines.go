@@ -47,11 +47,12 @@ const half = "\x00"
 
 type canvas struct {
 	wide, high int
+	page       int // lines of a page, or 0
 	cells      []cell
 }
 
-func newCanvas(wide, high int) *canvas {
-	return &canvas{wide: wide, high: high, cells: make([]cell, wide*high)}
+func newCanvas(wide, high, page int) *canvas {
+	return &canvas{wide: wide, high: high, page: page, cells: make([]cell, wide*high)}
 }
 
 func (c *canvas) at(x, y int) *cell {
@@ -188,6 +189,9 @@ func (c *canvas) join(from, to []port, w weight, look piece, line int) bool {
 		if in != out {
 			cost += 5
 		}
+		if c.page > 0 && (y%c.page == 0 || y%c.page == c.page-1) && in%2+out%2 > 0 { // straight on to another page
+			cost += 40
+		}
 		busy := at.arms != [4]weight{}
 		switch {
 		case at.line[in%2] == line && (in == out || at.line[out%2] == line):
@@ -197,7 +201,7 @@ func (c *canvas) join(from, to []port, w weight, look piece, line int) bool {
 		case busy && in == out && at.arms[in]+at.arms[(in+2)%4] == 0:
 			cost += 4 // it crosses
 		case busy:
-			cost += 60
+			cost += 300
 		default:
 			for _, side := range []int{(in + 1) % 4, (in + 3) % 4} { // a line right beside it is hard to follow
 				beside := c.at(x+way[side][0], y+way[side][1])

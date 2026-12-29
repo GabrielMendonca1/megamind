@@ -144,7 +144,7 @@ type page struct {
 	moves         bool   // something could
 	foot          []line // stays below, whatever is in the window
 	show          [2]int // the first line and the one after the last of what the person chose
-	loose         []int  // lines that say nothing without the one above
+	paged         bool   // the window shows one page after the other
 }
 
 func (p *page) add(l ...piece) { p.lines = append(p.lines, l) }

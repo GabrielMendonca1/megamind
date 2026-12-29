@@ -38,6 +38,7 @@ type cluster struct {
 	label      []string
 	shape      []string // its rows, ● first in the middle
 	column     int      // where its thread comes down
+	head       int      // the line of the name it hangs on
 	x, y, wide int      // of what is drawn, without the thread
 }
 
@@ -58,6 +59,7 @@ type owner struct {
 	clusters   []*cluster
 	x, y, wide int
 	threads    []int // the columns where threads leave the bar
+	heads      []int // the lines of the name: one on each page with clusters
 }
 
 func (o *owner) title() (name, count string) {
@@ -73,6 +75,7 @@ type network struct {
 	owners     []*owner
 	clusters   []*cluster
 	wide, high int
+	page       int // lines of a page, or 0: the window turns from page to page, so that its edge cuts nothing
 	below      int // the first line of the box of the channels
 	channels   []string
 	uses       []int
@@ -191,10 +194,10 @@ func (o *Overview) owners() (all []*owner, channels []string, uses []int) {
 }
 
 // arrange finds the picture that shows the most in a window: loose clusters if
-// they fit, then closer ones. What does not fit in its height goes on below.
+// they fit, then closer ones. What does not fit in its height goes on another page.
 func (o *Overview) arrange(width, height int) *network {
-	try := func(form, letters, gap int) *network {
-		n := &network{wide: width}
+	try := func(form, letters, gap, page int) *network {
+		n := &network{wide: width, page: page}
 		n.owners, n.channels, n.uses = o.owners()
 		n.place(form, letters, gap)
 		return n
@@ -203,19 +206,30 @@ func (o *Overview) arrange(width, height int) *network {
 	for form := range 3 {
 		for _, letters := range names {
 			for gap := 5; gap > 0; gap-- { // room to breathe
-				if n := try(form, letters, gap); n.high <= height {
+				if n := try(form, letters, gap, 0); n.high <= height {
 					return n
 				}
 			}
 		}
 	}
-	best := try(2, names[0], 2)
-	for _, letters := range names[1:] {
-		if n := try(2, letters, 2); n.high < best.high {
-			best = n
+	page := pick(height < 11, 0, height) // a name, a cluster and a lane need so many lines
+	best := try(2, names[0], 2, page)
+	for _, letters := range names {
+		for gap := 2; gap > 0; gap-- {
+			if n := try(2, letters, gap, page); n.high < best.high {
+				best = n
+			}
 		}
 	}
 	return best
+}
+
+// fit is the line where something so high begins, here or on the next page.
+func (n *network) fit(y, high int) int {
+	if n.page > 0 && y%n.page+high > n.page {
+		return (y/n.page + 1) * n.page
+	}
+	return y
 }
 
 const (
@@ -227,7 +241,7 @@ func (n *network) place(form, letters, gap int) {
 	least := make([]int, len(n.owners)) // the cells one column of each needs
 	for i, x := range n.owners {
 		name, count := x.title()
-		least[i] = textWidth(name+count) + 2
+		least[i] = textWidth(name) + max(textWidth(count), len(", more")) + 2
 		for _, c := range x.clusters {
 			c.label, c.shape = broken(c.name, letters), shape(c.dots, c.live, form)
 			for _, s := range append(slices.Clone(c.label), c.shape...) {
@@ -258,8 +272,13 @@ func (n *network) place(form, letters, gap int) {
 	}
 	n.high = max(0, y-1)
 	if len(n.channels) > 0 {
-		n.below = n.high + 1
+		if n.below = n.high + 1; n.fit(n.below, 3) > n.below {
+			n.below = n.fit(n.below, 3) + 1
+		}
 		n.high = n.below + 3
+	}
+	if n.page > 0 { // whole pages
+		n.high = (n.high + n.page - 1) / n.page * n.page
 	}
 }
 
@@ -295,20 +314,34 @@ func (n *network) tier(all []*owner, least []int, y, gap int) (bottom int) {
 	for _, c := range columns {
 		sum += c
 	}
+	lane, first := min(gap, 2), 0 // the lines above the first clusters, and how high those are
+	for _, o := range all {
+		if len(o.clusters) > 0 {
+			first = max(first, o.clusters[0].high())
+		}
+	}
+	y = n.fit(y, 2+lane+first)
 	more := min(free/max(1, sum), 10) // each column gets a part of what is left
 	x := (free - more*sum) / 2
 	for i, o := range all {
 		size := least[i] + more
-		o.x, o.y, o.wide = x, y, size*columns[i]
+		o.x, o.y, o.wide, o.heads = x, y, size*columns[i], []int{y}
 		ends := make([]int, columns[i])
 		for k := range ends {
-			ends[k] = y + 2 + min(gap, 2)
+			ends[k] = y + 2 + lane
 		}
 		for _, c := range o.clusters {
 			k := slices.Index(ends, slices.Min(ends))
-			c.column, c.y = o.x+k*size+1, ends[k]
+			c.column, c.y, c.head = o.x+k*size+1, n.fit(ends[k], c.high()), y
+			if n.page > 0 && c.y/n.page > y/n.page { // there the name stands again
+				c.head = c.y / n.page * n.page
+				c.y = max(c.y, c.head+2+lane)
+			}
+			if !slices.Contains(o.heads, c.head) {
+				o.heads = append(o.heads, c.head)
+			}
 			c.x = c.column - 1 + before + max(0, size-before-behind-c.wide)/2
-			ends[k] += c.high() + gap
+			ends[k] = c.y + c.high() + gap
 			if bottom = max(bottom, c.y+c.high()); !slices.Contains(o.threads, c.column) {
 				o.threads = append(o.threads, c.column)
 			}
@@ -366,7 +399,10 @@ func (n *network) ports(at node) (all []port) {
 			}
 		}
 		from, to := c.edges(0)
-		all = append(all, port{(from + to) / 2, c.y - 1, up, 1}, port{c.x + c.wide/2, c.y + c.high(), down, 4})
+		all = append(all, port{(from + to) / 2, c.y - 1, up, 1})
+		if n.page == 0 || (c.y+c.high())%n.page > 0 { // else that is on the next page
+			all = append(all, port{c.x + c.wide/2, c.y + c.high(), down, 4})
+		}
 	}
 	return all
 }
@@ -387,7 +423,7 @@ func (n *network) draw(o *Overview, chosen node) []line {
 	if !slices.ContainsFunc(n.clusters, func(x *cluster) bool { return x.node == chosen }) {
 		chosen = node{}
 	}
-	b := &brush{newCanvas(n.wide, n.high), n, chosen, map[node]bool{chosen: true}, map[string]bool{chosen.person: true}}
+	b := &brush{newCanvas(n.wide, n.high, n.page), n, chosen, map[node]bool{chosen: true}, map[string]bool{chosen.person: true}}
 	ties := o.ties(chosen)
 	if most := n.wide / 10; !b.some() && len(ties) > most { // more lines at once say nothing
 		ties, n.strongest = ties[:most], most
@@ -413,6 +449,13 @@ func (n *network) draw(o *Overview, chosen node) []line {
 			n.lost++
 		}
 	}
+	for y := n.page - 1; n.page > 0 && y < n.high-1; y += n.page { // a line that goes on, on another page
+		for x := range n.wide {
+			if above, below := b.at(x, y), b.at(x, y+1); above.arms[down] > 0 && below.arms[up] > 0 {
+				above.text, below.text = "▾", "▴"
+			}
+		}
+	}
 	out := []line{}
 	for y := range n.high {
 		out = append(out, b.row(y))
@@ -422,28 +465,35 @@ func (n *network) draw(o *Overview, chosen node) []line {
 
 // person draws a name, its bar and a thread to each cluster. The number is that of its lines.
 func (b *brush) person(x *owner, number int) {
-	far := b.some() && !b.people[x.ID]
-	name, count := x.title()
-	look := pick(far, piece{color: soft, dim: true}, strong(x.color, ""))
-	look.text = name
-	b.write(x.x, x.y, look)
-	b.write(x.x+textWidth(name), x.y, piece{text: count, color: soft, dim: far})
-	look.text, look.bold = "", false // not every font has these in bold
-	end := x.wide - behind - 2       // a line goes by between two bars and touches none
-	b.straight(x.x, x.y+1, right, end, heavy, look, number)
-	b.arm(x.x, x.y+1, left, heavy, look, number)
-	b.arm(x.x+end, x.y+1, right, heavy, look, number)
-	b.fill(x.x-1, x.y+1, end+3)
+	for _, y := range x.heads {
+		b.head(x, y, number)
+	}
 	for _, alive := range []bool{false, true} { // a thread to work that goes on now is lit
 		for _, u := range x.clusters {
 			if (u.live > 0) == alive && (!b.some() || u.node == b.chosen) {
 				from, _ := u.edges(len(u.shape) / 2)
 				look := piece{color: x.color, dim: !alive && !b.some()}
-				b.straight(u.column, x.y+1, down, u.middle()-x.y-1, thin, look, number)
+				b.straight(u.column, u.head+1, down, u.middle()-u.head-1, thin, look, number)
 				b.straight(u.column, u.middle(), right, from-u.column, thin, look, number)
 			}
 		}
 	}
+}
+
+func (b *brush) head(x *owner, y, number int) {
+	far := b.some() && !b.people[x.ID]
+	name, count := x.title()
+	count = pick(y == x.y, count, ", more")
+	look := pick(far, piece{color: soft, dim: true}, strong(x.color, ""))
+	look.text = name
+	b.write(x.x, y, look)
+	b.write(x.x+textWidth(name), y, piece{text: count, color: soft, dim: far})
+	look.text, look.bold = "", false // not every font has these in bold
+	end := x.wide - behind - 2       // a line goes by between two bars and touches none
+	b.straight(x.x, y+1, right, end, heavy, look, number)
+	b.arm(x.x, y+1, left, heavy, look, number)
+	b.arm(x.x+end, y+1, right, heavy, look, number)
+	b.fill(x.x-1, y+1, end+3)
 }
 
 func (b *brush) cluster(u *cluster) {
@@ -510,7 +560,7 @@ func (v *View) network(p *page) {
 	if d.lines == nil || d.chosen != v.at.node {
 		d.lines, d.chosen = d.picture.draw(o, v.at.node), v.at.node
 	}
-	p.lines = slices.Clone(d.lines)
+	p.lines, p.paged = slices.Clone(d.lines), d.picture.page > 0
 	if len(d.picture.owners) == 0 {
 		p.prose(ink, "Nobody worked on anything in the last 7 days.")
 		p.prose(soft, "Hand work to your Agent and it shows here.")
@@ -519,9 +569,6 @@ func (v *View) network(p *page) {
 	w := &page{width: p.width}
 	if c := v.chosenCluster(); c != nil {
 		p.show = [2]int{max(0, c.y-1), c.y + c.high() + 1}
-		for _, x := range d.picture.owners { // a bar without its name
-			p.loose = append(p.loose, x.y+1)
-		}
 		v.about(w, c)
 	} else {
 		v.aboutAll(w, d.picture.strongest)
