@@ -52,7 +52,7 @@ func omniDeviceSession(app core.App, deviceID, project string, now time.Time, li
 // session open, in a project (omniPersonProject), and an ask as a tracked
 // request.
 func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
-	if boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
+	if must(workerCalls(s)) || boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
 		return boardToolMessage(s, a)
 	}
 	session := must(omniCallerSession(s))

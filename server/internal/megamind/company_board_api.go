@@ -221,7 +221,7 @@ func boardToolSend(s omniScope, a map[string]any, title string, ask bool) (*core
 		return nil, nil, false, omniFailHint("invalid_request", "Files go to the board from the App.")
 	}
 	who := must(boardAgent(s))
-	in := boardInput{Body: omniArgString(a, "body"), Title: title, Ask: ask, Project: omniArgString(a, "project"),
+	in := boardInput{To: omniArgString(a, "to"), Body: omniArgString(a, "body"), Title: title, Ask: ask, Project: omniArgString(a, "project"),
 		ReplyTo: omniArgString(a, "reply_to"), RequestID: s.callID("board", a), team: teamAddress(s.app, omniArgString(a, "to"))}
 	in.Ask = in.Ask || in.team != "" && in.ReplyTo == ""
 	return boardSubmit(s.app, who, in, nil)
@@ -241,6 +241,9 @@ func boardToolMessage(s omniScope, a map[string]any) (any, *omniFailure) {
 		"woke": []map[string]any{}, "held": false, "delivery": map[string]any{"state": "posted"}, "replayed": replayed}
 	if entry.GetString("kind") == itemAsk {
 		out["kind"] = "request"
+	}
+	if to := itemDataString(entry, "to"); to != "" {
+		out["to"] = map[string]any{"kind": "worker", "id": to, "label": itemDataString(entry, "to_title")}
 	}
 	return out, nil
 }
@@ -326,7 +329,10 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 		if !sight.sees(post.GetString("project")) {
 			return nil, boardMiss(s.app, id)
 		}
-		out := must(boardThread(s.app, post, sight.viewer))
+		out := must(boardThreadFor(s.app, post, sight.viewer, sight.run))
+		if run := sight.run; run != nil && itemDataString(run, "work") == post.Id {
+			out["workers"] = must(workersNow(s.app, post, itemDataString(run, "task"), false, time.Now()))
+		}
 		return out, nil
 	}
 	project := omniArgString(a, "project")
