@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -140,4 +141,31 @@ func TestChannelForkTitle(t *testing.T) {
 			}
 		}
 	})
+}
+
+// mm reports the branch by itself, and an Agent names one after its work.
+func TestChannelBranchStaysHere(t *testing.T) {
+	hub, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	git := func(args ...string) {
+		out, err := exec.Command("git", append([]string{"-C", cwd}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	id := mcp.NewUUID()
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: 2147483600})
+	must(t, h.e.keepChannelsPrivate(id))
+	git("checkout", "-q", "-b", "invoice-private-customer")
+	busy := false
+	must(t, h.e.HeartbeatSession(t.Context(), id, SessionHeartbeat{Busy: &busy}))
+	noQuoteAt(t, hub)
+	// Resumed outside every project, the session is in the personal area.
+	must(t, h.e.CloseSession(t.Context(), id))
+	h.mapped(t, accA, "lumen", "site", t.TempDir())
+	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: 2147483601})
+	if list := h.e.personalSessions(); len(list) != 1 || list[0].Branch != "" {
+		t.Errorf("personal area: %+v", list)
+	}
 }

@@ -798,7 +798,10 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 	}
 	// Not in.Label: a title the opener gave replaces the default one.
 	e.sessions.mu.Lock()
-	label, busy, note := s.label, s.busy, s.note
+	label, busy, note, branch := s.label, s.busy, s.note, s.git.branch
+	if s.channelPrivate {
+		branch = "" // the Agent may name one after what it read
+	}
 	e.sessions.mu.Unlock()
 	if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
 		label = fmt.Sprintf("%s session", s.in.Harness)
@@ -810,7 +813,7 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 	if cwd := showable(s.in.Cwd, 512); cwd != "" {
 		args["cwd"] = cwd
 	}
-	if branch := showable(s.git.branch, 120); branch != "" {
+	if branch = showable(branch, 120); branch != "" {
 		args["branch"] = branch
 	}
 	if !s.birth.IsZero() {
