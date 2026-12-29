@@ -1,9 +1,21 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+
+# Only newer revisions of the same PR supersede each other.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
+
+env:
+  GOTOOLCHAIN: go1.26.3
 
 jobs:
   tests-of-the-change:
@@ -22,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
       - uses: actions/setup-go@v7
@@ -38,49 +51,108 @@ jobs:
       GOTOOLCHAIN: go1.26.3
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.3'
           cache-dependency-path: '*/go.sum'
       - run: bash lint/run.sh
 
-  check:
-    # Repository variable CI_RUNNER_SERVER holds a JSON runs-on value, e.g.
-    # ["self-hosted","macOS","megamind"]. Empty falls back to the hosted runner.
-    # See docs/ci-runners.md.
-    # A pull request from a fork never reaches a self-hosted runner: it would run
-    # as the person who installed that runner, with their files and credentials.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_SERVER || '"ubuntu-24.04"') }}
+  server:
+    # Only pushes and same-repository PRs may select CI_RUNNER_SERVER.
+    # Forks always use a disposable hosted runner (docs/ci-runners.md).
+    runs-on: &server-runner ${{ fromJSON((github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_SERVER || '"ubuntu-24.04"') }}
     timeout-minutes: 60
-    env:
-      GOTOOLCHAIN: go1.26.3
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
-          fetch-depth: 0 # upgrade.sh builds mm 0.5.0 from its commit
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.3.14'
+          persist-credentials: false
+      # Different inputs per lane keep immutable setup-go caches separate
+      # (notably race vs regular builds). Self-hosted caches persist locally.
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.3'
-          # A self-hosted runner keeps its own module and build caches.
-          cache: ${{ vars.CI_RUNNER_SERVER == '' }}
+          cache: &hosted ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: server/go.sum
       - name: Build, vet and test server
         working-directory: server
         run: |
           go build ./...
           go vet -tags=testing ./...
-          go test -tags=testing -p 2 -timeout 40m ./...
+          # Run all packages. Only the two large suites use process-level shards.
+          go test -count=1 -exec "$PWD/scripts/ci-test-shards.py" -tags=testing -p 2 -timeout 40m ./...
+
+  race:
+    runs-on: *server-runner
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache: *hosted
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
       - name: Race detector on accounts and sign-in
         working-directory: server
-        run: go test -race -tags=testing -timeout 20m ./internal/account
+        run: go test -count=1 -exec "$PWD/scripts/ci-test-shards.py" -race -tags=testing -timeout 20m ./internal/account
+
+  acceptance:
+    runs-on: *server-runner
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache: *hosted
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
+            node/go.mod
+            e2e/directory/acceptance.sh
       - name: A team on its own (one server, two people, no request outside)
         run: bash e2e/directory/acceptance.sh
+
+  upgrade:
+    runs-on: *server-runner
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # upgrade.py archives historical mm and server commits
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache: *hosted
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
+            node/go.mod
+            e2e/directory/upgrade.sh
       - name: mm 0.5.0 stays signed in through its update
         run: bash e2e/directory/upgrade.sh
+
+  contract:
+    runs-on: *server-runner
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.3.14'
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache: *hosted
+          cache-dependency-path: |
+            server/go.mod
+            server/go.sum
+            contract/run.sh
       - name: Contract tests (real server)
         # Builds the server and runs contract/tests (bun) offline.
         run: bash contract/run.sh
@@ -88,6 +160,12 @@ jobs:
         run: bun test e2e/prod-matrix.test.ts
       - name: The next Go (encoding/json v2)
         run: bash server/scripts/tests/next-go-test.sh
+
+  scripts:
+    runs-on: *server-runner
+    timeout-minutes: 60
+    steps:
+      - *checkout
       - name: Check shell scripts
         shell: bash
         run: |
@@ -105,29 +183,55 @@ jobs:
         run: bash server/scripts/tests/owners-sync-test.sh
 
   modules:
-    # Every other Go module, on every push and pull request (no path filters).
+    # Every other Go module, on every CI run (no path filters).
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    env:
-      GOTOOLCHAIN: go1.26.3
     strategy:
       fail-fast: false
       matrix:
         include:
-          # mm.yml tests node on every system. Its engine tests take over 10
-          # minutes under the race detector.
+          # Also owns hosted Mac native tests for mm.yml pushes and PRs.
+          # The engine tests take over 10 minutes under the race detector.
           - {module: node, os: macos-latest, race: ''}
           - {module: website, os: ubuntu-24.04, race: '-race'}
           - {module: installer, os: ubuntu-24.04, race: '-race'}
     name: go (${{ matrix.module }})
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
       - uses: actions/setup-go@v7
         with:
           go-version: '1.26.3'
-          cache-dependency-path: ${{ matrix.module }}/go.sum
+          # These modules currently have no go.sum. Only node has release.sh;
+          # keep its native test cache distinct from mm.yml's smoke builds.
+          cache-dependency-path: |
+            ${{ matrix.module }}/go.mod
+            ${{ matrix.module }}/go.sum
+            ${{ matrix.module }}/release.sh
       - name: Vet and test
         working-directory: ${{ matrix.module }}
+        env:
+          # Exercise release.sh and updater verification with a temporary key,
+          # even if mm.yml is filtered out.
+          MM_TEST_RELEASE_SCRIPT: ${{ matrix.module == 'node' && '1' || '' }}
         run: |
           go vet ./...
-          go test ${{ matrix.race }} -timeout 20m ./...
+          GOFLAGS=-count=1 go test ${{ matrix.race }} -timeout 20m ./...
+
+  # Keep the original required status. A skipped job must not turn it green.
+  check:
+    needs: [server, race, acceptance, upgrade, contract, scripts, modules, lint, tests-of-the-change]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every CI job to succeed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          jq -e --arg event "$EVENT" '
+            keys == ["acceptance", "contract", "lint", "modules", "race", "scripts", "server", "tests-of-the-change", "upgrade"]
+            and (."tests-of-the-change".result == (if $event == "pull_request" then "success" else "skipped" end))
+            and (del(."tests-of-the-change") | all(.[]; .result == "success"))
+          ' <<< "$RESULTS"

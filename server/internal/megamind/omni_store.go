@@ -436,10 +436,7 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 			return nil, omniFail("invalid_request")
 		}
 	}
-	agent, f = s.presence(agent, sessionID, now)
-	if f != nil {
-		return nil, f
-	}
+	agent = must(s.presence(agent, sessionID, now))
 	agent.Set("project", omniArgString(args, "project_id"))
 	if target := omniArgString(args, "directory_spawn_target"); target != "" {
 		agent.Set("directory_spawn_target", target)
@@ -523,19 +520,14 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 		spaceRevalidate(s, agent)
 	}
 	// The session is back, whatever `bye` said; a close in flight keeps it closed.
-	closing, err := omniPendingClose(s.app, sessionID, now)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	closing := must(omniPendingClose(s.app, sessionID, now))
 	agent.Set("closed", closing != nil && !isNew)
 	// A heartbeat may have loaded this row before a concurrent Space join
 	// or work update. Do not write back a stale link or snapshot.
 	if !isNew && spaceSessionsEnabled(s.app) {
 		agent.IgnoreUnchangedFields(true)
 	}
-	if err := omniSavePersonPresence(s.app, agent, now); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	check(omniSavePersonPresence(s.app, agent, now))
 	if !omniChatIsDesktop(agent) {
 		// Items waiting for an heir in this session's project move to it now.
 		omniRehome(s.app, agent.GetString("owner"), now)
@@ -545,11 +537,8 @@ func omniRegisterAgent(s omniScope, args map[string]any) (map[string]any, *omniF
 	// An idle peer is not editing anything, so it is not an overlap.
 	overlaps := []map[string]any{}
 	if project := agent.GetString("project"); !omniUnscopedProject(project) {
-		peers, err := s.app.FindRecordsByFilter("mm_agents", "project = {:p} && session_id != {:s} && last_seen >= {:since} && idle != true && hidden = false", "-last_seen", omniListLimit, 0,
-			dbx.Params{"p": project, "s": sessionID, "since": omniDate(now.Add(-omniActiveWindow))})
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		peers := must(s.app.FindRecordsByFilter("mm_agents", "project = {:p} && session_id != {:s} && last_seen >= {:since} && idle != true && hidden = false", "-last_seen", omniListLimit, 0,
+			dbx.Params{"p": project, "s": sessionID, "since": omniDate(now.Add(-omniActiveWindow))}))
 		if paths == nil {
 			paths = omniStringList(agent, "paths")
 		}

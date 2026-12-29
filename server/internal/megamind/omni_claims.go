@@ -260,10 +260,7 @@ type omniClaimHit struct {
 func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string, areas []string, takeover bool) (map[string]any, *omniFailure) {
 	now := time.Now()
 	session := agent.GetString("session_id")
-	rows, err := omniLiveClaims(s.app, "project = {:p}", dbx.Params{"p": project}, now)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	rows := must(omniLiveClaims(s.app, "project = {:p}", dbx.Params{"p": project}, now))
 	var holders []omniClaimHit
 	var stale []omniClaimRow
 	for _, area := range areas {
@@ -317,10 +314,7 @@ func omniClaim(s omniScope, agent *core.Record, project, repo, task, mode string
 	}
 	var created []*core.Record
 	for _, area := range areas {
-		r, err := itemNew(s.app, itemClaim)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		r := must(itemNew(s.app, itemClaim))
 		itemFromSession(r, s, agent)
 		r.Set("project", project)
 		r.Set("title", task)

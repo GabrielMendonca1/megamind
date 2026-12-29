@@ -122,10 +122,7 @@ func omniToolRelease(s omniScope, a map[string]any) (any, *omniFailure) {
 	if a["done"] != true {
 		return map[string]any{"released": omniReleaseClaims(s, session, task, now)}, nil
 	}
-	r, f := omniBoardWrite(s, project, task, "done", cmp.Or(omniArgString(a, "note"), task+" done"), session, omniBoardVia(s))
-	if f != nil {
-		return nil, f
-	}
+	r := must(omniBoardWrite(s, project, task, "done", cmp.Or(omniArgString(a, "note"), task+" done"), session, omniBoardVia(s)))
 	released := omniReleaseClaims(s, session, task, now)
 	boardChanged(s.app, r)
 	return map[string]any{"entry": omniBoardItem(s.app, r, now), "released": released}, nil
@@ -136,10 +133,7 @@ func omniToolNote(s omniScope, a map[string]any) (any, *omniFailure) {
 	if f != nil {
 		return nil, f
 	}
-	r, f := omniBoardWrite(s, project, omniArgString(a, "task"), omniArgString(a, "kind"), omniArgString(a, "text"), agent.GetString("session_id"), omniBoardVia(s))
-	if f != nil {
-		return nil, f
-	}
+	r := must(omniBoardWrite(s, project, omniArgString(a, "task"), omniArgString(a, "kind"), omniArgString(a, "text"), agent.GetString("session_id"), omniBoardVia(s)))
 	boardChanged(s.app, r)
 	return map[string]any{"entry": omniBoardItem(s.app, r, time.Now())}, nil
 }

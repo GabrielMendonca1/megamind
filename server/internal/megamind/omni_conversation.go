@@ -55,10 +55,7 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 	if boardAddress(omniArgString(a, "to")) || teamAddress(s.app, omniArgString(a, "to")) != "" || boardReplyTo(s.app, omniArgString(a, "reply_to")) != "" {
 		return boardToolMessage(s, a)
 	}
-	session, f := omniCallerSession(s)
-	if f != nil {
-		return nil, f
-	}
+	session := must(omniCallerSession(s))
 	in := sendInputOf(a)
 	in.requestID = s.callID("send", a)
 	target, f := omniResolve(s, in.to)
@@ -74,9 +71,7 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 	if target.kind == "person" {
 		in.hold = true
 		if in.replyTo == "" { // a reply follows its thread
-			if in.project, f = omniPersonProject(s.app, sender, target.user.Id, project); f != nil {
-				return nil, f
-			}
+			in.project = must(omniPersonProject(s.app, sender, target.user.Id, project))
 		}
 	}
 	if unknown != nil {
@@ -85,9 +80,7 @@ func omniToolSend(s omniScope, a map[string]any) (any, *omniFailure) {
 	// Files go only to a session of the owner: omniOperatorSend refuses the rest.
 	self, attach := omniOperatorSendKind(s, a)
 	if in.ask && target.kind == "person" && !attach {
-		if f := omniSecretScan([]any{in.title, in.body}, nil); f != nil {
-			return nil, f
-		}
+		check(omniSecretScan([]any{in.title, in.body}, nil))
 		kind, value := target.address()
 		in.to = omniAddress(kind, value)
 		r, replayed, f := askCreate(s, in, kind, value)

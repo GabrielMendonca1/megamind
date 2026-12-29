@@ -179,9 +179,7 @@ func spaceWorkAgent(s omniScope) (*core.Record, *omniFailure) {
 	if s.device.GetString("source") != "oauth" {
 		return omniSession(s, s.session)
 	}
-	if f := omniCan(s, omniOwnerScope, nil); f != nil {
-		return nil, f
-	}
+	check(omniCan(s, omniOwnerScope, nil))
 	a := omniOperatorSession(s, s.session)
 	if a == nil {
 		return nil, omniFail("forbidden")
@@ -198,18 +196,12 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 	if !spaceSessionsEnabled(s.app) {
 		return nil, omniFail("unknown_tool")
 	}
-	agent, f := spaceWorkAgent(s)
-	if f != nil {
-		return nil, f
-	}
+	agent := must(spaceWorkAgent(s))
 	id := agent.GetString("space")
 	if id == "" || agent.GetBool("closed") {
 		return nil, &omniFailure{Code: "space_required", Message: "This session is not linked to a Space. Its person links it by opening it from the Space."}
 	}
-	space, f := spaceForSession(s, id)
-	if f != nil {
-		return nil, f
-	}
+	space := must(spaceForSession(s, id))
 	work := spaceWork{Goal: strings.TrimSpace(omniArgString(args, "goal")), Tasks: []spaceTask{}}
 	list, _ := args["tasks"].([]any)
 	for _, item := range list {
@@ -222,9 +214,7 @@ func omniToolSpaceWork(s omniScope, args map[string]any) (any, *omniFailure) {
 		work.UpdatedAt = omniStamp(time.Now())
 		agent.Set("work", work)
 	}
-	if err := s.app.Save(agent); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	check(s.app.Save(agent))
 	spaceWorkChanged(s.app, space)
 	return map[string]any{"session_id": agent.GetString("session_id"), "space_id": id, "goal": work.Goal, "tasks": work.Tasks}, nil
 }

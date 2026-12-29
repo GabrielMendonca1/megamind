@@ -41,9 +41,7 @@ var omniValidTimeDays = omniList(1, 400, func(v any) bool {
 func omniToolTimeReport(s omniScope, args map[string]any) (any, *omniFailure) {
 	days := args["days"].([]any)
 	var projects []*core.Record
-	if err := s.app.RecordQuery("mm_projects").Select("id", "key", "repos").All(&projects); err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	check(s.app.RecordQuery("mm_projects").Select("id", "key", "repos").All(&projects))
 	// Index the snapshot once for the whole batch. As in a linear search,
 	// the first matching project owns a repeated repository key.
 	byRepo := map[string]string{}
