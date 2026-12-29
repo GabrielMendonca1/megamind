@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,7 +41,8 @@ type approvalIn struct {
 	Branch  string `json:"branch"`
 	Files   string `json:"files"` // git diff --stat, for the person
 	Diff    string `json:"diff"`
-	Cut     bool   `json:"cut"` // the diff was longer than what is here
+	Cut     bool   `json:"cut"`  // the diff was longer than what is here
+	Seen    int    `json:"seen"` // of a worker: what it had read when it asked
 }
 
 // approvalDigest names what will run. The fields are JSON, so no two different
@@ -94,9 +96,22 @@ func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*
 	if err != nil || t == nil || t.Owner != run.GetString("from_person") || t.Project != run.GetString("project") {
 		return nil, omniFail("conflict")
 	}
+	if f := cmp.Or(approvalHeld(tx, t.Project), approvalAccess(t)); f != nil {
+		return nil, f
+	}
 	r, err := itemNew(tx, itemAsk)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
+	}
+	itemSetData(r, "commit", in.Commit)
+	if f := workerReviewed(tx, t, r, in.Commit, in.Base); f != nil {
+		return nil, f
+	}
+	itemSetData(run, "seen", in.Seen) // the run may have heard more since it asked
+	if stale, err := workerStale(tx, run); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	} else if stale {
+		return nil, &omniFailure{Code: "conflict", Message: "The task was corrected. Read the correction first, then ask if it is still right."}
 	}
 	task, f := teamChild(tx, r, run)
 	if f != nil {
@@ -125,7 +140,7 @@ func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*
 	if err := tx.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	text := fmt.Sprintf("@%s asks for your approval: %s\n%s\nSee exactly what will run and decide: %s/companies/%s/teams", t.Name, in.Title, omniV8Trunc(in.Why, 1000), BaseURL(tx), Tenant(tx))
+	text := fmt.Sprintf("%s asks for your approval: %s\n%s\nSee exactly what will run and decide: %s/companies/%s/teams", t.called(), in.Title, omniV8Trunc(in.Why, 1000), BaseURL(tx), Tenant(tx))
 	if err := approvalTell(tx, task, text, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -152,6 +167,14 @@ func approvalTell(tx core.App, task *core.Record, text string, now time.Time) er
 	return boardTell(tx, task, boardAuthor{}, text, now, task.GetString("from_session"))
 }
 
+// approvalAccess: a worker that only reads asks for nothing to be done.
+func approvalAccess(t *team) *omniFailure {
+	if t.access == accessRead {
+		return omniFailHint("forbidden", "You investigate. Name what should be done in your report.")
+	}
+	return nil
+}
+
 // approvalReviewed reports whether another model accepted this very commit.
 func approvalReviewed(app core.App, r *core.Record) string {
 	commit := itemDataString(r, "commit")
@@ -169,6 +192,9 @@ func approvalReviewed(app core.App, r *core.Record) string {
 func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool, now time.Time) *omniFailure {
 	r, err := itemFindKind(tx, id, itemAsk)
 	if err != nil || r.GetString("place") != approvalPlace {
+		if !memberIsOwner(tx, user) {
+			return omniFail("forbidden") // says nothing of what there is
+		}
 		return omniLookupMiss(tx, "request", id)
 	}
 	t, err := teamFind(tx, teamOf(r))
@@ -176,7 +202,7 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 		return omniFail("upstream_unavailable")
 	}
 	// The command runs on that person's computer, with their logins.
-	if !memberIsOwner(tx, user) || r.GetString("from_person") != user.Id {
+	if r.GetString("from_person") != user.Id || !memberIsOwner(tx, user) && (t == nil || t.task == nil || !boardWriter(tx, user.Id)) { // workers are of whoever started them
 		return &omniFailure{Code: "forbidden", Message: "Only the owner whose computer runs this team decides."}
 	}
 	if !yes {
@@ -194,6 +220,9 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	command, commit := itemDataString(r, "command"), itemDataString(r, "commit")
 	if want := itemDataString(r, "digest"); digest != want || want != approvalDigest(Tenant(tx), r.GetString("project"), t.Device, commit, command) {
 		return &omniFailure{Code: "conflict", Message: "This is not the version you saw. Look at it again."}
+	}
+	if f := cmp.Or(approvalHeld(tx, r.GetString("project")), workerReviewed(tx, t, r, commit, itemDataString(r, "base"))); f != nil {
+		return f
 	}
 	cmd, err := newRecord(tx, omniCommands)
 	if err != nil {
@@ -242,6 +271,11 @@ func approvalReport(tx core.App, r *core.Record, state string, exit int, output 
 	case "started":
 		if r.GetString("state") != stateAccepted {
 			return &omniFailure{Code: "conflict", Message: "This already started."}
+		}
+		if t, err := teamFind(tx, teamOf(r)); err != nil {
+			return omniFail("upstream_unavailable")
+		} else if t != nil && t.task != nil && !workMay(tx, t.task) {
+			return omniFail("forbidden")
 		}
 		r.Set("state", stateInProgress)
 		r.Set("updated", now)

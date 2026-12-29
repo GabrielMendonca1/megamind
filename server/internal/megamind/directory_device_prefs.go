@@ -17,24 +17,20 @@ type directoryDevicePrefs struct {
 	OS       string `json:"os" db:"os"`
 }
 
-func directoryLoadDevicePrefs(app core.App, id string) (directoryDevicePrefs, bool, error) {
+func directoryLoadDevicePrefs(app core.App, id string) (directoryDevicePrefs, error) {
 	var prefs directoryDevicePrefs
 	err := app.DB().NewQuery(`SELECT auto_open,home_set,os FROM mm_device_prefs WHERE device={:device}`).Bind(dbx.Params{"device": id}).One(&prefs)
 	if errors.Is(err, sql.ErrNoRows) {
-		return directoryDevicePrefs{AutoOpen: "projects"}, false, nil
+		return directoryDevicePrefs{AutoOpen: "projects"}, nil
 	}
-	return prefs, err == nil, err
+	return prefs, err
 }
 
 func (prefs directoryDevicePrefs) allows(target string) bool {
-	switch prefs.AutoOpen {
-	case "projects":
-		return strings.HasPrefix(target, "project:")
-	case "all":
-		return strings.HasPrefix(target, "project:") || target == "home" && prefs.HomeSet
-	default:
-		return false
+	if strings.HasPrefix(target, "project:") {
+		return prefs.AutoOpen == "all" || prefs.AutoOpen == "projects"
 	}
+	return target == "home" && prefs.AutoOpen == "all" && prefs.HomeSet
 }
 
 func directoryPrefs(e *core.RequestEvent) error {
@@ -43,7 +39,7 @@ func directoryPrefs(e *core.RequestEvent) error {
 		return omniWriteError(e, f)
 	}
 	if e.Request.Method == http.MethodGet {
-		prefs, _, err := directoryLoadDevicePrefs(e.App, device.Id)
+		prefs, err := directoryLoadDevicePrefs(e.App, device.Id)
 		if err != nil {
 			return omniDBError(e, err)
 		}

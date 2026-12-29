@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"container/list"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/security"
 )
 
 func omniIP(e *core.RequestEvent) string { return ClientIP(e.Request) }
@@ -149,8 +149,7 @@ func omniDeviceStatus(r *core.Record) string {
 	return "active"
 }
 func omniDBError(e *core.RequestEvent, err error) error {
-	var f *omniFailure
-	if errors.As(err, &f) {
+	if f, ok := errors.AsType[*omniFailure](err); ok {
 		return omniWriteError(e, f)
 	}
 	return omniError(e, "upstream_unavailable")
@@ -178,29 +177,21 @@ func (d *omniDevices) start(e *core.RequestEvent) error {
 	if omniDecode(e, &input) != nil || !omniLabel(input.Label) || !CredentialHash(input.CredentialHash) {
 		return omniError(e, "invalid_request")
 	}
-	random := make([]byte, 12)
-	if _, err := rand.Read(random); err != nil {
-		return omniError(e, "upstream_unavailable")
-	}
-	const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	for i := range random {
-		random[i] = alphabet[int(random[i])&31]
-	}
-	code := string(random)
+	code := security.RandomStringWithAlphabet(12, "0123456789ABCDEFGHJKMNPQRSTVWXYZ")
 	now := time.Now()
 	var enrollment *core.Record
 	err := e.App.RunInTransaction(func(tx core.App) (err error) {
 		if err := omniCleanup(tx); err != nil {
 			return err
 		}
-		for _, col := range []string{"mm_devices", "mm_device_enrollments"} {
-			count, err := tx.CountRecords(col, dbx.HashExp{"credential_hash": input.CredentialHash})
-			if err != nil {
-				return err
-			}
-			if count > 0 {
-				return omniFail("conflict")
-			}
+		var used bool
+		if err := tx.DB().NewQuery(`SELECT EXISTS(SELECT 1 FROM mm_devices WHERE credential_hash={:hash})
+			OR EXISTS(SELECT 1 FROM mm_device_enrollments WHERE credential_hash={:hash})`).
+			Bind(dbx.Params{"hash": input.CredentialHash}).Row(&used); err != nil {
+			return err
+		}
+		if used {
+			return omniFail("conflict")
 		}
 		if enrollment, err = newRecord(tx, "mm_device_enrollments"); err != nil {
 			return err
@@ -264,11 +255,12 @@ func (d *omniDevices) enrollmentAction(action string) func(*core.RequestEvent) e
 		if f == nil && !d.approvalRate(e, user) {
 			f = omniFail("rate_limited")
 		}
-		if f == nil && (omniDecode(e, &input) != nil || (action == "approve") != (input.Confirm != nil && *input.Confirm) || action != "approve" && input.Confirm != nil) {
-			f = omniFail("invalid_request")
-		}
 		if f != nil {
 			return omniWriteError(e, f)
+		}
+		// Only approve takes confirm, and it must be true.
+		if omniDecode(e, &input) != nil || (action == "approve") != (input.Confirm != nil) || input.Confirm != nil && !*input.Confirm {
+			return omniError(e, "invalid_request")
 		}
 		response, err := enrollmentStep(e, user, action, input.UserCode)
 		if err != nil {
@@ -284,7 +276,8 @@ func (d *omniDevices) approvalRate(e *core.RequestEvent, user *core.Record) bool
 
 // enrollmentStep looks at, approves or denies the computer waiting with code.
 func enrollmentStep(e *core.RequestEvent, user *core.Record, action, code string) (response map[string]any, err error) {
-	if omniCodeHash(code) == "" {
+	hash := omniCodeHash(code)
+	if hash == "" {
 		return nil, omniFail("invalid_request")
 	}
 	err = e.App.RunInTransaction(func(tx core.App) error {
@@ -295,7 +288,7 @@ func enrollmentStep(e *core.RequestEvent, user *core.Record, action, code string
 		if _, f := omniCurrentUser(tx, user.Id); f != nil {
 			return f
 		}
-		r, err := tx.FindFirstRecordByFilter("mm_device_enrollments", "code_hash = {:hash}", dbx.Params{"hash": omniCodeHash(code)})
+		r, err := tx.FindFirstRecordByData("mm_device_enrollments", "code_hash", hash)
 		if err != nil || omniExpired(r, "retain_until") {
 			return omniFail("not_found")
 		}
@@ -312,16 +305,8 @@ func enrollmentStep(e *core.RequestEvent, user *core.Record, action, code string
 			r.Set("status", "denied")
 			response = map[string]any{"status": "denied"}
 		} else {
-			device, err := newRecord(tx, "mm_devices")
+			device, err := registerComputer(tx, user.Id, r.GetString("label"), r.GetString("credential_hash"), "", now)
 			if err != nil {
-				return err
-			}
-			device.Set("owner", user.Id)
-			device.Set("label", r.GetString("label"))
-			device.Set("credential_hash", r.GetString("credential_hash"))
-			device.Set("created_at", now)
-			device.Set("expires_at", now.Add(365*24*time.Hour))
-			if err := tx.Save(device); err != nil {
 				return err
 			}
 			r.Set("status", "approved")
@@ -391,12 +376,16 @@ func revokeDevice(e *core.RequestEvent, user *core.Record, id string) error {
 		if r.GetString("owner") != user.Id && !memberIsOwner(tx, user) {
 			return omniFail("forbidden")
 		}
-		if !r.GetDateTime("revoked_at").IsZero() {
-			return nil
-		}
-		r.Set("revoked_at", time.Now())
-		return tx.Save(r)
+		return markDeviceRevoked(tx, r)
 	})
+}
+
+func markDeviceRevoked(tx core.App, device *core.Record) error {
+	if !device.GetDateTime("revoked_at").IsZero() {
+		return nil
+	}
+	device.Set("revoked_at", time.Now())
+	return tx.Save(device)
 }
 
 // omniSelfRevokesPerIPPerMin bounds self-revoke calls per client IP, counted
@@ -417,15 +406,11 @@ func (d *omniDevices) selfRevoke(e *core.RequestEvent) error {
 		return omniError(e, "unauthenticated")
 	}
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		device, err := tx.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", dbx.Params{"hash": hash})
+		device, err := tx.FindFirstRecordByData("mm_devices", "credential_hash", hash)
 		if err != nil || !omniDeviceAllows(device, "") {
 			return omniFail("unauthenticated")
 		}
-		if !device.GetDateTime("revoked_at").IsZero() {
-			return nil
-		}
-		device.Set("revoked_at", time.Now())
-		return tx.Save(device)
+		return markDeviceRevoked(tx, device)
 	})
 	if err != nil {
 		return omniDBError(e, err)
@@ -471,18 +456,25 @@ func (d *omniDevices) rotate(e *core.RequestEvent) error {
 		return omniError(e, "unauthenticated")
 	}
 	hash := omniHash(token)
-	params := func() dbx.Params { return dbx.Params{"hash": hash, "now": omniDate(time.Now())} }
-	found, err := e.App.FindFirstRecordByFilter("mm_devices", omniRotationFilter, params())
-	if err != nil || !omniDeviceAllows(found, "") || omniDeviceStatus(found) != "active" {
+	// Check the grace deadline again inside the writer, after rate limiting.
+	lookup := func(app core.App) *core.Record {
+		r, err := app.FindFirstRecordByFilter("mm_devices", omniRotationFilter, dbx.Params{"hash": hash, "now": omniDate(time.Now())})
+		if err != nil || !omniDeviceAllows(r, "") || omniDeviceStatus(r) != "active" {
+			return nil
+		}
+		return r
+	}
+	found := lookup(e.App)
+	if found == nil {
 		return omniError(e, "unauthenticated")
 	}
 	if !d.rate(e, []string{"rotate:" + found.Id}, []int{omniRotationsPerMin}) {
 		return omniError(e, "rate_limited")
 	}
 	var credential, id, expires string
-	err = e.App.RunInTransaction(func(tx core.App) error {
-		device, err := tx.FindFirstRecordByFilter("mm_devices", omniRotationFilter, params())
-		if err != nil || !omniDeviceAllows(device, "") || omniDeviceStatus(device) != "active" {
+	err := e.App.RunInTransaction(func(tx core.App) error {
+		device := lookup(tx)
+		if device == nil {
 			return omniFail("unauthenticated")
 		}
 		if _, f := omniCurrentUser(tx, device.GetString("owner")); f != nil {
@@ -497,11 +489,7 @@ func (d *omniDevices) rotate(e *core.RequestEvent) error {
 			}
 			return nil
 		}
-		var secret [32]byte
-		if _, err := rand.Read(secret[:]); err != nil {
-			return err
-		}
-		nonce := base64.RawURLEncoding.EncodeToString(secret[:])
+		nonce := omniOAuthSecret()
 		credential = omniRotatedCredential(nonce, token)
 		device.Set("credential_hash", omniHash(credential))
 		device.Set("previous_credential_hash", hash)
@@ -553,17 +541,20 @@ func omniDeviceUser(e *core.RequestEvent) (*core.Record, *core.Record, *omniFail
 }
 
 func omniDeviceUserForAudience(e *core.RequestEvent, audience string) (*core.Record, *core.Record, *omniFailure) {
-	hash := omniCandidate(e)
+	return devicePrincipal(e.App, omniCandidate(e), audience)
+}
+
+func devicePrincipal(app core.App, hash, audience string) (*core.Record, *core.Record, *omniFailure) {
 	if hash == "" {
 		return nil, nil, omniFail("unauthenticated")
 	}
-	device, err := e.App.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", dbx.Params{"hash": hash})
+	device, err := app.FindFirstRecordByData("mm_devices", "credential_hash", hash)
 	if err != nil || !omniDeviceAllows(device, audience) || omniDeviceStatus(device) != "active" {
 		return nil, nil, omniFail("unauthenticated")
 	}
-	user, f := omniCurrentUser(e.App, device.GetString("owner"))
+	user, f := omniCurrentUser(app, device.GetString("owner"))
 	if f == nil {
-		omniRetirePreviousCredential(e.App, device)
+		omniRetirePreviousCredential(app, device)
 	}
 	return user, device, f
 }

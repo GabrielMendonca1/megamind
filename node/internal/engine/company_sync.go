@@ -79,10 +79,9 @@ func (e *Engine) SyncNow(ctx context.Context) error {
 	return e.syncCompanies(ctx, false, true)
 }
 
-// deferCompany reports whether the company is still waiting for its retry.
+// waiting reports whether the company is still waiting for its retry.
 // e.mu must be held.
-func (e *Engine) deferCompanyLocked(account string, c remote.Company, force bool, now time.Time) bool {
-	r := e.statusLocked(account, c.Slug).retry
+func (r companyRetry) waiting(force bool, now time.Time) bool {
 	if r.attempts == 0 {
 		return false
 	}
@@ -92,9 +91,8 @@ func (e *Engine) deferCompanyLocked(account string, c remote.Company, force bool
 	return now.Before(r.next)
 }
 
-// noteCompanyFailure schedules the next try. e.mu must be held.
-func (e *Engine) noteCompanyFailureLocked(account string, c remote.Company, err error, now time.Time) {
-	r := &e.statusLocked(account, c.Slug).retry
+// failed schedules the next try. e.mu must be held.
+func (r *companyRetry) failed(err error, now time.Time) {
 	r.attempts++
 	first, most := refusedRetryFirst, refusedRetryMax
 	if status := remote.HTTPStatus(err); status == 0 || status >= 500 || status == http.StatusTooManyRequests {

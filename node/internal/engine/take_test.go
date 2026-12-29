@@ -20,7 +20,7 @@ func TestTakeFinishesARemovalWhileItsServerIsAway(t *testing.T) {
 		Companies: []remote.Company{acme, globex, initech},
 		Devices:   map[string]*Device{"acme": {Company: acme}, "globex": {Company: globex}, "initech": {Company: initech, Retired: true}},
 	}
-	stale := a.take(map[string]listing{here: {companies: []remote.Company{acme}}})
+	stale, _ := a.take(map[string]listing{here: {companies: []remote.Company{acme}}})
 	if !slices.Equal(stale, []string{"initech"}) {
 		t.Fatalf("to remove: %v, want only the retired one", stale)
 	}

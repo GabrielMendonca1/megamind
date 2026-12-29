@@ -7,12 +7,14 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,24 +30,22 @@ type Server struct {
 	AliasFile string
 	hits      aliasHits
 
-	listMu  sync.Mutex
-	listKey string
-	listAt  time.Time
-	listed  map[string]bool
+	listed atomic.Pointer[toolListing]
+}
+
+// Published once complete; neither companies nor tools is modified afterwards.
+type toolListing struct {
+	companies []string
+	at        time.Time
+	tools     map[string]bool
 }
 
 // ServeHTTP is mounted behind the local API's Host, Origin and bearer guard.
 // Query: session=<uuid> binds the connection; read_only=true and
 // toolsets=read,write,sessions,board,spaces narrow the list.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
-	if err != nil {
-		http.Error(w, "invalid or oversized MCP request", http.StatusBadRequest)
+	b, ok := readRPC(w, r)
+	if !ok {
 		return
 	}
 	req, problem := parseRequest(b)
@@ -67,9 +67,29 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 		problem = s.dispatch(ctx, c, req)
 	}
+	writeRPC(w, req.ID, problem)
+}
+
+// Both MCP endpoints accept the same bounded POST, but have separate
+// protocol, caller and tool checks.
+func readRPC(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return nil, false
+	}
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequest))
+	if err != nil {
+		http.Error(w, "invalid or oversized MCP request", http.StatusBadRequest)
+		return nil, false
+	}
+	return b, true
+}
+
+func writeRPC(w http.ResponseWriter, id json.RawMessage, reply Reply) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(problem.wire(req.ID))
+	_, _ = w.Write(reply.wire(id))
 }
 
 // parseCaller reads the binding and the narrowing of one HTTP connection.
@@ -80,7 +100,7 @@ func parseCaller(q url.Values) (caller, string) {
 	}
 	if raw := q.Get("toolsets"); raw != "" {
 		c.toolsets = map[string]bool{}
-		for _, t := range strings.Split(raw, ",") {
+		for t := range strings.SplitSeq(raw, ",") {
 			t = strings.TrimSpace(t)
 			if !slices.Contains(toolsets, t) {
 				return c, "unknown toolset " + t + "; use " + strings.Join(toolsets, ",")
@@ -92,11 +112,12 @@ func parseCaller(q url.Values) (caller, string) {
 }
 
 func parseRequest(b []byte) (request, Reply) {
-	if !json.Valid(b) {
+	var req request
+	err := json.Unmarshal(b, &req)
+	if _, syntax := errors.AsType[*json.SyntaxError](err); syntax {
 		return request{}, rpcError(-32700, "Parse error")
 	}
-	var req request
-	if json.Unmarshal(b, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
+	if err != nil || req.JSONRPC != "2.0" || req.Method == "" {
 		return request{}, rpcError(-32600, "Invalid Request")
 	}
 	if len(req.ID) > 0 {
@@ -142,8 +163,10 @@ func (s *Server) dispatch(ctx context.Context, c caller, req request) Reply {
 			return rpcError(-32602, "Invalid params")
 		}
 		if a, ok := aliases[p.Name]; ok {
-			return s.callAlias(ctx, c, s.view(ctx, caller{session: c.session, readOnly: c.readOnly, toolsets: c.toolsets, bound: true}), p.Name, a, p.Arguments)
+			c.bound = true
+			return s.callAlias(ctx, c, s.view(ctx, c), p.Name, a, p.Arguments)
 		}
+		c.onlyTool = p.Name
 		return s.call(ctx, c, s.view(ctx, c), p)
 	case "notifications/initialized":
 		return rpcError(-32600, "Invalid Request")
@@ -172,42 +195,50 @@ func (s *Server) view(ctx context.Context, c caller) view {
 	return v
 }
 
+// askCompanies keeps answers in company order, each written to its own slot.
+func askCompanies[T any](companies []string, ask func(string) T) []T {
+	if len(companies) == 1 {
+		return []T{ask(companies[0])}
+	}
+	results := make([]T, len(companies))
+	var wg sync.WaitGroup
+	for i, slug := range companies {
+		wg.Go(func() { results[i] = ask(slug) })
+	}
+	wg.Wait()
+	return results
+}
+
 func (s *Server) hubListed(ctx context.Context, companies []string) map[string]bool {
 	if len(companies) == 0 {
 		return nil
 	}
-	key := strings.Join(companies, ",")
-	s.listMu.Lock()
-	if s.listKey == key && time.Since(s.listAt) < toolsListCacheTTL && s.listed != nil {
-		listed := s.listed
-		s.listMu.Unlock()
-		return listed
+	if cached := s.listed.Load(); cached != nil && time.Since(cached.at) < toolsListCacheTTL && slices.Equal(cached.companies, companies) {
+		return cached.tools
 	}
-	s.listMu.Unlock()
+	type listing struct{ Tools []struct{ Name string } }
+	answers := askCompanies(companies, func(slug string) *listing {
+		reply, err := s.Hub(ctx, slug, "tools/list", object{})
+		var list listing
+		if err != nil || json.Unmarshal(reply.Result, &list) != nil {
+			return nil
+		}
+		return &list
+	})
+	// Cache an empty list, but not a failure of every hub.
 	listed := map[string]bool{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
 	answered := false
-	for _, slug := range companies {
-		wg.Go(func() {
-			reply, err := s.Hub(ctx, slug, "tools/list", object{})
-			var list struct{ Tools []struct{ Name string } }
-			if err != nil || json.Unmarshal(reply.Result, &list) != nil {
-				return
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			answered = true
-			for _, t := range list.Tools {
-				listed[t.Name] = true
-			}
-		})
+	for _, list := range answers {
+		if list == nil {
+			continue
+		}
+		answered = true
+		for _, t := range list.Tools {
+			listed[t.Name] = true
+		}
 	}
-	wg.Wait()
 	if answered {
-		s.listMu.Lock()
-		s.listKey, s.listAt, s.listed = key, time.Now(), listed
-		s.listMu.Unlock()
+		s.listed.Store(&toolListing{companies, time.Now(), listed})
 	}
 	return listed
 }

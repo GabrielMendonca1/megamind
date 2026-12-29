@@ -33,8 +33,8 @@ func hubSSHCA(dir string) (ssh.Signer, error) {
 		return nil, errors.New("unsafe SSH issuer directory")
 	}
 	path := filepath.Join(dir, "ssh-user-ca.seed")
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
+	info, statErr := os.Lstat(path)
+	if errors.Is(statErr, os.ErrNotExist) {
 		_, key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			return nil, err
@@ -48,22 +48,16 @@ func hubSSHCA(dir string) (ssh.Signer, error) {
 		if err == nil {
 			err = f.Sync()
 		}
-		closeErr := f.Close()
-		if err != nil {
+		if err := errors.Join(err, f.Close()); err != nil {
 			return nil, err
-		}
-		if closeErr != nil {
-			return nil, closeErr
 		}
 		if err = os.Link(f.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
-		info, err = os.Lstat(path)
-		if err != nil {
-			return nil, err
-		}
-	} else if err != nil {
-		return nil, err
+		info, statErr = os.Lstat(path)
+	}
+	if statErr != nil {
+		return nil, statErr
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() != ed25519.SeedSize {
 		return nil, errors.New("invalid SSH issuer file")
@@ -106,9 +100,7 @@ func omniSSHGrant(e *core.RequestEvent) error {
 	}
 	var cert *ssh.Certificate
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		req := &core.RequestEvent{App: tx}
-		req.Request = e.Request
-		user, device, f := omniDeviceUser(req)
+		user, device, f := devicePrincipal(tx, omniCandidate(e), "")
 		if f != nil {
 			return f
 		}
@@ -184,12 +176,9 @@ func recordSSHIssue(tx core.App, params dbx.Params) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	row, err := tx.DB().NewQuery(`INSERT INTO mm_ssh_issues
+	var serial uint64
+	err = tx.DB().NewQuery(`INSERT INTO mm_ssh_issues
     (device,owner,session,agent,principal,key_fp,ca_fp,issued,expires)
-    VALUES({:d},{:o},{:s},{:a},{:p},{:k},{:ca},{:i},{:e})`).Bind(params).Execute()
-	if err != nil {
-		return 0, err
-	}
-	serial, err := row.LastInsertId()
-	return uint64(serial), err
+    VALUES({:d},{:o},{:s},{:a},{:p},{:k},{:ca},{:i},{:e}) RETURNING serial`).Bind(params).Row(&serial)
+	return serial, err
 }

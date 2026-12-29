@@ -154,6 +154,9 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 		}
 		return boardEndedByPerson(tx, r, who, stateCancelled, "", now)
 	case "done", "failed":
+		if isWorkTask(r) {
+			return workTaskFailure()
+		}
 		if isTeamTask(r) {
 			return teamTaskFailure(r)
 		}
@@ -171,7 +174,7 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 
 // boardEndedByPerson is boardEnd by somebody who is not the team it was for.
 func boardEndedByPerson(tx core.App, r *core.Record, who boardAuthor, state, result string, now time.Time) *omniFailure {
-	if f := boardEnd(tx, r, who, state, result, now); f != nil || !isTeamTask(r) {
+	if f := boardEnd(tx, r, who, state, result, now); f != nil || !isTeamTask(r) && !isWorkTask(r) {
 		return f
 	}
 	if err := teamEnded(tx, r, now); err != nil {
@@ -191,10 +194,7 @@ func boardAddress(to string) bool { return strings.EqualFold(strings.TrimSpace(t
 
 // boardAgent is the calling session as an author.
 func boardAgent(s omniScope) (boardAuthor, *omniFailure) {
-	session, f := omniCallerSession(s)
-	if f != nil {
-		return boardAuthor{}, f
-	}
+	session := must(omniCallerSession(s))
 	agent, f := omniSession(s, session)
 	return boardAuthor{user: s.user, device: s.device, agent: agent}, f
 }
@@ -220,10 +220,7 @@ func boardToolSend(s omniScope, a map[string]any, title string, ask bool) (*core
 	if a["attachments"] != nil || a["attachment_ids"] != nil {
 		return nil, nil, false, omniFailHint("invalid_request", "Files go to the board from the App.")
 	}
-	who, f := boardAgent(s)
-	if f != nil {
-		return nil, nil, false, f
-	}
+	who := must(boardAgent(s))
 	in := boardInput{Body: omniArgString(a, "body"), Title: title, Ask: ask, Project: omniArgString(a, "project"),
 		ReplyTo: omniArgString(a, "reply_to"), RequestID: s.callID("board", a), team: teamAddress(s.app, omniArgString(a, "to"))}
 	in.Ask = in.Ask || in.team != "" && in.ReplyTo == ""
@@ -261,22 +258,14 @@ func boardToolDelegate(s omniScope, a map[string]any) (any, *omniFailure) {
 // task is told from the answer of the one that has it.
 func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string) (any, *omniFailure) {
 	who, now := boardAuthor{user: s.user, device: s.device, agent: agent}, time.Now()
-	r, f := boardFind(s.app, id, s.user.Id)
-	if f != nil {
-		return nil, f
-	}
+	r := must(boardFind(s.app, id, s.user.Id))
 	if agent.GetBool("hidden") || !boardWriter(s.app, s.user.Id) {
 		return nil, omniFail("forbidden")
 	}
 	switch status {
 	case "accepted", "in_progress":
-		if r, f = boardTake(s.app, r.Id, who, status, now); f != nil {
-			return nil, f
-		}
-		out, err := boardThread(s.app, r, s.user.Id)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		r = must(boardTake(s.app, r.Id, who, status, now))
+		out := must(boardThread(s.app, r, s.user.Id))
 		// What others learned about the project saves the taker the same way.
 		if project := r.GetString("project"); project != "" {
 			notes, _, err := boardList(s.app, s.user.Id, project, "note", "", 5)
@@ -295,6 +284,9 @@ func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string)
 		if strings.TrimSpace(result) == "" {
 			return nil, boardInvalid("result", "what came out, with its evidence (a PR, a commit, a file)")
 		}
+		if isWorkTask(r) {
+			return nil, workTaskFailure()
+		}
 		if isTeamTask(r) {
 			return nil, teamTaskFailure(r)
 		}
@@ -308,9 +300,7 @@ func boardToolUpdate(s omniScope, agent *core.Record, id, status, result string)
 	default:
 		return nil, boardNotAsked()
 	}
-	if f := boardEndedByPerson(s.app, r, who, status, result, now); f != nil {
-		return nil, f
-	}
+	check(boardEndedByPerson(s.app, r, who, status, result, now))
 	return omniRequestItem(s.app, r, s.user.Id), nil
 }
 
@@ -330,22 +320,13 @@ func boardBrief(items []map[string]any) []map[string]any {
 // company's.
 func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 	session, _ := omniCallerSession(s)
-	sight, err := teamSees(s.app, session, s.user.Id)
-	if err != nil {
-		return nil, omniFail("upstream_unavailable")
-	}
+	sight := must(teamSees(s.app, session, s.user.Id))
 	if id := omniArgString(a, "post"); id != "" {
-		post, f := boardFind(s.app, id, sight.viewer)
-		if f != nil {
-			return nil, f
-		}
+		post := must(boardFind(s.app, id, sight.viewer))
 		if !sight.sees(post.GetString("project")) {
 			return nil, boardMiss(s.app, id)
 		}
-		out, err := boardThread(s.app, post, sight.viewer)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
+		out := must(boardThread(s.app, post, sight.viewer))
 		return out, nil
 	}
 	project := omniArgString(a, "project")
@@ -355,21 +336,10 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 	limit := min(omniArgInt(a, "limit", boardLimit), boardLimitMax)
 	out := map[string]any{}
 	if project != "" {
-		var f *omniFailure
-		if out, f = omniProjectBoard(s, a); f != nil {
-			return nil, f
-		}
+		out = must(omniProjectBoard(s, a))
 	} else {
-		claims, err := boardClaims(s, sight, time.Now())
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		out["claims"] = claims
-		teams, err := teamsBrief(s.app, "", sight)
-		if err != nil {
-			return nil, omniFail("upstream_unavailable")
-		}
-		if len(teams) > 0 {
+		out["claims"] = must(boardClaims(s, sight, time.Now()))
+		if teams := must(teamsBrief(s.app, "", sight)); len(teams) > 0 {
 			out["teams"] = teams
 		}
 	}
@@ -396,10 +366,7 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 
 // boardClaims are the area claims of every project the caller sees.
 func boardClaims(s omniScope, sight teamSight, now time.Time) ([]map[string]any, error) {
-	rows, err := omniLiveClaims(s.app, "id != ''", dbx.Params{}, now)
-	if err != nil {
-		return nil, err
-	}
+	rows := must(omniLiveClaims(s.app, "id != ''", dbx.Params{}, now))
 	rows = slices.DeleteFunc(rows, func(row omniClaimRow) bool { return !sight.sees(row.record.GetString("project")) })
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {

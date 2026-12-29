@@ -35,7 +35,7 @@ func (w *WorktreeArgs) UnmarshalJSON(raw []byte) error {
 		if !ok || !worktreeRef.MatchString(ref) || strings.Contains(ref, "..") {
 			return errors.New("invalid worktree ref")
 		}
-		for _, part := range strings.Split(ref, "/") {
+		for part := range strings.SplitSeq(ref, "/") {
 			if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") || strings.HasSuffix(part, ".") {
 				return errors.New("invalid worktree ref")
 			}
@@ -62,7 +62,7 @@ func gitInProject(ctx context.Context, folder string, args ...string) ([]byte, e
 		global, args = append([]string{args[0]}, global...), args[1:]
 	}
 	cmd := exec.CommandContext(ctx, "git", append(global, args...)...)
-	cmd.Stdin = strings.NewReader("")
+	// A nil stdin already gives Git EOF, including for hash-object --stdin.
 	cmd.Dir = folder
 	// Do not inherit Git overrides that can redirect operations outside this
 	// repo. Skip the system-wide attributes file as well.
@@ -132,16 +132,15 @@ func (e *Engine) createWorktree(ctx context.Context, slug, folder, id string, w 
 		}
 		// User attribute files are ignored too; .git/info/attributes is the
 		// repo owner's own local setup, like the filter definitions themselves.
-		if _, err := gitInProject(ctx, folder, "--attr-source="+strings.TrimSpace(string(empty)), "-c", "core.hooksPath="+hooks, "-c", "core.attributesFile="+os.DevNull, "worktree", "add", "-b", branch, "--", cwd, strings.TrimSpace(string(commit))); err != nil {
+		if _, err := gitInProject(ctx, folder, "--attr-source="+strings.TrimSpace(string(empty)),
+			"-c", "core.hooksPath="+hooks, "-c", "core.attributesFile="+os.DevNull,
+			"worktree", "add", "-b", branch, "--", cwd, strings.TrimSpace(string(commit))); err != nil {
 			e.logf("mm: %s git worktree add: %v", slug, err)
 			return "", "worktree_failed"
 		}
-	} else if err != nil {
+	} else if err != nil || !allowed(cwd) {
 		return "", "path_rejected"
 	} else {
-		if !allowed(cwd) {
-			return "", "path_rejected"
-		}
 		listed, err := gitInProject(ctx, folder, "worktree", "list", "--porcelain", "-z")
 		if err != nil || !listedWorktree(listed, cwd, branch) || !isGitRoot(ctx, cwd) {
 			return "", "worktree_failed"
@@ -220,8 +219,13 @@ func excludeWorktrees(ctx context.Context, folder string) {
 	}
 	const line = "/.megamind-worktrees/"
 	data, err := io.ReadAll(f)
-	if err != nil || strings.Contains("\n"+string(data)+"\n", "\n"+line+"\n") {
+	if err != nil {
 		return
+	}
+	for row := range bytes.SplitSeq(data, []byte("\n")) {
+		if string(row) == line {
+			return
+		}
 	}
 	text := line + "\n"
 	if len(data) > 0 && data[len(data)-1] != '\n' {

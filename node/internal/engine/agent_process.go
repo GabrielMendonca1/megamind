@@ -13,6 +13,13 @@ type processInfo struct {
 
 type processLookup func(context.Context, int) (processInfo, error)
 
+// hosts is ownsProcess for the host of root, which began it and has not reaped
+// it: the number can be nobody else's. Its birth is not asked again, because ps on
+// Linux counts it from the clock, and a computer that slept sets its clock.
+func (root agentIdentity) hosts(ctx context.Context, want agentIdentity, lookup processLookup) bool {
+	return root.matches(want) || root.ownsProcess(ctx, want, lookup)
+}
+
 // ownsProcess checks the reported birth at the leaf, then follows live PPIDs
 // to the exact launch identity captured by the host. A newer parent cannot be
 // the process that created its child (notably, Windows keeps stale PPIDs).

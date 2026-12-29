@@ -15,7 +15,7 @@ package update
 
 import (
 	"bufio"
-	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/rsa"
@@ -55,7 +55,7 @@ func Compare(a, b string) (c int, ok bool) {
 		x, _ := strconv.Atoi(ma[i])
 		y, _ := strconv.Atoi(mb[i])
 		if x != y {
-			return cmpInt(x, y), true
+			return cmp.Compare(x, y), true
 		}
 	}
 	pa, pb := ma[4], mb[4]
@@ -68,7 +68,7 @@ func Compare(a, b string) (c int, ok bool) {
 		return -1, true
 	}
 	fa, fb := strings.Split(pa, "."), strings.Split(pb, ".")
-	for i := 0; i < len(fa) && i < len(fb); i++ {
+	for i := range min(len(fa), len(fb)) {
 		if fa[i] == fb[i] {
 			continue
 		}
@@ -76,7 +76,7 @@ func Compare(a, b string) (c int, ok bool) {
 		y, yerr := strconv.Atoi(fb[i])
 		switch {
 		case xerr == nil && yerr == nil:
-			return cmpInt(x, y), true
+			return cmp.Compare(x, y), true
 		case xerr == nil:
 			return -1, true
 		case yerr == nil:
@@ -84,17 +84,7 @@ func Compare(a, b string) (c int, ok bool) {
 		}
 		return strings.Compare(fa[i], fb[i]), true
 	}
-	return cmpInt(len(fa), len(fb)), true
-}
-
-func cmpInt(x, y int) int {
-	switch {
-	case x < y:
-		return -1
-	case x > y:
-		return 1
-	}
-	return 0
+	return cmp.Compare(len(fa), len(fb)), true
 }
 
 // Newer reports whether candidate is strictly newer than current. Invalid
@@ -360,11 +350,10 @@ func (s Source) Download(ctx context.Context, r Release, dir string) (string, er
 	if err := f.Sync(); err != nil {
 		return fail(err)
 	}
-	if err := f.Close(); err != nil {
-		os.Remove(path)
-		return "", err
+	if err = f.Close(); err == nil {
+		err = os.Chmod(path, 0o755)
 	}
-	if err := os.Chmod(path, 0o755); err != nil {
+	if err != nil {
 		os.Remove(path)
 		return "", err
 	}
@@ -382,7 +371,7 @@ func Preflight(ctx context.Context, path, want string) error {
 	if err != nil {
 		return fmt.Errorf("new mm does not start: %w", err)
 	}
-	got := strings.TrimSpace(string(bytes.TrimSpace(out)))
+	got := strings.TrimSpace(string(out))
 	if sc := bufio.NewScanner(strings.NewReader(got)); sc.Scan() {
 		got = sc.Text()
 	}

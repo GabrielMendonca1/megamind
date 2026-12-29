@@ -45,6 +45,7 @@ func TestOwnerOnlyFieldsReachNobodyElse(t *testing.T) {
 		"search_workspace": {{"query": canary}, {"query": "Visible label"}, {"query": canary, "in": "sessions"}, {"query": canary, "in": "tasks"}},
 		"list_projects":    {{}, {"project": "alpha"}},
 		"read_board":       {{}, {"project": "alpha"}},
+		"read_workers":     {{}, {"project": "alpha"}},
 		"list_spaces":      {{}},
 		"read_space":       {{"space": space}},
 	}
@@ -75,6 +76,7 @@ func TestOwnerOnlyFieldsReachNobodyElse(t *testing.T) {
 	routes := map[string]string{
 		"/person/people": "/person/people", "/person/conversations": "/person/conversations",
 		"/person/conversations/{with}/messages": "/person/conversations/omni-user/messages",
+		"/person/work":                          "/person/work",
 		"/person/spaces":                        "/person/spaces", "/person/spaces/{id}": "/person/spaces/" + space,
 		"/board": "/board", "/teams": "/teams", "/projects": "/projects", "/projects/status": "/projects/status",
 		"/chat/channels": "/chat/channels", "/me/mentions": "/me/mentions", "/me/requests": "/me/requests?box=all",

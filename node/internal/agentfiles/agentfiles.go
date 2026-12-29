@@ -124,10 +124,7 @@ func (f *Files) Remove(account, slug string) error {
 	if !ValidSlug(slug) {
 		return errors.New("invalid slug")
 	}
-	if err := fsx.Remove(f.ConfigPath(account, slug)); err != nil {
-		return err
-	}
-	return fsx.Remove(f.TokenPath(account, slug))
+	return errors.Join(fsx.Remove(f.TokenPath(account, slug)), fsx.Remove(f.ConfigPath(account, slug)))
 }
 
 // CompanyJSON renders the profile exactly as JSON.stringify would.
@@ -142,12 +139,15 @@ func CompanyJSON(account string, c Company, tokenFile string) ([]byte, error) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		b.WriteString(Quote(kv[0]))
-		b.WriteByte(':')
+		b.WriteString(`"` + kv[0] + `":`)
 		b.WriteString(Quote(kv[1]))
 	}
 	b.WriteByte('}')
 	return []byte(b.String()), nil
+}
+
+var shortEscape = map[rune]string{
+	'"': `\"`, '\\': `\\`, '\b': `\b`, '\f': `\f`, '\n': `\n`, '\r': `\r`, '\t': `\t`,
 }
 
 // Quote is ECMAScript JSON.stringify for a well-formed string: only '"',
@@ -157,27 +157,13 @@ func Quote(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
+		switch {
+		case r >= 0x20 && r != '"' && r != '\\':
+			b.WriteRune(r)
+		case shortEscape[r] != "":
+			b.WriteString(shortEscape[r])
 		default:
-			if r < 0x20 {
-				fmt.Fprintf(&b, `\u%04x`, r)
-			} else {
-				b.WriteRune(r)
-			}
+			fmt.Fprintf(&b, `\u%04x`, r)
 		}
 	}
 	b.WriteByte('"')

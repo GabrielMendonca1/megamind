@@ -84,8 +84,7 @@ func canonicalArgs(raw json.RawMessage) string {
 	if len(raw) == 0 || string(raw) == "null" || json.Unmarshal(raw, &v) != nil {
 		return "{}"
 	}
-	out, _ := json.Marshal(v) // map keys sorted
-	return string(out)
+	return jsonText(v) // map keys sorted
 }
 
 func webhookID(connection, u, name, args string) string {
@@ -116,9 +115,10 @@ func errorCategory(err error, status int) string {
 // --- signing ---
 
 func signWebhook(keys [][]byte, id string, ts int64, body []byte) string {
-	sigs := []string{}
-	for _, key := range keys {
-		sigs = append(sigs, "v1,"+base64.StdEncoding.EncodeToString(mac(key, fmt.Sprintf("%s.%d.%s", id, ts, body))))
+	message := fmt.Sprintf("%s.%d.%s", id, ts, body)
+	sigs := make([]string, len(keys))
+	for i, key := range keys {
+		sigs[i] = "v1," + base64.StdEncoding.EncodeToString(mac(key, message))
 	}
 	return strings.Join(sigs, " ")
 }
@@ -228,11 +228,7 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 	if !ok {
 		return nil, invalidParams("delivery.secret must be whsec_ followed by base64 of 24 to 64 bytes")
 	}
-	sub, e := s.newEventSub(g, p.Name, p.Arguments)
-	if e != nil {
-		return nil, e
-	}
-	cur, minAt, e := p.start()
+	sub, cur, minAt, e := s.startEvents(g, p.eventRequest)
 	if e != nil {
 		return nil, e
 	}
@@ -250,9 +246,6 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 	err := s.readDB.QueryRowContext(ctx, `SELECT cursor, secret, active, last_delivery, failed_since, last_error, expires_at FROM webhook_subs WHERE id=? AND connection=?`, id, g.ID).
 		Scan(&existing.cursor, &existing.sealed, &existing.active, &existing.lastDelivery, &existing.failedSince, &existing.lastError, &existing.exps)
 	live := err == nil && existing.exps > time.Now().Unix()
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, &rpcError{-32603, "Internal error", nil}
-	}
 	if errors.Is(err, sql.ErrNoRows) {
 		var n int
 		if err := s.readDB.QueryRowContext(ctx, `SELECT count(*) FROM webhook_subs WHERE connection=?`, g.ID).Scan(&n); err != nil {
@@ -261,6 +254,8 @@ func (s *Server) eventsSubscribe(ctx context.Context, g agent, raw json.RawMessa
 		if n >= webhookEachAgent {
 			return nil, &rpcError{codeExhausted, "ResourceExhausted", map[string]any{"limit": "subscriptions", "max": webhookEachAgent}}
 		}
+	} else if err != nil {
+		return nil, &rpcError{-32603, "Internal error", nil}
 	}
 	if e := s.verifyEndpoint(ctx, g.ID, p.Delivery.URL, id, key); e != nil {
 		return nil, e
@@ -451,15 +446,11 @@ func (s *Server) runWebhook(ctx context.Context, id string, minAt int64) {
 		}
 		return
 	}
-	cur, ok := decodeCursor(row.cursor)
-	if !ok {
-		cur = nil
-	}
+	cur, _ := decodeCursor(row.cursor) // an invalid stored cursor starts from now
 	cur = s.heads(ctx, g, sub, cur)
 	followCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	pages := make(chan sourcePage, len(sub.sources))
-	go s.follow(followCtx, g, sub, cur, minAt, pages)
+	pages := s.follow(followCtx, g, sub, cur, minAt)
 	check := time.NewTicker(30 * time.Second)
 	defer check.Stop()
 	save := func() { s.webhookSave(id, `UPDATE webhook_subs SET cursor=? WHERE id=?`, cur.encode(), id) }

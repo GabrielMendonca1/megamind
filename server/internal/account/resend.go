@@ -265,27 +265,20 @@ func checkMailPolicy(address string, m mailer) error {
 // the operator.
 func LoadMailer(address string) (mailer, error) {
 	var m mailer
-	switch t := env("MAIL_TRANSPORT", "smtp"); t {
+	var err error
+	switch env("MAIL_TRANSPORT", "smtp") {
 	case "smtp":
 		if os.Getenv("SMTP_HOST") == "" {
 			return nil, nil
 		}
-		smtp, err := loadSMTP()
-		if err != nil {
-			return nil, err
-		}
-		if smtp.from == "" {
-			return nil, errors.New("SMTP_HOST needs SMTP_FROM")
-		}
-		m = smtp
+		m, err = loadSMTP()
 	case "resend_api":
-		resend, err := loadResend()
-		if err != nil {
-			return nil, err
-		}
-		m = resend
+		m, err = loadResend()
 	default:
 		return nil, errors.New("MAIL_TRANSPORT must be smtp or resend_api")
+	}
+	if err != nil {
+		return nil, err
 	}
 	return m, checkMailPolicy(address, m)
 }

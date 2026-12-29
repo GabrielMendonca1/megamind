@@ -51,7 +51,7 @@ type omniRequestHandler struct {
 	quiet bool
 }
 
-// omniRequestTransitions is the wire view of the state machine for asks.
+// omniRequestAllowed is the wire view of the state machine for asks.
 func omniRequestAllowed(state string) []string {
 	out := []string{}
 	for _, next := range itemTransitions[state] {
@@ -112,22 +112,21 @@ func itemAnsweredWith(tx core.App, r *core.Record, by omniRequestHandler, save f
 	if err := save(r); err != nil {
 		return omniFail("upstream_unavailable")
 	}
-	if !by.keepPending {
-		// Answered: it leaves the recipient's inbox.
-		if err := receiptsReadAll(tx, r.Id, by.session, now); err != nil {
-			return omniFail("upstream_unavailable")
-		}
+	// Answered: it leaves the recipient's inbox.
+	if !by.keepPending && receiptsReadAll(tx, r.Id, by.session, now) != nil {
+		return omniFail("upstream_unavailable")
 	}
 	if err := itemAnswer(tx, r, by, now); err != nil {
 		return omniFail("upstream_unavailable")
 	}
 	recipient := r.GetString("to_person")
+	meta := itemData(r)
 	data := map[string]any{
 		"request_id": r.Id, "title": omniTruncateRunes(r.GetString("title"), omniEventTitle), "status": askWireState(r.GetString("state")),
-		"previous_status": askWireState(before), "from_id": r.GetString("from_person"), "from_name": itemDataString(r, "from_name"),
+		"previous_status": askWireState(before), "from_id": r.GetString("from_person"), "from_name": omniArgString(meta, "from_name"),
 		"to_id": recipient, "to_name": omniEventUserName(tx, recipient),
 	}
-	if ended := itemDataString(r, "ended_by"); ended != "" {
+	if ended := omniArgString(meta, "ended_by"); ended != "" {
 		data["ended_by"] = ended
 	}
 	audience := []string{"p:" + r.GetString("from_person"), "p:" + recipient}
@@ -142,10 +141,8 @@ func itemAnsweredWith(tx core.App, r *core.Record, by omniRequestHandler, save f
 			eventAppend(tx, itemEvent{Item: r.Id, Audience: []string{"d:" + a.GetString("device")}, Hint: "request"})
 		}
 	}
-	if omniSpawnWanted(tx, r) {
-		if err := omniEnsureInboxSession(tx, r, now); err != nil {
-			tx.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
-		}
+	if err := omniEnsureInboxSession(tx, r, now); err != nil {
+		tx.Logger().Warn("megamind spawn failed", "item", r.Id, "error", err)
 	}
 	return nil
 }
@@ -189,10 +186,9 @@ func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.T
 	answer.Set("project", ask.GetString("project"))
 	answer.Set("body", itemResult(ask))
 	answer.Set("expires_at", now.Add(omniUpdateRehomeWindow))
-	itemSetData(answer, "update", ask.GetString("state"))
-	for _, k := range []string{"ended_by", "interrupted", "excerpt", "reason"} {
-		itemSetData(answer, k, itemData(ask)[k])
-	}
+	data := itemData(ask)
+	itemSetData(answer, "update", ask.GetString("state"), "ended_by", data["ended_by"],
+		"interrupted", data["interrupted"], "excerpt", data["excerpt"], "reason", data["reason"])
 	if err := tx.Save(answer); err != nil {
 		return err
 	}
@@ -203,17 +199,7 @@ func itemAnswer(tx core.App, ask *core.Record, by omniRequestHandler, now time.T
 // session, or once it ended its heir. An asker that pulls (an mcp presence,
 // an OAuth client) keeps its answers.
 func omniAnswerDestination(app core.App, session string, now time.Time) (string, bool, error) {
-	a, err := sessionFind(app, session)
-	if errors.Is(err, sql.ErrNoRows) {
-		return session, false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	if a.GetString("harness") == omniImplicitHarness && !omniPersonalSessionRow(a) || omniChatIsDesktop(a) {
-		return session, false, nil
-	}
-	return omniSessionDestination(app, session, now)
+	return omniSessionDestination(app, session, now, true)
 }
 
 // The caller holds a transaction and has already checked destination ownership.
@@ -229,7 +215,8 @@ func omniRequestTransition(tx core.App, r *core.Record, status, result string, b
 	if current != stateExpired && itemTerminal(current) {
 		return omniRequestConflict(r, by, "closed", "Request is already "+askWireState(current)+".")
 	}
-	if current == stateExpired || (omniPendingPersonRequest(r) && omniPersonHoldElapsed(r, time.Now()) || !omniPendingPersonRequest(r) && omniExpired(r, "expires_at")) {
+	pending := omniPendingPersonRequest(r)
+	if current == stateExpired || pending && omniPersonHoldElapsed(r, time.Now()) || !pending && omniExpired(r, "expires_at") {
 		if current != stateExpired {
 			r.Set("state", stateExpired)
 			if f := itemAnsweredWith(tx, r, omniRequestHandler{keepPending: true}, save); f != nil {
@@ -285,32 +272,23 @@ func omniPersonHoldElapsed(r *core.Record, now time.Time) bool {
 }
 
 func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
-	session, f := omniCallerSession(s)
-	if f != nil {
-		return nil, f
-	}
-	agent, f := omniSession(s, session)
-	if f != nil {
-		return nil, f
-	}
+	session := must(omniCallerSession(s))
+	agent := must(omniSession(s, session))
 	status := omniArgString(args, "status")
 	result := omniArgString(args, "result")
-	end := sessionEndOf(s.task)
-	if r, err := itemFindKind(s.app, omniArgString(args, "id"), itemAsk); err == nil && r.GetString("place") == boardPlace {
-		return boardToolUpdate(s, agent, r.Id, status, result)
-	}
 	id := omniArgString(args, "id")
 	r, err := itemFindKind(s.app, id, itemAsk)
 	if err != nil {
 		return nil, omniLookupMiss(s.app, "request", id)
 	}
-	addressed := omniItemAddressed(r, session, s.device.Id, s.user.Id, agent.GetString("project"))
-	if kindIsPerson(r) {
-		// An ask for a person belongs to that person, whatever the session's project.
-		addressed = r.GetString("to_person") == s.user.Id && agent.GetString("owner") == s.user.Id
+	if r.GetString("place") == boardPlace {
+		return boardToolUpdate(s, agent, r.Id, status, result)
 	}
+	// Person asks belong to the person regardless of the session's project.
+	addressed := omniReplyMayAnswer(r, agent, s.device.Id, s.user.Id)
 	by := omniRequestHandler{session: session, senderOwner: s.user.Id, senderVia: omniSenderVia(s.device)}
 	sender := r.GetString("from_person") == s.user.Id
+	var f *omniFailure
 	switch {
 	case isTeamRun(r): // what it cost must count: its mm ends it, or who gave the task cancels that
 		f = teamTaskFailure(r)
@@ -318,7 +296,7 @@ func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
 		if r.GetString("to_session") != session || status == "cancelled" {
 			return nil, &omniFailure{Code: "forbidden", Message: "Only the session that has the task reports on it, with done or failed. The one that gave it may cancel it."}
 		}
-		f = sessionTaskUpdate(s.app, r, status, result, end, by)
+		f = sessionTaskUpdate(s.app, r, status, result, sessionEndOf(s.task), by)
 	case sender && status == "cancelled":
 		f = omniRequestCancel(s.app, r, result, by)
 	case status == "cancelled" || !addressed && sender:
@@ -330,9 +308,7 @@ func omniToolReply(s omniScope, args map[string]any) (any, *omniFailure) {
 		by.actorSession = !omniChatIsDesktop(agent) && kindIsPerson(r)
 		f = omniRequestTransition(s.app, r, status, result, by)
 	}
-	if f != nil {
-		return nil, f
-	}
+	check(f)
 	item := omniRequestItem(s.app, r, s.user.Id)
 	// Finishing a peer request records a handoff for the humans. The whole
 	// company can read one: not what a session answers whoever opened it.
@@ -349,13 +325,8 @@ func omniUserRequestItem(app core.App, r *core.Record, viewer string) map[string
 	if via := itemDataString(r, "reply_via"); via != "" {
 		item["reply_via"] = via
 	}
-	item["to_owner_name"] = ""
+	item["to_owner_name"] = omniEventUserName(app, r.GetString("to_person"))
 	item["to_label"] = ""
-	if owner := r.GetString("to_person"); owner != "" {
-		if user, err := app.FindRecordById("users", owner); err == nil {
-			item["to_owner_name"] = omniOwnerName(user)
-		}
-	}
 	if session := r.GetString("to_session"); session != "" {
 		if agent, err := sessionFind(app, session); err == nil {
 			item["to_label"] = agent.GetString("label")
@@ -473,26 +444,21 @@ func omniUserRequestTransition(tx core.App, r *core.Record, status, result strin
 	if isSessionTask(r) {
 		return omniFail("forbidden") // only its session and its mm answer it
 	}
+	by := omniRequestHandler{user: current, via: via, senderOwner: current.Id, senderVia: omniSenderVia(device)}
 	if status == "cancelled" {
 		if r.GetString("from_person") != current.Id {
 			return omniFail("forbidden")
 		}
-		return omniRequestCancel(tx, r, result, omniRequestHandler{user: current, via: via, senderOwner: current.Id, senderVia: omniSenderVia(device)})
+		return omniRequestCancel(tx, r, result, by)
 	}
 	if r.GetString("to_person") != current.Id {
 		return omniFail("forbidden")
 	}
 	// A person accepting in the app agrees to the work; one of their sessions
 	// still has to receive it, so the item stays pending in the inbox.
-	keep := status == "accepted" && kindIsPerson(r) && !itemRead(tx, r)
-	return omniRequestTransition(tx, r, status, result, omniRequestHandler{
-		user:           current,
-		via:            via,
-		senderOwner:    current.Id,
-		senderVia:      omniSenderVia(device),
-		keepPending:    keep,
-		threadedAnswer: status == "done" && result != "",
-	})
+	by.keepPending = status == "accepted" && kindIsPerson(r) && !itemRead(tx, r)
+	by.threadedAnswer = status == "done" && result != ""
+	return omniRequestTransition(tx, r, status, result, by)
 }
 
 func omniUserRequestReply(e *core.RequestEvent) error {

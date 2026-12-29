@@ -1,7 +1,6 @@
 package account
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -219,13 +218,15 @@ func (s *Server) personalReport(w http.ResponseWriter, r *http.Request) {
 		}
 		exec(tx, `INSERT INTO personal_devices(account,device,label,seen_at) VALUES(?,?,?,?) ON CONFLICT(account,device) DO UPDATE SET label=excluded.label,seen_at=excluded.seen_at`, p.ID, device, in.Label, now)
 		exec(tx, `DELETE FROM personal_sessions WHERE account=? AND device=?`, p.ID, device)
+		after := make(map[string]personalSnap, len(in.Sessions))
 		for _, v := range in.Sessions {
 			// A session id belongs to one computer; the latest report wins.
+			after[v.ID] = personalSnap{v.Harness, v.Label, v.Busy}
 			exec(tx, `INSERT INTO personal_sessions(account,device,session,harness,label,cwd,branch,state,busy,note,origin,last_seen) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
 				ON CONFLICT(account,session) DO UPDATE SET device=excluded.device,harness=excluded.harness,label=excluded.label,cwd=excluded.cwd,branch=excluded.branch,state=excluded.state,busy=excluded.busy,note=excluded.note,origin=excluded.origin,last_seen=excluded.last_seen`,
 				p.ID, device, v.ID, v.Harness, v.Label, v.Cwd, v.Branch, v.State, v.Busy, v.Note, v.Origin, now)
 		}
-		changed = s.personalReportEvents(tx, p.ID, device, in.Label, before, personalSnapshotOf(tx, p.ID, device), wasOnline)
+		changed = s.personalReportEvents(tx, p.ID, device, in.Label, before, after, wasOnline)
 		s.personalPruneEvents(tx)
 	})
 	if changed {
@@ -260,7 +261,7 @@ func (s *Server) personalTake(w http.ResponseWriter, r *http.Request) {
 		fail(400, "invalid_request", "Invalid device")
 	}
 	pending := func() bool {
-		return count(s.readDB, `SELECT count(*) FROM personal_commands WHERE account=? AND device=? AND state='queued' AND expires_at>?`, p.ID, device, s.unix()) > 0
+		return count(s.readDB, `SELECT EXISTS(SELECT 1 FROM personal_commands WHERE account=? AND device=? AND state='queued' AND expires_at>?)`, p.ID, device, s.unix()) == 1
 	}
 	await(r.Context(), deviceKey(p.ID, device), waitParam(r), pending)
 	out := []personalCommand{}
@@ -324,9 +325,7 @@ func (s *Server) personalResult(w http.ResponseWriter, r *http.Request) {
 // of a session goes to agents outside this computer.
 func cleanJSON(raw json.RawMessage) json.RawMessage {
 	var value any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	if err := decoder.Decode(&value); err != nil {
+	if err := decodeNumbers(raw, &value); err != nil {
 		return raw // decode accepted it as JSON; a row from before is shown as it was refused
 	}
 	var clean func(v any) any
@@ -350,8 +349,7 @@ func cleanJSON(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-func (s *Server) personalSnapshot(q queryer, account string) ([]personalDevice, []personalSession) {
-	now := s.unix()
+func (s *Server) personalDevices(q queryer, account string, now int64) []personalDevice {
 	devices := []personalDevice{}
 	rows(q, func(rs *sql.Rows) {
 		var d personalDevice
@@ -360,6 +358,10 @@ func (s *Server) personalSnapshot(q queryer, account string) ([]personalDevice, 
 		d.Online, d.SeenAt = now-seen <= personalOnline, date(seen)
 		devices = append(devices, d)
 	}, `SELECT device,label,seen_at FROM personal_devices WHERE account=? ORDER BY seen_at DESC`, account)
+	return devices
+}
+
+func (s *Server) personalSessions(q queryer, account string, now int64) []personalSession {
 	sessions := []personalSession{}
 	rows(q, func(rs *sql.Rows) {
 		var v personalSession
@@ -371,16 +373,21 @@ func (s *Server) personalSnapshot(q queryer, account string) ([]personalDevice, 
 		}
 		sessions = append(sessions, v)
 	}, `SELECT device,session,harness,label,cwd,branch,state,busy,note,origin,last_seen FROM personal_sessions WHERE account=? ORDER BY last_seen DESC, session`, account)
-	return devices, sessions
+	return sessions
+}
+
+func (s *Server) personalSnapshot(account string) map[string]any {
+	var snapshot map[string]any
+	s.read(func(tx *sql.Tx) {
+		now := s.unix()
+		snapshot = map[string]any{"devices": s.personalDevices(tx, account, now), "sessions": s.personalSessions(tx, account, now)}
+	})
+	return snapshot
 }
 
 func (s *Server) personalList(w http.ResponseWriter, r *http.Request) {
 	defer admit(s.requestSlots)()
-	p := s.bearer(r)
-	var devices []personalDevice
-	var sessions []personalSession
-	s.read(func(tx *sql.Tx) { devices, sessions = s.personalSnapshot(tx, p.ID) })
-	respond(w, 200, map[string]any{"devices": devices, "sessions": sessions})
+	respond(w, 200, s.personalSnapshot(s.bearer(r).ID))
 }
 
 type personalRequest struct {
@@ -473,23 +480,20 @@ func (c personalCommand) finished() bool { return c.State != "queued" && c.State
 
 // personalWait reads a command of the account, waiting for its end.
 func (s *Server) personalWait(ctx context.Context, account, id string, wait time.Duration) personalCommand {
-	load := func() (c personalCommand, found bool) {
-		var args, result string
-		found = scan(s.readDB.QueryRow(`SELECT id,kind,device,session,args,CASE WHEN state IN ('queued','taken') AND expires_at<=? THEN 'expired' ELSE state END,result,error FROM personal_commands WHERE id=? AND account=?`, s.unix(), id, account),
-			&c.ID, &c.Kind, &c.Device, &c.Session, &args, &c.State, &result, &c.Error)
-		c.Args = json.RawMessage(args)
-		if result != "" {
-			c.Result = json.RawMessage(result)
-		}
-		return
-	}
-	await(ctx, commandKey(id), wait, func() bool { c, found := load(); return !found || c.finished() })
-	c, found := load()
-	if !found {
+	// While waiting, don't read the payload (up to a megabyte) just to
+	// decide whether to load it again.
+	await(ctx, commandKey(id), wait, func() bool {
+		return count(s.readDB, `SELECT count(*) FROM personal_commands WHERE id=? AND account=? AND state IN ('queued','taken') AND expires_at>?`, id, account, s.unix()) == 0
+	})
+	var c personalCommand
+	var args, result string
+	if !scan(s.readDB.QueryRow(`SELECT id,kind,device,session,args,CASE WHEN state IN ('queued','taken') AND expires_at<=? THEN 'expired' ELSE state END,result,error FROM personal_commands WHERE id=? AND account=?`, s.unix(), id, account),
+		&c.ID, &c.Kind, &c.Device, &c.Session, &args, &c.State, &result, &c.Error) {
 		notFound()
 	}
-	if c.Result != nil {
-		c.Result = cleanJSON(c.Result) // once: a result may have a megabyte
+	c.Args = json.RawMessage(args)
+	if result != "" {
+		c.Result = cleanJSON(json.RawMessage(result))
 	}
 	return c
 }

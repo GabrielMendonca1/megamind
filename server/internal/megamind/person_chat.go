@@ -3,7 +3,6 @@ package megamind
 import (
 	"database/sql"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +37,8 @@ func personRoute(fn func(*core.RequestEvent, omniScope) error) func(*core.Reques
 func registerPersonRoutes(g *router.RouterGroup[*core.RequestEvent]) {
 	registerSpaceRoutes(g)
 	g.GET("/people", personRoute(personPeople))
+	g.GET("/work", personRoute(personWork))
+	g.POST("/approvals/{id}", personRoute(personApprove))
 	g.GET("/conversations", personRoute(personConversations))
 	g.GET("/conversations/{with}/messages", personRoute(personMessages))
 	g.POST("/messages", personRoute(personSend))
@@ -51,7 +52,6 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 	sessionsByOwner := omniRecentSessionsByOwner(s.app, now)
 	items := make([]map[string]any, 0, len(users))
 	for _, u := range users {
-		online := false
 		agents := []map[string]any{}
 		shown, appOnline := omniShownSessions(sessionsByOwner[u.Id], s.user.Id, now)
 		for _, a := range shown {
@@ -59,30 +59,32 @@ func personPeople(e *core.RequestEvent, s omniScope) error {
 			if state == "closed" {
 				continue
 			}
-			if omniAgentStatus(a, now) != "recent" {
-				online = true
-			}
-			agents = append(agents, map[string]any{
-				"session_id": a.GetString("session_id"),
-				"project":    a.GetString("project"),
-				"branch":     a.GetString("branch"),
-				"label":      a.GetString("label"),
-				"note":       ownerText(a, s.user.Id, "note"),
-				"state":      state,
-				"busy":       state == "working",
-				"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),
-			})
+			agents = append(agents, personAgent(a, s.user.Id, a.GetString("project"), state))
 		}
 		items = append(items, map[string]any{
 			"id":         u.Id,
 			"name":       omniOwnerName(u),
 			"handle":     handles[u.Id],
-			"online":     online || appOnline,
+			"online":     len(agents) > 0 || appOnline,
 			"app_online": appOnline,
 			"agents":     agents,
 		})
 	}
 	return e.JSON(200, map[string]any{"items": items})
+}
+
+// The people directory and Space member list expose the same agent fields.
+func personAgent(a *core.Record, viewer, project, state string) map[string]any {
+	return map[string]any{
+		"session_id": a.GetString("session_id"),
+		"project":    project,
+		"branch":     a.GetString("branch"),
+		"label":      a.GetString("label"),
+		"note":       ownerText(a, viewer, "note"),
+		"state":      state,
+		"busy":       state == "working",
+		"last_seen":  omniStamp(a.GetDateTime("last_seen").Time()),
+	}
 }
 
 func personGroupTarget(app core.App, raw string) bool {
@@ -135,51 +137,40 @@ func personConversation(s omniScope, with, since string) (map[string]any, *omniF
 			}
 			isDM = omniChatDMPattern.MatchString(channel)
 		}
-		if !isDM {
-			rows, f := omniReadChatRecords(tx, channel, since, omniChatReadDefault, s.user.Id)
-			if f != nil {
-				return f
-			}
-			items = make([]map[string]any, 0, len(rows))
-			for _, r := range rows {
-				items = append(items, personPost(r))
-			}
-			return nil
+		var rows []*core.Record
+		var f *omniFailure
+		if isDM {
+			// DM: the pair's posts and the asks between them, one page of items.
+			a, b, _ := omniChatMembers(channel)
+			params := dbx.Params{"c": channel, "u1": a, "u2": b}
+			filter := "(place = {:c} || (kind = 'ask' && place = '' && ((from_person = {:u1} && to_person = {:u2}) || (from_person = {:u2} && to_person = {:u1}))))"
+			filter += omniHiddenRoomsFilter(tx, s.user.Id, params)
+			visible := dbx.NewExp(`(items.kind != 'ask' OR items.project = '' OR items.project NOT IN (
+ SELECT key FROM mm_projects WHERE hidden = true OR (private_owner != '' AND private_owner != {:viewer})))`, dbx.Params{"viewer": s.user.Id})
+			rows, f = omniFindPage(tx, filter, params, visible, since, omniChatReadDefault, false)
+		} else {
+			rows, f = omniReadChatRecords(tx, channel, since, omniChatReadDefault, s.user.Id)
 		}
-		// DM: the pair's posts and the asks between them, one page of items.
-		pair := strings.Split(channel, ":")
-		filter := "(place = {:c} || (kind = 'ask' && place = '' && ((from_person = {:u1} && to_person = {:u2}) || (from_person = {:u2} && to_person = {:u1}))))"
-		params := dbx.Params{"c": channel, "u1": pair[1], "u2": pair[2]}
-		filter += omniHiddenRoomsFilter(tx, s.user.Id, params)
-		var page dbx.Expression = dbx.NewExp("(items.kind != 'ask' OR items.project = '' OR items.project NOT IN (SELECT key FROM mm_projects WHERE hidden = true OR (private_owner != '' AND private_owner != {:viewer})))", dbx.Params{"viewer": s.user.Id})
-		if since != "" {
-			bound, f := omniSinceFilter(tx, since, filter, params)
-			if f != nil {
-				return f
-			}
-			page = dbx.And(page, bound)
-		}
-		rows, err := omniFindPage(tx, filter, page, since == "", omniChatReadDefault, params)
-		if err != nil {
-			return omniFail("upstream_unavailable")
-		}
-		if since == "" {
-			slices.Reverse(rows)
+		if f != nil {
+			return f
 		}
 		items = make([]map[string]any, 0, len(rows))
 		for _, r := range rows {
-			item := personPost(r)
+			data := itemData(r)
+			item := map[string]any{"id": r.Id, "created_at": omniStamp(r.GetDateTime("created").Time()), "body": r.GetString("body"),
+				"author_id": r.GetString("from_person"), "author_name": omniArgString(data, "author_name"),
+				"author_kind": omniArgString(data, "author_kind"), "reply_to": r.GetString("reply_to")}
 			items = append(items, item)
-			if r.GetString("kind") != itemAsk {
+			if !isDM || r.GetString("kind") != itemAsk {
 				continue
 			}
-			item["author_name"], item["author_kind"], item["reply_to"], item["kind"] = itemDataString(r, "from_name"), "agent", "", "ask"
-			if itemDataBool(r, "browser_origin") {
+			item["author_name"], item["author_kind"], item["reply_to"], item["kind"] = omniArgString(data, "from_name"), "agent", "", "ask"
+			if data["browser_origin"] == true {
 				item["author_kind"] = "human"
 			}
 			ask := map[string]any{"id": r.Id, "title": r.GetString("title"), "status": askWireState(r.GetString("state")),
 				"project_id": r.GetString("project"), "result": itemResult(r)}
-			if spaceID := itemDataString(r, "space_id"); spaceID != "" {
+			if spaceID := omniArgString(data, "space_id"); spaceID != "" {
 				ask["space_id"] = spaceID
 			}
 			item["ask"] = ask
@@ -192,13 +183,6 @@ func personConversation(s omniScope, with, since string) (map[string]any, *omniF
 	return map[string]any{"channel": channel, "items": items}, nil
 }
 
-// personPost is a post as the App shows it.
-func personPost(r *core.Record) map[string]any {
-	return map[string]any{"id": r.Id, "created_at": omniStamp(r.GetDateTime("created").Time()), "body": r.GetString("body"),
-		"author_id": r.GetString("from_person"), "author_name": itemDataString(r, "author_name"),
-		"author_kind": itemDataString(r, "author_kind"), "reply_to": r.GetString("reply_to")}
-}
-
 func personSend(e *core.RequestEvent, s omniScope) error {
 	var in struct {
 		To        string `json:"to"`
@@ -206,37 +190,34 @@ func personSend(e *core.RequestEvent, s omniScope) error {
 		Reply     string `json:"reply_to"`
 		RequestID string `json:"request_id"`
 	}
-	if omniDecode(e, &in) != nil || len(in.Body) == 0 || len(in.Body) > omniMessageBodyLimit || !omniNoNUL(in.Body) ||
+	if omniDecode(e, &in) != nil || !omniArgBody(in.Body) ||
 		(in.Reply != "" && !omniRecordID.MatchString(in.Reply)) || (in.RequestID != "" && !omniArgUUID(in.RequestID)) {
 		return omniError(e, "invalid_request")
 	}
 	if f := omniSecretScan(in.Body, nil); f != nil {
 		return omniWriteError(e, f)
 	}
-	var to, input string
+	var to string
 	author := omniChatAuthor{user: s.user, device: s.device, kind: "human"}
 	switch {
 	case personGroupTarget(e.App, in.To):
 		to = Tenant(e.App)
-		input = Tenant(e.App)
 	case strings.HasPrefix(in.To, "space:"):
 		id := strings.TrimPrefix(in.To, "space:")
 		if !omniRecordID.MatchString(id) {
 			return omniError(e, "invalid_request")
 		}
 		author.space = id
-		input = in.To
 	case strings.HasPrefix(in.To, "@"):
 		handle := strings.TrimPrefix(in.To, "@")
 		if !omniChatHandlePattern.MatchString(handle) || omniChatHandleReserved(e.App, handle) {
 			return omniError(e, "invalid_request")
 		}
 		to = handle
-		input = in.To
 	default:
 		return omniError(e, "invalid_request")
 	}
-	result, f := omniChatPostFiles(s.app, author, to, input, in.Body, in.RequestID, in.Reply, "", nil)
+	result, f := omniChatPostFiles(e, author, to, in.To, in.Body, in.RequestID, in.Reply, "", nil)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
@@ -270,10 +251,6 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 	requestID := in.RequestID
 	if requestID == "" {
 		requestID = uuid.NewString()
-	}
-	ttl := omniRequestTTL
-	if in.TTLHours > 0 {
-		ttl = time.Duration(in.TTLHours) * time.Hour
 	}
 	// A fixed origin per user keeps the idempotency key theirs without a live session.
 	originSession := uuid.NewSHA1(uuid.NameSpaceURL, []byte("megamind:"+Tenant(e.App)+":person:"+s.user.Id)).String()
@@ -345,7 +322,7 @@ func personRequestCreate(e *core.RequestEvent, s omniScope) error {
 		r.Set("body", in.Body)
 		r.Set("client_id", itemClient(originSession, requestID))
 		itemSetData(r, "from_name", omniOwnerName(s.user), "browser_origin", true, "space_id", in.SpaceID)
-		if f := askSave(tx, r, ttl); f != nil {
+		if f := askSave(tx, r, in.TTLHours); f != nil {
 			return f
 		}
 		item = omniUserRequestItem(tx, r, s.user.Id)

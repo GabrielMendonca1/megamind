@@ -18,7 +18,7 @@ func peer(r *http.Request) (string, bool) {
 		host = r.RemoteAddr
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		for _, s := range strings.Split(os.Getenv("MEGAMIND_TRUSTED_PROXY_CIDRS"), ",") {
+		for s := range strings.SplitSeq(os.Getenv("MEGAMIND_TRUSTED_PROXY_CIDRS"), ",") {
 			_, network, err := net.ParseCIDR(strings.TrimSpace(s))
 			if err == nil && network.Contains(ip) {
 				return host, true
@@ -32,8 +32,9 @@ func peer(r *http.Request) (string, bool) {
 func ClientIP(r *http.Request) string {
 	host, trusted := peer(r)
 	if trusted { // Nearest forwarded address only; proxies must overwrite or append this header.
-		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
-		if ip := net.ParseIP(strings.TrimSpace(parts[len(parts)-1])); ip != nil {
+		chain := r.Header.Get("X-Forwarded-For")
+		last := chain[strings.LastIndexByte(chain, ',')+1:]
+		if ip := net.ParseIP(strings.TrimSpace(last)); ip != nil {
 			return ip.String()
 		}
 	}

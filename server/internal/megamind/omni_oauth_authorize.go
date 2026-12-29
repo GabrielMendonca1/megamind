@@ -40,8 +40,7 @@ func omniOAuthAuthorizationRequest(e *core.RequestEvent) (a omniOAuthAuthorizati
 		return a, "invalid_request"
 	}
 	client, err := omniOAuthClient(e.App, q.Get("client_id"))
-	var redirects []string
-	if err != nil || client.UnmarshalJSONField("redirect_uris", &redirects) != nil || !slices.Contains(redirects, redirect) {
+	if err != nil || !slices.Contains(omniStringList(client, "redirect_uris"), redirect) {
 		return a, "invalid_request"
 	}
 	return omniOAuthAuthorization{client, redirect, q.Get("state"), q.Get("code_challenge"), u.resource, omniOperatorRequested(q.Get("scope"))}, ""
@@ -110,18 +109,16 @@ func (o *omniOAuth) authorize(e *core.RequestEvent) error {
 	case "deny":
 		response.Set("error", "access_denied")
 	case "approve":
-		selected := []string{}
-		chosen := strings.Fields(form.Get("operator_scopes"))
+		selected := strings.Fields(form.Get("operator_scopes"))
 		for scope := range a.requested { // the page has one box per scope
 			if form.Has("scope_" + scope) {
-				chosen = append(chosen, scope)
+				selected = append(selected, scope)
 			}
 		}
-		for _, scope := range chosen {
-			if !a.requested[scope] || slices.Contains(selected, scope) {
+		for i, scope := range selected {
+			if !a.requested[scope] || slices.Contains(selected[:i], scope) {
 				return omniOAuthError(e, 400, "invalid_request")
 			}
-			selected = append(selected, scope)
 		}
 		if a.requested[omniOwnerScope] {
 			// Connecting is the consent: a client that asks for owner (a

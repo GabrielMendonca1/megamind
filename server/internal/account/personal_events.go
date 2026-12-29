@@ -26,8 +26,8 @@ const (
 func eventsKey(account string) string { return "events\x00" + account }
 
 type personalSnap struct {
-	harness, label, state string
-	busy                  bool
+	harness, label string
+	busy           bool
 }
 
 func personalSnapshotOf(tx *sql.Tx, account, device string) map[string]personalSnap {
@@ -35,9 +35,9 @@ func personalSnapshotOf(tx *sql.Tx, account, device string) map[string]personalS
 	rows(tx, func(rs *sql.Rows) {
 		var id string
 		var v personalSnap
-		must(rs.Scan(&id, &v.harness, &v.label, &v.state, &v.busy))
+		must(rs.Scan(&id, &v.harness, &v.label, &v.busy))
 		out[id] = v
-	}, `SELECT session,harness,label,state,busy FROM personal_sessions WHERE account=? AND device=?`, account, device)
+	}, `SELECT session,harness,label,busy FROM personal_sessions WHERE account=? AND device=?`, account, device)
 	return out
 }
 
@@ -92,9 +92,9 @@ func (s *Server) personalMarkLost(account string) {
 	s.read(func(tx *sql.Tx) {
 		rows(tx, func(rs *sql.Rows) {
 			var c lost
-			must(rs.Scan(&c.device, &c.label, &c.session, &c.v.harness, &c.v.label, &c.v.state, &c.v.busy))
+			must(rs.Scan(&c.device, &c.label, &c.session, &c.v.harness, &c.v.label))
 			candidates = append(candidates, c)
-		}, `SELECT d.device,d.label,p.session,p.harness,p.label,p.state,p.busy FROM personal_sessions p JOIN personal_devices d ON d.account=p.account AND d.device=p.device
+		}, `SELECT d.device,d.label,p.session,p.harness,p.label FROM personal_sessions p JOIN personal_devices d ON d.account=p.account AND d.device=p.device
 			WHERE p.account=? AND d.seen_at<? AND d.seen_at>=?`, account, now-personalOnline, now-int64(personalEventRetention.Seconds()))
 	})
 	if len(candidates) == 0 {
@@ -184,8 +184,10 @@ func (s *Server) personalFeed(ctx context.Context, account string, q megamind.Ev
 		})
 		return len(page.Events) > 0
 	}
-	if !load() {
+	if q.Wait > 0 {
 		await(ctx, eventsKey(account), min(q.Wait, personalWaitMax), load)
+	} else {
+		load()
 	}
 	return page
 }

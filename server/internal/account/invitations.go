@@ -1,8 +1,6 @@
 package account
 
-import (
-	"database/sql"
-)
+import "database/sql"
 
 // Invitation cycle for people in the browser: the private list of pending
 // invitations for the verified email of the session, the state of a link
@@ -41,15 +39,13 @@ func (s *Server) pendingInvites(a account) []pendingInvite {
 	if a.ID == "" || a.Email == "" {
 		return out
 	}
-	seen := map[string]bool{}
 	rows(s.readDB, func(r *sql.Rows) {
 		var p pendingInvite
 		var expires int64
 		scan(r, &p.ID, &p.Slug, &p.Name, &p.Role, &expires)
-		if seen[p.Slug] {
+		if len(out) > 0 && out[len(out)-1].Slug == p.Slug { // sorted together, newest first
 			return
 		}
-		seen[p.Slug] = true
 		p.Expires = date(expires)
 		out = append(out, p)
 	}, `SELECT i.id,i.company,c.name,i.role,i.expires_at FROM invites i
@@ -125,11 +121,11 @@ func (s *Server) inviteHistory(slug, actor string) (out []inviteRow) {
 			case expires <= now:
 				item.State = "Expirado"
 				item.CanReissue = true
-			case item.Email == "":
-				item.State = "Aguardando aceite por link"
-				item.Pending, item.CanRevoke, item.CanReissue = true, true, true
 			default:
-				item.State = mailLabel(state, phase) + " Aguardando aceite."
+				item.State = "Aguardando aceite por link"
+				if item.Email != "" {
+					item.State = mailLabel(state, phase) + " Aguardando aceite."
+				}
 				item.Pending, item.CanRevoke, item.CanReissue = true, true, true
 			}
 			out = append(out, item)

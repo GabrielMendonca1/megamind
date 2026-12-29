@@ -1,7 +1,6 @@
 package megamind
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -58,21 +57,16 @@ func omniEnsureImplicit(s omniScope, id, label, client, folder string) (string, 
 	now := time.Now()
 	agent, err := sessionFind(s.app, id)
 	if err != nil {
-		if agent, err = newRecord(s.app, "mm_agents"); err != nil {
-			return "", omniFail("upstream_unavailable")
-		}
-		agent.Set("session_id", id)
-		agent.Set("registered_at", now)
-		agent.Set("status_since", now)
-	} else if agent.GetString("device") != s.device.Id || agent.GetString("owner") != s.user.Id {
+		agent = nil
+	} else if !s.ownsSession(agent) {
 		return "", omniFail("forbidden")
 	} else if !agent.GetBool("closed") && now.Sub(agent.GetDateTime("last_seen").Time()) < 30*time.Second {
 		return id, nil
 	}
-	agent.Set("device", s.device.Id)
-	agent.Set("owner", s.user.Id)
-	agent.Set("owner_name", omniOwnerName(s.user))
-	agent.Set("device_label", s.device.GetString("label"))
+	agent, f := s.presence(agent, id, now)
+	if f != nil {
+		return "", f
+	}
 	agent.Set("project", omniImplicitProject)
 	agent.Set("harness", omniImplicitHarness)
 	agent.Set("label", label)
@@ -82,7 +76,6 @@ func omniEnsureImplicit(s omniScope, id, label, client, folder string) (string, 
 	if folder != "" {
 		agent.Set("cwd", folder)
 	}
-	agent.Set("last_seen", now)
 	if err := s.app.Save(agent); err != nil {
 		return "", omniFail("upstream_unavailable")
 	}
@@ -96,7 +89,10 @@ func omniImplicit(r *core.Record) bool {
 
 // callID is the idempotency key of a call: the client's, or one made here.
 func (s omniScope) callID(tool string, a map[string]any) string {
-	return cmp.Or(s.requestID, s.derivedID(tool, a, time.Now()))
+	if s.requestID != "" {
+		return s.requestID
+	}
+	return s.derivedID(tool, a, time.Now())
 }
 
 // derivedID makes a retried call idempotent without a client key: the same
@@ -125,18 +121,18 @@ func omniNearest(value string, options []string, n int) []string {
 	list := []scored{}
 	for _, o := range options {
 		lo := strings.ToLower(strings.TrimLeft(o, "@#"))
-		d := omniEditDistance(v, lo)
-		if strings.HasPrefix(lo, v) || strings.Contains(lo, v) || strings.Contains(v, lo) {
-			d = 0
+		d := 0
+		if !strings.Contains(lo, v) && !strings.Contains(v, lo) {
+			d = omniEditDistance(v, lo)
 		}
 		if d <= max(2, len(v)/2) {
 			list = append(list, scored{o, d})
 		}
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].d < list[j].d })
-	out := []string{}
-	for i := 0; i < len(list) && i < n; i++ {
-		out = append(out, list[i].s)
+	out := make([]string, min(len(list), n))
+	for i := range out {
+		out[i] = list[i].s
 	}
 	return out
 }
@@ -147,8 +143,8 @@ func omniEditDistance(a, b string) int {
 	for j := range prev {
 		prev[j] = j
 	}
+	cur := make([]int, len(prev))
 	for i := 1; i <= len(ra); i++ {
-		cur := make([]int, len(rb)+1)
 		cur[0] = i
 		for j := 1; j <= len(rb); j++ {
 			cost := 1
@@ -157,7 +153,7 @@ func omniEditDistance(a, b string) int {
 			}
 			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
 		}
-		prev = cur
+		prev, cur = cur, prev
 	}
 	return prev[len(rb)]
 }
@@ -257,30 +253,19 @@ func (s omniScope) waitUntil(seconds int, check func() bool) bool {
 // fixed one-second tick. Under a steady stream of writes one waiter probes at
 // most once per omniWakeMinGap; wakes that arrive meanwhile are kept, not lost.
 func omniWaitWake(app core.App, wake <-chan struct{}, next, deadline time.Time, done <-chan struct{}, check func() bool) bool {
-	var lastWakeProbe time.Time
-	for {
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		timer := time.NewTimer(time.Until(minTime(next, deadline)))
+	var nextWake time.Time
+	for time.Now().Before(deadline) {
 		select {
 		case <-wake:
-			timer.Stop()
-			at := time.Now().Add(omniWakeDebounce)
-			if floor := lastWakeProbe.Add(omniWakeMinGap); floor.After(at) {
-				at = floor
-			}
-			hold := time.NewTimer(time.Until(minTime(at, deadline)))
+			pause := max(omniWakeDebounce, time.Until(nextWake))
 			select {
-			case <-hold.C:
+			case <-time.After(min(pause, time.Until(deadline))):
 			case <-done:
-				hold.Stop()
 				return false
 			}
-			lastWakeProbe = time.Now()
-		case <-timer.C:
+			nextWake = time.Now().Add(omniWakeMinGap)
+		case <-time.After(min(time.Until(next), time.Until(deadline))):
 		case <-done:
-			timer.Stop()
 			return false
 		}
 		wake = eventsChanged(app)
@@ -289,11 +274,5 @@ func omniWaitWake(app core.App, wake <-chan struct{}, next, deadline time.Time, 
 		}
 		next = time.Now().Add(omniIdlePollStep)
 	}
-}
-
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
+	return false
 }

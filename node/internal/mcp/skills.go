@@ -32,15 +32,13 @@ func (s *Server) skills(ctx context.Context, req request) Reply {
 		return rpcError(-32602, "Invalid params")
 	}
 	companies := s.companies()
-	var r Reply
 	if len(companies) == 0 && (req.Method == "skills/list" || req.Method == "resources/list") {
 		key := map[string]string{"skills/list": "skills", "resources/list": "resources"}[req.Method]
-		r = success(object{"resultType": "complete", "ttlMs": 0, "cacheScope": "private", key: []any{}})
-	} else {
-		var err error
-		if r, err = s.Skills(ctx, req.Method, p.URI, companies); err != nil {
-			return rpcError(-32603, "Skill catalog unavailable")
-		}
+		return success(object{"resultType": "complete", "ttlMs": 0, "cacheScope": "private", key: []any{}, "_meta": skillIdentity()})
+	}
+	r, err := s.Skills(ctx, req.Method, p.URI, companies)
+	if err != nil {
+		return rpcError(-32603, "Skill catalog unavailable")
 	}
 	if r.Error != nil {
 		return r

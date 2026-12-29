@@ -24,16 +24,16 @@ func Previous(exe string, windows bool) string {
 }
 
 // IsWindows selects the Windows file rules for this process.
-var IsWindows = runtime.GOOS == "windows"
+const IsWindows = runtime.GOOS == "windows"
 
-func asideName(dir string, windows bool) string {
+func randomSuffix() string {
 	var b [6]byte
-	_, _ = rand.Read(b[:])
-	name := ".mm-old-" + hex.EncodeToString(b[:])
-	if windows {
-		name += ".exe"
-	}
-	return filepath.Join(dir, name)
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func asideName(dir string) string {
+	return filepath.Join(dir, ".mm-old-"+randomSuffix()+".exe")
 }
 
 // Swap installs staged (a verified file in exe's directory) as exe and keeps
@@ -49,7 +49,7 @@ func Swap(exe, staged string, windows bool) (string, error) {
 	prev := Previous(exe, windows)
 	dir := filepath.Dir(exe)
 	if !windows {
-		tmp := filepath.Join(dir, ".mm-prev-"+strings.TrimPrefix(filepath.Base(asideName(dir, false)), ".mm-old-"))
+		tmp := filepath.Join(dir, ".mm-prev-"+randomSuffix())
 		if err := os.Link(exe, tmp); err != nil {
 			if err := copyFile(exe, tmp); err != nil {
 				return "", err
@@ -65,7 +65,7 @@ func Swap(exe, staged string, windows bool) (string, error) {
 		return prev, nil
 	}
 	if err := os.Remove(prev); err != nil && !errors.Is(err, os.ErrNotExist) {
-		if err := os.Rename(prev, asideName(dir, true)); err != nil {
+		if err := os.Rename(prev, asideName(dir)); err != nil {
 			return "", err
 		}
 	}
@@ -88,7 +88,7 @@ func Restore(exe, prev string, windows bool) error {
 		return err
 	}
 	if windows {
-		if err := os.Rename(exe, asideName(filepath.Dir(exe), true)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(exe, asideName(filepath.Dir(exe))); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -127,16 +127,14 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		os.Remove(dst)
-		return err
+	_, err = io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
 	}
-	if err := out.Close(); err != nil {
+	if err != nil {
 		os.Remove(dst)
-		return err
 	}
-	return nil
+	return err
 }
 
 // Marker is state/update.json: an installed update on probation, and the
@@ -216,8 +214,5 @@ func SafeToRestart(a Activity) (bool, string) {
 	if a.Login {
 		why = append(why, "sign-in in progress")
 	}
-	if len(why) > 0 {
-		return false, strings.Join(why, ", ")
-	}
-	return true, ""
+	return len(why) == 0, strings.Join(why, ", ")
 }

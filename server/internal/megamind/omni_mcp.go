@@ -20,9 +20,6 @@ func omniRPCError(id json.RawMessage, code int, message string) map[string]any {
 	return omniRPCErrorData(id, code, message, nil)
 }
 func omniRPCErrorData(id json.RawMessage, code int, message string, data any) map[string]any {
-	if len(id) == 0 {
-		id = json.RawMessage(`null`)
-	}
 	body := map[string]any{"code": code, "message": message}
 	if data != nil {
 		body["data"] = data
@@ -48,13 +45,10 @@ func omniMCPGet(e *core.RequestEvent) error {
 	return e.NoContent(http.StatusMethodNotAllowed)
 }
 
-// omniMCPMeta is the request _meta of the 2026-07-28 stateless protocol plus
-// the Megamind opt-ins.
-type omniMCPMeta map[string]any
-
-func (m omniMCPMeta) protocol() string {
-	v, _ := m["io.modelcontextprotocol/protocolVersion"].(string)
-	return v
+type omniCallParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+	Meta      map[string]any `json:"_meta"`
 }
 
 func omniServerInfo(app core.App) map[string]any {
@@ -101,37 +95,18 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	if decoder.Decode(&rpc) != nil || rpc.JSONRPC != "2.0" || rpc.Method == "" {
 		return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
 	}
-	if len(rpc.ID) > 0 {
-		var id any
-		if json.Unmarshal(rpc.ID, &id) != nil {
-			return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
-		}
-		switch id.(type) {
-		case string, float64:
-		default:
-			return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
-		}
-	}
 	// A notification (no id) has nothing to answer, whatever the method is.
 	if len(rpc.ID) == 0 {
 		return e.NoContent(http.StatusAccepted)
 	}
-	var common struct {
-		Meta            omniMCPMeta `json:"_meta"`
-		ProtocolVersion string      `json:"protocolVersion"`
+	var id any
+	if json.Unmarshal(rpc.ID, &id) != nil {
+		return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
 	}
-	if len(rpc.Params) > 0 {
-		_ = json.Unmarshal(rpc.Params, &common)
-	}
-	protocol := header
-	if v := common.Meta.protocol(); v != "" {
-		if !slices.Contains(omniProtocolVersions, v) {
-			return e.JSON(http.StatusOK, omniRPCErrorData(rpc.ID, -32022, "Unsupported protocol version", map[string]any{"supported": omniProtocolVersions, "requested": v}))
-		}
-		protocol = v
-	}
-	if protocol == "" {
-		protocol = omniProtocolLegacy
+	switch id.(type) {
+	case string, float64:
+	default:
+		return e.JSON(http.StatusOK, omniRPCError(nil, -32600, "Invalid Request"))
 	}
 	guard := e.Request.Header.Get(omniGuardHeader) == "v7" && device.GetString("source") != "oauth" && user.GetString("role") != "readonly"
 	// mm (and other runtimes) ask for the full payload: they format answers
@@ -148,7 +123,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 		// A held call replaces the server's fixed write deadline for its wait.
 		_ = http.NewResponseController(e.Response).SetWriteDeadline(time.Now().Add(d))
 	}
-	reply, f := omniMCPAnswer(s, rpc, protocol, common.ProtocolVersion, hold)
+	reply, f := omniMCPAnswer(s, rpc, header, hold)
 	if f != nil {
 		return omniWriteError(e, f)
 	}
@@ -158,22 +133,44 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 // omniMCPAnswer runs one request of an authenticated caller, who came over
 // HTTP or through the server's own connector (connection.go). A failure is
 // one of the caller, not of the call.
-func omniMCPAnswer(s omniScope, rpc omniRPC, protocol, requested string, hold func(time.Duration)) (map[string]any, *omniFailure) {
+func omniMCPAnswer(s omniScope, rpc omniRPC, protocol string, hold func(time.Duration)) (map[string]any, *omniFailure) {
 	app := s.app
+	// Only tools/call has a strict parameter schema. Decode it once, but
+	// keep protocol negotiation ahead of an invalid-params response.
+	var call omniCallParams
+	var callErr error
+	var common struct {
+		Meta            map[string]any `json:"_meta"`
+		ProtocolVersion string         `json:"protocolVersion"`
+	}
+	if rpc.Method == "tools/call" {
+		d := json.NewDecoder(bytes.NewReader(rpc.Params))
+		d.DisallowUnknownFields()
+		callErr = d.Decode(&call)
+		common.Meta = call.Meta
+	} else if len(rpc.Params) > 0 {
+		_ = json.Unmarshal(rpc.Params, &common)
+	}
+	if v := omniArgString(common.Meta, "io.modelcontextprotocol/protocolVersion"); v != "" {
+		if !slices.Contains(omniProtocolVersions, v) {
+			return omniRPCErrorData(rpc.ID, -32022, "Unsupported protocol version", map[string]any{"supported": omniProtocolVersions, "requested": v}), nil
+		}
+		protocol = v
+	}
 	// Results of the stateless revision carry resultType and the server identity.
 	finish := func(result map[string]any) map[string]any {
 		if protocol == omniProtocolStateless {
 			result["resultType"] = "complete"
 			result["_meta"] = map[string]any{"io.modelcontextprotocol/serverInfo": omniServerInfo(app)}
 		}
-		return result
+		return omniRPCResult(rpc.ID, result)
 	}
 	switch rpc.Method {
 	case "initialize":
 		// This gateway is stateless. It answers the requested revision when it
 		// serves it (the handshake is legacy-era; 2026-07-28 uses server/discover).
 		version := omniProtocolLegacy
-		if slices.Contains(omniProtocolVersions, requested) && requested != omniProtocolStateless {
+		if requested := common.ProtocolVersion; slices.Contains(omniProtocolVersions, requested) && requested != omniProtocolStateless {
 			version = requested
 		}
 		return omniRPCResult(rpc.ID, map[string]any{
@@ -196,22 +193,22 @@ func omniMCPAnswer(s omniScope, rpc omniRPC, protocol, requested string, hold fu
 		if err != nil {
 			return omniRPCError(rpc.ID, -32603, "Internal error"), nil
 		}
-		return omniRPCResult(rpc.ID, finish(result)), nil
+		return finish(result), nil
 	case "tools/list":
 		result := map[string]any{"tools": omniMCPList(s)}
 		if protocol == omniProtocolStateless {
 			result["ttlMs"], result["cacheScope"] = 300000, "private"
 		}
-		return omniRPCResult(rpc.ID, finish(result)), nil
+		return finish(result), nil
 	case "ping":
-		if protocol == omniProtocolStateless {
-			return omniRPCResult(rpc.ID, finish(map[string]any{})), nil
-		}
-		return omniRPCResult(rpc.ID, json.RawMessage(`{}`)), nil
+		return finish(map[string]any{}), nil
 	case "notifications/initialized":
 		return omniRPCError(rpc.ID, -32600, "Invalid Request"), nil // a notification carries no id
 	case "tools/call":
-		return omniMCPCall(s, rpc, finish, hold)
+		if callErr != nil {
+			return omniRPCError(rpc.ID, -32602, "Invalid params"), nil
+		}
+		return omniMCPCall(s, rpc, call, finish, hold)
 	}
 	return omniRPCError(rpc.ID, -32601, "Method not found"), nil
 }
@@ -225,24 +222,14 @@ const (
 
 // omniMCPCall runs one tools/call: a tool of the catalog, by its name or an
 // earlier one, or one of the runtimes (omniRuntimeArgs).
-func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[string]any, hold func(time.Duration)) (map[string]any, *omniFailure) {
+func omniMCPCall(s omniScope, rpc omniRPC, params omniCallParams, finish func(map[string]any) map[string]any, hold func(time.Duration)) (map[string]any, *omniFailure) {
 	app := s.app
-	var params struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
-		Meta      omniMCPMeta    `json:"_meta"`
-	}
-	paramsDecoder := json.NewDecoder(bytes.NewReader(rpc.Params))
-	paramsDecoder.DisallowUnknownFields()
-	if paramsDecoder.Decode(&params) != nil {
-		return omniRPCError(rpc.ID, -32602, "Invalid params"), nil
-	}
 	if params.Arguments == nil {
 		params.Arguments = map[string]any{} // MCP permits omitted arguments for no-argument tools.
 	}
 	name, args := params.Name, params.Arguments
-	session, _ := params.Meta[omniMCPSessionMeta].(string)
-	requestID, _ := params.Meta[omniMCPRequestMeta].(string)
+	session := omniArgString(params.Meta, omniMCPSessionMeta)
+	requestID := omniArgString(params.Meta, omniMCPRequestMeta)
 	var extras map[string]any
 	if alias, ok := omniMCPAliases[name]; ok {
 		omniMCPAliasHit(app, name)
@@ -250,7 +237,7 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 		requestID = cmp.Or(requestID, omniArgString(args, "request_id"))
 		var f *omniFailure
 		if extras, f = omniMCPExtras(name, args); f != nil {
-			return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
+			return finish(omniMCPFailureResult(f)), nil
 		}
 		name, args = alias(app, args)
 		// An old client parses the whole payload, as it always did.
@@ -289,7 +276,7 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 			return omniMCPFailure(rpc, omniFail("upstream_unavailable")), nil
 		}
 		if f != nil {
-			return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
+			return finish(omniMCPFailureResult(f)), nil
 		}
 		var text string
 		if s.full || runtime {
@@ -301,7 +288,7 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 		} else {
 			text = omniMCPFit(payload, limit)
 		}
-		return omniRPCResult(rpc.ID, finish(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}})), nil
+		return finish(map[string]any{"content": []map[string]string{{"type": "text", "text": text}}}), nil
 	}
 	if runtime {
 		// A runtime names the session in the arguments; two tools are of no session.
@@ -321,7 +308,7 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 	} else if f := omniMCPValidate(def, args); f != nil {
 		// Validation comes before any read or write of company data (the audit
 		// included: nothing was attempted).
-		return omniRPCResult(rpc.ID, finish(omniMCPFailureResult(f))), nil
+		return finish(omniMCPFailureResult(f)), nil
 	} else if f := omniMCPRefusal(s, def); f != nil {
 		return answer(nil, f)
 	} else if f := teamMayCall(app, session, name, args); f != nil {
@@ -332,8 +319,11 @@ func omniMCPCall(s omniScope, rpc omniRPC, finish func(map[string]any) map[strin
 	}
 	in := maps.Clone(args)
 	maps.Copy(in, extras)
-	if omniUUID.MatchString(requestID) && (name == "send_message" || name == "start_session" || name == "delegate_task") {
-		s.requestID = requestID
+	switch name {
+	case "send_message", "start_session", "delegate_task", "start_workers", "correct_workers":
+		if omniUUID.MatchString(requestID) {
+			s.requestID = requestID
+		}
 	}
 	s.session, s.task = session, params.Meta[omniMCPTaskMeta]
 	if tool.waits != "" {

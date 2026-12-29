@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -53,12 +54,8 @@ func registerOmniDesktopRoutes(se *core.ServeEvent) {
 }
 
 func omniDesktopRoot(app core.App) (*os.Root, error) {
-	dir := env(app, "DESKTOP_UPDATES_DIR")
-	if dir == "" {
-		dir = "/var/lib/omni/desktop-updates"
-	}
 	// Provisioned by the operator, not created by unauthenticated traffic.
-	return os.OpenRoot(dir)
+	return os.OpenRoot(cmp.Or(env(app, "DESKTOP_UPDATES_DIR"), "/var/lib/omni/desktop-updates"))
 }
 
 func omniDesktopDownload(e *core.RequestEvent) error {
@@ -97,12 +94,16 @@ func omniDesktopDownload(e *core.RequestEvent) error {
 	return nil
 }
 
+// Compare configured publisher and SSH sync tokens at a fixed length.
+func matchesServiceToken(e *core.RequestEvent, token string) bool {
+	provided, ok := strings.CutPrefix(e.Request.Header.Get("Authorization"), "Bearer ")
+	expected := sha256.Sum256([]byte(token))
+	candidate := sha256.Sum256([]byte(provided))
+	return subtle.ConstantTimeCompare(expected[:], candidate[:]) == 1 && ok && token != ""
+}
+
 func omniDesktopUpload(e *core.RequestEvent) error {
-	secret := env(e.App, "DESKTOP_PUBLISH_TOKEN")
-	// Hash both sides so the constant-time comparison always has equal lengths.
-	expected := sha256.Sum256([]byte(secret))
-	supplied := sha256.Sum256([]byte(strings.TrimPrefix(e.Request.Header.Get("Authorization"), "Bearer ")))
-	if secret == "" || !strings.HasPrefix(e.Request.Header.Get("Authorization"), "Bearer ") || subtle.ConstantTimeCompare(expected[:], supplied[:]) != 1 {
+	if !matchesServiceToken(e, env(e.App, "DESKTOP_PUBLISH_TOKEN")) {
 		return omniError(e, "unauthenticated")
 	}
 	channel, file := e.Request.PathValue("channel"), e.Request.PathValue("file")

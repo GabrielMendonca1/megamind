@@ -2,7 +2,11 @@ package remote
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+	"unicode/utf8"
 )
 
 // TeamRunReport is what mm saw of a run (server/internal/megamind/teams_run.go).
@@ -17,10 +21,44 @@ type TeamRunReport struct {
 	Branch  string  `json:"branch,omitempty"`
 	Changed bool    `json:"changed,omitempty"`
 	Memory  *string `json:"memory,omitempty"`
+	Seen    *int    `json:"seen,omitempty"` // workers only, including zero
 }
 
-func (h *Hub) TeamRun(ctx context.Context, c Company, bearer, id string, r TeamRunReport) error {
-	return do(ctx, h.HTTP, request{method: http.MethodPost, url: c.API() + "/teams/runs/" + id, bearer: bearer, json: r})
+type TeamRunUpdate struct {
+	News []WorkerNews `json:"news"`
+}
+
+type WorkerNews struct {
+	Seq  int    `json:"seq"`
+	Kind string `json:"kind"`
+	By   string `json:"by"`
+	Text string `json:"text"`
+}
+
+func (h *Hub) TeamRun(ctx context.Context, c Company, bearer, id string, r TeamRunReport) (TeamRunUpdate, error) {
+	req := request{method: http.MethodPost, url: c.API() + "/teams/runs/" + id, bearer: bearer, json: r}
+	var raw json.RawMessage
+	if r.State == "working" && r.Seen != nil {
+		req.out, req.allowNoContent = &raw, true
+	}
+	if err := do(ctx, h.HTTP, req); err != nil || raw == nil {
+		return TeamRunUpdate{}, err
+	}
+	// Check the bytes before Unmarshal can replace bad UTF-8. Never take part
+	// of a batch: its last number would hide anything we left out.
+	bad := errors.New("invalid worker news")
+	var out TeamRunUpdate
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &out) != nil || len(out.News) > 256 {
+		return TeamRunUpdate{}, bad
+	}
+	last := *r.Seen
+	for _, n := range out.News {
+		if n.Seq <= last || n.Text == "" || len(n.Text) > 32<<10 || strings.ContainsRune(n.Text+n.By, 0) || n.Kind != "correction" && n.Kind != "finding" {
+			return TeamRunUpdate{}, bad
+		}
+		last = n.Seq
+	}
+	return out, nil
 }
 
 // TeamApproval is an act a team asks a person for.
@@ -34,6 +72,7 @@ type TeamApproval struct {
 	Files   string `json:"files"`
 	Diff    string `json:"diff"`
 	Cut     bool   `json:"cut"`
+	Seen    *int   `json:"seen,omitempty"` // workers only: the last correction the session had read when it asked
 }
 
 func (h *Hub) TeamApproval(ctx context.Context, c Company, bearer, run string, a TeamApproval) (map[string]any, error) {

@@ -41,12 +41,25 @@ const omniPersonFirst = `a.inbox_pin DESC, CASE WHEN a.inbox_pin THEN a.inbox_pi
 // omniPersonMayTake: a session with input always qualifies; a session without
 // input yet qualifies only while none of the owner's other live sessions (in
 // scope) has input, and only while it is active.
-func omniPersonMayTake(owner string, scope ...string) string {
-	other := strings.NewReplacer("a.", "b.").Replace(omniPersonLive + " AND " + omniPersonHasInput)
-	if len(scope) > 0 && scope[0] != "" {
-		other += " AND " + scope[0]
-	}
+func omniPersonMayTake(owner, scope string) string {
+	other := strings.ReplaceAll(omniPersonLive+" AND "+omniPersonHasInput, "a.", "b.") + " AND " + scope
 	return "(" + omniPersonHasInput + " OR (a.last_seen >= {:person_active} AND NOT EXISTS (SELECT 1 FROM mm_agents b WHERE b.owner = " + owner + " AND " + other + ")))"
+}
+
+// Load the winning session directly, with the same ordering as itemWinnerSQL.
+func omniFirstPersonSession(app core.App, owner string, now time.Time, filter string, p dbx.Params) (*core.Record, error) {
+	p["owner"] = owner
+	omniPersonPresenceParams(app, p, now)
+	var a core.Record
+	err := app.RecordQuery("mm_agents").Where(dbx.NewExp(
+		"id = (SELECT a.id FROM mm_agents a WHERE a.owner = {:owner} AND "+omniPersonLive+" AND "+filter+" ORDER BY "+omniPersonFirst+")", p)).One(&a)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
 }
 
 func omniOwnerKnowsProjectSQL(row, owner string) string {
@@ -69,14 +82,11 @@ func omniSavePersonPresence(app core.App, agent *core.Record, now time.Time) err
 	if omniChatIsDesktop(agent) || agent.GetString("harness") == "mcp" {
 		return app.Save(agent)
 	}
-	online, err := omniPersonOnline(app, agent.GetString("owner"), now)
-	if err != nil {
-		return err
-	}
+	online := must(omniPersonOnline(app, agent.GetString("owner"), now))
 	if err := app.Save(agent); err != nil || online {
 		return err
 	}
-	_, err = app.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
+	_, err := app.DB().NewQuery(`UPDATE receipts SET session = {:session} WHERE person = {:owner} AND read_at = '' AND lease_until = ''
  AND item IN (SELECT m.id FROM items m WHERE m.to_session = '' AND m.to_device = '' AND m.to_person = {:owner} AND (m.place = '' OR m.place != {:channel})
   AND (m.kind = 'message' OR (m.kind = 'ask' AND m.state IN ('open','accepted'))) AND NOT (m.kind = 'message' AND m.place = '' AND (m.reply_to != '' OR m.thread != '')))`).
 		Bind(dbx.Params{"session": agent.GetString("session_id"), "owner": agent.GetString("owner"), "channel": Tenant(app)}).Execute()

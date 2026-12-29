@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // ErrUnsafe reports a path that exists but is not a plain directory or file.
@@ -66,10 +67,17 @@ func WriteFile(path string, data []byte) error {
 	return nil
 }
 
-// Remove deletes path; a missing file is not an error.
+// Remove deletes path; a missing file is not an error. Windows refuses while
+// somebody reads the file, which takes a moment: it is tried for a second.
 func Remove(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	for wait := 10 * time.Millisecond; ; wait *= 2 {
+		err := os.Remove(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err == nil || !inUse(err) || wait > 640*time.Millisecond {
+			return err
+		}
+		time.Sleep(wait)
 	}
-	return nil
 }

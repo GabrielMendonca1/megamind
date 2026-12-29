@@ -29,14 +29,15 @@ import (
 // A run is kept on disk until the server has its end. A restart of mm finds the
 // Agent alive in its host and goes on watching; it never starts a run again.
 
-// TeamsFeature tells the server that this computer runs teams.
+// Only a computer with a box offers either kind of run.
 const TeamsFeature = "teams_v1"
+const WorkersFeature = "workers_v1"
 
 // sessionFeatures are what this computer can do with an open command.
 func sessionFeatures() []string {
 	features := []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature}
 	if _, err := agentExtension("mm.ts"); err == nil && box.Supported() == nil {
-		features = append(features, TeamsFeature)
+		features = append(features, TeamsFeature, WorkersFeature)
 	}
 	return features
 }
@@ -68,16 +69,27 @@ type teamRunArgs struct {
 	Commit  string  `json:"commit"`
 	Budget  float64 `json:"budget_usd"`
 	Memory  string  `json:"memory"`
+	Worker  bool    `json:"worker,omitempty"`
+	Access  string  `json:"access,omitempty"`
+	Seq     int     `json:"seq,omitempty"`
 }
 
 var (
 	teamNameRule  = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
+	workerName    = regexp.MustCompile(`^w-[a-z0-9]{15}$`)
 	teamModelRule = regexp.MustCompile(`^[A-Za-z0-9][\w.-]{0,63}/[A-Za-z0-9][\w.:/-]{0,127}$`)
 	gitCommitRule = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
 func (a teamRunArgs) valid() bool {
-	return (a.Kind == "work" || a.Kind == "review") && teamNameRule.MatchString(a.Team) && hubItemID.MatchString(a.Task) && teamModelRule.MatchString(a.Model) &&
+	if a.Worker {
+		if !workerName.MatchString(a.Team) || a.Access != "read" && a.Access != "change" {
+			return false
+		}
+	} else if a.Access != "" {
+		return false
+	}
+	return a.Seq >= 0 && (a.Kind == "work" || a.Kind == "review") && teamNameRule.MatchString(a.Team) && hubItemID.MatchString(a.Task) && teamModelRule.MatchString(a.Model) &&
 		(a.Project == "" || remote.ProjectID.MatchString(a.Project)) && a.Prompt != "" && len(a.Prompt) <= 64000 && a.Budget >= 0 && len(a.Memory) <= teamMemoryMax &&
 		(a.Commit == "" || gitCommitRule.MatchString(a.Commit))
 }
@@ -102,6 +114,11 @@ type teamRun struct {
 	Session string    `json:"session,omitempty"`
 	Opened  bool      `json:"opened,omitempty"` // the session, once: a restart of mm does not undo it
 
+	// A steer may still be queued when the worker writes its report.
+	Delivered int                 `json:"delivered,omitempty"`
+	Read      int                 `json:"read,omitempty"`
+	Unread    []remote.WorkerNews `json:"unread,omitempty"`
+
 	// What the session said, last.
 	Outcome string    `json:"outcome,omitempty"` // ended, error, done or failed
 	Text    string    `json:"text,omitempty"`
@@ -117,13 +134,17 @@ type teamRun struct {
 	watch    *teamWatch
 }
 
-// teamWatch belongs to sweepTeams alone.
+// Only sweepTeams and a worker reporting its result measure the cost.
 type teamWatch struct {
-	cost  teamCost
+	costMu sync.Mutex
+	cost   teamCost
+
+	// The rest belongs to sweepTeams alone.
 	gone  time.Time
 	told  time.Time
 	tries int
 	retry time.Time
+	stuck bool // its session does not end, and the log has it
 }
 
 type teamStore struct {
@@ -132,6 +153,9 @@ type teamStore struct {
 	endpoint string
 	stops    int // of mm teams stop: a launch that began before one does not go on
 	sweeping sync.Mutex
+
+	workerDirs sync.Map // folders being prepared or pruned
+	fetches    sync.Map // folder -> func() shared by concurrent clones
 }
 
 // teamHost is the part of the headless launcher that finds a run by its command,
@@ -204,7 +228,7 @@ func (r *teamRun) own() string {
 		return filepath.Join(r.Dir, "own")
 	}
 	// One for each project: what a private one leaves here is not for the next.
-	return filepath.Join(filepath.Dir(filepath.Dir(r.Dir)), "own-"+teamDirKey(r.Project))
+	return filepath.Join(r.teamDir(), "own-"+teamDirKey(r.Project))
 }
 
 // teamDirKey tells names apart that a disk or a person may not: Web and web, or
@@ -214,13 +238,14 @@ func teamDirKey(names ...string) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:6])
 }
+func (r *teamRun) teamDir() string     { return filepath.Dir(filepath.Dir(r.Dir)) }
 func (r *teamRun) home() string        { return filepath.Join(r.own(), "home") }
 func (r *teamRun) tmp() string         { return filepath.Join(r.own(), "tmp") }
 func (r *teamRun) agentRoot() string   { return filepath.Join(r.Dir, "megamind") }
 func (r *teamRun) sessionsDir() string { return filepath.Join(r.Dir, "sessions") }
 func (r *teamRun) branch() string      { return "team/" + r.Team + "/" + r.Task }
 func (r *teamRun) sameTeam(o *teamRun) bool {
-	return r.Account == o.Account && r.Company == o.Company && r.Team == o.Team
+	return r.Account == o.Account && r.Company == o.Company && r.Team == o.Team && r.Worker == o.Worker
 }
 
 // loadTeamRuns runs once, before any session registers.
@@ -321,7 +346,17 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 	if err != nil || run.Device != r.device { // the command came to an earlier enrollment
 		return fail("company_unavailable")
 	}
-	run.Dir = filepath.Join(e.teamsDir(), r.slug+"-"+teamDirKey(r.account, run.Origin, person), args.Team, "runs", cmd.ID)
+	parent := filepath.Join(e.teamsDir(), r.slug+"-"+teamDirKey(r.account, run.Origin, person))
+	if run.Worker {
+		parent = filepath.Join(parent, ".workers") // never prune a regular team with a similar name
+		dir := filepath.Join(parent, run.Team)
+		if _, busy := e.teams.workerDirs.LoadOrStore(dir, true); busy {
+			return fail("already_started")
+		}
+		defer e.teams.workerDirs.Delete(dir)
+		run.Delivered, run.Read = args.Seq, args.Seq
+	}
+	run.Dir = filepath.Join(parent, args.Team, "runs", cmd.ID)
 	run.Prompt = "" // it is in the session's file
 	e.teams.mu.Lock()
 	if e.teams.runs[cmd.ID] != nil {
@@ -345,11 +380,14 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		}
 		e.giveUpTeamRun(o) // and sweepTeams says what it cost
 	}
+	if run.Worker {
+		e.pruneWorkers(parent)
+	}
 	if code := e.prepareTeamRun(ctx, run, args.Prompt); code != "" {
 		return fail(code)
 	}
 	prompt := args.Prompt
-	if run.Kind == "work" {
+	if run.Kind == "work" && !run.Worker {
 		prompt = "<memory>\n" + cmp.Or(strings.TrimSpace(run.Memory), "Empty: this is your first task.") + "\n</memory>\n\n" + prompt
 	}
 	launch, err := e.teamLaunch(run, prompt)
@@ -404,6 +442,10 @@ func (e *Engine) giveUpTeamRun(r *teamRun) {
 func (e *Engine) dropTeamRun(r *teamRun) {
 	e.teams.mu.Lock()
 	defer e.teams.mu.Unlock()
+	if r.Worker {
+		now := e.opt.Now()
+		_ = os.Chtimes(r.teamDir(), now, now)
+	}
 	delete(e.teams.runs, r.Command)
 	e.saveTeamRunsLocked()
 	_ = os.RemoveAll(r.agentRoot())
@@ -414,8 +456,8 @@ func (e *Engine) dropTeamRun(r *teamRun) {
 
 // TeamSession is who holds a team token.
 type TeamSession struct {
-	Run, Command, Company, Session, Kind, Team, Work string
-	Opened                                           bool
+	Run, Command, Company, Session, Kind, Team, Work, Access string
+	Opened, Worker                                           bool
 }
 
 // TeamByToken finds the live run of a token, for the local API.
@@ -428,7 +470,7 @@ func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
 	e.teams.mu.Lock()
 	for _, r := range e.teams.runs {
 		if sameSecret(r.Token, token) && r.Over == "" {
-			run, out = r, TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work, Opened: r.Opened}
+			run, out = r, TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work, Opened: r.Opened, Worker: r.Worker, Access: r.Access}
 		}
 	}
 	e.teams.mu.Unlock()
@@ -530,6 +572,10 @@ func (e *Engine) teamSaid(command, outcome, text string) {
 	if r == nil || r.Over != "" || r.Outcome == "done" || r.Outcome == "failed" {
 		return // the report is the last word
 	}
+	e.teamSaidLocked(r, outcome, text)
+}
+
+func (e *Engine) teamSaidLocked(r *teamRun, outcome, text string) {
 	r.Outcome, r.Text, r.SaidAt = outcome, resultText(text), e.opt.Now()
 	e.saveTeamRunsLocked()
 }
@@ -566,14 +612,29 @@ func (e *Engine) TeamReport(ctx context.Context, command, status, text string) e
 			}
 			at += i + len(part)
 		}
-		if status == "done" && r.Folder != "" {
+		if status == "done" && r.Folder != "" && r.Access != "read" {
 			if left, err := e.teamGit(ctx, r, "status", "--porcelain", "--untracked-files=normal"); err != nil || strings.TrimSpace(left) != "" {
 				return &TeamError{"uncommitted_changes", "Your copy has changes that are not committed, and only commits leave it. Commit them, or remove what is not part of the work:\n" + oneLine(left, 600)}
 			}
 		}
 	}
+	if r.Worker {
+		return e.workerReport(ctx, r, status, text)
+	}
 	e.teamSaid(command, status, text)
 	return nil
+}
+
+// teamHolds reports whether a session is the one of a team's run.
+func (e *Engine) teamHolds(session string) bool {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	for _, r := range e.teams.runs {
+		if r.Session == session {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) teamRunCopy(command string) *teamRun {

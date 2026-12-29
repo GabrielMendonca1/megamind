@@ -30,7 +30,7 @@ type Member struct {
 var ErrUserExists = errors.New("another user of this company has this e-mail")
 
 func memberFind(app core.App, field, value string) (*core.Record, error) {
-	return app.FindFirstRecordByFilter("mm_members", field+" = {:value}", dbx.Params{"value": value})
+	return app.FindFirstRecordByData("mm_members", field, value)
 }
 
 // memberCheck: only active members get in.
@@ -48,9 +48,7 @@ func memberCheck(app core.App, user string) *omniFailure {
 // membersActive are the users that memberCheck lets in, in one query: for lists.
 func membersActive(app core.App) (map[string]bool, error) {
 	ids := []string{}
-	if err := app.DB().NewQuery("SELECT user FROM mm_members WHERE state = 'active'").Column(&ids); err != nil {
-		return nil, err
-	}
+	check(app.DB().NewQuery("SELECT user FROM mm_members WHERE state = 'active'").Column(&ids))
 	active := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		active[id] = true
@@ -201,10 +199,10 @@ type Device struct {
 	Role string `json:"role"`
 }
 
-var credentialHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var sha256HexPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // CredentialHash checks the SHA-256 (lowercase hex) of a device credential.
-func CredentialHash(s string) bool { return credentialHash.MatchString(s) }
+func CredentialHash(s string) bool { return sha256HexPattern.MatchString(s) }
 
 const devicesPerHour = 10
 
@@ -220,7 +218,7 @@ func (c *Company) AddDevice(account, hash, label string) (Device, error) {
 		}
 		out.User, out.Role = member.GetString("user"), member.GetString("role")
 		p := dbx.Params{"hash": hash, "owner": out.User, "cutoff": omniDate(time.Now().Add(-time.Hour))}
-		first, err := tx.FindFirstRecordByFilter("mm_devices", "credential_hash = {:hash}", p)
+		first, err := tx.FindFirstRecordByData("mm_devices", "credential_hash", hash)
 		if err == nil && first.GetString("owner") == out.User && first.GetString("source") == "exchange" && omniDeviceStatus(first) == "active" {
 			out.ID = first.Id
 			return nil
@@ -228,29 +226,21 @@ func (c *Company) AddDevice(account, hash, label string) (Device, error) {
 		if !CredentialHash(hash) || !omniLabel(label) {
 			return omniFail("invalid_request")
 		}
-		var used, recent int
-		if err := tx.DB().NewQuery(`SELECT (SELECT count(*) FROM mm_devices WHERE credential_hash={:hash} OR previous_credential_hash={:hash})
-			+ (SELECT count(*) FROM mm_device_enrollments WHERE credential_hash={:hash}),
+		var used bool
+		var recent int
+		if err := tx.DB().NewQuery(`SELECT EXISTS(SELECT 1 FROM mm_devices WHERE credential_hash={:hash} OR previous_credential_hash={:hash})
+			OR EXISTS(SELECT 1 FROM mm_device_enrollments WHERE credential_hash={:hash}),
 			(SELECT count(*) FROM mm_devices WHERE owner={:owner} AND source='exchange' AND created_at>{:cutoff})`).Bind(p).Row(&used, &recent); err != nil {
 			return err
 		}
-		if used > 0 {
+		if used {
 			return omniFail("conflict")
 		}
 		if recent >= devicesPerHour {
 			return omniFail("rate_limited")
 		}
-		device, err := newRecord(tx, "mm_devices")
+		device, err := registerComputer(tx, out.User, label, hash, "exchange", time.Now())
 		if err != nil {
-			return err
-		}
-		device.Set("owner", out.User)
-		device.Set("label", label)
-		device.Set("credential_hash", hash)
-		device.Set("source", "exchange")
-		device.Set("created_at", time.Now())
-		device.Set("expires_at", time.Now().Add(365*24*time.Hour))
-		if err := tx.Save(device); err != nil {
 			return err
 		}
 		out.ID = device.Id
@@ -259,13 +249,71 @@ func (c *Company) AddDevice(account, hash, label string) (Device, error) {
 	return out, err
 }
 
+// Both browser enrollment and account exchange register a one-year computer.
+func registerComputer(tx core.App, owner, label, hash, source string, now time.Time) (*core.Record, error) {
+	device, err := newRecord(tx, "mm_devices")
+	if err != nil {
+		return nil, err
+	}
+	device.Set("owner", owner)
+	device.Set("label", label)
+	device.Set("credential_hash", hash)
+	device.Set("source", source)
+	device.Set("created_at", now)
+	device.Set("expires_at", now.Add(365*24*time.Hour))
+	return device, tx.Save(device)
+}
+
+// A tool runs in one transaction: what refuses it, or breaks, ends it whole.
+// must and check do that from any depth; deviceWork gives the refusal back. Only
+// what runs inside deviceWork may use them.
+type stop struct {
+	f     *omniFailure
+	cause error // what broke, for the log: the caller only hears upstream_unavailable
+}
+
+type failure interface {
+	comparable
+	error
+}
+
+func check[E failure](err E) {
+	var none E
+	if err == none {
+		return
+	}
+	if f, ok := any(err).(*omniFailure); ok {
+		panic(stop{f: f})
+	}
+	panic(stop{omniFail("upstream_unavailable"), err})
+}
+
+func must[T any, E failure](v T, err E) T {
+	check(err)
+	return v
+}
+
 // deviceWork runs work in the same writer as a removal, after checking the
 // member and the computer again: a removal followed at once by a rejoin must
 // not let an old credential finish.
 func deviceWork(s omniScope, work func(omniScope) (any, *omniFailure)) (any, *omniFailure) {
 	var result any
 	var refused *omniFailure
-	err := s.app.RunInTransaction(func(tx core.App) error {
+	err := s.app.RunInTransaction(func(tx core.App) (err error) {
+		defer func() {
+			switch p := recover().(type) {
+			case nil:
+			case stop:
+				if p.cause != nil {
+					tx.Logger().Warn("megamind tool failed", "error", p.cause)
+				}
+				if refused = p.f; !refused.commit {
+					err = refused
+				}
+			default:
+				panic(p)
+			}
+		}()
 		if f := checkDeviceWrite(tx, s.user, s.device); f != nil {
 			return f
 		}

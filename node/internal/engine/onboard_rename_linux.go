@@ -8,6 +8,7 @@ import (
 	"unsafe"
 )
 
+// lint:testonly the program renames through folders it holds open; tests stand in for it with paths
 func onboardRename(from, to string) error { return onboardRenameat(-100, from, -100, to) }
 
 func onboardRenameat(srcDir int, from string, dstDir int, to string) error {

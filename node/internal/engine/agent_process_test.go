@@ -7,6 +7,22 @@ import (
 	"time"
 )
 
+// A clock set while the Agent ran moves every birth ps tells, not whose child it is.
+func TestHostKnowsItsAgentAfterTheClockMoved(t *testing.T) {
+	root := agentIdentity{PID: 10, Birth: time.Unix(100, 0)}
+	moved := func(context.Context, int) (processInfo, error) {
+		return processInfo{parent: 1, birth: root.Birth.Add(11 * time.Second)}, nil
+	}
+	if !root.hosts(t.Context(), root, moved) {
+		t.Fatal("its own Agent is a stranger")
+	}
+	for _, want := range []agentIdentity{{11, root.Birth}, {10, root.Birth.Add(time.Minute)}, {10, time.Time{}}} {
+		if root.hosts(t.Context(), want, moved) {
+			t.Fatalf("%v is not its Agent", want)
+		}
+	}
+}
+
 func TestAgentOwnsReportedProcess(t *testing.T) {
 	start := time.Unix(100, 0)
 	root := agentIdentity{PID: 10, Birth: start}

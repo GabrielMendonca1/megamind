@@ -1,13 +1,10 @@
 package megamind
 
 import (
-	"time"
-
 	"bytes"
-	"crypto/sha256"
-	"crypto/subtle"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -42,9 +39,7 @@ func omniDeviceSSHKey(e *core.RequestEvent) error {
 	fingerprint := ""
 	conflict := false
 	err := e.App.RunInTransaction(func(tx core.App) error {
-		request := &core.RequestEvent{App: tx}
-		request.Request = e.Request
-		user, device, f := omniDeviceUser(request)
+		user, device, f := devicePrincipal(tx, omniCandidate(e), "")
 		if f != nil {
 			return f
 		}
@@ -140,10 +135,7 @@ func omniOwnersSSHKeys(e *core.RequestEvent) error {
 	if token == "" {
 		return omniError(e, "not_found")
 	}
-	header := e.Request.Header.Get("Authorization")
-	expected := sha256.Sum256([]byte(token))
-	candidate := sha256.Sum256([]byte(strings.TrimPrefix(header, "Bearer ")))
-	if subtle.ConstantTimeCompare(expected[:], candidate[:]) != 1 || !strings.HasPrefix(header, "Bearer ") {
+	if !matchesServiceToken(e, token) {
 		return omniError(e, "unauthenticated")
 	}
 	everyone := vmMembers(e.App)

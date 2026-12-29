@@ -69,16 +69,10 @@ func omniDecodeReceipt(s omniScope, session, cursor string) ([]omniReceiptEntry,
 	return entries, nil
 }
 
-// inboxRow is one candidate of a session's page.
-type inboxRow struct {
-	ID      string `db:"id"`
-	Person  string `db:"person"`
-	Created string `db:"created"`
-}
-
-// inboxFilter is the SQL of the items routed to agent among its person's
-// unread receipts (alias m = items, rc = receipts).
-func inboxFilter(s omniScope, agent *core.Record, now time.Time, p dbx.Params) (string, error) {
+// inboxCandidates selects the items routed to agent among its person's
+// unread receipts. Pages fetch the records here; wait probes need just one ID.
+func inboxCandidates(s omniScope, agent *core.Record, now time.Time, after string) (*dbx.SelectQuery, error) {
+	p := dbx.Params{}
 	session := agent.GetString("session_id")
 	p["owner"], p["session"], p["device"], p["now"], p["channel"] = agent.GetString("owner"), session, s.device.Id, omniDate(now), Tenant(s.app)
 	p["project"] = agent.GetString("project")
@@ -87,9 +81,9 @@ func inboxFilter(s omniScope, agent *core.Record, now time.Time, p dbx.Params) (
 	routes := []string{"m.to_session = {:session}", "(rc.person = m.from_person AND json_extract(m.data, '$.copy_session') = {:session})"}
 	if !agent.GetBool("hidden") && !omniChatIsDesktop(agent) {
 		// Device-addressed sends never land in a personal pane.
-		branch, err := omniDeviceIntakeBranch(s, agent, now, omniEligibleInboxSession(agent, now))
+		branch, err := omniDeviceIntakeBranch(s, agent, now)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		routes = append(routes, "(m.to_session = '' AND m.to_device = {:device} AND "+branch+")")
 	}
@@ -98,30 +92,20 @@ func inboxFilter(s omniScope, agent *core.Record, now time.Time, p dbx.Params) (
 	}
 	filter := `rc.person = {:owner} AND rc.read_at = '' AND (m.kind = 'message' OR (m.kind = 'ask' AND m.state IN ('open','accepted')))
  AND (m.expires_at > {:now} OR (m.to_session = '' AND m.to_device = '') OR json_extract(m.data, '$.update') IS NOT NULL)
- AND ` + omniIntakeMemberFilter("m.from_person") + `
+ AND (m.from_person = '' OR m.from_person IN (SELECT id FROM users WHERE role IN ('user','admin','readonly')))
  AND (m.place = '' OR m.place = {:channel} OR m.to_person = {:owner} OR m.from_person = {:owner})
  AND (` + strings.Join(routes, " OR ") + ")"
 	if !(agent.GetString("agent_protocol") == "v7" && omniAgentHarness(agent.GetString("harness"))) {
 		// A stamped instruction is only runnable on the v7 wire.
 		filter += " AND NOT (" + omniStampedPartsSQL("m.parts") + ")"
 	}
-	return filter, nil
-}
-
-// inboxCandidates lists the items routed to agent, oldest first.
-func inboxCandidates(s omniScope, agent *core.Record, now time.Time, limit int, after string) ([]inboxRow, error) {
-	p := dbx.Params{"limit": limit, "after": after}
-	filter, err := inboxFilter(s, agent, now, p)
-	if err != nil {
-		return nil, err
-	}
 	if after != "" {
 		filter += " AND m.created > {:after}"
+		p["after"] = after
 	}
-	var rows []inboxRow
-	err = s.app.DB().NewQuery(`SELECT m.id AS id, rc.person AS person, m.created AS created FROM receipts rc JOIN items m ON m.id = rc.item WHERE ` +
-		filter + ` ORDER BY m.created, m.id LIMIT {:limit}`).Bind(p).All(&rows)
-	return rows, err
+	return s.app.RecordQuery(omniItems).From("receipts rc").
+		InnerJoin("items m", dbx.NewExp("m.id = rc.item")).
+		Where(dbx.NewExp(filter, p)), nil
 }
 
 // inboxLease offers an item to a session: a new generation when the holder
@@ -141,23 +125,25 @@ func inboxLease(app core.App, item, person, session string, now time.Time) (int6
 // receipt entries.
 func inboxPage(s omniScope, agent *core.Record, limit int) ([]map[string]any, []omniReceiptEntry, error) {
 	now := time.Now()
-	rows, err := inboxCandidates(s, agent, now, limit, "")
+	query, err := inboxCandidates(s, agent, now, "")
 	if err != nil {
 		return nil, nil, err
 	}
+	var rows []*core.Record
+	if err := query.Select("m.*").OrderBy("m.created", "m.id").Limit(int64(limit)).All(&rows); err != nil {
+		return nil, nil, err
+	}
+	owner := agent.GetString("owner")
 	session := agent.GetString("session_id")
 	items := []map[string]any{}
 	receipt := []omniReceiptEntry{}
-	for _, row := range rows {
-		r, err := itemFind(s.app, row.ID)
-		if err != nil {
-			continue
-		}
-		item, kind := inboxRender(s.app, r, agent, row.Person)
+	handles := pageHandles(s.app)
+	for _, r := range rows {
+		item, kind := inboxRender(s.app, r, agent, handles)
 		if item == nil {
 			continue
 		}
-		generation, err := inboxLease(s.app, r.Id, row.Person, session, now)
+		generation, err := inboxLease(s.app, r.Id, owner, session, now)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -170,7 +156,10 @@ func inboxPage(s omniScope, agent *core.Record, limit int) ([]map[string]any, []
 		items = append(items, item)
 		receipt = append(receipt, omniReceiptEntry{ID: r.Id, Kind: kind, Status: "i:" + strconv.FormatInt(generation, 10) + ":1"})
 	}
-	controls, err := omniControlCommands(s, session, now, limit)
+	if len(items) == limit {
+		return items, receipt, nil
+	}
+	controls, err := omniControlCommands(s, session, now, limit-len(items))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -183,7 +172,7 @@ func inboxPage(s omniScope, agent *core.Record, limit int) ([]map[string]any, []
 			via = "device"
 		}
 		item := map[string]any{"kind": "control", "action": r.GetString("kind"), "id": r.Id, "command_id": r.Id, "from_via": via, "from_owner_id": r.GetString("actor")}
-		omniWithSelf(item, r.GetString("actor"), agent.GetString("owner"))
+		omniWithSelf(item, r.GetString("actor"), owner)
 		if item["action"] == "transcript" {
 			for k, v := range omniCommandJSON(r, "args") {
 				if k == "limit" || k == "since" {
@@ -193,9 +182,6 @@ func inboxPage(s omniScope, agent *core.Record, limit int) ([]map[string]any, []
 		}
 		items = append(items, item)
 		receipt = append(receipt, omniReceiptEntry{ID: r.Id, Kind: "control"})
-	}
-	if len(items) > limit {
-		items, receipt = items[:limit], receipt[:limit]
 	}
 	return items, receipt, nil
 }
@@ -220,7 +206,7 @@ func omniRenewPersonDeadline(app core.App, r *core.Record, now time.Time, item m
 }
 
 // inboxRender is an item as a session reads it, and its receipt kind.
-func inboxRender(app core.App, r *core.Record, agent *core.Record, person string) (map[string]any, string) {
+func inboxRender(app core.App, r, agent *core.Record, handle func(string) string) (map[string]any, string) {
 	session := agent.GetString("session_id")
 	owner := agent.GetString("owner")
 	kind, value := itemAddress(r)
@@ -230,50 +216,49 @@ func inboxRender(app core.App, r *core.Record, agent *core.Record, person string
 		routed = "elected"
 	}
 	var item map[string]any
+	data := itemData(r)
+	projected, projectionData := r, data
 	receiptKind := "message"
 	switch {
-	case itemDataString(r, "update") != "":
+	case omniArgString(data, "update") != "":
 		ask, err := itemFindKind(app, r.GetString("reply_to"), itemAsk)
 		if err != nil {
 			return nil, ""
 		}
-		item = inboxAnswer(app, ask, r, session, owner)
+		projected, projectionData = ask, itemData(ask)
+		item = inboxAnswer(app, ask, r, owner, projectionData)
 		receiptKind = "request_update"
 		kind, value, routed = "session", session, "direct"
 	case r.GetString("place") != "":
-		item = omniChatItem(app, r, session)
+		item = omniChatFields(r, data)
+		item["kind"] = "message"
 		item["reply_ref"], item["explicit"] = "chat:"+r.Id, true
 		receiptKind = "chat"
-	case r.GetString("kind") == itemAsk:
-		item = inboxAsk(app, r, session, owner)
-		receiptKind = "request"
 	default:
-		item = inboxMessage(app, r, session, owner)
+		from := r.GetString("from_session")
+		item = inboxDirect(app, r, owner, handle(from), data)
+		if r.GetString("kind") == itemAsk {
+			receiptKind = "request"
+		}
 	}
 	if kind == "" {
-		kind, value = "actor", person
+		kind, value = "actor", owner
 	}
 	item["to_kind"], item["project"], item["routed"] = kind, r.GetString("project"), routed
 	item["to"] = omniAddress(kind, value)
-	if steer := itemDataString(r, "steer_mode"); steer != "" {
+	if steer := omniArgString(data, "steer_mode"); steer != "" {
 		item["steer"] = map[string]any{"mode": steer}
 	}
-	{
-		// The typed projection a v7 runtime reads (parts, author, thread); an
-		// answer projects its ask.
-		projected := r
-		if receiptKind == "request_update" {
-			projected = itemAskOf(app, r)
-		}
-		message := itemProjection(projected)
-		item["message"], item["parts"] = message, message["parts"]
-		if repo := message["repo"]; repo != nil {
-			item["repo"] = repo
-		}
+	// The typed projection a v7 runtime reads; an answer projects its ask.
+	files, _ := item["attachments"].([]map[string]any)
+	message := itemProjection(projected, projectionData, files)
+	item["message"], item["parts"] = message, message["parts"]
+	if repo := message["repo"]; repo != nil {
+		item["repo"] = repo
 	}
-	if r.GetString("from_person") == owner && r.GetString("from_person") != "" && receiptKind != "request_update" {
+	if omniSameOwner(r.GetString("from_person"), owner) && receiptKind != "request_update" {
 		item["from_self"] = true
-		if (receiptKind == "message" || receiptKind == "chat") && kind == "actor" && !itemOwnerSpoke(r) {
+		if (receiptKind == "message" || receiptKind == "chat") && kind == "actor" && !itemOwnerSpoke(message) {
 			// The owner's own item from another session wakes only the thread's origin.
 			if origin := itemOrigin(app, r, owner); origin != session {
 				item["wake"] = false
@@ -286,9 +271,8 @@ func inboxRender(app core.App, r *core.Record, agent *core.Record, person string
 
 // itemOwnerSpoke: the owner's own words, typed in the App or sent through
 // their granted client, reach their sessions as their own input.
-func itemOwnerSpoke(r *core.Record) bool {
-	var parts []map[string]any
-	_ = r.UnmarshalJSONField("parts", &parts)
+func itemOwnerSpoke(message map[string]any) bool {
+	parts, _ := message["parts"].([]map[string]any)
 	for _, part := range parts {
 		switch part["provenance"] {
 		case "direct_human", "human_prompt", omniOwnerOAuthProvenance:
@@ -313,65 +297,63 @@ func itemAskOf(app core.App, answer *core.Record) *core.Record {
 	return ask
 }
 
-func inboxMessage(app core.App, r *core.Record, session, owner string) map[string]any {
-	from := r.GetString("from_session")
-	if itemDataString(r, "private_session") != "" {
-		from = ""
-	}
-	item := omniWithSender(map[string]any{"id": r.Id, "kind": "message",
-		"from": omniFrom(cmp.Or(itemDataString(r, "author_kind"), "agent"), omniHandleOfSession(app, r.GetString("from_session")), itemDataString(r, "from_label"), from, r.GetString("project")),
-		"to":   session, "body": r.GetString("body"), "created_at": omniStamp(r.GetDateTime("created").Time()), "reply_ref": "direct:" + r.Id},
+func inboxDirect(app core.App, r *core.Record, owner, handle string, data map[string]any) map[string]any {
+	from, label := r.GetString("from_session"), omniArgString(data, "from_label")
+	item := omniWithSender(map[string]any{"id": r.Id, "kind": r.GetString("kind"),
+		"body": r.GetString("body"), "created_at": omniStamp(r.GetDateTime("created").Time())},
 		r.GetString("from_person"), r.GetString("via"))
-	return omniDirectAttachmentItems(item, r)
-}
-
-func inboxAsk(app core.App, r *core.Record, session, owner string) map[string]any {
-	item := omniWithSender(map[string]any{"id": r.Id, "kind": "ask",
-		"from": omniFrom("agent", omniHandleOfSession(app, r.GetString("from_session")), itemDataString(r, "from_label"), omniVisibleRequestSession(app, r.GetString("from_session"), owner)),
-		"to":   session, "body": r.GetString("body"), "created_at": omniStamp(r.GetDateTime("created").Time()),
-		"ask":       map[string]any{"title": r.GetString("title"), "status": askWireState(r.GetString("state"))},
-		"reply_ref": "request:" + r.Id, "expires_at": omniStamp(r.GetDateTime("expires_at").Time())},
-		r.GetString("from_person"), r.GetString("via"))
-	if kindIsPerson(r) {
-		item["explicit"] = true
-	}
-	if by := omniVisibleRequestSession(app, itemDataString(r, "inbox_handled_by_session"), owner); by != "" {
-		item["handled_by_session"] = by
+	if r.GetString("kind") == itemAsk {
+		item["from"] = omniFrom("agent", handle, label, omniVisibleRequestSession(app, from, owner))
+		item["reply_ref"] = "request:" + r.Id
+		item["ask"] = map[string]any{"title": r.GetString("title"), "status": askWireState(r.GetString("state"))}
+		item["expires_at"] = omniStamp(r.GetDateTime("expires_at").Time())
+		if kindIsPerson(r) {
+			item["explicit"] = true
+		}
+		if by := omniVisibleRequestSession(app, omniArgString(data, "inbox_handled_by_session"), owner); by != "" {
+			item["handled_by_session"] = by
+		}
+	} else {
+		if omniArgString(data, "private_session") != "" {
+			from = ""
+		}
+		item["from"] = omniFrom(cmp.Or(omniArgString(data, "author_kind"), "agent"), handle, label, from, r.GetString("project"))
+		item["reply_ref"] = "direct:" + r.Id
 	}
 	return omniDirectAttachmentItems(item, r)
 }
 
 // inboxAnswer is the reply to an ask the session sent: labelled with whoever
 // answered, never with the asker.
-func inboxAnswer(app core.App, ask, answer *core.Record, session, owner string) map[string]any {
-	handler := omniVisibleRequestSession(app, ask.GetString("assignee"), owner)
-	from := omniFrom("agent", omniHandleOfSession(app, handler), "", handler)
+func inboxAnswer(app core.App, ask, answer *core.Record, owner string, data map[string]any) map[string]any {
 	updater := omniRequestUpdateOwner(ask)
-	var attested map[string]any
-	if updater == owner && updater != "" {
-		attested = omniOwnedSessionFrom(app, ask.GetString("assignee"), owner)
+	assignee := ask.GetString("assignee")
+	var from map[string]any
+	if omniSameOwner(updater, owner) {
+		from = omniOwnedSessionFrom(app, assignee, owner)
 	}
-	if attested != nil {
-		from = attested
-	} else if handler == "" && itemDataString(ask, "handled_by_name") != "" {
-		handle := ""
-		if user, err := app.FindRecordById("users", itemDataString(ask, "handled_by")); err == nil {
-			handle = omniChatHandleOf(app, user)
+	if from == nil {
+		handler := omniVisibleRequestSession(app, assignee, owner)
+		name := omniArgString(data, "handled_by_name")
+		if handler != "" || name == "" {
+			from = omniFrom("agent", omniHandleOfSession(app, handler), "", handler)
+		} else {
+			handle := omniOwnerHandle(app, omniArgString(data, "handled_by"))
+			// Only a confirmed device reply is an agent; anything else keeps the
+			// human attribution.
+			kind := "human"
+			if omniArgString(data, "reply_via") == "device" {
+				kind = "agent"
+			}
+			from = omniFrom(kind, handle, name, "")
 		}
-		// Only a confirmed device reply is an agent; anything else keeps the
-		// human attribution.
-		kind := "human"
-		if itemDataString(ask, "reply_via") == "device" {
-			kind = "agent"
-		}
-		from = omniFrom(kind, handle, itemDataString(ask, "handled_by_name"), "")
 	}
-	item := map[string]any{"id": ask.Id, "kind": "reply", "from": from, "to": session, "body": itemResult(ask),
+	item := map[string]any{"id": ask.Id, "kind": "reply", "from": from, "body": itemResult(ask),
 		"created_at": omniStamp(answer.GetDateTime("created").Time()),
 		"ask":        map[string]any{"title": ask.GetString("title"), "status": askWireState(ask.GetString("state"))},
 		"reply_ref":  "request:" + ask.Id, "expires_at": omniStamp(ask.GetDateTime("expires_at").Time())}
 	omniWithSelf(item, updater, owner)
-	omniWithSender(item, updater, itemDataString(ask, "reply_from_via"))
+	omniWithSender(item, updater, omniArgString(data, "reply_from_via"))
 	if sessionTaskEnd(item, answer); item["body"] == "" && item["note"] != nil {
 		item["body"] = item["note"] // an older mm shows only the body
 	}
@@ -384,10 +366,8 @@ func omniRequestUpdateOwner(r *core.Record) string {
 	if r.GetString("state") == stateExpired {
 		return ""
 	}
-	if owner := itemDataString(r, "reply_from_owner_id"); owner != "" {
-		return owner
-	}
-	return itemDataString(r, "handled_by")
+	data := itemData(r)
+	return cmp.Or(omniArgString(data, "reply_from_owner_id"), omniArgString(data, "handled_by"))
 }
 
 // omniReadPage leases the next page of a session's inbox to it. The entries
@@ -425,33 +405,31 @@ func omniAckReceipt(s omniScope, agent *core.Record, entries []omniReceiptEntry)
 	intake := []map[string]any{}
 	err := s.app.RunInTransaction(func(tx core.App) error {
 		now := time.Now()
+		scoped := s
+		scoped.app = tx
 		for _, entry := range entries {
+			id := entry.ID
+			var committed bool
 			if entry.Kind == "control" {
-				scoped := s
-				scoped.app = tx
-				ok, err := omniControlAck(scoped, entry.ID, session, now)
+				var err error
+				committed, err = omniControlAck(scoped, id, session, now)
 				if err != nil {
 					return err
 				}
-				if ok {
-					acknowledged = append(acknowledged, entry.ID)
-				} else {
-					unknown = append(unknown, entry.ID)
+			} else {
+				state, err := inboxCommit(tx, s.user.Id, session, entry, now)
+				if err != nil {
+					return err
 				}
-				continue
-			}
-			state, err := inboxCommit(tx, s.user.Id, session, entry, now)
-			if err != nil {
-				return err
-			}
-			id := entry.ID
-			if entry.Kind == "request_update" {
-				if r, err := itemFind(tx, entry.ID); err == nil {
-					id = r.GetString("reply_to")
+				committed = state == "committed"
+				if entry.Kind == "request_update" {
+					if r, err := itemFind(tx, id); err == nil {
+						id = r.GetString("reply_to")
+					}
 				}
+				intake = append(intake, map[string]any{"id": id, "kind": entry.Kind, "version": 1, "state": state})
 			}
-			intake = append(intake, map[string]any{"id": id, "kind": entry.Kind, "version": 1, "state": state})
-			if state == "committed" {
+			if committed {
 				acknowledged = append(acknowledged, id)
 			} else {
 				unknown = append(unknown, id)
@@ -508,8 +486,9 @@ func omniAcknowledge(s omniScope, agent *core.Record, cursor string) (map[string
 // after `after` (read_inbox wait_s).
 func omniInboxProbe(s omniScope, agent *core.Record, after string) func() bool {
 	return func() bool {
-		rows, err := inboxCandidates(s, agent, time.Now(), 1, after)
-		if err == nil && len(rows) > 0 {
+		q, err := inboxCandidates(s, agent, time.Now(), after)
+		var id string
+		if err == nil && q.Select("m.id").Limit(1).Row(&id) == nil {
 			return true
 		}
 		controls, err := omniControlCommands(s, agent.GetString("session_id"), time.Now(), 1)

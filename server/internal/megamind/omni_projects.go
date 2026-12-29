@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -22,11 +21,15 @@ const omniProjectsFileLimit = 2 << 20
 
 // A dedicated transport: no environment proxies and no redirect following, so
 // a raw GitHub token can never be replayed to another host.
-var omniProjectsHTTP = &http.Client{
-	Timeout:       20 * time.Second,
-	Transport:     &http.Transport{Proxy: nil, MaxIdleConns: 4, IdleConnTimeout: 90 * time.Second},
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+func projectsHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     &http.Transport{Proxy: nil, MaxIdleConns: 4, IdleConnTimeout: 90 * time.Second},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 }
+
+var omniProjectsHTTP = projectsHTTPClient(20 * time.Second)
 
 // Only the fields the server stores are decoded; the rest of projects.json
 // (root_default, pending_transfer, repos[].path) is partner-local data.
@@ -46,11 +49,8 @@ type omniProjectEntry struct {
 // repo_key: host/owner/name, lowercase, without scheme, credentials or .git.
 func omniNormalizeRepoKey(raw string) (string, bool) {
 	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", false
-	}
-	if i := strings.Index(s, "://"); i >= 0 {
-		s = s[i+3:]
+	if _, repo, ok := strings.Cut(s, "://"); ok {
+		s = repo
 	}
 	if at := strings.LastIndex(s, "@"); at >= 0 && !strings.Contains(s[:at], "/") {
 		s = s[at+1:] // git@github.com:owner/name or https://user@host/...
@@ -90,16 +90,9 @@ func omniProjectsSource(app core.App) (kind string, value string) {
 	return "", ""
 }
 
-// omniFetchFailure marks a transport/filesystem failure of the import. It is
-// answered with upstream_unavailable (503), while upstream_failure (502) is
-// reserved for a projects.json this server read and rejected. Its detail never
-// reaches the client: the wrapped error carries the configured path or URL.
-type omniFetchFailure struct{ err error }
-
-func (e *omniFetchFailure) Error() string {
-	return "projects.json source unavailable: " + e.err.Error()
-}
-func (e *omniFetchFailure) Unwrap() error { return e.err }
+// Transport and filesystem failures answer 503. Never return the wrapped
+// error to the client: it can contain the configured path or URL.
+var errProjectsSource = errors.New("projects.json source unavailable")
 
 func omniFetchProjects(app core.App, ctx context.Context) ([]byte, error) {
 	kind, value := omniProjectsSource(app)
@@ -162,15 +155,13 @@ func omniParseProjects(raw []byte) ([]omniProjectEntry, map[string][]string, err
 	}
 	repos := map[string][]string{}
 	owner := map[string]string{}
-	seen := map[string]struct{}{}
 	for _, p := range file.Projects {
 		if !omniID.MatchString(p.ID) {
 			return nil, nil, fmt.Errorf("invalid project id %q", p.ID)
 		}
-		if _, duplicated := seen[p.ID]; duplicated {
+		if _, duplicated := repos[p.ID]; duplicated {
 			return nil, nil, fmt.Errorf("duplicated project id %q", p.ID)
 		}
-		seen[p.ID] = struct{}{}
 		if !omniTitle(p.Title) {
 			return nil, nil, fmt.Errorf("invalid title for project %q", p.ID)
 		}
@@ -183,12 +174,13 @@ func omniParseProjects(raw []byte) ([]omniProjectEntry, map[string][]string, err
 			if !ok {
 				return nil, nil, fmt.Errorf("invalid repo url %q in project %q", r.URL, p.ID)
 			}
-			if other, taken := owner[key]; taken && other != p.ID {
-				return nil, nil, fmt.Errorf("repo %s belongs to projects %s and %s", key, other, p.ID)
-			}
-			owner[key] = p.ID
-			if !slices.Contains(keys, key) {
+			switch owner[key] {
+			case "":
+				owner[key] = p.ID
 				keys = append(keys, key)
+			case p.ID: // repeat within the same project
+			default:
+				return nil, nil, fmt.Errorf("repo %s belongs to projects %s and %s", key, owner[key], p.ID)
 			}
 		}
 		repos[p.ID] = keys
@@ -202,7 +194,7 @@ func omniParseProjects(raw []byte) ([]omniProjectEntry, map[string][]string, err
 func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.App) error) (int, error) {
 	raw, err := omniFetchProjects(app, ctx)
 	if err != nil {
-		return 0, &omniFetchFailure{err}
+		return 0, fmt.Errorf("%w: %w", errProjectsSource, err)
 	}
 	entries, repos, err := omniParseProjects(raw)
 	if err != nil {
@@ -231,8 +223,9 @@ func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.Ap
 			}
 			delete(byKey, entry.ID)
 			record.Set("title", strings.TrimSpace(entry.Title))
-			record.Set("status", omniProjectStatus(entry.Status))
-			record.Set("legacy_meta", map[string]string{"status": omniProjectStatus(entry.Status)})
+			status := omniProjectStatus(entry.Status)
+			record.Set("status", status)
+			record.Set("legacy_meta", map[string]string{"status": status})
 			record.Set("repos", repos[entry.ID])
 			record.Set("synced_at", now)
 			if err := tx.Save(record); err != nil {
@@ -265,7 +258,7 @@ func omniSyncProjects(ctx context.Context, app core.App, allowed func(tx core.Ap
 // what is only theirs.
 func projectsFollowCatalog(tx core.App) error {
 	var own int
-	if err := tx.DB().NewQuery(`SELECT count(*) FROM mm_projects WHERE source IN ('github','manual')`).Row(&own); err != nil {
+	if err := tx.DB().NewQuery(`SELECT EXISTS(SELECT 1 FROM mm_projects WHERE source IN ('github','manual'))`).Row(&own); err != nil {
 		return err
 	}
 	if _, err := activeProjectsApp(tx); own > 0 || err == nil {
@@ -295,13 +288,12 @@ func omniProjectsSyncRoute(e *core.RequestEvent) error {
 		}
 		return projectsFollowCatalog(tx)
 	})
-	var unreachable *omniFetchFailure
 	var failure *omniFailure
 	switch {
 	case errors.As(err, &failure):
-	case errors.As(err, &unreachable):
+	case errors.Is(err, errProjectsSource):
 		failure = omniFail("upstream_unavailable")
-		failure.Detail = "projects.json source unavailable" // never its address
+		failure.Detail = errProjectsSource.Error()
 	case err != nil:
 		failure = omniFail("upstream_failure")
 		failure.Detail = omniTruncateRunes(err.Error(), 300)

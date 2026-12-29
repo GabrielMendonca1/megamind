@@ -89,9 +89,12 @@ func schemaProblem(schema object, v any) string {
 		if p := outside(float64(utf8.RuneCountInString(s)), "minLength", "maxLength", "shorter than %v characters", "longer than %v characters"); p != "" {
 			return p
 		}
-	case "integer":
+	case "integer", "number":
 		f, ok := v.(float64)
-		if !ok || f != math.Trunc(f) {
+		if !ok && schema["type"] == "number" {
+			return "expected a number"
+		}
+		if !ok || schema["type"] == "integer" && f != math.Trunc(f) {
 			return "expected an integer"
 		}
 		if p := outside(f, "minimum", "maximum", "below %v", "above %v"); p != "" {
@@ -144,74 +147,55 @@ const outputCap = 16000
 // internalKeys are fields no model needs.
 var internalKeys = map[string]bool{"collectionId": true, "collectionName": true, "expand": true, "request_id": true, "notified_status": true, "notified_at": true, "previous_request_id": true}
 
-// strip drops nulls, empty strings, lists and objects and internal fields.
-func strip(v any) any {
+// strip drops internal fields, nulls and empty values. Keep the top-level
+// result and its explicitly empty lists: an empty "items" means none.
+func strip(v any, top bool) any {
 	switch t := v.(type) {
-	case map[string]any:
-		out := map[string]any{}
+	case object:
+		out := object{}
 		for k, value := range t {
 			if internalKeys[k] {
 				continue
 			}
-			if s := strip(value); !empty(s) {
-				out[k] = s
+			if item := strip(value, false); item != nil {
+				out[k] = item
+			} else if list, ok := value.([]any); top && ok && len(list) == 0 {
+				out[k] = []any{}
 			}
 		}
-		return out
+		if top || len(out) > 0 {
+			return out
+		}
 	case []any:
-		out := []any{}
+		out := make([]any, 0, len(t))
 		for _, value := range t {
-			if s := strip(value); !empty(s) {
-				out = append(out, s)
+			if item := strip(value, false); item != nil {
+				out = append(out, item)
 			}
 		}
-		return out
-	}
-	return v
-}
-
-// stripTop strips like strip but keeps empty lists at the top level: an
-// empty "items" says that nothing is there.
-func stripTop(payload any) any {
-	m, ok := payload.(map[string]any)
-	if !ok {
-		return strip(payload)
-	}
-	out := strip(m).(map[string]any)
-	for k, v := range m {
-		if l, ok := v.([]any); ok && len(l) == 0 && !internalKeys[k] {
-			out[k] = []any{}
+		if top || len(out) > 0 {
+			return out
+		}
+	default:
+		if top || v != "" {
+			return v
 		}
 	}
-	return out
-}
-
-func empty(v any) bool {
-	switch t := v.(type) {
-	case nil:
-		return true
-	case string:
-		return t == ""
-	case []any:
-		return len(t) == 0
-	case map[string]any:
-		return len(t) == 0
-	}
-	return false
+	return nil
 }
 
 // fit renders a payload for a model within limit characters: stripped, long
 // texts cut, then the longest list shortened with a note. Nothing is cut
 // without saying so.
 func fit(payload any, limit int) string {
-	v := stripTop(payload)
-	b, _ := json.Marshal(v)
+	v := strip(payload, true)
+	b := raw(v)
 	if len(b) <= limit {
 		return string(b)
 	}
 	for _, keep := range []int{2000, 500} {
 		v = cutStrings(v, keep)
-		if b, _ = json.Marshal(v); len(b) <= limit {
+		if b = raw(v); len(b) <= limit {
 			return string(b)
 		}
 	}
@@ -226,9 +210,10 @@ func fit(payload any, limit int) string {
 			if totals[key] == 0 {
 				totals[key] = len(list)
 			}
-			m[key] = list[:max(1, len(list)*3/4)]
-			m["truncated"] = fmt.Sprintf("showing %d of %d %s; narrow the request or page with its cursor", len(m[key].([]any)), totals[key], key)
-			b, _ = json.Marshal(m)
+			keep := max(1, len(list)*3/4)
+			m[key] = list[:keep]
+			m["truncated"] = fmt.Sprintf("showing %d of %d %s; narrow the request or page with its cursor", keep, totals[key], key)
+			b = raw(m)
 		}
 	}
 	if len(b) <= limit {
@@ -262,8 +247,8 @@ func cutStrings(v any, keep int) any {
 			t[i] = cutStrings(value, keep)
 		}
 	case string:
-		if r := []rune(t); len(r) > keep {
-			return string(r[:keep]) + fmt.Sprintf("…[+%d characters]", len(r)-keep)
+		if n := utf8.RuneCountInString(t); n > keep {
+			return string([]rune(t)[:keep]) + fmt.Sprintf("…[+%d characters]", n-keep)
 		}
 	}
 	return v

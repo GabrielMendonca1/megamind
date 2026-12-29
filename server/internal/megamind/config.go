@@ -1,6 +1,7 @@
 package megamind
 
 import (
+	"cmp"
 	"os"
 	"strings"
 
@@ -36,8 +37,5 @@ func SSHHost(app core.App) string   { return strings.TrimSpace(env(app, "SSH_HOS
 func GitHubOrg(app core.App) string { return strings.TrimSpace(env(app, "GITHUB_ORG")) }
 
 func MCPServerName(app core.App) string {
-	if name := env(app, "MCP_SERVER_NAME"); name != "" {
-		return name
-	}
-	return Tenant(app) + "-megamind"
+	return cmp.Or(env(app, "MCP_SERVER_NAME"), Tenant(app)+"-megamind")
 }

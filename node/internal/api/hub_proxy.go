@@ -35,12 +35,13 @@ type proxyRoute struct {
 }
 
 func matchProxyRoute(r *http.Request) (proxyRoute, bool) {
-	raw := strings.Split(r.URL.EscapedPath(), "/")
-	if len(raw) < 4 || raw[0] != "" || raw[1] != "hub" {
+	// No route takes more than four segments after the company.
+	raw := strings.SplitN(r.URL.EscapedPath(), "/", 8)
+	if len(raw) < 4 || len(raw) > 7 || raw[0] != "" || raw[1] != "hub" {
 		return proxyRoute{}, false
 	}
-	parts := make([]string, len(raw)-2)
-	for i, part := range raw[2:] {
+	parts := raw[2:]
+	for i, part := range parts {
 		decoded, err := url.PathUnescape(part)
 		if err != nil || decoded == "" || decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\%") || strings.ContainsFunc(decoded, unicode.IsControl) {
 			return proxyRoute{}, false
@@ -49,38 +50,36 @@ func matchProxyRoute(r *http.Request) (proxyRoute, bool) {
 	}
 	out := proxyRoute{company: parts[0]}
 	segments := parts[1:]
-	switch {
-	case len(segments) == 1 && segments[0] == "mcp" && (r.Method == http.MethodPost || r.Method == http.MethodGet):
+	// No decoded segment contains a slash. Match the method and exact
+	// path together, and check the four variable paths segment by segment.
+	switch r.Method + " " + strings.Join(segments, "/") {
+	case "POST mcp", "GET mcp":
 		out.limit = proxyRPCBody
-	case len(segments) == 1 && segments[0] == "events" && r.Method == http.MethodGet:
+	case "GET events":
 		out.events = true
-	case len(segments) == 1 && (segments[0] == "send" || segments[0] == "chat") && r.Method == http.MethodPost:
+	case "POST send", "POST chat":
 		out.limit = proxyUploadBody
-	case len(segments) == 4 && r.Method == http.MethodGet && (segments[0] == "chat" || segments[0] == "messages" || segments[0] == "requests") && segments[2] == "attachments":
-		out.attachment = true
-	case len(segments) == 2 && segments[0] == "devices" && segments[1] == "ssh-key" && r.Method == http.MethodPut:
+	case "PUT devices/ssh-key", "POST devices/ssh-cert", "PUT board/offers", "POST telemetry":
 		out.limit = proxySmallBody
-	case len(segments) == 2 && segments[0] == "devices" && (segments[1] == "ssh-profile" || segments[1] == "ssh-ca") && r.Method == http.MethodGet:
-	case len(segments) == 2 && segments[0] == "devices" && segments[1] == "ssh-cert" && r.Method == http.MethodPost:
-		out.limit = proxySmallBody
-	case len(segments) == 1 && segments[0] == "ops" && r.Method == http.MethodGet:
-	case (len(segments) == 1 || len(segments) == 2) && segments[0] == "board" && r.Method == http.MethodGet:
-	case len(segments) == 2 && segments[0] == "board" && segments[1] == "offers" && r.Method == http.MethodPut:
-		out.limit = proxySmallBody
-	case len(segments) == 2 && segments[0] == "me" && r.Method == http.MethodGet &&
-		(segments[1] == "requests" || segments[1] == "mentions" || segments[1] == "operator-grants" || segments[1] == "operator-audit"):
-	case len(segments) == 4 && segments[0] == "me" && segments[1] == "requests" && segments[3] == "reply" && r.Method == http.MethodPost:
-		out.limit = proxySmallBody
-	case len(segments) == 3 && segments[0] == "me" && segments[1] == "operator-grants" && r.Method == http.MethodDelete:
-	case len(segments) == 1 && segments[0] == "telemetry" && r.Method == http.MethodPost:
-		out.limit = proxySmallBody
-	case len(segments) == 2 && segments[0] == "chat" && segments[1] == "channels" && r.Method == http.MethodGet:
+	case "GET devices/ssh-profile", "GET devices/ssh-ca", "GET ops", "GET board", "GET chat/channels",
+		"GET me/requests", "GET me/mentions", "GET me/operator-grants", "GET me/operator-audit":
 	default:
-		return proxyRoute{}, false
+		switch {
+		case r.Method == "GET" && len(segments) == 4 && segments[2] == "attachments" &&
+			(segments[0] == "chat" || segments[0] == "messages" || segments[0] == "requests"):
+			out.attachment = true
+		case r.Method == "GET" && len(segments) == 2 && segments[0] == "board":
+		case r.Method == "POST" && len(segments) == 4 && segments[0] == "me" && segments[1] == "requests" && segments[3] == "reply":
+			out.limit = proxySmallBody
+		case r.Method == "DELETE" && len(segments) == 3 && segments[0] == "me" && segments[1] == "operator-grants":
+		default:
+			return proxyRoute{}, false
+		}
 	}
-	for _, part := range segments {
-		out.path += "/" + url.PathEscape(part)
+	for i, part := range segments {
+		segments[i] = url.PathEscape(part)
 	}
+	out.path = "/" + strings.Join(segments, "/")
 	return out, true
 }
 
@@ -92,8 +91,8 @@ func proxyFail(w http.ResponseWriter, status int, code string) {
 }
 
 func (s *Server) hubProxy(w http.ResponseWriter, r *http.Request) {
-	account := r.Header.Get("Megamind-Account")
-	if strings.TrimSpace(account) == "" {
+	owner := account(r)
+	if strings.TrimSpace(owner) == "" {
 		proxyFail(w, 400, "account_required")
 		return
 	}
@@ -102,7 +101,7 @@ func (s *Server) hubProxy(w http.ResponseWriter, r *http.Request) {
 		proxyFail(w, 404, "not_found")
 		return
 	}
-	lease, err := s.E.OpenHubProxy(r.Context(), account, route.company)
+	lease, err := s.E.OpenHubProxy(r.Context(), owner, route.company)
 	if errors.Is(err, engine.ErrHubProxyAccountChanged) {
 		proxyFail(w, 409, "account_changed")
 		return
@@ -159,11 +158,7 @@ func (s *Server) hubProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	req.Header["User-Agent"] = nil
-	for _, name := range proxyRequestHeaders {
-		if values := r.Header.Values(name); !nominated[strings.ToLower(name)] && len(values) > 0 {
-			req.Header[name] = values
-		}
-	}
+	copyAllowed(req.Header, r.Header, proxyRequestHeaders, nominated)
 	response, err := lease.Do(req)
 	if body != nil && body.tooLarge.Load() {
 		if response != nil {
@@ -262,10 +257,7 @@ func streamProxyReply(w http.ResponseWriter, response *http.Response, lease *eng
 		room := len(buf) - held
 		n, err := response.Body.Read(buf[held:])
 		total += int64(n)
-		if total > proxyAttachmentBody {
-			panic(http.ErrAbortHandler)
-		}
-		if err != nil && err != io.EOF {
+		if total > proxyAttachmentBody || (err != nil && err != io.EOF) {
 			panic(http.ErrAbortHandler)
 		}
 		data := buf[:held+n]
@@ -277,7 +269,7 @@ func streamProxyReply(w http.ResponseWriter, response *http.Response, lease *eng
 			send = len(data)
 		}
 		if send > 0 {
-			if _, werr := out.WriteNoFlush(data[:send]); werr != nil {
+			if out.write(data[:send]) != nil {
 				panic(http.ErrAbortHandler)
 			}
 			held = copy(buf, data[send:])
@@ -345,20 +337,11 @@ func (out *proxyStream) run(write func() error) error {
 	return err
 }
 func (out *proxyStream) Flush() error { return out.run(out.controller.Flush) }
-func (out *proxyStream) WriteNoFlush(p []byte) (n int, err error) {
-	err = out.run(func() error {
-		var e error
-		n, e = out.w.Write(p)
-		return e
+func (out *proxyStream) write(p []byte) error {
+	return out.run(func() error {
+		_, err := out.w.Write(p)
+		return err
 	})
-	return n, err
-}
-func (out *proxyStream) Write(p []byte) (int, error) {
-	n, err := out.WriteNoFlush(p)
-	if err == nil {
-		err = out.Flush()
-	}
-	return n, err
 }
 
 type proxyLimitedBody struct {
@@ -368,8 +351,7 @@ type proxyLimitedBody struct {
 
 func (b *proxyLimitedBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	var maxErr *http.MaxBytesError
-	if errors.As(err, &maxErr) {
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 		b.tooLarge.Store(true)
 	}
 	return n, err
@@ -385,14 +367,17 @@ func connectionHeaders(h http.Header) map[string]bool {
 	return out
 }
 
-func copyProxyHeaders(w http.ResponseWriter, response *http.Response) {
-	w.Header().Del("Megamind-Proxy")
-	nominated := connectionHeaders(response.Header)
-	for _, name := range proxyReplyHeaders {
-		if v := response.Header.Values(name); !nominated[strings.ToLower(name)] && len(v) > 0 {
-			w.Header()[name] = v
+func copyAllowed(dst, src http.Header, names []string, nominated map[string]bool) {
+	for _, name := range names {
+		if values := src.Values(name); !nominated[strings.ToLower(name)] && len(values) > 0 {
+			dst[name] = values
 		}
 	}
+}
+
+func copyProxyHeaders(w http.ResponseWriter, response *http.Response) {
+	w.Header().Del("Megamind-Proxy")
+	copyAllowed(w.Header(), response.Header, proxyReplyHeaders, connectionHeaders(response.Header))
 	// Prevent the server from adding a date or sniffing an absent Content-Type.
 	w.Header()["Date"] = nil
 	if w.Header().Get("Content-Type") == "" {
@@ -414,32 +399,25 @@ func streamProxyEvents(w http.ResponseWriter, src io.Reader, lease *engine.HubPr
 		if lease.ContainsBearer(data) {
 			return false
 		}
-		_, err := out.Write(data)
+		err := out.write(data)
+		if err == nil {
+			err = out.Flush()
+		}
 		return err == nil
 	}
 	buf := make([]byte, 4<<10)
 	for {
 		n, err := src.Read(buf)
 		for _, b := range buf[:n] {
-			if previousCR && b == '\n' {
-				previousCR = false
-				if len(event) == 0 {
-					if !flush([]byte{'\n'}) {
-						return
-					}
-					continue
-				}
-				if len(event) == proxyEventBody {
-					return
-				}
-				event = append(event, b)
-				continue
-			}
+			crlf := previousCR && b == '\n'
 			previousCR = b == '\r'
 			if len(event) == proxyEventBody {
 				return
 			}
 			event = append(event, b)
+			if crlf && len(event) > 1 {
+				continue // CR ended the line; keep LF in this frame
+			}
 			if b != '\n' && b != '\r' {
 				lineHasData = true
 				continue
