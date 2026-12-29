@@ -3,6 +3,7 @@ package channels
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,8 +43,10 @@ type chat struct {
 }
 
 type grant struct {
-	Project Project `json:"project"`
-	Chat    chat    `json:"chat"`
+	Project Project  `json:"project"`
+	Chat    chat     `json:"chat"`
+	Key     string   `json:"key,omitempty"`
+	Issued  []string `json:"issued,omitempty"`
 }
 
 const Usage = `mm channels
@@ -193,8 +196,13 @@ func (p Project) label() string {
 }
 
 func allow(dir string, all []grant, p Project, chosen chat, out io.Writer) error {
-	all = slices.DeleteFunc(all, func(g grant) bool { return g.Project == p && g.Chat.ID == chosen.ID })
-	if err := save(dir, append(all, grant{p, chosen})); err != nil {
+	i := slices.IndexFunc(all, func(g grant) bool { return g.Project == p && g.Chat.ID == chosen.ID })
+	if i < 0 {
+		all = append(all, grant{Project: p, Chat: chosen, Key: rand.Text()})
+	} else {
+		all[i].Chat = chosen // keep this grant's references on a repeated allow
+	}
+	if err := save(dir, all); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s may read %q (%s).\n", p.label(), chosen.Name, chosen.ID)
