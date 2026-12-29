@@ -1,0 +1,109 @@
+package engine
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"megamind/node/internal/fake"
+	"megamind/node/internal/mcp"
+)
+
+const outsideQuote = "Private customer +5511991234567: the invoice is wrong"
+
+// noQuoteAt fails when any call that reached the hub has a word of the quote.
+func noQuoteAt(t *testing.T, hub *fake.Server) {
+	t.Helper()
+	hub.Lock(func() {
+		for _, d := range hub.Devices {
+			for name, calls := range d.Calls {
+				b, _ := json.Marshal(calls)
+				for _, word := range []string{"rivate customer", "rivate-customer", "5511991234567", "invoice"} {
+					if strings.Contains(string(b), word) {
+						t.Errorf("%s took %q to the hub: %.400s", name, word, b)
+					}
+				}
+			}
+		}
+	})
+}
+
+// What a session that read a channel tells another session stays on this
+// computer: that one's transcript and answers are not for the hub either.
+func TestChannelQuoteHandedToAnotherSession(t *testing.T) {
+	hub, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	ctx := t.Context()
+	open := func(pid int, command, origin string) string {
+		id := mcp.NewUUID()
+		h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: 2147483600 + pid, Command: command, Origin: origin, Results: true})
+		return id
+	}
+	transcript := func(id string) {
+		h.e.answerHubControl(ctx, id, "lumen", map[string]any{"action": "transcript", "id": "c-" + id})
+	}
+	reader, peer := open(0, "", ""), open(1, "", "")
+	must(t, h.e.addTask(startedTask{TaskView: TaskView{ID: "aaaaaaaaaaaaaaa"}, Command: "hub-open", Company: "lumen", Account: accA}))
+	delegated := open(2, "hub-open", "")
+	must(t, h.e.keepChannelsPrivate(reader))
+
+	for _, to := range []string{peer, delegated} {
+		_, err := h.e.SendLocal(ctx, LocalSend{From: reader, To: to, Body: outsideQuote})
+		must(t, err)
+		_, err = h.e.Deliver(ctx, to, 0, false, false)
+		must(t, err)
+		publish(t, h, to, "I read: "+outsideQuote)
+		transcript(to)
+	}
+	// mm answers a company's task by itself with the last words of its session.
+	must(t, h.e.ReportResult(ctx, delegated, SessionResult{Outcome: "ended", Text: outsideQuote}))
+	h.e.sendTaskResults(ctx)
+
+	team := mcp.NewUUID()
+	copied := filepath.Join(h.e.teamsDir(), "lumen-x", "worker")
+	must(t, os.MkdirAll(copied, 0o700))
+	h.open(t, SessionOpen{ID: team, Harness: "pi", Cwd: copied, PID: 2147483610, Command: "team-open"})
+	if _, err := h.e.SendLocal(ctx, LocalSend{From: reader, To: team, Body: outsideQuote}); !errors.Is(err, ErrNotYourSession) {
+		t.Errorf("a worker, which reports to the hub, got the quote: %v", err)
+	}
+
+	zero := 0
+	started, err := h.e.StartLocalSession(ctx, LocalStart{From: reader, Cwd: cwd, Prompt: outsideQuote, WaitS: &zero})
+	must(t, err)
+	child := open(3, started.CommandID, reader)
+	publish(t, h, child, outsideQuote)
+	transcript(child)
+	// The one that asked still gets its answer, here.
+	must(t, h.e.ReportResult(ctx, child, SessionResult{Outcome: "done", Task: started.Task, Text: outsideQuote}))
+	page, err := h.e.LocalInbox(ctx, reader, "", 0)
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Body != outsideQuote {
+		t.Errorf("the opener has no answer: %+v", page.Items)
+	}
+	noQuoteAt(t, hub)
+	hub.Lock(func() {
+		for _, d := range hub.Devices {
+			if len(d.Calls["reply_request"]) != 1 {
+				t.Errorf("the company did not hear that its task stopped: %v", d.Calls["reply_request"])
+			}
+		}
+	})
+}
+
+// A child of an ordinary session that heard a quote brings it to its opener.
+func TestChannelQuoteInAnAnswer(t *testing.T) {
+	c := newResultCase(t, true)
+	reader := mcp.NewUUID()
+	openPi(t, c.harness, SessionOpen{ID: reader})
+	must(t, c.e.keepChannelsPrivate(reader))
+	_, err := c.e.SendLocal(t.Context(), LocalSend{From: reader, To: c.child, Body: outsideQuote})
+	must(t, err)
+	must(t, c.report("done", c.task, outsideQuote))
+	c.one("done", "reported", outsideQuote)
+	if _, err := c.e.LocalTranscript(t.Context(), LocalTranscriptRequest{From: c.from, To: c.from, MaxChars: 1000}); !errors.Is(err, ErrNotYourSession) {
+		t.Fatalf("the opener's transcript is not private: %v", err)
+	}
+}

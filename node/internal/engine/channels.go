@@ -157,8 +157,10 @@ func (e *Engine) privatePi(s *localSessionState) bool {
 // The store lock orders this with keepChannelsPrivate.
 func (e *Engine) restoreChannelPrivacy(s *localSessionState) error {
 	var err error
-	fork := s.in.Harness == "pi" && s.in.Command == "" && s.in.Origin != "" && e.hasChannelMarker(s.in.Origin)
-	if fork || e.hasChannelMarker(s.in.ID) || e.privatePi(s) {
+	// A fork, or a child that got its prompt from that session on this
+	// computer. What a hub's command brings, its server already has.
+	copied := (s.in.Command == "" || strings.HasPrefix(s.in.Command, localCommand)) && s.in.Origin != "" && e.hasChannelMarker(s.in.Origin)
+	if copied || e.hasChannelMarker(s.in.ID) || e.privatePi(s) {
 		err = e.makeChannelPrivateLocked(s)
 	} else {
 		err = e.checkPiHistoryLocked(s, []TranscriptTurn{{Text: s.label}})
@@ -223,7 +225,7 @@ func (e *Engine) makeChannelPrivateLocked(s *localSessionState) error {
 // snapshot, title or note can go out. Keep only private keyed fingerprints,
 // not an index of the words, and never depend on a match within one Pi.
 func (e *Engine) checkPiHistoryLocked(s *localSessionState, turns []TranscriptTurn) error {
-	if s.in.Harness != "pi" || s.in.Command != "" || len(turns) == 0 {
+	if s.in.Harness != "pi" || s.in.Command != "" && !s.channelPrivate || len(turns) == 0 {
 		return nil
 	}
 	key, err := os.ReadFile(e.channelMarker("history-key"))
