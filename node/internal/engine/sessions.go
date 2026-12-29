@@ -255,8 +255,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		birth = time.Time{}
 	}
 	account, company, project, snapshot := e.sessionRouting(in.Cwd)
-	private := e.readChannelsBefore(in.ID)
-	if in.Label == "" || private {
+	if in.Label == "" {
 		in.Label = defaultSessionLabel(in.Harness, project, in.Cwd)
 	}
 	credentials := make(map[string]sessionCredential, len(snapshot))
@@ -273,7 +272,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		in.Command, in.Origin = "", ""
 	}
 	now := e.opt.Now()
-	s := &localSessionState{channelPrivate: private, credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
+	s := &localSessionState{credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
 		label: in.Label, lastSeen: now, idleSince: now, space: e.sessionSpaceFor(in.Space, account, company)}
 	if in.Command != "" && !birth.IsZero() {
 		if owner, ok := e.opt.Launcher.(launchOwner); ok {
@@ -291,6 +290,10 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		return SessionOpened{}, ErrSessionCapacity
 	}
 	if err := e.loadLocalInbox(s, birthErr); err != nil {
+		e.sessions.mu.Unlock()
+		return SessionOpened{}, err
+	}
+	if err := e.restoreChannelPrivacy(s); err != nil {
 		e.sessions.mu.Unlock()
 		return SessionOpened{}, err
 	}
@@ -414,6 +417,12 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 		return ErrSessionNotFound
 	}
 	s.git = git
+	if h.Note != "" && !s.channelPrivate {
+		if err := e.checkPiHistoryLocked(s, []TranscriptTurn{{Text: h.Note}}); err != nil {
+			e.sessions.mu.Unlock()
+			return err
+		}
+	}
 	if s.channelPrivate {
 		h.Note = ""
 	}

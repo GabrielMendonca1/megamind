@@ -421,7 +421,11 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 	if e.sessions.all[id] != s {
 		return ErrSessionNotFound
 	}
-	s.transcript = cleanTurns(turns)
+	turns = cleanTurns(turns)
+	if err := e.checkPiHistoryLocked(s, turns); err != nil {
+		return err
+	}
+	s.transcript = turns
 	s.textSince = true
 	e.noteTranscriptLocked(s)
 	if s.settling {
@@ -524,5 +528,10 @@ func (e *Engine) CompleteLocalTranscript(id, text string) {
 		e.finishTranscriptLocked(req, transcriptResult{err: ErrTargetBusy})
 		return
 	}
-	e.finishTranscriptLocked(req, transcriptResult{text: clipChars(redact.Text(text), req.limit)})
+	text = redact.Text(text)
+	if err := e.checkPiHistoryLocked(req.target, []TranscriptTurn{{Text: text}}); err != nil {
+		e.finishTranscriptLocked(req, transcriptResult{err: err})
+		return
+	}
+	e.finishTranscriptLocked(req, transcriptResult{text: clipChars(text, req.limit)})
 }

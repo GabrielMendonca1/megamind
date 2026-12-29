@@ -2,10 +2,17 @@ package engine
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 
 	"megamind/node/internal/channels"
 	"megamind/node/internal/fsx"
@@ -115,15 +122,73 @@ func (e *Engine) MCPChannels(ctx context.Context, id string) *mcp.ChannelSession
 var errChannelsUnavailable = errors.New("cannot show channels in this session")
 
 // A client can include even a partial quote in a later answer, a note or
-// its next title. Never rely on finding the same words again. The empty
-// marker outlives reloads, restarts and revocation, as the conversation can.
+// its next title. The empty session marker outlives reloads, restarts
+// and revocation, as the conversation can.
 func (e *Engine) channelMarker(id string) string {
 	return filepath.Join(e.opt.Layout.State, "channel-sessions", id)
 }
 
-func (e *Engine) readChannelsBefore(id string) bool {
+func (e *Engine) hasChannelMarker(id string) bool {
 	_, err := os.Lstat(e.channelMarker(id))
 	return !errors.Is(err, os.ErrNotExist)
+}
+
+// Pi's /fork copies history into a new session in the same process. It
+// sends no parent id. Keep the process private too, even between a close
+// and the next open. A known new birth means the OS reused the PID.
+func (e *Engine) piMarker(pid int) string {
+	return e.channelMarker("pi-" + strconv.Itoa(pid))
+}
+
+func (e *Engine) privatePi(s *localSessionState) bool {
+	if s.in.Harness != "pi" {
+		return false
+	}
+	raw, err := os.ReadFile(e.piMarker(s.in.PID))
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	var previous time.Time
+	return err != nil || previous.UnmarshalText(raw) != nil || !processEnded(previous, s.knownBirth(), nil)
+}
+
+// Before the first hello, carry privacy in both directions: an old session
+// resumed in a new Pi, or a new id in a Pi that already read channels.
+// The store lock orders this with keepChannelsPrivate.
+func (e *Engine) restoreChannelPrivacy(s *localSessionState) error {
+	var err error
+	fork := s.in.Harness == "pi" && s.in.Command == "" && s.in.Origin != "" && e.hasChannelMarker(s.in.Origin)
+	if fork || e.hasChannelMarker(s.in.ID) || e.privatePi(s) {
+		err = e.makeChannelPrivateLocked(s)
+	} else {
+		err = e.checkPiHistoryLocked(s, []TranscriptTurn{{Text: s.label}})
+	}
+	if err != nil {
+		return errChannelsUnavailable
+	}
+	if s.channelPrivate {
+		s.label = defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd)
+		s.in.Label = s.label
+	}
+	return nil
+}
+
+func (e *Engine) markChannelSession(s *localSessionState) error {
+	file := e.channelMarker(s.in.ID)
+	if err := fsx.ProtectDir(filepath.Dir(file)); err != nil {
+		return err
+	}
+	if err := fsx.WriteFile(file, nil); err != nil {
+		return err
+	}
+	if s.in.Harness == "pi" {
+		raw, err := s.knownBirth().MarshalText()
+		if err != nil {
+			return err
+		}
+		return fsx.WriteFile(e.piMarker(s.in.PID), raw)
+	}
+	return nil
 }
 
 // Do not give out even a chat name until its session is private.
@@ -134,24 +199,65 @@ func (e *Engine) keepChannelsPrivate(id string) error {
 	if s == nil {
 		return ErrSessionNotFound
 	}
-	file := e.channelMarker(id)
+	return e.makeChannelPrivateLocked(s)
+}
+
+func (e *Engine) makeChannelPrivateLocked(s *localSessionState) error {
 	if s.channelPrivate {
-		// An unreadable marker also suppresses exports, but it is not
-		// proof that a new read will stay private across restarts.
-		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() {
-			return nil
-		}
+		return nil
 	}
-	if err := fsx.ProtectDir(filepath.Dir(file)); err != nil {
-		return err
-	}
-	if err := fsx.WriteFile(file, nil); err != nil {
+	if err := e.markChannelSession(s); err != nil {
 		return err
 	}
 	s.channelPrivate, s.note = true, ""
 	for _, req := range e.sessions.transcripts {
 		if req.target == s {
 			e.finishTranscriptLocked(req, transcriptResult{err: ErrNotYourSession})
+		}
+	}
+	return nil
+}
+
+// A saved fork may first register in another process, without its parent
+// ever having registered the new id. Recognize copied answers before any
+// snapshot, title or note can go out. Keep only private keyed fingerprints,
+// not an index of the words, and never depend on a match within one Pi.
+func (e *Engine) checkPiHistoryLocked(s *localSessionState, turns []TranscriptTurn) error {
+	if s.in.Harness != "pi" || s.in.Command != "" || len(turns) == 0 {
+		return nil
+	}
+	key, err := os.ReadFile(e.channelMarker("history-key"))
+	if errors.Is(err, os.ErrNotExist) {
+		if !s.channelPrivate {
+			return nil
+		}
+		key = []byte(rand.Text())
+		err = fsx.WriteFile(e.channelMarker("history-key"), key)
+	}
+	if err != nil || len(key) == 0 {
+		return errChannelsUnavailable
+	}
+	for _, t := range turns {
+		text := strings.TrimSpace(t.Text)
+		if text == "" {
+			continue
+		}
+		mac := hmac.New(sha256.New, key)
+		// For common prompts and short replies like "Yes", also
+		// require the original timestamp that Pi copies on a fork.
+		if t.Role == "user" || len(text) < 16 {
+			mac.Write([]byte(t.At.UTC().Format(time.RFC3339Nano) + "\x00"))
+		}
+		mac.Write([]byte(text))
+		id := "answer-" + hex.EncodeToString(mac.Sum(nil)[:16])
+		if e.hasChannelMarker(id) {
+			if err := e.makeChannelPrivateLocked(s); err != nil {
+				return errChannelsUnavailable
+			}
+		} else if s.channelPrivate {
+			if err := fsx.WriteFile(e.channelMarker(id), nil); err != nil {
+				return errChannelsUnavailable
+			}
 		}
 	}
 	return nil

@@ -75,15 +75,25 @@ mm channels disconnect CHANNEL           also deletes the login and the local co
 
 ## 4. Hostile review — 2026-12-29
 
-Four failures reproduced and fixed with fake accounts, a local hub and temporary homes:
+A2 reproduced and fixed these failures with fake accounts, a local hub and temporary
+homes. A2 also wrote the channel code. These are regression checks, not an independent
+review of that code.
 
 - **Ask for the transcript after a read.** `command_result` carried a quoted WhatsApp
   number and message. Before returning even a chat name, mm now records an empty private
   marker for the session or refuses the read. It withholds transcripts and heartbeat
-  notes, cancels pending transcript requests and uses a default title on reopen. The marker survives
-  restart and disconnect: a client may still replay the quote. Empty lists leave ordinary
-  sessions alone. See `TestChannelQuotesStayOffTheHub` and
-  `TestChannelReadCancelsPendingTranscript`.
+  notes, cancels pending transcript requests and uses a default title on reopen. The marker
+  survives restart and disconnect: a client may still replay the quote. Empty lists leave
+  ordinary sessions alone (`TestChannelReadCancelsPendingTranscript`).
+- **Fork Pi after reading.** The fork had a new id but the old history. The fake hub got
+  the name, number and text again. Pi does not have to name the parent, so mm now keeps
+  the whole Pi process private, including new sessions there. A new process with the
+  same PID does not inherit that restriction if its start time is known to differ. On
+  resume, the saved id protects the new process too. For a fork first seen in another
+  process, mm checks copied turns against local keyed fingerprints, not stored text.
+  This catches repeated answers, not paraphrases in an unrelated session. See
+  `TestChannelQuotesStayOffTheHub`, `TestChannelForkRecognizesPIDReuse` and
+  `TestChannelCopiedTurn`.
 - **Reopen a delegated session without its launch arguments.** It got `read_channels`
   even though mm still owed its last answer to its opener. mm checks the saved task too,
   and never binds a channel conversation to a new task (`TestChannelDelegationSurvivesReload`).

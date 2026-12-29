@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,17 +111,36 @@ func TestChannelQuotesStayOffTheHub(t *testing.T) {
 	must(t, os.Rename(blocked, blocked+".aside"))
 	readList(1)
 	const quote = "Private customer +5511991234567: the invoice is wrong"
-	for _, id := range []string{"after-read", "reopened"} {
-		if id == "reopened" {
+	cases := []string{"after-read", "reopened", "pi-fork", "resume-fork", "fork-again", "copied-title", "copied-history"}
+	for _, id := range cases {
+		if id != "after-read" {
 			must(t, h.e.CloseSession(ctx, in.ID))
 			must(t, os.WriteFile(filepath.Join(dir, "allowed.json"), []byte(`[]`), 0600))
+			// Pi forks in the same process, with a fresh session id and
+			// no origin, copying history. It can resume that fork in
+			// another process later and fork it again.
 			in.Label = quote
+			switch id {
+			case "pi-fork", "fork-again":
+				in.ID = mcp.NewUUID()
+				var err error
+				h.e, err = New(h.e.opt) // no in-memory record of the parent
+				must(t, err)
+			case "resume-fork":
+				in.PID++
+			case "copied-title", "copied-history":
+				in.ID = mcp.NewUUID()
+				in.PID++
+				if id == "copied-history" {
+					in.Label = ""
+				}
+			}
 			h.open(t, in)
 		}
 		publish(t, h, in.ID, quote)
 		_, err := h.e.LocalTranscript(ctx, LocalTranscriptRequest{From: in.ID, To: in.ID, MaxChars: 1000})
 		if !errors.Is(err, ErrNotYourSession) {
-			t.Fatalf("local transcript not refused: %v", err)
+			t.Errorf("%s: local transcript not refused: %v", id, err)
 		}
 		busy := false
 		must(t, h.e.HeartbeatSession(ctx, in.ID, SessionHeartbeat{Busy: &busy, Note: quote}))
@@ -129,7 +149,7 @@ func TestChannelQuotesStayOffTheHub(t *testing.T) {
 	hub.Lock(func() {
 		for _, d := range hub.Devices {
 			calls := d.Calls["command_result"]
-			if len(calls) != 3 || calls[0]["transcript"] == nil {
+			if len(calls) != len(cases)+1 || calls[0]["transcript"] == nil {
 				t.Error("ordinary transcripts should still work")
 				continue
 			}
@@ -183,5 +203,56 @@ func TestChannelDelegationSurvivesReload(t *testing.T) {
 	h.open(t, in)
 	if h.e.MCPChannels(t.Context(), in.ID) != nil {
 		t.Fatal("a session that reports to a hub acquired channel access on reload")
+	}
+}
+
+// A fork need not replay a single turn to inherit privacy. Another Pi
+// started afterwards with the same PID is not a fork.
+func TestChannelForkRecognizesPIDReuse(t *testing.T) {
+	_, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	birth := time.Now().UTC()
+	h.e.opt.SessionProcessBirth = func(context.Context, int) (time.Time, error) { return birth, nil }
+	in := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: 2147483600}
+	h.open(t, in)
+	must(t, h.e.keepChannelsPrivate(in.ID))
+	for _, fork := range []bool{true, false} {
+		must(t, h.e.CloseSession(t.Context(), in.ID))
+		in.ID = mcp.NewUUID()
+		if !fork {
+			birth = birth.Add(time.Minute)
+		}
+		h.open(t, in)
+		publish(t, h, in.ID, "new answer "+in.ID)
+		_, err := h.e.LocalTranscript(t.Context(), LocalTranscriptRequest{From: in.ID, To: in.ID, MaxChars: 1000})
+		if fork && !errors.Is(err, ErrNotYourSession) || !fork && err != nil {
+			t.Fatalf("fork=%v, transcript: %v", fork, err)
+		}
+	}
+}
+
+// A different Pi can replay an old turn, even a very short one. A new
+// answer with the same common word is not evidence of copied history.
+func TestChannelCopiedTurn(t *testing.T) {
+	_, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	in := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: 2147483600}
+	h.open(t, in)
+	must(t, h.e.keepChannelsPrivate(in.ID))
+	turn := TranscriptTurn{Role: "assistant", Text: "Yes", At: time.Now()}
+	ctx := t.Context()
+	must(t, h.e.PublishTranscript(ctx, in.ID, []TranscriptTurn{turn}))
+	must(t, h.e.CloseSession(ctx, in.ID))
+	in.ID, in.PID = mcp.NewUUID(), in.PID+1
+	h.open(t, in)
+	other := turn
+	other.At = other.At.Add(time.Minute)
+	read := LocalTranscriptRequest{From: in.ID, To: in.ID, MaxChars: 1000}
+	must(t, h.e.PublishTranscript(ctx, in.ID, []TranscriptTurn{other}))
+	_, err := h.e.LocalTranscript(ctx, read)
+	must(t, err)
+	must(t, h.e.PublishTranscript(ctx, in.ID, []TranscriptTurn{turn, other}))
+	if _, err := h.e.LocalTranscript(ctx, read); !errors.Is(err, ErrNotYourSession) {
+		t.Fatalf("copied history not withheld: %v", err)
 	}
 }
