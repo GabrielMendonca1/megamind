@@ -209,6 +209,8 @@ func (b *omniEvents) stream(e *core.RequestEvent) error {
 	clearDeadline := func() { _ = controller.SetWriteDeadline(time.Time{}) }
 	defer clearDeadline()
 
+	// Before it says connected: what happens from then on reaches the stream.
+	seq, _ := eventsHead(e.App)
 	e.Response.Header().Set("Content-Type", "text/event-stream")
 	e.Response.Header().Set("Cache-Control", "no-store")
 	e.Response.Header().Set("Connection", "keep-alive")
@@ -226,7 +228,6 @@ func (b *omniEvents) stream(e *core.RequestEvent) error {
 	poll := time.NewTicker(250 * time.Millisecond)
 	defer poll.Stop()
 	done := e.Request.Context().Done()
-	seq, _ := eventsHead(e.App)
 	person := ""
 	if e.Request.Header.Get("Megamind-Person-API") == "1" {
 		person = user.Id
