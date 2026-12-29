@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,13 +196,18 @@ func TestChannelShellChildHasNone(t *testing.T) {
 		h.open(t, in)
 		return in.ID
 	}
-	var asked error = errors.New("ps does not answer")
-	h.e.startedProcess = func(_ context.Context, pid int) (startedProcess, error) { return rows[pid], asked }
+	var answers atomic.Bool
+	h.e.startedProcess = func(_ context.Context, pid int) (startedProcess, error) {
+		if !answers.Load() {
+			return startedProcess{}, errors.New("ps does not answer")
+		}
+		return rows[pid], nil
+	}
 	unknown := open(100, "")
 	if has(unknown) {
 		t.Error("read channels before mm knew who started it")
 	}
-	asked = nil
+	answers.Store(true)
 	if !has(open(200, "")) {
 		t.Error("the person's own session has no channels")
 	}
