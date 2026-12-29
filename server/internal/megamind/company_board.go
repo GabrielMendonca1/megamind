@@ -172,7 +172,8 @@ type boardInput struct {
 	RequestID string `json:"request_id"`
 	// SessionID signs an upload as one of the caller's sessions.
 	SessionID string `json:"session_id"`
-	// team is the team To names: the post is a task for it (teams_run.go).
+	// team is the team To names: the post is a task for it (teams_run.go). Of a
+	// worker, To is the board or one other worker of its task.
 	team string
 }
 
@@ -276,7 +277,7 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 			return nil, nil, false, f
 		}
 		if isWorkTask(post) {
-			if f := workEntry(tx, post, r, run); f != nil {
+			if f := workEntry(tx, post, r, run, in.To); f != nil {
 				return nil, nil, false, f
 			}
 		}
@@ -873,13 +874,28 @@ func boardFits(items []map[string]any) int {
 // boardThread is one post with its thread, oldest first. Of a very long one
 // the newest entries are kept and thread_truncated says so.
 func boardThread(app core.App, post *core.Record, viewer string) (map[string]any, error) {
+	return boardThreadFor(app, post, viewer, nil)
+}
+
+// boardThreadFor is boardThread as the session of run reads it. What one worker
+// wrote to another is there for the two, not for a third or another team.
+func boardThreadFor(app core.App, post *core.Record, viewer string, run *core.Record) (map[string]any, error) {
 	v := newBoardView(app, viewer)
 	head, err := v.posts([]*core.Record{post})
 	if err != nil {
 		return nil, err
 	}
 	var rows []*core.Record
-	if err := app.RecordQuery(omniItems).Where(dbx.NewExp("items.reply_to = {:id} AND items.place = 'board' AND items.kind = 'note'", dbx.Params{"id": post.Id})).
+	where, p := "items.reply_to = {:id} AND items.place = 'board' AND items.kind = 'note'", dbx.Params{"id": post.Id}
+	if run != nil {
+		where += " AND (json_extract(items.data, '$.to') IS NULL OR {:w} IN (json_extract(items.data, '$.to'), json_extract(items.data, '$.worker')))"
+		if itemDataString(run, "run") == runWork {
+			p["w"] = itemDataString(run, "task")
+		} else {
+			p["w"] = "" // a reviewer judges the work, not what was said about it
+		}
+	}
+	if err := app.RecordQuery(omniItems).Where(dbx.NewExp(where, p)).
 		OrderBy("items.created DESC", "items.rowid DESC").Limit(boardThreadMax + 1).All(&rows); err != nil {
 		return nil, err
 	}
@@ -888,6 +904,11 @@ func boardThread(app core.App, post *core.Record, viewer string) (map[string]any
 		entry := map[string]any{"id": r.Id, "by": v.by(r), "body": r.GetString("body"), "created_at": boardTime(r.GetDateTime("created").Time())}
 		if itemDataString(r, "note") == "system" {
 			entry["kind"] = "system"
+		}
+		for _, k := range []string{"worker", "worker_title", "to", "to_title"} { // of a worker, and to one
+			if v := itemDataString(r, k); v != "" {
+				entry[k] = v
+			}
 		}
 		if files := omniChatAttachmentItems(r); len(files) > 0 {
 			entry["attachments"] = files

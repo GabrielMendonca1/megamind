@@ -397,6 +397,7 @@ type teamSight struct {
 	viewer  string // for the reads by person
 	private string
 	team    bool
+	run     *core.Record // of the session, when it is a team's or a worker's
 }
 
 func teamSees(app core.App, session, user string) (teamSight, error) {
@@ -406,9 +407,9 @@ func teamSees(app core.App, session, user string) (teamSight, error) {
 	}
 	owner, err := boardPrivateOwner(app, run.GetString("project"))
 	if err != nil || owner == "" {
-		return teamSight{app: app, team: true}, err
+		return teamSight{app: app, team: true, run: run}, err
 	}
-	return teamSight{app: app, viewer: user, private: run.GetString("project"), team: true}, nil
+	return teamSight{app: app, viewer: user, private: run.GetString("project"), team: true, run: run}, nil
 }
 
 func (t teamSight) sees(project string) bool {
@@ -1054,6 +1055,9 @@ func teamMayCall(app core.App, session, name string, args map[string]any) *omniF
 	}
 	if !slices.Contains(teamTools, name) || itemTerminal(run.GetString("state")) || itemDataString(run, "run") == runReview && name != "read_board" {
 		return omniFailHint("forbidden", "A team's session does not have this.")
+	}
+	if itemDataString(run, "work") != "" {
+		return nil // whatever it names, send_message goes to its task (boardSubmit)
 	}
 	if to := omniArgString(args, "to"); (name == "send_message" || name == "delegate_task") && !boardAddress(to) && teamAddress(app, to) == "" {
 		return omniFailHint("forbidden", "A team writes to the board and to other teams. People read your report and the board.")
