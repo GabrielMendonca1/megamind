@@ -169,6 +169,8 @@ func (v view) instructions() string {
 
 // CompanyTools is the hub subset of the catalog, as a hub lists it (tests
 // and fixtures use it to stand in for a hub).
+//
+// lint:testonly the fake hub lists these
 func CompanyTools() []object {
 	out := []object{}
 	for _, d := range catalog {
@@ -186,4 +188,6 @@ func CompanyTools() []object {
 }
 
 // Known reports whether name is a catalog tool.
+//
+// lint:testonly tests of texts look for names that are no tool
 func Known(name string) bool { return definition(name) != nil }

@@ -18,6 +18,47 @@ env:
   GOTOOLCHAIN: go1.26.3
 
 jobs:
+  tests-of-the-change:
+    # A pull request that takes a test away says why, and its own tests run
+    # many times before they can stop everybody (lint/cmd/prtests).
+    if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: go1.26.3
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache-dependency-path: '*/go.sum'
+      - run: cd lint && go run ./cmd/prtests -run "$BASE"
+  lint:
+    # The rules past bugs taught us (lint/): database errors dropped, pages with
+    # no order between equal rows, answers read without a limit.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: go1.26.3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.3'
+          cache-dependency-path: '*/go.sum'
+      - run: bash lint/run.sh
+
   server:
     # Only pushes and same-repository PRs may select CI_RUNNER_SERVER.
     # Forks always use a disposable hosted runner (docs/ci-runners.md).
@@ -115,6 +156,10 @@ jobs:
       - name: Contract tests (real server)
         # Builds the server and runs contract/tests (bun) offline.
         run: bash contract/run.sh
+      - name: What the check of production may touch
+        run: bun test e2e/prod-matrix.test.ts
+      - name: The next Go (encoding/json v2)
+        run: bash server/scripts/tests/next-go-test.sh
 
   scripts:
     runs-on: *server-runner
@@ -174,7 +219,7 @@ jobs:
 
   # Keep the original required status. A skipped job must not turn it green.
   check:
-    needs: [server, race, acceptance, upgrade, contract, scripts, modules]
+    needs: [server, race, acceptance, upgrade, contract, scripts, modules, lint, tests-of-the-change]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -182,9 +227,11 @@ jobs:
       - name: Require every CI job to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
-          jq -e '
-            keys == ["acceptance", "contract", "modules", "race", "scripts", "server", "upgrade"]
-            and all(.[]; .result == "success")
+          jq -e --arg event "$EVENT" '
+            keys == ["acceptance", "contract", "lint", "modules", "race", "scripts", "server", "tests-of-the-change", "upgrade"]
+            and (."tests-of-the-change".result == (if $event == "pull_request" then "success" else "skipped" end))
+            and (del(."tests-of-the-change") | all(.[]; .result == "success"))
           ' <<< "$RESULTS"

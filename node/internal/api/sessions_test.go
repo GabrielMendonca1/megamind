@@ -256,6 +256,7 @@ func TestLocalTranscript(t *testing.T) {
 			}
 		} else {
 			sessionError(t, <-done, 409, "target_busy")
+			// lint:testclock a lower limit: a busy machine only takes longer
 			if time.Since(began) < 10*time.Second {
 				t.Fatal("timeout early")
 			}

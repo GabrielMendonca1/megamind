@@ -64,7 +64,7 @@ without Docker: [`deploy/selfhost/README.md`](deploy/selfhost/README.md).
 with its own address:
 
 ```sh
-curl -fsS https://megamind.acme.com/install.sh | sh
+curl -fsSL --max-redirs 0 https://megamind.acme.com/install.sh | sh
 mm login https://megamind.acme.com
 ```
 

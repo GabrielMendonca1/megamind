@@ -338,5 +338,6 @@ func TestOpenerStandIn(t *testing.T) {
 	if os.Getenv("PI_SESSION_ID") != openerID || os.Getenv("TMUX") == "" {
 		t.Skip("run by TestFindOpenerRealTmux")
 	}
+	// lint:testclock a process that lives until the test ends it
 	time.Sleep(time.Minute)
 }

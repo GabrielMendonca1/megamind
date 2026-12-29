@@ -20,7 +20,7 @@ See [runner trust and prerequisites](ci-runners.md).
 
 ## Required checks
 
-`check` now waits for six independent jobs plus the existing `go (node)`,
+`check` waits for the six server jobs, lint and PR guardrails, plus `go (node)`,
 `go (website)` and `go (installer)` matrix. It runs even after dependency
 failures and requires the exact expected jobs, all successful. Missing, skipped,
 cancelled or failed dependencies cannot produce a green gate. Keep the `needs`
@@ -38,11 +38,10 @@ The three non-server modules have `go.mod` but no `go.sum` today; include
 both paths and use `-count=1` to rerun tests even when external fixtures
 change. Self-hosted server jobs reuse local Go caches.
 
-**PR #82:** When integrating its changed-test guardrails, retain the base/head
-history they need in the job that performs the comparison. Do not rely on
-`upgrade`'s checkout in another job. Keep the guard mandatory, either as a
-step of a required lane or as a direct dependency of `check` with the matching
-key. Recheck PR and push comparison ranges and the failing-guard case.
+The guardrails from #82 remain mandatory. `lint` runs on every CI event.
+`tests-of-the-change` fetches full history and checks the PR head against
+its base on both Linux and macOS. Only push events expect it to be skipped.
+The contract lane also runs the production-matrix and next-Go checks.
 
 ## Evidence and follow-up
 
@@ -126,5 +125,5 @@ and cancellations. Zero steps alone does not establish why a job was cancelled.
 `actionlint .github/workflows/ci.yml` (1.7.12), YAML comparison
 against the previous server commands and module matrix, event/filter inspection,
 local expression simulations for runner selection and concurrency, and executing
-the aggregate shell with synthetic `needs` results (51 cases). ShellCheck and
+the aggregate shell with synthetic `needs` results (90 cases after #82). ShellCheck and
 the 11 owners-sync stub cases also passed. These are not hosted workflow runs.

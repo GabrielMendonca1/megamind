@@ -418,6 +418,7 @@ func (s *setupHome) start(exe string) (stop func()) {
 		}
 	}
 	s.h.t.Cleanup(stop)
+	// lint:testclock the system lists the process a moment later
 	time.Sleep(300 * time.Millisecond)
 	return stop
 }
@@ -735,6 +736,7 @@ func TestSetupAssistant(t *testing.T) {
 			t.Fatal(r.res)
 		}
 		stop()
+		// lint:testclock the system lists the process a moment later
 		time.Sleep(200 * time.Millisecond)
 		r = s.run("completo", "MEGAMIND_SETUP_CONSENT=update-desktop")
 		r.expect(t, "action_required", "login_required", 3)

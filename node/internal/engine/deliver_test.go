@@ -26,6 +26,7 @@ func TestDeliverLabelsOnceAndAcksAfterContext(t *testing.T) {
 		}
 		got <- d
 	}()
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(100 * time.Millisecond)
 	if _, err := h.e.SendLocal(ctx, LocalSend{From: from, To: to, Body: "hello", Ask: true}); err != nil {
 		t.Fatal(err)

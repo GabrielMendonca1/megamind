@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -135,9 +136,11 @@ func SafeHTTPS(raw string) (*url.URL, error) {
 // they can tell which mm calls them (the daemon sets it to its build version).
 var ClientVersion string
 
-// MinVersion is called with a Megamind-Min-Mm answer: the site or a hub
+var minVersion atomic.Pointer[func(min string)]
+
+// OnMinVersion says what is called with a Megamind-Min-Mm answer: the site or a hub
 // needs at least that mm. The daemon then updates at once (cmd/mm/update.go).
-var MinVersion func(min string)
+func OnMinVersion(f func(min string)) { minVersion.Store(&f) }
 
 func sendVersion(req *http.Request) {
 	if ClientVersion != "" {
@@ -146,8 +149,10 @@ func sendVersion(req *http.Request) {
 }
 
 func readMinVersion(resp *http.Response) {
-	if min := resp.Header.Get("Megamind-Min-Mm"); min != "" && MinVersion != nil {
-		MinVersion(min)
+	if min := resp.Header.Get("Megamind-Min-Mm"); min != "" {
+		if f := minVersion.Load(); f != nil {
+			(*f)(min)
+		}
 	}
 }
 

@@ -130,6 +130,32 @@ func TestOmniProjectContext(t *testing.T) {
 	require.Equal(t, "# Status 2\n", mainframe.GetString("status_md"))
 }
 
+// A changed priority is told to every computer that listens, not only to the
+// one that reads next.
+func TestPriorityChangeReachesEveryComputer(t *testing.T) {
+	omniProjectsFile(t, omniProjectsSample)
+	p := newPeople(t)
+	var status atomic.Value
+	status.Store("## Priority: First\n- [ ] One\n")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(status.Load().(string)))
+	}))
+	defer server.Close()
+	defer megamind.OmniSetGitHubAPIForTest(server.URL)()
+	t.Setenv("OMNI_GITHUB_TOKEN", omniContextToken)
+	megamind.OmniRunContextPassForTest(p.app)
+	streams := []*syncRecorder{}
+	for _, credential := range []string{p.ana, p.bob, p.eve} {
+		stream, _ := p.openStream(t, credential)
+		streams = append(streams, stream)
+	}
+	status.Store("## Priority: Second\n- [ ] Two\n")
+	megamind.OmniRunContextPassForTest(p.app)
+	for i, stream := range streams {
+		require.Eventually(t, func() bool { return strings.Contains(stream.body(), "priority") }, 3*time.Second, 10*time.Millisecond, "computer %d heard nothing: %s", i, stream.body())
+	}
+}
+
 // TestOmniProjectContextTimeout: a deadline or a cancelled pass is reported in
 // plain words, not as a network fault.
 func TestOmniProjectContextTimeout(t *testing.T) {

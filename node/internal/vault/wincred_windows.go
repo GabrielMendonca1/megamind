@@ -64,12 +64,14 @@ func (w *Wincred) Get(key string) (string, error) {
 	var out *credential
 	r, _, e := procCredReadW.Call(uintptr(unsafe.Pointer(target)), credTypeGeneric, 0, uintptr(unsafe.Pointer(&out)))
 	runtime.KeepAlive(target)
+	runtime.KeepAlive(&out)
 	if r == 0 {
 		if errors.Is(e, errorNotFound) {
 			return "", ErrNotFound
 		}
 		return "", e
 	}
+	// lint:keepalive the memory is of the system, which this call gives back
 	defer procCredFree.Call(uintptr(unsafe.Pointer(out)))
 	if out.CredentialBlobSize == 0 {
 		return "", nil

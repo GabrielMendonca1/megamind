@@ -54,6 +54,7 @@ func TestPersonalAreaIsolatedAndControlledByOwner(t *testing.T) {
 		}
 		status(t, f.api("POST", "/me/personal/commands/"+cmds[0].ID+"/result", mm, `{"ok":true,"result":{"transcript":[{"role":"user","text":"oi"}]}}`), 204)
 	})
+	// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 	time.Sleep(50 * time.Millisecond)
 	done := f.api("POST", "/me/personal/commands?wait=5", mm, `{"kind":"read","session_id":"`+sessionA+`","args":{"limit":5}}`)
 	wg.Wait()

@@ -15,95 +15,133 @@ import (
 
 const omniUploadChunkLimit = 256 << 10
 
+// omniUploadPart is one part of a file, as the caller sent it.
+type omniUploadPart struct {
+	id, name, mime, expected string
+	size, offset             int
+	chunk                    []byte
+}
+
+func omniReadUploadPart(a map[string]any) (p omniUploadPart, ok bool) {
+	p.name = omniChatAttachmentName(omniArgString(a, "name"))
+	if p.name == "" {
+		return p, false
+	}
+	p.mime = omniChatAttachmentMime(omniArgString(a, "mime"), p.name)
+	p.expected = strings.ToLower(omniArgString(a, "sha256"))
+	digest, err := hex.DecodeString(p.expected)
+	if err != nil || len(digest) != sha256.Size {
+		return p, false
+	}
+	p.id, p.size, p.offset = omniArgString(a, "upload_id"), omniArgInt(a, "size", 0), omniArgInt(a, "offset", 0)
+	p.chunk, err = base64.StdEncoding.Strict().DecodeString(omniArgString(a, "chunk_base64"))
+	return p, err == nil && len(p.chunk) > 0 && len(p.chunk) <= omniUploadChunkLimit && p.offset+len(p.chunk) <= p.size && (p.id != "" || p.offset == 0)
+}
+
+func (p omniUploadPart) last() bool { return p.offset+len(p.chunk) == p.size }
+
+// omniUploadScan is what the search for credentials says of a part.
+type omniUploadScan struct{ unsafe, wrongSum bool }
+
+// omniScanUpload searches a part for credentials before the transaction that
+// stores it: the last part reads the whole file, up to 25 MB, and a company has
+// one writer, so everybody would wait for it. What it read does not change:
+// the parts of an upload are only added to.
+func omniScanUpload(s omniScope, a map[string]any) omniScope {
+	s.upload = nil
+	p, ok := omniReadUploadPart(a)
+	if !ok || s.app.IsTransactional() || omniCan(s, "attach", nil) != nil {
+		return s
+	}
+	secrets := newOmniUploadScanner()
+	scan := omniUploadScan{unsafe: secrets.matches(omniArgString(a, "name")) || secrets.matches(omniArgString(a, "mime")) || secrets.matches(p.expected)}
+	// The overlap scan bounds per-chunk work; the final scan of the whole file
+	// catches credentials longer than those bounds before publishing the upload.
+	window, data := p.chunk, p.chunk
+	if p.id != "" {
+		row, f := omniOperatorUploadAt(s.app, p.id, s.user.Id, omniOperatorClient(s), p.offset)
+		if f != nil {
+			return s
+		}
+		if row.matches(p.name, p.mime, p.expected, p.size) {
+			tail, err := omniOperatorUploadRange(s.app, p.id, max(0, p.offset-omniUploadSecretOverlap), p.offset)
+			if err != nil {
+				return s
+			}
+			window = append(tail, p.chunk...)
+		}
+		if p.last() {
+			prefix, err := omniOperatorUploadRange(s.app, p.id, 0, p.offset)
+			if err != nil {
+				return s
+			}
+			data = append(prefix, p.chunk...)
+		}
+	}
+	scan.unsafe = scan.unsafe || secrets.matches(string(window)) || p.last() && omniSecretText(string(data))
+	scan.wrongSum = p.last() && fmt.Sprintf("%x", sha256.Sum256(data)) != p.expected
+	s.upload = &scan
+	return s
+}
+
 func omniOperatorUpload(s omniScope, a map[string]any) (any, *omniFailure) {
 	if omniCan(s, "attach", nil) != nil {
 		return nil, omniFail("forbidden")
 	}
-	name := omniChatAttachmentName(omniArgString(a, "name"))
-	if name == "" {
+	p, ok := omniReadUploadPart(a)
+	if !ok {
 		return nil, omniFail("invalid_request")
 	}
-	mime := omniChatAttachmentMime(omniArgString(a, "mime"), name)
-	expected := strings.ToLower(omniArgString(a, "sha256"))
-	digest, err := hex.DecodeString(expected)
-	chunk, decodeErr := base64.StdEncoding.Strict().DecodeString(omniArgString(a, "chunk_base64"))
-	size, offset := omniArgInt(a, "size", 0), omniArgInt(a, "offset", 0)
-	if err != nil || len(digest) != sha256.Size || decodeErr != nil || len(chunk) == 0 || len(chunk) > omniUploadChunkLimit || offset+len(chunk) > size {
-		return nil, omniFail("invalid_request")
-	}
-	id, actor, client := omniArgString(a, "upload_id"), s.user.Id, omniOperatorClient(s)
-	if id == "" && offset != 0 {
-		return nil, omniFail("invalid_request")
-	}
+	id, actor, client := p.id, s.user.Id, omniOperatorClient(s)
 	now := time.Now()
-	complete := offset+len(chunk) == size
-	secrets := newOmniUploadScanner()
-	unsafe := secrets.matches(omniArgString(a, "name")) || secrets.matches(omniArgString(a, "mime")) || secrets.matches(expected)
-	// The overlap scan bounds per-chunk work; the final scan of the whole file
-	// catches credentials longer than those bounds before publishing the upload.
-	data := chunk
 	if id == "" {
-		if unsafe || secrets.matches(string(chunk)) || complete && omniSecretText(string(data)) {
+		if s.upload == nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+		if s.upload.unsafe {
 			return nil, omniFail("secret_detected")
 		}
 		var quota struct{ Count, Total int }
-		p := dbx.Params{"actor": actor, "now": omniDate(now)}
-		if err := s.app.DB().NewQuery(`SELECT count(*) AS count, coalesce(sum(size),0) AS total FROM mm_operator_uploads WHERE actor={:actor} AND expires_at>{:now}`).Bind(p).One(&quota); err != nil {
+		bind := dbx.Params{"actor": actor, "now": omniDate(now)}
+		if err := s.app.DB().NewQuery(`SELECT count(*) AS count, coalesce(sum(size),0) AS total FROM mm_operator_uploads WHERE actor={:actor} AND expires_at>{:now}`).Bind(bind).One(&quota); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
-		if quota.Count >= 20 || quota.Total+size > 2*omniDirectAttachmentTotal {
+		if quota.Count >= 20 || quota.Total+p.size > 2*omniDirectAttachmentTotal {
 			return nil, omniFail("rate_limited")
 		}
 		id = omniOAuthSecret()
-		if _, err := s.app.DB().Insert("mm_operator_uploads", dbx.Params{"id": id, "actor": actor, "client": client, "name": name, "mime": mime, "size": size, "sha256": expected, "received": 0, "complete": false, "expires_at": omniDate(now.Add(time.Hour))}).Execute(); err != nil {
+		if _, err := s.app.DB().Insert("mm_operator_uploads", dbx.Params{"id": id, "actor": actor, "client": client, "name": p.name, "mime": p.mime, "size": p.size, "sha256": p.expected, "received": 0, "complete": false, "expires_at": omniDate(now.Add(time.Hour))}).Execute(); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 	} else {
-		row, f := omniOperatorUploadAt(s.app, id, actor, client, offset)
+		row, f := omniOperatorUploadAt(s.app, id, actor, client, p.offset)
 		if f != nil {
 			return nil, f
 		}
-		matches := row.matches(name, mime, expected, size)
-		if !unsafe {
-			window := chunk
-			if matches {
-				tail, err := omniOperatorUploadRange(s.app, id, max(0, offset-omniUploadSecretOverlap), offset)
-				if err != nil {
-					return nil, omniFail("upstream_unavailable")
-				}
-				window = append(tail, chunk...)
-			}
-			unsafe = secrets.matches(string(window))
+		if s.upload == nil { // it was not ready to take this part a moment ago
+			return nil, omniFail("upstream_unavailable")
 		}
-		if complete && !unsafe {
-			prefix, err := omniOperatorUploadRange(s.app, id, 0, offset)
-			if err != nil {
-				return nil, omniFail("upstream_unavailable")
-			}
-			data = append(prefix, chunk...)
-			unsafe = omniSecretText(string(data))
-		}
-		if unsafe {
+		if s.upload.unsafe {
 			if omniDiscardOperatorUpload(s.app, id) != nil {
 				return nil, omniFail("upstream_unavailable")
 			}
 			return nil, omniFailCommit(omniFail("secret_detected"))
 		}
-		if !matches {
+		if !row.matches(p.name, p.mime, p.expected, p.size) {
 			return nil, omniFail("invalid_request")
 		}
 	}
-	if complete && fmt.Sprintf("%x", sha256.Sum256(data)) != expected {
+	if s.upload.wrongSum {
 		return nil, omniFail("invalid_request")
 	}
-	received := offset + len(chunk)
+	received, complete := p.offset+len(p.chunk), p.last()
 	out := map[string]any{"upload_id": id, "received": received, "complete": complete}
 	update := dbx.Params{"received": received, "complete": complete}
 	if complete {
 		out["attachment_id"] = id
 		update["expires_at"] = omniDate(now.Add(time.Hour))
 	}
-	if _, err := s.app.DB().Insert("mm_operator_upload_chunks", dbx.Params{"upload": id, "offset": offset, "data": chunk}).Execute(); err != nil {
+	if _, err := s.app.DB().Insert("mm_operator_upload_chunks", dbx.Params{"upload": id, "offset": p.offset, "data": p.chunk}).Execute(); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
 	if _, err := s.app.DB().Update("mm_operator_uploads", update, dbx.HashExp{"id": id}).Execute(); err != nil {

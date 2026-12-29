@@ -93,7 +93,8 @@ func eventAppend(app core.App, ev itemEvent) {
 
 // eventsHead is the last written seq, and the last pruned one.
 func eventsHead(app core.App) (head, pruned int64) {
-	_ = app.DB().NewQuery(`SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'),0), COALESCE((SELECT MIN(seq) FROM events),0)`).Row(&head, &pruned)
+	err := app.DB().NewQuery(`SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'),0), COALESCE((SELECT MIN(seq) FROM events),0)`).Row(&head, &pruned)
+	logLookup(app, "event head", err)
 	if pruned == 0 {
 		pruned = head // empty: everything up to head was pruned (or never existed)
 	} else {

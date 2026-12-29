@@ -69,7 +69,7 @@ while [ "$#" -gt 1 ]; do
   shift
 done
 case "$1" in
-  */SHA256SUMS) printf 'version 1.2.3\nchannel testing\n%s\n' "$MM_REVIEW_ENTRY" > "$out";;
+  */SHA256SUMS) printf 'version %s\nchannel testing\n%s\n' "${MM_REVIEW_SIGNED:-1.2.3}" "$MM_REVIEW_ENTRY" > "$out";;
   *) printf '#!/bin/sh\necho \047"hub_proxy_v1"\047\n' > "$out";;
 esac
 printf '%s' "${MM_REVIEW_HTTP_STATUS:-200}"
@@ -90,16 +90,17 @@ MM_REVIEW_HASH=$(printf '%064d' 0); export MM_REVIEW_HASH
 for system in Darwin:arm64:mm-darwin-arm64 Linux:aarch64:mm-linux-arm64 Linux:x86_64:mm-linux-amd64; do
 MM_REVIEW_OS=${system%%:*}; asset=${system##*:}; MM_REVIEW_ARCH=${system#*:}; MM_REVIEW_ARCH=${MM_REVIEW_ARCH%:*}
 export MM_REVIEW_OS MM_REVIEW_ARCH
-for scenario in missing malformed digest_failure staged_tampering redirect; do
-  MM_REVIEW_ENTRY="$MM_REVIEW_HASH  $asset"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200
+for scenario in missing malformed digest_failure staged_tampering redirect other_version; do
+  MM_REVIEW_ENTRY="$MM_REVIEW_HASH  $asset"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200; MM_REVIEW_SIGNED=1.2.3
   case "$scenario" in
     missing) MM_REVIEW_ENTRY='';;
     malformed) MM_REVIEW_ENTRY="nothash  $asset";;
     digest_failure) MM_REVIEW_DIGEST=fail;;
     staged_tampering) MM_REVIEW_DIGEST=staged;;
     redirect) MM_REVIEW_HTTP_STATUS=302;;
+    other_version) MM_REVIEW_SIGNED=1.2.2;;
   esac
-  export MM_REVIEW_ENTRY MM_REVIEW_DIGEST MM_REVIEW_HTTP_STATUS
+  export MM_REVIEW_ENTRY MM_REVIEW_DIGEST MM_REVIEW_HTTP_STATUS MM_REVIEW_SIGNED
   if sh install/install.sh >/dev/null 2>&1 || [ -e "$HOME/.local/bin/mm" ]; then
     echo "installer accepted $scenario on $system" >&2; exit 1
   fi
@@ -114,7 +115,7 @@ cat > "$work/bin/launchctl" <<'SH'
 [ "$1" != print ]
 SH
 chmod +x "$work/bin/launchctl"
-MM_REVIEW_ENTRY="$MM_REVIEW_HASH  mm-darwin-arm64"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200
+MM_REVIEW_ENTRY="$MM_REVIEW_HASH  mm-darwin-arm64"; MM_REVIEW_DIGEST=normal; MM_REVIEW_HTTP_STATUS=200; MM_REVIEW_SIGNED=1.2.3
 sed "s|'' # MM_SERVER|'https://megamind.acme.test' # MM_SERVER|" install/install.sh > "$work/from-server.sh"
 unset MEGAMIND_DIRECTORY_URL
 plist="$HOME/Library/LaunchAgents/br.com.ogtecnologia.megamind.mm.plist"
@@ -128,6 +129,48 @@ for script in "$work/from-server.sh" install/install.sh; do
   fi
 done
 
+# An upgrade ends with launchd running the new definition, or fails and leaves
+# the old one in place, so that the next try sees the difference again. This
+# launchctl keeps a job as launchd does: bootout returns before the job is
+# gone, and bootstrap over a job still there fails with 37.
+cat > "$work/bin/launchctl" <<'SH'
+#!/bin/sh
+job="$MM_REVIEW_ROOT/job"; leaving="$MM_REVIEW_ROOT/leaving"
+case "$1" in
+  print)
+    if [ -e "$leaving" ]; then
+      left=$(($(cat "$leaving") - 1))
+      if [ "$left" -le 0 ]; then rm -f "$leaving" "$job"; else echo "$left" > "$leaving"; fi
+    fi
+    [ -e "$job" ];;
+  bootout)
+    [ -z "${MM_REVIEW_STUCK:-}" ] || exit 5
+    echo 3 > "$leaving";;
+  bootstrap)
+    if [ -e "$job" ]; then exit 37; fi
+    cp "$3" "$job";;
+  kickstart) [ -e "$job" ];;
+  *) exit 64;;
+esac
+SH
+cat > "$work/bin/sleep" <<'SH'
+#!/bin/sh
+SH
+chmod +x "$work/bin/sleep"
+upgrade() { MM_NO_AUTOSTART=0 MEGAMIND_HOME="$work/state" MEGAMIND_TEST_CA=unused sh install/install.sh >/dev/null 2>&1; }
+old_job() { printf 'the old definition\n' | tee "$plist" > "$work/job"; rm -f "$work/leaving"; }
+rm -f "$plist" "$work/job"
+upgrade && cmp -s "$plist" "$work/job" || { echo 'a first install does not start mm' >&2; exit 1; }
+upgrade && cmp -s "$plist" "$work/job" || { echo 'installing again does not keep mm running' >&2; exit 1; }
+old_job
+upgrade || { echo 'an upgrade fails while launchd unloads the old mm' >&2; exit 1; }
+if grep -q 'the old definition' "$work/job" || ! cmp -s "$plist" "$work/job"; then
+  echo 'after an upgrade launchd runs the old mm' >&2; exit 1
+fi
+old_job
+if (export MM_REVIEW_STUCK=1; upgrade); then echo 'an upgrade that cannot unload the old mm says it worked' >&2; exit 1; fi
+grep -q 'the old definition' "$plist" || { echo 'a failed upgrade hides from the next one' >&2; exit 1; }
+upgrade && cmp -s "$plist" "$work/job" || { echo 'the next try does not finish a failed upgrade' >&2; exit 1; }
 # On Linux the same lands in a unit of the person's own systemd. A restart of mm
 # must not end the Agents it started, and mm must outlive the login.
 cat > "$work/bin/systemctl" <<'SH'

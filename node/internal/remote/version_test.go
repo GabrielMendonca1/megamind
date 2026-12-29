@@ -18,8 +18,8 @@ func TestVersionHeaders(t *testing.T) {
 	defer srv.Close()
 	ClientVersion = "0.3.9"
 	var heard string
-	MinVersion = func(v string) { heard = v }
-	t.Cleanup(func() { ClientVersion, MinVersion = "", nil })
+	OnMinVersion(func(v string) { heard = v })
+	t.Cleanup(func() { ClientVersion = ""; minVersion.Store(nil) })
 	if err := do(context.Background(), srv.Client(), request{url: srv.URL}); err != nil {
 		t.Fatal(err)
 	}

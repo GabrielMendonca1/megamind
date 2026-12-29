@@ -84,6 +84,7 @@ type Server struct {
 	// and detail.reason SpaceRefusalReason.
 	SpaceRefusal       string
 	ReplyRefusal       string // code every reply_request answers
+	ReplyFailure       string // the plain text every reply_request fails with
 	SpaceRefusalReason string
 	// ProxyHandler handles authenticated fixture traffic on the proxy surface.
 	ProxyHandler http.Handler
@@ -224,7 +225,7 @@ func (s *Server) AuthorizePage(account, authorizeURL string) (int, string, error
 		return 0, "", err
 	}
 	defer cb.Body.Close()
-	b, err := io.ReadAll(cb.Body)
+	b, err := io.ReadAll(io.LimitReader(cb.Body, 1<<20))
 	return cb.StatusCode, cb.Header.Get("Content-Type") + "\n" + string(b), err
 }
 
@@ -644,6 +645,11 @@ func (s *Server) hub(w http.ResponseWriter, r *http.Request, slug, rest string) 
 				payload = map[string]any{"items": []map[string]string{{"id": "fixture-item"}}, "cursor": "fixture-cursor"}
 			}
 		case "reply_request":
+			if s.ReplyFailure != "" {
+				reply(w, 200, map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"isError": true,
+					"content": []map[string]string{{"type": "text", "text": s.ReplyFailure}}}})
+				return
+			}
 			if s.ReplyRefusal != "" {
 				isError = true
 				payload = map[string]any{"error": map[string]string{"code": s.ReplyRefusal, "message": "fixture refusal"}}

@@ -118,7 +118,7 @@ func omniToolStatus(s omniScope, a map[string]any) (any, *omniFailure) {
 	case "project":
 		project := omniArgString(a, "project")
 		if project == "" {
-			return nil, omniFailField("invalid_request", "project_id", "project id (see projects)", `Add project_id, or use scope "me".`)
+			return nil, omniFailField("invalid_request", "project", "project id (see list_projects)", `Add project, or use scope "me".`)
 		}
 		out, failure = omniV8StatusProject(s, project)
 	case "company":
@@ -327,7 +327,7 @@ func omniVisibleProject(app core.App, user *core.Record, project string) (*core.
 }
 
 func omniProjectMiss(app core.App, user *core.Record, project string) *omniFailure {
-	f := omniFailField("not_found", "project_id", "project id (see projects)", "Call list_projects for the ids.")
+	f := omniFailField("not_found", "project", "project id (see list_projects)", "Call list_projects for the ids.")
 	f.Message = "No project " + project + "."
 	keys := []string{}
 	if rs, err := app.FindAllRecords("mm_projects"); err == nil {
@@ -833,7 +833,7 @@ func omniV8Turns(raw any, n int) []map[string]any {
 func omniToolStartSession(s omniScope, a map[string]any) (any, *omniFailure) {
 	project := omniArgString(a, "project")
 	if (omniArgString(a, "cwd") == "") == (project == "") {
-		return nil, omniFailField("invalid_request", "project_id", "project id, or cwd instead", "Pass exactly one of project_id or cwd.")
+		return nil, omniFailField("invalid_request", "project", "project id, or cwd instead", "Pass exactly one of project or cwd.")
 	}
 	if project != "" {
 		if _, err := projectFind(s.app, project); err != nil {
@@ -841,7 +841,7 @@ func omniToolStartSession(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 	}
 	if a["worktree"] == true && project == "" {
-		return nil, omniFailField("invalid_request", "worktree", "worktree with project_id", "Worktrees require a mapped project_id, not cwd.")
+		return nil, omniFailField("invalid_request", "worktree", "worktree with project", "Worktrees require a mapped project, not cwd.")
 	}
 	origin := omniArgString(a, "origin_session_id")
 	if alias := omniArgString(a, "origin_session"); alias != "" {
@@ -1109,7 +1109,7 @@ func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 			filter += " AND " + src.at + " >= {:since}"
 		}
 		var rows []*core.Record
-		if err := s.app.RecordQuery(src.table).Where(dbx.NewExp(filter, p)).OrderBy(src.at + " DESC").Limit(int64(limit)).All(&rows); err != nil {
+		if err := s.app.RecordQuery(src.table).Where(dbx.NewExp(filter, p)).OrderBy(src.at+" DESC", "id DESC").Limit(int64(limit)).All(&rows); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 		for _, r := range rows {

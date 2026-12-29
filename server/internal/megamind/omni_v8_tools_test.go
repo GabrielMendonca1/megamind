@@ -89,6 +89,7 @@ func TestOmniV8DelegateAwaitAndStatus(t *testing.T) {
 	require.Equal(t, "sent", out["state"])
 	require.Contains(t, text, id)
 	go func() {
+		// lint:testclock the call is waiting by now; one that is not yet still gets its answer
 		time.Sleep(300 * time.Millisecond)
 		a.tool(t, partner, "reply_request", map[string]any{"session_id": worker, "id": id, "status": "accepted"})
 		a.tool(t, partner, "reply_request", map[string]any{"session_id": worker, "id": id, "status": "done", "result": "fixed in abc123"})

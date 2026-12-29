@@ -95,7 +95,8 @@ func omniOrgRepo(app core.App, key string) bool {
 }
 
 func omniOrgAccess(app core.App, user string) *core.Record {
-	r, _ := app.FindFirstRecordByFilter("mm_org_access", "user = {:u}", dbx.Params{"u": user})
+	r, err := app.FindFirstRecordByFilter("mm_org_access", "user = {:u}", dbx.Params{"u": user})
+	logLookup(app, "organization access", err)
 	return r
 }
 
@@ -259,7 +260,8 @@ func omniOrgMaintainers(app core.App, project string) []string {
 	}
 	handles := omniChatHandleIndex(app, omniChatDirectoryUsers(app))
 	result := []string{}
-	records, _ := app.FindAllRecords("mm_org_access")
+	records, err := app.FindAllRecords("mm_org_access")
+	logLookup(app, "organization access", err)
 	for _, record := range records {
 		id := record.GetString("user")
 		if handles[id] == "" || record.GetDateTime("synced_at").IsZero() {
