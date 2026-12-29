@@ -33,6 +33,9 @@ type WorkerNews struct {
 	Kind string `json:"kind"`
 	By   string `json:"by"`
 	Text string `json:"text"`
+	// Direct: another worker wrote it to this one alone. A server before direct
+	// messages never says it, and mm 0.11.0 reads it as any other finding.
+	Direct bool `json:"direct,omitempty"`
 }
 
 func (h *Hub) TeamRun(ctx context.Context, c Company, bearer, id string, r TeamRunReport) (TeamRunUpdate, error) {

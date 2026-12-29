@@ -4,10 +4,12 @@ package megamind_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 )
@@ -37,24 +39,59 @@ func reachable(refusal map[string]any) (ids []string) {
 	return ids
 }
 
-// rawNews is the answer to mm, after the checks of mm 0.11.0: it refuses the
-// whole answer for a kind it does not know (node/internal/remote/team_runs.go).
+// newsOf0110 is how mm 0.11.0 takes the answer to a heartbeat, word for word:
+// git show v0.11.0:node/internal/remote/team_runs.go, from "bad :=" on. One
+// entry it does not like and it takes none, so no correction arrives either.
+func newsOf0110(raw []byte, seen int) error {
+	type WorkerNews struct {
+		Seq  int    `json:"seq"`
+		Kind string `json:"kind"`
+		By   string `json:"by"`
+		Text string `json:"text"`
+	}
+	type TeamRunUpdate struct {
+		News []WorkerNews `json:"news"`
+	}
+	bad := errors.New("invalid worker news")
+	var out TeamRunUpdate
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &out) != nil || len(out.News) > 256 {
+		return bad
+	}
+	last := seen
+	for _, n := range out.News {
+		if n.Seq <= last || n.Text == "" || len(n.Text) > 32<<10 || strings.ContainsRune(n.Text+n.By, 0) || n.Kind != "correction" && n.Kind != "finding" {
+			return bad
+		}
+		last = n.Seq
+	}
+	return nil
+}
+
+// rawNews is the news mm hears, which mm 0.11.0 must take too.
 func (c *workCase) rawNews(r teamLaunched, seen int) []map[string]any {
 	c.t.Helper()
 	w := c.request("POST", "/api/omni/teams/runs/"+r.id, c.credential, map[string]any{"state": "working", "cost": 0.1, "seen": seen})
 	require.Equal(c.t, 200, w.Code, w.Body.String())
+	require.NoError(c.t, newsOf0110(w.Body.Bytes(), seen), w.Body.String())
 	var out struct{ News []map[string]any }
 	require.NoError(c.t, json.Unmarshal(w.Body.Bytes(), &out))
-	require.LessOrEqual(c.t, len(out.News), 256)
-	last := seen
-	for _, n := range out.News {
-		text, by := n["text"].(string), n["by"].(string)
-		require.Greater(c.t, int(n["seq"].(float64)), last)
-		require.True(c.t, text != "" && len(text) <= 32<<10 && !strings.ContainsRune(text+by, 0))
-		require.Contains(c.t, []any{"correction", "finding"}, n["kind"])
-		last = int(n["seq"].(float64))
-	}
 	return out.News
+}
+
+// A direct message of the longest kind, with everything a text may have, beside
+// a correction and a finding, is an answer that mm 0.11.0 takes whole.
+func TestDirectNewsForAnOlderMM(t *testing.T) {
+	c := newWorkCase(t)
+	task := c.start(reads("A \"quoted\" title"), reads("B"))
+	runs := c.begun()
+	a := c.opens(runs["A \"quoted\" title"])
+	c.call("correct_workers", map[string]any{"task": task, "text": "In cents"})
+	c.direct(a, "board", "For all")
+	c.direct(a, worker(runs["B"]), strings.Repeat("é\n<b>\t", 285))
+	news := c.rawNews(runs["B"], 0)
+	require.Len(t, news, 3)
+	require.Equal(t, []any{"finding", true}, []any{news[2]["kind"], news[2]["direct"]})
+	require.ErrorContains(t, newsOf0110([]byte(`{"news":[{"seq":1,"kind":"direct","by":"A","text":"x"}]}`), 0), "invalid", "why it is no kind of its own")
 }
 
 // While both run, only the one it is for hears it, as information from that
@@ -161,7 +198,7 @@ func TestDirectBeforeItBegins(t *testing.T) {
 	last := c.begun()["Last"].args["prompt"]
 	require.NotContains(t, last, "sum.go")
 	require.NotContains(t, last, "<written_to_you>")
-	require.NotContains(t, last, task)
+	require.Contains(t, last, "Who came later: read_board with post "+task)
 }
 
 // More than fits is named, with where the rest is.
