@@ -17,7 +17,7 @@ func TestRemoveWaitsForAReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { time.Sleep(200 * time.Millisecond); _ = reader.Close() }()
+	time.AfterFunc(200*time.Millisecond, func() { _ = reader.Close() })
 	if err := Remove(path); err != nil {
 		t.Fatal(err)
 	}
