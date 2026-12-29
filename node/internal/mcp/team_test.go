@@ -76,6 +76,8 @@ func TestTeamCalls(t *testing.T) {
 		{"", false, "reply_request", report, ""},
 		{"", false, "request_approval", approval, ""},
 		{mine, false, "get_status", object{}, ""},
+		{mine, false, "read_channels", object{}, ""},
+		{mine, true, "read_channels", object{}, ""},
 		{mine, true, "send_message", object{"body": "hi"}, ""},
 		{mine, false, "read_board", object{"session_id": "other"}, ""},
 		{mine, false, "read_board", object{"post": 1}, ""},
@@ -124,6 +126,7 @@ func TestWorkerCalls(t *testing.T) {
 		args object
 		want string
 	}{
+		{"read_channels", object{}, ""},
 		{"send_message", object{"body": "hi"}, `{"body":"hi","to":"board"}`},
 		{"send_message", object{"body": "hi", "to": " abcdefghijklmno "}, `{"body":"hi","to":"abcdefghijklmno"}`},
 		{"send_message", object{"body": "hi", "to": ""}, `{"body":"hi","to":"board"}`},

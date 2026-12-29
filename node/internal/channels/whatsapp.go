@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -146,6 +147,46 @@ func (w whatsapp) chats(ctx context.Context) ([]chat, error) {
 		}
 	}
 	return chats, nil
+}
+
+// Use the granted JID both as a filter and to verify each row. Ignore the
+// provider's counts, snippets, chat names and any rows from other chats.
+func (w whatsapp) messages(ctx context.Context, id, query string, limit int) ([]mail, error) {
+	if !jid.MatchString(id) {
+		return nil, errRead
+	}
+	if err := w.status(ctx); err != nil {
+		return nil, err
+	}
+	if err := w.run(ctx, nil, nil, "sync", "--once", "--idle-exit", "3s"); err != nil {
+		return nil, err
+	}
+	args := []string{"messages", "list", "--chat", id, "--limit", strconv.Itoa(limit)}
+	if query != "" {
+		args[1] = "search"
+		args = append(args, "--", query) // no search text can become a flag
+	}
+	var result struct {
+		Messages []struct{ ChatJID, MsgID, SenderJID, Timestamp, Text, DisplayText string }
+	}
+	if err := w.run(ctx, nil, &result, args...); err != nil {
+		return nil, err
+	}
+	var out []mail
+	for _, m := range result.Messages {
+		if m.ChatJID != id || m.MsgID == "" || len(m.MsgID) > 256 {
+			continue
+		}
+		text := m.Text
+		if text == "" {
+			text = m.DisplayText
+		}
+		out = append(out, mail{ID: m.MsgID, From: m.SenderJID, Date: m.Timestamp, Text: text})
+		if len(out) == limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 // run takes only fixed commands from this file. Neither the calling project

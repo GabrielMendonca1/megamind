@@ -42,7 +42,7 @@ func TestCatalogBudget(t *testing.T) {
 	for _, tool := range CompanyTools() {
 		listed[tool["name"].(string)] = true
 	}
-	all := toolView(caller{}, []string{"a", "b"}, listed)
+	all := toolView(caller{channels: &ChannelSession{}}, []string{"a", "b"}, listed)
 	b, _ := json.Marshal(all.tools)
 	if len(all.tools) > 25 || len(b)/4 > 6000 {
 		t.Fatalf("tools/list: %d tools, %d tokens (bytes/4)", len(all.tools), len(b)/4)

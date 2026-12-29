@@ -224,6 +224,8 @@ func (t *turn) target(ctx context.Context, k string) (object, bool) {
 
 func (t *turn) run(ctx context.Context) Reply {
 	switch t.name {
+	case "read_channels":
+		return t.readChannels(ctx)
 	case "get_status":
 		return t.status(ctx)
 	case "list_sessions":
@@ -786,6 +788,9 @@ func (t *turn) firstHub(ctx context.Context, companies []string, name string, ar
 // hub calls one tool on a company hub as the bound session. A failure is
 // returned as the Reply to give the model.
 func (t *turn) hub(ctx context.Context, slug, name string, args object) (any, Reply) {
+	if name == "start_workers" && args["sources"] != nil && !t.checkSources(ctx, slug, args) {
+		return nil, invalid("sources", "Use only references from this project's allowed channels.", "channel and ref", "Read the messages again with read_channels.")
+	}
 	p := CallParams{Name: name, Arguments: map[string]json.RawMessage{}, Meta: raw(object{SessionMeta: t.me.ID})}
 	for k, v := range args {
 		p.Arguments[k] = raw(v)

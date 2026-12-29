@@ -326,6 +326,7 @@ func (s *Server) skillRoutes(m *http.ServeMux) {
 	mcpServer := &mcp.Server{
 		Local:     mcp.Endpoint{URL: s.endpoint.URL, Token: s.endpoint.Token},
 		Companies: enrolled,
+		Channels:  e.MCPChannels,
 		Hub:       e.MCPHub,
 		Skills:    e.Skills,
 		Audit:     e.Audit,

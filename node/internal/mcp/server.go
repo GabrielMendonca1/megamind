@@ -21,6 +21,7 @@ import (
 type Server struct {
 	Local     Endpoint
 	Companies func() []string
+	Channels  func(context.Context, string) *ChannelSession
 	Hub       func(context.Context, string, string, any) (Reply, error)
 	// Skills asks the server for a method of the skills extension.
 	Skills func(ctx context.Context, method, uri string, companies []string) (Reply, error)
@@ -187,6 +188,12 @@ const toolsListCacheTTL = 60 * time.Second
 // hubs list for this device (role, features, grants), cached for a minute.
 // An unbound connection (the old Agent extension) also passes session_id.
 func (s *Server) view(ctx context.Context, c caller) view {
+	if (c.onlyTool == "" || c.onlyTool == "read_channels") && c.session != "" && s.Channels != nil {
+		c.channels = s.Channels(ctx, c.session)
+	}
+	if c.onlyTool == "read_channels" { // not even tools/list goes to a hub for this call
+		return toolView(c, nil, nil)
+	}
 	companies := s.companies()
 	v := toolView(c, companies, s.hubListed(ctx, companies))
 	if c.session == "" && !c.bound {
