@@ -171,6 +171,10 @@ func (e *Engine) restoreChannelPrivacy(s *localSessionState) error {
 	if s.channelPrivate {
 		s.label = defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd)
 		s.in.Label = s.label
+	} else if s.in.Harness == "pi" && s.in.Command == "" && e.hasChannelMarker("history-key") {
+		// A fork copies the title as well, and its turns, which tell it is
+		// one, come after its hello. PublishTranscript gives the title back.
+		s.label = defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd)
 	}
 	return nil
 }

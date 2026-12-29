@@ -433,6 +433,9 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 	if err := e.checkPiHistoryLocked(s, turns); err != nil {
 		return err
 	}
+	if s.transcript == nil && s.in.Command == "" && !s.channelPrivate {
+		s.label = s.in.Label // held by restoreChannelPrivacy
+	}
 	s.transcript = turns
 	s.textSince = true
 	e.noteTranscriptLocked(s)

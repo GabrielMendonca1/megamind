@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"megamind/node/internal/fake"
 	"megamind/node/internal/mcp"
@@ -106,4 +107,37 @@ func TestChannelQuoteInAnAnswer(t *testing.T) {
 	if _, err := c.e.LocalTranscript(t.Context(), LocalTranscriptRequest{From: c.from, To: c.from, MaxChars: 1000}); !errors.Is(err, ErrNotYourSession) {
 		t.Fatalf("the opener's transcript is not private: %v", err)
 	}
+}
+
+// pi --fork copies the title too, and says hello before it publishes a turn.
+func TestChannelForkTitle(t *testing.T) {
+	hub, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	ctx := t.Context()
+	in := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: 2147483600}
+	h.open(t, in)
+	must(t, h.e.keepChannelsPrivate(in.ID))
+	turns := []TranscriptTurn{{"assistant", time.Now(), "The invoice went to the wrong person."}}
+	must(t, h.e.PublishTranscript(ctx, in.ID, turns))
+	must(t, h.e.CloseSession(ctx, in.ID))
+
+	in.ID, in.PID, in.Label = mcp.NewUUID(), in.PID+1, "Invoice of Private customer"
+	h.open(t, in)
+	must(t, h.e.PublishTranscript(ctx, in.ID, turns))
+	busy := false
+	must(t, h.e.HeartbeatSession(ctx, in.ID, SessionHeartbeat{Busy: &busy}))
+	noQuoteAt(t, hub)
+
+	// A session that copied nothing keeps its own title.
+	in.ID, in.PID, in.Label = mcp.NewUUID(), in.PID+1, "Fix the login page"
+	h.open(t, in)
+	must(t, h.e.PublishTranscript(ctx, in.ID, []TranscriptTurn{}))
+	must(t, h.e.HeartbeatSession(ctx, in.ID, SessionHeartbeat{Busy: &busy}))
+	hub.Lock(func() {
+		for _, d := range hub.Devices {
+			if calls := d.Calls["hello"]; calls[len(calls)-1]["label"] != in.Label {
+				t.Errorf("label %v", calls[len(calls)-1]["label"])
+			}
+		}
+	})
 }
