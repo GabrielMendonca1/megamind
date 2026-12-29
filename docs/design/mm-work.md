@@ -87,7 +87,9 @@ threads fall from it to a cluster for each project, a dot for each run or sessio
   lines.go looks for the way with the fewest turns and crossings).
 - With nothing chosen the strongest lines are drawn, as many as the window can bear, and it says so. The arrows choose a
   cluster: then all of its own lines and nothing else, the rest faint, and below it in words who wrote to whom.
-- In a small window clusters come closer, long names break at their signs, and people stand in more than one row.
+- In a small window clusters come closer, long names break at their signs, and people stand in more than one row. What
+  still does not fit goes on pages of the height of the window, so that its edge cuts no cluster from its name. Each
+  page has the names of its people again, and ▾ ▴ say that a line goes on there.
 - Nothing moves, and the picture is made anew only when the work, the window or the choice changes.
 
 Tried and left out: braille dots, which look more like the picture we wanted, but many fonts have them too small or too wide.

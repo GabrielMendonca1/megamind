@@ -90,10 +90,25 @@ func checkNetwork(t *testing.T, v *View, what string) {
 	if n.lost > 0 {
 		t.Fatalf("%s: %d lines found no way in\n%s", what, n.lost, text(v.net.lines))
 	}
+	for y := n.page - 1; n.page > 0 && y < n.high-1; y += n.page { // from page to page a line goes straight on, and says so
+		for x := range min(len(rows[y]), len(rows[y+1])) {
+			if (rows[y][x] == '▾') != (rows[y+1][x] == '▴') {
+				t.Fatalf("%s: a line ends at the edge of a page in\n%s", what, text(v.net.lines))
+			}
+		}
+	}
 	for _, o := range n.owners {
-		whole(o.x, o.y, o.Name)
+		for _, y := range o.heads {
+			whole(o.x, y, o.Name)
+		}
+	}
+	if n.page > 0 && (n.page != v.height || v.offset%n.page != 0 || n.high%n.page != 0) || n.page == 0 && n.high > v.height {
+		t.Fatalf("%s: %d lines on pages of %d, from %d on in a window of %d", what, n.high, n.page, v.offset, v.height)
 	}
 	for _, c := range n.clusters {
+		if last := c.y + c.high() - 1; n.page > 0 && (c.y/n.page != last/n.page || c.head/n.page != c.y/n.page) {
+			t.Fatalf("%s: the edge of the window cuts %s of %s in\n%s", what, c.name, c.person, text(v.net.lines))
+		}
 		if strings.Join(c.label, "") != c.name {
 			t.Fatalf("%s: %q became %q", what, c.name, c.label)
 		}
@@ -221,6 +236,19 @@ func TestNetworkFollows(t *testing.T) {
 	}
 	if len(seen) < 10 {
 		t.Errorf("the keys reach only %d clusters", len(seen))
+	}
+	v.Key("home")
+	pages := v.net.picture.high / v.net.picture.page
+	for i := 1; i <= pages; i++ {
+		if s := v.Draw(80, 24); !strings.Contains(s, fmt.Sprintf("page %d of %d", i, pages)) || strings.Contains(s, "next page") != (i < pages) {
+			t.Errorf("not page %d of %d:\n%s", i, pages, s)
+		}
+		v.Key([]string{"space", "wheeldown"}[i%2])
+	}
+	v.Draw(80, 24)
+	v.Key("wheelup")
+	if v.Draw(80, 24); v.offset != (pages-2)*v.height {
+		t.Errorf("one page back is line %d", v.offset)
 	}
 }
 
