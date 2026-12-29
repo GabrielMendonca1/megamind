@@ -76,6 +76,12 @@ and no revision: others hear it, and nobody has to start again.
    cannot end as `done` until a worker has finished at the present one, and that worker
    made the accepted commit or began at it.
 
+A worker can also write to one other worker: `send_message` with `to`, the id of a worker of
+the same task. Only that one hears it, in its session or in its first prompt; the person
+and their Agent can read all of it. It is information and never a revision. At most 20
+entries for all and 40 direct ones per worker. Who ended or is being reviewed cannot be
+written to; the refusal names who can ([live-network.md](live-network.md)).
+
 Received is not applied. The reviewer gets every correction in its prompt and must
 refuse work that does not follow them.
 
@@ -116,6 +122,12 @@ terminal. It is not opened when the budget is used up: only the person raises it
 workers of the project get the newest ones in their prompt. Nothing of the conversation
 goes anywhere by itself.
 
+## WhatsApp and Gmail
+
+`start_workers` takes `sources`: the `channel` and `ref` that mm's `read_channels` gave the
+person's Agent. The server keeps these two and nothing else. The messages stay on the
+person's computer; mm checks that it gave the reference itself.
+
 ## The words between server and mm
 
 Feature `workers_v1`, announced by mm next to `teams_v1`.
@@ -135,6 +147,7 @@ the answer is 200, for everything else 204 as before:
 {"news": [{"seq": 4, "kind": "correction", "by": "Ana", "text": "Round each invoice before summing."}]}
 ```
 
+`direct` `true` is added to a finding that was written to this worker alone; mm 0.11.0 ignores it.
 `kind` is `correction` or `finding`. `news` has only what is above `seen`, oldest first,
 and never what this worker wrote.
 
@@ -146,5 +159,6 @@ correction that arrives while mm prepares the diff refuses the request.
 `mm work` draws in the terminal what is recorded and changes nothing: people, their
 projects and one dot for each run or open session of 7 days. Enter opens a task: its
 version at the top, its workers below, and a line to each that has this version. The data
-is `GET /person/work[?task=]`; piped, it prints once, and `--json` gives the data. Who does not see a project sees nothing of
+is `GET /person/work[?task=]`; piped, it prints once, and `--json` gives the data. Key `n` shows the network: who wrote to whom in
+7 days, as counts, and which projects used WhatsApp or Gmail. Who does not see a project sees nothing of
 it, no name and no count. There is no web page.

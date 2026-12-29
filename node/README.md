@@ -56,6 +56,9 @@ mm sync              # sync now, retrying companies that wait on a schedule
 mm onboard           # preview folder matches and any moves, then confirm once
 mm map --company lumen site ~/src/site
 mm status
+mm work              # who works on what; n shows the network of who wrote to whom
+mm approve           # what waits for your yes; mm approve setup once, for the fingerprint
+mm channels          # WhatsApp and Gmail: what is connected, and what each project may read
 mm integrations      # personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
 mm integrations connect codex     # or disconnect; --json for the Desktop (docs/integrations-cli.md)
 mm setup             # MCP entry and delivery hooks of Claude Code, Codex, Gemini, Antigravity
@@ -132,6 +135,24 @@ opens; over HTTP, bind with `POST /mcp?session=<uuid>`. `?read_only=true` and
 `?toolsets=read,write,sessions,board,spaces` narrow the list (stdio:
 `mm mcp --read-only --toolsets ...` or `MEGAMIND_MCP_READ_ONLY`,
 `MEGAMIND_MCP_TOOLSETS`). Onboarding is CLI only (`mm onboard`).
+
+## WhatsApp and Gmail
+
+Read only, on this computer. Nothing can be read until you allow a chat or a label for a
+project, and nothing that arrives starts, changes or approves anything.
+
+```sh
+mm channels connect whatsapp                       # needs the program wacli; shows a QR code
+mm channels connect gmail --client FILE            # FILE: OAuth client of type Desktop app, with the Gmail API on
+mm channels allow whatsapp "Customers" --project site
+mm channels deny whatsapp "Customers"
+mm channels disconnect whatsapp                    # also deletes the login and the local copy
+```
+
+Your Agent reads them with `read_channels`; workers and teams do not have it. No message,
+name, number or address goes to a company's server by itself. A conversation that read one
+keeps its transcript, notes and title on this computer from then on, so other
+sessions cannot read it. What you or your Agent write from it into a task does go there.
 
 ## Local heavy jobs (macOS pilot)
 
