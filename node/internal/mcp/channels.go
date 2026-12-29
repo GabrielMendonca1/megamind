@@ -22,8 +22,10 @@ func (t *turn) readChannels(ctx context.Context) Reply {
 	if json.Unmarshal(raw(t.publicArgs()), &q) != nil || q.Chat == "" && q.Query != "" || q.Chat != "" && (q.Channel == "" || q.Offset != 0) {
 		return invalid("chat", "Read or search one chat or label at a time.", "channel and chat", "List with no arguments first.")
 	}
-	if page, err := t.v.channels.Read(ctx, q); err == nil {
-		return t.answer(page)
+	if t.v.channels != nil {
+		if page, err := t.v.channels.Read(ctx, q); err == nil {
+			return t.answer(page)
+		}
 	}
 	return toolError("not_available", "Could not read channels for this session. The person can check with mm channels in a terminal; you cannot.", nil)
 }

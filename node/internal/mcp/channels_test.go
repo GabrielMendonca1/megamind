@@ -36,6 +36,21 @@ func TestChannelToolIsLocalAndBound(t *testing.T) {
 	}
 }
 
+// A client reads the list once, when mm may not know yet who opened the session.
+func TestChannelToolIsListedBeforeMMKnowsTheSession(t *testing.T) {
+	f := newFixture(t, []string{"blue"}, nil)
+	f.s.Channels = func(context.Context, string) *ChannelSession { return nil }
+	if v := f.s.view(t.Context(), caller{session: mine}); !v.listed("read_channels") {
+		t.Fatal("the session would never have the tool")
+	}
+	if v := f.s.view(t.Context(), caller{}); v.listed("read_channels") {
+		t.Fatal("listed for a connection without a session")
+	}
+	if text, failed := f.call(t, caller{session: mine}, "read_channels", object{}); !failed || !strings.Contains(text, "not_available") {
+		t.Fatal(text)
+	}
+}
+
 func TestChannelSourcesOnAnExistingTask(t *testing.T) {
 	f := newFixture(t, []string{"blue", "red"}, []string{"read_workers", "start_workers"})
 	sources := []any{object{"channel": "gmail", "ref": sourceRef}}
