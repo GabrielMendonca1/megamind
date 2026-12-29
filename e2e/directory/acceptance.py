@@ -238,15 +238,43 @@ class Team(g.G):
         return ask['id']
 
     def answer(self, one, other, ask, text):
-        """other answers the question of one."""
+        """Board also uses this with an older mm; rely only on reply and delivery."""
         other.ok('reply_request', {'id': ask, 'status': 'done', 'result': text}, other.session)
+        self.wait_answer(one, text)
+
+    def reply(self, person, ask, text, slug=CO, *, send_now=False):
+        """Use the desktop's Send now only for this question's scheduled draft."""
+        person.ok('reply_request', {'id': ask, 'status': 'done', 'result': text}, person.session)
+        box = person.local('GET', '/v1/outbox')
+        drafts = [i for i in box['items'] if i['company'] == slug and i['request_id'] == ask]
+        require(len(drafts) == 1, f'{person.name} in {slug}: expected one reply draft, found {len(drafts)}')
+        draft = drafts[0]
+        require(box['auto'] and draft['send_at'] and draft['status'] == 'done' and draft['result'] == text,
+                f'{person.name} in {slug}: finished answer not scheduled')
+        action = 'send now' if send_now else 'wait for auto-send'
+        print(f'  {person.name} in {slug}: {action} (hold {box["hold_seconds"]}s)', flush=True)
+        if send_now:
+            person.local('POST', f'/v1/outbox/{draft["id"]}/send')
+
+    def wait_answer(self, one, text):
         got = g.mentions(one.wait_item(one.session, text, 60), text)
         require(len(got) == 1 and got[0]['raw'].get('ask', {}).get('status') == 'done', f'no single finished answer: {got}')
 
     def talk(self):
+        # Exercise both real auto-send timers together. Finish reading both
+        # questions first: wait_item acknowledges everything in a delivery.
+        pending = []
         for one, other in ((self.ana, self.bob), (self.bob, self.ana)):
             self.message(one, other, f'hello from {one.name}')
-            self.answer(one, other, self.ask(one, other, f'question from {one.name}'), f'answer from {other.name}')
+            ask = self.ask(one, other, f'question from {one.name}')
+            pending.append((one, other, ask, f'answer from {other.name}'))
+        for _, other, ask, text in pending:
+            self.reply(other, ask, text)
+        # Start both 60 s delivery waits together, one reader per session.
+        with base.ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            waits = [pool.submit(self.wait_answer, one, text) for one, _, _, text in pending]
+            for wait in waits:
+                wait.result()
 
     def stay_here(self):
         """Signing in to a company's server sends it nothing personal, and mm says so."""
@@ -326,7 +354,7 @@ class Team(g.G):
             ask = json.loads(self.told(agent, 'send_message', to='@bob', project='alpha', body=f'question of {name}', ask=True))['id']
             asked = g.mentions(bob.wait_item(bob.session, f'question of {name}'), f'question of {name}')
             require(asked and f'{name} (personal agent)' in asked[0]['label'], f'Bob is not told who asks: {asked}')
-            bob.ok('reply_request', {'id': ask, 'status': 'done', 'result': f'answer for {name}'}, bob.session)
+            self.reply(bob, ask, f'answer for {name}', send_now=True)
             until(lambda: f'answer for {name}' in self.told(agent, 'read_inbox', wait_s=5), f'{name} reads the answer', 60)
             # Not a colleague's sessions.
             for tool, args in (('stop_session', {'session': bob.session}), ('steer_session', {'session': bob.session, 'input': 'x'}),
@@ -429,7 +457,8 @@ class Team(g.G):
             require((p.bearer[CO], p.companies()[CO]['device_id']) == before[p.name], f'{p.name} had to register again')
             require(p.browser.signed_in(self.site), f'{p.name} is signed out of the browser')
             require(self.site_api(p.browser, p.token, 'GET', '/me')['id'] == p.account, f'{p.name} lost the account token')
-        self.answer(self.ana, self.bob, pending, 'answered after the restart')
+        self.reply(self.bob, pending, 'answered after the restart', send_now=True)
+        self.wait_answer(self.ana, 'answered after the restart')
         self.message(self.bob, self.ana, 'still here')
         self.told(self.dots, 'empresas')  # the agent did not have to connect again
         history = json.dumps(self.ana.ok('read_inbox', {'with': '@bob'}, self.ana.session))
@@ -596,7 +625,9 @@ class Team(g.G):
             for p in {self.ana.name: self.ana, other.name: other}.values():
                 p.wait_enrolled((CO, SECOND) if p is self.ana else (slug,))
             require((self.computer(CO), self.computer(SECOND)) == before, f'{slug}: another computer')
-            self.answer(one, other, pending, f'answered in {slug} after it is back')
+            text = f'answered in {slug} after it is back'
+            self.reply(other, pending, text, slug, send_now=True)
+            self.wait_answer(one, text)
             self.message(other, one, f'{slug} is back')
         self.own.stop_server()
         self.ana.local('POST', '/v1/sync')
@@ -663,7 +694,11 @@ def main():
             h.watch_works()
             for name, step in STEPS:
                 print(f'… {name}', flush=True)
-                step(h)
+                started = time.monotonic()
+                try:
+                    step(h)
+                finally:
+                    print(f'  acceptance.{step.__name__}: {time.monotonic() - started:.2f}s', flush=True)
                 rows.append(('PASS', name, ''))
         except Exception as error:  # noqa: BLE001
             traceback.print_exc()
