@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -167,5 +168,42 @@ func TestChannelBranchStaysHere(t *testing.T) {
 	h.open(t, SessionOpen{ID: id, Harness: "pi", Cwd: cwd, PID: 2147483601})
 	if list := h.e.personalSessions(); len(list) != 1 || list[0].Branch != "" {
 		t.Errorf("personal area: %+v", list)
+	}
+}
+
+// An Agent that runs another from its shell is not the person: neither before
+// mm looked at who started it, nor when that one announces itself with the open
+// command it got from the environment.
+func TestChannelShellChildHasNone(t *testing.T) {
+	_, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	birth := time.Now().UTC().Add(-time.Hour)
+	h.e.opt.SessionProcessBirth = func(_ context.Context, pid int) (time.Time, error) {
+		return birth.Add(time.Duration(pid) * time.Second), nil
+	}
+	person := startedProcess{parent: 1, path: "/Applications/iTerm.app/Contents/MacOS/iTerm2"}
+	rows := table{
+		100: {parent: 101, path: "node"}, 101: {parent: 1, path: "bash", env: shellMark + " CLAUDECODE=1 "},
+		200: {parent: 201, path: "node"}, 201: person, 300: {parent: 201, path: "node"},
+	}
+	has := func(id string) bool { return h.e.channelSession(t.Context(), id) != nil }
+	open := func(pid int, command string) string {
+		in := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: pid, Command: command}
+		h.open(t, in)
+		return in.ID
+	}
+	var asked error = errors.New("ps does not answer")
+	h.e.startedProcess = func(_ context.Context, pid int) (startedProcess, error) { return rows[pid], asked }
+	unknown := open(100, "")
+	if has(unknown) {
+		t.Error("read channels before mm knew who started it")
+	}
+	asked = nil
+	if !has(open(200, "")) {
+		t.Error("the person's own session has no channels")
+	}
+	open(200, "hub-open")
+	if has(open(300, "hub-open")) {
+		t.Error("a session with the environment of a hub's open command read channels")
 	}
 }

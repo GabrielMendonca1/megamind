@@ -163,6 +163,7 @@ type localSessionState struct {
 	idleSince, deskChecked    time.Time
 	gone                      string // why it ends, for its task (session_results.go)
 	unbound                   bool   // mm let it go; its process still runs
+	inherited                 bool   // announced itself with another session's open command; fixed once ready
 	// Who opened it, for a session that names no opener (session_opener.go).
 	openerChecked bool
 	opener        shellOpener
@@ -272,7 +273,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		in.Command, in.Origin = "", ""
 	}
 	now := e.opt.Now()
-	s := &localSessionState{credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
+	s := &localSessionState{inherited: inherited, credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
 		label: in.Label, lastSeen: now, idleSince: now, space: e.sessionSpaceFor(in.Space, account, company)}
 	if in.Command != "" && !birth.IsZero() {
 		if owner, ok := e.opt.Launcher.(launchOwner); ok {

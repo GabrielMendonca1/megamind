@@ -55,7 +55,7 @@ func LocalChannels(layout paths.Layout) (channels.Client, error) {
 // Nothing here needs a hub call, including the check after a provider read.
 func (e *Engine) channelSession(ctx context.Context, id string) *channels.Reader {
 	s, err := e.findSession(ctx, id)
-	if err != nil || s.project == "" || s.company == "" || s.isChild() || within(s.in.Cwd, e.teamsDir()) {
+	if err != nil || s.project == "" || s.company == "" || s.isChild() || s.inherited || within(s.in.Cwd, e.teamsDir()) || !e.openerKnown(ctx, s) {
 		return nil
 	}
 	e.mu.Lock()
@@ -93,6 +93,26 @@ func (e *Engine) channelSession(ctx context.Context, id string) *channels.Reader
 	}
 	return &channels.Reader{Client: channels.Client{Layout: e.opt.Layout, Account: s.account},
 		Project: channels.Project{Server: site, Person: person, Company: s.company, Key: s.project}, Live: live}
+}
+
+// openerKnown: mm has looked at who started s, or looks now. Elsewhere a session
+// is the person's until mm finds an Agent behind it; here that would let the
+// Agent read first. A process that is gone has nobody to look for.
+func (e *Engine) openerKnown(ctx context.Context, s *localSessionState) bool {
+	known := func() bool {
+		e.sessions.mu.Lock()
+		defer e.sessions.mu.Unlock()
+		return s.openerChecked || s.terminal != ""
+	}
+	if known() {
+		return true
+	}
+	e.findOpeners(ctx)
+	if known() {
+		return true
+	}
+	_, err := e.process(ctx, s.in.PID)
+	return errors.Is(err, os.ErrProcessDone)
 }
 
 // MCPChannels exposes just the two operations, never the provider client.
