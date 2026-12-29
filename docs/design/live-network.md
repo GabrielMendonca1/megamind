@@ -95,8 +95,8 @@ review of that code.
   `TestChannelQuotesStayOffTheHub`, `TestChannelForkRecognizesPIDReuse` and
   `TestChannelCopiedTurn`.
 - **Reopen a delegated session without its launch arguments.** It got `read_channels`
-  even though mm still owed its last answer to its opener. mm checks the saved task too,
-  and never binds a channel conversation to a new task (`TestChannelDelegationSurvivesReload`).
+  even though mm still owed its last answer to its opener. mm checks the saved task too
+  (`TestChannelDelegationSurvivesReload`).
 - **Write during review, then accept the report.** The sender saw success but the worker
   never ran again. While the report is in review the server refuses direct mail, omits the
   worker from suggested recipients and never gives its mail to the reviewer. Both acceptance
@@ -116,3 +116,31 @@ message or task description. Only cite `channel` and `ref`.
 `TestNetworkOfABusyWeek` passed with 15,000 items (79 ms for the final view). With
 Go's race detector it crossed the one-second limit at 10,000 items (1.07 s). The time
 limit is unchanged.
+
+## 5. Independent review — 2026-12-29
+
+By an Agent that wrote none of this code. Each of these reached the fake hub, or read a
+channel, before its fix:
+
+- **Hand the quote to another session on this computer** (`send_message`, `steer_session`,
+  `start_session`, an answer to a task). That session was not private: its transcript, and
+  the last words mm sends for a company's task, had the quote. Privacy now goes with the
+  message, the prompt and the answer. A team or a worker gets no message from a private
+  session, and mm withholds the last words of a private session from the server; what its
+  Agent itself writes in `reply_request` still goes (`TestChannelQuoteHandedToAnotherSession`,
+  `TestChannelQuoteInAnAnswer`).
+- **`pi --fork` of a titled session.** The hello with the copied title went out before the
+  copied turns. On a computer that has used channels the title waits for the first
+  transcript (`TestChannelForkTitle`).
+- **A branch named after a customer.** mm reports the branch by itself. Not of a private
+  session (`TestChannelBranchStaysHere`).
+- **An Agent that runs `pi` from its shell** had `read_channels` until mm looked at who
+  started it, and always when it carried a hub's open command. Now not before mm has looked,
+  and never with somebody else's command (`TestChannelShellChildHasNone`).
+- **`mm channels` in an Agent's shell** printed every allowed name and number, also of other
+  projects, into its transcript. The whole command is now for a terminal without an Agent's
+  mark (`TestChannelsAreNotForAnAgentsShell`).
+
+Not closed: an Agent has the rights of the person's own programs. One that means to can
+unset the marks, read the store or copy a quote to a file. A worker's box stops that; a
+session of the person has none.

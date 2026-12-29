@@ -52,6 +52,9 @@ type LocalStartSession struct {
 
 const localStartDefaultWait = 20
 
+// localCommand begins the command id of a session another one opened here.
+const localCommand = "local-"
+
 func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalStarted, error) {
 	in.From = strings.ToLower(in.From)
 	if !originSessionID.MatchString(in.From) || utf8.RuneCountInString(in.Prompt) > 64000 || utf8.RuneCountInString(in.Title) > 256 {
@@ -82,7 +85,7 @@ func (e *Engine) StartLocalSession(ctx context.Context, in LocalStart) (LocalSta
 	if e.opt.Launcher == nil && e.opt.Desk == nil {
 		return LocalStarted{}, ErrLocalStartLauncher
 	}
-	id := "local-" + randomHex(12)
+	id := localCommand + randomHex(12)
 	if in.Worktree != nil {
 		gitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		wt, code := e.localWorktree(gitCtx, cwd, id, *in.Worktree)

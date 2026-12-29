@@ -226,6 +226,14 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	if len(to.inbox) >= maxLocalPending {
 		return LocalSent{}, ErrSessionCapacity
 	}
+	if from.channelPrivate { // it may repeat what it read, and mm shows this one's transcript to the hub
+		if within(to.in.Cwd, e.teamsDir()) {
+			return LocalSent{}, ErrNotYourSession // a team reports all it knows
+		}
+		if err := e.makeChannelPrivateLocked(to); err != nil {
+			return LocalSent{}, errChannelsUnavailable
+		}
+	}
 	id := rand.Text()
 	// Use the same opaque identifier format for messages and reply_to.
 	if err := e.pushLocked(to, from.signed(LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer, OtherAccount: other})); err != nil {
@@ -424,6 +432,9 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 	turns = cleanTurns(turns)
 	if err := e.checkPiHistoryLocked(s, turns); err != nil {
 		return err
+	}
+	if s.transcript == nil && s.in.Command == "" && !s.channelPrivate {
+		s.label = s.in.Label // held by restoreChannelPrivacy
 	}
 	s.transcript = turns
 	s.textSince = true

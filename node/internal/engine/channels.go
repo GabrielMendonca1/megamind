@@ -55,7 +55,7 @@ func LocalChannels(layout paths.Layout) (channels.Client, error) {
 // Nothing here needs a hub call, including the check after a provider read.
 func (e *Engine) channelSession(ctx context.Context, id string) *channels.Reader {
 	s, err := e.findSession(ctx, id)
-	if err != nil || s.project == "" || s.company == "" || s.isChild() || within(s.in.Cwd, e.teamsDir()) {
+	if err != nil || s.project == "" || s.company == "" || s.isChild() || s.inherited || within(s.in.Cwd, e.teamsDir()) || !e.openerKnown(ctx, s) {
 		return nil
 	}
 	e.mu.Lock()
@@ -93,6 +93,26 @@ func (e *Engine) channelSession(ctx context.Context, id string) *channels.Reader
 	}
 	return &channels.Reader{Client: channels.Client{Layout: e.opt.Layout, Account: s.account},
 		Project: channels.Project{Server: site, Person: person, Company: s.company, Key: s.project}, Live: live}
+}
+
+// openerKnown: mm has looked at who started s, or looks now. Elsewhere a session
+// is the person's until mm finds an Agent behind it; here that would let the
+// Agent read first. A process that is gone has nobody to look for.
+func (e *Engine) openerKnown(ctx context.Context, s *localSessionState) bool {
+	known := func() bool {
+		e.sessions.mu.Lock()
+		defer e.sessions.mu.Unlock()
+		return s.openerChecked || s.terminal != ""
+	}
+	if known() {
+		return true
+	}
+	e.findOpeners(ctx)
+	if known() {
+		return true
+	}
+	_, err := e.process(ctx, s.in.PID)
+	return errors.Is(err, os.ErrProcessDone)
 }
 
 // MCPChannels exposes just the two operations, never the provider client.
@@ -157,8 +177,10 @@ func (e *Engine) privatePi(s *localSessionState) bool {
 // The store lock orders this with keepChannelsPrivate.
 func (e *Engine) restoreChannelPrivacy(s *localSessionState) error {
 	var err error
-	fork := s.in.Harness == "pi" && s.in.Command == "" && s.in.Origin != "" && e.hasChannelMarker(s.in.Origin)
-	if fork || e.hasChannelMarker(s.in.ID) || e.privatePi(s) {
+	// A fork, or a child that got its prompt from that session on this
+	// computer. What a hub's command brings, its server already has.
+	copied := (s.in.Command == "" || strings.HasPrefix(s.in.Command, localCommand)) && s.in.Origin != "" && e.hasChannelMarker(s.in.Origin)
+	if copied || e.hasChannelMarker(s.in.ID) || e.privatePi(s) {
 		err = e.makeChannelPrivateLocked(s)
 	} else {
 		err = e.checkPiHistoryLocked(s, []TranscriptTurn{{Text: s.label}})
@@ -169,6 +191,10 @@ func (e *Engine) restoreChannelPrivacy(s *localSessionState) error {
 	if s.channelPrivate {
 		s.label = defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd)
 		s.in.Label = s.label
+	} else if s.in.Harness == "pi" && s.in.Command == "" && e.hasChannelMarker("history-key") {
+		// A fork copies the title as well, and its turns, which tell it is
+		// one, come after its hello. PublishTranscript gives the title back.
+		s.label = defaultSessionLabel(s.in.Harness, s.project, s.in.Cwd)
 	}
 	return nil
 }
@@ -223,7 +249,7 @@ func (e *Engine) makeChannelPrivateLocked(s *localSessionState) error {
 // snapshot, title or note can go out. Keep only private keyed fingerprints,
 // not an index of the words, and never depend on a match within one Pi.
 func (e *Engine) checkPiHistoryLocked(s *localSessionState, turns []TranscriptTurn) error {
-	if s.in.Harness != "pi" || s.in.Command != "" || len(turns) == 0 {
+	if s.in.Harness != "pi" || s.in.Command != "" && !s.channelPrivate || len(turns) == 0 {
 		return nil
 	}
 	key, err := os.ReadFile(e.channelMarker("history-key"))
