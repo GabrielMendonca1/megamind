@@ -79,6 +79,9 @@ func TestChannelQuoteHandedToAnotherSession(t *testing.T) {
 	child := open(3, started.CommandID, reader)
 	publish(t, h, child, outsideQuote)
 	transcript(child)
+	fork := open(4, "", "") // pi --fork of the child, in a process of its own
+	publish(t, h, fork, outsideQuote)
+	transcript(fork)
 	// The one that asked still gets its answer, here.
 	must(t, h.e.ReportResult(ctx, child, SessionResult{Outcome: "done", Task: started.Task, Text: outsideQuote}))
 	page, err := h.e.LocalInbox(ctx, reader, "", 0)
