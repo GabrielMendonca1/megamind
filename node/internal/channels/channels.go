@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"megamind/node/internal/agentfiles"
 	"megamind/node/internal/fsx"
@@ -128,6 +129,8 @@ func (c Client) project(key, company string) (Project, error) {
 	return match, nil
 }
 
+const lockWait = 5 * time.Second
+
 // Hold the lock until the last child exits. Neither a late sync nor a late
 // change of permissions can bring a disconnected channel back.
 func (c Client) lock() (dir string, lock *fsx.Lock, err error) {
@@ -144,7 +147,11 @@ func (c Client) lock() (dir string, lock *fsx.Lock, err error) {
 			return "", nil, err
 		}
 	}
-	lock, err = fsx.TryLock(filepath.Join(dir, "lock"))
+	for end := time.Now().Add(lockWait); ; time.Sleep(50 * time.Millisecond) { // the Agent may be reading
+		if lock, err = fsx.TryLock(filepath.Join(dir, "lock")); !errors.Is(err, fsx.ErrLocked) || !time.Now().Before(end) {
+			break
+		}
+	}
 	if errors.Is(err, fsx.ErrLocked) {
 		err = errors.New("mm is using your channels: try again in a moment")
 	}

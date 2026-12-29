@@ -80,9 +80,12 @@ func TestChannelsAreNotForAnAgentsShell(t *testing.T) {
 		refused(mark) // some give their shell a terminal
 		t.Setenv(mark, "")
 	}
+	if runtime.GOOS == "windows" {
+		return // the wacli above is a shell script
+	}
 	var out bytes.Buffer
 	must(t, run([]string{"channels"}, &out))
-	if runtime.GOOS != "windows" && !strings.Contains(out.String(), "Private customer") {
+	if !strings.Contains(out.String(), "Private customer") {
 		t.Fatal(out.String())
 	}
 }

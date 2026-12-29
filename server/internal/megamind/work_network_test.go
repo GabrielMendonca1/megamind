@@ -260,7 +260,7 @@ func TestNetworkOfABusyWeek(t *testing.T) {
 		out := c.network(t, c.eve)
 		took := time.Since(began)
 		t.Log(took)
-		require.Less(t, took, time.Second)
+		require.Less(t, took, 5*time.Second) // some 50 ms; the race detector on a busy machine takes 30 times that
 		return out
 	}
 	queries := countQueries(t, c.omniTestAPI)

@@ -112,7 +112,7 @@ func testClient(t *testing.T) Client {
 		t.Setenv("PATHEXT", ".EXE")
 	}
 	program := filepath.Join(home, name)
-	if err := os.Link(self, program); err != nil { // another volume
+	if runtime.GOOS == "windows" || os.Link(self, program) != nil { // Windows deletes no link to a running program
 		raw, err := os.ReadFile(self)
 		if err != nil {
 			t.Fatal(err)
