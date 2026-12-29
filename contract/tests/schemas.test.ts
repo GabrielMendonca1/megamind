@@ -36,7 +36,12 @@ describe("schemas", () => {
   test("the catalog: flat strict schemas, typed props, short descriptions, full annotations", () => {
     const names = catalog.tools.map((t: any) => t.name);
     expect(new Set(names).size).toBe(names.length);
-    expect(names.length).toBeLessThanOrEqual(25);
+    // The budget is per tools/list. Only mm offers read_channels; only the hub offers file upload.
+    expect(catalog.tools.find((t: any) => t.name === "read_channels").serves).toEqual(["local"]);
+    const mm = catalog.tools.filter((t: any) => t.feature !== "attach");
+    const hub = catalog.tools.filter((t: any) => t.serves.includes("company"));
+    expect(mm.length).toBeLessThanOrEqual(25);
+    expect(hub.length).toBeLessThanOrEqual(25);
     for (const t of catalog.tools) {
       expect(t.description.length).toBeLessThan(250);
       expect(["read", "write"]).toContain(t.group);
