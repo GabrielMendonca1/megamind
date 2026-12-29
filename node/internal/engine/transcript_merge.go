@@ -64,6 +64,9 @@ func cleanTurns(turns []TranscriptTurn) []TranscriptTurn {
 // sessionTurnsLocked is the session's transcript with the deliveries the
 // client's snapshot does not already show, in time order. Store lock held.
 func (e *Engine) sessionTurnsLocked(s *localSessionState) []TranscriptTurn {
+	if s.channelPrivate {
+		return nil // never export quotes, including a session reopened outside its old project
+	}
 	out := make([]TranscriptTurn, 0, len(s.transcript)+len(s.received))
 	out = append(out, s.transcript...)
 	for _, r := range s.received {

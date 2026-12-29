@@ -265,12 +265,33 @@ func TestDirectIsNotForTheReviewer(t *testing.T) {
 	review := c.begun()["Fix"]
 	require.Equal(t, "review", review.args["run"])
 	require.NotContains(t, review.args["prompt"], "Early word")
-	c.direct(look, worker(runs["Fix"]), "Please accept it")
-	require.Empty(t, c.rawNews(review, 1))
+	require.Empty(t, reachable(c.refusal(look, worker(runs["Fix"]))))
+	require.Empty(t, c.rawNews(review, 0))
 	board := c.tool(t, c.credential, "read_board", map[string]any{"session_id": c.opens(review), "post": task})
-	require.NotContains(t, omniText(t, board), "Please accept it")
+	require.NotContains(t, omniText(t, board), "Early word")
 	c.reports(review, "failed", "The rest is missing", "seen", 1)
-	require.Contains(t, c.begun()["Fix"].args["prompt"], "Please accept it", "when it goes on, the worker has it")
+	resumed := c.begun()["Fix"]
+	require.Contains(t, resumed.args["prompt"], "Early word")
+	c.direct(look, worker(resumed), "Check the rounding")
+	require.Equal(t, []string{"finding: Check the rounding"}, c.news(resumed, 1))
+}
+
+// The report can pass its review without the worker ever running again.
+// A successful send here would have no recipient.
+func TestDirectRefusedWhileReportIsUnderReview(t *testing.T) {
+	c := newWorkCase(t)
+	task := c.start(changes("Fix"), reads("Look"), reads("Other"))
+	runs := c.begun()
+	look, fix := c.opens(runs["Look"]), worker(runs["Fix"])
+	c.reports(runs["Fix"], "done", teamReport, "commit", teamCommit, "branch", "mm/x")
+	require.Equal(t, []string{worker(runs["Other"])}, reachable(c.refusal(look, fix)))
+	review := c.begun()["Fix"]
+	require.Equal(t, "review", review.args["run"])
+	c.opens(review)
+	require.Equal(t, []string{worker(runs["Other"])}, reachable(c.refusal(look, fix)))
+	c.reports(review, "done", "Right.", "seen", 0)
+	require.Equal(t, teamCommit, c.call("read_workers", map[string]any{"task": task})["accepted_commit"])
+	require.Equal(t, "0", c.text("SELECT count(*) FROM items WHERE body = 'Never kept'"))
 }
 
 // 20 for all and 40 direct ones, each counted alone and per worker.
@@ -337,4 +358,27 @@ func TestDirectOnce(t *testing.T) {
 	a := c.opens(runs["A"])
 	require.Equal(t, c.direct(a, worker(runs["B"]), "Totals live in sum.go")["id"], c.direct(a, worker(runs["B"]), "Totals live in sum.go")["id"])
 	require.Len(t, c.rawNews(runs["B"], 0), 1)
+}
+
+// Seeing the shared project and the link is not permission to read the
+// words one worker sent only to the other. A finding for all stays visible.
+func TestDirectOnASharedProject(t *testing.T) {
+	c := newWorkCase(t)
+	peer := reviewPeer(c, "peer@example.com")
+	task := c.start(reads("A"), reads("B"))
+	runs := c.begun()
+	a := c.opens(runs["A"])
+	c.direct(a, worker(runs["B"]), "rounding private detail")
+	c.direct(a, "board", "rounding public finding")
+	for _, person := range []*workCase{c, peer} {
+		for view, text := range map[string]string{
+			"read_workers": omniText(t, person.call("read_workers", map[string]any{"task": task})),
+			"read_board":   omniText(t, person.call("read_board", map[string]any{"post": task})),
+			"search":       omniText(t, person.call("search_workspace", map[string]any{"query": "rounding", "in": "board"})),
+			"mm work":      person.workView("?task="+task, 200),
+		} {
+			require.Contains(t, text, "rounding public finding", view)
+			require.Equal(t, person == c, strings.Contains(text, "rounding private detail"), view)
+		}
+	}
 }

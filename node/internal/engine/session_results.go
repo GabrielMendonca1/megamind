@@ -241,6 +241,9 @@ func (e *Engine) dropTask(id string) {
 // bindTasksLocked ties a session that registers to the task it was opened
 // for, or to the one it already had before a reload or a restart of mm.
 func (e *Engine) bindTasksLocked(s *localSessionState) {
+	if s.channelPrivate {
+		return // never offer this conversation's last answer to an opener
+	}
 	e.changeTasksLocked(func(t *startedTask) bool {
 		if t.final() || t.Account != s.account {
 			return false

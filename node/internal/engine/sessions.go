@@ -148,6 +148,7 @@ type localSessionState struct {
 	cursorKey               string
 	nextItem, issued, acked uint64
 	waiting                 int
+	channelPrivate          bool // this session read an outside quote (channels.go)
 	transcript              []TranscriptTurn
 	received                []receivedTurn // what mm delivered to it (transcript_merge.go)
 	// settling: the client said its turn ended and mm waits for the turn's
@@ -254,7 +255,8 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		birth = time.Time{}
 	}
 	account, company, project, snapshot := e.sessionRouting(in.Cwd)
-	if in.Label == "" {
+	private := e.readChannelsBefore(in.ID)
+	if in.Label == "" || private {
 		in.Label = defaultSessionLabel(in.Harness, project, in.Cwd)
 	}
 	credentials := make(map[string]sessionCredential, len(snapshot))
@@ -271,7 +273,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		in.Command, in.Origin = "", ""
 	}
 	now := e.opt.Now()
-	s := &localSessionState{credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
+	s := &localSessionState{channelPrivate: private, credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
 		label: in.Label, lastSeen: now, idleSince: now, space: e.sessionSpaceFor(in.Space, account, company)}
 	if in.Command != "" && !birth.IsZero() {
 		if owner, ok := e.opt.Launcher.(launchOwner); ok {
@@ -412,6 +414,9 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 		return ErrSessionNotFound
 	}
 	s.git = git
+	if s.channelPrivate {
+		h.Note = ""
+	}
 	s.branch, s.note, s.lastSeen = git.branch, h.Note, e.opt.Now()
 	busy := *h.Busy
 	if busy {

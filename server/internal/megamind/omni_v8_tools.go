@@ -1013,7 +1013,7 @@ func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 				return "handoff", r.GetString("body"), itemDataString(r, "from_name")
 			}},
 		{"board", omniItems, "created", []string{"title", "body"},
-			"kind = 'note' AND " + boardSeesSQL("project", "u"),
+			"kind = 'note' AND (json_extract(data, '$.to') IS NULL OR from_person = {:u}) AND " + boardSeesSQL("project", "u"),
 			func(r *core.Record) (string, string, string) {
 				text := r.GetString("body")
 				if title := r.GetString("title"); title != "" {

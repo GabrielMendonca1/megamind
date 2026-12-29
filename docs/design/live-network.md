@@ -72,3 +72,37 @@ mm channels disconnect CHANNEL           also deletes the login and the local co
   `read_channels` gave. The server keeps the channel and that `ref`, from which no name,
   number or address can be found, also not by trying all numbers. That is what the
   network counts.
+
+## 4. Hostile review — 2026-12-29
+
+Four failures reproduced and fixed with fake accounts, a local hub and temporary homes:
+
+- **Ask for the transcript after a read.** `command_result` carried a quoted WhatsApp
+  number and message. Before returning even a chat name, mm now records an empty private
+  marker for the session or refuses the read. It withholds transcripts and heartbeat
+  notes, cancels pending transcript requests and uses a default title on reopen. The marker survives
+  restart and disconnect: a client may still replay the quote. Empty lists leave ordinary
+  sessions alone. See `TestChannelQuotesStayOffTheHub` and
+  `TestChannelReadCancelsPendingTranscript`.
+- **Reopen a delegated session without its launch arguments.** It got `read_channels`
+  even though mm still owed its last answer to its opener. mm checks the saved task too,
+  and never binds a channel conversation to a new task (`TestChannelDelegationSurvivesReload`).
+- **Write during review, then accept the report.** The sender saw success but the worker
+  never ran again. While the report is in review the server refuses direct mail, omits the
+  worker from suggested recipients and never gives its mail to the reviewer. Both acceptance
+  and rejection are covered by `TestDirectRefusedWhileReportIsUnderReview` and
+  `TestDirectIsNotForTheReviewer`.
+- **Read as another member of a shared project.** Seeing the link also exposed the words
+  through task details, the board and search. Only the task owner and their Agent see all
+  direct messages. Other members still see counts and shared findings
+  (`TestDirectOnASharedProject`, `TestNetworkOfWorkers`).
+
+Also checked private projects against a byte-for-byte baseline, forged and revoked
+references, denied chats, changed Gmail scope, literal WhatsApp searches, worker limits,
+corrections and the 0.11.0 news reader. These checks cover what mm sends automatically
+and what it accepts in `sources`. They cannot stop someone copying a quote into a new
+message or task description. Only cite `channel` and `ref`.
+
+`TestNetworkOfABusyWeek` passed with 15,000 items (79 ms for the final view). With
+Go's race detector it crossed the one-second limit at 10,000 items (1.07 s). The time
+limit is unchanged.

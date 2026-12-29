@@ -471,6 +471,10 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 		e.sessions.mu.Unlock()
 		return LocalTranscriptResult{}, ErrSessionNotFound
 	}
+	if to.channelPrivate {
+		e.sessions.mu.Unlock()
+		return LocalTranscriptResult{}, ErrNotYourSession
+	}
 	if to.transcript != nil || len(to.received) > 0 {
 		out := transcriptExcerpt(e.sessionTurnsLocked(to), in.MaxChars)
 		e.sessions.mu.Unlock()

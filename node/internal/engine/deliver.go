@@ -424,9 +424,11 @@ func (e *Engine) answerHubControl(ctx context.Context, id, company string, item 
 	case "transcript":
 		if s, err := e.findSession(ctx, id); err == nil {
 			e.sessions.mu.Lock()
-			turns := e.sessionTurnsLocked(s)
+			turns, private := e.sessionTurnsLocked(s), s.channelPrivate
 			e.sessions.mu.Unlock()
-			if len(turns) > 0 {
+			if private {
+				result["error_code"] = "private_session"
+			} else if len(turns) > 0 {
 				result = map[string]any{"ok": true, "transcript": hubTranscript(turns)}
 			}
 		}
