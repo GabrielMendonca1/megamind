@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,8 @@ type Client struct {
 	Layout   paths.Layout
 	Account  string
 	Projects []Project
+	Browser  func(string) error
+	google   http.RoundTripper // tests only
 }
 
 type Project struct {
@@ -45,28 +48,47 @@ type grant struct {
 
 const Usage = `mm channels
 mm channels connect whatsapp
-mm channels allow whatsapp CHAT --project KEY [--company SLUG]
-mm channels deny whatsapp CHAT
-mm channels disconnect whatsapp`
+mm channels connect gmail --client FILE
+mm channels allow CHANNEL CHAT --project KEY [--company SLUG]
+mm channels deny CHANNEL CHAT
+mm channels disconnect CHANNEL
+
+CHANNEL is whatsapp or gmail. Give the exact name or ID of a chat or Gmail label.`
 
 var errUsage = errors.New("usage: " + Usage)
 
 // Command is for the terminal only. No Agent tool can change a grant.
 func (c Client) Command(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return c.whatsapp(ctx, "list", "", Project{}, out)
+		wa := c.whatsapp(ctx, "list", "", Project{}, out)
+		gm := c.gmail(ctx, "list", "", Project{}, out)
+		return errors.Join(wa, gm)
 	}
-	if len(args) < 2 || args[1] != "whatsapp" {
+	if len(args) < 2 {
+		return errUsage
+	}
+	run := c.whatsapp
+	switch args[1] {
+	case "gmail":
+		if args[0] == "connect" {
+			if len(args) != 4 || args[2] != "--client" || args[3] == "" {
+				return errUsage
+			}
+			return c.gmail(ctx, "connect", args[3], Project{}, out)
+		}
+		run = c.gmail
+	case "whatsapp":
+	default:
 		return errUsage
 	}
 	switch args[0] {
 	case "connect", "disconnect":
 		if len(args) == 2 {
-			return c.whatsapp(ctx, args[0], "", Project{}, out)
+			return run(ctx, args[0], "", Project{}, out)
 		}
 	case "deny":
 		if len(args) == 3 && args[2] != "" {
-			return c.whatsapp(ctx, "deny", args[2], Project{}, out)
+			return run(ctx, "deny", args[2], Project{}, out)
 		}
 	case "allow":
 		company := ""
@@ -78,7 +100,7 @@ func (c Client) Command(ctx context.Context, args []string, out io.Writer) error
 			if err != nil {
 				return err
 			}
-			return c.whatsapp(ctx, "allow", args[2], p, out)
+			return run(ctx, "allow", args[2], p, out)
 		}
 	}
 	return errUsage
@@ -129,8 +151,15 @@ func (c Client) lock() (dir string, lock *fsx.Lock, err error) {
 // The file exists only after the channel has connected. An empty list gives
 // no access. To revoke a chat we need neither the program nor the network.
 func grants(dir string) ([]grant, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fsx.ErrUnsafe
+	}
 	file := filepath.Join(dir, "allowed.json")
-	info, err := os.Lstat(file)
+	info, err = os.Lstat(file)
 	if err != nil {
 		return nil, err
 	}
@@ -172,38 +201,46 @@ func allow(dir string, all []grant, p Project, chosen chat, out io.Writer) error
 	return nil
 }
 
-func deny(dir string, all []grant, which string, out io.Writer) error {
+func deny(dir string, all []grant, which, kind string, out io.Writer) error {
 	var chats []chat
 	for _, g := range all {
 		chats = append(chats, g.Chat)
 	}
-	chosen, err := findChat(chats, which)
+	chosen, err := findChat(chats, which, kind)
 	if err != nil {
 		return err
 	}
 	if err := save(dir, slices.DeleteFunc(all, func(g grant) bool { return g.Chat.ID == chosen.ID })); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "No project may read that chat now.")
+	fmt.Fprintf(out, "No project may read that %s now.\n", kind)
 	return nil
 }
 
 // Names are for the person, never for the command line of another program.
-func findChat(chats []chat, which string) (chat, error) {
+func findChat(chats []chat, which, kind string) (chat, error) {
 	var found chat
 	for _, ch := range chats {
-		if ch.ID == which {
-			return ch, nil
+		if ch.ID != which && (ch.Name != which || kind == "chat" && strings.Contains(which, "@")) {
+			continue
 		}
-		if ch.Name == which && !strings.Contains(which, "@") {
-			if found.ID != "" && found.ID != ch.ID {
-				return chat{}, errors.New("more than one chat has this name: use its WhatsApp ID")
-			}
-			found = ch
+		if found.ID != "" && found.ID != ch.ID {
+			return chat{}, fmt.Errorf("more than one %s has this name: use its ID", kind)
 		}
+		found = ch
 	}
 	if found.ID == "" {
-		return chat{}, errors.New("no such chat: use its exact name or WhatsApp ID")
+		return chat{}, fmt.Errorf("no such %s: use its exact name or ID", kind)
 	}
 	return found, nil
+}
+
+func listGrants(out io.Writer, name, kind string, all []grant) {
+	fmt.Fprintf(out, "%s: connected.\n", name)
+	if len(all) == 0 {
+		fmt.Fprintf(out, "  No project may read any %s.\n", kind)
+	}
+	for _, g := range all {
+		fmt.Fprintf(out, "  %s: %q (%s)\n", g.Project.label(), g.Chat.Name, g.Chat.ID)
+	}
 }

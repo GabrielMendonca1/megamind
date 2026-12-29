@@ -142,13 +142,13 @@ func mode(t *testing.T, value string) {
 func TestWhatsApp(t *testing.T) {
 	c := testClient(t)
 	dir := filepath.Join(c.Layout.State, "channels", c.Account, "whatsapp")
-	if got := command(t, c); !strings.Contains(got, "not connected") {
+	if got := command(t, c); !strings.Contains(got, "WhatsApp: not connected") {
 		t.Fatal(got)
 	}
 	if got := command(t, c, "connect", "whatsapp"); !strings.Contains(got, " ▄██▀ ") {
 		t.Fatal("no QR", got)
 	}
-	if got := command(t, c); !strings.Contains(got, "connected") || !strings.Contains(got, "No project") || strings.Contains(got, "Trips") {
+	if got := command(t, c); !strings.Contains(got, "WhatsApp: connected") || !strings.Contains(got, "No project") || strings.Contains(got, "Trips") {
 		t.Fatal(got)
 	}
 	for name, perm := range map[string]os.FileMode{"": 0o700, "store": 0o700, "allowed.json": 0o600, "store/login": 0o600, "store/history.db": 0o600} {
@@ -166,7 +166,7 @@ func TestWhatsApp(t *testing.T) {
 	}
 	other := c
 	other.Account = otherAccount
-	if got := command(t, other); !strings.Contains(got, "not connected") || strings.Contains(got, "Trips") {
+	if got := command(t, other); !strings.Contains(got, "WhatsApp: not connected") || strings.Contains(got, "Trips") {
 		t.Fatal(got)
 	}
 	// A person can always revoke access, even when the login or wacli is gone.
@@ -184,7 +184,7 @@ func TestWhatsApp(t *testing.T) {
 	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("login or copy left behind", err)
 	}
-	if got := command(t, c); !strings.Contains(got, "not connected") {
+	if got := command(t, c); !strings.Contains(got, "WhatsApp: not connected") {
 		t.Fatal(got)
 	}
 }

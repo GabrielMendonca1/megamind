@@ -31,5 +31,6 @@ func runChannels(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	c.Browser = engine.OpenBrowser
 	return c.Command(ctx, args, out)
 }
