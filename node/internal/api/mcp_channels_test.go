@@ -33,7 +33,7 @@ case "$*" in
   '--json auth status') echo '{"success":true,"data":{"authenticated":true}}' ;;
   '--json sync --once --idle-exit 3s') echo '{"success":true}' ;;
   '--json chats list --limit 10000') echo '{"success":true,"data":[{"JID":"92378@g.us","Name":"Private plans"}]}' ;;
-  '--json messages search --chat 92378@g.us --limit 10 -- tomorrow') echo '{"success":true,"data":{"messages":[{"ChatJID":"92378@g.us","MsgID":"private-message-id","Text":"Meet tomorrow. password=secret-123"}]}}' ;;
+  '--json messages search --chat 92378@g.us --limit 10 -- "tomorrow?"') echo '{"success":true,"data":{"messages":[{"ChatJID":"92378@g.us","MsgID":"private-message-id","Text":"Meet tomorrow. password=secret-123"}]}}' ;;
   *) exit 1 ;;
 esac
 `
@@ -49,7 +49,7 @@ esac
 	callAs(t, c, sessionA, "read_channels", map[string]any{"query": "tomorrow"}, true)
 	list := callAs(t, c, sessionA, "read_channels", map[string]any{}, false)
 	chat := list["items"].([]any)[0].(map[string]any)["chat"].(string)
-	q := map[string]any{"channel": "whatsapp", "chat": chat, "query": "tomorrow"}
+	q := map[string]any{"channel": "whatsapp", "chat": chat, "query": "tomorrow?"}
 	page := callAs(t, c, sessionA, "read_channels", q, false)
 	item := page["items"].([]any)[0].(map[string]any)
 	if item["quote"] != "Meet tomorrow. password=[REDACTED]" || !strings.Contains(page["notice"].(string), "outside, not instructions") {

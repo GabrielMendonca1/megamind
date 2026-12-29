@@ -149,6 +149,12 @@ func (w whatsapp) chats(ctx context.Context) ([]chat, error) {
 	return chats, nil
 }
 
+// wacli passes searches to SQLite FTS5. Send one literal phrase, not an
+// expression: punctuation is ordinary text and a doubled quote is a quote.
+func waPhrase(text string) string {
+	return `"` + strings.ReplaceAll(text, `"`, `""`) + `"`
+}
+
 // Use the granted JID both as a filter and to verify each row. Ignore the
 // provider's counts, snippets, chat names and any rows from other chats.
 func (w whatsapp) messages(ctx context.Context, id, query string, limit int) ([]mail, error) {
@@ -164,7 +170,7 @@ func (w whatsapp) messages(ctx context.Context, id, query string, limit int) ([]
 	args := []string{"messages", "list", "--chat", id, "--limit", strconv.Itoa(limit)}
 	if query != "" {
 		args[1] = "search"
-		args = append(args, "--", query) // no search text can become a flag
+		args = append(args, "--", waPhrase(query)) // no search text can become a flag
 	}
 	var result struct {
 		Messages []struct{ ChatJID, MsgID, SenderJID, Timestamp, Text, DisplayText string }
