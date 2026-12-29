@@ -39,7 +39,7 @@ func mmCases(local, child, cwd string) map[string]map[string]any {
 		"steer_session":    {"session": local, "input": "go on"},
 		"stop_session":     {"session": child},
 		"read_workers":     {},
-		"start_workers":    {"title": "Login", "goal": "Find the cause", "project": "site", "budget_usd": 1.5, "workers": []map[string]any{{"title": "Check logs", "brief": "Find errors", "access": "read", "model": "a/b"}}},
+		"start_workers":    {"title": "Login", "goal": "Find the cause", "project": "site", "budget_usd": 1.5, "workers": []map[string]any{{"title": "Check logs", "brief": "Find errors", "access": "read", "model": "a/b"}}, "sources": []map[string]any{{"channel": "gmail", "ref": "ref_0123456789abcdef0123456789abcdef"}}},
 		"correct_workers":  {"task": "abcdefghijklmno", "text": "Check yesterday only"},
 		"end_workers":      {"task": "abcdefghijklmno", "status": "cancelled"},
 		"claim_area":       {"task": "login", "areas": []string{"server/"}, "project": "site"},

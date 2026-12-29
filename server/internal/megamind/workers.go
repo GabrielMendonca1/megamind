@@ -43,6 +43,7 @@ const (
 	workerBriefMax    = 6000
 	workerGoalMax     = 3000
 	workerNewsMax     = 50 // of one answer to mm
+	sourcesPerTask    = 100
 )
 
 // jsonBytes is what s takes in a command: JSON writes some characters longer.
@@ -785,6 +786,37 @@ func workersIn(a map[string]any) (out []workerIn, f *omniFailure) {
 	return out, nil
 }
 
+// workSource is something of a channel that a task came from. The ref is made
+// with a secret of the person's computer, and nothing else of it is kept
+// (docs/design/live-network.md).
+type workSource struct {
+	Channel string `json:"channel"`
+	Ref     string `json:"ref"`
+	At      string `json:"at"` // when a call last named it
+}
+
+// workSources adds the sources of a call to those of the task, each once. The
+// catalog has refused every other channel, key and form of ref before.
+func workSources(task *core.Record, a map[string]any, now time.Time) *omniFailure {
+	list, _ := a["sources"].([]any)
+	if len(list) == 0 {
+		return nil
+	}
+	var data struct{ Sources []workSource }
+	if err := json.Unmarshal([]byte(task.GetString("data")), &data); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	for _, v := range list {
+		in := workSource{omniArgString(asMap(v), "channel"), omniArgString(asMap(v), "ref"), omniDate(now)}
+		data.Sources = append(slices.DeleteFunc(data.Sources, func(old workSource) bool { return old.Channel == in.Channel && old.Ref == in.Ref }), in)
+	}
+	if len(data.Sources) > sourcesPerTask {
+		return omniFailHint("rate_limited", fmt.Sprintf("A task has at most %d sources. Leave sources out, or start another task.", sourcesPerTask))
+	}
+	itemSetData(task, "sources", data.Sources)
+	return nil
+}
+
 func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 	agent := must(workCaller(s))
 	now, key := time.Now(), itemClient(agent.GetString("session_id"), s.callID("workers", a))
@@ -883,6 +915,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 	if len(all)+len(workers) > workersPerTask {
 		return nil, omniFailHint("rate_limited", fmt.Sprintf("A task has at most %d workers in its life. End it and start another with what you know now.", workersPerTask))
 	}
+	check(workSources(task, a, now))
 	task.Set("updated", now)
 	isNew := task.IsNew()
 	check(s.app.Save(task))

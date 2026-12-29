@@ -824,6 +824,32 @@
             },
             "description": "Independent assignments. Start later ones when the first results are in"
           },
+          "sources": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "channel": {
+                  "type": "string",
+                  "enum": [
+                    "whatsapp",
+                    "gmail"
+                  ]
+                },
+                "ref": {
+                  "type": "string",
+                  "pattern": "^ref_[0-9a-f]{32}$"
+                }
+              },
+              "required": [
+                "channel",
+                "ref"
+              ],
+              "additionalProperties": false
+            },
+            "description": "What of read_channels this work came from: channel and ref, exactly as it gave them"
+          },
           "max_parallel": {
             "type": "integer",
             "minimum": 1,

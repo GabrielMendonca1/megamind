@@ -17,7 +17,10 @@ import (
 	"time"
 )
 
-const mine = "15774caf-5917-46b3-b080-ded2f0ea15fc"
+const (
+	mine      = "15774caf-5917-46b3-b080-ded2f0ea15fc"
+	sourceRef = "ref_0123456789abcdef0123456789abcdef"
+)
 
 // The embedded catalog is an exact copy of the contract's (run
 // contract/sync.sh after editing contract/mcp-tools.json).
@@ -160,6 +163,9 @@ func TestValidationBeforeAnyBackend(t *testing.T) {
 		{"read_inbox", map[string]any{"wait_s": 51}, "wait_s"},
 		{"start_workers", map[string]any{"budget_usd": "1"}, "budget_usd"},
 		{"start_workers", map[string]any{"budget_usd": 1001}, "budget_usd"},
+		{"start_workers", map[string]any{"sources": []any{map[string]any{"channel": "whatsapp", "ref": "5511987654321"}}}, "sources"},
+		{"start_workers", map[string]any{"sources": []any{map[string]any{"channel": "telegram", "ref": sourceRef}}}, "sources"},
+		{"start_workers", map[string]any{"sources": []any{map[string]any{"channel": "gmail", "ref": sourceRef, "name": "Ana"}}}, "sources"},
 	} {
 		text, isError := f.call(t, c, tc.name, tc.args)
 		if !isError || !strings.Contains(text, `"field":"`+tc.field+`"`) {
