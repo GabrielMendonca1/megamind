@@ -25,3 +25,20 @@ func TestChannelsStayOnThisComputer(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestChannelsGmailDesktopFile(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"HOME", "USERPROFILE", "MEGAMIND_HOME", "PATH"} {
+		t.Setenv(name, home)
+	}
+	t.Setenv("MEGAMIND_ACCOUNT", "")
+	t.Setenv("MEGAMIND_VAULT", "file")
+	var out bytes.Buffer
+	must(t, run([]string{"channels", "--help"}, &out))
+	if !strings.Contains(out.String(), "mm channels connect gmail --client FILE") {
+		t.Fatal(out.String())
+	}
+	if err := run([]string{"channels", "connect", "gmail", "--client", home}, &out); err == nil || !strings.Contains(err.Error(), "Google desktop app") {
+		t.Fatal(err)
+	}
+}

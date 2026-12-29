@@ -63,7 +63,7 @@ func (c Client) whatsapp(ctx context.Context, action, which string, p Project, o
 		return err
 	}
 	if action == "deny" {
-		return deny(dir, all, which, out)
+		return deny(dir, all, which, "chat", out)
 	}
 	wa := whatsapp{dir}
 	if err := wa.status(ctx); err != nil {
@@ -74,19 +74,13 @@ func (c Client) whatsapp(ctx context.Context, action, which string, p Project, o
 		if err != nil {
 			return err
 		}
-		chosen, err := findChat(chats, which)
+		chosen, err := findChat(chats, which, "chat")
 		if err != nil {
 			return err
 		}
 		return allow(dir, all, p, chosen, out)
 	}
-	fmt.Fprintln(out, "WhatsApp: connected.")
-	if len(all) == 0 {
-		fmt.Fprintln(out, "  No project may read any chat.")
-	}
-	for _, g := range all {
-		fmt.Fprintf(out, "  %s: %q (%s)\n", g.Project.label(), g.Chat.Name, g.Chat.ID)
-	}
+	listGrants(out, "WhatsApp", "chat", all)
 	return nil
 }
 
