@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -41,7 +42,7 @@ var teamTools = []object{
 		"body": text("what others should know, in plain words"), "reply_to": text("id of a post")}),
 	teamTool("delegate_task", "Give a task to another team. Then end your turn: you are woken with the result.", []any{"to", "title", "body"}, object{
 		"to": text("@name of the team"), "title": text("the outcome in a few words"), "body": text("what must be true at the end, and everything the team needs to know: it has not read your task")}),
-	teamTool("request_approval", "Ask a person to approve something you may not do: merge, deploy, publish, write to anyone outside. The command runs once, as you wrote it, in a fresh checkout of your last commit, with the person's logins. Then end your turn: you are woken with its output.", []any{"title", "why", "command"}, object{
+	teamTool("request_approval", "Ask a person to approve something you may not do: merge, deploy, publish, write to anyone outside. The command runs once, in a fresh checkout of your last commit, with the person's logins. Then end your turn: you are woken with its output.", []any{"title", "why", "command"}, object{
 		"title": text("what it does, in a few plain words"), "why": text("why it is right to do now, what it changes for people and how to undo it"), "command": text("the exact shell command")}),
 }
 
@@ -49,8 +50,8 @@ var workerTools = []object{
 	teamTools[0], // read_board
 	teamTool("reply_request", "Finish your assignment with status done or failed and the result.", []any{"id", "status"}, object{
 		"id": text("the id your instructions name"), "status": object{"type": "string", "enum": []any{"done", "failed"}}, "result": text("the report, at most 6 KB")}),
-	teamTool("send_message", "Tell the other workers of this task something they need. Not for progress.", []any{"body"}, object{
-		"body": text("what the other workers need to know, in plain words")}),
+	teamTool("send_message", "Tell the other workers of this task something they need, or with to only one of them. Not for progress.", []any{"body"}, object{
+		"body": text("what they need to know, in plain words"), "to": text("id of one other worker, as your instructions or read_board of the task name it: only that one receives it. Default: all of them")}),
 	teamTools[4], // request_approval
 }
 
@@ -142,7 +143,7 @@ func (t *Team) call(r *http.Request, p CallParams) Reply {
 	case "read_board":
 		return hub(p.Name, object{"post": in("post"), "project": in("project")})
 	case "send_message":
-		return hub(p.Name, object{"to": "board", "body": in("body"), "reply_to": in("reply_to")})
+		return hub(p.Name, object{"to": cmp.Or(in("to"), "board"), "body": in("body"), "reply_to": in("reply_to")})
 	case "delegate_task":
 		if !strings.HasPrefix(in("to"), "@") {
 			return invalid("to", "Name a team.", "@name", "Your instructions list the teams.")

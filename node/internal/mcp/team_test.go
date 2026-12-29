@@ -23,13 +23,24 @@ func TestTeamTools(t *testing.T) {
 	} {
 		team := Team{Review: tc.review, Worker: tc.access != "", Access: tc.access}
 		reply := team.dispatch(nil, request{Method: "tools/list"})
-		var list struct{ Tools []struct{ Name string } }
+		var list struct {
+			Tools []struct {
+				Name, Description string
+				InputSchema       struct{ Properties map[string]any }
+			}
+		}
 		if err := json.Unmarshal(reply.Result, &list); err != nil {
 			t.Fatal(err)
 		}
 		var names []string
 		for _, tool := range list.Tools {
 			names = append(names, tool.Name)
+			if _, to := tool.InputSchema.Properties["to"]; tool.Name == "send_message" && to != (tc.access != "") {
+				t.Errorf("access=%q: send_message has to: %v", tc.access, to)
+			}
+			if len(tool.Description) >= 250 {
+				t.Errorf("%s: %d characters", tool.Name, len(tool.Description))
+			}
 		}
 		slices.Sort(names)
 		if !slices.Equal(names, tc.want) {
@@ -114,6 +125,10 @@ func TestWorkerCalls(t *testing.T) {
 		want string
 	}{
 		{"send_message", object{"body": "hi"}, `{"body":"hi","to":"board"}`},
+		{"send_message", object{"body": "hi", "to": " abcdefghijklmno "}, `{"body":"hi","to":"abcdefghijklmno"}`},
+		{"send_message", object{"body": "hi", "to": ""}, `{"body":"hi","to":"board"}`},
+		{"send_message", object{"body": "hi", "to": []any{"abcdefghijklmno"}}, ""},
+		{"send_message", object{"to": "abcdefghijklmno"}, ""},
 		{"send_message", object{"body": "hi", "reply_to": "other"}, ""},
 		{"reply_request", object{"id": "other", "status": "cancelled"}, ""},
 		{"delegate_task", object{"to": "@team", "title": "fix", "body": "it"}, ""},
@@ -135,5 +150,18 @@ func TestWorkerCalls(t *testing.T) {
 		if json.Unmarshal(reply.Result, &result) != nil || result.IsError != (tc.want == "") || got != tc.want {
 			t.Errorf("%s %v: %s, want %s; reply %s", tc.name, tc.args, got, tc.want, reply.Result)
 		}
+	}
+}
+
+// What the server says of a worker that cannot be written to reaches the session whole.
+func TestWorkerRefusal(t *testing.T) {
+	const refusal = `{"content":[{"type":"text","text":"{\"error\":{\"field\":\"to\",\"candidates\":[{\"id\":\"abcdefghijklmno\"}]}}"}],"isError":true}`
+	team := Team{Session: mine, Worker: true, Access: "read", Run: "run"}
+	team.Hub = func(context.Context, string, string, any) (Reply, error) {
+		return Reply{Result: json.RawMessage(refusal)}, nil
+	}
+	params := raw(object{"name": "send_message", "arguments": object{"body": "hi", "to": "gone"}})
+	if reply := team.dispatch(httptest.NewRequest("POST", "/mcp", nil), request{Method: "tools/call", Params: params}); string(reply.Result) != refusal {
+		t.Errorf("%s", reply.Result)
 	}
 }

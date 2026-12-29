@@ -740,7 +740,7 @@ func workerPrompt(app core.App, t *team, w *core.Record, kind, run string, room 
 		for _, p := range peers {
 			lines = append(lines, fmt.Sprintf("%s %q, %s: %s", p["id"], p["title"], p["state"], p["does"]))
 		}
-		section("other_workers", newest(lines, room/6))
+		section("other_workers", "Who came later: read_board with post "+t.task.Id+".\n\n"+newest(lines, room/6))
 	}
 	if kind == runReview {
 		section("refused_before", reviewAgain(w))
