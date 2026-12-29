@@ -1,10 +1,18 @@
 package engine
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"megamind/node/internal/channels"
+	"megamind/node/internal/mcp"
 )
 
 func TestChannelProjectHasOneServerAndPerson(t *testing.T) {
@@ -56,5 +64,124 @@ func TestChannelReaderFollowsSessionAndMap(t *testing.T) {
 	h.open(t, in)
 	if r.Live() || h.e.channelSession(t.Context(), in.ID) == nil {
 		t.Fatal("reader survived reusing a session id")
+	}
+}
+
+// Publishing an answer is not consent to send the conversation to a hub.
+// Clients can repeat an outside message without its quote marks, and can
+// publish that snapshot again on a reload, even after a grant has gone.
+func TestChannelQuotesStayOffTheHub(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	hub, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	in := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: 2147483600}
+	h.open(t, in)
+	ctx := t.Context()
+	readList := func(want int) {
+		t.Helper()
+		reader := h.e.MCPChannels(ctx, in.ID)
+		if reader == nil {
+			t.Fatal("missing reader")
+		}
+		out, err := reader.Read(ctx, mcp.ChannelRequest{})
+		must(t, err)
+		if len(out.(channels.Page).Items) != want {
+			t.Fatal("wrong test grant")
+		}
+	}
+	control := func(command string) {
+		h.e.answerHubControl(ctx, in.ID, "lumen", map[string]any{"action": "transcript", "id": command})
+	}
+	readList(0)
+	publish(t, h, in.ID, "ordinary answer")
+	control("ordinary")
+	dir := filepath.Join(h.e.opt.Layout.State, "channels", accA, "whatsapp")
+	must(t, os.MkdirAll(dir, 0700))
+	fake := fmt.Sprintf(`[{"project":{"server":%q,"person":%q,"company":"lumen","key":"site"},"chat":{"id":"5511991234567@s.whatsapp.net","name":"Private customer"}}]`, hub.URL, accA)
+	must(t, os.WriteFile(filepath.Join(dir, "allowed.json"), []byte(fake), 0600))
+	// A failed write must not leave the client with a name it could publish.
+	blocked := h.e.channelMarker(in.ID)
+	must(t, os.MkdirAll(blocked, 0700))
+	if page, err := h.e.MCPChannels(ctx, in.ID).Read(ctx, mcp.ChannelRequest{}); err == nil || page != nil {
+		t.Fatal("returned a channel without recording the private session")
+	}
+	must(t, os.Rename(blocked, blocked+".aside"))
+	readList(1)
+	const quote = "Private customer +5511991234567: the invoice is wrong"
+	for _, id := range []string{"after-read", "reopened"} {
+		if id == "reopened" {
+			must(t, h.e.CloseSession(ctx, in.ID))
+			must(t, os.WriteFile(filepath.Join(dir, "allowed.json"), []byte(`[]`), 0600))
+			in.Label = quote
+			h.open(t, in)
+		}
+		publish(t, h, in.ID, quote)
+		_, err := h.e.LocalTranscript(ctx, LocalTranscriptRequest{From: in.ID, To: in.ID, MaxChars: 1000})
+		if !errors.Is(err, ErrNotYourSession) {
+			t.Fatalf("local transcript not refused: %v", err)
+		}
+		busy := false
+		must(t, h.e.HeartbeatSession(ctx, in.ID, SessionHeartbeat{Busy: &busy, Note: quote}))
+		control(id)
+	}
+	hub.Lock(func() {
+		for _, d := range hub.Devices {
+			calls := d.Calls["command_result"]
+			if len(calls) != 3 || calls[0]["transcript"] == nil {
+				t.Error("ordinary transcripts should still work")
+				continue
+			}
+			for _, call := range calls[1:] {
+				if call["transcript"] != nil || call["ok"] != false {
+					t.Error("private session answered a hub transcript request")
+				}
+			}
+			b, _ := json.Marshal(d.Calls)
+			for _, word := range []string{"Private customer", "5511991234567", "invoice is wrong"} {
+				if strings.Contains(string(b), word) {
+					t.Error("a channel name, number or message reached the hub")
+				}
+			}
+		}
+	})
+}
+
+// Even a request sent to an old client before it read a quote cannot
+// export the text in its answer afterwards.
+func TestChannelReadCancelsPendingTranscript(t *testing.T) {
+	h, id := wholeSession(t, 0)
+	ctx := t.Context()
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.e.LocalTranscript(ctx, LocalTranscriptRequest{From: id, To: id, MaxChars: 1000})
+		done <- err
+	}()
+	page, err := h.e.LocalInbox(ctx, id, "", 3*time.Second)
+	must(t, err)
+	if len(page.Items) != 1 || page.Items[0].Control == nil {
+		t.Fatal("missing transcript request")
+	}
+	must(t, h.e.keepChannelsPrivate(id))
+	h.e.CompleteLocalTranscript(page.Items[0].Control.RequestID, "private answer")
+	if err := <-done; !errors.Is(err, ErrNotYourSession) {
+		t.Fatalf("pending request not refused: %v", err)
+	}
+}
+
+// On a reload the client may have lost the launch arguments, but mm
+// still knows where it would send the last answer of a delegated session.
+func TestChannelDelegationSurvivesReload(t *testing.T) {
+	_, h := signedIn(t, "lumen")
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	in := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: 2147483600, Command: "hub-open"}
+	must(t, h.e.addTask(startedTask{TaskView: TaskView{ID: "aaaaaaaaaaaaaaa"}, Command: in.Command, Company: "lumen", Account: accA}))
+	h.open(t, in)
+	must(t, h.e.CloseSession(t.Context(), in.ID))
+	in.Command = ""
+	h.open(t, in)
+	if h.e.MCPChannels(t.Context(), in.ID) != nil {
+		t.Fatal("a session that reports to a hub acquired channel access on reload")
 	}
 }

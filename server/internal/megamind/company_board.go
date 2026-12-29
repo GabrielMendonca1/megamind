@@ -894,6 +894,8 @@ func boardThreadFor(app core.App, post *core.Record, viewer string, run *core.Re
 		} else {
 			p["w"] = "" // a reviewer judges the work, not what was said about it
 		}
+	} else if viewer != post.GetString("from_person") {
+		where += " AND json_extract(items.data, '$.to') IS NULL"
 	}
 	if err := app.RecordQuery(omniItems).Where(dbx.NewExp(where, p)).
 		OrderBy("items.created DESC", "items.rowid DESC").Limit(boardThreadMax + 1).All(&rows); err != nil {
