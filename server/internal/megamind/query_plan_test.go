@@ -99,7 +99,7 @@ func TestQueriesDoNotReadWholeTables(t *testing.T) {
 		}
 		call(p.bob, read.name, args)
 	}
-	for _, path := range []string{"/person/people", "/person/conversations", "/person/spaces", "/chat/channels", "/me/requests?box=all", "/me/mentions", "/projects", "/board", "/teams"} {
+	for _, path := range []string{"/person/people", "/person/conversations", "/person/spaces", "/chat/channels", "/me/requests?box=all", "/me/mentions", "/projects", "/board", "/teams", "/person/work"} {
 		res := p.request("GET", "/api/omni"+path, p.bob, nil)
 		require.Equal(t, 200, res.Code, "%s: %s", path, res.Body)
 	}

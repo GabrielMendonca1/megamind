@@ -888,6 +888,12 @@ type workSource struct {
 	At      string `json:"at"` // when a call last named it
 }
 
+func workSourcesOf(task *core.Record) ([]workSource, error) {
+	var data struct{ Sources []workSource }
+	err := json.Unmarshal([]byte(task.GetString("data")), &data)
+	return data.Sources, err
+}
+
 // workSources adds the sources of a call to those of the task, each once. The
 // catalog has refused every other channel, key and form of ref before.
 func workSources(task *core.Record, a map[string]any, now time.Time) *omniFailure {
@@ -895,18 +901,18 @@ func workSources(task *core.Record, a map[string]any, now time.Time) *omniFailur
 	if len(list) == 0 {
 		return nil
 	}
-	var data struct{ Sources []workSource }
-	if err := json.Unmarshal([]byte(task.GetString("data")), &data); err != nil {
+	sources, err := workSourcesOf(task)
+	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
 	for _, v := range list {
 		in := workSource{omniArgString(asMap(v), "channel"), omniArgString(asMap(v), "ref"), omniDate(now)}
-		data.Sources = append(slices.DeleteFunc(data.Sources, func(old workSource) bool { return old.Channel == in.Channel && old.Ref == in.Ref }), in)
+		sources = append(slices.DeleteFunc(sources, func(old workSource) bool { return old.Channel == in.Channel && old.Ref == in.Ref }), in)
 	}
-	if len(data.Sources) > sourcesPerTask {
+	if len(sources) > sourcesPerTask {
 		return omniFailHint("rate_limited", fmt.Sprintf("A task has at most %d sources. Leave sources out, or start another task.", sourcesPerTask))
 	}
-	itemSetData(task, "sources", data.Sources)
+	itemSetData(task, "sources", sources)
 	return nil
 }
 
