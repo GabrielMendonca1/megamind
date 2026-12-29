@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -444,6 +445,9 @@ func omniMCPSchemaProblem(schema map[string]any, v any) string {
 		}
 		if n, ok := num("minLength"); ok && float64(utf8.RuneCountInString(s)) < n {
 			return fmt.Sprintf("shorter than %v characters", n)
+		}
+		if form, ok := schema["pattern"].(string); ok && !regexp.MustCompile(form).MatchString(s) {
+			return "not of the form " + form
 		}
 	case "integer", "number":
 		f, ok := v.(float64)

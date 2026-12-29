@@ -64,6 +64,7 @@ Usage:
   mm mcp [--harness CLIENT] [--read-only] [--toolsets LIST]  serve MCP over stdio
   mm integrations [--json]               personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
   mm integrations connect|disconnect NAME connect or disconnect one of them
+  mm channels [--help]                   connect WhatsApp or Gmail; choose what each project may read
   mm skills [--json]                     skills the companies give to their members' agents
   mm skills publish FOLDER [--company SLUG]   publish or replace one (owners)
   mm skills remove NAME [--company SLUG]
@@ -103,6 +104,7 @@ var commands = map[string]command{
 	"mcp":          runMCP,
 	"deliver":      runDeliver,
 	"skills":       runSkills,
+	"channels":     runChannels,
 	"teams":        runTeams,
 	"work":         runWork,
 	"approve":      runApprove,

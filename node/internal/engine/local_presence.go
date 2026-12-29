@@ -226,6 +226,14 @@ func (e *Engine) SendLocal(ctx context.Context, in LocalSend) (LocalSent, error)
 	if len(to.inbox) >= maxLocalPending {
 		return LocalSent{}, ErrSessionCapacity
 	}
+	if from.channelPrivate { // it may repeat what it read, and mm shows this one's transcript to the hub
+		if within(to.in.Cwd, e.teamsDir()) {
+			return LocalSent{}, ErrNotYourSession // a team reports all it knows
+		}
+		if err := e.makeChannelPrivateLocked(to); err != nil {
+			return LocalSent{}, errChannelsUnavailable
+		}
+	}
 	id := rand.Text()
 	// Use the same opaque identifier format for messages and reply_to.
 	if err := e.pushLocked(to, from.signed(LocalInboxItem{ID: id, Body: in.Body, ReplyTo: in.ReplyTo, Ask: in.Ask, Steer: in.Steer, OtherAccount: other})); err != nil {
@@ -421,7 +429,14 @@ func (e *Engine) PublishTranscript(ctx context.Context, id string, turns []Trans
 	if e.sessions.all[id] != s {
 		return ErrSessionNotFound
 	}
-	s.transcript = cleanTurns(turns)
+	turns = cleanTurns(turns)
+	if err := e.checkPiHistoryLocked(s, turns); err != nil {
+		return err
+	}
+	if s.transcript == nil && s.in.Command == "" && !s.channelPrivate {
+		s.label = s.in.Label // held by restoreChannelPrivacy
+	}
+	s.transcript = turns
 	s.textSince = true
 	e.noteTranscriptLocked(s)
 	if s.settling {
@@ -470,6 +485,10 @@ func (e *Engine) LocalTranscript(ctx context.Context, in LocalTranscriptRequest)
 	if e.sessions.all[in.From] != from || e.sessions.all[to.in.ID] != to {
 		e.sessions.mu.Unlock()
 		return LocalTranscriptResult{}, ErrSessionNotFound
+	}
+	if to.channelPrivate {
+		e.sessions.mu.Unlock()
+		return LocalTranscriptResult{}, ErrNotYourSession
 	}
 	if to.transcript != nil || len(to.received) > 0 {
 		out := transcriptExcerpt(e.sessionTurnsLocked(to), in.MaxChars)
@@ -520,5 +539,10 @@ func (e *Engine) CompleteLocalTranscript(id, text string) {
 		e.finishTranscriptLocked(req, transcriptResult{err: ErrTargetBusy})
 		return
 	}
-	e.finishTranscriptLocked(req, transcriptResult{text: clipChars(redact.Text(text), req.limit)})
+	text = redact.Text(text)
+	if err := e.checkPiHistoryLocked(req.target, []TranscriptTurn{{Text: text}}); err != nil {
+		e.finishTranscriptLocked(req, transcriptResult{err: err})
+		return
+	}
+	e.finishTranscriptLocked(req, transcriptResult{text: clipChars(text, req.limit)})
 }

@@ -413,6 +413,7 @@ func omniNotice(s omniScope, from *core.Record, toSession, project, body string,
 	itemSetAddress(m, "session", toSession, omniOwnerOfAddress(s.app, "session", toSession))
 	m.Set("project", project)
 	m.Set("body", omniV8Trunc(body, omniMessageBodyLimit/2))
+	itemSetData(m, "notice", true) // nobody wrote it: workLinks does not count it
 	m.Set("client_id", itemClient(from.GetString("session_id"), s.derivedID("notice:"+toSession, map[string]any{"body": body}, now)))
 	m.Set("expires_at", now.Add(omniMessageTTL))
 	if err := s.app.Save(m); err != nil {

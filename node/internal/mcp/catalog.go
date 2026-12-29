@@ -58,9 +58,11 @@ var toolsets = []string{"read", "write", "sessions", "board", "spaces"}
 // caller is one MCP connection: the session it acts for (stdio binds it,
 // HTTP passes ?session=) and the narrowing it asked for.
 type caller struct {
-	session  string
-	readOnly bool
-	toolsets map[string]bool // nil: every toolset
+	session        string
+	channels       *ChannelSession
+	mayAskChannels bool
+	readOnly       bool
+	toolsets       map[string]bool // nil: every toolset
 	// bound: list as for a bound connection even without session (an
 	// aliased call names its session in its own arguments).
 	bound bool
@@ -71,6 +73,7 @@ type caller struct {
 // view is what one caller sees: the listed tools, each with its schema.
 type view struct {
 	tools     []object
+	channels  *ChannelSession
 	schemas   map[string]object
 	companies []string
 	// hub: the tool also runs on the companies (a hub listed it).
@@ -102,9 +105,12 @@ func (d *toolDef) describe(schema object) object {
 // connected hub lists them for this device (role and features decide there),
 // then the caller's own narrowing.
 func toolView(c caller, companies []string, hubListed map[string]bool) view {
-	v := view{schemas: map[string]object{}, companies: companies, hub: map[string]bool{}}
+	v := view{channels: c.channels, schemas: map[string]object{}, companies: companies, hub: map[string]bool{}}
 	for _, d := range catalog {
 		if c.onlyTool != "" && d.Name != c.onlyTool {
+			continue
+		}
+		if d.Name == "read_channels" && !c.mayAskChannels {
 			continue
 		}
 		if d.Feature == "attach" {

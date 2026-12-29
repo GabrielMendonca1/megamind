@@ -15,7 +15,7 @@ import (
 )
 
 type place struct {
-	kind                   string // "", "task", "worker", "approval" or "help"
+	kind                   string // "", "network", "task", "worker", "approval" or "help"
 	task, worker, approval string
 }
 
@@ -24,6 +24,7 @@ type spot struct {
 	place
 	pick int
 	on   place
+	node node // chosen in the network
 }
 
 // View is what the person looks at. Its owner loads Company and Task() and
@@ -49,6 +50,7 @@ type View struct {
 	typing, moves          bool
 	sure, printed          bool // d was pressed once; no keys to press
 	beat                   int
+	net                    drawn
 }
 
 // Trouble says what happened, and the one thing to do.
@@ -108,12 +110,22 @@ func (v *View) Key(key string) Action {
 		return Redraw
 	}
 	if n, ok := map[string]int{"pageup": 2 - v.height, "pagedown": v.height - 2, "space": v.height - 2, "wheelup": -3, "wheeldown": 3, "home": -1 << 30, "g": -1 << 30, "end": 1 << 30, "G": 1 << 30}[key]; ok {
+		if v.at.kind == "network" && n*n < 1<<40 { // it turns pages
+			n = pick(n > 0, v.height, -v.height)
+		}
 		if v.offset, v.follow, v.pull = max(0, v.offset+n), false, true; n*n > 1<<40 {
 			v.choose(pick(n > 0, len(v.rows)-1, 0))
 		}
 		return Redraw
 	}
+	if v.at.kind == "network" && v.walk(key) {
+		return Redraw
+	}
 	switch key {
+	case "n":
+		if v.at.kind == "" {
+			v.open(place{kind: "network"})
+		}
 	case "light", "dark":
 		v.Look.Light = key == "light"
 	case "q", "quit":
@@ -129,7 +141,7 @@ func (v *View) Key(key string) Action {
 		v.open(place{kind: "help", task: v.at.task})
 	case "tab":
 		if n := len(v.Companies); n > 1 {
-			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look, Signer: v.Signer}
+			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look, Signer: v.Signer, at: spot{place: place{kind: pick(v.at.kind == "network", "network", "")}}}
 			return Load
 		}
 	case "enter", "right", "l":
@@ -194,13 +206,16 @@ func (v *View) step(n int) {
 }
 
 func (v *View) page(width int) (*page, []string) {
-	p, trail := &page{width: width, pick: v.at.pick, beat: pick(v.Err == nil, v.beat, 0)}, []string{slices.Concat(v.Companies, []string{"mm work"})[v.Company]}
+	p, trail := &page{width: width, height: v.height, pick: v.at.pick, beat: pick(v.Err == nil, v.beat, 0)}, []string{slices.Concat(v.Companies, []string{"mm work"})[v.Company]}
 	if v.All != nil {
 		trail[0] = v.All.Company
 	}
 	switch {
 	case v.at.kind == "" && v.All != nil:
 		v.overview(p)
+	case v.at.kind == "network" && v.All != nil:
+		trail = append(trail, "Network")
+		v.network(p)
 	case v.at.kind == "approval" && v.All != nil:
 		trail = append(trail, v.approval(p))
 	case v.at.kind == "task" && v.One != nil:
@@ -211,7 +226,7 @@ func (v *View) page(width int) (*page, []string) {
 	case v.at.kind == "help":
 		trail = append(trail, "Keys")
 		p.prose(ink, "↑ ↓  j k                 choose, or read on\nenter → l                open\nesc ← h                  back\nspace  page keys  wheel  a page, or a few lines\n"+
-			"g   G                    the start, the end\na   d                    approve, decline (where it asks)\n/                        find tasks and projects\ntab                      the next company\nq                        leave\n\n"+
+			"g   G                    the start, the end\na   d                    approve, decline (where it asks)\n/                        find tasks and projects\nn                        the network: who works with whom, and back\ntab                      the next company\nq                        leave\n\n"+
 			"● works now   ○ • before   ◆ waits for you\n✓ done   ✗ failed   – stopped\n\nTo mark text with the mouse, hold alt or shift.")
 	case v.Err == nil:
 		p.prose(soft, "Asking the server for the work. This takes a moment.")
@@ -256,9 +271,10 @@ func (v *View) Print(width int) string {
 // Draw is a screen of exactly height lines, each as wide as the window.
 func (v *View) Draw(width, height int) string {
 	inner := max(20, width-2)
-	p, trail := v.page(inner)
 	wrong := v.trouble(inner)
 	v.height = max(1, height-4-len(wrong))
+	p, trail := v.page(inner)
+	v.height = max(1, v.height-len(p.foot))
 	choose := func(row int) {
 		if len(p.rows) > 0 && row != v.at.pick {
 			v.at.pick = row
@@ -270,7 +286,12 @@ func (v *View) Draw(width, height int) string {
 	if v.follow && len(p.rows) > 0 {
 		v.offset = pick(v.at.pick == 0 && p.chosen < v.height, 0, max(p.chosen-v.height+2, min(v.offset, p.chosen-1)))
 	}
-	v.offset = max(0, min(v.offset, len(p.lines)-v.height))
+	if from, to := p.show[0], p.show[1]; v.follow && to > 0 {
+		v.offset = pick(p.paged, from, pick(to <= v.height, 0, max(to-v.height, min(v.offset, from))))
+	}
+	if v.offset = max(0, min(v.offset, len(p.lines)-v.height)); p.paged {
+		v.offset -= v.offset % v.height
+	}
 	in := func(at int) bool { return at >= v.offset && at < v.offset+v.height }
 	if first := slices.IndexFunc(p.at, in); v.pull && first >= 0 && !in(p.chosen) {
 		choose(first)
@@ -289,9 +310,14 @@ func (v *View) Draw(width, height int) string {
 	}
 	size := textWidth(waits.text)
 	screen := append([]line{where.cut(inner-size-2).to(inner-size, waits), nil}, wrong...)
-	screen = append(screen, append(p.lines, make([]line, v.height)...)[v.offset:v.offset+v.height]...)
+	screen = append(append(screen, append(p.lines, make([]line, v.height)...)[v.offset:v.offset+v.height]...), p.foot...)
+	screen = screen[:min(len(screen), max(height-2, 0))]
+	pages := ""
+	if n := len(p.lines) / v.height; p.paged {
+		pages = fmt.Sprintf("page %d of %d", v.offset/v.height+1, n)
+	}
 	var b strings.Builder
-	for i, l := range append(screen, nil, v.footer(inner, len(p.lines)-v.offset-v.height)) {
+	for i, l := range append(screen, nil, v.footer(inner, len(p.lines)-v.offset-v.height, pages)) {
 		b.WriteString(pick(i > 0, "\r\n", ""))
 		append(line{pad(1)}, l.cut(inner).to(inner+1)...).write(&b, v.Look)
 	}
@@ -299,15 +325,16 @@ func (v *View) Draw(width, height int) string {
 }
 
 // footer has the keys that do something here. In a small window ? tells the others.
-func (v *View) footer(width, below int) line {
-	keys, more, rows, find := line{}, say(soft, pick(below > 0, fmt.Sprintf("↓ %d more", below), "")), len(v.rows) > 0, v.typing || v.at.kind == "" && v.filter != ""
+func (v *View) footer(width, below int, pages string) line {
+	net := v.at.kind == "network"
+	keys, more, rows, find := line{}, say(soft, pick(pages != "", pages, pick(below > 0, fmt.Sprintf("↓ %d more", below), ""))), len(v.rows) > 0, v.typing || v.at.kind == "" && v.filter != ""
 	if find {
 		keys = line{strong(live, "/ "), say(ink, v.filter+pick(v.typing, "▏", " ")), pad(2)}
 	}
-	for _, k := range [][2]string{{pick(width >= 70 && !v.typing, "↑↓", ""), pick(rows, "choose", "scroll")}, {pick(rows || v.typing, "enter", ""), pick(v.typing, "keep", "open")},
-		{pick(rows && v.at.kind == "" && !find, "/", ""), "find"}, {pick(width >= 70 && len(v.Companies) > 1 && !v.typing, "tab", ""), "company"},
+	for _, k := range [][2]string{{pick(width >= 70 && !v.typing, pick(net, "↑↓←→", "↑↓"), ""), pick(rows || net, "choose", "scroll")}, {pick(pages != "" && below > 0 && (width >= 90 || len(v.Companies) < 2), "space", ""), "next page"}, {pick(rows || v.typing, "enter", ""), pick(v.typing, "keep", "open")},
+		{pick(rows && v.at.kind == "" && !find, "/", ""), "find"}, {pick((v.at.kind == "" || net) && v.All != nil && !v.typing, "n", ""), pick(net, "list", "network")}, {pick(width >= 70 && len(v.Companies) > 1 && !v.typing, "tab", ""), "company"},
 		{pick(v.Asked() != nil && v.signs() && !v.Deciding, "a", ""), "approve"}, {pick(v.Asked() != nil && !v.Deciding, "d", ""), "decline"},
-		{pick(v.typing, "", "?"), "keys"}, {"esc", pick(find, "clear", pick(len(v.back) > 0, "back", "leave"))}} {
+		{pick(v.typing, "", "?"), "keys"}, {"esc", pick(find, "clear", pick(net && v.chosenCluster() != nil, "all", pick(len(v.back) > 0, "back", "leave")))}} {
 		if k[0] != "" {
 			keys = append(keys, say(ink, k[0]), say(soft, " "+k[1]), pad(3))
 		}
@@ -440,6 +467,8 @@ type Overview struct {
 	Projects    []Project
 	Tasks       []Listed
 	Approvals   []Approval
+	Links       []Link // nil: the server is older and does not say
+	Sources     []Source
 }
 
 // Listed is a task in the overview.

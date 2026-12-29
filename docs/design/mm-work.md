@@ -67,3 +67,29 @@ workers of a task (the threads say it), and work by day (the server sends no tim
 
 Fields to ask the server for: `at` of each run and correction (one order over all workers of a task); `title` in
 `marks` (what somebody does, not only where); `at` and `expires_at` of an approval (how long it waits).
+
+## The network
+
+Key n, and what it shows is in [live-network.md](live-network.md). People are above, each with a bar in their color;
+threads fall from it to a cluster for each project, a dot for each run or session, ● in the middle for work that goes on.
+```text
+ Gabriel 32                          Leo 25
+ ━┯━━━━━━━━━━━━━━━━━┯━━━━━━━━━━━━━   ━┯━━━━━━━━━━━━━━━━━       │ whose it is
+  │                 │                 │                        ┃ they wrote to each other
+  │   • • • • •     ├──────● ●━━━━━━━━┿━━━━━━━┓                ║ 10 times or more
+  │  • • • • • •    │   mainframe     ├────• • • • •           ┊ came from WhatsApp or Gmail
+  ├───• ● ● ● •     │                 │   mainframe
+  │  • • • • • •    ╰───────•         │
+  │   • • • • •            shop       ╰───• • •
+  │   megamind                             site
+```
+- No line touches a name. Two lines meet at a right angle, and go side by side only when there is no other way (`join` in
+  lines.go looks for the way with the fewest turns and crossings).
+- With nothing chosen the strongest lines are drawn, as many as the window can bear, and it says so. The arrows choose a
+  cluster: then all of its own lines and nothing else, the rest faint, and below it in words who wrote to whom.
+- In a small window clusters come closer, long names break at their signs, and people stand in more than one row. What
+  still does not fit goes on pages of the height of the window, so that its edge cuts no cluster from its name. Each
+  page has the names of its people again, and ▾ ▴ say that a line goes on there.
+- Nothing moves, and the picture is made anew only when the work, the window or the choice changes.
+
+Tried and left out: braille dots, which look more like the picture we wanted, but many fonts have them too small or too wide.

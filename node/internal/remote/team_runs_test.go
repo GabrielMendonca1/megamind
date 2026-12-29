@@ -11,6 +11,7 @@ import (
 func TestTeamRunNews(t *testing.T) {
 	const correction = `{"news":[{"seq":1,"kind":"correction","by":"Ana","text":"new"}]}`
 	const finding = `{"seq":2,"kind":"finding","by":"Ben","text":"info"}`
+	const direct = `{"seq":3,"kind":"finding","by":"the worker of Rounding (id abcdefghijklmno)","text":"info","direct":true}`
 	for _, tc := range []struct {
 		name, state, body string
 		worker            bool
@@ -22,6 +23,7 @@ func TestTeamRunNews(t *testing.T) {
 		{"ended worker", "ended", "", true, 0},
 		{"correction", "working", correction, true, 1},
 		{"finding", "working", `{"news":[` + finding + `]}`, true, 1},
+		{"direct", "working", `{"news":[` + finding + `,` + direct + `]}`, true, 2},
 		{"unknown kind", "working", strings.Replace(correction, "correction", "note", 1), true, -1},
 		{"bad UTF-8", "working", strings.Replace(correction, `"new"`, "\"\xff\"", 1), true, -1},
 		{"NUL", "working", strings.Replace(correction, `"new"`, `"a\u0000b"`, 1), true, -1},
@@ -53,6 +55,11 @@ func TestTeamRunNews(t *testing.T) {
 			out, err := h.TeamRun(t.Context(), Company{MCPURL: srv.URL}, "token", "run", report)
 			if (err != nil) != (tc.want < 0) || err == nil && len(out.News) != tc.want {
 				t.Fatalf("%+v, %v", out, err)
+			}
+			for _, n := range out.News {
+				if n.Direct != (n.Seq == 3) {
+					t.Errorf("%+v", n)
+				}
 			}
 		})
 	}

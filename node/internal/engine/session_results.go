@@ -75,6 +75,7 @@ const (
 const (
 	resultCut      = "\n\n[cut by mm: the message is longer than 8 KiB; read the rest with read_session]"
 	resultWithheld = "[withheld by mm: the message contains a credential]"
+	resultPrivate  = "[withheld by mm: the session read messages that stay on its computer]"
 )
 
 // TaskView is a task as its opener sees it.
@@ -422,6 +423,12 @@ func (e *Engine) answerOpenerLocked(t *startedTask) {
 	if !t.Unsent || origin == nil || origin.account != t.OriginAccount || !origin.isReady() {
 		return
 	}
+	if t.Child != "" && e.hasChannelMarker(t.Child) {
+		if err := e.makeChannelPrivateLocked(origin); err != nil {
+			e.logf("mm: result of task %s: %v", t.ID, err)
+			return
+		}
+	}
 	// A newer message replaces an older one the opener has not been given.
 	origin.inbox = slices.DeleteFunc(origin.inbox, func(item LocalInboxItem) bool {
 		return item.Result != nil && item.ReplyTo == t.ID && item.seq > origin.issued
@@ -525,6 +532,9 @@ func (e *Engine) sendTaskResult(ctx context.Context, t startedTask) error {
 		return err
 	}
 	defer lease.Close()
+	if e.hasChannelMarker(t.Child) && t.Text != "" { // these are its last words, not a report it chose to send
+		t.Text, t.Excerpt = resultPrivate, false
+	}
 	err = e.hub.ReportTask(lease.ctx, lease.Company, lease.bearer, t.Child, t.ID, t.State, t.Text, remote.TaskEnd{
 		EndedBy: t.EndedBy, Seq: t.Seq, Interrupted: t.Interrupted, Excerpt: t.Excerpt, Stopped: t.Gone == goneStopped})
 	if remote.Denied(err) {

@@ -132,6 +132,10 @@ func TestCatalogArgumentsAreRead(t *testing.T) {
 	checked := 0
 	for _, tool := range catalog.Tools {
 		run := handlers[tool.Name]
+		if !slices.Contains(tool.Serves, "company") {
+			assert.Empty(t, run, "local tool %s must have no server handler", tool.Name)
+			continue
+		}
 		if !assert.NotEmpty(t, run, "%s has no handler", tool.Name) {
 			continue
 		}

@@ -10,9 +10,9 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// What mm work draws for a person: who works on which
-// project, and for one task which worker has which version of it. It is read
-// only, and mm carries it as it carries the rest of the person API.
+// What mm work draws for a person: who works on which project, who wrote to whom
+// (work_network.go), and for one task which worker has which version of it. It
+// is read only, and mm carries it as it carries the rest of the person API.
 
 const (
 	workWindow   = 7 * 24 * time.Hour
@@ -101,6 +101,20 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 			add(s.GetString("project"), s.GetString("owner"), s.GetString("state") == "working", true)
 		}
 	}
+	links, err := workLinks(app, user.Id, now)
+	if err != nil {
+		return nil, err
+	}
+	uses, err := workUses(slices.DeleteFunc(slices.Clone(tasks), func(r *core.Record) bool { return at[r.GetString("project")] == nil }), now)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range links { // the network has a name for each
+		busy[l.From.Person], busy[l.To.Person] = true, true
+	}
+	for _, u := range uses {
+		busy[u.Person] = true
+	}
 	people, names := []map[string]any{}, map[string]string{}
 	for i, u := range users {
 		names[u.Id] = omniOwnerName(u)
@@ -153,7 +167,7 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"device": device.Id, "approval_key": approvalKeyCode(key), "company": Name(app), "people": people, "projects": active, "quiet": quiet, "tasks": list, "approvals": approvals}, nil
+	return map[string]any{"device": device.Id, "approval_key": approvalKeyCode(key), "company": Name(app), "people": people, "projects": active, "quiet": quiet, "tasks": list, "approvals": approvals, "links": links, "sources": uses}, nil
 }
 
 func workStateWord(task *core.Record) string {

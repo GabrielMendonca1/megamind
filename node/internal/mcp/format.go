@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -88,6 +89,9 @@ func schemaProblem(schema object, v any) string {
 		}
 		if p := outside(float64(utf8.RuneCountInString(s)), "minLength", "maxLength", "shorter than %v characters", "longer than %v characters"); p != "" {
 			return p
+		}
+		if form, ok := schema["pattern"].(string); ok && !regexp.MustCompile(form).MatchString(s) {
+			return "not of the form " + form
 		}
 	case "integer", "number":
 		f, ok := v.(float64)

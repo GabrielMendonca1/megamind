@@ -39,6 +39,7 @@ func mmCases(local, child, cwd string) map[string]map[string]any {
 		"steer_session":    {"session": local, "input": "go on"},
 		"stop_session":     {"session": child},
 		"read_workers":     {},
+		"read_channels":    {},
 		"start_workers":    {"title": "Login", "goal": "Find the cause", "project": "site", "budget_usd": 1.5, "workers": []map[string]any{{"title": "Check logs", "brief": "Find errors", "access": "read", "model": "a/b"}}},
 		"correct_workers":  {"task": "abcdefghijklmno", "text": "Check yesterday only"},
 		"end_workers":      {"task": "abcdefghijklmno", "status": "cancelled"},
@@ -99,8 +100,8 @@ type mmMode struct {
 
 func TestMCPToolMatrix(t *testing.T) {
 	local := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "send_message", "reply_request", "start_session", "steer_session", "stop_session"}
-	all := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "send_message", "reply_request", "delegate_task", "start_session", "steer_session", "stop_session", "claim_area", "release_area", "post_note", "read_workers", "start_workers", "correct_workers", "end_workers"}
-	reads := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "read_workers"}
+	all := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "read_channels", "send_message", "reply_request", "delegate_task", "start_session", "steer_session", "stop_session", "claim_area", "release_area", "post_note", "read_workers", "start_workers", "correct_workers", "end_workers"}
+	reads := []string{"get_status", "list_sessions", "read_session", "read_inbox", "wait_for", "search_workspace", "list_projects", "read_board", "read_channels", "read_workers"}
 	modes := []mmMode{
 		{name: "no company", want: exactly(local)},
 		{name: "default", signedIn: true, want: exactly(all)},
@@ -146,13 +147,15 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	// A simulated PID: the test runner itself can be the child of an Agent.
+	const personPID = 2147483600
 	var rpc func(method string, params any) json.RawMessage
 	if stdio {
 		stdin, writeStdin := io.Pipe()
 		stdout, writeStdout := io.Pipe()
 		done := make(chan error, 1)
 		session := mode.session
-		session.CWD, session.Harness, session.PID = cwd, "claude-code", os.Getpid()
+		session.CWD, session.Harness, session.PID = cwd, "claude-code", personPID
 		go func() {
 			defer writeStdout.Close()
 			defer stdin.Close()
@@ -170,7 +173,7 @@ func runMatrix(t *testing.T, mode mmMode, stdio bool) {
 			return append(json.RawMessage(nil), out.Bytes()...)
 		}
 	} else {
-		openSession(t, c, sessionA, cwd, "pi", os.Getpid())
+		openSession(t, c, sessionA, cwd, "pi", personPID)
 		rpc = func(method string, params any) json.RawMessage {
 			t.Helper()
 			var envelope json.RawMessage

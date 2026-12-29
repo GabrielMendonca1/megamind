@@ -34,3 +34,8 @@ func termRaw() (func(), error) {
 	}
 	return func() { _, _ = stty(was) }, nil
 }
+
+func stdinTerminal() bool {
+	_, _, ok := termSize(os.Stdin)
+	return ok
+}

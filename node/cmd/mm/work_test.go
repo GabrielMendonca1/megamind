@@ -1,13 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"megamind/node/internal/api"
+	"megamind/node/internal/paths"
 	"megamind/node/internal/workview"
 )
 
@@ -85,5 +92,29 @@ func TestWorkTrouble(t *testing.T) {
 	}
 	if err := workTrouble(context.Canceled, "arca"); err != context.Canceled || workTrouble(nil, "arca") != nil {
 		t.Error("what is no trouble became one")
+	}
+}
+
+// --json is what the server said, also what this mm does not know.
+func TestWorkPrintsTheNetworkAsJSON(t *testing.T) {
+	const said = `{"company":"Omni","links":[{"from":{"person":"a","project":"shop"},"to":{"person":"b","project":"site"},"count":3,"at":"2m"}],"sources":[{"channel":"gmail","project":"shop","person":"a","count":2}],"later":1}`
+	root := t.TempDir()
+	layout := paths.Layout{Root: root, State: filepath.Join(root, "mm")}
+	mm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := map[string]any{"/v1/status": map[string]any{"pid": os.Getpid(), "root": root}, "/v1/companies": []any{map[string]any{"slug": "omni", "enrolled": true}},
+			"/v1/companies/omni/work": json.RawMessage(said)}[r.URL.Path]
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	defer mm.Close()
+	ep, _ := json.Marshal(api.Endpoint{URL: mm.URL, Token: "t", PID: os.Getpid()})
+	if err := errors.Join(os.MkdirAll(layout.State, 0o700), os.WriteFile(layout.APIFile(), ep, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	var out, compact bytes.Buffer
+	if err := runWork(layout, []string{"--json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Compact(&compact, out.Bytes()); err != nil || compact.String() != said {
+		t.Errorf("%v: %s", err, out.String())
 	}
 }

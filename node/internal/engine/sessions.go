@@ -148,6 +148,7 @@ type localSessionState struct {
 	cursorKey               string
 	nextItem, issued, acked uint64
 	waiting                 int
+	channelPrivate          bool // this session read an outside quote (channels.go)
 	transcript              []TranscriptTurn
 	received                []receivedTurn // what mm delivered to it (transcript_merge.go)
 	// settling: the client said its turn ended and mm waits for the turn's
@@ -162,6 +163,7 @@ type localSessionState struct {
 	idleSince, deskChecked    time.Time
 	gone                      string // why it ends, for its task (session_results.go)
 	unbound                   bool   // mm let it go; its process still runs
+	inherited                 bool   // announced itself with another session's open command; fixed once ready
 	// Who opened it, for a session that names no opener (session_opener.go).
 	openerChecked bool
 	opener        shellOpener
@@ -271,7 +273,7 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		in.Command, in.Origin = "", ""
 	}
 	now := e.opt.Now()
-	s := &localSessionState{credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
+	s := &localSessionState{inherited: inherited, credentials: credentials, birth: birth, opening: now, account: account, company: company, project: project, ready: make(chan struct{}), in: in, changed: make(chan struct{}),
 		label: in.Label, lastSeen: now, idleSince: now, space: e.sessionSpaceFor(in.Space, account, company)}
 	if in.Command != "" && !birth.IsZero() {
 		if owner, ok := e.opt.Launcher.(launchOwner); ok {
@@ -289,6 +291,10 @@ func (e *Engine) OpenSession(ctx context.Context, in SessionOpen) (SessionOpened
 		return SessionOpened{}, ErrSessionCapacity
 	}
 	if err := e.loadLocalInbox(s, birthErr); err != nil {
+		e.sessions.mu.Unlock()
+		return SessionOpened{}, err
+	}
+	if err := e.restoreChannelPrivacy(s); err != nil {
 		e.sessions.mu.Unlock()
 		return SessionOpened{}, err
 	}
@@ -412,6 +418,15 @@ func (e *Engine) HeartbeatSession(ctx context.Context, id string, h SessionHeart
 		return ErrSessionNotFound
 	}
 	s.git = git
+	if h.Note != "" && !s.channelPrivate {
+		if err := e.checkPiHistoryLocked(s, []TranscriptTurn{{Text: h.Note}}); err != nil {
+			e.sessions.mu.Unlock()
+			return err
+		}
+	}
+	if s.channelPrivate {
+		h.Note = ""
+	}
 	s.branch, s.note, s.lastSeen = git.branch, h.Note, e.opt.Now()
 	busy := *h.Busy
 	if busy {
@@ -784,7 +799,10 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 	}
 	// Not in.Label: a title the opener gave replaces the default one.
 	e.sessions.mu.Lock()
-	label, busy, note := s.label, s.busy, s.note
+	label, busy, note, branch := s.label, s.busy, s.note, s.git.branch
+	if s.channelPrivate {
+		branch = "" // the Agent may name one after what it read
+	}
 	e.sessions.mu.Unlock()
 	if utf8.RuneCountInString(label) < 8 || !strings.ContainsFunc(label, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) || localSecret(label) {
 		label = fmt.Sprintf("%s session", s.in.Harness)
@@ -796,7 +814,7 @@ func (e *Engine) sendSessionPresence(ctx context.Context, s *localSessionState, 
 	if cwd := showable(s.in.Cwd, 512); cwd != "" {
 		args["cwd"] = cwd
 	}
-	if branch := showable(s.git.branch, 120); branch != "" {
+	if branch = showable(branch, 120); branch != "" {
 		args["branch"] = branch
 	}
 	if !s.birth.IsZero() {

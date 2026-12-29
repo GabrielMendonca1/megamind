@@ -135,12 +135,16 @@ func (l line) write(b *strings.Builder, look Look) {
 
 // page is the text of one place before it is cut to the window.
 type page struct {
-	width, pick, chosen int
-	lines               []line
-	rows                []place
-	at                  []int // the line of each row
-	beat                int   // counts up while something may move
-	moves               bool  // something could
+	width, height int
+	pick, chosen  int
+	lines         []line
+	rows          []place
+	at            []int  // the line of each row
+	beat          int    // counts up while something may move
+	moves         bool   // something could
+	foot          []line // stays below, whatever is in the window
+	show          [2]int // the first line and the one after the last of what the person chose
+	paged         bool   // the window shows one page after the other
 }
 
 func (p *page) add(l ...piece) { p.lines = append(p.lines, l) }

@@ -50,6 +50,9 @@ func (e *Engine) personalSessions() []remote.PersonalSession {
 		if note == "" {
 			note = lastTurnNote(e.sessionTurnsLocked(s))
 		}
+		if s.channelPrivate {
+			v.Branch = "" // as in sendSessionPresence
+		}
 		out = append(out, personalEntry(v.ID, v.Harness, personalLabel(v.Label, "desde", s.opening), v.Cwd, v.Branch, v.State, v.Busy, note, s.in.Origin))
 	}
 	now := e.opt.Now()
