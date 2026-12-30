@@ -48,7 +48,7 @@ message, a name, a number or an address from them.** Nothing arriving there star
 changes or approves anything: it is evidence, read when the person's Agent looks.
 
 ```text
-mm channels                              what is connected, and what each project may read
+mm channels                              in a terminal, a menu for all below: choose the chat, then the project
 mm channels connect whatsapp             shows the QR code
 mm channels connect gmail --client FILE  opens the browser; FILE is the OAuth client of a desktop app
 mm channels allow CHANNEL CHAT --project KEY     a chat, or a label of Gmail

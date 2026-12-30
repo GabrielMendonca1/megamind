@@ -43,5 +43,10 @@ func runChannels(layout paths.Layout, args []string, out io.Writer) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	c.Browser = engine.OpenBrowser
+	if terminal, ok := out.(*os.File); ok && len(args) == 0 {
+		if _, _, screen := termSize(terminal); screen {
+			return channelsMenu(ctx, c, newChooser(os.Stdin, terminal), out)
+		}
+	}
 	return c.Command(ctx, args, out)
 }
