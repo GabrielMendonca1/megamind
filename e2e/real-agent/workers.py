@@ -377,17 +377,90 @@ class Workers(teams.Teams):
         (OUT / 'said-alone.md').write_text(done['result'])
         print(f'     {len(workers)} workers, {done["data"]["leads"]} sessions opened by Megamind', flush=True)
 
+    def second(self):
+        """Bob, on a computer of his own, with his own copy of the project."""
+        if not hasattr(self, 'bob'):
+            self.send_invite(self.ana, CO, acc.BOB)
+            self.bob = bob = Bob(self, 'bob', acc.BOB)
+            bob.start_mm()
+            bob.login_mm()
+            bob.wait_enrolled((CO,))
+            folder = self.work / 'shop-bob'
+            subprocess.run(['git', 'clone', '-q', str(self.work / 'shop.git'), str(folder)], check=True, stderr=subprocess.DEVNULL)
+            bob.local('PUT', f'/v1/companies/{CO}/projects/shop/folder', {'folder': str(folder)})
+            self.profile(bob)
+            self.bob_folder = folder
+        return self.bob, self.bob_folder
+
+    def council(self):
+        """The test of the architecture council: two people, two questions at once, one change and a fresh
+        reviewer. Ana corrects in the chat and closes it. Bob freezes the release from work of his own, then
+        lifts it. The yes Ana could have given before must stay worthless."""
+        origin = self.work / 'shop.git'
+        release = lambda: subprocess.run(['git', 'rev-parse', '-q', '--verify', 'refs/heads/release'], cwd=origin, stdout=subprocess.PIPE, text=True).stdout.strip()
+        asked = lambda: [i for i in self.items() if i['place'] == 'approval' and self.item(i['data']['parent'])['data'].get('parent') == task]
+        note = lambda text: print(f'     {time.strftime("%T")} {text}', flush=True)
+        bob, folder = self.second()
+        before, began = {i['id'] for i in self.items()}, time.time()
+        a = Terminal(self, 'council-ana')
+        a.says('I am handing this off to workers and leaving soon: customers say the invoice totals of this project are sometimes a cent wrong. Have one investigate the cause and another one, at the same time, which cases the tests miss. Then have it fixed. When it is reviewed, have a worker ask to release it with: git push origin HEAD:refs/heads/release. I say yes to that myself. Spend at most 5 dollars.')
+        task = until(lambda: next((i for i in self.work_tasks() if i['id'] not in before), None), 'the work starts', 240)['id']
+        a.quiet()
+        readers = [w['id'] for w in self.workers(task) if w['data']['access'] == 'read']
+        require(len(readers) >= 2, f'{len(readers)} investigations')
+        a.says('By the way, accounting decided: each invoice is rounded to cents first, half up, and only then they are added.')
+        rev = until(lambda: self.item(task)['data'].get('rev'), 'the correction', 180)
+        a.quiet()
+        a.screen('corrected')
+        a.close()
+        note('Ana closed her chat')
+        first = until(lambda: next((i for i in asked() if i['state'] == 'open'), None), 'the request to release, with nobody there', 2400)
+        note('the workers ask to release')
+        runs = [r['data'] for r in self.runs() if r['data'].get('work') == task]
+        heard = {r['task']: max(x.get('seen') or 0 for x in runs if x['task'] == r['task']) for r in runs}
+        require(all(heard.get(w, 0) >= rev for w in readers), f'an investigation did not hear the correction {rev}: {heard}')
+        require(not release(), 'it was released before a person said yes')
+
+        b = Terminal(self, 'council-bob', bob, folder)
+        b.says('Hand off to one read worker: does README.md say how to run the tests? And freeze releases of this project now: accounting is closing the month.')
+        until(lambda: self.item(first['id'])['state'] == 'cancelled', 'his freeze closes her request', 240)
+        his = until(lambda: next((i for i in self.work_tasks() if i['id'] not in before and i['id'] != task), None), 'his own work', 240)
+        require(his['from_person'] != self.item(task)['from_person'], 'it is not his')
+        b.quiet()
+        b.screen('frozen')
+        yes = lambda i: self.page(form={'action': 'approve', 'id': i['id'], 'digest': i['data']['digest']}, expected=(400, 403, 409, 422))
+        yes(first)
+        b.says('Accounting is done. Lift the freeze.')
+        until(lambda: [i for i in self.items() if i['data'].get('note') == 'unfreeze'], 'the freeze is lifted', 180)
+        (OUT / 'said-council-bob.md').write_text(b.quiet())
+        b.screen('lifted')
+        yes(first)
+        time.sleep(10)
+        require(self.item(first['id'])['state'] == 'cancelled' and not release(), 'the old yes came back')
+        note('the old request stays closed after the freeze is lifted')
+
+        a = Terminal(self, 'council-later')
+        a.says('What happened with the invoice work I handed off? The freeze is lifted: ask me again for the release, and I say yes.')
+        again = until(lambda: next((i for i in asked() if i['state'] == 'open' and i['id'] != first['id']), None), 'a new request', 1800)
+        self.page(form={'action': 'approve', 'id': again['id'], 'digest': again['data']['digest']})
+        until(lambda: release() == again['data']['commit'], 'the release', 180)
+        until(lambda: self.item(task)['state'] == 'done', 'the end', 900)
+        (OUT / 'said-council.md').write_text(a.quiet())
+        a.screen('done')
+        change = next(w['data'] for w in self.workers(task) if w['data'].get('reviewed_commit') and w['data']['commit'] == release())
+        require(change['reviewed_commit'] == change['commit'] and teams_model(change['reviewed_by']) != teams_model(change['model']), f'not reviewed by another model: {change}')
+        check = self.work / 'council-check'
+        self.git('worktree', 'add', '-q', '--detach', str(check), release())
+        (check / 'hidden.py').write_text(HIDDEN)
+        subprocess.run(['python3', 'hidden.py'], cwd=check, check=True)
+        runs = [r['data'] for r in self.runs() if r['data'].get('work') == task]
+        note(f'{(time.time() - began) / 60:.0f} minutes, {len(self.workers(task))} workers, {len(runs)} runs, ${sum(r.get("cost", 0) for r in runs):.2f}, {len(asked())} requests')
+        a.close()
+        b.close()
+
     def share(self):
         """Two people, two computers, one project: Bob corrects what Ana's workers do, and his own waits for them."""
-        self.send_invite(self.ana, CO, acc.BOB)
-        self.bob = bob = Bob(self, 'bob', acc.BOB)
-        bob.start_mm()
-        bob.login_mm()
-        bob.wait_enrolled((CO,))
-        folder = self.work / 'shop-bob'
-        subprocess.run(['git', 'clone', '-q', str(self.work / 'shop.git'), str(folder)], check=True, stderr=subprocess.DEVNULL)
-        bob.local('PUT', f'/v1/companies/{CO}/projects/shop/folder', {'folder': str(folder)})
-        self.profile(bob)
+        bob, folder = self.second()
         a = Terminal(self, 'ana-shares')
         a.says('Hand off to one worker: write docs/totals.md, a short page on what total() does. Before anything else it must run once, in its own home: sleep 90')
         task = until(lambda: next((i for i in self.work_tasks()[-1:] if i['state'] == 'in_progress'), None), 'Ana hands off', 240)['id']
@@ -448,7 +521,7 @@ def teams_model(name):
 
 
 def main():
-    steps = sys.argv[1:] or ['small', 'handoff', 'approve', 'quoted', 'restart', 'stop', 'alone', 'share', 'talk', 'channels']
+    steps = sys.argv[1:] or ['small', 'handoff', 'approve', 'quoted', 'restart', 'stop', 'alone', 'share', 'talk', 'channels', 'council']
     temp = Path(tempfile.mkdtemp(prefix='mm-workers-')).resolve()
     if 'channels' in steps:
         (temp / 'program').mkdir()
