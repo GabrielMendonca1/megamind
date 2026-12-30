@@ -389,7 +389,9 @@ func TestKeepProjects(t *testing.T) {
 *" fetch "*) pwd >> "$(dirname "$0")/fetched"; exit;;
 esac
 exec `+git+` "$@"`)
-	base := filepath.Join(c.e.opt.OnboardHome, "Megamind", "Lumen")
+	view, err := c.e.HiveProjects(t.Context(), "lumen")
+	must(t, err)
+	base := view.Folder
 	must(t, os.MkdirAll(filepath.Join(base, hiveCloneTemp+"old"), 0o700))
 	must(t, os.MkdirAll(filepath.Join(base, "taken"), 0o700))
 	c.site.Projects["lumen"] = append(c.site.Projects["lumen"], map[string]any{"id": "taken", "repo_keys": []string{"github.com/other/taken"}},
@@ -402,7 +404,7 @@ exec `+git+` "$@"`)
 	if _, err := c.e.KeepHiveProjects(t.Context(), "acc_other", "lumen", true); !errors.Is(err, ErrAccountChanged) {
 		t.Fatal(err)
 	}
-	view, err := c.e.KeepHiveProjects(t.Context(), accA, "lumen", true)
+	view, err = c.e.KeepHiveProjects(t.Context(), accA, "lumen", true)
 	if err != nil || !view.On || len(view.Projects) != 6 || view.Projects[2].Folder != "" || view.Projects[2].Error != "" {
 		t.Fatal(view, err)
 	}

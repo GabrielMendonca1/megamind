@@ -81,16 +81,10 @@ func Hub(item object, company string) (label, text string, ok bool) {
 	case "system":
 		who = "Megamind [system]"
 	case "hive":
-		who = "the " + cmp.Or(agent, "hive")
-		if from := hiveOrigins[str(item["hive_origin"])]; from != "" {
-			who += ", began with: " + from
-		} else {
-			who += ", nobody knows what it began with"
-		}
+		who = "the " + cmp.Or(agent, "hive") + ", began with: " + cmp.Or(hiveOrigins[str(item["hive_origin"])], "something unknown")
 		if item["hive_outside"] == true {
-			who += ", words from outside in it"
+			who += ", read words from outside"
 		}
-		person, session = "", ""
 	default:
 		who = cmp.Or(agent, "an agent")
 		if person != "" {
