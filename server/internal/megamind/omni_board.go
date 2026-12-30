@@ -39,6 +39,12 @@ func omniBoardItem(app core.App, r *core.Record, now time.Time) map[string]any {
 	data := itemData(r)
 	item := map[string]any{"id": r.Id, "kind": omniArgString(data, "note"), "text": r.GetString("body"),
 		"by": omniHandleOrName(app, r.GetString("from_person"), omniArgString(data, "from_name")), "at": omniV8Ago(r.GetDateTime("created").Time(), now)}
+	if isHive(r) {
+		item["by"] = "hive"
+	}
+	if isOutside(r) {
+		item["outside"] = true
+	}
 	if task := r.GetString("title"); task != "" {
 		item["task"] = task
 	}

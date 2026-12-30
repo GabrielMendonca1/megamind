@@ -113,7 +113,7 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 			return f
 		}
 		action, name := form.Get("action"), form.Get("name")
-		if action != "message" && action != "cancel" && action != "approve" && action != "decline" && action != "trust" && !memberIsOwner(tx, user) {
+		if action != "message" && action != "cancel" && action != "approve" && action != "decline" && action != "trust" && action != "hive_stop" && !memberIsOwner(tx, user) {
 			return omniFail("forbidden")
 		}
 		now := time.Now()
@@ -121,6 +121,16 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 		switch action {
 		case "save":
 			f = teamsPageSave(tx, user, form, now)
+		case "hive":
+			f = hiveSave(tx, user, form.Get("device"), form.Get("model"), form.Get("reviewer"), now)
+		case "hive_stop":
+			if !boardWriter(tx, user.Id) {
+				return omniFail("forbidden")
+			}
+			return hiveStop(tx, now)
+		case "rule_remove": // from then on every landing there waits for a person
+			_, err := tx.DB().NewQuery("DELETE FROM land_rules WHERE project = {:p}").Bind(dbx.Params{"p": form.Get("project")}).Execute()
+			return err
 		case "stop":
 			_, err := teamsStop(tx, now)
 			return err
@@ -212,6 +222,16 @@ type teamsPageData struct {
 	Mine                       int // of them, for this person to decide
 	Teams                      []pageTeam
 	New                        teamEditor
+	Hive                       pageHive
+}
+
+// pageHive is the hive, and what an owner chooses to turn it on.
+type pageHive struct {
+	There, On               bool // there: it was turned on once
+	Computer, State         string
+	Device, Model, Reviewer string
+	Computers               []teamComputer // of this owner, that can run it now
+	Rules                   []landRule
 }
 
 // pageTrust is a computer that asks to approve with its own key.
@@ -220,7 +240,8 @@ type pageTrust struct{ Device, Label, Key, Code string }
 type pageApproval struct {
 	ID, Digest, Title, Why, Team, Project, Computer, WaitingFor string
 	Command, Commit, Reviewed, Files, Diff                      string
-	Cut                                                         bool
+	Act, Branch                                                 string // of the hive (hive_land.go)
+	Cut, Web, Live, Outside, Shared                             bool
 }
 
 type pageTeam struct {
@@ -267,8 +288,16 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 			return nil, err
 		}
 	}
+	if v.Hive, err = newPageHive(app, user, v.New.Computers, form, now); err != nil {
+		return nil, err
+	}
 	retry := form.Get("action") == "save" && form.Has("new") // an edit never becomes a new team
 	for _, t := range teams {
+		if t.hive() {
+			v.AnyOn = v.AnyOn || t.Enabled
+			v.Hive.State, v.Hive.Computer = teamStates[t.State], teamDeviceLabel(app, labels, t.Device)
+			continue
+		}
 		v.AnyOn = v.AnyOn || t.Enabled
 		row := pageTeam{teamView: t, Computer: teamDeviceLabel(app, labels, t.Device)}
 		row.State = teamStates[t.State]
@@ -293,6 +322,33 @@ func teamsPageView(app core.App, user *core.Record, form url.Values) (*teamsPage
 		v.New.retry(form)
 	}
 	return v, nil
+}
+
+func newPageHive(app core.App, user *core.Record, computers []teamComputer, form url.Values, now time.Time) (v pageHive, err error) {
+	t, err := hiveFind(app)
+	if err != nil {
+		return v, err
+	}
+	v.Model, v.Reviewer = "anthropic/claude-opus-5-6", "openai-codex/gpt-6.3-astra"
+	if t != nil {
+		v.There, v.On, v.Device, v.Model, v.Reviewer = true, t.Enabled, t.Device, t.Model, t.Reviewer
+	}
+	if form.Get("action") == "hive" {
+		v.Device, v.Model, v.Reviewer = form.Get("device"), form.Get("model"), form.Get("reviewer")
+	}
+	for _, c := range computers {
+		if hiveDesktop(app, user.Id, c.ID, now) != nil {
+			v.Computers = append(v.Computers, c)
+		}
+	}
+	var rules []landRule
+	err = app.DB().NewQuery("SELECT * FROM land_rules ORDER BY project").All(&rules)
+	for _, rule := range rules {
+		if hiveSees(app, rule.Project) {
+			v.Rules = append(v.Rules, rule)
+		}
+	}
+	return v, err
 }
 
 func (ed *teamEditor) retry(form url.Values) {
@@ -385,7 +441,14 @@ func pageApprovals(app core.App, user *core.Record, owner bool, labels map[strin
 		// The data can include a large diff. Decode it once for all the fields.
 		data := itemData(r)
 		a := pageApproval{Team: omniArgString(data, "team"), Title: r.GetString("title"), Project: r.GetString("project")}
-		if id := r.GetString("from_person"); id != user.Id || !owner && !workerName.MatchString(a.Team) {
+		t, err := teamFind(app, a.Team)
+		if err != nil {
+			return nil, err
+		}
+		a.Shared = approvalShared(t, r)
+		if id := r.GetString("from_person"); a.Shared && !owner {
+			a.WaitingFor = "an owner of the company"
+		} else if !a.Shared && (id != user.Id || !owner && !workerName.MatchString(a.Team)) {
 			a.WaitingFor = "the team owner"
 			if u, err := app.FindRecordById("users", id); err == nil {
 				a.WaitingFor = omniOwnerName(u)
@@ -397,6 +460,10 @@ func pageApprovals(app core.App, user *core.Record, owner bool, labels map[strin
 			a.Reviewed = approvalReviewed(app, r)
 			a.Files, a.Diff = approvalShown(omniArgString(data, "files")), approvalShown(omniArgString(data, "diff"))
 			a.Cut, _ = data["cut"].(bool)
+			a.Act, a.Branch, a.Web, a.Live, a.Outside = actOf(r), omniArgString(data, "branch"), data["web"] == true, data["live"] == true, isOutside(r)
+			if a.Act == "" {
+				a.Branch = ""
+			}
 		}
 		out = append(out, a)
 	}

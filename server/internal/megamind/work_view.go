@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -94,7 +95,10 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 		p.Marks = append(p.Marks, mark{person, live, session})
 	}
 	for _, r := range runs {
-		add(r.GetString("project"), r.GetString("from_person"), !itemTerminal(r.GetString("state")), false)
+		if isHive(r) { // nobody's work: it is shown as the hive's
+			continue
+		}
+		add(r.GetString("project"), cmp.Or(itemDataString(r, "asker"), r.GetString("from_person")), !itemTerminal(r.GetString("state")), false)
 	}
 	for _, s := range sessions {
 		if !s.GetBool("closed") && !strings.HasPrefix(s.GetString("directory_spawn_target"), teamSessionTarget) { // a run is there already
@@ -149,8 +153,15 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 			}
 		}
 		spent, _ := workSpent(mine, now)
-		list = append(list, map[string]any{"task": task.Id, "title": boardTitle(task), "by": names[task.GetString("from_person")], "project": task.GetString("project"),
+		by := names[task.GetString("from_person")]
+		if isHive(task) {
+			by = "@" + hiveKind
+		}
+		list = append(list, map[string]any{"task": task.Id, "title": boardTitle(task), "by": by, "project": task.GetString("project"),
 			"state": workStateWord(task), "workers": len(workers), "spent_usd": spent, "at": omniV8Ago(task.GetDateTime("updated").Time(), now)})
+		if isHive(task) {
+			list[len(list)-1]["hive"] = true
+		}
 	}
 	waiting, err := pageApprovals(app, user, memberIsOwner(app, user), map[string]string{})
 	if err != nil {
@@ -161,13 +172,21 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 		if a.WaitingFor == "" {
 			approvals = append(approvals, map[string]any{"id": a.ID, "digest": a.Digest, "title": a.Title, "why": a.Why, "project": a.Project, "computer": a.Computer, "command": a.Command,
 				"commit": a.Commit, "reviewed_by": a.Reviewed, "files": a.Files, "diff": a.Diff, "cut": a.Cut})
+			if a.Act != "" {
+				maps.Copy(approvals[len(approvals)-1], map[string]any{"act": a.Act, "branch": a.Branch, "web": a.Web, "live": a.Live, "outside": a.Outside})
+			}
 		}
 	}
 	key, err := approvalKeyOf(app, device.Id, user.Id)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"device": device.Id, "approval_key": approvalKeyCode(key), "company": Name(app), "people": people, "projects": active, "quiet": quiet, "tasks": list, "approvals": approvals, "links": links, "sources": uses}, nil
+	out := map[string]any{"device": device.Id, "approval_key": approvalKeyCode(key), "company": Name(app), "people": people, "projects": active, "quiet": quiet, "tasks": list, "approvals": approvals, "links": links, "sources": uses}
+	hive, err := hiveShown(app, user, now)
+	if hive != nil {
+		out["hive"] = hive
+	}
+	return out, err
 }
 
 func workStateWord(task *core.Record) string {

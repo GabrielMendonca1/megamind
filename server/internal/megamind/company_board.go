@@ -128,6 +128,16 @@ func boardFind(app core.App, id, user string) (*core.Record, *omniFailure) {
 // (agent nil).
 type boardAuthor struct {
 	user, device, agent *core.Record
+	// hive is set for a session of the hive: it runs with the credential of a
+	// person, and nothing it writes may look like theirs.
+	hive *hiveCall
+}
+
+func (a boardAuthor) name() string {
+	if a.hive != nil {
+		return "@" + hiveKind
+	}
+	return omniOwnerName(a.user)
 }
 
 func (a boardAuthor) session() string {
@@ -151,13 +161,24 @@ func (a boardAuthor) sign(r *core.Record) {
 		r.Set("from_device", a.device.Id)
 	}
 	r.Set("via", omniSenderVia(a.device))
-	itemSetData(r, "from_name", omniOwnerName(a.user), "from_label", a.label())
+	itemSetData(r, "from_name", a.name(), "from_label", a.label())
 	// Never "system", which boardMessage sets for what the hub itself says.
 	kind := ""
 	if a.agent == nil {
 		kind = "human"
 	}
 	itemSetData(r, "author_kind", kind)
+	if a.hive != nil {
+		a.hive.mark(r)
+		itemSetData(r, "from_label", nil)
+		if r.GetString("kind") == itemMessage { // whoever reads it must not take it for their own word
+			r.Set("from_person", "")
+			r.Set("from_session", "")
+			r.Set("from_device", "")
+			r.Set("via", "")
+			itemSetData(r, "author_kind", "system")
+		}
+	}
 }
 
 // --- writing ---
@@ -242,6 +263,9 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 	if err != nil {
 		return nil, nil, false, omniFail("upstream_unavailable")
 	}
+	if who.hive, err = hiveOf(tx, who.session()); err != nil {
+		return nil, nil, false, omniFail("upstream_unavailable")
+	}
 	if run != nil && itemDataString(run, "work") == "" {
 		run = nil
 	}
@@ -275,6 +299,9 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		}
 		if f := stays(post.GetString("project")); f != nil {
 			return nil, nil, false, f
+		}
+		if who.hive != nil && (isWorkTask(post) || isTeamTask(post) && post.Id != who.hive.task.Id) {
+			return nil, nil, false, omniFailHint("forbidden", "The hive writes in the threads of people's posts. A work gets correct_workers.")
 		}
 		if isWorkTask(post) {
 			if f := workEntry(tx, post, r, run, in.To); f != nil {
@@ -554,23 +581,28 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 		via = "device"
 	}
 	was, taker := boardState(r), r.GetString("assignee")
+	// Of the hive the answer is nobody's: never the word of whose computer it uses.
+	by, session := who.user.Id, who.session()
+	if who.hive != nil {
+		by, session = "", ""
+	}
 	r.Set("state", state)
 	r.Set("result", result)
-	itemSetData(r, "reply_from_owner_id", who.user.Id, "reply_from_via", omniSenderVia(who.device), "result_owner_id", who.user.Id, "result_via", omniSenderVia(who.device),
-		"result_session_id", who.session(), "reply_via", via, "handled_by", who.user.Id, "handled_by_name", omniOwnerName(who.user))
+	itemSetData(r, "reply_from_owner_id", by, "reply_from_via", omniSenderVia(who.device), "result_owner_id", by, "result_via", omniSenderVia(who.device),
+		"result_session_id", session, "reply_via", via, "handled_by", by, "handled_by_name", who.name())
 	if state != stateCancelled {
 		// The person who ends it is who did it, not the session that had it.
-		r.Set("assignee", who.session())
-		itemSetData(r, "taken_by", who.user.Id, "taken_name", omniOwnerName(who.user), "taken_label", who.label(), "ended_by", "reported")
+		r.Set("assignee", session)
+		itemSetData(r, "taken_by", who.user.Id, "taken_name", who.name(), "taken_label", who.label(), "ended_by", "reported")
 	}
-	if f := itemAnsweredWith(tx, r, omniRequestHandler{session: who.session(), user: who.user, via: via, senderOwner: who.user.Id, senderVia: omniSenderVia(who.device)}, nil); f != nil {
+	if f := itemAnsweredWith(tx, r, omniRequestHandler{session: session, user: who.user, via: via, senderOwner: by, senderVia: omniSenderVia(who.device)}, nil); f != nil {
 		return f
 	}
 	if err := boardWithdrawOffers(tx, r.Id, "", now); err != nil {
 		return omniFail("upstream_unavailable")
 	}
 	if taker != "" && taker != r.GetString("from_session") {
-		text := fmt.Sprintf("The board task you took, %q (id %s), is now %s: %s ended it. Stop working on it.", boardTitle(r), r.Id, state, omniOwnerName(who.user))
+		text := fmt.Sprintf("The board task you took, %q (id %s), is now %s: %s ended it. Stop working on it.", boardTitle(r), r.Id, state, who.name())
 		if err := boardTell(tx, r, who, text, now, taker); err != nil {
 			return omniFail("upstream_unavailable")
 		}
@@ -722,6 +754,9 @@ func (v *boardView) name(user, stored string) string {
 }
 
 func (v *boardView) by(r *core.Record) map[string]any {
+	if isHive(r) {
+		return map[string]any{"id": "", "name": "@" + hiveKind, "session_label": ""}
+	}
 	user := r.GetString("from_person")
 	if user == "" {
 		return map[string]any{"id": "", "name": "Megamind", "session_label": ""}
@@ -738,7 +773,11 @@ func (v *boardView) by(r *core.Record) map[string]any {
 
 func (v *boardView) taker(r *core.Record) map[string]any {
 	user := itemDataString(r, "taken_by")
-	return map[string]any{"id": user, "name": v.name(user, itemDataString(r, "taken_name")),
+	name := v.name(user, itemDataString(r, "taken_name"))
+	if itemDataString(r, "taken_name") == "@"+hiveKind { // no handle has an @
+		user, name = "", "@"+hiveKind
+	}
+	return map[string]any{"id": user, "name": name,
 		"session_id": omniVisibleRequestSession(v.app, r.GetString("assignee"), v.viewer), "session_label": itemDataString(r, "taken_label")}
 }
 
@@ -763,6 +802,9 @@ func (v *boardView) post(r *core.Record, replies int) map[string]any {
 		"by": v.by(r), "replies": replies, "created_at": boardTime(r.GetDateTime("created").Time()), "updated_at": boardTime(at)}
 	if files := omniChatAttachmentItems(r); len(files) > 0 {
 		out["attachments"] = files
+	}
+	if isOutside(r) {
+		out["outside"] = true
 	}
 	if r.GetString("kind") == itemNote {
 		out["kind"] = cmp.Or(itemDataString(r, "note"), "note")
@@ -887,6 +929,11 @@ func boardThreadFor(app core.App, post *core.Record, viewer string, run *core.Re
 	}
 	var rows []*core.Record
 	where, p := "items.reply_to = {:id} AND items.place = 'board' AND items.kind = 'note'", dbx.Params{"id": post.Id}
+	if clean, err := hiveClean(app, run); err != nil {
+		return nil, err
+	} else if clean {
+		where += " AND json_extract(items.data, '$.outside') IS NULL"
+	}
 	if run != nil {
 		where += " AND (json_extract(items.data, '$.to') IS NULL OR {:w} IN (json_extract(items.data, '$.to'), json_extract(items.data, '$.worker')))"
 		if itemDataString(run, "run") == runWork {

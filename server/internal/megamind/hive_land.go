@@ -1,0 +1,556 @@
+package megamind
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// Landing (docs/design/hive.md): mm puts the reviewed commit of a work of the
+// hive on main, or takes it back. It is an approval with data.act: it waits for
+// an owner (open), or begins without one (accepted) when the project has a rule
+// that says main does not go live by itself and nothing came from outside.
+//
+// The gates (landHeld) are asked when it is made, when an owner says yes, when mm
+// starts and right before the push. Whatever closes approvals closes it in the
+// same transaction, until mm said that it pushes: from then on it may be on main,
+// and only mm can say how it ended.
+
+const (
+	actLand   = "land"
+	actRevert = "revert"
+	actRule   = "rule"   // how a project is checked: nothing runs, the owner's yes writes it
+	actBranch = "branch" // the accepted commit of a person's work goes to a branch at GitHub
+)
+
+// actOf is what an approval does besides running a command, or "".
+func actOf(r *core.Record) string {
+	if act := itemDataString(r, "act"); slices.Contains([]string{actLand, actRevert, actRule, actBranch}, act) {
+		return act // before the hive it was the id of the command
+	}
+	return ""
+}
+
+func isLanding(r *core.Record) bool { act := actOf(r); return act == actLand || act == actRevert }
+
+// landingOpenSQL: a landing that can still be closed.
+const landingOpenSQL = `(json_extract(items.data, '$.act') IN ('land','revert') AND (items.state IN ('open','accepted') OR items.state = 'in_progress' AND COALESCE(json_extract(items.data, '$.phase'), '') != 'pushing'))`
+
+const phasePushing = "pushing"
+
+type landRule struct {
+	Project string `db:"project"`
+	Branch  string `db:"branch"`
+	Command string `db:"command"`
+	Web     bool   `db:"web"`
+	Live    bool   `db:"live"` // main goes to the users by itself
+	By      string `db:"by"`
+	Updated string `db:"updated"`
+}
+
+// landRuleOf is how the project is checked, or nil.
+func landRuleOf(app core.App, project string) (*landRule, error) {
+	var rule landRule
+	err := app.DB().NewQuery("SELECT * FROM land_rules WHERE project = {:p}").Bind(dbx.Params{"p": project}).One(&rule)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &rule, err
+}
+
+// actArgs are what a command of an act tells mm, without the digest.
+func actArgs(r *core.Record) map[string]any {
+	d := itemData(r)
+	args := map[string]any{"id": r.Id, "team": omniArgString(d, "team"), "project": r.GetString("project"), "commit": omniArgString(d, "commit"), "branch": omniArgString(d, "branch"), "command": omniArgString(d, "command")}
+	if act := actOf(r); act != "" {
+		args["act"], args["web"], args["live"], args["rev"] = act, d["web"] == true, d["live"] == true, omniArgInt(d, "rev", 0)
+		args["before"], args["landed"] = omniArgString(d, "undo_before"), omniArgString(d, "undo_landed")
+	}
+	return args
+}
+
+// actDigest names all of what will happen, so that a yes is for exactly that.
+func actDigest(app core.App, r *core.Record) string {
+	a, device := actArgs(r), itemDataString(r, "device")
+	if actOf(r) == "" {
+		return approvalDigest(Tenant(app), r.GetString("project"), device, a["commit"].(string), a["command"].(string))
+	}
+	list := []string{Tenant(app), r.GetString("project"), device}
+	for _, k := range []string{"commit", "command", "act", "branch", "web", "rev", "before", "landed", "live"} {
+		list = append(list, fmt.Sprint(a[k]))
+	}
+	raw, _ := json.Marshal(list)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// actQueue gives an accepted approval to the computer that carries it out.
+func actQueue(tx core.App, t *team, r *core.Record, now time.Time) error {
+	cmd, err := newRecord(tx, omniCommands)
+	if err != nil {
+		return err
+	}
+	args := actArgs(r)
+	args["digest"] = itemDataString(r, "digest")
+	cmd.Set("actor", t.Owner)
+	cmd.Set("device", t.Device)
+	cmd.Set("kind", "open")
+	cmd.Set("args", map[string]any{"team_act": args})
+	cmd.Set("status", "queued")
+	cmd.Set("created", now)
+	cmd.Set("available_at", now)
+	cmd.Set("expires_at", now.Add(approvalPickUp))
+	if err := tx.Save(cmd); err != nil {
+		return err
+	}
+	r.Set("state", stateAccepted)
+	r.Set("updated", now)
+	r.Set("expires_at", now.Add(approvalPickUp+2*approvalRunning)) // approvalsSweep says it sooner and better
+	itemSetData(r, "cmd", cmd.Id)
+	return tx.Save(r)
+}
+
+func landConflict(message string) *omniFailure {
+	return &omniFailure{Code: "conflict", Message: message}
+}
+
+// landHeld says why this may not land now. It looks only at what is stored.
+func landHeld(tx core.App, r *core.Record) *omniFailure {
+	d := itemData(r)
+	project, act := r.GetString("project"), actOf(r)
+	t, err := teamFind(tx, omniArgString(d, "team"))
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if t == nil || !t.hive() || !t.Enabled || t.Device != omniArgString(d, "device") || !boardWriter(tx, t.Owner) || !hiveSees(tx, project) {
+		return landConflict("The hive is off, or it changed since.")
+	}
+	if f := approvalHeld(tx, project); f != nil {
+		return f
+	}
+	work, err := itemFindKind(tx, omniArgString(d, "work"), itemAsk)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if workInt(work, "rev") != omniArgInt(d, "rev", 0) {
+		return landConflict("The task was corrected since.")
+	}
+	rule, err := landRuleOf(tx, project)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if checked := d["checked"] == true; checked != (rule != nil) || checked && (rule.Command != omniArgString(d, "command") || rule.Branch != omniArgString(d, "branch") || rule.Web != (d["web"] == true) || rule.Live != (d["live"] == true)) {
+		return landConflict("How the project is checked changed since.")
+	}
+	if itemDataString(r, "approved_by") == "" && r.GetString("state") != stateOpen && (d["outside"] == true || isOutside(work) || rule == nil || rule.Live) {
+		return landConflict("A person has to say yes to this.")
+	}
+	if act == actRevert {
+		land, err := itemFindKind(tx, omniArgString(d, "undoes"), itemAsk)
+		if err != nil {
+			return omniFail("upstream_unavailable")
+		}
+		if land.GetString("state") != stateDone || itemDataString(land, "undone") != "" {
+			return landConflict("This is not on the branch, or it was taken back already.")
+		}
+		return nil
+	}
+	if state := work.GetString("state"); itemTerminal(state) && state != stateDone || itemDataBool(work, "paused") {
+		return landConflict("The work was stopped.")
+	}
+	commit := omniArgString(d, "commit")
+	workers, err := workersOf(tx, work.Id, false)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if commit == "" || commit != itemDataString(work, "commit") || !slices.ContainsFunc(workers, func(w *core.Record) bool {
+		return w.GetString("state") == stateDone && itemDataString(w, "reviewed_commit") == commit && workInt(w, "rev") >= workInt(work, "rev")
+	}) {
+		f := landConflict("Nobody reviewed this commit for what the task asks now.")
+		f.Hint = "Start a change worker in the work: it begins at the accepted commit, follows the last correction, and is reviewed again."
+		return f
+	}
+	return nil
+}
+
+// landings are the approvals of a work or project with one of the acts.
+func landings(app core.App, where string, p dbx.Params) ([]*core.Record, error) {
+	return teamItems(app, "items.place = 'approval' AND json_extract(items.data, '$.act') IN ('land','revert') AND "+where, p)
+}
+
+// landingMake asks for a landing of a work, or for taking undo back.
+func landingMake(tx core.App, t *team, task, work, undo *core.Record, run, why, branch string, now time.Time) (*core.Record, *omniFailure) {
+	made, err := landings(tx, "json_extract(items.data, '$.work') = {:w}", dbx.Params{"w": work.Id})
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	act, commit, rev := actLand, itemDataString(work, "commit"), workInt(work, "rev")
+	if undo != nil {
+		act, commit = actRevert, itemDataString(undo, "landed")
+	}
+	for _, r := range slices.Backward(made) {
+		if actOf(r) != act || itemDataString(r, "commit") != commit {
+			continue
+		}
+		switch state := r.GetString("state"); {
+		case !itemTerminal(state):
+			return r, nil // asked again: one landing
+		case state == stateDone && act == actLand:
+			return nil, landConflict("This commit is on " + itemDataString(r, "branch") + " already, or was taken back. What comes next needs a commit of its own.")
+		case state == stateDeclined && workInt(r, "rev") == rev:
+			return nil, landConflict("A person said no to this. It needs another commit, or their word.")
+		}
+	}
+	rule, err := landRuleOf(tx, work.GetString("project"))
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	r, err := itemNew(tx, itemAsk)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	outside := isOutside(work) || isOutside(task)
+	r.Set("place", approvalPlace)
+	r.Set("from_person", t.Owner)
+	r.Set("project", work.GetString("project"))
+	r.Set("body", why)
+	r.Set("updated", now)
+	itemSetData(r, "act", act, "team", t.Name, "device", t.Device, "parent", task.Id, "run_id", run, "work", work.Id, "commit", commit, "rev", rev, "hive", cmp.Or(itemDataString(task, "hive"), "person"), "outside", outside,
+		"branch", cmp.Or(branch, "main"), "live", true)
+	if rule != nil {
+		itemSetData(r, "checked", true, "branch", rule.Branch, "command", rule.Command, "web", rule.Web, "live", rule.Live)
+	}
+	r.Set("title", omniTruncateRunes("Put on "+itemDataString(r, "branch")+": "+boardTitle(work), 200))
+	if undo != nil {
+		r.Set("title", omniTruncateRunes("Take back from "+itemDataString(r, "branch")+": "+boardTitle(work), 200))
+		itemSetData(r, "undoes", undo.Id, "undo_before", itemDataString(undo, "before"), "undo_landed", commit)
+	}
+	r.Set("state", stateOpen)
+	r.Set("expires_at", now.Add(approvalLife))
+	if f := landHeld(tx, r); f != nil {
+		return nil, f
+	}
+	if rule != nil && !rule.Live && !outside {
+		r.Set("state", stateAccepted) // landingsStep gives it to mm when no other landing of the project runs
+	}
+	itemSetData(r, "digest", actDigest(tx, r))
+	if err := tx.Save(r); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if r.GetString("state") == stateOpen {
+		reason := "an owner has to say yes: " + cmp.Or(map[bool]string{true: "it began with something from outside"}[outside], map[bool]string{true: "nothing says how the project is checked, so nothing checked it"}[rule == nil], "main goes live by itself")
+		if err := boardSystem(tx, task, fmt.Sprintf("%q waits, %s. Decide: %s/companies/%s/teams or mm approve", r.GetString("title"), reason, BaseURL(tx), Tenant(tx)), now); err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+	}
+	return r, nil
+}
+
+// landingsStep gives mm each landing that may begin, one at a time in a project.
+func landingsStep(tx core.App, now time.Time) error {
+	list, err := landings(tx, "items.state = 'accepted' AND json_extract(items.data, '$.cmd') IS NULL", dbx.Params{})
+	if err != nil {
+		return err
+	}
+	for _, r := range list {
+		running, err := landings(tx, "items.project = {:p} AND json_extract(items.data, '$.device') = {:d} AND items.state IN ('accepted','in_progress') AND json_extract(items.data, '$.cmd') IS NOT NULL", dbx.Params{"p": r.GetString("project"), "d": itemDataString(r, "device")})
+		if err != nil {
+			return err
+		}
+		if len(running) > 0 {
+			continue
+		}
+		if f := landHeld(tx, r); f != nil {
+			if f.Code == "upstream_unavailable" {
+				return f
+			}
+			if err := approvalClose(tx, r, stateCancelled, f.Message, now); err != nil {
+				return err
+			}
+			continue
+		}
+		t, err := teamFind(tx, teamOf(r))
+		if err != nil {
+			return err
+		}
+		if err := actQueue(tx, t, r, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// landingsStop closes the landings of the hive that have not begun to push.
+func landingsStop(tx core.App, now time.Time) error {
+	list, err := teamItems(tx, "items.place = 'approval' AND "+landingOpenSQL, dbx.Params{})
+	for _, r := range list {
+		err = errors.Join(err, approvalClose(tx, r, stateCancelled, "The hive was stopped before this landed.", now))
+	}
+	return err
+}
+
+type actIn struct {
+	State  string `json:"state"`
+	Exit   int    `json:"exit"`
+	Output string `json:"output"`
+	// Of a landing.
+	Before string `json:"before"`
+	Landed string `json:"landed"`
+	Files  string `json:"files"`
+	Diff   string `json:"diff"`
+	Cut    bool   `json:"cut"`
+}
+
+// landingReport is what mm says about a landing. known is false for what it says
+// as of every other command.
+func landingReport(tx core.App, r *core.Record, in actIn, output string, now time.Time) (known bool, f *omniFailure) {
+	pushing := r.GetString("state") == stateInProgress && itemDataString(r, "phase") == phasePushing
+	save := func() (bool, *omniFailure) {
+		r.Set("updated", now)
+		if err := tx.Save(r); err != nil {
+			return true, omniFail("upstream_unavailable")
+		}
+		return true, nil
+	}
+	over := func(state, result string) (bool, *omniFailure) {
+		if err := approvalClose(tx, r, state, result, now); err != nil {
+			return true, omniFail("upstream_unavailable")
+		}
+		return true, teamsStepped(tx, now)
+	}
+	switch in.State {
+	case "changes":
+		if r.GetString("state") != stateOpen {
+			return true, landConflict("Nobody has to look at this any more.")
+		}
+		if len(in.Diff) > approvalDiffMax || len(in.Files) > 32<<10 {
+			return true, omniFail("invalid_request")
+		}
+		itemSetData(r, "files", in.Files, "diff", in.Diff, "cut", in.Cut)
+		return save()
+	case "started", phasePushing, "checking":
+		if in.State == "started" && r.GetString("state") != stateAccepted || in.State == phasePushing && r.GetString("state") != stateInProgress || in.State == "checking" && !pushing {
+			return true, landConflict("This landing is not there.")
+		}
+		if in.State == phasePushing && (!gitCommit.MatchString(in.Before) || !gitCommit.MatchString(in.Landed)) {
+			return true, omniFail("invalid_request")
+		}
+		if f := landHeld(tx, r); f != nil {
+			if f.Code == "upstream_unavailable" {
+				return true, f
+			}
+			if err := approvalClose(tx, r, stateCancelled, "It did not land. "+f.Message, now); err != nil {
+				return true, omniFail("upstream_unavailable")
+			}
+			if f := teamsStepped(tx, now); f != nil {
+				return true, f
+			}
+			return true, omniFailCommit(landConflict(f.Message))
+		}
+		r.Set("state", stateInProgress)
+		itemSetData(r, "phase", nil, "before", nil, "landed", nil)
+		if in.State == phasePushing {
+			itemSetData(r, "phase", phasePushing, "before", in.Before, "landed", in.Landed)
+			r.Set("expires_at", now.AddDate(10, 0, 0)) // it is on main or not, and only mm can look
+		}
+		return save()
+	case "done":
+		if !pushing {
+			return true, landConflict("mm did not say that it pushes this.")
+		}
+		landed := itemDataString(r, "landed")
+		if err := approvalClose(tx, r, stateDone, fmt.Sprintf("It is on %s now, as commit %s.\n%s", itemDataString(r, "branch"), landed, output), now); err != nil {
+			return true, omniFail("upstream_unavailable")
+		}
+		if err := landingDone(tx, r, now); err != nil {
+			return true, omniFail("upstream_unavailable")
+		}
+		return true, teamsStepped(tx, now)
+	case "failed":
+		if r.GetString("state") != stateInProgress {
+			return true, landConflict("This landing is not running.")
+		}
+		return over(stateFailed, "It did not land. Nothing of it is on "+itemDataString(r, "branch")+".\n"+output)
+	case "unknown":
+		if pushing {
+			return true, landConflict("Look at the branch: this commit is on it, or it is not.")
+		}
+		return over(stateFailed, "It did not land: the computer stopped before it pushed.")
+	}
+	return false, nil
+}
+
+// landingDone: what is on main now may already be known to be broken, when the
+// check of GitHub was heard first.
+func landingDone(tx core.App, r *core.Record, now time.Time) error {
+	if actOf(r) == actRevert {
+		land, err := itemFindKind(tx, itemDataString(r, "undoes"), itemAsk)
+		if err != nil {
+			return err
+		}
+		itemSetData(land, "undone", r.Id)
+		return tx.Save(land)
+	}
+	broke, err := signals(tx, "kind = 'github_check' AND key LIKE {:k}", dbx.Params{"k": "%:check:" + itemDataString(r, "landed")})
+	if err != nil || len(broke) == 0 {
+		return err
+	}
+	_, err = landingBroke(tx, broke[0], now)
+	return err
+}
+
+// landingBroke: a check of GitHub failed at a commit the hive landed. The server
+// takes it back by itself, and the hive goes on in the task it came from.
+func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error) {
+	commit := sig.Key[strings.LastIndex(sig.Key, ":")+1:]
+	list, err := landings(tx, "items.project = {:p} AND json_extract(items.data, '$.act') = 'land' AND json_extract(items.data, '$.landed') = {:c} AND items.state IN ('done','in_progress')", dbx.Params{"p": sig.Project, "c": commit})
+	if err != nil || len(list) == 0 {
+		return false, err
+	}
+	land := list[0]
+	task, err := itemFindKind(tx, itemDataString(land, "parent"), itemAsk)
+	if err != nil {
+		return false, err
+	}
+	outside := sig.Outside || isOutside(land) || isOutside(task)
+	old := task.Id
+	if itemTerminal(task.GetString("state")) {
+		sig.Outside = outside
+		if task, err = hiveWake(tx, sig, now); err != nil {
+			return false, err
+		}
+	}
+	// What it was landed for is open again.
+	if _, err := tx.DB().NewQuery("UPDATE signals SET task = {:t}, state = 'working', outside = MAX(outside, {:o}), updated = {:now} WHERE key = {:k} OR task = {:old} AND state != 'dropped'").
+		Bind(dbx.Params{"t": task.Id, "o": btoi(outside), "k": sig.Key, "old": old, "now": omniDate(now)}).Execute(); err != nil {
+		return false, err
+	}
+	text := "A check of GitHub failed at " + commit + ", which the hive had put on " + itemDataString(land, "branch") + "."
+	if land.GetString("state") == stateDone { // else when mm says that it is there
+		work, err := itemFindKind(tx, itemDataString(land, "work"), itemAsk)
+		if err != nil {
+			return false, err
+		}
+		t, err := hiveFind(tx)
+		if err != nil {
+			return false, err
+		}
+		if t == nil {
+			return true, nil
+		}
+		if _, f := landingMake(tx, t, task, work, land, "", text, "", now); f != nil {
+			text += " Megamind could not take it back by itself: " + f.Message
+		} else {
+			text += " Megamind takes it back."
+		}
+	}
+	if err := boardSystem(tx, task, text, now); err != nil {
+		return false, err
+	}
+	return true, hiveNudge(tx, task.Id)
+}
+
+// landRuleAsk proposes how a project is checked. Only an owner makes it a rule.
+func landRuleAsk(tx core.App, h *hiveCall, rule landRule, why string, now time.Time) (*core.Record, *omniFailure) {
+	old, err := landRuleOf(tx, rule.Project)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if rule.Branch == "" && old != nil {
+		rule.Branch = old.Branch
+	}
+	rule.Branch = cmp.Or(rule.Branch, "main")
+	if old != nil && old.Command == rule.Command && old.Branch == rule.Branch && old.Web == rule.Web && old.Live == rule.Live {
+		return nil, landConflict("The project is checked like this already.")
+	}
+	r, f := (*core.Record)(nil), (*omniFailure)(nil)
+	if r, err = itemNew(tx, itemAsk); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	if _, f = teamChild(tx, r, h.run); f != nil {
+		return nil, f
+	}
+	r.Set("place", approvalPlace)
+	r.Set("from_person", h.team.Owner)
+	r.Set("project", rule.Project)
+	r.Set("title", "Check "+rule.Project+" like this before the hive lands there")
+	r.Set("body", why)
+	r.Set("state", stateOpen)
+	r.Set("updated", now)
+	r.Set("expires_at", now.Add(approvalLife))
+	h.mark(r)
+	itemSetData(r, "act", actRule, "team", h.team.Name, "device", h.team.Device, "branch", rule.Branch, "command", rule.Command, "web", rule.Web, "live", rule.Live)
+	itemSetData(r, "digest", actDigest(tx, r))
+	asked, err := teamItems(tx, "items.place = 'approval' AND items.state = 'open' AND items.project = {:p} AND json_extract(items.data, '$.act') = 'rule'", dbx.Params{"p": rule.Project})
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	for _, other := range asked {
+		if itemDataString(other, "digest") == itemDataString(r, "digest") {
+			return other, nil
+		}
+		if err := approvalClose(tx, other, stateCancelled, "The hive proposed another check.", now); err != nil {
+			return nil, omniFail("upstream_unavailable")
+		}
+	}
+	if err := tx.Save(r); err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	return r, nil
+}
+
+// landRuleAccept writes the rule an owner said yes to.
+func landRuleAccept(tx core.App, user, r *core.Record, now time.Time) error {
+	d := itemData(r)
+	if _, err := tx.DB().NewQuery(`INSERT INTO land_rules (project, branch, command, web, live, by, updated) VALUES ({:p}, {:b}, {:c}, {:web}, {:live}, {:by}, {:now})
+ ON CONFLICT (project) DO UPDATE SET branch = excluded.branch, command = excluded.command, web = excluded.web, live = excluded.live, by = excluded.by, updated = excluded.updated`).
+		Bind(dbx.Params{"p": r.GetString("project"), "b": omniArgString(d, "branch"), "c": omniArgString(d, "command"), "web": d["web"] == true, "live": d["live"] == true, "by": user.Id, "now": omniDate(now)}).Execute(); err != nil {
+		return err
+	}
+	itemSetData(r, "approved_by", user.Id, "approved_name", omniOwnerName(user), "approved_at", omniDate(now))
+	return approvalClose(tx, r, stateDone, "An owner accepted it. The project is checked like this now.", now)
+}
+
+// branchPush puts the accepted commit of a person's work at GitHub: it was made
+// on the hive's computer, and theirs does not have it.
+func branchPush(tx core.App, t *team, w *core.Record, now time.Time) error {
+	r, err := itemNew(tx, itemAsk)
+	if err != nil {
+		return err
+	}
+	r.Set("place", approvalPlace)
+	r.Set("from_person", t.Owner)
+	r.Set("project", t.Project)
+	r.Set("title", omniTruncateRunes("Accepted commit to GitHub: "+boardTitle(t.task), 200))
+	itemSetData(r, "act", actBranch, "team", t.Name, "device", t.Device, "parent", t.task.Id, "commit", itemDataString(w, "commit"), "branch", "megamind/"+t.task.Id)
+	itemSetData(r, "digest", actDigest(tx, r))
+	return actQueue(tx, t, r, now)
+}
+
+// branchReport tells the person where the commit is, or that it is not there.
+func branchReport(tx core.App, r *core.Record, now time.Time) error {
+	task, err := itemFindKind(tx, itemDataString(r, "parent"), itemAsk)
+	if err != nil {
+		return err
+	}
+	branch := itemDataString(r, "branch")
+	if r.GetString("state") != stateDone {
+		return workTell(tx, task, "has an accepted commit that did not reach GitHub, "+strconv.Quote(branch)+". It is only on the hive's computer.\n"+omniV8Trunc(itemResult(r), 1500), now)
+	}
+	itemSetData(task, "github_branch", branch)
+	if err := tx.Save(task); err != nil {
+		return err
+	}
+	return workTell(tx, task, fmt.Sprintf("has its accepted commit %.12s at GitHub, on the branch %s.", itemDataString(r, "commit"), branch), now)
+}

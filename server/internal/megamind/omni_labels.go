@@ -75,4 +75,15 @@ func omniWithLabelFields(app core.App, item map[string]any, r *core.Record, read
 			item["reply_awaited"] = status == "sent" || status == "accepted" || status == "in_progress"
 		}
 	}
+	if origin := itemDataString(r, "hive"); origin != "" {
+		// The hive is no person and no person's agent: what it says is never the
+		// reader's own word, and what it began with is said by the server.
+		for _, k := range []string{"author_name", "author_session", "from_self"} {
+			delete(item, k)
+		}
+		item["author_kind"], item["author_label"], item["hive_origin"] = "hive", Name(app)+" hive", origin
+		if isOutside(r) {
+			item["hive_outside"] = true
+		}
+	}
 }

@@ -63,6 +63,12 @@ func TestErrorsNameWhatExists(t *testing.T) {
 		known[name] = true
 	}
 	known["request_approval"] = true // a tool of mm, in the sessions of a team
+	for name, args := range megamind.HiveArgsForTest() { // those of the hive, which mm offers to its sessions alone
+		known[name] = true
+		for _, arg := range args {
+			known[arg] = true
+		}
+	}
 	require.True(t, known["send_message"] && known["reply_to"], "the catalog was read")
 
 	files, err := filepath.Glob("*.go")

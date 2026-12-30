@@ -105,10 +105,18 @@ func teamsStep(tx core.App, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	hive := slices.ContainsFunc(teams, func(t team) bool { return t.hive() })
+	if hive {
+		teamAlone(tx, "landings", func() error { return landingsStep(tx, now) })
+	}
 	for i := range teams {
 		teamAlone(tx, teams[i].Name, func() error { return teamStep(tx, &teams[i], now) })
 	}
-	return workersStep(tx, now)
+	if err := workersStep(tx, now); err != nil || !hive {
+		return err
+	}
+	teamAlone(tx, "signals", func() error { return hiveSync(tx, now) })
+	return nil
 }
 
 // teamAlone undoes and logs what fails for one team, so that it holds back
@@ -148,12 +156,17 @@ func teamStep(tx core.App, t *team, now time.Time) error {
 		return err
 	}
 	desktop := directoryLatestDesktop(tx, t.Owner, t.Device, now)
-	if desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), teamsFeature) {
+	if desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), teamsFeature) || t.hive() && hiveDesktop(tx, t.Owner, t.Device, now) == nil {
 		return nil // the next sweep looks again
 	}
 	tasks, err := teamTasks(tx, t.Name)
 	if err != nil {
 		return err
+	}
+	if t.hive() { // what a person said, or something that ended, comes before what is new
+		slices.SortStableFunc(tasks, func(a, b *core.Record) int {
+			return btoi(itemDataBool(b, "nudged")) - btoi(itemDataBool(a, "nudged"))
+		})
 	}
 	for _, task := range tasks {
 		if itemDataString(task, "next_at") > omniDate(now) {
@@ -163,7 +176,13 @@ func teamStep(tx core.App, t *team, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if len(waiting) > 0 && !itemDataBool(task, "nudged") {
+		if t.hive() {
+			if skips, err := hiveSkips(tx, task, now); err != nil {
+				return err
+			} else if skips {
+				continue
+			}
+		} else if len(waiting) > 0 && !itemDataBool(task, "nudged") {
 			continue
 		}
 		spent, err := teamSpent(tx, t, now)
@@ -230,6 +249,9 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	} else if kind == runWork {
 		args["memory"] = t.Memory
 	}
+	if t.hive() {
+		args["hive"] = true
+	}
 	prompt := ""
 	for room := teamPromptMax; ; room = room * 3 / 4 {
 		if prompt, err = teamPrompt(tx, t, task, kind, r.Id, left, room); err != nil {
@@ -257,9 +279,12 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	r.Set("client_id", sessionTaskPrefix+cmd.Id)
 	r.Set("expires_at", now.Add(sessionTaskHold))
 	r.Set("updated", now)
-	itemSetData(r, "team", t.Name, "task", task.Id, "run", kind, "model", model, "memory_was", t.Memory)
+	itemSetData(r, "team", t.Name, "task", task.Id, "run", kind, "model", model, "memory_was", t.Memory, "device", t.Device)
 	if t.task != nil {
-		itemSetData(r, "work", t.task.Id, "seen", workInt(t.task, "seq"), "share", left)
+		itemSetData(r, "work", t.task.Id, "seen", workInt(t.task, "seq"), "share", left, "hive", itemDataString(t.task, "hive"))
+		if asker := t.task.GetString("from_person"); asker != t.Owner {
+			itemSetData(r, "asker", asker)
+		}
 	}
 	r.Set("body", prompt)
 	if err := tx.Save(r); err != nil {
@@ -364,6 +389,21 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 		section("thread", thread()) // what people wrote since is part of the task
 		return b.String(), nil
 	}
+	if t.hive() {
+		mine, others, err := hiveAbout(app, task)
+		if err != nil {
+			return "", err
+		}
+		if mine == "" { // a person wrote to @hive
+			mine = about
+		}
+		fmt.Fprintf(&b, "You are the hive of %s. You work day and night, and people have the last word.\n\n", Name(app))
+		section("rules", fmt.Sprintf(hiveRules, t.Model, t.Reviewer, hiveTries, run))
+		section("task", omniV8Trunc(mine, room/2))
+		section("also_open", omniV8Trunc(others, min(3000, room/4)))
+		section("so_far", thread())
+		return b.String(), nil
+	}
 	fmt.Fprintf(&b, "You are the team @%s of %s. A message woke you.\n\n", t.Name, Name(app))
 	section("job", t.Job)
 	owner, err := boardPrivateOwner(app, t.Project)
@@ -398,6 +438,7 @@ type teamSight struct {
 	private string
 	team    bool
 	run     *core.Record // of the session, when it is a team's or a worker's
+	clean   bool         // of the hive, and not shaped from outside: it does not read what was
 }
 
 func teamSees(app core.App, session, user string) (teamSight, error) {
@@ -405,9 +446,13 @@ func teamSees(app core.App, session, user string) (teamSight, error) {
 	if err != nil || run == nil {
 		return teamSight{app: app, viewer: user}, err
 	}
+	clean, err := hiveClean(app, run)
+	if err != nil {
+		return teamSight{app: app}, err
+	}
 	owner, err := boardPrivateOwner(app, run.GetString("project"))
 	if err != nil || owner == "" {
-		return teamSight{app: app, team: true, run: run}, err
+		return teamSight{app: app, team: true, run: run, clean: clean}, err
 	}
 	return teamSight{app: app, viewer: user, private: run.GetString("project"), team: true, run: run}, nil
 }
@@ -421,7 +466,7 @@ func (t teamSight) sees(project string) bool {
 func teamsBrief(app core.App, except string, sight teamSight) (out []string, err error) {
 	teams, err := teamsAll(app)
 	for _, t := range teams {
-		if t.Enabled && t.Name != except && sight.sees(t.Project) {
+		if t.Enabled && t.Name != except && !t.hive() && sight.sees(t.Project) {
 			out = append(out, fmt.Sprintf("@%s: %s", t.Name, omniV8Trunc(strings.Join(strings.Fields(t.Job), " "), 160)))
 		}
 	}
@@ -457,7 +502,11 @@ func teamSoFar(app core.App, task *core.Record) (soFar string, said []string, er
 	}
 	for _, c := range children {
 		what := "the approval"
-		if c.GetString("place") == boardPlace {
+		if isWorkTask(c) {
+			what = "workers"
+		} else if isLanding(c) {
+			what = "for the landing"
+		} else if c.GetString("place") == boardPlace {
 			what = "@" + teamOf(c)
 		}
 		text := fmt.Sprintf("You asked %s: %q (id %s). It is %s.", what, boardTitle(c), c.Id, teamState(c))
@@ -492,6 +541,20 @@ func teamState(r *core.Record) string {
 	if r.GetString("place") != approvalPlace {
 		return boardState(r)
 	}
+	if isLanding(r) { // it can begin without a person
+		switch r.GetString("state") {
+		case stateAccepted:
+			return "going to begin"
+		case stateInProgress:
+			return "on its way"
+		case stateDone:
+			return "done"
+		case stateFailed:
+			return "failed"
+		case stateCancelled:
+			return "closed"
+		}
+	}
 	switch r.GetString("state") {
 	case stateOpen:
 		return "waiting for a person"
@@ -522,7 +585,8 @@ type teamRunIn struct {
 	Branch  string  `json:"branch"`
 	Changed bool    `json:"changed"` // the commit is not the one it began with
 	Memory  *string `json:"memory"`
-	Seen    int     `json:"seen"` // of a worker: the highest number of what everybody must know that it has
+	Seen    int     `json:"seen"`    // of a worker: the highest number of what everybody must know that it has
+	Private bool    `json:"private"` // of the hive: it opened a chat or an email
 }
 
 // teamRunFor is the run id, when device is the computer that has it.
@@ -647,7 +711,14 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 		return err
 	}
 	asked := slices.ContainsFunc(children, func(c *core.Record) bool { return itemDataString(c, "run_id") == r.Id })
+	decided := false
+	if t.hive() {
+		if decided, err = hiveAfter(tx, task, by, session, text, now); err != nil {
+			return err
+		}
+	}
 	switch {
+	case decided:
 	case reported && itemDataBool(task, "nudged"):
 		// Neither this session nor the review saw what somebody wrote meanwhile.
 		report, findings := text, ""
@@ -812,6 +883,8 @@ func teamRemember(tx core.App, r, task *core.Record, memory string, now time.Tim
 	}
 	why := ""
 	switch {
+	case isOutside(task):
+		why = "this session read something from outside"
 	case len(memory) > teamMemoryMax || !omniNoNUL(memory) || !utf8.ValidString(memory):
 		why = "it is longer than 8 KB"
 	case omniSecretScan(memory, nil) != nil:
@@ -830,6 +903,11 @@ func teamRemember(tx core.App, r, task *core.Record, memory string, now time.Tim
 
 // teamEnd ends a task once, for whoever gave it.
 func teamEnd(tx core.App, task *core.Record, session, state, result string, now time.Time) error {
+	if state == stateFailed {
+		if waits, err := hiveWaits(tx, task, result, now); waits || err != nil {
+			return err
+		}
+	}
 	if len(result) > teamResultMax {
 		result = omniV8Trunc(result, teamResultMax-8)
 	}
@@ -877,7 +955,7 @@ func teamEnded(tx core.App, task *core.Record, now time.Time) error {
 	for _, c := range children {
 		if c.GetString("place") == approvalPlace {
 			// Also one a person approved: no computer began it, and nobody waits for it now.
-			if s := c.GetString("state"); s == stateOpen || s == stateAccepted {
+			if s := c.GetString("state"); actOf(c) != actBranch && (s == stateOpen || s == stateAccepted || isLanding(c) && !itemTerminal(s) && itemDataString(c, "phase") != phasePushing) {
 				if err := approvalClose(tx, c, stateCancelled, "The task that asked for it ended.", now); err != nil {
 					return err
 				}
@@ -897,6 +975,11 @@ func teamEnded(tx core.App, task *core.Record, now time.Time) error {
 	}
 	if isWorker(task) {
 		if err := workerEnded(tx, task, now); err != nil {
+			return err
+		}
+	}
+	if isHive(task) && isWorkTask(task) && task.GetString("state") != stateDone {
+		if _, err := approvalsClose(tx, "json_extract(items.data, '$.work') = {:t}", dbx.Params{"t": task.Id}, "The work was stopped before this landed.", now); err != nil {
 			return err
 		}
 	}
@@ -965,6 +1048,9 @@ func teamGive(tx core.App, r *core.Record, name string, who boardAuthor) *omniFa
 	}
 	if !t.Enabled {
 		return &omniFailure{Code: "conflict", Message: "@" + name + " is off, so nobody would answer. Do it here, or report that an owner must turn it on."}
+	}
+	if t.hive() {
+		return omniLookupMiss(tx, "team", name) // what other teams read is not a person's word
 	}
 	if teamOf(run) == name {
 		return omniFailHint("invalid_request", "This is your own address. Do it in this session.")
@@ -1044,6 +1130,11 @@ func teamMayCall(app core.App, session, name string, args map[string]any) *omniF
 			return nil
 		}
 		return omniFailHint("forbidden", "The task of this session ended.")
+	}
+	if t, err := teamFind(app, teamOf(run)); err != nil {
+		return omniFail("upstream_unavailable")
+	} else if t != nil && t.hive() {
+		return hiveMayCall(t, run, name, args)
 	}
 	if name == "reply_request" { // its own report goes to mm
 		if item, err := itemFindKind(app, omniArgString(args, "id"), itemAsk); err != nil || omniArgString(args, "status") != stateCancelled || itemDataString(item, "parent") != itemDataString(run, "task") {
