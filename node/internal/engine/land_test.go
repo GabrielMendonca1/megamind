@@ -449,10 +449,23 @@ func TestLandRewindDuringPush(t *testing.T) {
 func TestLandOutput(t *testing.T) {
 	var out teamActOutput
 	fmt.Fprint(&out, "begin\n", strings.Repeat("a", 10000), "\npassword=", strings.Repeat("s", teamActTail), "\nend")
-	if got := landOutput(out.String()); got != "begin\n[...]\nend" {
+	if got := out.landOutput(); got != "begin\n[...]\nend" {
 		t.Fatalf("exposed a partial line: %q", got)
 	}
-	if got := landOutput(strings.Repeat("hello\n", 3000)); len(got) > 6000 {
+	out = teamActOutput{}
+	fmt.Fprint(&out, strings.Repeat("hello\n", 3000))
+	if got := out.landOutput(); len(got) > 6000 {
 		t.Fatal("unbounded output")
+	}
+}
+
+func TestLandRequiresPermission(t *testing.T) {
+	l := newLandCase(t)
+	l.resultStatus.Store(http.StatusOK) // a login page, not the gate's 204
+	l.run()
+	l.post("pushing")
+	l.post("failed")
+	if l.tip() != l.base {
+		t.Fatal("pushed without an explicit 204")
 	}
 }

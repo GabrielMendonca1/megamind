@@ -145,11 +145,12 @@ func (l landing) replay(ctx context.Context, base, tip string, a TeamAct) (strin
 	return id, nil
 }
 
-func landOutput(text string) string {
-	// The start of a line (including a credential's name) may have
-	// been cut off. Only keep complete lines on either side of a cut.
-	if head, tail, cut := strings.Cut(text, "\n[...]\n"); cut {
-		_, tail, _ = strings.Cut(tail, "\n")
+func (o *teamActOutput) landOutput() string {
+	text := o.String()
+	// A cut may leave the value of a credential without its name.
+	if o.cut {
+		head := string(o.head)
+		_, tail, _ := strings.Cut(string(o.tail), "\n")
 		text = head[:strings.LastIndexByte(head, '\n')+1] + "[...]\n" + tail
 	}
 	var out teamActOutput
@@ -197,24 +198,25 @@ func (l landing) check(ctx context.Context, id string, a TeamAct) (int, string) 
 			return -1, "Could not start the check in the box."
 		}
 		began := time.Now()
-		state, exit, text := runActCommand(ctx, cmd)
+		state, exit := runActCommand(ctx, cmd, &out)
 		if cmd.Process != nil {
 			killGroup(ctx, cmd.Process.Pid, began)
 		}
-		out.Write([]byte(text))
 		if state != "done" {
 			if exit == 0 {
 				exit = -1
 			}
-			return exit, landOutput(out.String())
+			return exit, out.landOutput()
 		}
 		p.Web = false
 	}
-	return 0, landOutput(out.String())
+	return 0, out.landOutput()
 }
 
 func (r *teamActRecord) landFailed(why string) {
-	r.State, r.Exit, r.Output = "failed", -1, landOutput(why)
+	var out teamActOutput
+	out.Write([]byte(why))
+	r.State, r.Exit, r.Output = "failed", -1, out.landOutput()
 }
 
 func openLanding(ctx context.Context, dir string) (landing, error) {
