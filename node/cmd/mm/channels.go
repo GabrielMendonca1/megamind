@@ -35,7 +35,7 @@ func channelCommand(layout paths.Layout, args []string, out io.Writer, hive bool
 	// is in the transcript mm shows the server.
 	agent := slices.ContainsFunc(agentShells, func(mark string) bool { return os.Getenv(mark) != "" })
 	if agent || !inputTerminal() {
-		return errors.New("mm channels is for the person, not for an Agent: run it yourself in a terminal you opened")
+		return errors.New("this is for the person, not for an Agent: run it yourself in a terminal you opened")
 	}
 	c, err := engine.LocalChannels(layout)
 	if err != nil {

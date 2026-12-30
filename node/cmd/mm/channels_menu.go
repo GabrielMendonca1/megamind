@@ -50,7 +50,7 @@ func channelsMenu(ctx context.Context, c channels.Client, ask *chooser, out io.W
 				add(name+": connect with a QR code", func() ([]string, error) { return []string{"connect", ch.id}, nil })
 			case !state.Here || ch.id == "gmail":
 				add(name+": connect with a client file", func() ([]string, error) {
-					file, err := ask.line("The client file of a Google Desktop app. Drag it here, or type its path:")
+					file, err := ask.line("Path to the Google Desktop app client file:")
 					if file = dropped(file); file == "" {
 						return nil, err
 					}

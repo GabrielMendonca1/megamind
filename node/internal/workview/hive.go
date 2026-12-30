@@ -36,14 +36,32 @@ func (s Signal) source() string {
 	return cmp.Or(map[string]string{"github_issue": "GitHub issue", "github_check": "GitHub check", "whatsapp": "WhatsApp", "gmail": "Gmail", "board": "Board task", "request": "Request"}[s.Kind], "Signal") + pick(s.Outside || s.Kind == "whatsapp" || s.Kind == "gmail", " · outside", "")
 }
 
-func (s Signal) group() int {
+// One landing at a time in a project. Without a link, only show an
+// unambiguous request, never a command or a rule for the same project.
+func (v *View) landing(s Signal) string {
+	if s.Approval != "" || s.State != "landing" || s.Project == "" {
+		return s.Approval
+	}
+	id := ""
+	for _, a := range v.All.Approvals {
+		if a.Project == s.Project && (a.Act == "land" || a.Act == "revert") {
+			if id != "" {
+				return ""
+			}
+			id = a.ID
+		}
+	}
+	return id
+}
+
+func (v *View) group(s Signal) int {
 	switch s.State {
 	case "closed", "dropped":
 		return 2
 	case "waiting":
 		return 0
 	}
-	return pick(s.Approval != "", 0, 1)
+	return pick(v.landing(s) != "", 0, 1)
 }
 
 func (v *View) hive(p *page) {
@@ -51,7 +69,11 @@ func (v *View) hive(p *page) {
 	if h == nil {
 		h = &Hive{}
 	}
-	p.add(strong(pick(h.On, live, soft), pick(h.On, "● On", "○ Off")), say(ink, pick(h.Computer != "", "   "+cut(clean(h.Computer), max(10, p.width-36))+pick(h.There, " is here", " is away"), "")), say(soft, "   "+plural(h.Runs, "run")))
+	computer := ""
+	if h.Computer != "" {
+		computer = "   " + cut(clean(h.Computer), max(10, p.width-36)) + pick(h.There, " is here", " is away")
+	}
+	p.add(strong(pick(h.On, live, soft), pick(h.On, "● On", "○ Off")), say(ink, computer), say(soft, "   "+plural(h.Runs, "run")))
 	if h.Quiet {
 		p.prose(soft, "Quiet: the hive won't write to your sessions.")
 	}
@@ -60,10 +82,19 @@ func (v *View) hive(p *page) {
 	} else if len(h.Signals) == 0 {
 		p.prose(soft, "Nothing yet. Run mm hive connect on the hive computer to connect accounts.")
 	}
+	// Align all three groups, leaving room for the age on a small screen.
+	source, project, age := 0, 0, 0
+	for _, s := range h.Signals {
+		source = max(source, textWidth(s.source()))
+		project = max(project, textWidth(clean(s.Project)))
+		age = max(age, textWidth(clean(s.At)))
+	}
+	project = min(project, max(8, p.width-source-age-21))
+	column := func(s string, width int) string { return cut(s, width) + pad(width-textWidth(s)).text }
 	for group, name := range []string{"Waits for you", "Working", "Closed lately"} {
 		first := true
 		for _, s := range h.Signals {
-			if s.group() != group {
+			if v.group(s) != group {
 				continue
 			}
 			mark := []piece{strong(you, "◆ "), say(live, "● "), say(soft, "○ ")}[group]
@@ -73,10 +104,15 @@ func (v *View) hive(p *page) {
 				first = false
 			}
 			at := len(p.lines)
-			p.list([]entry{{to: place{kind: "signal", signal: s.Key}, lead: line{mark}, name: s.source(), facts: []piece{say(ink, cut(clean(s.Project), max(8, p.width-49))), say(soft, clean(s.At)), say(mark.color, clean(s.State))}}})
-			// The left edge belongs to mm. A forged heading or button stays inside the quote.
+			facts := []piece{say(ink, column(clean(s.Project), project)), say(soft, column(clean(s.At), age)), say(mark.color, column(clean(s.State), 8))}
+			p.list([]entry{{to: place{kind: "signal", signal: s.Key}, lead: line{mark}, name: column(s.source(), source), facts: facts}})
+			// The left edge belongs to mm. A forged heading stays inside the quote.
 			if s.Title != "" && s.Kind != "gmail" && s.Kind != "whatsapp" {
-				p.quote(ink, s.Title, bar, piece{})
+				if title := unmask(s.Title); p.lines[at].width()+4+textWidth(title) <= p.width && !strings.Contains(s.Title, "\n") {
+					p.lines[at] = append(p.lines[at], bar, say(ink, title))
+				} else {
+					p.quote(ink, s.Title, bar, piece{})
+				}
 			}
 			if s.Text != "" {
 				p.quote(soft, s.Text, bar, say(soft, "Hive: "))
@@ -131,14 +167,16 @@ func (v *View) hiveKeys(key string) (Action, bool) {
 			v.Said, v.stopping = "", true
 		}
 	case "c":
-		if s != nil && s.group() != 2 {
+		if s != nil {
 			v.follow = true
 			v.Said, v.editing, v.Signal, v.Draft = "", true, s.Key, ""
 		}
 	case "a", "d": // Only open the exact approval. The existing screen takes the decision.
-		if s != nil && s.Approval != "" {
-			v.open(place{kind: "approval", approval: s.Approval})
-			return Load, true
+		if s != nil {
+			if id := v.landing(*s); id != "" {
+				v.open(place{kind: "approval", approval: id})
+				return Load, true
+			}
 		}
 	case "enter", "l", "right":
 		if s != nil && s.Task != "" {
@@ -160,7 +198,7 @@ func (v *View) hiveFooter(width int) line {
 	}
 	if v.editing {
 		if len(strings.TrimSpace(v.Draft)) > 2000 {
-			return line{say(bad, "Too long: keep it under 2,001 bytes.  esc cancel")}
+			return line{say(bad, "Too long: 2,000 bytes at most.  esc cancel")}
 		}
 		if v.signal(v.Signal) == nil {
 			return line{say(bad, "Signal gone.  esc cancel")}
@@ -176,21 +214,19 @@ func (v *View) hiveFooter(width int) line {
 		if s.Task != "" {
 			add("enter", "open")
 		}
-		if s.group() != 2 {
-			add("c", "correct")
-		}
-		if s.Approval != "" {
+		add("c", "correct")
+		if v.landing(*s) != "" {
 			add("a/d", "review")
 		}
 	}
 	if v.All != nil && v.All.Hive != nil && v.All.Hive.On {
 		add("s", "stop")
 	}
-	if width >= 74 && len(v.Companies) > 1 {
+	if keys.width()+21 <= width && len(v.Companies) > 1 {
 		add("tab", "company")
 	}
 	add("?", "keys")
-	if width >= 74 {
+	if keys.width()+9 <= width {
 		add("esc", "leave")
 	}
 	return keys

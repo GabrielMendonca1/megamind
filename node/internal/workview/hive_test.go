@@ -24,7 +24,7 @@ func TestHiveScreen(t *testing.T) {
 			t.Fatal(s)
 		}
 		last := -1
-		for _, want := range []string{"On", "vm is here", "2 runs", "Waits for you", "WhatsApp · outside", "Hive: Ready", "Working", "GitHub issue · outside", "shop", "4m", "│ Ana approved", "Closed lately", "Gmail", "Resolved", "a/d review"} {
+		for _, want := range []string{"On", "vm is here", "2 runs", "Waits for you", "WhatsApp · outside", "Hive: Ready", "Working", "GitHub issue · outside", "shop", "4m", "│ Ana approved", "Closed lately", "Gmail", "Resolved", "a/d review", "? keys"} {
 			at := strings.Index(s, want)
 			if at <= last {
 				t.Fatalf("%q: %s", want, s)
@@ -100,5 +100,22 @@ func TestHiveWorkHasNoSpendingLimit(t *testing.T) {
 	v.One = &Task{NoBudget: true, Spent: 5, GitHubBranch: "megamind/work", Version: 1}
 	if s := v.Draw(60, 20); !strings.Contains(s, "$5.00 spent · no budget limit") || !strings.Contains(s, "megamind/work") {
 		t.Fatal(s)
+	}
+}
+
+func TestHiveLandingWithoutLink(t *testing.T) {
+	v := hiveView()
+	s := &v.All.Hive.Signals[2]
+	s.Project, s.Approval = "shop", ""
+	v.All.Approvals = []Approval{{ID: "wrong", Act: "land", Project: "other"}, {ID: "rule", Act: "rule", Project: "shop"}, {ID: "right", Act: "revert", Project: "shop"}}
+	v.Draw(60, 24)
+	if press(v, "a") != Load || v.Asked() == nil || v.Asked().ID != "right" {
+		t.Fatal("did not open the pending landing")
+	}
+	press(v, "esc")
+	v.All.Approvals = append(v.All.Approvals, Approval{ID: "also", Act: "land", Project: "shop"})
+	v.Draw(60, 24)
+	if press(v, "a") != Redraw || v.Asked() != nil {
+		t.Fatal("guessed between two approvals")
 	}
 }

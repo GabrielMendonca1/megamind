@@ -18,8 +18,11 @@ func connectionLine(name string, connected bool) string {
 func hiveAccounts(ctx context.Context, ask *chooser, out io.Writer, add func(string, func() ([]string, error))) {
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	github := exec.CommandContext(check, "gh", "auth", "status", "--hostname", "github.com").Run() == nil
-	add(connectionLine("GitHub", github), func() ([]string, error) {
+	status := exec.CommandContext(check, "gh", "auth", "status", "--hostname", "github.com").Run()
+	if _, signedOut := status.(*exec.ExitError); status != nil && !signedOut {
+		fmt.Fprintf(out, "Cannot check GitHub: %v\n", status)
+	}
+	add(connectionLine("GitHub", status == nil), func() ([]string, error) {
 		fmt.Fprintln(out, "Enter the GitHub code at https://github.com/login/device")
 		for _, args := range [][]string{{"auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"}, {"auth", "setup-git"}} {
 			cmd := exec.CommandContext(ctx, "gh", args...)

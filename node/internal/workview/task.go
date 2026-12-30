@@ -225,12 +225,17 @@ func (v *View) approval(p *page) string {
 	p.add()
 	p.quote(ink, a.Title, bar, say(soft, "what      "))
 	p.quote(ink, cmp.Or(a.Computer, "a computer without a name")+", in "+cmp.Or(a.Project, "no project"), bar, say(soft, "on        "))
-	p.quote(ink, cmp.Or(a.Commit, "none"), bar, say(soft, "commit    "))
-	p.quote(ink, "by "+cmp.Or(a.Reviewed, "nobody"), pick(a.Reviewed == "", say(bad, "  ✗ "), say(good, "  ✓ ")), say(soft, "reviewed  "))
+	if a.Act != "rule" {
+		p.quote(ink, cmp.Or(a.Commit, "none"), bar, say(soft, "commit    "))
+		p.quote(ink, "by "+cmp.Or(a.Reviewed, "nobody"), pick(a.Reviewed == "", say(bad, "  ✗ "), say(good, "  ✓ ")), say(soft, "reviewed  "))
+	}
 	p.quote(ink, cmp.Or(strings.ReplaceAll(a.Why, "\r\n", "\n"), "not said"), bar, say(soft, "why       "))
 	p.add()
 	if !v.printed {
 		v.decide(p)
+	}
+	if a.Act == "rule" {
+		return unmask(a.Title)
 	}
 	p.heading("Files")
 	p.quote(ink, cmp.Or(a.Files, "not said"), bar, piece{})

@@ -309,7 +309,7 @@ func workScreen(ctx context.Context, view *workview.View, out *os.File, door wor
 							view.Said = err.Error()
 							return
 						}
-						view.Said = map[bool]string{true: "✓ Approved. It runs once, now.", false: "Declined. It will not run."}[yes]
+						view.Said = approvalResult(w, yes)
 						view.Drop(w.ID)
 						load()
 					}

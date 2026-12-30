@@ -255,11 +255,12 @@ func (v *View) page(width int) (*page, []string) {
 		trail = append(trail, v.One.Title, v.worker(p))
 	case v.at.kind == "help":
 		trail = append(trail, "Keys")
+		extra := "/                        find tasks and projects\nn                        the network: who works with whom, and back\n"
 		if len(v.back) > 0 && v.back[0].kind == "hive" {
-			p.prose(ink, "c                        correct this signal\ns                        stop the hive and its work\na   d                    review a landing first\n")
+			extra = "c                        correct this signal\ns                        stop the hive and its work\na   d                    review a landing first\n"
 		}
 		p.prose(ink, "↑ ↓  j k                 choose, or read on\nenter → l                open\nesc ← h                  back\nspace  page keys  wheel  a page, or a few lines\n"+
-			"g   G                    the start, the end\na   d                    approve, decline (where it asks)\n/                        find tasks and projects\nn                        the network: who works with whom, and back\ntab                      the next company\nq                        leave\n\n"+
+			"g   G                    the start, the end\na   d                    approve, decline (where it asks)\n"+extra+"tab                      the next company\nq                        leave\n\n"+
 			"● works now   ○ • before   ◆ waits for you\n✓ done   ✗ failed   – stopped\n\nTo mark text with the mouse, hold alt or shift.")
 	case v.Err == nil:
 		p.prose(soft, "Asking the server for the work. This takes a moment.")

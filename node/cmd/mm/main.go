@@ -415,6 +415,8 @@ func loopbackPort(authorize string) string {
 	return ""
 }
 
+var sshName = regexp.MustCompile(`^[\w][\w.-]*$`)
+
 // sudo -i may keep only the original user, not the SSH connection.
 func sshTarget() string {
 	fields := strings.Fields(os.Getenv("SSH_CONNECTION"))
@@ -429,13 +431,13 @@ func sshTarget() string {
 		}
 	} else if user != "" || os.Getenv("USER") == "megamind-hive" {
 		host, _ = os.Hostname()
-		if !regexp.MustCompile(`^[\w][\w.-]*$`).MatchString(host) {
+		if !sshName.MatchString(host) {
 			return ""
 		}
 	} else {
 		return ""
 	}
-	if regexp.MustCompile(`^[\w][\w.-]*$`).MatchString(user) {
+	if sshName.MatchString(user) {
 		host = user + "@" + host
 	}
 	return option + host
