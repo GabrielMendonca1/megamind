@@ -132,6 +132,24 @@ func (v *View) hive(p *page) {
 	}
 }
 
+// Some servers give the hive’s parent task, which /work?task= cannot
+// open. If the overview has children but no matching id, let the person
+// choose. A title or project alone never identifies a signal’s work.
+func (v *View) hiveWork(s *Signal) (rows []entry) {
+	if s == nil || s.Project == "" {
+		return nil
+	}
+	for _, t := range v.All.Tasks {
+		if t.Task == s.Task {
+			return nil
+		}
+		if t.Hive && t.Project == s.Project {
+			rows = append(rows, entry{to: place{kind: "task", task: t.Task}, name: clean(t.Title), facts: []piece{say(ink, clean(t.Project)), say(soft, clean(t.At)), say(soft, clean(t.State))}})
+		}
+	}
+	return rows
+}
+
 func (v *View) hiveKeys(key string) (Action, bool) {
 	if key == "quit" {
 		return Quit, true
@@ -179,6 +197,10 @@ func (v *View) hiveKeys(key string) (Action, bool) {
 			}
 		}
 	case "enter", "l", "right":
+		if s != nil && len(v.hiveWork(s)) != 0 {
+			v.open(place{kind: "hive-work", signal: s.Key})
+			return Load, true
+		}
 		if s != nil && s.Task != "" {
 			v.open(place{kind: "task", task: s.Task})
 			return Load, true
@@ -211,7 +233,7 @@ func (v *View) hiveFooter(width int) line {
 		add("↑↓", "choose")
 	}
 	if s := v.signal(v.at.on.signal); s != nil {
-		if s.Task != "" {
+		if s.Task != "" || len(v.hiveWork(s)) != 0 {
 			add("enter", "open")
 		}
 		add("c", "correct")

@@ -119,3 +119,21 @@ func TestHiveLandingWithoutLink(t *testing.T) {
 		t.Fatal("guessed between two approvals")
 	}
 }
+
+func TestHiveWorkWithParentID(t *testing.T) {
+	v := hiveView()
+	v.All.Hive.Signals[2].Project = "shop"
+	v.All.Tasks = []Listed{{Hive: true, Task: "other", Project: "other", Title: "Not this"}, {Task: "person", Project: "shop", Title: "Not this"}, {Hive: true, Task: "child", Project: "shop", Title: "Fix receipt"}}
+	press(v, "enter")
+	if got := v.Draw(60, 20); !strings.Contains(got, "Fix receipt") || strings.Contains(got, "Not this") {
+		t.Fatal(got)
+	}
+	if press(v, "enter") != Load || v.Task() != "child" {
+		t.Fatal(v.Task())
+	}
+	press(v, "esc", "esc")
+	v.All.Hive.Signals[2].Task = "child"
+	if press(v, "enter") != Load || v.Task() != "child" {
+		t.Fatal("did not follow direct link")
+	}
+}

@@ -107,8 +107,12 @@ func (v *View) find(key string) bool {
 // "dark" say what the terminal is.
 func (v *View) Key(key string) Action {
 	if text, pasted := strings.CutPrefix(key, "paste:"); pasted {
+		text = strings.Join(strings.Fields(clean(text)), " ")
 		if v.editing {
-			v.Draft += strings.Join(strings.Fields(clean(text)), " ")
+			v.Draft += text
+		} else if v.typing {
+			v.filter += text
+			v.at, v.offset = spot{}, 0
 		}
 		return Redraw
 	}
@@ -243,6 +247,10 @@ func (v *View) page(width int) (*page, []string) {
 	case v.at.kind == "hive" && v.All != nil:
 		trail = append(trail, "Hive")
 		v.hive(p)
+	case v.at.kind == "hive-work" && v.All != nil:
+		trail = append(trail, "Hive work")
+		p.prose(soft, "No direct link. Choose from the hive’s recent work in this project.")
+		p.list(v.hiveWork(v.signal(v.at.signal)))
 	case v.at.kind == "network" && v.All != nil:
 		trail = append(trail, "Network")
 		v.network(p)
@@ -514,6 +522,7 @@ type Overview struct {
 
 // Listed is a task in the overview.
 type Listed struct {
+	Hive                                bool
 	Task, Title, By, Project, State, At string
 	Workers                             int
 	Spent                               float64 `json:"spent_usd"`
