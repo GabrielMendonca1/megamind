@@ -70,7 +70,7 @@ esac
 	}
 	var out bytes.Buffer
 	// Let a project read a chat, the team, omni/shop. Then leave.
-	must(t, channelsMenu(context.Background(), c, typed("\r|team\r|\x1b[B\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("\r|team\r|\x1b[B\r|\x03", &out), &out, false))
 	if got := allowed(); !strings.Contains(got, `"company":"omni"`) || !strings.Contains(got, "1203@g.us") || strings.Contains(got, "551199") {
 		t.Fatalf("%s\n%s", got, out.String())
 	}
@@ -78,15 +78,15 @@ esac
 		t.Error(out.String())
 	}
 	// Going back changes nothing, nor does the first answer about disconnecting.
-	must(t, channelsMenu(context.Background(), c, typed("stop\r|\x1b|disc\r|\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("stop\r|\x1b|disc\r|\r|\x03", &out), &out, false))
 	if !strings.Contains(allowed(), "1203@g.us") {
 		t.Fatal("going back took the permission away")
 	}
-	must(t, channelsMenu(context.Background(), c, typed("stop\r|\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("stop\r|\r|\x03", &out), &out, false))
 	if got := allowed(); got != "[]" {
 		t.Fatal(got)
 	}
-	must(t, channelsMenu(context.Background(), c, typed("disc\r|yes\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("disc\r|yes\r|\x03", &out), &out, false))
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}

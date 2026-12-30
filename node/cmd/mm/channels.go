@@ -27,6 +27,10 @@ func runChannels(layout paths.Layout, args []string, out io.Writer) error {
 		fmt.Fprintln(out, channels.Usage)
 		return nil
 	}
+	return channelCommand(layout, args, out, false)
+}
+
+func channelCommand(layout paths.Layout, args []string, out io.Writer, hive bool) error {
 	// Not only allow: the list has names and numbers, and what an Agent prints
 	// is in the transcript mm shows the server.
 	agent := slices.ContainsFunc(agentShells, func(mark string) bool { return os.Getenv(mark) != "" })
@@ -42,11 +46,21 @@ func runChannels(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	c.Browser = engine.OpenBrowser
+	c.Browser = func(url string) error {
+		// xdg-open can be missing or return before the browser fails.
+		tunnel(out, url)
+		if !hive && sshTarget() == "" {
+			_ = engine.OpenBrowser(url)
+		}
+		return nil
+	}
 	if terminal, ok := out.(*os.File); ok && len(args) == 0 {
 		if _, _, screen := termSize(terminal); screen {
-			return channelsMenu(ctx, c, newChooser(os.Stdin, terminal), out)
+			return channelsMenu(ctx, c, newChooser(os.Stdin, terminal), out, hive)
 		}
+	}
+	if hive {
+		return errors.New("open mm hive connect in a terminal")
 	}
 	return c.Command(ctx, args, out)
 }

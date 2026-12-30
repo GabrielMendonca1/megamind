@@ -15,28 +15,41 @@ var errLeft = errors.New("left")
 
 // channelsMenu is mm channels for a person: each choice runs the command they
 // could also have typed, after they chose the chat and the project from lists.
-func channelsMenu(ctx context.Context, c channels.Client, ask *chooser, out io.Writer) error {
-	fmt.Fprintln(out, "Looking at your channels…")
-	if err := c.Command(ctx, nil, out); err != nil {
-		fmt.Fprintln(out, err)
+func channelsMenu(ctx context.Context, c channels.Client, ask *chooser, out io.Writer, hive bool) error {
+	title := "What do you want to do?"
+	if hive {
+		title = "Hive accounts on this computer"
+		fmt.Fprintln(out, "Connect what you have. The hive waits for the rest.")
+	} else {
+		fmt.Fprintln(out, "Looking at your channels…")
+		if err := c.Command(ctx, nil, out); err != nil {
+			fmt.Fprintln(out, err)
+		}
 	}
 	for ctx.Err() == nil {
 		names, steps := []string{}, []func() ([]string, error){}
 		add := func(name string, step func() ([]string, error)) {
 			names, steps = append(names, name), append(steps, step)
 		}
+		if hive {
+			hiveAccounts(ctx, ask, out, add)
+		}
 		for _, ch := range []struct{ id, name, item string }{{"whatsapp", "WhatsApp", "chat"}, {"gmail", "Gmail", "label"}} {
 			state, err := c.State(ch.id)
 			if err != nil {
 				fmt.Fprintln(out, err)
 			}
+			name := ch.name
+			if hive {
+				name = connectionLine(name, state.Connected)
+			}
 			switch {
 			case state.Connected:
-				add(ch.name+": let a project read a "+ch.item, func() ([]string, error) { return allowSteps(ctx, c, ask, out, ch.id, ch.item) })
+				add(name+": let a project read a "+ch.item, func() ([]string, error) { return allowSteps(ctx, c, ask, out, ch.id, ch.item) })
 			case !state.Here && ch.id == "whatsapp":
-				add("Connect WhatsApp (shows a QR code)", func() ([]string, error) { return []string{"connect", ch.id}, nil })
+				add(name+": connect with a QR code", func() ([]string, error) { return []string{"connect", ch.id}, nil })
 			case !state.Here || ch.id == "gmail":
-				add("Connect Gmail (needs the client file from Google)", func() ([]string, error) {
+				add(name+": connect with a client file", func() ([]string, error) {
 					file, err := ask.line("The client file of a Google Desktop app. Drag it here, or type its path:")
 					if file = dropped(file); file == "" {
 						return nil, err
@@ -54,7 +67,10 @@ func channelsMenu(ctx context.Context, c channels.Client, ask *chooser, out io.W
 				})
 			}
 			if state.Here {
-				add(ch.name+": disconnect", func() ([]string, error) {
+				if state.Connected {
+					name = ch.name
+				}
+				add(name+": disconnect", func() ([]string, error) {
 					at, err := ask.pick("Disconnect "+ch.name+"? Its login and what mm keeps of it here are deleted.", []string{"No, keep it", "Yes, disconnect"})
 					if at != 1 {
 						return nil, err
@@ -63,7 +79,7 @@ func channelsMenu(ctx context.Context, c channels.Client, ask *chooser, out io.W
 				})
 			}
 		}
-		at, err := ask.pick("What do you want to do?", append(names, "Leave"))
+		at, err := ask.pick(title, append(names, "Leave"))
 		if err != nil || at < 0 || at == len(steps) {
 			return leaving(err)
 		}
