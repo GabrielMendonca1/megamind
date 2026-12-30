@@ -31,6 +31,7 @@ const (
 
 type team struct {
 	Name         string  `db:"name" json:"name"`
+	Kind         string  `db:"kind" json:"kind,omitempty"` // "", or "hive" (hive.go)
 	Job          string  `db:"job" json:"job"`
 	Project      string  `db:"project" json:"project"`
 	Owner        string  `db:"owner" json:"owner"`
@@ -132,6 +133,8 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 	invalid := func(field, expected string) *omniFailure { return boardInvalid(field, expected) }
 	t.Job, t.ScheduleText = strings.TrimSpace(t.Job), strings.TrimSpace(t.ScheduleText)
 	switch {
+	case t.Name == hiveKind:
+		return invalid("name", "another name: this one is the hive's")
 	case !teamName.MatchString(t.Name) || t.Name == Tenant(tx) || t.Name == boardPlace || t.Name == approvalPlace || teamHandleTaken(tx, t.Name):
 		return invalid("name", "a name nobody else has: small letters, numbers and -")
 	case t.Job == "" || len(t.Job) > teamJobMax || !omniNoNUL(t.Job):
@@ -230,8 +233,11 @@ func teamsStop(tx core.App, now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := landingsStop(tx, now); err != nil {
+		return 0, err
+	}
 	// What a person approved and no computer began does not begin any more.
-	approved, err := teamItems(tx, "items.place = 'approval' AND items.state = 'accepted'", dbx.Params{})
+	approved, err := teamItems(tx, "items.place = 'approval' AND items.state = 'accepted' AND COALESCE(json_extract(items.data, '$.act'), '') != 'branch'", dbx.Params{})
 	if err != nil {
 		return 0, err
 	}
@@ -377,6 +383,7 @@ func teamsMinute(app core.App, now time.Time) error {
 			return err
 		}
 		teamAlone(tx, "approvals", func() error { return approvalsSweep(tx, now) })
+		teamAlone(tx, hiveKind, func() error { return hiveNotice(tx, now) })
 		return teamsStep(tx, now)
 	})
 }

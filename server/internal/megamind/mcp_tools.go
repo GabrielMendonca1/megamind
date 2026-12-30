@@ -118,6 +118,12 @@ func init() {
 		"bye":               {run: omniToolBye},
 		"time_report":       {run: omniToolTimeReport},
 		"command_result":    {run: omniToolCommandResult},
+		// Those of the hive, which mm offers to its sessions alone.
+		"hive_look":   {run: hiveToolLook},
+		"hive_steer":  {run: hiveToolSteer},
+		"hive_land":   {run: hiveToolLand},
+		"hive_check":  {run: hiveToolCheck},
+		"hive_settle": {run: hiveToolSettle},
 	}
 	for _, def := range omniMCPDefs {
 		if omniMCPTools[def.Name].run == nil {

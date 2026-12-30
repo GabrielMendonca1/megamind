@@ -217,3 +217,14 @@ func TeamsSweepForTest(app core.App, now time.Time) error { return teamsMinute(a
 // OmniCloseUndeliverableForTest and OmniExpireRequestsForTest run one sweep now.
 func OmniCloseUndeliverableForTest(app core.App) { omniCloseUndeliverable(app, time.Now()) }
 func OmniExpireRequestsForTest(app core.App)     { omniExpireRequests(app, time.Now()) }
+
+// HiveArgsForTest are the tools of the hive with the names of their arguments.
+func HiveArgsForTest() map[string][]string {
+	out := map[string][]string{}
+	for tool, args := range hiveArgs {
+		for _, arg := range args {
+			out[tool] = append(out[tool], arg.name)
+		}
+	}
+	return out
+}

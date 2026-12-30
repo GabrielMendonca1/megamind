@@ -35,16 +35,21 @@
       <p><strong>@{{.Team}}</strong> · {{if .Project}}Project: {{.Project}}{{else}}No project{{end}}</p>
       {{if .WaitingFor}}<p>Waiting for {{.WaitingFor}}.</p>{{else}}
       <p>Why: {{.Why}}</p>
-      <strong>Command</strong>
-      <pre><code>{{.Command}}</code></pre>
-      <p>Commit: {{or .Commit "None"}}<br>{{if .Reviewed}}Checked by {{.Reviewed}}{{else}}No other model checked this version{{end}}</p>
+      {{if .Outside}}<p role="status"><strong>This began with something from outside the company.</strong> A stranger may have shaped it.</p>{{end}}
+      {{if .Act}}<p>Branch: {{.Branch}}{{if eq .Act "rule"}}<br>{{if .Live}}Main goes live by itself: every landing waits for a person{{else}}Main does not go live by itself: the hive lands without asking{{end}}<br>{{if .Web}}Only the first line may use the web{{else}}It has no web{{end}}{{end}}</p>{{end}}
+      <strong>{{if .Act}}The check{{else}}Command{{end}}</strong>
+      <pre><code>{{or .Command "Nothing: the project has no check."}}</code></pre>
+      {{if ne .Act "rule"}}<p>Commit: {{or .Commit "None"}}<br>{{if .Reviewed}}Checked by {{.Reviewed}}{{else}}No other model checked this version{{end}}</p>
       <strong>Files changed</strong>
       <pre>{{or .Files "None"}}</pre>
       <details><summary>View diff{{if .Cut}} (cut short){{end}}</summary>
         {{if .Cut}}<p role="status">Only part of the changes is shown.</p>{{end}}
         <pre>{{or .Diff "No changes to show."}}</pre>
-      </details>
-      <p role="status">If you approve, this command runs once on <strong>{{or .Computer "an unavailable computer"}}</strong> with your logins.</p>
+      </details>{{end}}
+      <p role="status">{{if eq .Act "land"}}If you approve, mm puts this commit on {{.Branch}} from <strong>{{or .Computer "an unavailable computer"}}</strong>.
+        {{else if eq .Act "revert"}}If you approve, mm takes this commit back from {{.Branch}} with a new commit, from <strong>{{or .Computer "an unavailable computer"}}</strong>.
+        {{else if eq .Act "rule"}}If you approve, the hive checks {{.Project}} like this before each landing.
+        {{else}}If you approve, this command runs once on <strong>{{or .Computer "an unavailable computer"}}</strong> with {{if .Shared}}its{{else}}your{{end}} logins.{{end}}</p>
       <form method="post" aria-label="Request from @{{.Team}}: {{.Title}}">
         <input type="hidden" name="id" value="{{.ID}}">
         <input type="hidden" name="digest" value="{{.Digest}}">
@@ -54,6 +59,32 @@
       {{end}}
     </article>
     {{else}}<p>Nothing needs approval.</p>{{end}}
+
+    {{if or .Hive.There (and .Owner .Hive.Computers)}}
+    <h2 id="hive">The hive</h2>
+    {{if .Hive.On}}
+    <div class="member-actions"><p>It works by itself on <strong>{{or .Hive.Computer "an unavailable computer"}}</strong>.<br>
+      Model: {{.Hive.Model}}<br>Reviewer: {{.Hive.Reviewer}}</p><span class="status">{{.Hive.State}}</span></div>
+    {{if .Writer}}<form method="post"><button name="action" value="hive_stop">Stop the hive</button></form>{{end}}
+    {{else}}<p>It is off. Turned on, it notices what is open, has it fixed and reviewed, and puts it on main. It has no limit in money. Anybody can stop it.</p>{{end}}
+    {{if .Owner}}{{if .Hive.Computers}}
+    <details{{if not .Hive.On}} open{{end}}><summary>{{if .Hive.On}}Change the hive{{else}}Turn on the hive{{end}}</summary>
+    <form method="post">
+      <label>Computer<select name="device" required>
+        <option value="">Choose your computer</option>
+        {{range .Hive.Computers}}<option value="{{.ID}}" {{if eq .ID $.Hive.Device}}selected{{end}}>{{.Label}}</option>{{end}}
+      </select></label>
+      <label>Model<input name="model" list="models" required placeholder="provider/model" value="{{.Hive.Model}}"></label>
+      <label>Reviewer (a different model)<input name="reviewer" list="models" required placeholder="provider/model" value="{{.Hive.Reviewer}}"></label>
+      <button name="action" value="hive">{{if .Hive.On}}Save changes{{else}}Turn on the hive{{end}}</button>
+    </form></details>
+    {{else}}<p role="status">None of your computers that are connected now can run it.</p>{{end}}
+    {{range .Hive.Rules}}
+    <p><strong>{{.Project}}</strong> · {{.Branch}} · {{if .Live}}Goes live by itself, so a person says yes to each landing{{else}}Lands without asking{{end}}. The check:</p>
+    <pre><code>{{.Command}}</code></pre>
+    <form method="post"><input type="hidden" name="project" value="{{.Project}}"><button name="action" value="rule_remove">Remove this check</button></form>
+    {{end}}{{end}}
+    {{end}}
 
     {{if .Teams}}<h2 id="teams">Teams</h2>{{end}}
     {{range .Teams}}

@@ -84,6 +84,7 @@ Those of a team, except `request_approval` and `delegate_task`, and only in a wo
 |---|---|
 | `start_workers`, `read_workers`, `correct_workers`, `end_workers` | as for a person's Agent, for the tasks of this hive only |
 | `read_channels` | every chat allowed on this computer, for any project of the company |
+| `hive_github` | reads one issue with its comments, or why the checks of a commit failed |
 | `hive_look` | who has a session open, where, on which branch and claims; the open signals and works |
 | `hive_steer` | writes to one open session: `session` (a full id), `text` at most 1000 bytes |
 | `hive_land` | puts the accepted commit of a work on main, or with `undo` takes it back |
@@ -205,46 +206,86 @@ The last is a person's correction: it goes to the work, or wakes the hive.
 
 ## Words between server and mm
 
-Landing (`hive_v1` only), open command args:
+Both sides announce the feature `hive_v1`: mm in the `features` of its desktop `hello`, the server in
+the `features` of its capabilities. Without it from the other side nothing below is sent.
 
-```json
-{"team_act":{"id":"…","team":"hive","act":"land","project":"shop","commit":"…","branch":"main","command":"go test ./...","web":false,"rev":3,"before":"","landed":"","digest":"…"}}
+**Is this the hive's computer?** `GET /teams` has the team `{"name": "hive", "kind": "hive", "owner": …, "device": …, "enabled": true, …}`.
+mm looks for signals while `enabled` is `true` and `device` is its own.
+
+**`team_run`** of the hive has `"hive": true`, `project` `""`, `web` `false`, no `budget_usd`. A work of the
+hive is a `team_run` of a worker as before, without `budget_usd`. No review run has `hive`.
+
+**`POST /teams/runs/{id}`** takes `"private": true` for a run of the hive, with `state` `working` or `ended`.
+
+**`POST /hive/signals`** 204, or 400, 403, 404 for the whole list with `field` `signals[3].project`.
+`key`: `github:<owner>/<repo>:issue:<n>`, `github:<owner>/<repo>:check:<commit>`, or `ref_<32 hex>` for a message.
+`ref` of a message: the `chat_<32 hex>` that `read_channels` takes as `chat`. `title` with a message is refused.
+What comes from a message is outside whatever `outside` says.
+
+**Tools of the hive** go to the server as `tools/call` with `_meta["megamind/session_id"]`. They are not in the
+catalog and never listed; mm offers them. `start_workers`, `read_workers`, `correct_workers` (without `freeze`),
+`end_workers` (without `decisions` when outside), `read_board` and `send_message` (`to` `board`) are those of the catalog.
+
+```text
+hive_look    {"project"?}
+hive_steer   {"session": UUID, "text"}
+hive_land    {"work": ID, "undo"?: bool, "why"?, "branch"?}
+hive_check   {"project", "command", "web"?: bool, "live"?: bool (default true), "why", "branch"?}
+hive_settle  {"signal"?: KEY (default all of this task), "state"?: "closed"|"dropped"|"waiting", "text"?, "same_as"?: KEY}
 ```
 
-For `"act":"revert"`, `commit` stays the reviewed commit; `before` and `landed`
-are the original push's full ids. Empty `command` means no check. Digest: lowercase
-hex SHA-256 of Go `json.Marshal([]any{"hive_v1", slug, project, device, act, commit, branch, command, web, rev, before, landed})` (bool, integer, otherwise strings).
+`branch` is not for the model: mm adds the default branch it sees at the remote. Without it the server takes that
+of the rule, or `main`.
 
-`POST /teams/acts/{id}` (204 to proceed; a retry asks `pushing` again with new ids):
+`hive_land` answers `{"id": …, "state": "open"|"accepted", "act": "land"|"revert", "commit": …, "branch": …, "before": …, "landed": …, "next": …}`.
+When `state` is `open` mm sends what a person has to see: `POST /teams/acts/{id}` with
+`{"state": "changes", "files": "…", "diff": "…", "cut": false}`, limits as for an approval.
 
-```json
-{"state":"started"}
-{"state":"pushing","before":"…","landed":"…"}
-{"state":"done","before":"…","landed":"…","exit":0,"output":"…"}
-{"state":"failed","exit":-1,"output":"…"}
-```
-
-With `"web":true`, use two shell commands separated by the first newline:
-`"command":"npm ci --ignore-scripts\nnpm test"`. Only the first gets the network.
-It can send out the project's files and reach private, localhost and metadata services.
-The second sees what the first left in the disposable copy. Neither gets the person's
-Git settings or logins, or can change the commit pushed.
-
-**Landing wire agreement (replaces the first example above):** mm follows the server's
-`fd139c26` for `land` and `revert`:
+**`team_act`** with `act`. The fields a kind does not use are `""`, `0` or `false`.
 
 ```json
-{"team_act":{"id":"…","team":"hive","project":"shop","act":"land","commit":"…","branch":"main","command":"npm test","web":false,"live":false,"rev":3,"before":"","landed":"","digest":"…"}}
+{"id": "…", "team": "hive", "project": "shop", "act": "land", "commit": "…", "branch": "main", "command": "npm test",
+ "web": false, "live": false, "rev": 3, "before": "", "landed": "", "digest": "…"}
 ```
 
-For `revert`, `commit` is `landed`. Digest input is Go JSON of **strings**
-`[company, project, device, commit, command, act, branch, web, rev, before, landed, live]`.
-After `pushing`, a retry first sends `{"state":"checking"}`. Success is
-`{"state":"done","exit":0,"output":"…"}`. Only `pushing` carries the two ids.
+- `act` `land`: puts `commit` on `branch`. An empty `command`: there is no rule, a person said yes, nothing is checked.
+- `act` `revert`: undoes `before..landed`; `commit` is `landed`.
+- `act` `branch`: pushes `commit` to `branch` (`megamind/<task>`), not by force, no check. `team` is the worker.
+  It reports `started`, then `done` or `failed`.
+
+`digest` is the SHA-256, in hex, of the JSON list of these strings, as Go writes it:
+`[company, project, device, commit, command, act, branch, web, rev, before, landed, live]`, with `true`/`false` and
+decimal numbers. A `team_act` without `act` has the digest of before.
+
+**`POST /teams/acts/{id}`** of `land` and `revert`:
+
+```text
+{"state": "started"}                                      before anything
+{"state": "pushing", "before": SHA, "landed": SHA}        saved on disk first; push only after the 204
+{"state": "checking"}                                     the push was refused because main moved: again from 1
+{"state": "done", "exit": 0, "output": "…"}               `landed` is on the branch
+{"state": "failed", "exit": 1, "output": "…"}             it is not
+```
+
+With `web` the network is there for the first line of `command` only. 409 to `started`, `pushing` or `checking`: stop, nothing more to say, the server closed it. While it is
+`pushing` the server waits for ever: mm looks at the branch and says `done` or `failed`, also days later.
+
+**A message of the hive in `read_inbox`** has `"author_kind": "hive"`, `"author_label": "<Company> hive"`, `"hive_origin"`, which is
+`github_issue`, `github_check`, `whatsapp`, `gmail`, `board`, `request` or `person`, and `"hive_outside": true` when it is outside.
+It has no `author_name`, no `author_session` and no `from_self`. An answer is `send_message` with `reply_to` its id.
+
+**`GET /person/work`**: `hive` as above; its `signals` are those that are not over, and those of the last 7 days, newest first. In one, `task` is
+the newest work for it (for `?task=`) and `approval` the entry of `approvals` that waits; either is left out when there is none. An entry of `approvals` can
+have `act` (`land`, `revert`, `rule`), `branch`, `web`, `live`, `outside`, and any owner has those of the hive. A computer whose
+mm does not announce `hive_v1` gets no `act`, and in `command` a sentence that says what a yes does. A task
+has `"hive": true`, its `by` is `@hive`. `GET /person/work?task=` has `"no_budget": true` instead of `budget_usd`, and
+`github_branch` when the accepted commit is at GitHub.
+
+**`POST /person/hive`** 200 `{"ok": true}`. With `signal` and `say` (1 to 2000 bytes) it takes `request_id`, a UUID, optional.
 
 ### The session, its senses and this computer (mm)
 
-mm follows the words of the server (`fd139c26`). What they leave open:
+mm follows the words of the server. What they leave open:
 
 - mm keeps the web closed for a run with `hive`, whatever `web` says: a session that reads chats
   must not reach the internet, only its workers can. Its folder and its home are new each time;
@@ -269,5 +310,11 @@ PUT  /v1/companies/{slug}/hive/projects   {"on":true}; answers as GET, at once: 
 
 A project with neither `folder` nor `error` is not here yet. `off` keeps the folders.
 
-In `hive.signals`, `{"task":"work-id","approval":"approval-id"}` links to
-`/person/work?task=work-id` and `approvals[].id` respectively. Omit absent links.
+A landing with `"web": true` is two shell commands on two lines, for example `npm ci --ignore-scripts`
+and `npm test`. Only the first gets the network: it can send out the project's files and reach private,
+localhost and metadata services. The second sees what the first left in the copy that is thrown away.
+Neither has the person's Git settings or logins, nor can it change the commit that is pushed.
+Where a branch began is kept in `refs/megamind/base/`, only on that computer.
+
+`hive_github` `{"project", "issue"? | "commit"?}` never goes to the server: mm asks GitHub with the login of this
+computer, fixed and only reading. When the author or a comment is not of the organization, it says `private` first.

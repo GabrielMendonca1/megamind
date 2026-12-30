@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -396,6 +397,8 @@ type omniRPC struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
+func init() { maps.Copy(omniRuntimeArgs, hiveArgs) }
+
 func (c *Company) registerRoutes(se *core.ServeEvent) {
 	prefix := APIPrefix(se.App)
 	g := se.Router.Group(prefix)
@@ -414,7 +417,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 				limit = omniDirectAttachmentTotal + (1 << 20)
 			}
 		}
-		if path := e.Request.URL.Path; strings.HasPrefix(path, prefix+"/teams/runs/") && strings.HasSuffix(path, "/approvals") {
+		if path := e.Request.URL.Path; strings.HasPrefix(path, prefix+"/teams/runs/") && strings.HasSuffix(path, "/approvals") || strings.HasPrefix(path, prefix+"/teams/acts/") {
 			limit = approvalBody
 		}
 		if e.Request.ContentLength > max(limit, 32<<20) {
@@ -466,6 +469,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	registerPersonRoutes(g.Group("/person"))
 	registerCompanyBoard(se.App, g)
 	registerTeams(se.App, g, se.Router)
+	registerHive(g)
 	g.GET("/chat/channels", omniChatChannelsRoute)
 	g.GET("/me/mentions", omniChatMentionsRoute)
 	g.GET("/sessions/{session_id}/history", omniSessionHistoryRoute)
