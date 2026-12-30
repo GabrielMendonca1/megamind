@@ -202,9 +202,13 @@ func landingMake(tx core.App, t *team, task, work, undo *core.Record, run, why, 
 	if undo != nil {
 		act, commit = actRevert, itemDataString(undo, "landed")
 	}
+	failed := 0
 	for _, r := range slices.Backward(made) {
 		if actOf(r) != act || itemDataString(r, "commit") != commit {
 			continue
+		}
+		if failed += btoi(r.GetString("state") == stateFailed); failed == hiveTries {
+			return nil, landConflict(fmt.Sprintf("This commit did not land %d times. It needs another commit, or a person.", failed))
 		}
 		switch state := r.GetString("state"); {
 		case !itemTerminal(state):

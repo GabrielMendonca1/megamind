@@ -1064,6 +1064,9 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	given = given && !itemDataBool(task, "no_budget")
 	desktop := directoryLatestDesktop(s.app, workRunner(task), itemDataString(task, "device"), now)
+	if desktop == nil && itemDataString(task, "run_owner") != "" {
+		return nil, &omniFailure{Code: "conflict", Message: "The hive's computer, where this task runs, is away.", Hint: "Try again later, or end it and start another one, which runs here."}
+	}
 	if desktop == nil || !slices.Contains(omniStringList(desktop, "desktop_features"), workersFeature) {
 		return nil, &omniFailure{Code: "unsupported_feature", Message: "This computer cannot run workers now.", Hint: "It needs a current mm that is connected, on macOS or on Linux with Landlock. Do the work in this session, and say so."}
 	}

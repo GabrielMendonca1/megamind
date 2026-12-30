@@ -211,6 +211,7 @@ func TestHiveLandingGates(t *testing.T) {
 		"it became outside":                 "UPDATE items SET data = json_set(data, '$.outside', json('true')) WHERE json_extract(data, '$.workers') = 1",
 		"the review is of another commit":   "UPDATE items SET data = json_set(data, '$.reviewed_commit', 'x') WHERE json_extract(data, '$.access') = 'change'",
 		"the review is older than the task": "UPDATE items SET data = json_set(data, '$.rev', 7) WHERE json_extract(data, '$.workers') = 1",
+		"the task was corrected":            "UPDATE items SET data = json_set(data, '$.rev', 7) WHERE json_extract(data, '$.workers') = 1 OR json_extract(data, '$.access') = 'change'",
 		"the hive is off":                   "UPDATE teams SET enabled = 0",
 		"another computer":                  "UPDATE teams SET device = 'x'",
 		"a freeze":                          `INSERT INTO items (id, kind, project, created, data) VALUES ('afreeze00000001', 'note', 'mainframe', '2030-01-01 00:00:00.000Z', '{"note":"freeze","from_name":"Ana"}')`,
@@ -297,6 +298,22 @@ func TestHiveLandingCrashes(t *testing.T) {
 	c.sweep(time.Now())
 	run, _ = c.wakes()
 	require.Contains(t, run.args["prompt"], "stopped before it pushed")
+}
+
+// A commit that does not pass is not tried for ever.
+func TestHiveLandingFailsThreeTimes(t *testing.T) {
+	c := newHiveCase(t)
+	c.rule(false)
+	run, session, work := c.ready(issue(1, "Totals", false))
+	for range 3 {
+		c.uses(session, "hive_land", map[string]any{"work": work})
+		c.says(run, 204)
+		act := c.act()
+		require.Equal(t, []int{204, 204}, []int{c.said(act, "started"), c.said(act, "failed", "exit", 1, "output", "2 tests fail")})
+		run, session = c.wakes()
+		require.Contains(t, run.args["prompt"], "2 tests fail")
+	}
+	require.Equal(t, "conflict", c.denies(session, "hive_land", map[string]any{"work": work}))
 }
 
 // A no is for that commit: the hive does not ask the same again.
