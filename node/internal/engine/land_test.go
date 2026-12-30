@@ -276,6 +276,36 @@ func TestLandRevert(t *testing.T) {
 	}
 }
 
+// A main that was broken before the landing fails its check again. It goes back
+// all the same, but not over what somebody else put on top.
+func TestLandRevertToBroken(t *testing.T) {
+	if err := box.Supported(); err != nil {
+		t.Skip(err)
+	}
+	for _, others := range []bool{false, true} {
+		l := newLandCase(t)
+		l.a.Act, l.a.Before, l.a.Landed = "revert", l.base, l.a.Commit
+		l.git("push", "origin", l.a.Commit+":main")
+		if others {
+			l.write("new", "upstream")
+			l.git("push", "origin", l.commit("after landing")+":main")
+		}
+		tip := l.tip()
+		l.a.Command = "exit 42"
+		l.run()
+		if others {
+			if l.post("failed")["exit"] != float64(42) || l.tip() != tip {
+				t.Fatal("it landed over the work of others without a check")
+			}
+			continue
+		}
+		l.post("pushing")
+		if l.post("done"); l.tip() == tip || l.git("--git-dir="+l.origin, "diff", l.base, "main") != "" {
+			t.Fatal("main is not as it was")
+		}
+	}
+}
+
 func TestLandCheck(t *testing.T) {
 	if err := box.Supported(); err != nil {
 		t.Skip(err)

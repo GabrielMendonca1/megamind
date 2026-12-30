@@ -148,7 +148,10 @@ mm, with `team_act` that has `act`, `branch`, `command`, `web`, `rev`:
 4. says `pushing` with `before` and `landed`, saved on its disk first;
 5. pushes `landed` to the branch, never by force, no hooks. When main moved: again from 1, three times.
 
-`revert` does the same with one new commit that undoes `before..landed`.
+`revert` does the same with one new commit that undoes `before..landed`. When nothing else landed
+since, the result is exactly what was there before, and it needs no check: a broken main that the
+hive wanted to mend fails it too. A check of GitHub that fails at the commit of a `revert` belongs
+to the same task, so the limit of three works holds.
 
 A push that nobody heard the end of is settled by looking: `landed` is on the branch or not.
 The hive is woken with the result and checks that the problem is gone. When a check of

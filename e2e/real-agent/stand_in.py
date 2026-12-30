@@ -132,7 +132,7 @@ def hive(prompt, run):
         if bad:
             end('waiting', 'The project is frozen. May it go on when that is lifted?')
         return
-    if 'landed' in json.dumps(work):
+    if 'It is on main now' in prompt:
         tool('end_workers', task=mine['work'], status='done', result='On main.')
         end('closed', 'It is on main and the tests pass there.')
 

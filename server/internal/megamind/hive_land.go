@@ -430,10 +430,11 @@ func landingDone(tx core.App, r *core.Record, now time.Time) error {
 }
 
 // landingBroke: a check of GitHub failed at a commit the hive landed. The server
-// takes it back by itself, and the hive goes on in the task it came from.
+// takes it back by itself, and the hive goes on in the task it came from. A check
+// that fails at what was put back is the same problem, with the works it had.
 func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error) {
 	commit := sig.Key[strings.LastIndex(sig.Key, ":")+1:]
-	list, err := landings(tx, "items.project = {:p} AND json_extract(items.data, '$.act') = 'land' AND json_extract(items.data, '$.landed') = {:c} AND items.state IN ('done','in_progress')", dbx.Params{"p": sig.Project, "c": commit})
+	list, err := landings(tx, "items.project = {:p} AND json_extract(items.data, '$.landed') = {:c} AND items.state IN ('done','in_progress')", dbx.Params{"p": sig.Project, "c": commit})
 	if err != nil || len(list) == 0 {
 		return false, err
 	}
@@ -463,7 +464,9 @@ func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error
 		return false, err
 	}
 	text := "A check of GitHub failed at " + commit + ", which the hive had put on " + itemDataString(land, "branch") + "."
-	if land.GetString("state") == stateDone { // else when mm says that it is there
+	if actOf(land) == actRevert {
+		text = "A check of GitHub fails at " + commit + " too: that is main after the landing was taken back."
+	} else if land.GetString("state") == stateDone { // else when mm says that it is there
 		work, err := itemFindKind(tx, itemDataString(land, "work"), itemAsk)
 		if err != nil {
 			return false, err

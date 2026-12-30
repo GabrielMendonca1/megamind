@@ -372,6 +372,8 @@ func TestHiveTakesBackWhatBroke(t *testing.T) {
 			c.pull()
 			require.Empty(t, c.acts)
 			require.Equal(t, "1", c.text("SELECT count(*) FROM items WHERE json_extract(data, '$.act') = 'revert'"))
+			require.Equal(t, c.signal(sig["key"], "task"), c.signal(broken(hiveCommit)["key"], "task"), "main as it was before: the same problem")
+			require.Equal(t, "1", c.signal(sig["key"], "tries"), "and the works it had count")
 		})
 	}
 }

@@ -87,12 +87,17 @@ text = ' '.join(sys.argv[1:])
 if 'graphql' in text and 'defaultBranchRef' in text:
     print(json.dumps({'data': {'repository': {'issues': {'nodes': [{k: i[k] for k in ('number', 'title', 'authorAssociation')} for i in world['issues'][::-1]]},
         'defaultBranchRef': {'name': 'main', 'target': {'history': {'nodes': world['commits'][::-1]}}}}}}))
-elif 'issues/' in text or 'issue view' in text:
-    n = next(w for w in text.replace('/', ' ').split() if w.isdigit())
+elif 'graphql' in text and 'issue(number' in text:
+    n = next(w for w in sys.argv if w.startswith('number=')).partition('=')[2]
     i = next(i for i in world['issues'] if str(i['number']) == n)
-    print(json.dumps(i | {'author_association': i['authorAssociation'], 'user': {'login': i['author']}, 'comments': []}))
+    print(json.dumps({'data': {'repository': {'issue': {k: i[k] for k in ('title', 'body', 'authorAssociation')} | {'state': 'OPEN', 'comments': {'nodes': []}}}}}))
+elif 'graphql' in text and 'object(oid' in text:
+    print(json.dumps({'data': {'repository': {'object': {'messageHeadline': 'The shop', 'statusCheckRollup': {'contexts': {'nodes': [
+        {'name': 'tests', 'conclusion': 'FAILURE', 'databaseId': 7, 'title': 'Tests failed', 'summary': '', 'checkSuite': {'app': {'slug': 'github-actions'}}}]}}}}}}))
+elif '/logs' in text:
+    print(world['log'])
 else:
-    print(json.dumps(world['log']))
+    sys.exit('not planted: ' + text)
 '''
 WACLI = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -152,7 +157,7 @@ class Hive(workers.Workers):
     def check(self, commit, ok, log=''):
         w = self.read('github.json')
         w['commits'].append({'oid': commit, 'statusCheckRollup': {'state': 'SUCCESS' if ok else 'FAILURE'}})
-        w['log'] = {'check_runs': [{'name': 'tests', 'conclusion': 'failure', 'output': {'title': 'Tests failed', 'summary': log, 'text': log}}]}
+        w['log'] = log
         self.write('github.json', w)
         return f'github:local-fixture/shop:check:{commit}'
 
@@ -217,7 +222,7 @@ class Hive(workers.Workers):
             (self.world / name).chmod(0o755)
         self.said = {}
         first = self.main_at()
-        self.write('github.json', {'issues': [], 'commits': [{'oid': first, 'statusCheckRollup': {'state': 'SUCCESS'}}], 'log': {}})
+        self.write('github.json', {'issues': [], 'commits': [{'oid': first, 'statusCheckRollup': {'state': 'SUCCESS'}}], 'log': ''})
         self.write('chat.json', {'jid': f'{NUMBER}-1500000000@g.us', 'name': GROUP, 'messages': []})
         self.customer('Good morning')
         self.person('channels', 'connect', 'whatsapp')
@@ -234,18 +239,7 @@ class Hive(workers.Workers):
                       (self.items()[0]['from_person'] if self.items() else 'test', time.strftime('%Y-%m-%d %H:%M:%S.000Z', time.gmtime())))
 
     def hive(self):
-        found = []
-        def walk(v):
-            if isinstance(v, dict):
-                if isinstance(v.get('hive'), dict):
-                    found.append(v['hive'])
-                for x in v.values():
-                    walk(x)
-            elif isinstance(v, list):
-                for x in v:
-                    walk(x)
-        walk(json.loads(self.ana.mm('hive', '--json')))
-        return found[0] if found else {'on': False, 'there': False, 'signals': []}
+        return json.loads(self.ana.mm('hive', '--json'))
 
     # -- the twelve
     def a_failed_check(self):
@@ -397,6 +391,7 @@ def round_(steps, number):
     (temp / 'program').mkdir()
     old, failed = os.environ['PATH'], []
     os.environ['PATH'] = base.ENV['PATH'] = f'{temp}/program:' + old
+    base.ENV.update({k: v for k, v in os.environ.items() if k.startswith('STAND_IN_')})  # hive_joined.sh
     with contextlib.ExitStack() as stack:
         stack.callback(shutil.rmtree, temp, True)
         stack.callback(os.environ.__setitem__, 'PATH', old)

@@ -85,6 +85,13 @@ func (l landing) ancestor(ctx context.Context, from, to string) bool {
 	return err == nil
 }
 
+// same: both commits have the same files.
+func (l landing) same(ctx context.Context, a, b string) bool {
+	one, err := l.git(ctx, l.build, "rev-parse", "--verify", a+"^{tree}")
+	two, err2 := l.git(ctx, l.build, "rev-parse", "--verify", b+"^{tree}")
+	return err == nil && err2 == nil && one == two
+}
+
 // Replaying everything since a guessed merge base can bring back commits
 // removed by a force push. Use the worker's starting point, not a guess.
 func landBase(ctx context.Context, folder, ref string) string {
@@ -286,8 +293,10 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 			r.landFailed(err.Error())
 			return
 		}
-		r.Exit, r.Output = l.check(ctx, id, a)
-		if r.Exit != 0 {
+		if a.Act == "revert" && l.same(ctx, a.Before, id) {
+			// What was there may fail the check itself: often that is why the hive changed it.
+			r.Exit, r.Output = 0, "The branch is exactly as it was before the landing. No check ran."
+		} else if r.Exit, r.Output = l.check(ctx, id, a); r.Exit != 0 {
 			r.State = "failed"
 			return
 		}
