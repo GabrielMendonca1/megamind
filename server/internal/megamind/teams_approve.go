@@ -140,7 +140,11 @@ func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*
 	if err := tx.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	text := fmt.Sprintf("%s asks for your approval: %s\n%s\nSee exactly what will run and decide: %s/companies/%s/teams", t.called(), in.Title, omniV8Trunc(in.Why, 1000), BaseURL(tx), Tenant(tx))
+	whose := "your approval"
+	if approvalShared(t, r) {
+		whose = "the approval of an owner of the company"
+	}
+	text := fmt.Sprintf("%s asks for %s: %s\n%s\nSee exactly what will run and decide: %s/companies/%s/teams", t.called(), whose, in.Title, omniV8Trunc(in.Why, 1000), BaseURL(tx), Tenant(tx))
 	if err := approvalTell(tx, task, text, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}

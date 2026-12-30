@@ -172,8 +172,10 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 		if a.WaitingFor == "" {
 			approvals = append(approvals, map[string]any{"id": a.ID, "digest": a.Digest, "title": a.Title, "why": a.Why, "project": a.Project, "computer": a.Computer, "command": a.Command,
 				"commit": a.Commit, "reviewed_by": a.Reviewed, "files": a.Files, "diff": a.Diff, "cut": a.Cut})
-			if a.Act != "" {
+			if a.Act != "" && hiveDesktop(app, user.Id, device.Id, now) != nil {
 				maps.Copy(approvals[len(approvals)-1], map[string]any{"act": a.Act, "branch": a.Branch, "web": a.Web, "live": a.Live, "outside": a.Outside})
+			} else if a.Act != "" { // an older mm shows this as what would run
+				approvals[len(approvals)-1]["command"] = a.says()
 			}
 		}
 	}

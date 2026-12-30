@@ -2,6 +2,7 @@ package megamind
 
 import (
 	"bytes"
+	"cmp"
 	_ "embed"
 	"errors"
 	"html/template"
@@ -242,6 +243,18 @@ type pageApproval struct {
 	Command, Commit, Reviewed, Files, Diff                      string
 	Act, Branch                                                 string // of the hive (hive_land.go)
 	Cut, Web, Live, Outside, Shared                             bool
+}
+
+// says is what a yes does, for an mm that only knows commands.
+func (a pageApproval) says() string {
+	what := map[string]string{actLand: "Put this commit on " + a.Branch, actRevert: "Take this commit back from " + a.Branch, actRule: "Check " + a.Project + " like this before each landing on " + a.Branch}[a.Act]
+	if a.Act == actRule && !a.Live {
+		what += ", and land there without asking"
+	}
+	if a.Outside {
+		what += ". It began with something from outside the company"
+	}
+	return what + ".\nChecked with: " + cmp.Or(a.Command, "nothing")
 }
 
 type pageTeam struct {

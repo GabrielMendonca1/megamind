@@ -36,7 +36,7 @@
       {{if .WaitingFor}}<p>Waiting for {{.WaitingFor}}.</p>{{else}}
       <p>Why: {{.Why}}</p>
       {{if .Outside}}<p role="status"><strong>This began with something from outside the company.</strong> A stranger may have shaped it.</p>{{end}}
-      {{if .Act}}<p>Branch: {{.Branch}}{{if eq .Act "rule"}}<br>{{if .Live}}Main goes live by itself: every landing waits for a person{{else}}Main does not go live by itself: the hive lands without asking{{end}}<br>{{if .Web}}The check may use the web{{else}}The check has no web{{end}}{{end}}</p>{{end}}
+      {{if .Act}}<p>Branch: {{.Branch}}{{if eq .Act "rule"}}<br>{{if .Live}}Main goes live by itself: every landing waits for a person{{else}}Main does not go live by itself: the hive lands without asking{{end}}<br>{{if .Web}}Only the first line may use the web{{else}}It has no web{{end}}{{end}}</p>{{end}}
       <strong>{{if .Act}}Checked with{{else}}Command{{end}}</strong>
       <pre><code>{{or .Command "Nothing: the project has no check."}}</code></pre>
       {{if ne .Act "rule"}}<p>Commit: {{or .Commit "None"}}<br>{{if .Reviewed}}Checked by {{.Reviewed}}{{else}}No other model checked this version{{end}}</p>

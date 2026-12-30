@@ -154,7 +154,7 @@ func (h *hiveCall) origin() string { return cmp.Or(itemDataString(h.task, "hive"
 
 // mark says on r that the hive wrote it, and if a stranger may have shaped it.
 func (h *hiveCall) mark(r *core.Record) {
-	itemSetData(r, "hive", h.origin(), "outside", isOutside(h.task))
+	itemSetData(r, "hive", h.origin(), "outside", isOutside(h.task), "from_name", "@"+hiveKind)
 }
 
 // hiveTools are those it has besides the tools of the catalog below.

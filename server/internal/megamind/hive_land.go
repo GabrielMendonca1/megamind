@@ -128,6 +128,9 @@ func landConflict(message string) *omniFailure {
 // landHeld says why this may not land now. It looks only at what is stored.
 func landHeld(tx core.App, r *core.Record) *omniFailure {
 	d := itemData(r)
+	if why := omniArgString(d, "halted"); why != "" {
+		return landConflict(why)
+	}
 	project, act := r.GetString("project"), actOf(r)
 	t, err := teamFind(tx, omniArgString(d, "team"))
 	if err != nil {
@@ -293,9 +296,21 @@ func landingsStep(tx core.App, now time.Time) error {
 
 // landingsStop closes the landings of the hive that have not begun to push.
 func landingsStop(tx core.App, now time.Time) error {
+	const why = "The hive was stopped before this landed."
 	list, err := teamItems(tx, "items.place = 'approval' AND "+landingOpenSQL, dbx.Params{})
 	for _, r := range list {
-		err = errors.Join(err, approvalClose(tx, r, stateCancelled, "The hive was stopped before this landed.", now))
+		err = errors.Join(err, approvalClose(tx, r, stateCancelled, why, now))
+	}
+	return errors.Join(err, landingsHalt(tx, "1 = 1", dbx.Params{}, why))
+}
+
+// landingsHalt: a push that began cannot be called back. If GitHub refuses it
+// because main moved, it is not tried again.
+func landingsHalt(tx core.App, where string, p dbx.Params, why string) error {
+	list, err := landings(tx, "items.state = 'in_progress' AND json_extract(items.data, '$.phase') = 'pushing' AND "+where, p)
+	for _, r := range list {
+		itemSetData(r, "halted", why)
+		err = errors.Join(err, tx.Save(r))
 	}
 	return err
 }
@@ -428,6 +443,13 @@ func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error
 	if itemTerminal(task.GetString("state")) {
 		sig.Outside = outside
 		if task, err = hiveWake(tx, sig, now); err != nil {
+			return false, err
+		}
+	} else if outside {
+		if err := outsideSet(tx, task.Id, now); err != nil {
+			return false, err
+		}
+		if task, err = itemFindKind(tx, task.Id, itemAsk); err != nil {
 			return false, err
 		}
 	}

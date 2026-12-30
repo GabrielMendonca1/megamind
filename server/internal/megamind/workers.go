@@ -658,7 +658,7 @@ func approvalsClose(tx core.App, where string, p dbx.Params, why string, now tim
 	for _, r := range rows {
 		err = errors.Join(err, approvalClose(tx, r, stateCancelled, why, now))
 	}
-	return len(rows), err
+	return len(rows), errors.Join(err, landingsHalt(tx, where, p, why))
 }
 
 // projectFrozen is the freeze that holds the project, or nil.

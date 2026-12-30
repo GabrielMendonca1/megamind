@@ -4,6 +4,7 @@ package megamind_test
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestHiveLandingIsClosedByPeople(t *testing.T) {
 		},
 	}
 	for how, stop := range stops {
-		for _, state := range []string{"open", "accepted", "queued", "checking", "again", "pushing"} {
+		for _, state := range []string{"open", "accepted", "queued", "checking", "again", "pushing", "pushing in vain"} {
 			t.Run(how+" while "+state, func(t *testing.T) {
 				c := newHiveCase(t)
 				c.rule(state == "open")
@@ -157,17 +158,18 @@ func TestHiveLandingIsClosedByPeople(t *testing.T) {
 					c.sweep(time.Now())
 					c.idle()
 				}
-				if state == "checking" || state == "again" || state == "pushing" {
+				if state == "checking" || state == "again" || strings.HasPrefix(state, "pushing") {
 					require.Equal(t, 204, c.said(out, "started"))
 				}
-				if state == "again" || state == "pushing" {
+				if state == "again" || strings.HasPrefix(state, "pushing") {
 					require.Equal(t, 204, c.said(out, "pushing", "before", hiveBefore, "landed", hiveMain))
 				}
 				if state == "again" { // main moved: it is not on main, and can be closed again
 					require.Equal(t, 204, c.said(out, "checking"))
 				}
-				if how == "no" && state == "pushing" {
+				if how == "no" && strings.HasPrefix(state, "pushing") {
 					require.Equal(t, 409, c.decide(c.token, id, "decline"), "it may be on main")
+					return
 				} else {
 					stop(c, bob, work, id)
 				}
@@ -176,6 +178,11 @@ func TestHiveLandingIsClosedByPeople(t *testing.T) {
 					require.Equal(t, 204, c.said(out, "done", "output", "ok"), "and it is believed, also after a stop")
 					require.Equal(t, "done", c.state(id))
 					return
+				}
+				if state == "pushing in vain" { // GitHub refused it, and meanwhile the freeze was lifted and the hive is on again
+					c.call("correct_workers", map[string]any{"project": "mainframe", "freeze": false, "text": "Go on"})
+					c.on()
+					require.Equal(t, 409, c.said(out, "checking"))
 				}
 				require.Contains(t, []string{"cancelled", "declined"}, c.state(id))
 				for _, next := range []string{"started", "checking", "done", "failed"} {

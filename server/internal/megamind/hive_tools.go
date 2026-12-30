@@ -474,8 +474,20 @@ func hiveShown(app core.App, user *core.Record, now time.Time) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		shown = append(shown, map[string]any{"key": sig.Key, "kind": sig.Kind, "project": sig.Project, "title": sig.Title, "state": sig.State, "task": sig.Task, "text": sig.Text,
-			"at": strings.TrimSuffix(omniV8Ago(at, now), " ago"), "outside": sig.Outside})
+		item := map[string]any{"key": sig.Key, "kind": sig.Kind, "project": sig.Project, "title": sig.Title, "state": sig.State, "text": sig.Text,
+			"at": strings.TrimSuffix(omniV8Ago(at, now), " ago"), "outside": sig.Outside}
+		children, err := teamChildren(app, sig.Task, false)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range children { // the last of each: what a person opens
+			if isWorkTask(c) {
+				item["task"] = c.Id
+			} else if actOf(c) != "" && c.GetString("state") == stateOpen {
+				item["approval"] = c.Id
+			}
+		}
+		shown = append(shown, item)
 	}
 	return map[string]any{"on": t.Enabled, "computer": teamDeviceLabel(app, map[string]string{}, t.Device), "there": hiveDesktop(app, t.Owner, t.Device, now) != nil,
 		"quiet": slices.Contains(quiet, user.Id), "runs": live, "signals": shown}, nil

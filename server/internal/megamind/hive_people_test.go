@@ -121,6 +121,20 @@ func TestHiveIsShown(t *testing.T) {
 	detail := omniJSON(t, c.request("GET", "/api/omni/person/work?task="+work, bob.credential, nil), 200)
 	require.Equal(t, []any{true, "@hive"}, []any{detail["no_budget"], detail["by"]})
 	require.NotContains(t, detail, "budget_usd")
+	_, credential := c.owner("ana@example.com")
+	run, session = c.wakes()
+	require.Contains(t, run.args["prompt"], "the discount", "what ended comes before what is new")
+	landing := c.uses(session, "hive_land", map[string]any{"work": work})["id"]
+	links := c.work(bob.credential)["signals"].([]any)
+	require.Contains(t, mustJSON(t, links), mustJSON(t, work))
+	require.Contains(t, mustJSON(t, links), mustJSON(t, landing))
+	waiting := func() map[string]any {
+		return omniJSON(t, c.request("GET", "/api/omni/person/work", credential, nil), 200)["approvals"].([]any)[0].(map[string]any)
+	}
+	require.NotContains(t, waiting(), "act")
+	require.Contains(t, waiting()["command"], "Put this commit on main. It began with something from outside", "an older mm says what a yes does")
+	c.desktop(credential, hiveFeatures)
+	require.Equal(t, []any{"land", "main", true, ""}, []any{waiting()["act"], waiting()["branch"], waiting()["outside"], waiting()["command"]})
 	thread := mustJSON(t, c.tool(t, bob.credential, "read_board", map[string]any{"session_id": bob.chat, "post": work}))
 	require.NotContains(t, thread, `"name":"`+c.text("SELECT handle FROM users WHERE id = '"+c.user.Id+"'")+`"`)
 
@@ -462,6 +476,20 @@ func TestHiveComputerRunsWorkOfPeople(t *testing.T) {
 	c.sql("UPDATE users SET role = 'readonly' WHERE id = '" + bob.user.Id + "'")
 	c.sweep(time.Now())
 	require.Equal(t, "cancelled", c.state(task))
+}
+
+// The session of a person that is closed is replaced on their own computer, not on
+// the hive's, whose Agent is not theirs.
+func TestHiveComputerLeadsOnTheirs(t *testing.T) {
+	c := newHiveCase(t)
+	bob := c.peer("bob@example.com")
+	c.desktop(bob.credential, []string{"teams_v1", "workers_v1", "operator_open_project"})
+	bob.start(reads("Look"))
+	c.reports(c.pull()[0], "done", teamReport)
+	c.sql("UPDATE mm_agents SET closed = 1, last_seen = '2025-01-01 00:00:00.000Z' WHERE session_id = '" + bob.chat + "'")
+	c.sql("UPDATE items SET data = json_set(data, '$.ended_at', '2025-01-01 00:00:00.000Z') WHERE json_extract(data, '$.workers') = 1")
+	c.sweep(time.Now())
+	require.Equal(t, "1", c.text("SELECT count(*) FROM mm_device_commands WHERE json_extract(args, '$.title') LIKE 'Next step%' AND actor = '"+bob.user.Id+"' AND device != '"+c.device+"'"))
 }
 
 func TestHiveComputerTakesOnlyWhatItCan(t *testing.T) {

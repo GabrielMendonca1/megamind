@@ -63,7 +63,7 @@ func TestErrorsNameWhatExists(t *testing.T) {
 		require.False(t, known[name], "%s is in the catalog: take it off this list", name)
 		known[name] = true
 	}
-	known["request_approval"] = true // a tool of mm, in the sessions of a team
+	known["request_approval"] = true                     // a tool of mm, in the sessions of a team
 	for name, args := range megamind.HiveArgsForTest() { // those of the hive, which mm offers to its sessions alone
 		known[name] = true
 		for _, arg := range args {

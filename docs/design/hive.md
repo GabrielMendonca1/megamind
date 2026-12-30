@@ -266,15 +266,17 @@ decimal numbers. A `team_act` without `act` has the digest of before.
 {"state": "failed", "exit": 1, "output": "…"}             it is not
 ```
 
-409 to `started`, `pushing` or `checking`: stop, nothing more to say, the server closed it. While it is
+With `web` the network is there for the first line of `command` only. 409 to `started`, `pushing` or `checking`: stop, nothing more to say, the server closed it. While it is
 `pushing` the server waits for ever: mm looks at the branch and says `done` or `failed`, also days later.
 
 **A message of the hive in `read_inbox`** has `"author_kind": "hive"`, `"author_label": "<Company> hive"`, `"hive_origin"`, which is
 `github_issue`, `github_check`, `whatsapp`, `gmail`, `board`, `request` or `person`, and `"hive_outside": true` when it is outside.
 It has no `author_name`, no `author_session` and no `from_self`. An answer is `send_message` with `reply_to` its id.
 
-**`GET /person/work`**: `hive` as above; its `signals` are those that are not over, and those of the last 7 days, newest first. An entry of `approvals` can
-have `act` (`land`, `revert`, `rule`), `branch`, `web`, `live`, `outside`, and any owner has those of the hive. A task
+**`GET /person/work`**: `hive` as above; its `signals` are those that are not over, and those of the last 7 days, newest first. In one, `task` is
+the newest work for it (for `?task=`) and `approval` the entry of `approvals` that waits; either is left out when there is none. An entry of `approvals` can
+have `act` (`land`, `revert`, `rule`), `branch`, `web`, `live`, `outside`, and any owner has those of the hive. A computer whose
+mm does not announce `hive_v1` gets no `act`, and in `command` a sentence that says what a yes does. A task
 has `"hive": true`, its `by` is `@hive`. `GET /person/work?task=` has `"no_budget": true` instead of `budget_usd`, and
 `github_branch` when the accepted commit is at GitHub.
 
