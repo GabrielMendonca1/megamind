@@ -529,6 +529,7 @@ func branchPush(tx core.App, t *team, w *core.Record, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	r.Id = core.GenerateDefaultRandomId() // the command names it
 	r.Set("place", approvalPlace)
 	r.Set("from_person", t.Owner)
 	r.Set("project", t.Project)

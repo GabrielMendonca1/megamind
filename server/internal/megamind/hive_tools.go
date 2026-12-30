@@ -344,8 +344,7 @@ func personHive(e *core.RequestEvent, s omniScope) error {
 		Say       string `json:"say"`
 		RequestID string `json:"request_id"`
 	}
-	says := func() bool { return in.Signal != "" || in.Say != "" }
-	if omniDecode(e, &in) != nil || btoi(in.Quiet != nil)+btoi(in.Stop)+btoi(says()) != 1 || in.RequestID != "" && !omniArgUUID(in.RequestID) {
+	if omniDecode(e, &in) != nil || (in.Signal == "") != (in.Say == "") || btoi(in.Quiet != nil)+btoi(in.Stop)+btoi(in.Say != "") != 1 || in.RequestID != "" && !omniArgUUID(in.RequestID) {
 		return omniError(e, "invalid_request")
 	}
 	_, f := deviceWork(s, func(s omniScope) (any, *omniFailure) {

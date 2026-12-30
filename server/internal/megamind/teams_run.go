@@ -251,6 +251,9 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	}
 	if t.hive() {
 		args["hive"] = true
+		if _, err := tx.DB().NewQuery("UPDATE signals SET state = 'working', text = '', updated = {:now} WHERE task = {:t} AND state = 'waiting'").Bind(dbx.Params{"t": task.Id, "now": omniDate(now)}).Execute(); err != nil {
+			return err // somebody spoke: nobody is waited for now
+		}
 	}
 	prompt := ""
 	for room := teamPromptMax; ; room = room * 3 / 4 {
