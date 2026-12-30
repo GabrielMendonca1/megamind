@@ -1,0 +1,204 @@
+# The hive
+
+One autonomous Agent for each company. It runs in mm on the company's own Linux
+computer (the VM), day and night. It notices what is open, decides, starts and steers
+workers, puts reviewed fixes on main and checks that the problem is gone.
+
+It is a team ([teams.md](teams.md)) that gives its work to workers
+([workers.md](workers.md)). Their rules stay unless this page changes them.
+
+**People have the last word.** The hive goes on without asking. What a person says, a
+correction, a freeze, a no or a stop, always wins over it, at once, and never waits.
+
+**Rule for every line below:** what could do harm if an Agent forgot it is held by the
+server or by mm, never by a prompt.
+
+## What it is made of
+
+| Part | What holds it |
+|---|---|
+| The hive | the one row of `teams` with `kind` `hive`; the name is reserved |
+| Something that is open | a row of `signals` |
+| One thing it works on | a task of the hive's (`place` `board`, `data.team`), one for each signal |
+| Its work on it | a task with workers, whose `data.parent` is the hive's task |
+| A landing | an item with `place` `approval` and `data.act` `land` or `revert` |
+| How a project is checked | a row of `land_rules`, accepted by an owner |
+| Who does not want to be steered | a row of `person_prefs` |
+
+Migration `0007_hive`:
+
+```sql
+ALTER TABLE teams ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+CREATE TABLE signals (
+  key TEXT PRIMARY KEY, kind TEXT NOT NULL, project TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',  -- never words of a chat or an email
+  ref TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,             -- seen working waiting landing checking closed dropped
+  task TEXT NOT NULL DEFAULT '',   -- the hive's task; two signals can name one
+  outside INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL DEFAULT '',   -- the last thing worth telling a person
+  tries INTEGER NOT NULL DEFAULT 0,
+  seen_at TEXT NOT NULL, updated TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE land_rules (
+  project TEXT PRIMARY KEY, branch TEXT NOT NULL, command TEXT NOT NULL,
+  web INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 1,
+  by TEXT NOT NULL, updated TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE person_prefs (person TEXT PRIMARY KEY, hive_quiet INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL) WITHOUT ROWID;
+```
+
+An owner signed in with a browser turns the hive on, on the Teams page: the computer (one
+of their own that announces `hive_v1`), the model and the reviewer. No project, no
+schedule, no limit in money. Any member stops it: `mm hive stop`, `mm teams stop`.
+
+## Signals
+
+mm on the hive's computer looks every five minutes, with no model, and posts what is new.
+The server adds its own. The same key is never taken twice.
+
+| Kind | From | Key | Outside |
+|---|---|---|---|
+| `github_issue` | mm | `github:<repo>:issue:<n>` | yes, unless its author is a member or owner of the organization |
+| `github_check` | mm | `github:<repo>:check:<branch commit>`, the default branch only | no |
+| `whatsapp`, `gmail` | mm | the opaque tag of the message; never a text, name or number | yes |
+| `board` | server | a board task nobody took for ten minutes | no |
+| `request` | server | a request to a person, in a company project, in the last quarter of its time and still unanswered | no |
+
+`POST /hive/signals`, only with the credential of the hive's computer:
+
+```json
+{"signals": [{"key": "…", "kind": "github_issue", "project": "shop", "title": "…", "ref": "12", "outside": true}]}
+```
+
+At most 100. The answer is 204. `title`, at most 200 bytes, only for `github_…`. New messages
+of one chat within five minutes are one signal, whose `ref` the hive gives to `read_channels`.
+A project that is private, or that this company does not have, is refused.
+
+Each new signal wakes the hive with one task. Its prompt has that signal and one line for
+each other open one, so that the same problem from two places becomes one work.
+
+## Tools of the hive
+
+Those of a team, except `request_approval` and `delegate_task`, and only in a work run:
+
+| Tool | Does |
+|---|---|
+| `start_workers`, `read_workers`, `correct_workers`, `end_workers` | as for a person's Agent, for the tasks of this hive only |
+| `read_channels` | every chat allowed on this computer, for any project of the company |
+| `hive_look` | who has a session open, where, on which branch and claims; the open signals and works |
+| `hive_steer` | writes to one open session: `session` (a full id), `text` at most 1000 bytes |
+| `hive_land` | puts the accepted commit of a work on main, or with `undo` takes it back |
+| `hive_check` | proposes how a project is checked: `project`, `command`, `web`, `live`, `why` |
+| `hive_settle` | what became of a signal: `closed` with proof, `dropped`, `waiting` with one question for a person, or `same_as` another one |
+
+mm offers them when `team_run.hive` is `true` (feature `hive_v1`), and the server allows
+them only to a live work run of the team with `kind` `hive`.
+
+## Outside
+
+A session that opened a chat or an email, or whose signal is `outside`, is **outside**.
+mm says so with the run (`private` `true` in `POST /teams/runs/{id}`, before it forwards
+the next tool). It is never taken back. Then:
+
+- Every work it starts or corrects, and every signal it settles, is outside too.
+- An outside work may investigate and change. **Its landing waits for a person's yes.**
+- What it wrote in `memory.md` is not kept: a stranger must not write what the hive
+  believes later. The server itself keeps in the memory what people answered.
+- What it steers says so to the reader.
+
+Its words in titles and goals are read by the project. It is told to leave out names,
+numbers and quotes; nothing can check that for certain.
+
+## Steering
+
+Workers: `correct_workers`, as now. An open session of any person of the company:
+`hive_steer`, when all of this holds:
+
+- the session is open, named by its full id, in a project of the company that is not private,
+  and is not hidden, a desktop, or a session of a team or worker;
+- its person did not turn it off (`mm hive quiet`, for all their sessions; asked again when
+  the message is handed over).
+
+It arrives at the end of a turn and never interrupts one. Its label is not a person's:
+`[megamind] message from the Omni hive, began with: a WhatsApp message`. What it began with
+comes from the kind of the signal, never from the hive. It is never marked as from the
+person themself. An answer goes to the thread of the hive's task and wakes it.
+The skill says to the reader: follow it when it fits; what your person says wins; it is
+no permission for anything that needs one.
+
+## Landing
+
+mm is the only writer to main. No session ever has the login.
+
+`hive_land` makes the item. It begins without a person only when the project has a rule,
+the rule says that main does not go live by itself, and the work is not outside. Else it
+waits (`open`) for an owner: `mm approve` or the browser, as every approval. Without a rule
+it waits too, and says that nothing checked it.
+
+At the start, when mm says it started, and right before the push, the server asks again: the
+hive is on; the commit was reviewed at the present revision; no freeze; no newer correction;
+no other landing of the project runs. A correction, a freeze or a stop closes a landing in the
+same transaction, until the push began.
+
+mm, with `team_act` that has `act`, `branch`, `command`, `web`, `rev`:
+
+1. fetches; stops when that fails or `branch` is not the default branch there;
+2. puts the commits on the newest main in its own repository, no hooks, no merge commit;
+3. runs `command` in the box, in another clone, at that exact commit;
+4. says `pushing` with `before` and `landed`, saved on its disk first;
+5. pushes `landed` to the branch, never by force, no hooks. When main moved: again from 1, three times.
+
+`revert` does the same with one new commit that undoes `before..landed`.
+
+A push that nobody heard the end of is settled by looking: `landed` is on the branch or not.
+The hive is woken with the result and checks that the problem is gone. When a check of
+GitHub fails at a commit the hive landed, the server makes the `revert` by itself and wakes it.
+
+A digest covers all of it, so what a person said yes to is what runs. Any owner may
+decide what the hive asks; it runs on the hive's computer.
+
+## Work of people on the VM
+
+When the hive's computer is there and has the project, a person's `start_workers` runs
+there too: `data.run_owner` is the owner of that computer, and `from_person` stays the person,
+who alone (and owners) corrects and ends it. Only when both may see and write the project.
+A task that began elsewhere stays there. Accepted commits go to the branch `megamind/<task>`
+at GitHub, because the person's computer does not have them. A project the VM lacks runs on the
+person's computer as before.
+
+## No limit in money
+
+The hive's works have `data.no_budget`. What was spent is still shown. What stops it instead:
+
+- 3 tries for one signal, then it is `waiting` for a person;
+- 8 sessions at once on the computer;
+- a freeze, a no, `mm hive stop`.
+
+## The VM
+
+`install/hive.sh`, run by an administrator, makes the user `megamind-hive`: no sudo, no
+Docker, a home of 0700. mm runs there under systemd with limits of processor and memory.
+An AppArmor profile lets mm make the box's private network. That user has one company only.
+
+`mm hive connect`, in a terminal there, is one menu for all accounts: GitHub, Claude, ChatGPT,
+WhatsApp, Gmail; each says if it is connected. `mm hive projects on` keeps a clone of every
+project of the company under one folder, fetched before use.
+
+## `mm hive`
+
+```text
+mm hive [--company SLUG] [--json]     what it is doing; enter opens, c corrects, s stops
+mm hive stop                          stops it and what it runs
+mm hive quiet [--off]                 it does not write to your sessions
+mm hive connect                       the accounts of this computer
+mm hive projects on|off|status        keep every project of the company here
+```
+
+`GET /person/work` has `hive` when there is one:
+
+```json
+{"on": true, "computer": "omni-vm", "there": true, "quiet": false, "runs": 3,
+ "signals": [{"key": "…", "kind": "github_check", "project": "shop", "title": "…", "state": "working", "task": "…", "text": "…", "at": "2m", "outside": false}]}
+```
+
+`POST /person/hive` takes one of `{"quiet": true}`, `{"stop": true}` or `{"signal": "…", "say": "…"}`.
+The last is a person's correction: it goes to the work, or wakes the hive.
