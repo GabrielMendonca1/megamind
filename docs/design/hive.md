@@ -202,3 +202,8 @@ mm hive projects on|off|status        keep every project of the company here
 
 `POST /person/hive` takes one of `{"quiet": true}`, `{"stop": true}` or `{"signal": "…", "say": "…"}`.
 The last is a person's correction: it goes to the work, or wakes the hive.
+
+## Words between server and mm
+
+In `hive.signals`, `{"task":"work-id","approval":"approval-id"}` links to
+`/person/work?task=work-id` and `approvals[].id` respectively. Omit absent links.
