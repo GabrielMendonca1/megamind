@@ -244,7 +244,7 @@ func (e *Engine) beginTeamAct(ctx context.Context, r teamActRecord) error {
 		case status == http.StatusConflict && uncertain:
 			// The server may have accepted our own earlier claim.
 			return errors.New("unconfirmed start")
-		case status == http.StatusConflict || status == http.StatusNotFound || status == http.StatusForbidden:
+		case status == http.StatusConflict || status == http.StatusNotFound || status == http.StatusForbidden || status/100 == 2:
 			return err
 		case status == 0 || status/100 == 5:
 			uncertain = true
@@ -269,8 +269,9 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 		} else if a.Act != "" {
 			e.land(ctx, &r, a)
 			if r.State == "closed" {
-				e.removeTeamActFolder(r)
-				e.saveTeamAct(teamActRecord{ID: r.ID, State: "closed"})
+				if e.saveTeamAct(teamActRecord{ID: r.ID, State: "closed"}) {
+					e.removeTeamActFolder(r)
+				}
 				return
 			}
 			if r.State == "pushing" { // lost the answer and cannot see the branch yet
@@ -628,26 +629,29 @@ func runTeamShell(ctx context.Context, dir, command string) (string, int, string
 			cmd.Env = append(cmd.Env, pair)
 		}
 	}
-	return runActCommand(ctx, cmd)
+	var out teamActOutput
+	state, exit := runActCommand(ctx, cmd, &out)
+	return state, exit, out.String()
 }
 
-func runActCommand(ctx context.Context, cmd *exec.Cmd) (string, int, string) {
+func runActCommand(ctx context.Context, cmd *exec.Cmd, out *teamActOutput) (string, int) {
 	groupAgent(cmd)
 	cmd.Cancel = func() error { return stopAgentTree(ctx, cmd.Process, 0) }
 	cmd.WaitDelay = time.Second
-	var out teamActOutput
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
 	if err == nil {
-		return "done", 0, out.String()
+		return "done", 0
 	}
 	if cmd.ProcessState == nil {
-		return "failed", -1, "It never ran: " + err.Error()
+		fmt.Fprintf(out, "It never ran: %v", err)
+		return "failed", -1
 	}
 	if ctx.Err() != nil {
-		return "failed", -1, out.String() + "\nmm stopped the command: " + ctx.Err().Error()
+		fmt.Fprintf(out, "\nmm stopped the command: %v", ctx.Err())
+		return "failed", -1
 	}
-	return "failed", cmd.ProcessState.ExitCode(), out.String()
+	return "failed", cmd.ProcessState.ExitCode()
 }
 
 // Keep the beginning and end even when a command writes for half an hour. Both,
@@ -758,6 +762,8 @@ func (e *Engine) recoverTeamAct(r teamActRecord) {
 	case "running", "accepted":
 		if r.State == "running" {
 			r.State = "unknown"
+		} else if r.Branch != "" {
+			r.landFailed("mm stopped before pushing.")
 		} else {
 			r.neverRan("mm stopped before starting the command.")
 		}
@@ -773,7 +779,7 @@ func (e *Engine) recoverTeamAct(r teamActRecord) {
 func (e *Engine) reportTeamAct(ctx context.Context, r teamActRecord) {
 	if !r.unsaved && ctx.Err() == nil {
 		err := e.postTeamAct(ctx, r, r.State)
-		if status := remote.HTTPStatus(err); err == nil || (status >= 400 && status < 500) {
+		if status := remote.HTTPStatus(err); err == nil || (status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout) {
 			// Once answered, retry only the removal of private output.
 			r = teamActRecord{ID: r.ID, State: r.State, unsaved: true}
 			if e.saveTeamAct(r) {

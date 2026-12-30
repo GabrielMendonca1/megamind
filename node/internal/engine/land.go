@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,7 +33,7 @@ func (a TeamAct) validLanding() bool {
 // Only the empty transport repository has the person's settings. Neither
 // replay nor checkout can run their filters, merge drivers or signing tools.
 type landing struct {
-	dir, empty string
+	dir, build, empty string
 }
 
 func (l landing) git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -88,16 +87,16 @@ func (l landing) ancestor(ctx context.Context, from, to string) bool {
 
 // Replaying everything since a guessed merge base can bring back commits
 // removed by a force push. Use the worker's starting point, not a guess.
-func landBase(ctx context.Context, folder, commit string) string {
-	out, err := gitInProject(ctx, folder, "--no-replace-objects", "rev-parse", "--verify", "refs/megamind/base/"+commit)
+func landBase(ctx context.Context, folder, ref string) string {
+	out, err := gitInProject(ctx, folder, "--no-replace-objects", "show-ref", "--verify", "--hash", "refs/megamind/base/"+ref)
 	if err != nil {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
 }
 
-func (l landing) replay(ctx context.Context, dir, base, tip string, a TeamAct) (string, error) {
-	git := func(args ...string) (string, error) { return l.git(ctx, dir, args...) }
+func (l landing) replay(ctx context.Context, base, tip string, a TeamAct) (string, error) {
+	git := func(args ...string) (string, error) { return l.git(ctx, l.build, args...) }
 	if _, err := git("clone", "--shared", "--template=", "--no-checkout", "--no-tags", "--", l.dir, "."); err != nil {
 		return "", errors.New("Could not make a private copy.")
 	}
@@ -125,7 +124,7 @@ func (l landing) replay(ctx context.Context, dir, base, tip string, a TeamAct) (
 			_, err = git("-c", "user.name=Megamind", "-c", "user.email=hive@teams.invalid", "commit", "--no-gpg-sign", "-m", "Revert landing "+end)
 		}
 	} else if _, err = git("checkout", "--detach", end, "--"); err == nil {
-		_, err = git("rebase", "--no-autosquash", "--no-gpg-sign", "--no-rebase-merges", "--no-fork-point", "--onto", tip, start)
+		_, err = git("rebase", "--no-autosquash", "--no-gpg-sign", "--no-rebase-merges", "--no-fork-point", tip)
 	}
 	if err != nil {
 		if files, _ := git("diff", "--name-only", "--diff-filter=U", "--"); files != "" {
@@ -146,7 +145,14 @@ func (l landing) replay(ctx context.Context, dir, base, tip string, a TeamAct) (
 	return id, nil
 }
 
-func landOutput(text string) string {
+func (o *teamActOutput) landOutput() string {
+	text := o.String()
+	// A cut may leave the value of a credential without its name.
+	if o.cut {
+		head := string(o.head)
+		_, tail, _ := strings.Cut(string(o.tail), "\n")
+		text = head[:strings.LastIndexByte(head, '\n')+1] + "[...]\n" + tail
+	}
 	var out teamActOutput
 	out.Write([]byte(resultText(strings.ToValidUTF8(text, "?"))))
 	return out.String()
@@ -154,18 +160,22 @@ func landOutput(text string) string {
 
 // A shallow, non-local clone: no hard links, borrowed objects, other refs
 // or history. After the first shell starts mm never runs Git in it again.
-func (l landing) check(ctx context.Context, dir, build, id string, a TeamAct) (int, string) {
+func (l landing) check(ctx context.Context, id string, a TeamAct) (int, string) {
 	if a.Command == "" {
 		return 0, "No check was configured."
 	}
+	dir, err := os.MkdirTemp(filepath.Dir(l.dir), "check-")
+	if err != nil {
+		return -1, "Could not make the check folder."
+	}
 	home, tmp := dir+"-home", dir+"-tmp"
-	for _, path := range []string{dir, home, tmp} {
+	for _, path := range []string{home, tmp} {
 		if os.Mkdir(path, 0700) != nil {
 			return -1, "Could not make the check folder."
 		}
 	}
 	for _, args := range [][]string{
-		{"clone", "--no-local", "--template=", "--depth=1", "--no-tags", "--no-checkout", "--", build, "."},
+		{"clone", "--no-local", "--template=", "--depth=1", "--no-tags", "--no-checkout", "--", l.build, "."},
 		{"remote", "remove", "origin"}, {"checkout", "--detach", id, "--"},
 	} {
 		if _, err := l.git(ctx, dir, args...); err != nil {
@@ -187,26 +197,31 @@ func (l landing) check(ctx context.Context, dir, build, id string, a TeamAct) (i
 		if err != nil {
 			return -1, "Could not start the check in the box."
 		}
-		state, exit, text := runActCommand(ctx, cmd)
-		out.Write([]byte(text))
+		began := time.Now()
+		state, exit := runActCommand(ctx, cmd, &out)
+		if cmd.Process != nil {
+			killGroup(ctx, cmd.Process.Pid, began)
+		}
 		if state != "done" {
 			if exit == 0 {
 				exit = -1
 			}
-			return exit, landOutput(out.String())
+			return exit, out.landOutput()
 		}
 		p.Web = false
 	}
-	return 0, landOutput(out.String())
+	return 0, out.landOutput()
 }
 
 func (r *teamActRecord) landFailed(why string) {
-	r.State, r.Exit, r.Output = "failed", -1, landOutput(why)
+	var out teamActOutput
+	out.Write([]byte(why))
+	r.State, r.Exit, r.Output = "failed", -1, out.landOutput()
 }
 
 func openLanding(ctx context.Context, dir string) (landing, error) {
 	empty, err := gitInProject(ctx, dir, "hash-object", "-t", "tree", "--stdin")
-	return landing{dir: dir, empty: strings.TrimSpace(string(empty))}, err
+	return landing{dir: dir, build: filepath.Join(filepath.Dir(dir), "build"), empty: strings.TrimSpace(string(empty))}, err
 }
 
 func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
@@ -243,7 +258,7 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 	base := landBase(ctx, r.Folder, a.Commit)
 	last, _ := gitInProject(ctx, r.Folder, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+a.Branch)
 	previous := strings.TrimSpace(string(last))
-	for attempt := range 4 {
+	for range 4 {
 		tip, err := l.fetch(ctx, a.Branch)
 		if err != nil {
 			r.landFailed(err.Error())
@@ -262,19 +277,25 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 		if head != tip {
 			continue
 		}
-		build := filepath.Join(root, fmt.Sprintf("build-%d", attempt))
-		if os.Mkdir(build, 0700) != nil {
+		if os.Mkdir(l.build, 0700) != nil {
 			r.landFailed("Could not make a replay folder.")
 			return
 		}
-		id, err := l.replay(ctx, build, base, tip, a)
+		id, err := l.replay(ctx, base, tip, a)
 		if err != nil {
 			r.landFailed(err.Error())
 			return
 		}
-		r.Exit, r.Output = l.check(ctx, build+"-check", build, id, a)
+		r.Exit, r.Output = l.check(ctx, id, a)
 		if r.Exit != 0 {
 			r.State = "failed"
+			return
+		}
+		// Without this boundary a plain fast-forward could silently restore
+		// old main if origin rewound just as push opened its connection.
+		boundary := filepath.Join(root, "boundary")
+		if err := os.WriteFile(boundary, []byte(tip+"\n"), 0600); err != nil {
+			r.landFailed("Could not pin the branch tip.")
 			return
 		}
 		r.State, r.Before, r.Landed = "pushing", tip, id
@@ -294,22 +315,13 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 		if head == tip {
 			cmd := l.command(ctx, dir, "push", "--no-verify", "--no-signed", "--no-follow-tags", "--recurse-submodules=no", "origin", id+":refs/heads/"+a.Branch)
 			cmd.ExtraFiles = []*os.File{lock}
-			cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(build, ".git/objects"))
+			cmd.Env = append(cmd.Env, "GIT_SHALLOW_FILE="+boundary, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(l.build, ".git/objects"))
 			if err := cmd.Run(); err == nil {
 				r.State = "done"
 				return
 			}
 			// A lost reply is not a failed push. Look before deciding to retry.
-			head, err = l.fetch(ctx, a.Branch)
-			if err != nil {
-				return // leave pushing on disk
-			}
-			if l.ancestor(ctx, id, head) {
-				r.State = "done"
-				return
-			}
-			if head == tip {
-				r.landFailed("Origin refused the push.")
+			if !l.moved(ctx, r) {
 				return
 			}
 		}
@@ -317,8 +329,8 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 			return
 		}
 		r.State = "accepted"
-		if !e.saveTeamAct(*r) {
-			r.landFailed("Could not record the retry.")
+		if !e.saveTeamAct(*r) || os.RemoveAll(l.build) != nil {
+			r.landFailed("Could not prepare the retry.")
 			return
 		}
 	}
@@ -349,14 +361,30 @@ func (e *Engine) settleLanding(ctx context.Context, r *teamActRecord) bool {
 	if err != nil {
 		return false
 	}
+	if l.moved(ctx, r) {
+		r.landFailed("The push was interrupted. The commit is not on the branch.")
+	}
+	return r.State != "pushing"
+}
+
+// Only a definite negative on a different tip allows another attempt. The
+// replay repository knows the commit even if it never reached origin.
+func (l landing) moved(ctx context.Context, r *teamActRecord) bool {
 	tip, err := l.fetch(ctx, r.Branch)
 	if err != nil {
+		return false // leave pushing on disk
+	}
+	_, err = l.git(ctx, l.build, "merge-base", "--is-ancestor", r.Landed, tip)
+	if err == nil {
+		r.State = "done"
 		return false
 	}
-	if l.ancestor(ctx, r.Landed, tip) {
-		r.State = "done"
-	} else {
-		r.landFailed("The push was interrupted. The commit is not on the branch.")
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		return false
+	}
+	if tip == r.Before {
+		r.landFailed("The push did not reach the branch.")
+		return false
 	}
 	return true
 }

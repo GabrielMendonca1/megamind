@@ -84,6 +84,8 @@ func TestLand(t *testing.T) {
 		test -z "$TEST_LOGIN"
 		! cat '` + l.repo + `/.git/config' 2>/dev/null || exit 13
 		test -z "$(git config test.private)$(git remote)"
+		test ! -e .git/objects/info/alternates
+		test "$(git rev-list --count HEAD)" = 1
 		git rev-parse HEAD
 		echo changed >file
 		git config core.hooksPath .
@@ -116,6 +118,9 @@ func TestLandInvalid(t *testing.T) {
 		change(&a)
 		l.start(a, "digest_mismatch")
 	}
+	web := l.a
+	web.Web, web.Command = true, "run_everything_online"
+	l.start(signedLand(web), "invalid_request")
 	for _, branch := range []string{"-u", "--mirror", "-f", "main:bad", "../main", ""} {
 		a := l.a
 		a.Branch = branch
@@ -217,17 +222,20 @@ func TestLandGitIsolation(t *testing.T) {
 	l := newLandCase(t)
 	l.write(".gitattributes", "file filter=surprise eol=crlf\n")
 	l.write(".gitmodules", "[submodule \"bad\"]\n\tpath = bad\n\turl = ext::false\n")
-	l.git("update-index", "--add", "--cacheinfo", "160000,"+l.base+",bad")
 	for _, hook := range []string{"pre-push", "post-checkout", "pre-rebase", "post-rewrite", "reference-transaction"} {
 		l.write(hook, "#!/bin/sh\ntouch '"+l.marker+"'\nexit 1\n")
 	}
-	l.a.Commit = l.commit("fixup! worker")
+	l.git("add", ".")
+	l.git("update-index", "--add", "--cacheinfo", "160000,"+l.base+",bad")
+	l.git("commit", "-m", "fixup! worker")
+	l.a.Commit = l.git("rev-parse", "HEAD")
 	l.git("update-ref", "refs/megamind/base/"+l.a.Commit, l.base)
 	l.git("checkout", "main")
 	l.write("new", "main advanced")
 	l.commit("upstream")
 	l.git("push", "origin", "main")
-	l.git("config", "core.hooksPath", ".")
+	l.write(".git/hooks/pre-push", "#!/bin/sh\ntouch '"+l.marker+"'\nexit 1\n")
+	l.git("config", "core.hooksPath", filepath.Join(l.repo, ".git/hooks"))
 	l.git("config", "--global", "core.hooksPath", ".")
 	l.git("config", "--global", "commit.gpgSign", "true")
 	l.git("config", "--global", "push.gpgSign", "true")
@@ -367,12 +375,20 @@ func TestLandCrash(t *testing.T) {
 	if err := box.Supported(); err != nil {
 		t.Skip(err)
 	}
-	for _, stop := range []string{"started", "fetch", "rebase", "clone", "pushing", "push", "pushed", "done"} {
+	for _, stop := range []string{"started", "fetch", "rebase", "clone", "pushing", "push", "checking", "pushed", "done"} {
 		t.Run(stop, func(t *testing.T) {
 			l := newLandCase(t)
+			expected := l.base
+			if stop == "checking" {
+				l.git("checkout", "main")
+				l.write("new", "moved")
+				expected = l.commit("another author")
+				l.git("push", "origin", "main:next")
+			}
 			l.a.Command = "echo checked"
 			landGitScript(t, `case "$MM_TEST_LAND_STOP: $* " in
 				fetch:*' fetch '*|rebase:*' rebase '*|clone:*' clone --no-local '*|push:*' push '*) ;;
+				checking:*' push '*) "$real" --git-dir='`+l.origin+`' update-ref refs/heads/main `+expected+`; exit 1 ;;
 				pushed:*' push '*) "$real" "$@" ;;
 				*) exec "$real" "$@" ;;
 			esac
@@ -407,6 +423,14 @@ func TestLandCrash(t *testing.T) {
 			}
 			before := l.tip()
 			l.restart()
+			if stop == "pushed" {
+				// No answer from origin is not a negative answer.
+				away := filepath.Join(t.TempDir(), "offline")
+				must(t, os.Rename(l.origin, away))
+				l.sweep()
+				l.notRun()
+				must(t, os.Rename(away, l.origin))
+			}
 			l.sweep()
 			if stop == "pushed" || stop == "done" {
 				if body := l.post("done"); body["output"] != "checked" {
@@ -414,7 +438,7 @@ func TestLandCrash(t *testing.T) {
 				}
 			} else {
 				l.post("failed")
-				if before != l.base {
+				if before != expected {
 					t.Fatal("unexpected push")
 				}
 			}
@@ -425,5 +449,73 @@ func TestLandCrash(t *testing.T) {
 				t.Fatal("restart wrote to the branch")
 			}
 		})
+	}
+}
+
+func TestLandRewindDuringPush(t *testing.T) {
+	l := newLandCase(t)
+	l.git("checkout", "main")
+	l.write("file2", "later")
+	l.commit("main advanced")
+	l.git("push", "origin", "main")
+	landGitScript(t, `case " $* " in
+		*' push '*) "$real" --git-dir='`+l.origin+`' update-ref refs/heads/main `+l.base+`;;
+	esac`)
+	l.run()
+	l.post("pushing")
+	l.post("checking")
+	l.post("failed")
+	if l.tip() != l.base {
+		t.Fatal("restored an upstream commit after a rewind")
+	}
+}
+
+func TestLandOutput(t *testing.T) {
+	var out teamActOutput
+	fmt.Fprint(&out, "begin\n", strings.Repeat("a", 10000), "\npassword=", strings.Repeat("s", teamActTail), "\nend")
+	if got := out.landOutput(); got != "begin\n[...]\nend" {
+		t.Fatalf("exposed a partial line: %q", got)
+	}
+	out = teamActOutput{}
+	fmt.Fprint(&out, strings.Repeat("hello\n", 3000))
+	if got := out.landOutput(); len(got) > 6000 {
+		t.Fatal("unbounded output")
+	}
+}
+
+func TestLandRequiresPermission(t *testing.T) {
+	l := newLandCase(t)
+	l.resultStatus.Store(http.StatusOK) // a login page, not the gate's 204
+	l.run()
+	l.post("pushing")
+	l.post("failed")
+	if l.tip() != l.base {
+		t.Fatal("pushed without an explicit 204")
+	}
+}
+
+func TestLandWorkerBase(t *testing.T) {
+	c := newTeamFix(t)
+	base := c.sh(c.repo, "git rev-parse HEAD")
+	if res := c.seamWorker("command1", workerA, "change", nil); !res.OK {
+		t.Fatal(res)
+	}
+	c.seamCommit("command1", "partial")
+	c.seamServer(409, `{"error":"conflict"}`)
+	c.e.sweepTeams(t.Context())
+	c.e.sweepTeams(t.Context())
+	ends := c.seamServer(200, nothingNew)
+	if res := c.seamWorker("command2", workerA, "change", nil); !res.OK {
+		t.Fatal(res)
+	}
+	c.seamCommit("command2", "rest")
+	first := c.seamEnd("command2", ends)
+	if res := c.seamWorker("command3", workerB, "change", func(a *teamRunArgs) { a.Commit = first.Commit }); !res.OK {
+		t.Fatal(res)
+	}
+	c.seamCommit("command3", "last")
+	second := c.seamEnd("command3", ends)
+	if got := landBase(t.Context(), c.repo, second.Commit); got != base {
+		t.Fatalf("work began at %s, not %s", base, got)
 	}
 }
