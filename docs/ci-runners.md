@@ -7,7 +7,7 @@ so nothing changes for a repository that sets none.
 | Variable | Job | Hosted fallback |
 |---|---|---|
 | `CI_RUNNER_SERVER` | `CI` server lanes (`server`, `race`, `acceptance`, `upgrade`, `contract`, `scripts`); forks, module tests and the `check` aggregate always use GitHub-hosted runners | `ubuntu-24.04` |
-| `MM_RUNNER_MACOS` | `mm desktop smoke / mm (macos)` | `macos-latest` |
+| `MM_RUNNER_MACOS` | `mm desktop smoke / mm (macos)`, `CI / go (node)`, `CI / tests-of-the-change (macos-latest)` and `Release mm`; forks always use GitHub-hosted runners | `macos-latest` |
 | `MM_RUNNER_WINDOWS` | `mm desktop smoke / mm (windows-powershell)` and `mm (windows-pwsh)` | `windows-latest` |
 
 Each value is the JSON form of `runs-on`: a string or a list of labels.
@@ -20,7 +20,7 @@ gh variable delete MM_RUNNER_MACOS -R GabrielMendonca1/megamind   # back to host
 
 ## Mac coverage across workflows
 
-`CI / go (node)` always uses hosted `macos-latest` (arm64). It runs vet and
+`CI / go (node)` uses hosted `macos-latest` (arm64), or `MM_RUNNER_MACOS`. It runs vet and
 `go test -count=1` with `MM_TEST_RELEASE_SCRIPT=1`: the updater verifies a
 six-target release built with a temporary test key. It remains part of
 `modules` under the required `check`. No path filter or desktop job result
@@ -40,7 +40,7 @@ Both workflows use the same default PR activities (open, synchronize, reopen).
 Every automatic desktop trigger is also a CI trigger. Keep them aligned:
 rerunning desktop alone does **not** rerun the required node check. For any
 active desktop row, setting `MM_RUNNER_MACOS` retains native and release tests
-on that pool too; it never redirects CI. Hosted smoke includes autostart.
+on that pool too. Hosted smoke includes autostart.
 Linux and Windows coverage is unchanged.
 
 Offline verification: `actionlint` 1.7.12 on both workflows, 360 simulated
@@ -57,7 +57,7 @@ queue time separately from execution across repositories sharing the account.
 Stagger discretionary dispatches and avoid redundant reruns during contention;
 let newer revisions supersede stale runs of the same PR. If GitHub reports a
 capacity incident, retry only affected jobs after recovery within the existing
-budget. Do not substitute Intel or private runners for hosted arm64 checks.
+budget, or lend a Mac of your own (below). Do not substitute Intel runners.
 
 ## What a self-hosted runner needs
 
@@ -93,5 +93,11 @@ mkdir -p ~/actions-runners/megamind && cd ~/actions-runners/megamind
 ```
 
 A job on a self-hosted runner runs as the user who installed it, with that
-user's files and credentials. Keep the repository private and do not run pull
-requests from forks on these runners.
+user's files and credentials, and this repository is public: a fork can write any
+`runs-on` in its own workflow. So every outside contributor needs an approval
+before a workflow runs (Settings → Actions → General), and never approve one that
+changes a workflow while a runner is registered.
+
+Lend a Mac only while it is needed: `--ephemeral` instead of the service takes one
+job and unregisters. Set `MM_RUNNER_MACOS` first and delete it after, or the jobs
+wait for a runner that is not there.

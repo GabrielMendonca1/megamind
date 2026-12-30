@@ -26,7 +26,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # A Mac of our own when GitHub has none. Forks never reach it (docs/ci-runners.md).
+    runs-on: &mac-runner ${{ fromJSON(matrix.os == 'macos-latest' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MM_RUNNER_MACOS || format('"{0}"', matrix.os)) }}
     timeout-minutes: 30
     env:
       GOTOOLCHAIN: go1.26.3
@@ -184,7 +185,7 @@ jobs:
 
   modules:
     # Every other Go module, on every CI run (no path filters).
-    runs-on: ${{ matrix.os }}
+    runs-on: *mac-runner
     timeout-minutes: 30
     strategy:
       fail-fast: false
