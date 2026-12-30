@@ -340,7 +340,7 @@ func landingReport(tx core.App, r *core.Record, in actIn, output string, now tim
 		itemSetData(r, "files", in.Files, "diff", in.Diff, "cut", in.Cut)
 		return save()
 	case "started", phasePushing, "checking":
-		if in.State == "started" && r.GetString("state") != stateAccepted || in.State == phasePushing && r.GetString("state") != stateInProgress || in.State == "checking" && !pushing {
+		if in.State == "started" && (r.GetString("state") != stateAccepted || itemDataString(r, "cmd") == "") || in.State == phasePushing && r.GetString("state") != stateInProgress || in.State == "checking" && !pushing {
 			return true, landConflict("This landing is not there.")
 		}
 		if in.State == phasePushing && (!gitCommit.MatchString(in.Before) || !gitCommit.MatchString(in.Landed)) {
