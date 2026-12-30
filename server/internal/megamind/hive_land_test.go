@@ -378,6 +378,30 @@ func TestHiveTakesBackWhatBroke(t *testing.T) {
 	}
 }
 
+// What landed for a signal is gone from main: nobody closes it with that.
+func TestHiveDoesNotCloseWhatWasTakenBack(t *testing.T) {
+	c := newHiveCase(t)
+	c.rule(false)
+	sig := issue(1, "Totals", false)
+	run, session, work := c.ready(sig)
+	c.uses(session, "hive_land", map[string]any{"work": work})
+	c.says(run, 204)
+	c.lands(c.act(), hiveMain)
+	run, _ = c.wakes()
+	c.says(run, 204)
+	c.signals(204, broken(hiveMain))
+	runs := c.pull()
+	require.Len(t, c.acts, 1)
+	c.lands(c.acts[0], hiveCommit)
+	for _, r := range runs {
+		c.says(r, 204)
+	}
+	_, session = c.wakes()
+	closed := map[string]any{"state": "closed", "text": "It is on main"}
+	require.Equal(t, "conflict", c.denies(session, "hive_settle", closed))
+	c.uses(session, "hive_settle", map[string]any{"state": "waiting", "text": "Which total is right?"})
+}
+
 func TestHiveUndoes(t *testing.T) {
 	c := newHiveCase(t)
 	c.rule(false)

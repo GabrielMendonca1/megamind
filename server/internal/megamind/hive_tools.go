@@ -268,6 +268,12 @@ func hiveToolSettle(s omniScope, a map[string]any) (any, *omniFailure) {
 			return nil, landConflict("A worker or a landing of this task is still open. Wait for it, or end it with end_workers.")
 		}
 	}
+	if state == signalClosed { // run_id: the hive itself wanted the undoing
+		landed := must(landings(s.app, "json_extract(items.data, '$.parent') = {:t} AND items.state = 'done'", dbx.Params{"t": h.task.Id}))
+		if n := len(landed); n > 0 && actOf(landed[n-1]) == actRevert && itemDataString(landed[n-1], "run_id") == "" {
+			return nil, landConflict("What landed for this was taken back, so the problem is there again. Start another work, or settle it as waiting. When somebody else solved it: dropped, and how you know.")
+		}
+	}
 	for _, sig := range mine {
 		sig.State, sig.Text = state, text
 		set(sig)

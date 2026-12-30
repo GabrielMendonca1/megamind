@@ -91,10 +91,13 @@ def hive(prompt, run):
         tool('hive_settle', signal=key, state=state, text=text)
         report(run, what=text)
 
+    undone = re.findall(r'Take back from main: .*?id (\w+)\)\. It is done', prompt)
+    if undone and mine.get('undone') != undone[-1]:
+        mine = {}  # what it landed is gone: another work
     if not mine:
         if chat := re.search(r'read_channels with channel (\w+) and chat (\S+) reads', prompt):
             page, _ = tool('read_channels', channel=chat[1], chat=chat[2])
-            said = page['items'][0].get('text', '') if page.get('items') else ''
+            said = page['items'][0].get('quote', '') if page.get('items') else ''
             log('newest', said[:120])
             if 'rounded' in said:
                 fix = 'invoice'
@@ -119,7 +122,7 @@ def hive(prompt, run):
         out, bad = tool('start_workers', project=project, title=f'Fix {fix}', goal=f'Fix {fix}: python3 -m unittest passes.',
                         workers=[{'title': f'Fix {fix}', 'brief': f'Fix {fix}', 'access': 'change', 'model': MODEL, 'reviewer': os.environ['STAND_IN_REVIEWER']}])
         if not bad:
-            notes.write_text(json.dumps({'work': out.get('task') or out.get('id'), 'fix': fix}))
+            notes.write_text(json.dumps({'work': out.get('task') or out.get('id'), 'fix': fix, 'undone': undone[-1] if undone else ''}))
         return
     work, _ = tool('read_workers', task=mine['work'])
     log('work', json.dumps(work)[:3000])
@@ -152,14 +155,14 @@ def main():
     folder = Path(ARGS[ARGS.index('--session-dir') + 1])
     provider, _, model = MODEL.partition('/')
     (folder / f'{SID}.jsonl').write_text(json.dumps({'type': 'message', 'message': {'role': 'assistant', 'provider': provider, 'model': model, 'usage': {'cost': {'total': 0.01}}}}) + '\n')
-    run = re.findall(r'id ([a-z0-9]{15})', prompt)
+    run = re.search(r'reply_request, id ([a-z0-9]{15})', prompt)[1]
     try:
         if 'How the hive works' in prompt:
-            hive(prompt, run[-1])
+            hive(prompt, run)
         elif 'You review work' in prompt:
-            report(run[-1], what='It holds.')
+            report(run, what='It holds.')
         else:
-            worker(prompt, run[-1])
+            worker(prompt, run)
     except Exception as e:  # noqa: BLE001 the log is all a person sees of it
         body = e.read()[:500] if isinstance(e, urllib.error.HTTPError) else ''
         log('BROKE', repr(e), body)

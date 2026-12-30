@@ -268,10 +268,12 @@ class Hive(workers.Workers):
         done = [i for i in self.landings('done') if i['data']['act'] == 'land']
         require(done, 'this one needs a landing before it')
         last = done[-1]['data']['landed']
-        self.check(last, False, 'tests/linux: the report is empty with Python 3.8')
+        key = self.check(last, False, 'tests/linux: the report is empty with Python 3.8')
         undone = until(lambda: next((i for i in self.landings('done') if i['data']['act'] == 'revert' and i['data']['landed'] != last), None), 'it is undone', 600)
         before = done[-1]['data']['before']
         require(not self.git('diff', f'{before}', undone['data']['landed'], cwd=self.work / 'shop.git'), 'main is not as before')
+        require(self.ends(key, *OVER, seconds=2400)['state'] == 'closed', 'the first problem is there again and it left it')
+        self.on_main('from stock import left\nassert left(1, 4) == 0 and left(5, 2) == 3\n')
 
     def d_customer_bug(self):
         """4 and 5. A customer's bug and the same one as an issue: one work, and its release waits for a person."""
