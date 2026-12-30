@@ -27,6 +27,7 @@ import (
 
 // workDoor is how mm work asks a company's server, and answers it for the person.
 type workDoor struct {
+	hive   func(context.Context, int, map[string]any) error
 	get    func(ctx context.Context, company, task string) (json.RawMessage, error)
 	decide func(ctx context.Context, company int, all workview.Overview, w workview.Approval, yes bool) error
 }
@@ -51,8 +52,13 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	if view.Open(task); *network {
 		view.Key("n")
 	}
+	return showWork(view, door, *asJSON, out)
+}
+
+func showWork(view *workview.View, door workDoor, asJSON bool, out io.Writer) error {
+	task := view.Task()
 	terminal, _ := out.(*os.File)
-	if !*asJSON {
+	if !asJSON {
 		if shown, err := workShown(view, door, terminal); shown {
 			return err
 		}
@@ -60,7 +66,14 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	raw, err := door.get(context.Background(), view.Companies[view.Company], task)
 	if err != nil {
 		return err
-	} else if *asJSON {
+	} else if asJSON {
+		if door.hive != nil {
+			var all struct{ Hive json.RawMessage }
+			if err := json.Unmarshal(raw, &all); err != nil {
+				return err
+			}
+			raw = all.Hive
+		}
 		return writeJSON(out, raw)
 	} else if err := workTake(view, task, raw); err != nil {
 		return err
@@ -97,7 +110,7 @@ func newWork(layout paths.Layout, c *api.Client, companies []engine.CompanyView,
 		}
 		return approveError(err)
 	}
-	return view, workDoor{get, decide}
+	return view, workDoor{get: get, decide: decide}
 }
 
 // workShown keeps the view on the screen until the person leaves, and says
@@ -115,7 +128,7 @@ func workShown(view *workview.View, door workDoor, terminal *os.File) (bool, err
 		return false, nil
 	}
 	defer restore()
-	return true, workScreen(ctx, view, terminal, door.get, door.decide)
+	return true, workScreen(ctx, view, terminal, door)
 }
 
 // workCompanies are the companies of this computer and the one meant: slug, or
@@ -193,7 +206,7 @@ func workTrouble(err error, company string) error {
 	return err
 }
 
-func workScreen(ctx context.Context, view *workview.View, out *os.File, get func(context.Context, string, string) (json.RawMessage, error), decide func(context.Context, int, workview.Overview, workview.Approval, bool) error) error {
+func workScreen(ctx context.Context, view *workview.View, out *os.File, door workDoor) error {
 	// A screen of its own, no cursor, no line that goes on in the next one, the wheel, and the color of the ground, please.
 	fmt.Fprint(out, "\x1b[?1049h\x1b[?2004h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J\x1b]11;?\a")
 	defer fmt.Fprint(out, "\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?2004l\x1b[?1049l")
@@ -213,7 +226,7 @@ func workScreen(ctx context.Context, view *workview.View, out *os.File, get func
 		asking, cancel = true, stop
 		go func() {
 			defer broken()
-			raw, err := get(one, slug, id)
+			raw, err := door.get(one, slug, id)
 			answers <- func() {
 				if slug != view.Companies[view.Company] || id != view.Task() || errors.Is(err, context.Canceled) {
 					return
@@ -262,12 +275,32 @@ func workScreen(ctx context.Context, view *workview.View, out *os.File, get func
 				return nil
 			} else if action == workview.Load {
 				load()
+			} else if action == workview.Correct || action == workview.Stop {
+				company, body, said := view.Company, map[string]any{"stop": true}, "Hive stopped."
+				if action == workview.Correct {
+					body, said = map[string]any{"signal": view.Signal, "say": strings.TrimSpace(view.Draft)}, "Correction sent."
+				}
+				view.Said = "Sending…"
+				go func() {
+					defer broken()
+					err := door.hive(ctx, company, body)
+					answers <- func() {
+						if view.Company != company {
+							return
+						}
+						if err != nil {
+							said = err.Error()
+						}
+						view.Said = said
+						load()
+					}
+				}()
 			} else if action == workview.Approve || action == workview.Decline { // exactly what is on the screen now
 				company, all, w, yes := view.Company, *view.All, *view.Asked(), action == workview.Approve
 				view.Deciding = true
 				go func() {
 					defer broken()
-					err := decide(ctx, company, all, w, yes)
+					err := door.decide(ctx, company, all, w, yes)
 					answers <- func() {
 						on := view.Asked()
 						if view.Deciding = false; view.Company != company || on != nil && on.ID != w.ID {

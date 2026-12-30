@@ -74,6 +74,9 @@ Usage:
   mm teams [--json]                      the teams of your companies: state and spend
   mm teams stop                          close every team session here and turn all teams off
   mm work [TASK | --network] [--company SLUG] [--json]  who works on what: people, projects, tasks and workers
+  mm hive [--company SLUG] [--json]      what the hive is doing, and what waits for you
+  mm hive stop | quiet [--off]           stop it, or keep it out of your sessions
+  mm hive connect | projects on|off|status  set up this computer
   mm approve [ID] [--no] | setup          say yes to what a worker asks, with your fingerprint
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root
@@ -110,6 +113,7 @@ var commands = map[string]command{
 	"channels":     runChannels,
 	"teams":        runTeams,
 	"work":         runWork,
+	"hive":         runHive,
 	"approve":      runApprove,
 	"setup":        runSetup,
 	"integrations": integrations,

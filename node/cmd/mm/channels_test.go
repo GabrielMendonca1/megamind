@@ -62,7 +62,7 @@ func TestChannelsAreNotForAnAgentsShell(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(dir, "allowed.json"), []byte(`[{"project":{"key":"site"},"chat":{"id":"5511991234567@s.whatsapp.net","name":"Private customer"}}]`), 0o600))
 	const wacli = "#!/bin/sh\necho '{\"success\":true,\"data\":{\"authenticated\":true}}'\n"
 	must(t, os.WriteFile(filepath.Join(home, "wacli"), []byte(wacli), 0o700))
-	commands := [][]string{{"channels"}, {"channels", "deny", "whatsapp", "Private customer"}, {"channels", "disconnect", "whatsapp"}, {"channels", "allow", "whatsapp", "x", "--project", "site"}}
+	commands := [][]string{{"hive", "connect"}, {"channels"}, {"channels", "deny", "whatsapp", "Private customer"}, {"channels", "disconnect", "whatsapp"}, {"channels", "allow", "whatsapp", "x", "--project", "site"}}
 	refused := func(why string) {
 		t.Helper()
 		for _, args := range commands {
