@@ -212,7 +212,9 @@ the `features` of its capabilities. Without it from the other side nothing below
 **Is this the hive's computer?** `GET /teams` has the team `{"name": "hive", "kind": "hive", "owner": …, "device": …, "enabled": true, …}`.
 mm looks for signals while `enabled` is `true` and `device` is its own.
 
-**`team_run`** of the hive has `"hive": true`, `project` `""`, `web` `false`, no `budget_usd`. A work of the
+`projects` are those of the company that are nobody's private ones; mm looks at no others.
+
+**`team_run`** of the hive has the same `projects`, `"hive": true`, `project` `""`, `web` `false`, no `budget_usd`. A work of the
 hive is a `team_run` of a worker as before, without `budget_usd`. No review run has `hive`.
 
 **`POST /teams/runs/{id}`** takes `"private": true` for a run of the hive, with `state` `working` or `ended`.

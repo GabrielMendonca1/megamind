@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -114,6 +115,9 @@ class Hive(workers.Workers):
         super().__init__(temp, stack)
         self.world = temp / 'program'
 
+    def build_mm(self, *flags):
+        super().build_mm('-ldflags', flags[-1] + ' -X megamind/node/internal/engine.hiveLook=5s')
+
     def repository(self, name):
         folder = teams.Teams.repository(self, name)
         for f in ('price.py', 'test_price.py'):
@@ -158,14 +162,14 @@ class Hive(workers.Workers):
         self.write('chat.json', w)
 
     # -- what the server stored
-    def rows(self, query, *args):
+    def stored(self, query, *args):
         db = next(self.data.rglob(f'*{CO}*/data.db'))
         with contextlib.closing(sqlite3.connect(f'file:{db}?mode=ro', uri=True, timeout=10)) as c:
             c.row_factory = sqlite3.Row
             return [dict(r) for r in c.execute(query, args)]
 
     def signals(self, **having):
-        return [s for s in self.rows('SELECT * FROM signals ORDER BY seen_at, key') if all(s[k] == v for k, v in having.items())]
+        return [s for s in self.stored('SELECT * FROM signals ORDER BY seen_at, key') if all(s[k] == v for k, v in having.items())]
 
     def signal(self, key):
         return next(iter(self.signals(key=key)), None)
@@ -219,8 +223,8 @@ class Hive(workers.Workers):
         self.person('channels', 'connect', 'whatsapp')
         self.person('channels', 'allow', 'whatsapp', GROUP, '--project', 'shop')
         until(lambda: 'update mm' not in self.page() and 'not connected' not in self.page(), 'the computer is ready', 40)
-        device = next(d['id'] for d in self.rows("SELECT id FROM mm_devices WHERE status = 'active' AND source != 'oauth'"))
-        self.page(form={'action': 'hive', 'device': device, 'model': teams.WORKER.replace('sonnet', 'opus'), 'reviewer': teams.REVIEWER, 'enabled': 'on'})
+        device = until(lambda: re.search(r'<option value="([a-z0-9]{15})"', self.page().partition('value="hive"')[2]), 'the page offers this computer for the hive', 60)[1]
+        self.page(form={'action': 'hive', 'device': device, 'model': teams.WORKER.replace('claude-sonnet', 'claude-opus'), 'reviewer': teams.REVIEWER, 'enabled': 'on'})
         until(lambda: self.hive()['on'] and self.hive()['there'], 'the hive is on', 60)
         # Its first look only marks what is old. An owner accepted how the shop is checked.
         until(lambda: (self.world / 'gh.calls').exists(), 'the first look', 60)
@@ -393,7 +397,6 @@ def round_(steps, number):
     (temp / 'program').mkdir()
     old, failed = os.environ['PATH'], []
     os.environ['PATH'] = base.ENV['PATH'] = f'{temp}/program:' + old
-    os.environ['MEGAMIND_HIVE_LOOK'] = base.ENV['MEGAMIND_HIVE_LOOK'] = '5s'  # only a test build listens to it
     with contextlib.ExitStack() as stack:
         stack.callback(shutil.rmtree, temp, True)
         stack.callback(os.environ.__setitem__, 'PATH', old)

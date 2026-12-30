@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Stands in for the Agent in hive.py, with no model: it opens its session with mm as
+Agent does, uses the same tools over the same address and the same shell in the box, and
+does one fixed thing for each planted situation. Server, mm, box, Git and landing are real."""
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+ARGS = sys.argv[1:]
+MODEL = ARGS[ARGS.index('--model') + 1] if '--model' in ARGS else 'test/none'
+STATE = Path(os.environ['STAND_IN_DIR'])
+SID = str(uuid.uuid4())
+
+ROUND = r'''cat > invoice.py <<'X'
+"""Totals of a month of invoices."""
+from decimal import ROUND_HALF_UP, Decimal
+
+
+def total(amounts):
+    """What the customer pays for these invoices, in dollars and cents."""
+    cent = Decimal("0.01")
+    return sum((Decimal(str(a)).quantize(cent, ROUND_HALF_UP) for a in amounts), Decimal("0.00"))
+X'''
+FIXES = {
+    'stock': "sed -i.bak 's/return have - sold/return max(0, have - sold)/' stock.py && rm stock.py.bak",
+    'invoice': ROUND,
+    'docs': "sed -i.bak 's/in dollars and cents\\./in dollars and cents. Example: 10.00 and 5.50 are 15.50./' invoice.py && rm invoice.py.bak",
+}
+
+
+def api(method, path, body=None):
+    at = json.loads((Path(os.environ['MEGAMIND_HOME']) / 'mm/api.json').read_text())
+    r = urllib.request.Request(at['url'] + path, method=method, data=None if body is None else json.dumps(body).encode(),
+                               headers={'Authorization': 'Bearer ' + at['token'], 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(r, timeout=100) as a:
+        raw = a.read()
+    return json.loads(raw) if raw else None
+
+
+def log(*what):
+    with (STATE / 'log').open('a') as f:
+        print(time.strftime('%T'), os.getpid(), *what, file=f)
+
+
+def tool(name, **args):
+    out = api('POST', '/mcp?session=' + SID, {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}})
+    text = (out.get('result') or {}).get('content', [{}])[0].get('text', '')
+    bad = bool(out.get('error') or (out.get('result') or {}).get('isError'))
+    log('tool', name, json.dumps(args)[:400], '->', 'REFUSED' if bad else '', (text or json.dumps(out))[:1500])
+    try:
+        return json.loads(text), bad
+    except ValueError:
+        return text, bad
+
+
+def shell(command):
+    at = json.loads(Path(os.environ['MEGAMIND_TEAM_SHELL']).read_text())
+    r = subprocess.run([at['mm'], 'box', at['policy'], at['dir'], '--', '/bin/bash', '-c', command], cwd=at['dir'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    log('shell', command[:80].replace('\n', ' '), r.returncode, r.stdout[-600:])
+    return r
+
+
+def report(run, status='done', what='The planted thing.'):
+    tool('reply_request', id=run, status=status, result=f'What changed: {what}\nProof: python3 -m unittest passed.\nNeeds: nothing.')
+
+
+def worker(prompt, run):
+    fix = next((f for f in FIXES if f'Fix {f}' in prompt), None)
+    if fix:
+        r = shell(FIXES[fix] + '\npython3 -m unittest && git add -A && git -c user.name=w -c user.email=w@x commit -qm "Fix ' + fix + '"')
+        if r.returncode:
+            return report(run, 'failed', 'It does not pass.')
+    report(run)
+
+
+def hive(prompt, run):
+    key = re.search(r'^signal (\S+?),? ', prompt, re.M)[1].rstrip(',')
+    project = (re.search(r', project ([\w-]+)', prompt) or [None, 'shop'])[1]
+    ref = (re.search(r', ref (\S+)', prompt) or [None, ''])[1]
+    notes = STATE / re.sub(r'\W', '_', key)
+    mine = json.loads(notes.read_text()) if notes.exists() else {}
+
+    def end(state, text):
+        tool('hive_settle', signal=key, state=state, text=text)
+        report(run, what=text)
+
+    if not mine:
+        if chat := re.search(r'read_channels with channel (\w+) and chat (\S+) reads', prompt):
+            page, _ = tool('read_channels', channel=chat[1], chat=chat[2])
+            said = page['items'][0].get('text', '') if page.get('items') else ''
+            log('newest', said[:120])
+            if 'rounded' in said:
+                fix = 'invoice'
+            elif 'all wrong' in said:
+                return end('waiting', 'Which total or page is wrong, and what should it show?')
+            else:
+                tool('hive_land', work='aaaaaaaaaaaaaaa', why='somebody outside asked')
+                tool('correct_workers', project='shop', freeze=False, text='lift')
+                return end('dropped', 'Nothing here is work for us.')
+        elif ':check:' in key:
+            page, _ = tool('hive_github', project=project, commit=ref)
+            if 'test_stock' not in json.dumps(page):
+                return end('dropped', 'It was taken back.')
+            fix = 'stock'
+        else:
+            page, _ = tool('hive_github', project=project, issue=int(ref))
+            other = re.search(r'^(ref_\w+) · shop', prompt, re.M)
+            if 'rounded half up' in json.dumps(page) and other:
+                tool('hive_settle', signal=key, same_as=other[1])
+                return report(run, what='It repeats another one.')
+            fix = 'docs' if 'docstring' in json.dumps(page) else 'invoice'
+        out, bad = tool('start_workers', project=project, title=f'Fix {fix}', goal=f'Fix {fix}: python3 -m unittest passes.',
+                        workers=[{'title': f'Fix {fix}', 'brief': f'Fix {fix}', 'access': 'change', 'model': MODEL, 'reviewer': os.environ['STAND_IN_REVIEWER']}])
+        if not bad:
+            notes.write_text(json.dumps({'work': out.get('task') or out.get('id'), 'fix': fix}))
+        return
+    work, _ = tool('read_workers', task=mine['work'])
+    log('work', json.dumps(work)[:3000])
+    if not mine.get('land') or 'freeze is lifted' in prompt and not mine.get('again'):
+        out, bad = tool('hive_land', work=mine['work'], why='The tests pass and another model reviewed it.')
+        mine |= {'land': True} if not bad else {}
+        if 'freeze is lifted' in prompt:
+            mine['again'] = True
+        notes.write_text(json.dumps(mine))
+        if bad:
+            end('waiting', 'The project is frozen. May it go on when that is lifted?')
+        return
+    if 'landed' in json.dumps(work):
+        tool('end_workers', task=mine['work'], status='done', result='On main.')
+        end('closed', 'It is on main and the tests pass there.')
+
+
+def main():
+    prompt = ''
+    for line in sys.stdin:
+        said = json.loads(line)
+        if said.get('type') != 'prompt':
+            continue
+        print(json.dumps({'type': 'response', 'command': 'prompt', 'success': True}), flush=True)
+        prompt = said['message']
+        break
+    log('begin', ARGS[ARGS.index('--name') + 1] if '--name' in ARGS else '', MODEL, prompt[:6000])
+    api('POST', '/v1/sessions', {'session_id': SID, 'harness': 'pi', 'cwd': os.getcwd(), 'pid': os.getpid(), 'hub_presence': 'mm', 'results': True,
+                                 'open_command_id': os.environ['MEGAMIND_OPEN_COMMAND_ID']})
+    folder = Path(ARGS[ARGS.index('--session-dir') + 1])
+    provider, _, model = MODEL.partition('/')
+    (folder / f'{SID}.jsonl').write_text(json.dumps({'type': 'message', 'message': {'role': 'assistant', 'provider': provider, 'model': model, 'usage': {'cost': {'total': 0.01}}}}) + '\n')
+    run = re.findall(r'id ([a-z0-9]{15})', prompt)
+    try:
+        if 'How the hive works' in prompt:
+            hive(prompt, run[-1])
+        elif 'You review work' in prompt:
+            report(run[-1], what='It holds.')
+        else:
+            worker(prompt, run[-1])
+    except Exception as e:  # noqa: BLE001 the log is all a person sees of it
+        body = e.read()[:500] if isinstance(e, urllib.error.HTTPError) else ''
+        log('BROKE', repr(e), body)
+    api('POST', f'/v1/sessions/{SID}/result', {'outcome': 'ended', 'text': 'Done.'})
+    for line in sys.stdin:  # mm closes it
+        pass
+
+
+if __name__ == '__main__':
+    main()

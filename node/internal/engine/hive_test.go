@@ -21,7 +21,7 @@ import (
 )
 
 func hiveRun(a *teamRunArgs) {
-	a.Team, a.Project, a.Budget, a.Hive, a.Web = "hive", "", 0, true, true
+	a.Team, a.Project, a.Budget, a.Hive, a.Web, a.Projects = "hive", "", 0, true, true, []string{"web", "other", "elsewhere"}
 }
 
 // openTeamSession opens the session of a run, as its Agent does.
@@ -171,6 +171,24 @@ func TestHiveChannelsAreOfTheHive(t *testing.T) {
 	}
 }
 
+// The person of this computer has a private project here, with a chat: the server
+// does not name it, and only it knows.
+func TestHivePrivateProject(t *testing.T) {
+	c := newTeamFix(t)
+	allowChat(t, c.harness, c.site.URL, "lumen", "web")
+	c.begin("command1", func(a *teamRunArgs) { hiveRun(a); a.Projects = []string{"other"} })
+	page, err := c.e.HiveChannels(c.openTeamSession("command1")).Read(t.Context(), mcp.ChannelRequest{})
+	if raw, _ := json.Marshal(page); err != nil || strings.Contains(string(raw), "Private customer") {
+		t.Fatalf("%s %v", raw, err)
+	}
+	h := newHiveCase(t)
+	h.s.teams = strings.Replace(h.s.teams, `"shop",`, "", 1)
+	h.look()
+	h.gitHub("shop", `[{"number":1,"title":"Secret","authorAssociation":"MEMBER"}]`, `[]`)
+	h.gitHub("blog", `[{"number":1,"title":"Broken","authorAssociation":"MEMBER"}]`, `[]`)
+	h.wants("only what the server names", "github:org/blog:issue:1")
+}
+
 // One title the server does not take: it holds back that signal and no other.
 func TestLookPostsAroundABadTitle(t *testing.T) {
 	c := newHiveCase(t)
@@ -245,7 +263,7 @@ func newHiveCase(t *testing.T) *hiveCase {
 		{"id": "away", "repo_keys": []string{"github.com/org/away"}}}
 	h.mapped(t, accA, "lumen", "shop", t.TempDir())
 	h.mapped(t, accA, "lumen", "blog", t.TempDir())
-	c.s.teams = `{"items":[{"name":"hive","kind":"hive","enabled":true,"device":"` + h.e.st.Accounts[accA].Devices["lumen"].DeviceID + `"}]}`
+	c.s.teams = `{"items":[{"name":"hive","kind":"hive","projects":["shop","blog","away"],"enabled":true,"device":"` + h.e.st.Accounts[accA].Devices["lumen"].DeviceID + `"}]}`
 	h.e.hub.HTTP = &http.Client{Transport: c.s}
 	h.e.noteFeatures(accA, "lumen", map[string]any{"features": []any{HiveFeature}})
 	t.Setenv("PATH", c.bin+":/usr/bin:/bin")

@@ -122,6 +122,17 @@ func hiveSees(app core.App, project string) bool {
 	return err == nil && r.GetString("private_owner") == "" && !r.GetBool("hidden")
 }
 
+// hiveProjects are those projects. mm knows of a project only that its person has
+// a folder for it, not whose it is.
+func hiveProjects(app core.App) ([]string, error) {
+	rows, err := app.FindRecordsByFilter("mm_projects", "private_owner = '' && hidden = false", "key", 0, 0)
+	keys := make([]string, len(rows))
+	for i, r := range rows {
+		keys[i] = r.GetString("key")
+	}
+	return keys, err
+}
+
 // --- who calls ---
 
 // hiveCall is a live work run of the hive, and the task it is about.
@@ -746,6 +757,9 @@ func hiveAbout(app core.App, task *core.Record) (mine, others string, err error)
 		}
 		if sig.Kind == "whatsapp" || sig.Kind == "gmail" {
 			fmt.Fprintf(&a, "\nread_channels with channel %s and chat %s reads it.", sig.Kind, sig.Ref)
+		}
+		if name, ok := map[string]string{"github_issue": "issue", "github_check": "commit"}[sig.Kind]; ok {
+			fmt.Fprintf(&a, "\nhive_github with project %s and %s %s reads it.", sig.Project, name, sig.Ref)
 		}
 		a.WriteString("\n")
 		source, err := signalSource(app, sig)

@@ -26,7 +26,11 @@ import (
 // The senses of the hive (docs/design/hive.md): what its session may read, and
 // what mm looks at for it, with no model.
 
-const hiveEvery = 5 * time.Minute
+// A test build looks more often (-ldflags -X).
+var (
+	hiveLook     = "5m"
+	hiveEvery, _ = time.ParseDuration(hiveLook)
+)
 
 type hiveState struct {
 	clone chan struct{} // do not wait for the next round
@@ -70,9 +74,9 @@ func (e *Engine) hiveTrouble(source string, err error) {
 	}
 }
 
-// companyReader reads the chats the person allowed for any project of the
-// company that has a folder here.
-func (e *Engine) companyReader(account, slug string, live func() bool) *channels.Reader {
+// companyReader reads the chats the person allowed for those of projects that
+// have a folder here.
+func (e *Engine) companyReader(account, slug string, projects []string, live func() bool) *channels.Reader {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	b, err := e.bindingLocked(account, slug)
@@ -88,7 +92,7 @@ func (e *Engine) companyReader(account, slug string, live func() bool) *channels
 	person, mapped := server.Identity.ID, maps.Clone(prefs.Projects)
 	return &channels.Reader{Client: channels.Client{Layout: e.opt.Layout, Account: account}, Live: live,
 		Allowed: func(p channels.Project) bool {
-			return p.Server == site && p.Person == person && p.Company == slug && mapped[p.Key] != ""
+			return p.Server == site && p.Person == person && p.Company == slug && mapped[p.Key] != "" && slices.Contains(projects, p.Key)
 		}}
 }
 
@@ -102,7 +106,7 @@ func (e *Engine) HiveChannels(team TeamSession) *mcp.ChannelSession {
 	if r == nil {
 		return nil
 	}
-	reader := e.companyReader(r.Account, r.Company, func() bool {
+	reader := e.companyReader(r.Account, r.Company, r.Projects, func() bool {
 		now := e.teamRunCopy(team.Command)
 		return now != nil && now.Session == team.Session && !e.teamElsewhere(now) && e.activeAccount() == now.Account
 	})
@@ -189,7 +193,8 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	ctx, cancel := context.WithTimeout(lease.ctx, hiveEvery)
 	defer cancel()
 	teams, err := e.hub.Teams(ctx, lease.Company, lease.bearer)
-	if err != nil || !slices.ContainsFunc(teams, func(t remote.Team) bool { return t.Kind == "hive" && t.Enabled && t.Device == lease.dev.DeviceID }) {
+	here := slices.IndexFunc(teams, func(t remote.Team) bool { return t.Kind == "hive" && t.Enabled && t.Device == lease.dev.DeviceID })
+	if err != nil || here < 0 {
 		return // off, or on another computer
 	}
 	dir := filepath.Join(e.opt.Layout.State, "hive")
@@ -203,8 +208,8 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	if json.Unmarshal(raw, &seen) != nil || seen.Chats == nil || seen.Repos == nil { // none yet, or broken: a first look, which posts nothing
 		seen = hiveSeen{Chats: map[string]*chatSeen{}, Repos: map[string]*repoSeen{}}
 	}
-	found := e.lookAtChats(ctx, account, slug, &seen)
-	found = append(found, e.lookAtGitHub(ctx, slug, &seen)...)
+	found := e.lookAtChats(ctx, account, slug, teams[here].Projects, &seen)
+	found = append(found, e.lookAtGitHub(ctx, slug, teams[here].Projects, &seen)...)
 	projects := map[string][]sighting{}
 	for _, s := range found {
 		projects[s.Project] = append(projects[s.Project], s)
@@ -254,8 +259,8 @@ func (e *Engine) postSignals(ctx context.Context, lease *HubProxy, some []sighti
 }
 
 // lookAtChats makes one signal of what is new in a chat.
-func (e *Engine) lookAtChats(ctx context.Context, account, slug string, seen *hiveSeen) (found []sighting) {
-	reader := e.companyReader(account, slug, func() bool { return ctx.Err() == nil })
+func (e *Engine) lookAtChats(ctx context.Context, account, slug string, projects []string, seen *hiveSeen) (found []sighting) {
+	reader := e.companyReader(account, slug, projects, func() bool { return ctx.Err() == nil })
 	if reader == nil {
 		return nil
 	}
@@ -299,14 +304,14 @@ func (e *Engine) lookAtChats(ctx context.Context, account, slug string, seen *hi
 }
 
 // lookAtGitHub looks at the repositories of the projects that have a folder here.
-func (e *Engine) lookAtGitHub(ctx context.Context, slug string, seen *hiveSeen) (found []sighting) {
+func (e *Engine) lookAtGitHub(ctx context.Context, slug string, mine []string, seen *hiveSeen) (found []sighting) {
 	projects, err := e.projects(ctx, slug, true)
 	e.hiveTrouble("projects", err)
 	looked := map[string]bool{}
 	for _, p := range projects {
 		for _, key := range p.RepoKeys {
 			repo, ok := strings.CutPrefix(key, "github.com/")
-			if !ok || p.Folder == "" || looked[repo] || githubCloneName("https://"+key) == "" {
+			if !ok || p.Folder == "" || !slices.Contains(mine, p.ID) || looked[repo] || githubCloneName("https://"+key) == "" {
 				continue
 			}
 			looked[repo] = true

@@ -74,6 +74,8 @@ type teamRunArgs struct {
 	Access  string  `json:"access,omitempty"`
 	Seq     int     `json:"seq,omitempty"`
 	Hive    bool    `json:"hive,omitempty"`
+	// What the hive may look at: only the server knows which projects are private.
+	Projects []string `json:"projects,omitempty"`
 }
 
 var (

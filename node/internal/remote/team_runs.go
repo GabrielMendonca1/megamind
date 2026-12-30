@@ -116,6 +116,8 @@ type Team struct {
 	Kind    string `json:"kind,omitempty"`
 	Device  string `json:"device,omitempty"`
 	Enabled bool   `json:"enabled,omitempty"`
+	// Projects of the company that are nobody's private ones.
+	Projects []string `json:"projects,omitempty"`
 }
 
 func (h *Hub) Teams(ctx context.Context, c Company, bearer string) ([]Team, error) {

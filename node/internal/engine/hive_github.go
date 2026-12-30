@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,7 +57,7 @@ func (e *Engine) HiveGitHub(ctx context.Context, command, project string, number
 	}
 	for _, p := range projects {
 		for _, key := range p.RepoKeys {
-			if name, ok := strings.CutPrefix(key, "github.com/"); ok && p.ID == project && p.Folder != "" && githubCloneName("https://"+key) != "" {
+			if name, ok := strings.CutPrefix(key, "github.com/"); ok && p.ID == project && slices.Contains(r.Projects, project) && p.Folder != "" && githubCloneName("https://"+key) != "" {
 				repo = name
 			}
 		}

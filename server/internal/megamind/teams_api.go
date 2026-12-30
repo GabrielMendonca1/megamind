@@ -28,9 +28,10 @@ func registerTeams(app core.App, g *router.RouterGroup[*core.RequestEvent], root
 // teamView is a team as people see it.
 type teamView struct {
 	team
-	SpentUSD float64 `json:"spent_usd"`
-	State    string  `json:"state"` // off, working, waiting, limit or asleep
-	Task     string  `json:"task,omitempty"`
+	SpentUSD float64  `json:"spent_usd"`
+	State    string   `json:"state"` // off, working, waiting, limit or asleep
+	Task     string   `json:"task,omitempty"`
+	Projects []string `json:"projects,omitempty"` // of the hive: what it may look at
 }
 
 // teamViews are the teams viewer may know of: one of a private project is seen
@@ -45,6 +46,11 @@ func teamViews(app core.App, viewer string, now time.Time) ([]teamView, error) {
 		v := teamView{team: t, State: "asleep"}
 		if v.SpentUSD, err = teamSpent(app, &t, now); err != nil {
 			return nil, err
+		}
+		if t.Kind == hiveKind {
+			if v.Projects, err = hiveProjects(app); err != nil {
+				return nil, err
+			}
 		}
 		runs, err := teamLiveRuns(app, t.Name)
 		if err != nil {
