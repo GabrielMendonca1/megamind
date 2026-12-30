@@ -228,7 +228,7 @@ func workScreen(ctx context.Context, view *workview.View, out *os.File, get func
 	beat := time.NewTicker(250 * time.Millisecond)
 	defer beat.Stop()
 	load()
-	last, wide, beats := []string{}, 0, 0
+	resized, last, wide, beats := termResized(), []string{}, 0, 0
 	for changed := true; ; {
 		if w, h, ok := termSize(out); ok && (changed || w != wide || h != len(last)) { // a long diff costs time to draw
 			b, lines := "", strings.Split(view.Draw(w, h), "\r\n")
@@ -248,6 +248,8 @@ func workScreen(ctx context.Context, view *workview.View, out *os.File, get func
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-resized: // at once, and also when it is back at the size it had
+			wide = 0
 		case take := <-answers:
 			take()
 		case <-beat.C:
