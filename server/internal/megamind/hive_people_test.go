@@ -331,6 +331,11 @@ func TestHiveSessionsThatEndBadly(t *testing.T) {
 				}
 				c.says(run, 204, "ended_by", by, "status", "done", "text", "All good")
 			}
+			c.signals(204, issue(2, "Taxes", false)) // it goes on with the next
+			run, session := c.wakes()
+			require.Contains(t, run.args["prompt"], "Taxes")
+			c.uses(session, "hive_settle", map[string]any{"state": "dropped", "text": "Nothing"})
+			c.says(run, 204)
 			c.sql("UPDATE items SET data = json_remove(data, '$.next_at')")
 			c.sweep(time.Now())
 			c.idle()

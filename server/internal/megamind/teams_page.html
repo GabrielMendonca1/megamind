@@ -37,7 +37,7 @@
       <p>Why: {{.Why}}</p>
       {{if .Outside}}<p role="status"><strong>This began with something from outside the company.</strong> A stranger may have shaped it.</p>{{end}}
       {{if .Act}}<p>Branch: {{.Branch}}{{if eq .Act "rule"}}<br>{{if .Live}}Main goes live by itself: every landing waits for a person{{else}}Main does not go live by itself: the hive lands without asking{{end}}<br>{{if .Web}}Only the first line may use the web{{else}}It has no web{{end}}{{end}}</p>{{end}}
-      <strong>{{if .Act}}Checked with{{else}}Command{{end}}</strong>
+      <strong>{{if .Act}}The check{{else}}Command{{end}}</strong>
       <pre><code>{{or .Command "Nothing: the project has no check."}}</code></pre>
       {{if ne .Act "rule"}}<p>Commit: {{or .Commit "None"}}<br>{{if .Reviewed}}Checked by {{.Reviewed}}{{else}}No other model checked this version{{end}}</p>
       <strong>Files changed</strong>
@@ -80,10 +80,9 @@
     </form></details>
     {{else}}<p role="status">None of your computers that are connected now can run it.</p>{{end}}
     {{range .Hive.Rules}}
-    <form method="post"><input type="hidden" name="project" value="{{.Project}}">
-      <p><strong>{{.Project}}</strong> · {{.Branch}} · {{if .Live}}Live at once, so a person says yes to each landing{{else}}Lands without asking{{end}}</p>
-      <pre><code>{{.Command}}</code></pre>
-      <button name="action" value="rule_remove">Remove this check</button></form>
+    <p><strong>{{.Project}}</strong> · {{.Branch}} · {{if .Live}}Goes live by itself, so a person says yes to each landing{{else}}Lands without asking{{end}}. The check:</p>
+    <pre><code>{{.Command}}</code></pre>
+    <form method="post"><input type="hidden" name="project" value="{{.Project}}"><button name="action" value="rule_remove">Remove this check</button></form>
     {{end}}{{end}}
     {{end}}
 

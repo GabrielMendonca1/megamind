@@ -907,8 +907,10 @@ func teamRemember(tx core.App, r, task *core.Record, memory string, now time.Tim
 // teamEnd ends a task once, for whoever gave it.
 func teamEnd(tx core.App, task *core.Record, session, state, result string, now time.Time) error {
 	if state == stateFailed {
-		if waits, err := hiveWaits(tx, task, result, now); waits || err != nil {
+		if waits, err := hiveWaits(tx, task, result, now); err != nil {
 			return err
+		} else if waits {
+			return teamsStep(tx, now)
 		}
 	}
 	if len(result) > teamResultMax {
