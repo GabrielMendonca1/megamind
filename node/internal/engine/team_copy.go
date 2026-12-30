@@ -185,6 +185,19 @@ func (e *Engine) teamClone(ctx context.Context, r *teamRun) error {
 			return err
 		}
 	}
+	// Remember where this worker began, not the HEAD a resumed copy
+	// reports. Carry that fork point through later change workers.
+	if r.Worker && r.Kind == "work" && r.Access == "change" {
+		base := start
+		if r.Commit != "" {
+			if earlier := landBase(ctx, r.Folder, r.Commit); earlier != "" {
+				base = earlier
+			}
+		}
+		if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", "refs/megamind/base/"+r.branch(), base); err != nil {
+			return err
+		}
+	}
 	empty := filepath.Join(r.Dir, "no-template")
 	if err := os.Mkdir(empty, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
@@ -249,13 +262,7 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 	refs := []string{"refs/heads/" + r.branch()}
 	if r.Worker { // later workers begin at it, also after the person deleted the branch
 		refs = append(refs, "refs/megamind/"+r.branch())
-		// Keep the original fork point through successive change workers.
-		// A merge base after a force push is not proof of where work began.
-		if head != r.Base && gitCommitRule.MatchString(r.Base) {
-			base := landBase(ctx, r.Folder, r.Base)
-			if base == "" {
-				base = r.Base
-			}
+		if base := landBase(ctx, r.Folder, r.branch()); base != "" && base != head {
 			if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", "refs/megamind/base/"+head, base); err != nil {
 				return "", err
 			}

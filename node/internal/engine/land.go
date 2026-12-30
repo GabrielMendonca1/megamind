@@ -87,8 +87,8 @@ func (l landing) ancestor(ctx context.Context, from, to string) bool {
 
 // Replaying everything since a guessed merge base can bring back commits
 // removed by a force push. Use the worker's starting point, not a guess.
-func landBase(ctx context.Context, folder, commit string) string {
-	out, err := gitInProject(ctx, folder, "--no-replace-objects", "rev-parse", "--verify", "refs/megamind/base/"+commit)
+func landBase(ctx context.Context, folder, ref string) string {
+	out, err := gitInProject(ctx, folder, "--no-replace-objects", "show-ref", "--verify", "--hash", "refs/megamind/base/"+ref)
 	if err != nil {
 		return ""
 	}
@@ -124,7 +124,7 @@ func (l landing) replay(ctx context.Context, base, tip string, a TeamAct) (strin
 			_, err = git("-c", "user.name=Megamind", "-c", "user.email=hive@teams.invalid", "commit", "--no-gpg-sign", "-m", "Revert landing "+end)
 		}
 	} else if _, err = git("checkout", "--detach", end, "--"); err == nil {
-		_, err = git("rebase", "--no-autosquash", "--no-gpg-sign", "--no-rebase-merges", "--no-fork-point", "--onto", tip, start)
+		_, err = git("rebase", "--no-autosquash", "--no-gpg-sign", "--no-rebase-merges", "--no-fork-point", tip)
 	}
 	if err != nil {
 		if files, _ := git("diff", "--name-only", "--diff-filter=U", "--"); files != "" {
