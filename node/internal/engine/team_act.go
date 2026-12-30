@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,13 +34,25 @@ type TeamAct struct {
 	Branch  string `json:"branch"`
 	Command string `json:"command"`
 	Digest  string `json:"digest"`
+	Act     string `json:"act,omitempty"`
+	Web     bool   `json:"web,omitempty"`
+	Live    bool   `json:"live,omitempty"`
+	Rev     int    `json:"rev,omitempty"`
+	Before  string `json:"before,omitempty"`
+	Landed  string `json:"landed,omitempty"`
 }
 
 var actTaskID = regexp.MustCompile(`^[a-z0-9]{1,40}$`)
 
 func (a TeamAct) valid() bool {
-	if !hubItemID.MatchString(a.ID) || !teamNameRule.MatchString(a.Team) || strings.TrimSpace(a.Command) == "" ||
+	if !hubItemID.MatchString(a.ID) || !teamNameRule.MatchString(a.Team) ||
 		len(a.Command) > 8192 || strings.ContainsRune(a.Command, 0) || !utf8.ValidString(a.Command) {
+		return false
+	}
+	if a.Act != "" {
+		return a.validLanding()
+	}
+	if strings.TrimSpace(a.Command) == "" || a.Web || a.Live || a.Rev != 0 || a.Before != "" || a.Landed != "" {
 		return false
 	}
 	if a.Project == "" {
@@ -65,8 +78,11 @@ type teamActRecord struct {
 	Work    string `json:"work,omitempty"`
 	Exit    int    `json:"exit,omitempty"`
 	Output  string `json:"output,omitempty"`
-	folder  string
-	unsaved bool // retry a failed disk write before contacting the server
+	Branch  string `json:"branch,omitempty"`
+	Before  string `json:"before,omitempty"`
+	Landed  string `json:"landed,omitempty"`
+	Folder  string `json:"folder,omitempty"`
+	unsaved bool   // retry a failed disk write before contacting the server
 }
 
 func (e *Engine) teamActsDir() string {
@@ -75,7 +91,11 @@ func (e *Engine) teamActsDir() string {
 
 func (e *Engine) startTeamAct(account, slug, device string, a TeamAct) string {
 	// Same bytes as approvalDigest on the server, including the exact whitespace.
-	raw, _ := json.Marshal([]string{slug, a.Project, device, a.Commit, a.Command})
+	fields := []string{slug, a.Project, device, a.Commit, a.Command}
+	if a.Act != "" {
+		fields = append(fields, a.Act, a.Branch, strconv.FormatBool(a.Web), strconv.Itoa(a.Rev), a.Before, a.Landed, strconv.FormatBool(a.Live))
+	}
+	raw, _ := json.Marshal(fields)
 	sum := sha256.Sum256(raw)
 	if a.Digest != hex.EncodeToString(sum[:]) {
 		return "digest_mismatch"
@@ -92,9 +112,13 @@ func (e *Engine) startTeamAct(account, slug, device string, a TeamAct) string {
 		if code != "" {
 			return code
 		}
-		r.folder = folder
+		r.Folder = folder
 	}
 	e.mu.Lock()
+	if a.Act != "" && !slices.Contains(e.statusLocked(account, slug).features, "hive_v1") {
+		e.mu.Unlock()
+		return "unsupported"
+	}
 	b, err := e.bindingLocked(account, slug)
 	if err == nil && b.dev.DeviceID == device {
 		r.Origin = b.dev.Company.Origin()
@@ -194,6 +218,9 @@ func (e *Engine) postTeamAct(ctx context.Context, r teamActRecord, state string)
 		return ErrHubProxyAccountChanged
 	}
 	body := map[string]any{"state": state}
+	if state == "pushing" {
+		body["before"], body["landed"] = r.Before, r.Landed
+	}
 	if state == "done" || state == "failed" {
 		body["exit"], body["output"] = r.Exit, r.Output
 	}
@@ -214,7 +241,7 @@ func (e *Engine) beginTeamAct(ctx context.Context, r teamActRecord) error {
 		case status == http.StatusConflict && uncertain:
 			// The server may have accepted our own earlier claim.
 			return errors.New("unconfirmed start")
-		case status == http.StatusConflict || status == http.StatusNotFound || status == http.StatusForbidden:
+		case status == http.StatusConflict || status == http.StatusNotFound || status == http.StatusForbidden || status/100 == 2:
 			return err
 		case status == 0 || status/100 == 5:
 			uncertain = true
@@ -234,7 +261,21 @@ func (r *teamActRecord) neverRan(why string) {
 func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 	var refs map[string]actRef
 	if err := e.beginTeamAct(ctx, r); err == nil {
-		refs = e.executeTeamAct(ctx, &r, a)
+		if a.Act != "" {
+			e.land(ctx, &r, a)
+			if r.State == "closed" {
+				if e.saveTeamAct(teamActRecord{ID: r.ID, State: "closed"}) {
+					e.removeTeamActFolder(r)
+				}
+				return
+			}
+			if r.State == "pushing" { // lost the answer and cannot see the branch yet
+				e.teamActQueue().add(r)
+				return
+			}
+		} else {
+			refs = e.executeTeamAct(ctx, &r, a)
+		}
 	} else if remote.HTTPStatus(err) != 0 {
 		// The server refused the claim. There is no result to send.
 		if err := fsx.Remove(filepath.Join(e.teamActsDir(), r.ID+".json")); err != nil {
@@ -247,7 +288,7 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 	// A slow cleanup must not leave a known result looking unknown on disk.
 	r.unsaved = !e.saveTeamAct(r)
 	if r.State == "done" && refs != nil {
-		kept, err := syncTeamActRefs(ctx, r.folder, filepath.Join(e.teamActsDir(), r.Work), refs)
+		kept, err := syncTeamActRefs(ctx, r.Folder, filepath.Join(e.teamActsDir(), r.Work), refs)
 		if err != nil {
 			e.logf("mm: update project refs after approval %s: %v", r.ID, err)
 		}
@@ -258,7 +299,9 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 			r.unsaved = !e.saveTeamAct(r)
 		}
 	}
-	e.removeTeamActFolder(r)
+	if !r.unsaved {
+		e.removeTeamActFolder(r)
+	}
 	e.reportTeamAct(ctx, r)
 }
 
@@ -274,8 +317,8 @@ func (e *Engine) executeTeamAct(ctx context.Context, r *teamActRecord, a TeamAct
 		return nil
 	}
 	var refs map[string]actRef
-	if r.folder != "" {
-		refs, err = checkoutTeamAct(ctx, r.folder, dir, a)
+	if r.Folder != "" {
+		refs, err = checkoutTeamAct(ctx, r.Folder, dir, a)
 		if err != nil {
 			e.logf("mm: check out approval %s: %v", r.ID, err)
 			r.neverRan("mm could not check out a clean copy of the approved commit (this needs Git 2.41 or newer).")
@@ -581,22 +624,29 @@ func runTeamShell(ctx context.Context, dir, command string) (string, int, string
 			cmd.Env = append(cmd.Env, pair)
 		}
 	}
+	var out teamActOutput
+	state, exit := runActCommand(ctx, cmd, &out)
+	return state, exit, out.String()
+}
+
+func runActCommand(ctx context.Context, cmd *exec.Cmd, out *teamActOutput) (string, int) {
 	groupAgent(cmd)
 	cmd.Cancel = func() error { return stopAgentTree(ctx, cmd.Process, 0) }
 	cmd.WaitDelay = time.Second
-	var out teamActOutput
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
 	if err == nil {
-		return "done", 0, out.String()
+		return "done", 0
 	}
 	if cmd.ProcessState == nil {
-		return "failed", -1, "It never ran: " + err.Error()
+		fmt.Fprintf(out, "It never ran: %v", err)
+		return "failed", -1
 	}
 	if ctx.Err() != nil {
-		return "failed", -1, out.String() + "\nmm stopped the command: " + ctx.Err().Error()
+		fmt.Fprintf(out, "\nmm stopped the command: %v", ctx.Err())
+		return "failed", -1
 	}
-	return "failed", cmd.ProcessState.ExitCode(), out.String()
+	return "failed", cmd.ProcessState.ExitCode()
 }
 
 // Keep the beginning and end even when a command writes for half an hour. Both,
@@ -701,9 +751,14 @@ func (e *Engine) readTeamActs(startup bool) {
 
 func (e *Engine) recoverTeamAct(r teamActRecord) {
 	switch r.State {
+	case "pushing":
+		e.teamActQueue().add(r)
+		return
 	case "running", "accepted":
 		if r.State == "running" {
 			r.State = "unknown"
+		} else if r.Branch != "" {
+			r.landFailed("mm stopped before pushing.")
 		} else {
 			r.neverRan("mm stopped before starting the command.")
 		}
@@ -719,7 +774,7 @@ func (e *Engine) recoverTeamAct(r teamActRecord) {
 func (e *Engine) reportTeamAct(ctx context.Context, r teamActRecord) {
 	if !r.unsaved && ctx.Err() == nil {
 		err := e.postTeamAct(ctx, r, r.State)
-		if status := remote.HTTPStatus(err); err == nil || (status >= 400 && status < 500) {
+		if status := remote.HTTPStatus(err); err == nil || (status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout) {
 			// Once answered, retry only the removal of private output.
 			r = teamActRecord{ID: r.ID, State: r.State, unsaved: true}
 			if e.saveTeamAct(r) {
@@ -749,10 +804,20 @@ func (e *Engine) sendTeamActs(ctx context.Context) {
 			e.readTeamActs(false)
 		}
 		for _, r := range due {
+			if r.State == "pushing" {
+				if !e.settleLanding(ctx, &r) {
+					q.add(r)
+					continue
+				}
+				r.unsaved = true
+			}
 			if r.unsaved {
 				r.unsaved = !e.saveTeamAct(r)
-				if !r.unsaved && r.Account == "" {
-					continue
+				if !r.unsaved {
+					if r.Account == "" {
+						continue
+					}
+					e.removeTeamActFolder(r)
 				}
 			}
 			e.reportTeamAct(ctx, r)
