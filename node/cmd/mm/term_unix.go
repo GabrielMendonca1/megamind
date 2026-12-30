@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -33,6 +34,13 @@ func termRaw() (func(), error) {
 		return nil, err
 	}
 	return func() { _, _ = stty(was) }, nil
+}
+
+// termResized says when the window changed its size, also back to what it was.
+func termResized() <-chan os.Signal {
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGWINCH)
+	return c
 }
 
 func stdinTerminal() bool {

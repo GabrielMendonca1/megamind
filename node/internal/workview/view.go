@@ -68,6 +68,15 @@ func (v *View) Task() string { return v.at.task }
 // Open starts at a task, or at the overview.
 func (v *View) Open(task string) { v.at.place = place{kind: pick(task == "", "", "task"), task: task} }
 
+// Ask starts at what waits for the person: at the request itself when it is the
+// only one, else at the overview, which has them first.
+func (v *View) Ask(all Overview) {
+	v.All, v.AllAt = &all, time.Now()
+	if len(all.Approvals) == 1 {
+		v.open(place{kind: "approval", approval: all.Approvals[0].ID})
+	}
+}
+
 // Action is what to do after a key. Load is for another place: load it, then draw.
 type Action int
 

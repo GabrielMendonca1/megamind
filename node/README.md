@@ -142,6 +142,7 @@ Read only, on this computer. Nothing can be read until you allow a chat or a lab
 project, and nothing that arrives starts, changes or approves anything.
 
 ```sh
+mm channels                                        # a menu: choose the chat, then the project. Or by hand:
 mm channels connect whatsapp                       # needs the program wacli; shows a QR code
 mm channels connect gmail --client FILE            # FILE: OAuth client of type Desktop app, with the Gmail API on
 mm channels allow whatsapp "Customers" --project site

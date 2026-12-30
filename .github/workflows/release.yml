@@ -12,7 +12,8 @@ permissions: {}
 
 jobs:
   release:
-    runs-on: macos-latest
+    # Only who may push a tag gets here, so a Mac of our own is as good.
+    runs-on: ${{ fromJSON(vars.MM_RUNNER_MACOS || '"macos-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: write

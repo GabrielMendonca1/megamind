@@ -23,7 +23,7 @@ import (
 	"megamind/node/internal/workview"
 )
 
-const approveUsage = `usage: mm approve [--company SLUG]             what waits for you
+const approveUsage = `usage: mm approve [--company SLUG]             what waits for you, to say yes or no there
        mm approve ID [--no] [--company SLUG]   say yes with your fingerprint, or no
        mm approve setup [--company SLUG]       let this Mac approve (once for each company)`
 
@@ -165,7 +165,24 @@ func runApprove(layout paths.Layout, args []string, out io.Writer) error {
 		return err
 	}
 	terminal, _ := out.(*os.File)
-	width, _, _ := termSize(terminal)
+	width, _, screen := termSize(terminal)
+	if screen && what == "" {
+		// Where nothing waits here, look in the other companies, unless one was named.
+		for next := 1; len(all.Approvals) == 0 && *company == "" && next < len(companies); next++ {
+			i := (at + next) % len(companies)
+			a.company = companies[i]
+			if other, err := a.overview(ctx); err == nil && len(other.Approvals) > 0 {
+				at, all = i, other
+			}
+		}
+		if a.company = companies[at]; len(all.Approvals) > 0 {
+			view, door := newWork(layout, c, companies, at)
+			view.Ask(all)
+			if shown, err := workShown(view, door, terminal); shown {
+				return err
+			}
+		}
+	}
 	for _, w := range all.Approvals {
 		if what != "" && w.ID != what {
 			continue
@@ -184,7 +201,9 @@ func runApprove(layout paths.Layout, args []string, out io.Writer) error {
 	if what != "" {
 		return errors.New("nothing with this id waits for you: it was decided, corrected or expired")
 	}
-	if len(all.Approvals) == 0 {
+	if len(all.Approvals) == 0 && screen && *company == "" {
+		fmt.Fprintln(out, "Nothing waits for you.")
+	} else if len(all.Approvals) == 0 {
 		fmt.Fprintf(out, "Nothing waits for you in %s.\n", a.company.Name)
 	}
 	return nil

@@ -46,3 +46,18 @@ func TestDecide(t *testing.T) {
 		t.Fatalf("printed:\n%s", s)
 	}
 }
+
+// mm approve starts where the person decides: at the only request, or at the list.
+func TestAskStartsAtWhatWaits(t *testing.T) {
+	a, b := Approval{ID: "a", Title: "Publish"}, Approval{ID: "b", Title: "Delete"}
+	v := &View{Companies: []string{"omni"}}
+	if v.Ask(Overview{Approvals: []Approval{a}}); v.Asked() == nil || v.Asked().ID != "a" || v.Task() != "" {
+		t.Error("not at the request")
+	}
+	if v = (&View{Companies: []string{"omni"}}); true {
+		v.Ask(Overview{Approvals: []Approval{a, b}})
+	}
+	if v.Asked() != nil || !strings.Contains(v.Draw(80, 20), "2 things wait for you") {
+		t.Error("not at the list")
+	}
+}

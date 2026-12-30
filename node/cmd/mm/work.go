@@ -25,23 +25,52 @@ import (
 	"megamind/node/internal/workview"
 )
 
+// workDoor is how mm work asks a company's server, and answers it for the person.
+type workDoor struct {
+	get    func(ctx context.Context, company, task string) (json.RawMessage, error)
+	decide func(ctx context.Context, company int, all workview.Overview, w workview.Approval, yes bool) error
+}
+
 // runWork shows who works on what. In a terminal it stays open and up to date;
 // elsewhere it prints once.
 func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	fs, task := flag.NewFlagSet("work", flag.ContinueOnError), ""
 	fs.SetOutput(io.Discard)
-	company, asJSON := fs.String("company", "", ""), fs.Bool("json", false, "")
+	company, asJSON, network := fs.String("company", "", ""), fs.Bool("json", false, ""), fs.Bool("network", false, "")
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		task, args = args[0], args[1:]
 	}
-	if fs.Parse(args) != nil || fs.NArg() > 0 {
-		return errors.New("usage: mm work [TASK] [--company SLUG] [--json]")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || *network && task != "" {
+		return errors.New("usage: mm work [TASK | --network] [--company SLUG] [--json]")
 	}
 	c, companies, at, err := workCompanies(layout, *company)
 	if err != nil {
 		return err
 	}
-	view := &workview.View{Company: at}
+	view, door := newWork(layout, c, companies, at)
+	if view.Open(task); *network {
+		view.Key("n")
+	}
+	terminal, _ := out.(*os.File)
+	if !*asJSON {
+		if shown, err := workShown(view, door, terminal); shown {
+			return err
+		}
+	}
+	raw, err := door.get(context.Background(), view.Companies[view.Company], task)
+	if err != nil {
+		return err
+	} else if *asJSON {
+		return writeJSON(out, raw)
+	} else if err := workTake(view, task, raw); err != nil {
+		return err
+	}
+	_, err = io.WriteString(out, view.Print(100))
+	return err
+}
+
+func newWork(layout paths.Layout, c *api.Client, companies []engine.CompanyView, at int) (*workview.View, workDoor) {
+	view := &workview.View{Company: at, Signer: keyCode((&approver{layout: layout}).key())}
 	for _, x := range companies {
 		view.Companies = append(view.Companies, x.Slug)
 	}
@@ -68,29 +97,25 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		return approveError(err)
 	}
-	view.Signer = keyCode((&approver{layout: layout}).key())
-	view.Open(task)
-	terminal, _ := out.(*os.File)
-	if _, _, screen := termSize(terminal); screen && !*asJSON {
-		ground := os.Getenv("COLORFGBG") // until the terminal says it itself
-		view.Look = workview.Look{Colors: os.Getenv("NO_COLOR") == "", Light: strings.HasSuffix(ground, ";15") || strings.HasSuffix(ground, ";7")}
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-		defer stop() // from here on, whatever ends it gives the terminal back
-		if restore, err := termRaw(); err == nil {
-			defer restore()
-			return workScreen(ctx, view, terminal, get, decide)
-		}
+	return view, workDoor{get, decide}
+}
+
+// workShown keeps the view on the screen until the person leaves, and says
+// false where there is no terminal that can.
+func workShown(view *workview.View, door workDoor, terminal *os.File) (bool, error) {
+	if _, _, screen := termSize(terminal); !screen {
+		return false, nil
 	}
-	raw, err := get(context.Background(), view.Companies[view.Company], task)
+	ground := os.Getenv("COLORFGBG") // until the terminal says it itself
+	view.Look = workview.Look{Colors: os.Getenv("NO_COLOR") == "", Light: strings.HasSuffix(ground, ";15") || strings.HasSuffix(ground, ";7")}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop() // from here on, whatever ends it gives the terminal back
+	restore, err := termRaw()
 	if err != nil {
-		return err
-	} else if *asJSON {
-		return writeJSON(out, raw)
-	} else if err := workTake(view, task, raw); err != nil {
-		return err
+		return false, nil
 	}
-	_, err = io.WriteString(out, view.Print(100))
-	return err
+	defer restore()
+	return true, workScreen(ctx, view, terminal, door.get, door.decide)
 }
 
 // workCompanies are the companies of this computer and the one meant: slug, or
@@ -203,7 +228,7 @@ func workScreen(ctx context.Context, view *workview.View, out *os.File, get func
 	beat := time.NewTicker(250 * time.Millisecond)
 	defer beat.Stop()
 	load()
-	last, wide, beats := []string{}, 0, 0
+	resized, last, wide, beats := termResized(), []string{}, 0, 0
 	for changed := true; ; {
 		if w, h, ok := termSize(out); ok && (changed || w != wide || h != len(last)) { // a long diff costs time to draw
 			b, lines := "", strings.Split(view.Draw(w, h), "\r\n")
@@ -223,6 +248,8 @@ func workScreen(ctx context.Context, view *workview.View, out *os.File, get func
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-resized: // at once, and also when it is back at the size it had
+			wide = 0
 		case take := <-answers:
 			take()
 		case <-beat.C:
