@@ -164,7 +164,11 @@ func (v *View) Key(key string) Action {
 		v.open(place{kind: "help", task: v.at.task})
 	case "tab":
 		if n := len(v.Companies); n > 1 {
-			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look, Signer: v.Signer, at: spot{place: place{kind: pick(v.at.kind == "hive" || len(v.back) > 0 && v.back[0].kind == "hive", "hive", pick(v.at.kind == "network", "network", ""))}}}
+			kind := pick(v.at.kind == "network", "network", "")
+			if v.at.kind == "hive" || len(v.back) > 0 && v.back[0].kind == "hive" {
+				kind = "hive"
+			}
+			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look, Signer: v.Signer, at: spot{place: place{kind: kind}}}
 			return Load
 		}
 	case "enter", "right", "l":
@@ -532,6 +536,8 @@ type Mark struct {
 }
 
 type Approval struct {
+	Act, Branch                                                             string
+	Web, Live, Outside                                                      bool
 	ID, Digest, Title, Why, Project, Computer, Command, Commit, Files, Diff string
 	Reviewed                                                                string `json:"reviewed_by"`
 	Cut                                                                     bool
@@ -539,6 +545,8 @@ type Approval struct {
 
 // Task is GET /person/work?task=.
 type Task struct {
+	NoBudget                                              bool   `json:"no_budget"`
+	GitHubBranch                                          string `json:"github_branch"`
 	Task, Title, Goal, Project, By, State, Result, Branch string
 	Version                                               int
 	Spent                                                 float64 `json:"spent_usd"`

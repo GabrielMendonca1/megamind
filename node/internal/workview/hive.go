@@ -111,7 +111,7 @@ func (v *View) hiveKeys(key string) (Action, bool) {
 		switch {
 		case key == "esc":
 			v.editing, v.Draft = false, ""
-		case key == "enter" && strings.TrimSpace(v.Draft) != "" && v.signal(v.Signal) != nil:
+		case key == "enter" && strings.TrimSpace(v.Draft) != "" && len(strings.TrimSpace(v.Draft)) <= 2000 && v.signal(v.Signal) != nil:
 			v.editing = false
 			return Correct, true
 		case key == "backspace":
@@ -159,10 +159,13 @@ func (v *View) hiveFooter(width int) line {
 		return line{strong(you, "Stop the hive and its work?  "), say(ink, "y yes   esc cancel")}
 	}
 	if v.editing {
+		if len(strings.TrimSpace(v.Draft)) > 2000 {
+			return line{say(bad, "Too long: keep it under 2,001 bytes.  esc cancel")}
+		}
 		if v.signal(v.Signal) == nil {
 			return line{say(bad, "Signal gone.  esc cancel")}
 		}
-		return line{strong(live, "Correction  "), say(ink, "enter send   esc cancel")}
+		return line{strong(live, "Correct "+cut(clean(v.signal(v.Signal).Project), max(8, width-36))+"  "), say(ink, "enter send   esc cancel")}
 	}
 	keys := line{}
 	add := func(key, label string) { keys = append(keys, say(ink, key), say(soft, " "+label+"  ")) }

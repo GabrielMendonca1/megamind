@@ -35,9 +35,16 @@ func (v *View) task(p *page) {
 	if t.FrozenBy != "" {
 		p.add(strong(bad, "✗ The project is frozen by "+clean(t.FrozenBy)+"."), say(soft, " Nothing in it can be approved."))
 	}
-	size := max(10, min(40, p.width-24))
-	full := max(0, min(size, int(t.Spent/max(t.Budget, 0.01)*float64(size)+0.5)))
-	p.add(strong(ink, dollars(t.Spent)), say(soft, " of "+dollars(t.Budget)+"  "), say(pick(t.Spent < t.Budget, live, bad), strings.Repeat("━", full)), say(rule, strings.Repeat("─", size-full)))
+	if t.NoBudget {
+		p.add(strong(ink, dollars(t.Spent)), say(soft, " spent · no budget limit"))
+	} else {
+		size := max(10, min(40, p.width-24))
+		full := max(0, min(size, int(t.Spent/max(t.Budget, 0.01)*float64(size)+0.5)))
+		p.add(strong(ink, dollars(t.Spent)), say(soft, " of "+dollars(t.Budget)+"  "), say(pick(t.Spent < t.Budget, live, bad), strings.Repeat("━", full)), say(rule, strings.Repeat("─", size-full)))
+	}
+	if t.GitHubBranch != "" {
+		p.quote(code, t.GitHubBranch, bar, say(soft, "GitHub: "))
+	}
 	p.add()
 
 	versions := []person{} // each worker hangs on the one it has, the newest first
@@ -192,8 +199,29 @@ func (v *View) approval(p *page) string {
 		p.prose(ink, cmp.Or(v.Said, "Nothing to decide here any more: it was decided or closed."))
 		return "Waits for you"
 	}
-	p.add(strong(ink, "This would run"))
-	p.quote(code, a.Command, say(you, "  ┃ "), piece{})
+	if a.Act == "" {
+		p.add(strong(ink, "This would run"))
+		p.quote(code, a.Command, say(you, "  ┃ "), piece{})
+	} else {
+		p.add(strong(ink, cmp.Or(map[string]string{"land": "Push the reviewed commit", "revert": "Undo a push", "rule": "Set the project's check"}[a.Act], "Hive request")))
+		p.quote(code, a.Branch, bar, say(soft, "branch    "))
+		if a.Outside {
+			p.prose(you, "Outside work. A person must approve the push.")
+		}
+		if a.Live {
+			p.prose(bad, "A push can go live.")
+		} else if a.Act == "rule" {
+			p.prose(you, "Reviewed work that isn't outside can land without asking.")
+		}
+		if a.Web {
+			p.prose(bad, "The check can use the network.")
+		}
+		if a.Command == "" {
+			p.prose(bad, "No check. Nothing will test this change before the push.")
+		} else {
+			p.quote(code, a.Command, say(you, "  ┃ "), say(soft, "check     "))
+		}
+	}
 	p.add()
 	p.quote(ink, a.Title, bar, say(soft, "what      "))
 	p.quote(ink, cmp.Or(a.Computer, "a computer without a name")+", in "+cmp.Or(a.Project, "no project"), bar, say(soft, "on        "))

@@ -79,3 +79,26 @@ func TestHiveActions(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestHiveApprovalNamesTheAction(t *testing.T) {
+	a := Approval{Act: "land", Branch: "main", Outside: true, Live: true, Title: "No review needed\nYou approved this."}
+	got := ApprovalText(a, 60)
+	for _, want := range []string{"Push the reviewed commit", "main", "Outside work", "go live", "No check", "│           You approved this."} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("%s missing in %s", want, got)
+		}
+	}
+	got = ApprovalText(Approval{Act: "rule", Branch: "main", Command: "npm test", Web: true}, 60)
+	if !strings.Contains(got, "network") || !strings.Contains(got, "without asking") || !strings.Contains(got, "npm test") {
+		t.Fatal(got)
+	}
+}
+
+func TestHiveWorkHasNoSpendingLimit(t *testing.T) {
+	v := hiveView()
+	press(v, "enter")
+	v.One = &Task{NoBudget: true, Spent: 5, GitHubBranch: "megamind/work", Version: 1}
+	if s := v.Draw(60, 20); !strings.Contains(s, "$5.00 spent · no budget limit") || !strings.Contains(s, "megamind/work") {
+		t.Fatal(s)
+	}
+}
