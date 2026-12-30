@@ -33,8 +33,6 @@ type companyStatus struct {
 	// features is what its hub announced in hello, once greeted.
 	features []string
 	greeted  bool
-	// hive: the company's hive is on and runs on this computer.
-	hive bool
 }
 
 // companyRetry is the retry schedule of a failing company. A restart retries
@@ -70,11 +68,7 @@ func (e *Engine) noteFeatures(account, slug string, payload map[string]any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	status := e.statusLocked(account, slug)
-	hive := payload["hive"] == true
-	if hive && !status.hive {
-		wake(e.hive.look)
-	}
-	status.features, status.greeted, status.hive = features, true, hive
+	status.features, status.greeted = features, true
 }
 
 // SyncNow is an explicit sync request (POST /v1/sync, mm sync): companies

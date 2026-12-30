@@ -30,7 +30,7 @@ import (
 const hiveEvery = 5 * time.Minute
 
 type hiveState struct {
-	look, clone chan struct{} // something changed: do not wait for the next round
+	clone chan struct{} // do not wait for the next round
 
 	mu   sync.Mutex
 	said map[string]string // the last trouble of each source, so that the log has it once
@@ -40,7 +40,7 @@ type hiveState struct {
 }
 
 func newHiveState() hiveState {
-	return hiveState{look: make(chan struct{}, 1), clone: make(chan struct{}, 1), said: map[string]string{},
+	return hiveState{clone: make(chan struct{}, 1), said: map[string]string{},
 		next: map[[2]string]time.Time{}, trouble: map[[2]string]string{}}
 }
 
@@ -93,10 +93,10 @@ func (e *Engine) companyReader(account, slug string, live func() bool) *channels
 		}}
 }
 
-// HiveChannels is read_channels of a work run of the hive, and of no other
-// session with a team's token.
+// HiveChannels is read_channels of a run of the hive, and of no other session
+// with a team's token.
 func (e *Engine) HiveChannels(team TeamSession) *mcp.ChannelSession {
-	if !team.Hive || team.Kind != "work" {
+	if !team.Hive {
 		return nil
 	}
 	r := e.teamRunCopy(team.Command)
@@ -177,9 +177,9 @@ type sighting struct {
 // lookAround finds what is new and says it to the server whose hive runs here.
 func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	e.mu.Lock()
-	here := e.statusLocked(account, slug).hive
+	knows := slices.Contains(e.statusLocked(account, slug).features, HiveFeature)
 	e.mu.Unlock()
-	if !here {
+	if !knows {
 		return
 	}
 	lease, err := e.OpenHubProxy(ctx, account, slug)
@@ -189,6 +189,10 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	defer lease.Close()
 	ctx, cancel := context.WithTimeout(lease.ctx, hiveEvery)
 	defer cancel()
+	teams, err := e.hub.Teams(ctx, lease.Company, lease.bearer)
+	if err != nil || !slices.ContainsFunc(teams, func(t remote.Team) bool { return t.Kind == "hive" && t.Enabled && t.Device == lease.dev.DeviceID }) {
+		return // off, or on another computer
+	}
 	dir := filepath.Join(e.opt.Layout.State, "hive")
 	file := filepath.Join(dir, slug+"-"+teamDirKey(account, lease.Company.Origin(), lease.dev.User)+".json")
 	seen := hiveSeen{Chats: map[string]*chatSeen{}, Repos: map[string]*repoSeen{}}
@@ -214,7 +218,7 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 			}
 			err := e.hub.Signals(ctx, lease.Company, lease.bearer, signals)
 			e.hiveTrouble("signals of "+project, err)
-			if status := remote.HTTPStatus(err); err == nil || status == http.StatusBadRequest || status == http.StatusUnprocessableEntity {
+			if status := remote.HTTPStatus(err); err == nil || status == http.StatusBadRequest || status == http.StatusNotFound {
 				for _, s := range some {
 					s.done()
 				}

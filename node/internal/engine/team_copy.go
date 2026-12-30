@@ -257,6 +257,17 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 	refs := []string{"refs/heads/" + r.branch()}
 	if r.Worker { // later workers begin at it, also after the person deleted the branch
 		refs = append(refs, "refs/megamind/"+r.branch())
+		// Keep the original fork point through successive change workers.
+		// A merge base after a force push is not proof of where work began.
+		if head != r.Base && gitCommitRule.MatchString(r.Base) {
+			base := landBase(ctx, r.Folder, r.Base)
+			if base == "" {
+				base = r.Base
+			}
+			if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", "refs/megamind/base/"+head, base); err != nil {
+				return "", err
+			}
+		}
 	}
 	for _, ref := range refs {
 		if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", ref, head); err != nil {
@@ -264,23 +275,6 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 		}
 	}
 	return head, nil
-}
-
-// pushReviewed puts the commit that was just accepted where the person can
-// fetch it, because their computer does not have it. Never by force: the branch
-// is of this work alone, and a later commit of it goes on from an earlier one.
-func (e *Engine) pushReviewed(ctx context.Context, r *teamRun) string {
-	if _, err := gitInProject(ctx, r.Folder, "merge-base", "--is-ancestor", r.Commit, "refs/remotes/origin/HEAD"); err == nil {
-		return "" // it changes nothing
-	}
-	branch := "megamind/" + r.Push
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "push", "--quiet", "--no-verify", "origin", r.Commit+":refs/heads/"+branch); err != nil {
-		e.logf("mm: push of %s: %v", branch, err)
-		return "Megamind could not push this version to the branch " + branch + ": it is only on the computer that did the work.\n\n"
-	}
-	return "This version is on the branch " + branch + " of the project's server.\n\n"
 }
 
 const teamDiffMax = 200 << 10
@@ -477,7 +471,7 @@ func (e *Engine) forgetOldTeamFiles(team string) {
 var teamShellExtension []byte
 
 func (r *teamRun) teamSystemPrompt() string {
-	if r.Hive && r.Kind == "work" {
+	if r.Hive {
 		return `You are the hive of a company: the one Agent that sees what is open there, day and night, decides, and gives the work to workers. Megamind opens and closes your sessions. Nobody watches while you work, and people have the last word: what a person says wins over you at once.
 You have no project folder of your own. This folder is empty and goes away with the session. To read, change or check a project, start workers in it. Only ~/memory.md goes on.
 Your tools are bash and codemode. In codemode, tools.mcp__megamind__<name>(args) are Megamind's: read_board, send_message, reply_request, start_workers, read_workers, correct_workers, end_workers, read_channels, hive_look, hive_steer, hive_land, hive_check, hive_settle.

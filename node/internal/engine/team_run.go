@@ -74,9 +74,6 @@ type teamRunArgs struct {
 	Access  string  `json:"access,omitempty"`
 	Seq     int     `json:"seq,omitempty"`
 	Hive    bool    `json:"hive,omitempty"`
-	// Push is the work of a person on the hive's computer: they get its reviewed
-	// commit from the project's server (pushReviewed).
-	Push string `json:"push,omitempty"`
 }
 
 var (
@@ -94,7 +91,7 @@ func (a teamRunArgs) valid() bool {
 	} else if a.Access != "" {
 		return false
 	}
-	if a.Hive && (a.Worker || a.Project != "") || a.Push != "" && (!a.Worker || a.Kind != "review" || !actTaskID.MatchString(a.Push)) {
+	if a.Hive && (a.Worker || a.Project != "" || a.Kind != "work") {
 		return false
 	}
 	return a.Seq >= 0 && (a.Kind == "work" || a.Kind == "review") && teamNameRule.MatchString(a.Team) && hubItemID.MatchString(a.Task) && teamModelRule.MatchString(a.Model) &&

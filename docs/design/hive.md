@@ -205,54 +205,65 @@ The last is a person's correction: it goes to the work, or wakes the hive.
 
 ## Words between server and mm
 
-### The session and its senses
+Landing (`hive_v1` only), open command args:
 
-The answer to the `hello` of a computer has `"hive": true` when the hive is on and this
-is its computer. Without it mm posts no signals.
-
-`team_run` of the hive has `"hive": true`, for a work and for a review. mm ignores `web`
-there: a session that may read chats has no internet, only its workers can have it. It gets
-a new empty folder and home each time; only `memory.md` goes on.
-
-`POST /teams/runs/{id}` of the hive has `"private": true`, with `state` `working` or
-`ended`, from the first chat or email on. mm shows nothing of it before the server
-answered 2xx. No `memory` comes with it, and `text` is empty unless `ended_by` is `reported`.
-
-`POST /hive/signals`: one post has the signals of one project. mm posts them again after
-any error but a 400 or 422. `ref` is the number of the issue, the commit of the check, or for a
-chat the `chat` that `read_channels` takes (`chat_…`, with `channel` the kind); its `key`
-is the `ref_…` of its newest message.
-
-What mm sends as `arguments` of `tools/call`, besides those of teams (`?` is optional):
-
-```text
-start_workers    as of a person's Agent, without company and budget_usd
-read_workers     {"task"?}
-correct_workers  {"task", "text"}: no freeze, neither on nor off
-end_workers      {"task", "status", "result"?, "decisions"?}
-hive_look        {"project"?}
-hive_steer       {"session", "text"}
-hive_land        {"task", "why", "undo"?: true}
-hive_check       {"project", "command", "why", "web"?: false, "live"?: true}
-hive_settle      {"signal", "text", "state": "closed"|"dropped"|"waiting"} or {"signal", "text", "same_as"}
+```json
+{"team_act":{"id":"…","team":"hive","act":"land","project":"shop","commit":"…","branch":"main","command":"go test ./...","web":false,"rev":3,"before":"","landed":"","digest":"…"}}
 ```
 
-`task` is the work with workers, `signal` and `same_as` are keys. `read_channels` never
-reaches the server.
+For `"act":"revert"`, `commit` stays the reviewed commit; `before` and `landed`
+are the original push's full ids. Empty `command` means no check. Digest: lowercase
+hex SHA-256 of Go `json.Marshal([]any{"hive_v1", slug, project, device, act, commit, branch, command, web, rev, before, landed})` (bool, integer, otherwise strings).
 
-A message of the hive to a session: `author_kind` `"hive"`, `author_label` `"Omni hive"`
-(the name of the company and "hive"), `hive_began` the `kind` of the signal, no
-`author_name` and no `from_self`. An older mm shows it as an agent.
+`POST /teams/acts/{id}` (204 to proceed; a retry asks `pushing` again with new ids):
 
-`team_run` of a worker's **review** has `"push": "<id of the work>"` when the work is a
-person's on the computer of the hive. When the review accepts, mm pushes its commit to
-`megamind/<id>` at `origin`, never by force, and adds to the `text` whether that worked.
+```json
+{"state":"started"}
+{"state":"pushing","before":"…","landed":"…"}
+{"state":"done","before":"…","landed":"…","exit":0,"output":"…"}
+{"state":"failed","exit":-1,"output":"…"}
+```
 
-### The local API
+With `"web":true`, use two shell commands separated by the first newline:
+`"command":"npm ci --ignore-scripts\nnpm test"`. Only the first gets the network.
+It can send out the project's files and reach private, localhost and metadata services.
+The second sees what the first left in the disposable copy. Neither gets the person's
+Git settings or logins, or can change the commit pushed.
+
+**Landing wire agreement (replaces the first example above):** mm follows the server's
+`fd139c26` for `land` and `revert`:
+
+```json
+{"team_act":{"id":"…","team":"hive","project":"shop","act":"land","commit":"…","branch":"main","command":"npm test","web":false,"live":false,"rev":3,"before":"","landed":"","digest":"…"}}
+```
+
+For `revert`, `commit` is `landed`. Digest input is Go JSON of **strings**
+`[company, project, device, commit, command, act, branch, web, rev, before, landed, live]`.
+After `pushing`, a retry first sends `{"state":"checking"}`. Success is
+`{"state":"done","exit":0,"output":"…"}`. Only `pushing` carries the two ids.
+
+### The session, its senses and this computer (mm)
+
+mm follows the words of the server (`fd139c26`). What they leave open:
+
+- mm keeps the web closed for a run with `hive`, whatever `web` says: a session that reads chats
+  must not reach the internet, only its workers can. Its folder and its home are new each time;
+  only `memory.md` goes on. `hive` with `project`, `worker` or `run` other than `work` is refused.
+- `private` comes from the first chat or email on, also with only the names of chats, and mm shows
+  the session nothing before the server answered 2xx. Then no `memory` comes, and `text` is empty
+  unless `ended_by` is `reported`.
+- `POST /hive/signals`: one post has the signals of one project. After 400 or 404 mm does not post
+  them again, after any other error it does, with the same keys.
+- Arguments mm requires of the session: `hive_land` `work`, `why`; `hive_settle` `text`, and one of
+  `state` and `same_as`; `correct_workers` `task`, `text`; `start_workers` has no `budget_usd`.
+- mm adds `branch` to `hive_land` and `hive_check` when the remote says it, and posts `changes` right
+  after an answer with `state` `open` that is no revert. For that it reads the project with `read_workers`.
+
+The local API:
 
 ```text
-GET  /v1/companies/{slug}/hive            GET  /person/hive: the object `hive` of /person/work
 POST /v1/companies/{slug}/hive            POST /person/hive, same body; 200 with JSON, or 204
+GET  /v1/companies/{slug}/hive            GET /person/hive, if the server has it; else use /work
 GET  /v1/companies/{slug}/hive/projects   {"on":true,"folder":"/home/x/Omni","projects":[{"id":"shop","folder":"/home/x/Omni/shop"},{"id":"blog","error":"…"}]}
 PUT  /v1/companies/{slug}/hive/projects   {"on":true}; answers as GET, at once: cloning goes on after it
 ```

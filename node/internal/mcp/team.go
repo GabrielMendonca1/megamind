@@ -95,7 +95,7 @@ var hiveTools = func() []object {
 
 func (t *Team) offered() []object {
 	tools := teamTools
-	if t.Hive && !t.Review {
+	if t.Hive {
 		return hiveTools
 	}
 	if t.Worker {

@@ -1080,7 +1080,7 @@ func (e *Engine) Run(ctx context.Context) {
 	defer loops.Wait()
 	loops.Go(func() { e.runSessionSweep(ctx) })
 	loops.Go(func() { e.runPersonal(ctx) })
-	loops.Go(func() { e.everyHiveCompany(ctx, e.hive.look, e.lookAround) })
+	loops.Go(func() { e.everyHiveCompany(ctx, nil, e.lookAround) })
 	loops.Go(func() { e.everyHiveCompany(ctx, e.hive.clone, e.keepProjects) })
 	defer e.bg.Wait()
 	defer e.stopOutboxTimers()

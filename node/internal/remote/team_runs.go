@@ -112,6 +112,10 @@ type Team struct {
 	Project  string  `json:"project"`
 	LimitUSD float64 `json:"limit_usd"`
 	SpentUSD float64 `json:"spent_usd"`
+	// Of the hive: where it runs.
+	Kind    string `json:"kind,omitempty"`
+	Device  string `json:"device,omitempty"`
+	Enabled bool   `json:"enabled,omitempty"`
 }
 
 func (h *Hub) Teams(ctx context.Context, c Company, bearer string) ([]Team, error) {
