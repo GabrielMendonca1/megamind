@@ -176,9 +176,9 @@ func TestLookPostsAroundABadTitle(t *testing.T) {
 	c := newHiveCase(t)
 	c.look()
 	c.s.bad = "secret"
-	c.gitHub("shop", `[{"number":2,"title":"secret","authorAssociation":"NONE"},{"number":1,"title":"Pay\u202e \u200dwrong","authorAssociation":"NONE"}]`, `[]`)
+	c.gitHub("shop", `[{"number":2,"title":"secret","authorAssociation":"NONE"},{"number":1,"title":"⚠️ Pay\u202e \u200dwrong\u2028\u0007","authorAssociation":"NONE"}]`, `[]`)
 	c.e.lookAround(t.Context(), accA, "lumen")
-	if got := c.s.signals; len(got) != 1 || got[0].Title != "Pay wrong" {
+	if got := c.s.signals; len(got) != 1 || got[0].Title != "⚠ Pay wrong" {
 		t.Fatalf("%+v", got)
 	}
 	c.s.signals, c.s.bad = nil, ""
