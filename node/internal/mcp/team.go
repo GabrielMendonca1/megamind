@@ -27,7 +27,9 @@ type TeamActs interface {
 	Approve(r *http.Request, title, why, command string) (out map[string]any, code, message string)
 	// RemoteBranch is the default branch of a project at its remote, if known.
 	RemoteBranch(r *http.Request, project string) string
-	ShowLanding(r *http.Request, project, id, commit string)
+	// ShowLanding gives a person the changes of a landing that waits for them. A
+	// revert has before.
+	ShowLanding(r *http.Request, project, id, commit, before string)
 }
 
 func text(description string) object { return object{"type": "string", "description": description} }
@@ -91,7 +93,7 @@ var hiveTools = func() []object {
 			"command": text("the exact shell command, run in a fresh copy. With web, two of them on two lines: the first gets what is needed from the internet, the second checks without it"),
 			"web":     object{"type": "boolean", "description": "The first line may reach the internet; default false"},
 			"live":    object{"type": "boolean", "description": "Main goes live by itself, so a person decides each landing; default true"}}),
-		teamTool("hive_settle", "Say what became of a signal: closed with the proof that the problem is gone, dropped with the reason, waiting with one question for a person. Or same_as, the open signal it repeats.", []any{"text"}, object{
+		teamTool("hive_settle", "Say what became of a signal: closed with the proof that the problem is gone, dropped with the reason, waiting with one question for a person. Or only same_as, the open signal it repeats.", []any{}, object{
 			"signal": text("key of the signal; default all of your task"), "text": text("the proof, the reason or the question, in plain words, without names, numbers or quotes of people"),
 			"state":   object{"type": "string", "enum": []any{"closed", "dropped", "waiting"}},
 			"same_as": text("key of the other signal, instead of state")}),
@@ -226,9 +228,9 @@ func (t *Team) call(r *http.Request, p CallParams) Reply {
 			p.Arguments["branch"] = raw(branch)
 		}
 		reply := forward(p.Arguments)
-		var landing struct{ ID, State, Act, Commit string }
-		if p.Name == "hive_land" && json.Unmarshal([]byte(replyText(reply)), &landing) == nil && landing.State == "open" && landing.Act == "land" {
-			t.Act.ShowLanding(r, project, landing.ID, landing.Commit)
+		var landing struct{ ID, State, Commit, Before string }
+		if p.Name == "hive_land" && json.Unmarshal([]byte(replyText(reply)), &landing) == nil && landing.State == "open" {
+			t.Act.ShowLanding(r, project, landing.ID, landing.Commit, landing.Before)
 		}
 		return reply
 	case "read_workers", "correct_workers", "end_workers", "hive_look", "hive_steer":

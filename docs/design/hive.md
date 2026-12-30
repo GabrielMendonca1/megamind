@@ -252,12 +252,11 @@ mm follows the words of the server (`fd139c26`). What they leave open:
 - `private` comes from the first chat or email on, also with only the names of chats, and mm shows
   the session nothing before the server answered 2xx. Then no `memory` comes, and `text` is empty
   unless `ended_by` is `reported`.
-- `POST /hive/signals`: one post has the signals of one project. After 400 or 404 mm does not post
-  them again, after any other error it does, with the same keys.
-- Arguments mm requires of the session: `hive_land` `work`, `why`; `hive_settle` `text`, and one of
-  `state` and `same_as`; `correct_workers` `task`, `text`; `start_workers` has no `budget_usd`.
+- `POST /hive/signals`: one post has the signals of one project. After 400 or 404 mm posts
+  them one by one and forgets the refused one; after any other error it posts them again, with the same keys.
+- Arguments mm requires of the session: `hive_land` `work`, `why`; `hive_settle` one of `state` and `same_as`; `correct_workers` `task`, `text`; `start_workers` has no `budget_usd`.
 - mm adds `branch` to `hive_land` and `hive_check` when the remote says it, and posts `changes` right
-  after an answer with `state` `open` that is no revert. For that it reads the project with `read_workers`.
+  after an answer with `state` `open`, for a revert the way back. For that it reads the project with `read_workers`.
 
 The local API:
 

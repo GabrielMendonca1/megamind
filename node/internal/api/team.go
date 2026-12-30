@@ -96,8 +96,8 @@ func (a teamActs) RemoteBranch(r *http.Request, project string) string {
 	return a.e.RemoteBranch(r.Context(), a.company, project)
 }
 
-func (a teamActs) ShowLanding(r *http.Request, project, id, commit string) {
-	if err := a.e.ShowLanding(r.Context(), a.command, project, id, commit); err != nil {
+func (a teamActs) ShowLanding(r *http.Request, project, id, commit, before string) {
+	if err := a.e.ShowLanding(r.Context(), a.command, project, id, commit, before); err != nil {
 		log.Printf("mm: hive: a person cannot see the changes of the landing %s: %v", id, err)
 	}
 }

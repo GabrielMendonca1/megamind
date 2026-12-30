@@ -165,9 +165,24 @@ func TestHiveChannelsAreOfTheHive(t *testing.T) {
 	team := c.openTeamSession("command2")
 	open := c.e.HiveChannels(team)
 	c.e.giveUpTeamRun(c.live("command2"))
+	allowChat(t, c.harness, c.site.URL, "lumen", "other") // not even that there is nothing
 	if _, err := open.Read(t.Context(), mcp.ChannelRequest{}); err == nil || c.e.HiveChannels(team) != nil {
 		t.Fatal("a run that is over reads chats")
 	}
+}
+
+// One title the server does not take: it holds back that signal and no other.
+func TestLookPostsAroundABadTitle(t *testing.T) {
+	c := newHiveCase(t)
+	c.look()
+	c.s.bad = "secret"
+	c.gitHub("shop", `[{"number":2,"title":"secret","authorAssociation":"NONE"},{"number":1,"title":"Pay\u202e \u200dwrong","authorAssociation":"NONE"}]`, `[]`)
+	c.e.lookAround(t.Context(), accA, "lumen")
+	if got := c.s.signals; len(got) != 1 || got[0].Title != "Pay wrong" {
+		t.Fatalf("%+v", got)
+	}
+	c.s.signals, c.s.bad = nil, ""
+	c.wants("refused for good")
 }
 
 // hiveServer answers what the hive's computer asks and leaves the rest to the fake.
@@ -176,6 +191,7 @@ type hiveServer struct {
 	teams   string
 	status  map[string]int // of a post, by project
 	signals []remote.Signal
+	bad     string // a title it refuses, with the whole list
 }
 
 func (s *hiveServer) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -190,6 +206,9 @@ func (s *hiveServer) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("bad post %s", raw)
 		}
 		status := s.status[in.Signals[0].Project]
+		if s.bad != "" && strings.Contains(string(raw), s.bad) {
+			status = 400
+		}
 		if status == 0 {
 			status = 204
 			s.signals = append(s.signals, in.Signals...)
@@ -278,7 +297,11 @@ func TestLookAtGitHub(t *testing.T) {
 		`[`+ghCommit("c", busy)+`,`+ghCommit("b", fail)+`,`+ghCommit("a", fail)+`]`)
 	c.gitHub("blog", `[{"number":1,"title":"Broken","authorAssociation":"CONTRIBUTOR"}]`, `[]`)
 	c.s.status["shop"] = 503
-	c.wants("one project at a time", "github:org/blog:issue:1")
+	c.e.lookAround(t.Context(), accA, "lumen")
+	if one := c.s.signals; len(one) != 1 || one[0].Key != "github:org/blog:issue:1" || !one[0].Outside {
+		t.Fatalf("one project at a time, and who once sent a change is a stranger: %+v", one)
+	}
+	c.s.signals = nil
 	delete(c.s.status, "shop")
 	c.e.lookAround(t.Context(), accA, "lumen")
 	said := map[string]remote.Signal{}
@@ -503,11 +526,15 @@ func TestShowLanding(t *testing.T) {
 	t.Cleanup(server.Close)
 	c.e.hub.HTTP = &http.Client{Transport: teamTransport{server.URL, http.DefaultTransport}}
 	c.begin("command1", hiveRun)
-	must(t, c.e.ShowLanding(t.Context(), "command1", "web", actID, commit))
+	must(t, c.e.ShowLanding(t.Context(), "command1", "web", actID, commit, ""))
 	if diff, _ := body["diff"].(string); body["state"] != "changes" || !strings.Contains(diff, "+first") || !strings.Contains(body["files"].(string), "b.txt") || body["cut"] != false {
 		t.Fatalf("%v", body)
 	}
-	if c.e.ShowLanding(t.Context(), "command1", "web", actID, strings.Repeat("a", 40)) == nil {
+	must(t, c.e.ShowLanding(t.Context(), "command1", "web", actID, commit, c.sh(c.repo, "git rev-parse HEAD~1")))
+	if diff, _ := body["diff"].(string); !strings.Contains(diff, "-first") {
+		t.Fatalf("not the way back: %v", body)
+	}
+	if c.e.ShowLanding(t.Context(), "command1", "web", actID, strings.Repeat("a", 40), "") == nil {
 		t.Error("showed a commit that is not here")
 	}
 }

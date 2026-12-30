@@ -66,8 +66,8 @@ func (c *teamCalls) RemoteBranch(_ *http.Request, project string) string {
 	return map[string]string{"shop": "trunk"}[project]
 }
 
-func (c *teamCalls) ShowLanding(_ *http.Request, project, id, commit string) {
-	*c = append(*c, "show "+project+" "+id+" "+commit)
+func (c *teamCalls) ShowLanding(_ *http.Request, project, id, commit, before string) {
+	*c = append(*c, strings.TrimSpace("show "+project+" "+id+" "+commit+" "+before))
 }
 
 func TestTeamCalls(t *testing.T) {
@@ -196,7 +196,10 @@ func hiveTeam(t *testing.T, calls *teamCalls) Team {
 		case "read_workers":
 			return toolResult(`{"project":"shop"}`), nil
 		case "hive_land":
-			return toolResult(`{"id":"act1","state":"open","act":"land","commit":"abc"}`), nil
+			if p.Arguments["undo"] != nil {
+				return toolResult(`{"id":"act1","state":"open","act":"revert","commit":"abc","before":"def","landed":"abc"}`), nil
+			}
+			return toolResult(`{"id":"act1","state":"open","act":"land","commit":"abc","before":""}`), nil
 		}
 		return toolResult("ok"), nil
 	}
@@ -259,6 +262,7 @@ func TestHiveCalls(t *testing.T) {
 		{"start_workers", object{"task": "t", "company": "red"}, nil},
 		{"correct_workers", object{"task": "t", "text": "round it"}, []string{`correct_workers {"task":"t","text":"round it"}`}},
 		{"correct_workers", object{"text": "go on", "freeze": false, "project": "shop"}, nil},
+		{"correct_workers", object{"task": "t", "text": "go on", "freeze": false}, nil},
 		{"end_workers", object{"task": "t", "status": "done", "decisions": []any{"a"}}, []string{`end_workers {"decisions":["a"],"status":"done","task":"t"}`}},
 		{"read_channels", object{"channel": "whatsapp", "chat": "chat_1"}, []string{"read chat_1"}},
 		{"read_channels", object{"query": "everywhere"}, nil},
@@ -266,11 +270,12 @@ func TestHiveCalls(t *testing.T) {
 		{"hive_steer", object{"session": mine, "text": "main moved"}, []string{`hive_steer {"session":"` + mine + `","text":"main moved"}`}},
 		{"hive_steer", object{"session": mine, "text": strings.Repeat("a", 1001)}, nil},
 		{"hive_land", object{"work": "t", "why": "checked"}, []string{`read_workers {"task":"t"}`, `hive_land {"branch":"trunk","why":"checked","work":"t"}`, "show shop act1 abc"}},
+		{"hive_land", object{"work": "t", "why": "it broke", "undo": true}, []string{`read_workers {"task":"t"}`, `hive_land {"branch":"trunk","undo":true,"why":"it broke","work":"t"}`, "show shop act1 abc def"}},
 		{"hive_land", object{"work": "t", "why": "checked", "branch": "mine"}, nil},
 		{"hive_check", object{"project": "shop", "command": "make test", "why": "it runs all"}, []string{`hive_check {"branch":"trunk","command":"make test","project":"shop","why":"it runs all"}`}},
 		{"hive_check", object{"project": "far", "command": "make test", "why": "it runs all"}, []string{`hive_check {"command":"make test","project":"far","why":"it runs all"}`}},
 		{"hive_settle", object{"signal": "s", "state": "closed", "text": "checks pass"}, []string{`hive_settle {"signal":"s","state":"closed","text":"checks pass"}`}},
-		{"hive_settle", object{"signal": "s", "same_as": "r", "text": "the same"}, []string{`hive_settle {"same_as":"r","signal":"s","text":"the same"}`}},
+		{"hive_settle", object{"signal": "s", "same_as": "r"}, []string{`hive_settle {"same_as":"r","signal":"s"}`}},
 		{"hive_settle", object{"signal": "s", "state": "closed", "same_as": "r", "text": "both"}, nil},
 		{"hive_settle", object{"signal": "s", "text": "neither"}, nil},
 		{"request_approval", object{"title": "a", "why": "b", "command": "c"}, nil},

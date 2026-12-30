@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"megamind/node/internal/channels"
 	"megamind/node/internal/fsx"
@@ -212,23 +214,42 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	}
 	for project, all := range projects { // a project the server refuses holds no other back
 		for some := range slices.Chunk(all, 100) {
-			signals := make([]remote.Signal, len(some))
-			for i, s := range some {
-				signals[i] = s.Signal
-			}
-			err := e.hub.Signals(ctx, lease.Company, lease.bearer, signals)
-			e.hiveTrouble("signals of "+project, err)
-			if status := remote.HTTPStatus(err); err == nil || status == http.StatusBadRequest || status == http.StatusNotFound {
-				for _, s := range some {
-					s.done()
+			err := e.postSignals(ctx, lease, some)
+			if signalRefused(err) && len(some) > 1 {
+				// A stranger chose some of these words: what is wrong with one must
+				// not hide the others.
+				err = nil
+				for i := range some {
+					err = errors.Join(err, e.postSignals(ctx, lease, some[i:i+1]))
 				}
 			}
+			e.hiveTrouble("signals of "+project, err)
 		}
 	}
 	raw, _ = json.Marshal(seen)
 	if err := errors.Join(fsx.ProtectDir(dir), fsx.WriteFile(file, raw)); err != nil {
 		e.hiveTrouble("what it saw", err)
 	}
+}
+
+func signalRefused(err error) bool {
+	status := remote.HTTPStatus(err)
+	return status == http.StatusBadRequest || status == http.StatusNotFound
+}
+
+// postSignals remembers what the server took, and the one it will never take.
+func (e *Engine) postSignals(ctx context.Context, lease *HubProxy, some []sighting) error {
+	signals := make([]remote.Signal, len(some))
+	for i, s := range some {
+		signals[i] = s.Signal
+	}
+	err := e.hub.Signals(ctx, lease.Company, lease.bearer, signals)
+	if err == nil || signalRefused(err) && len(some) == 1 {
+		for _, s := range some {
+			s.done()
+		}
+	}
+	return err
 }
 
 // lookAtChats makes one signal of what is new in a chat.
@@ -362,15 +383,26 @@ func askGitHub(ctx context.Context, repo string) (*gitHubNow, error) {
 	return nil, fmt.Errorf("%w %s", err, oneLine(stderr.String(), 200))
 }
 
+// plainTitle is one line of at most 200 bytes. The server refuses what a person
+// could not see (hiddenRune there), and an emoji can have such a character.
+func plainTitle(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+		if !unicode.IsSpace(r) && (unicode.IsControl(r) || r == utf8.RuneError || unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)) {
+			return -1
+		}
+		return r
+	}, redact.Text(s))), " ")
+	return strings.ToValidUTF8(s[:min(len(s), 200)], "")
+}
+
 // news is what is open now and not in old.
 func (g *gitHubNow) news(repo, project string, old *repoSeen) (found []sighting) {
 	for _, i := range slices.Backward(g.Issues.Nodes) {
 		if i.Number <= old.Issue {
 			continue
 		}
-		title := strings.Join(strings.Fields(redact.Text(i.Title)), " ")
 		found = append(found, sighting{remote.Signal{Key: "github:" + repo + ":issue:" + strconv.Itoa(i.Number), Kind: "github_issue", Project: project,
-			Title: strings.ToValidUTF8(title[:min(len(title), 200)], ""), Ref: strconv.Itoa(i.Number),
+			Title: plainTitle(i.Title), Ref: strconv.Itoa(i.Number),
 			Outside: i.AuthorAssociation != "MEMBER" && i.AuthorAssociation != "OWNER"},
 			func() { old.Issue = max(old.Issue, i.Number) }})
 	}
@@ -390,7 +422,7 @@ func (g *gitHubNow) news(repo, project string, old *repoSeen) (found []sighting)
 		}
 		branch := g.DefaultBranchRef.Name
 		found = append(found, sighting{remote.Signal{Key: "github:" + repo + ":check:" + c.Oid, Kind: "github_check", Project: project,
-			Title: "Checks fail on " + clipChars(branch, 100) + " at " + c.Oid[:12], Ref: c.Oid},
+			Title: plainTitle("Checks fail at " + c.Oid[:12] + " on " + branch), Ref: c.Oid},
 			func() {
 				old.Failed = append(old.Failed, c.Oid)
 				old.Failed = old.Failed[max(0, len(old.Failed)-64):]

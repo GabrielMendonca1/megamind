@@ -34,21 +34,26 @@ func (e *Engine) RemoteBranch(ctx context.Context, company, project string) stri
 }
 
 // ShowLanding sends the changes of a landing that waits, so that a person sees
-// what they say yes to: exactly the commits that go on main.
-func (e *Engine) ShowLanding(ctx context.Context, command, project, id, commit string) error {
+// what they say yes to: exactly the commits that go on main, or with before
+// (of a revert) the way back from commit to it.
+func (e *Engine) ShowLanding(ctx context.Context, command, project, id, commit, before string) error {
 	r := e.teamRunCopy(command)
-	if r == nil || !hubItemID.MatchString(id) || !gitCommitRule.MatchString(commit) {
+	if r == nil || !hubItemID.MatchString(id) || !gitCommitRule.MatchString(commit) || before != "" && !gitCommitRule.MatchString(before) {
 		return errors.New("no such landing")
 	}
 	folder, code := e.projectFolder(r.Account, r.Company, project)
 	if code != "" {
 		return errors.New(code)
 	}
-	from := landBase(ctx, folder, commit)
-	if from == "" { // as a landing does (replay)
+	from, to := landBase(ctx, folder, commit), commit
+	switch {
+	case before != "":
+		e.fetchProject(ctx, folder) // what mm landed is at the remote first
+		from, to = commit, before
+	case from == "": // as a landing does (replay)
 		from = commit + "^"
 	}
-	files, diff, err := commitDiff(ctx, folder, from, commit)
+	files, diff, err := commitDiff(ctx, folder, from, to)
 	if err != nil {
 		return err
 	}
