@@ -131,9 +131,11 @@ func (c Client) project(key, company string) (Project, error) {
 
 const lockWait = 5 * time.Second
 
+func (c Client) lock() (string, *fsx.Lock, error) { return c.lockWithin(lockWait) }
+
 // Hold the lock until the last child exits. Neither a late sync nor a late
 // change of permissions can bring a disconnected channel back.
-func (c Client) lock() (dir string, lock *fsx.Lock, err error) {
+func (c Client) lockWithin(wait time.Duration) (dir string, lock *fsx.Lock, err error) {
 	account := c.Account
 	if account == "" {
 		account = "local"
@@ -147,7 +149,7 @@ func (c Client) lock() (dir string, lock *fsx.Lock, err error) {
 			return "", nil, err
 		}
 	}
-	for end := time.Now().Add(lockWait); ; time.Sleep(50 * time.Millisecond) { // the Agent may be reading
+	for end := time.Now().Add(wait); ; time.Sleep(50 * time.Millisecond) { // the Agent may be reading
 		if lock, err = fsx.TryLock(filepath.Join(dir, "lock")); !errors.Is(err, fsx.ErrLocked) || !time.Now().Before(end) {
 			break
 		}

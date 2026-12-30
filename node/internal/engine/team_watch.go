@@ -195,7 +195,7 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 	}
 	e.teamGone(ctx, r.Session)
 	cost, model := r.measure()
-	report := remote.TeamRunReport{State: "ended", EndedBy: r.Over, Text: r.Text, Cost: cost, Model: model}
+	report := remote.TeamRunReport{State: "ended", EndedBy: r.Over, Text: r.Text, Cost: cost, Model: model, Private: e.teamPrivate(r)}
 	if r.Worker {
 		report.Seen = &r.Read
 	}
@@ -207,8 +207,11 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 			report.Text = e.teamLog(r)
 		}
 	}
+	if report.Private && r.Over != endedReported {
+		report.Text = "" // its last words were for nobody, and may quote what it read
+	}
 	if r.Kind == "work" && !r.GivenUp {
-		if !r.Worker {
+		if !r.Worker && !report.Private { // a stranger must not write what the hive believes later
 			if memory, ok := e.readTeamMemory(r); ok {
 				report.Memory = &memory
 			}

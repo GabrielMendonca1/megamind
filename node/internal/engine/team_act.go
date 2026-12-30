@@ -49,6 +49,9 @@ func (a TeamAct) valid() bool {
 		len(a.Command) > 8192 || strings.ContainsRune(a.Command, 0) || !utf8.ValidString(a.Command) {
 		return false
 	}
+	if a.Act == "branch" {
+		return a.validBranch()
+	}
 	if a.Act != "" {
 		return a.validLanding()
 	}
@@ -261,7 +264,9 @@ func (r *teamActRecord) neverRan(why string) {
 func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 	var refs map[string]actRef
 	if err := e.beginTeamAct(ctx, r); err == nil {
-		if a.Act != "" {
+		if a.Act == "branch" {
+			e.pushWork(ctx, &r, a)
+		} else if a.Act != "" {
 			e.land(ctx, &r, a)
 			if r.State == "closed" {
 				if e.saveTeamAct(teamActRecord{ID: r.ID, State: "closed"}) {

@@ -22,7 +22,17 @@ import (
 type Reader struct {
 	Client  Client
 	Project Project
+	// Allowed replaces Project for the hive, which reads for every project of
+	// its company.
+	Allowed func(Project) bool
 	Live    func() bool
+}
+
+func (r Reader) may(p Project) bool {
+	if r.Allowed != nil {
+		return r.Allowed(p)
+	}
+	return p == r.Project
 }
 
 type Request struct {
@@ -37,6 +47,7 @@ type Source struct {
 
 type item struct {
 	Source
+	Project   string `json:"project,omitempty"` // for the hive only
 	Chat      string `json:"chat,omitempty"`
 	Name      string `json:"name,omitempty"`
 	From      string `json:"from,omitempty"`
@@ -70,7 +81,7 @@ func (r Reader) Read(ctx context.Context, q Request) (Page, error) {
 	if q.Limit < 1 || q.Limit > 20 || q.Offset < 0 || len(q.Query) > 1024 || q.Chat != "" && q.Channel == "" || !r.Live() {
 		return Page{}, errRead
 	}
-	root, lock, err := r.Client.lock()
+	root, lock, err := r.Client.lockWithin(lookLimit)
 	if err != nil {
 		return Page{}, errRead
 	}
@@ -94,7 +105,7 @@ func (r Reader) Read(ctx context.Context, q Request) (Page, error) {
 		changed := false
 		for i := range all {
 			g := &all[i]
-			if g.Project != r.Project {
+			if !r.may(g.Project) {
 				continue
 			}
 			if g.Key == "" { // allowed before references were introduced
@@ -117,7 +128,7 @@ func (r Reader) Read(ctx context.Context, q Request) (Page, error) {
 			if seen <= q.Offset {
 				continue
 			}
-			if len(out.Items) == q.Limit || !out.add(item{Source: Source{Channel: channel}, Chat: chat, Name: clean(g.Chat.Name, 256)}) {
+			if len(out.Items) == q.Limit || !out.add(r.listed(channel, chat, g)) {
 				out.Next = seen - 1
 				break
 			}
@@ -135,9 +146,21 @@ func (r Reader) Read(ctx context.Context, q Request) (Page, error) {
 	return out, nil
 }
 
+func (r Reader) listed(channel, chat string, g *grant) item {
+	out := item{Source: Source{Channel: channel}, Chat: chat, Name: clean(g.Chat.Name, 256)}
+	if r.Allowed != nil {
+		out.Project = g.Project.Key
+	}
+	return out
+}
+
 func (c Client) messages(ctx context.Context, dir, channel, id string, q Request) ([]mail, error) {
 	if channel == "whatsapp" {
-		return (whatsapp{dir}).messages(ctx, id, q.Query, q.Limit)
+		wa := whatsapp{dir}
+		if err := wa.sync(ctx); err != nil {
+			return nil, err
+		}
+		return wa.messages(ctx, id, q.Query, q.Limit)
 	}
 	g, err := c.openGmail(dir)
 	if err != nil || g.load() != nil {
@@ -208,7 +231,7 @@ func (r Reader) Issued(sources []Source) bool {
 			checked[source.Channel] = all
 		}
 		if !slices.ContainsFunc(all, func(g grant) bool {
-			return g.Project == r.Project && slices.Contains(g.Issued, source.Ref)
+			return r.may(g.Project) && slices.Contains(g.Issued, source.Ref)
 		}) {
 			return false
 		}

@@ -133,7 +133,7 @@ func (w whatsapp) status(ctx context.Context) error {
 var jid = regexp.MustCompile(`^[0-9]{1,32}(-[0-9]{1,32})?@(s\.whatsapp\.net|g\.us|lid|newsletter)$`)
 
 func (w whatsapp) chats(ctx context.Context) ([]chat, error) {
-	if err := w.run(ctx, nil, nil, "sync", "--once", "--idle-exit", "3s"); err != nil {
+	if err := w.sync(ctx); err != nil {
 		return nil, err
 	}
 	var list []struct{ JID, Name string }
@@ -149,6 +149,14 @@ func (w whatsapp) chats(ctx context.Context) ([]chat, error) {
 	return chats, nil
 }
 
+// sync brings every chat up to date: what follows only reads the local copy.
+func (w whatsapp) sync(ctx context.Context) error {
+	if err := w.status(ctx); err != nil {
+		return err
+	}
+	return w.run(ctx, nil, nil, "sync", "--once", "--idle-exit", "3s")
+}
+
 // wacli passes searches to SQLite FTS5. Send one literal phrase, not an
 // expression: punctuation is ordinary text and a doubled quote is a quote.
 func waPhrase(text string) string {
@@ -160,12 +168,6 @@ func waPhrase(text string) string {
 func (w whatsapp) messages(ctx context.Context, id, query string, limit int) ([]mail, error) {
 	if !jid.MatchString(id) {
 		return nil, errRead
-	}
-	if err := w.status(ctx); err != nil {
-		return nil, err
-	}
-	if err := w.run(ctx, nil, nil, "sync", "--once", "--idle-exit", "3s"); err != nil {
-		return nil, err
 	}
 	args := []string{"messages", "list", "--chat", id, "--limit", strconv.Itoa(limit)}
 	if query != "" {
@@ -179,8 +181,12 @@ func (w whatsapp) messages(ctx context.Context, id, query string, limit int) ([]
 		return nil, err
 	}
 	var out []mail
+	same := map[string]bool{id: true}
 	for _, m := range result.Messages {
-		if m.ChatJID != id || m.MsgID == "" || len(m.MsgID) > 256 {
+		if _, asked := same[m.ChatJID]; !asked {
+			same[m.ChatJID] = w.sameChat(ctx, id, m.ChatJID)
+		}
+		if !same[m.ChatJID] || m.MsgID == "" || len(m.MsgID) > 256 {
 			continue
 		}
 		text := m.Text
@@ -193,6 +199,21 @@ func (w whatsapp) messages(ctx context.Context, id, query string, limit int) ([]
 		}
 	}
 	return out, nil
+}
+
+// sameChat: a person has a phone's JID and a hidden one (@lid). Newer wacli
+// moves chats from the hidden one to the phone's, and answers for either with
+// rows of both. Only wacli knows who is who, so ask it: a row of any other
+// chat stays out.
+func (w whatsapp) sameChat(ctx context.Context, a, b string) bool {
+	if !strings.HasSuffix(a, "@lid") {
+		a, b = b, a
+	}
+	if !strings.HasSuffix(a, "@lid") || !strings.HasSuffix(b, "@s.whatsapp.net") || !jid.MatchString(a) {
+		return false
+	}
+	var shown struct{ JID string }
+	return w.run(ctx, nil, &shown, "chats", "show", "--jid", a) == nil && shown.JID == b
 }
 
 // run takes only fixed commands from this file. Neither the calling project
