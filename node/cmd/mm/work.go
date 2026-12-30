@@ -195,8 +195,8 @@ func workTrouble(err error, company string) error {
 
 func workScreen(ctx context.Context, view *workview.View, out *os.File, get func(context.Context, string, string) (json.RawMessage, error), decide func(context.Context, int, workview.Overview, workview.Approval, bool) error) error {
 	// A screen of its own, no cursor, no line that goes on in the next one, the wheel, and the color of the ground, please.
-	fmt.Fprint(out, "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J\x1b]11;?\a")
-	defer fmt.Fprint(out, "\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l")
+	fmt.Fprint(out, "\x1b[?1049h\x1b[?2004h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J\x1b]11;?\a")
+	defer fmt.Fprint(out, "\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?2004l\x1b[?1049l")
 	answers, keys, asking, cancel := make(chan func()), make(chan string), false, context.CancelFunc(func() {})
 	defer func() { cancel() }()
 	broken := func() { // a panic aside ends the program here, where the terminal is given back
@@ -295,7 +295,7 @@ var sequence = regexp.MustCompile(`^\x1b(?:\[M...|\[[0-?]*[ -/]*[@-~]|O.|\][^\a\
 // the last one may be cut: its rest comes with the next read.
 func readKeys(in io.Reader, keys chan<- string) {
 	defer close(keys)
-	r := keyReader{in: in}
+	r := keyReader{in: in, bracketed: true}
 	for {
 		k, ok := r.next()
 		if !ok {
@@ -307,10 +307,12 @@ func readKeys(in io.Reader, keys chan<- string) {
 
 // Read only when asked. Between questions a child login owns the terminal.
 type keyReader struct {
-	in      io.Reader
-	buf     [1024]byte
-	pending []byte
-	done    bool
+	in        io.Reader
+	buf       [1024]byte
+	pending   []byte
+	done      bool
+	bracketed bool
+	paste     strings.Builder
 }
 
 func (r *keyReader) next() (string, bool) {
@@ -340,6 +342,19 @@ func (r *keyReader) next() (string, bool) {
 				name = map[bool]string{true: "light", false: "dark"}[len(ground) > 5 && ground[5] >= '8'] // its green says most
 			} else {
 				name = keyNames[strings.Replace(strings.SplitAfter(key, ";")[0][1:], "O", "[", 1)]
+			}
+			// A pasted message must not press keys, even after a newline.
+			if r.bracketed {
+				switch {
+				case key == "\x1b[200~":
+					r.paste.WriteString("paste:")
+				case r.paste.Len() != 0 && key == "\x1b[201~":
+					name = r.paste.String()
+					r.paste.Reset()
+				case r.paste.Len() != 0:
+					r.paste.WriteString(key)
+					name = ""
+				}
 			}
 			if b = b[len(key):]; name != "" {
 				r.pending = b
