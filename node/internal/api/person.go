@@ -21,7 +21,7 @@ type personRoute struct{ method, path, query string }
 // Dynamic segments are validated before they become part of a hub URL.
 func (s *Server) personRoutes(m *http.ServeMux) {
 	for _, route := range []personRoute{
-		{"GET", "/people", ""}, {"GET", "/work", "task"}, {"POST", "/approvals/{id}", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/{with}/messages", "since"}, {"POST", "/messages", ""}, {"POST", "/requests", ""},
+		{"GET", "/people", ""}, {"GET", "/work", "task"}, {"GET", "/hive", ""}, {"POST", "/hive", ""}, {"POST", "/approvals/{id}", ""}, {"GET", "/conversations", ""}, {"GET", "/conversations/{with}/messages", "since"}, {"POST", "/messages", ""}, {"POST", "/requests", ""},
 		{"GET", "/spaces", "project"}, {"GET", "/spaces/{id}", ""}, {"POST", "/spaces", ""}, {"POST", "/spaces/{id}/join", ""}, {"POST", "/spaces/{id}/leave", ""}, {"PATCH", "/spaces/{id}", ""}, {"DELETE", "/spaces/{id}", ""}} {
 		handle := limited(30*time.Second, func(w http.ResponseWriter, r *http.Request) {
 			out, err := s.personRequest(w, r, route)
@@ -100,6 +100,9 @@ func (s *Server) personRequest(w http.ResponseWriter, r *http.Request, route per
 			return nil, refused{resp.StatusCode, "hub_error", nil}
 		}
 		return nil, refused{resp.StatusCode, problem.Error.Code, errors.New(problem.Error.Message)}
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
 	}
 	if (resp.StatusCode != 200 && resp.StatusCode != 201) || !json.Valid(raw) {
 		return nil, refused{502, "invalid_hub_response", nil}

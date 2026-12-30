@@ -338,12 +338,6 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 			behind = true
 			warn = "The main line has " + n + " newer commits that this version does not have. Merging keeps them. Using this version as it is takes them back: the second part below shows all that differs then.\n"
 		}
-		differs := func(from string) (string, string, error) {
-			plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
-			stat, statErr := gitInProject(ctx, r.Folder, append(slices.Clone(plain), "--stat=100", from, commit)...)
-			diff, err := gitInProject(ctx, r.Folder, append(plain, from, commit)...)
-			return strings.ToValidUTF8(string(stat[max(0, len(stat)-15<<10):]), "?"), strings.ToValidUTF8(string(diff), "?"), errors.Join(statErr, err)
-		}
 		cut := func(s string, room int) string {
 			if len(s) <= room {
 				return s
@@ -351,11 +345,11 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 			in.Cut = true
 			return strings.ToValidUTF8(s[:room], "")
 		}
-		if in.Files, in.Diff, err = differs(in.Base); err != nil {
+		if in.Files, in.Diff, err = commitDiff(ctx, r.Folder, in.Base, commit); err != nil {
 			return nil, unread
 		}
 		if behind {
-			files, diff, err := differs(strings.TrimSpace(string(main)))
+			files, diff, err := commitDiff(ctx, r.Folder, strings.TrimSpace(string(main)), commit)
 			if err != nil {
 				return nil, unread
 			}
@@ -381,6 +375,14 @@ func (e *Engine) TeamApproval(ctx context.Context, command, title, why, act stri
 		return nil, &TeamError{"hub_unavailable", "The server cannot be reached now. Try again in a minute."}
 	}
 	return out, nil
+}
+
+// commitDiff is what a person sees of a change: its files, and the diff.
+func commitDiff(ctx context.Context, folder, from, to string) (files, diff string, err error) {
+	plain := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color"}
+	stat, statErr := gitInProject(ctx, folder, append(slices.Clone(plain), "--stat=100", from, to)...)
+	raw, err := gitInProject(ctx, folder, append(plain, from, to)...)
+	return strings.ToValidUTF8(string(stat[max(0, len(stat)-15<<10):]), "?"), strings.ToValidUTF8(string(raw), "?"), errors.Join(statErr, err)
 }
 
 var actCommitWord = regexp.MustCompile(`\bg?([0-9a-fA-F]{4,64})\b([:^~]?)`) // also as git describe writes it
