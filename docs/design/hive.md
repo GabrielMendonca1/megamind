@@ -202,3 +202,30 @@ mm hive projects on|off|status        keep every project of the company here
 
 `POST /person/hive` takes one of `{"quiet": true}`, `{"stop": true}` or `{"signal": "…", "say": "…"}`.
 The last is a person's correction: it goes to the work, or wakes the hive.
+
+## Words between server and mm
+
+Landing (`hive_v1` only), open command args:
+
+```json
+{"team_act":{"id":"…","team":"hive","act":"land","project":"shop","commit":"…","branch":"main","command":"go test ./...","web":false,"rev":3,"before":"","landed":"","digest":"…"}}
+```
+
+For `"act":"revert"`, `commit` stays the reviewed commit; `before` and `landed`
+are the original push's full ids. Empty `command` means no check. Digest: lowercase
+hex SHA-256 of Go `json.Marshal([]any{"hive_v1", slug, project, device, act, commit, branch, command, web, rev, before, landed})` (bool, integer, otherwise strings).
+
+`POST /teams/acts/{id}` (204 to proceed; a retry asks `pushing` again with new ids):
+
+```json
+{"state":"started"}
+{"state":"pushing","before":"…","landed":"…"}
+{"state":"done","before":"…","landed":"…","exit":0,"output":"…"}
+{"state":"failed","exit":-1,"output":"…"}
+```
+
+With `"web":true`, use two shell commands separated by the first newline:
+`"command":"npm ci --ignore-scripts\nnpm test"`. Only the first gets the network.
+It can send out the project's files and reach private, localhost and metadata services.
+The second sees what the first left in the disposable copy. Neither gets the person's
+Git settings or logins, or can change the commit pushed.
