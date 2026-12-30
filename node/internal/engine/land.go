@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 )
 
 func (a TeamAct) validLanding() bool {
-	if !remote.ProjectID.MatchString(a.Project) || !gitCommitRule.MatchString(a.Commit) || a.Rev < 0 ||
+	if a.Team != "hive" || !remote.ProjectID.MatchString(a.Project) || !gitCommitRule.MatchString(a.Commit) || a.Rev < 0 ||
 		!worktreeRef.MatchString(a.Branch) || a.Branch == "HEAD" || strings.Contains(a.Branch, "..") ||
 		a.Command != "" && strings.TrimSpace(a.Command) == "" || localSecret(a.Command) {
 		return false
@@ -27,7 +28,7 @@ func (a TeamAct) validLanding() bool {
 		}
 	}
 	return a.Act == "land" && a.Before == "" && a.Landed == "" ||
-		a.Act == "revert" && gitCommitRule.MatchString(a.Before) && gitCommitRule.MatchString(a.Landed)
+		a.Act == "revert" && gitCommitRule.MatchString(a.Before) && a.Commit == a.Landed
 }
 
 // Only the empty transport repository has the person's settings. Neither
@@ -277,8 +278,11 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 			return
 		}
 		r.State, r.Before, r.Landed = "pushing", tip, id
-		if !e.saveTeamAct(*r) || e.postTeamAct(ctx, *r, "pushing") != nil {
-			r.landFailed("Could not confirm permission to push.")
+		if !e.saveTeamAct(*r) {
+			r.landFailed("Could not save the push.")
+			return
+		}
+		if !e.landGate(ctx, r, "pushing") {
 			return
 		}
 		// A normal push refuses divergence, but not a rewind to an ancestor.
@@ -309,9 +313,28 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 				return
 			}
 		}
+		if !e.landGate(ctx, r, "checking") {
+			return
+		}
 		r.State = "accepted"
+		if !e.saveTeamAct(*r) {
+			r.landFailed("Could not record the retry.")
+			return
+		}
 	}
 	r.landFailed("The branch kept moving. Stopped after three retries.")
+}
+
+func (e *Engine) landGate(ctx context.Context, r *teamActRecord, state string) bool {
+	if err := e.postTeamAct(ctx, *r, state); err != nil {
+		if remote.HTTPStatus(err) == http.StatusConflict {
+			r.State = "closed" // a correction or a stop already closed it
+		} else {
+			r.landFailed("Could not confirm permission to push.")
+		}
+		return false
+	}
+	return true
 }
 
 // Recovery never runs a check or pushes. Even if the reply was lost before

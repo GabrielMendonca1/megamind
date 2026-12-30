@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,7 @@ type TeamAct struct {
 	Digest  string `json:"digest"`
 	Act     string `json:"act,omitempty"`
 	Web     bool   `json:"web,omitempty"`
+	Live    bool   `json:"live,omitempty"`
 	Rev     int    `json:"rev,omitempty"`
 	Before  string `json:"before,omitempty"`
 	Landed  string `json:"landed,omitempty"`
@@ -50,7 +52,7 @@ func (a TeamAct) valid() bool {
 	if a.Act != "" {
 		return a.validLanding()
 	}
-	if strings.TrimSpace(a.Command) == "" || a.Web || a.Rev != 0 || a.Before != "" || a.Landed != "" {
+	if strings.TrimSpace(a.Command) == "" || a.Web || a.Live || a.Rev != 0 || a.Before != "" || a.Landed != "" {
 		return false
 	}
 	if a.Project == "" {
@@ -89,9 +91,9 @@ func (e *Engine) teamActsDir() string {
 
 func (e *Engine) startTeamAct(account, slug, device string, a TeamAct) string {
 	// Same bytes as approvalDigest on the server, including the exact whitespace.
-	fields := []any{slug, a.Project, device, a.Commit, a.Command}
+	fields := []string{slug, a.Project, device, a.Commit, a.Command}
 	if a.Act != "" {
-		fields = []any{"hive_v1", slug, a.Project, device, a.Act, a.Commit, a.Branch, a.Command, a.Web, a.Rev, a.Before, a.Landed}
+		fields = append(fields, a.Act, a.Branch, strconv.FormatBool(a.Web), strconv.Itoa(a.Rev), a.Before, a.Landed, strconv.FormatBool(a.Live))
 	}
 	raw, _ := json.Marshal(fields)
 	sum := sha256.Sum256(raw)
@@ -113,6 +115,10 @@ func (e *Engine) startTeamAct(account, slug, device string, a TeamAct) string {
 		r.Folder = folder
 	}
 	e.mu.Lock()
+	if a.Act != "" && !slices.Contains(e.statusLocked(account, slug).features, "hive_v1") {
+		e.mu.Unlock()
+		return "unsupported"
+	}
 	b, err := e.bindingLocked(account, slug)
 	if err == nil && b.dev.DeviceID == device {
 		r.Origin = b.dev.Company.Origin()
@@ -212,7 +218,7 @@ func (e *Engine) postTeamAct(ctx context.Context, r teamActRecord, state string)
 		return ErrHubProxyAccountChanged
 	}
 	body := map[string]any{"state": state}
-	if state == "pushing" || state == "done" && r.Landed != "" {
+	if state == "pushing" {
 		body["before"], body["landed"] = r.Before, r.Landed
 	}
 	if state == "done" || state == "failed" {
@@ -257,6 +263,11 @@ func (e *Engine) runTeamAct(ctx context.Context, r teamActRecord, a TeamAct) {
 	if err := e.beginTeamAct(ctx, r); err == nil {
 		if a.Act != "" {
 			e.land(ctx, &r, a)
+			if r.State == "closed" {
+				e.removeTeamActFolder(r)
+				e.saveTeamAct(teamActRecord{ID: r.ID, State: "closed"})
+				return
+			}
 			if r.State == "pushing" { // lost the answer and cannot see the branch yet
 				e.teamActQueue().add(r)
 				return
