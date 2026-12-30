@@ -295,14 +295,41 @@ var sequence = regexp.MustCompile(`^\x1b(?:\[M...|\[[0-?]*[ -/]*[@-~]|O.|\][^\a\
 // the last one may be cut: its rest comes with the next read.
 func readKeys(in io.Reader, keys chan<- string) {
 	defer close(keys)
-	buf, kept := make([]byte, 1024), 0
+	r := keyReader{in: in}
 	for {
-		n, err := in.Read(buf[kept:])
-		b := buf[:kept+n]
+		k, ok := r.next()
+		if !ok {
+			return
+		}
+		keys <- k
+	}
+}
+
+// Read only when asked. Between questions a child login owns the terminal.
+type keyReader struct {
+	in      io.Reader
+	buf     [1024]byte
+	pending []byte
+	done    bool
+}
+
+func (r *keyReader) next() (string, bool) {
+	buf, b, kept := r.buf[:], r.pending, 0
+	for {
+		if len(b) == 0 || kept != 0 {
+			if r.done {
+				return "", false
+			}
+			n, err := r.in.Read(buf[kept:])
+			r.done, b = err != nil, buf[:kept+n]
+		}
 		for len(b) > 0 {
 			key, name := string(sequence.Find(b)), ""
-			if key == "" && b[0] == 0x1b && (len(b) > 1 && strings.IndexByte("[O]", b[1]) >= 0 || kept+n == len(buf)) && len(b) < len(buf)/2 && err == nil {
+			if key == "" && b[0] == 0x1b && (len(b) > 1 && strings.IndexByte("[O]", b[1]) >= 0 || len(b) == cap(b)) && len(b) < len(buf)/2 && !r.done {
 				break // cut
+			}
+			if !r.done && !utf8.FullRune(b) {
+				break
 			}
 			if key == "" {
 				r, size := utf8.DecodeRune(b)
@@ -315,11 +342,10 @@ func readKeys(in io.Reader, keys chan<- string) {
 				name = keyNames[strings.Replace(strings.SplitAfter(key, ";")[0][1:], "O", "[", 1)]
 			}
 			if b = b[len(key):]; name != "" {
-				keys <- name
+				r.pending = b
+				return name, true
 			}
 		}
-		if kept = copy(buf, b); err != nil {
-			return
-		}
+		kept = copy(buf, b)
 	}
 }
