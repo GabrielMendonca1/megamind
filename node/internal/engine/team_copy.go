@@ -249,6 +249,17 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 	refs := []string{"refs/heads/" + r.branch()}
 	if r.Worker { // later workers begin at it, also after the person deleted the branch
 		refs = append(refs, "refs/megamind/"+r.branch())
+		// Keep the original fork point through successive change workers.
+		// A merge base after a force push is not proof of where work began.
+		if head != r.Base && gitCommitRule.MatchString(r.Base) {
+			base := landBase(ctx, r.Folder, r.Base)
+			if base == "" {
+				base = r.Base
+			}
+			if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", "refs/megamind/base/"+head, base); err != nil {
+				return "", err
+			}
+		}
 	}
 	for _, ref := range refs {
 		if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", ref, head); err != nil {

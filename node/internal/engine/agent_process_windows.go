@@ -17,6 +17,8 @@ import (
 
 const processQueryLimitedInformation = 0x1000
 
+func lockLanding(string) (*os.File, error) { return nil, errors.New("no box on Windows") }
+
 func groupAgent(*exec.Cmd) {} // taskkill follows the Windows process tree.
 
 func killGroup(context.Context, int, time.Time) {} // Windows runs no teams.

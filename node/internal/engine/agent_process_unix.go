@@ -17,7 +17,23 @@ import (
 )
 
 func groupAgent(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if cmd.SysProcAttr == nil { // a box may already have a private network
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setpgid = true
+}
+
+// The push inherits this lock: if mm dies, settlement waits for Git too.
+func lockLanding(folder string) (*os.File, error) {
+	d, err := os.Open(folder)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(d.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
 }
 
 // killGroup kills what is left of a process group that a process began then. Its

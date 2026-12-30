@@ -1,0 +1,339 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"megamind/node/internal/box"
+	"megamind/node/internal/remote"
+)
+
+func (a TeamAct) validLanding() bool {
+	if !remote.ProjectID.MatchString(a.Project) || !gitCommitRule.MatchString(a.Commit) || a.Rev < 0 ||
+		!worktreeRef.MatchString(a.Branch) || a.Branch == "HEAD" || strings.Contains(a.Branch, "..") ||
+		a.Command != "" && strings.TrimSpace(a.Command) == "" || localSecret(a.Command) {
+		return false
+	}
+	if a.Web {
+		first, rest, _ := strings.Cut(a.Command, "\n")
+		if strings.TrimSpace(first) == "" || strings.TrimSpace(rest) == "" {
+			return false
+		}
+	}
+	return a.Act == "land" && a.Before == "" && a.Landed == "" ||
+		a.Act == "revert" && gitCommitRule.MatchString(a.Before) && gitCommitRule.MatchString(a.Landed)
+}
+
+// Only the empty transport repository has the person's settings. Neither
+// replay nor checkout can run their filters, merge drivers or signing tools.
+type landing struct {
+	dir, empty string
+}
+
+func (l landing) git(ctx context.Context, dir string, args ...string) (string, error) {
+	cmd := l.command(ctx, dir, args...)
+	out, err := cmd.Output()
+	return strings.TrimSuffix(string(out), "\n"), err
+}
+
+func (l landing) command(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	config := []string{"--attr-source=" + l.empty, "--no-replace-objects", "-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath=" + os.DevNull, "-c", "core.attributesFile=" + os.DevNull,
+		"-c", "submodule.recurse=false", "-c", "remote.origin.mirror=false", "-c", "transfer.fsckObjects=true"}
+	cmd := exec.CommandContext(ctx, "git", append(config, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(environWithout(gitVariable), "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+	if dir != l.dir {
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+			"GIT_COMMITTER_NAME=Megamind", "GIT_COMMITTER_EMAIL=hive@teams.invalid", "GIT_EDITOR=false")
+	}
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func (l landing) fetch(ctx context.Context, branch string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := l.git(ctx, l.dir, "fetch", "--no-tags", "--no-prune", "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "origin", "refs/heads/"+branch); err != nil {
+		return "", errors.New("Could not fetch the branch from origin.")
+	}
+	tip, err := l.git(ctx, l.dir, "rev-parse", "--verify", "FETCH_HEAD^{commit}")
+	if err != nil || !gitCommitRule.MatchString(tip) {
+		return "", errors.New("Could not read the fetched commit.")
+	}
+	return tip, nil
+}
+
+func (l landing) head(ctx context.Context, branch string) (string, error) {
+	out, err := l.git(ctx, l.dir, "ls-remote", "--symref", "origin", "HEAD")
+	ref, head, _ := strings.Cut(out, "\n")
+	id, ok := strings.CutSuffix(head, "\tHEAD")
+	if err != nil || ref != "ref: refs/heads/"+branch+"\tHEAD" || !ok || !gitCommitRule.MatchString(id) {
+		return "", errors.New("Could not confirm the rule's branch is the default on origin.")
+	}
+	return id, nil
+}
+
+func (l landing) ancestor(ctx context.Context, from, to string) bool {
+	_, err := l.git(ctx, l.dir, "merge-base", "--is-ancestor", from, to)
+	return err == nil
+}
+
+// Replaying everything since a guessed merge base can bring back commits
+// removed by a force push. Use the worker's starting point, not a guess.
+func landBase(ctx context.Context, folder, commit string) string {
+	out, err := gitInProject(ctx, folder, "--no-replace-objects", "rev-parse", "--verify", "refs/megamind/base/"+commit)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (l landing) replay(ctx context.Context, dir, base, tip string, a TeamAct) (string, error) {
+	git := func(args ...string) (string, error) { return l.git(ctx, dir, args...) }
+	if _, err := git("clone", "--shared", "--template=", "--no-checkout", "--no-tags", "--", l.dir, "."); err != nil {
+		return "", errors.New("Could not make a private copy.")
+	}
+	start, end := base, a.Commit
+	if a.Act == "revert" {
+		start, end = a.Before, a.Landed
+	} else if start == "" { // older mm did not record a base: only one commit is safe
+		start, _ = git("rev-parse", "--verify", end+"^")
+	}
+	if !gitCommitRule.MatchString(start) || !l.ancestor(ctx, start, tip) || !l.ancestor(ctx, start, end) || start == end {
+		return "", errors.New("The work does not start in the branch's history.")
+	}
+	merges, err := git("rev-list", "--merges", "-1", start+".."+end)
+	if err != nil || merges != "" {
+		return "", errors.New("Expected a linear history without merges.")
+	}
+	if a.Act == "revert" {
+		if !l.ancestor(ctx, end, tip) {
+			return "", errors.New("The landing to revert is not on this branch.")
+		}
+		if _, err = git("checkout", "--detach", tip, "--"); err == nil {
+			_, err = git("revert", "--no-commit", start+".."+end)
+		}
+		if err == nil {
+			_, err = git("-c", "user.name=Megamind", "-c", "user.email=hive@teams.invalid", "commit", "--no-gpg-sign", "-m", "Revert landing "+end)
+		}
+	} else if _, err = git("checkout", "--detach", end, "--"); err == nil {
+		_, err = git("rebase", "--no-autosquash", "--no-gpg-sign", "--no-rebase-merges", "--no-fork-point", "--onto", tip, start)
+	}
+	if err != nil {
+		if files, _ := git("diff", "--name-only", "--diff-filter=U", "--"); files != "" {
+			return "", errors.New("Conflict in:\n" + files)
+		}
+		return "", errors.New("Could not replay the commits.")
+	}
+	id, err := git("rev-parse", "--verify", "HEAD")
+	if err != nil || !gitCommitRule.MatchString(id) {
+		return "", errors.New("Could not read the new commit.")
+	}
+	if _, err := git("merge-base", "--is-ancestor", tip, id); err != nil {
+		return "", errors.New("The result is not a fast-forward.")
+	}
+	if changed, err := git("diff", "--name-only", tip, id, "--"); err != nil || changed == "" {
+		return "", errors.New("Nothing changed on top of the branch.")
+	}
+	return id, nil
+}
+
+func landOutput(text string) string {
+	var out teamActOutput
+	out.Write([]byte(resultText(strings.ToValidUTF8(text, "?"))))
+	return out.String()
+}
+
+// A shallow, non-local clone: no hard links, borrowed objects, other refs
+// or history. After the first shell starts mm never runs Git in it again.
+func (l landing) check(ctx context.Context, dir, build, id string, a TeamAct) (int, string) {
+	if a.Command == "" {
+		return 0, "No check was configured."
+	}
+	home, tmp := dir+"-home", dir+"-tmp"
+	for _, path := range []string{dir, home, tmp} {
+		if os.Mkdir(path, 0700) != nil {
+			return -1, "Could not make the check folder."
+		}
+	}
+	for _, args := range [][]string{
+		{"clone", "--no-local", "--template=", "--depth=1", "--no-tags", "--no-checkout", "--", build, "."},
+		{"remote", "remove", "origin"}, {"checkout", "--detach", id, "--"},
+	} {
+		if _, err := l.git(ctx, dir, args...); err != nil {
+			return -1, "Could not make the check clone."
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return -1, "Could not find mm."
+	}
+	steps := []string{a.Command}
+	if a.Web {
+		steps = strings.SplitN(a.Command, "\n", 2)
+	}
+	p := box.Policy{Home: home, Tmp: tmp, Write: []string{dir, home, tmp}, Web: a.Web}
+	var out teamActOutput
+	for _, step := range steps {
+		cmd, err := box.Command(ctx, self, p, dir, "/bin/sh", "-c", step)
+		if err != nil {
+			return -1, "Could not start the check in the box."
+		}
+		state, exit, text := runActCommand(ctx, cmd)
+		out.Write([]byte(text))
+		if state != "done" {
+			if exit == 0 {
+				exit = -1
+			}
+			return exit, landOutput(out.String())
+		}
+		p.Web = false
+	}
+	return 0, landOutput(out.String())
+}
+
+func (r *teamActRecord) landFailed(why string) {
+	r.State, r.Exit, r.Output = "failed", -1, landOutput(why)
+}
+
+func openLanding(ctx context.Context, dir string) (landing, error) {
+	empty, err := gitInProject(ctx, dir, "hash-object", "-t", "tree", "--stdin")
+	return landing{dir: dir, empty: strings.TrimSpace(string(empty))}, err
+}
+
+func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	lock, err := lockLanding(r.Folder)
+	if err != nil {
+		r.landFailed("Could not lock the project for landing.")
+		return
+	}
+	defer lock.Close()
+	root, err := os.MkdirTemp(e.teamActsDir(), r.ID+"-")
+	if err != nil {
+		r.landFailed("Could not make a landing folder.")
+		return
+	}
+	r.Work, r.Branch = filepath.Base(root), a.Branch
+	dir := filepath.Join(root, "transport")
+	if !e.saveTeamAct(*r) || os.Mkdir(dir, 0700) != nil || initTeamActRepo(ctx, r.Folder, dir) != nil {
+		r.landFailed("Could not prepare the landing repository.")
+		return
+	}
+	l, err := openLanding(ctx, dir)
+	if err != nil {
+		r.landFailed("Could not read the landing repository.")
+		return
+	}
+	url, err := l.git(ctx, dir, "remote", "get-url", "--all", "origin")
+	pushURL, pushErr := l.git(ctx, dir, "remote", "get-url", "--push", "--all", "origin")
+	if err != nil || pushErr != nil || url == "" || strings.ContainsAny(url, "\r\n") || pushURL != url {
+		r.landFailed("Expected one origin for both fetch and push.")
+		return
+	}
+	base := landBase(ctx, r.Folder, a.Commit)
+	last, _ := gitInProject(ctx, r.Folder, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+a.Branch)
+	previous := strings.TrimSpace(string(last))
+	for attempt := range 4 {
+		tip, err := l.fetch(ctx, a.Branch)
+		if err != nil {
+			r.landFailed(err.Error())
+			return
+		}
+		if previous != "" && !l.ancestor(ctx, previous, tip) {
+			r.landFailed("The branch history was rewritten.")
+			return
+		}
+		previous = tip
+		head, err := l.head(ctx, a.Branch)
+		if err != nil {
+			r.landFailed(err.Error())
+			return
+		}
+		if head != tip {
+			continue
+		}
+		build := filepath.Join(root, fmt.Sprintf("build-%d", attempt))
+		if os.Mkdir(build, 0700) != nil {
+			r.landFailed("Could not make a replay folder.")
+			return
+		}
+		id, err := l.replay(ctx, build, base, tip, a)
+		if err != nil {
+			r.landFailed(err.Error())
+			return
+		}
+		r.Exit, r.Output = l.check(ctx, build+"-check", build, id, a)
+		if r.Exit != 0 {
+			r.State = "failed"
+			return
+		}
+		r.State, r.Before, r.Landed = "pushing", tip, id
+		if !e.saveTeamAct(*r) || e.postTeamAct(ctx, *r, "pushing") != nil {
+			r.landFailed("Could not confirm permission to push.")
+			return
+		}
+		// A normal push refuses divergence, but not a rewind to an ancestor.
+		head, err = l.head(ctx, a.Branch)
+		if err != nil {
+			r.landFailed(err.Error())
+			return
+		}
+		if head == tip {
+			cmd := l.command(ctx, dir, "push", "--no-verify", "--no-signed", "--no-follow-tags", "--recurse-submodules=no", "origin", id+":refs/heads/"+a.Branch)
+			cmd.ExtraFiles = []*os.File{lock}
+			cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(build, ".git/objects"))
+			if err := cmd.Run(); err == nil {
+				r.State = "done"
+				return
+			}
+			// A lost reply is not a failed push. Look before deciding to retry.
+			head, err = l.fetch(ctx, a.Branch)
+			if err != nil {
+				return // leave pushing on disk
+			}
+			if l.ancestor(ctx, id, head) {
+				r.State = "done"
+				return
+			}
+			if head == tip {
+				r.landFailed("Origin refused the push.")
+				return
+			}
+		}
+		r.State = "accepted"
+	}
+	r.landFailed("The branch kept moving. Stopped after three retries.")
+}
+
+// Recovery never runs a check or pushes. Even if the reply was lost before
+// the push started, the only question left is what is on the branch now.
+func (e *Engine) settleLanding(ctx context.Context, r *teamActRecord) bool {
+	lock, err := lockLanding(r.Folder)
+	if err != nil {
+		return false
+	}
+	defer lock.Close()
+	l, err := openLanding(ctx, filepath.Join(e.teamActsDir(), r.Work, "transport"))
+	if err != nil {
+		return false
+	}
+	tip, err := l.fetch(ctx, r.Branch)
+	if err != nil {
+		return false
+	}
+	if l.ancestor(ctx, r.Landed, tip) {
+		r.State = "done"
+	} else {
+		r.landFailed("The push was interrupted. The commit is not on the branch.")
+	}
+	return true
+}
