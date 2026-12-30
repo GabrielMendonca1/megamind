@@ -197,14 +197,14 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	}
 	dir := filepath.Join(e.opt.Layout.State, "hive")
 	file := filepath.Join(dir, slug+"-"+teamDirKey(account, lease.Company.Origin(), lease.dev.User)+".json")
-	seen := hiveSeen{Chats: map[string]*chatSeen{}, Repos: map[string]*repoSeen{}}
 	raw, err := os.ReadFile(file)
-	if err == nil {
-		err = json.Unmarshal(raw, &seen)
-	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		e.hiveTrouble("what it saw", err)
-		return // never post everything again
+		return
+	}
+	var seen hiveSeen
+	if json.Unmarshal(raw, &seen) != nil || seen.Chats == nil || seen.Repos == nil { // none yet, or broken: a first look, which posts nothing
+		seen = hiveSeen{Chats: map[string]*chatSeen{}, Repos: map[string]*repoSeen{}}
 	}
 	found := e.lookAtChats(ctx, account, slug, &seen)
 	found = append(found, e.lookAtGitHub(ctx, slug, &seen)...)
@@ -218,12 +218,16 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 			if signalRefused(err) && len(some) > 1 {
 				// A stranger chose some of these words: what is wrong with one must
 				// not hide the others.
-				err = nil
 				for i := range some {
-					err = errors.Join(err, e.postSignals(ctx, lease, some[i:i+1]))
+					if err = e.postSignals(ctx, lease, some[i:i+1]); err != nil && !signalRefused(err) {
+						break
+					}
 				}
 			}
 			e.hiveTrouble("signals of "+project, err)
+			if err != nil && !signalRefused(err) {
+				break // the oldest first, or a later number would hide it
+			}
 		}
 	}
 	raw, _ = json.Marshal(seen)
