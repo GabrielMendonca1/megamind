@@ -67,3 +67,20 @@ func TestApproverDecides(t *testing.T) {
 		t.Errorf("a no needs no finger: %v %v", err, got)
 	}
 }
+
+func TestHiveApprovalDoesNotCallAPushATest(t *testing.T) {
+	a := approver{layout: paths.New(t.TempDir()), company: engine.CompanyView{Name: "Omni"}}
+	key := presence.Key{Public: "public", Blob: "blob"}
+	raw, _ := json.Marshal(key)
+	must(t, os.MkdirAll(a.layout.State, 0700))
+	must(t, os.WriteFile(a.keyFile(), raw, 0600))
+	reason := ""
+	a.sign = func(_ context.Context, _ string, _ presence.Key, why string, _ []byte) (string, error) {
+		reason = why
+		return "", presence.ErrRefused
+	}
+	err := a.decide(t.Context(), workview.Overview{ApprovalKey: keyCode(key)}, workview.Approval{Act: "land", Branch: "main", Project: "shop", Command: "go test"}, true)
+	if !errors.Is(err, presence.ErrRefused) || reason != "approve for Omni: hive land · shop · main · go test" {
+		t.Fatal(err, reason)
+	}
+}

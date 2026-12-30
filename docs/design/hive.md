@@ -268,3 +268,6 @@ PUT  /v1/companies/{slug}/hive/projects   {"on":true}; answers as GET, at once: 
 ```
 
 A project with neither `folder` nor `error` is not here yet. `off` keeps the folders.
+
+In `hive.signals`, `{"task":"work-id","approval":"approval-id"}` links to
+`/person/work?task=work-id` and `approvals[].id` respectively. Omit absent links.

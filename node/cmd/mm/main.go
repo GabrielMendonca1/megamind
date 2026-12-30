@@ -11,11 +11,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -71,6 +74,9 @@ Usage:
   mm teams [--json]                      the teams of your companies: state and spend
   mm teams stop                          close every team session here and turn all teams off
   mm work [TASK | --network] [--company SLUG] [--json]  who works on what: people, projects, tasks and workers
+  mm hive [--company SLUG] [--json]      what the hive is doing, and what waits for you
+  mm hive stop | quiet [--off]           stop it, or keep it out of your sessions
+  mm hive connect | projects on|off|status  set up this computer
   mm approve [ID] [--no] | setup          say yes to what a worker asks, with your fingerprint
   mm setup [--client CLIENT] [--dry-run]  configure client MCP entries (same as connect, with a diff)
   mm stop                                stop the daemon of this root
@@ -107,6 +113,7 @@ var commands = map[string]command{
 	"channels":     runChannels,
 	"teams":        runTeams,
 	"work":         runWork,
+	"hive":         runHive,
 	"approve":      runApprove,
 	"setup":        runSetup,
 	"integrations": integrations,
@@ -408,17 +415,51 @@ func loopbackPort(authorize string) string {
 	return ""
 }
 
+var sshName = regexp.MustCompile(`^[\w][\w.-]*$`)
+
+// sudo -i may keep only the original user, not the SSH connection.
+func sshTarget() string {
+	fields := strings.Fields(os.Getenv("SSH_CONNECTION"))
+	user, host, option := os.Getenv("SUDO_USER"), "", ""
+	if len(fields) == 4 && net.ParseIP(fields[2]) != nil {
+		host = fields[2]
+		if n, err := strconv.ParseUint(fields[3], 10, 16); err == nil && n != 22 {
+			option = fmt.Sprintf("-p %d ", n)
+		}
+		if user == "" {
+			user = os.Getenv("USER")
+		}
+	} else if user != "" || os.Getenv("USER") == "megamind-hive" {
+		host, _ = os.Hostname()
+		if !sshName.MatchString(host) {
+			return ""
+		}
+	} else {
+		return ""
+	}
+	if sshName.MatchString(user) {
+		host = user + "@" + host
+	}
+	return option + host
+}
+
 func announce(out io.Writer, url string, noBrowser bool) {
 	if noBrowser {
 		fmt.Fprintf(out, "Open this URL to sign in:\n%s\n", url)
 	} else {
 		fmt.Fprintf(out, "Opening the browser to sign in…\nIf it does not open, visit:\n  %s\n\nWaiting for the browser…\n", url)
 	}
-	if port := loopbackPort(url); port != "" && os.Getenv("SSH_CONNECTION") != "" {
-		fmt.Fprintf(out, "\nThe browser answers to this computer. If it runs on another one, first run there:\n  ssh -N -L %[1]s:127.0.0.1:%[1]s <this server>\n", port)
-	}
+	tunnel(out, url)
 	if f, ok := out.(*os.File); ok {
 		_ = f.Sync()
+	}
+}
+
+func tunnel(out io.Writer, url string) {
+	if port := loopbackPort(url); port != "" {
+		if target := sshTarget(); target != "" {
+			fmt.Fprintf(out, "\nBefore opening the link, run this on the computer with your browser:\n  ssh -N -L %[1]s:127.0.0.1:%[1]s %[2]s\nUse your usual SSH address if it differs. Close the tunnel after signing in.\n", port, target)
+		}
 	}
 }
 

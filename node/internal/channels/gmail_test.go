@@ -344,3 +344,18 @@ func TestGmailAllowChecksEveryPage(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestGmailWithoutBrowser(t *testing.T) {
+	f := newGoogle(t)
+	f.client.Browser = func(address string) error {
+		if err := f.browser(address); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("no browser")
+	}
+	var out bytes.Buffer
+	err := f.client.Command(t.Context(), []string{"connect", "gmail", "--client", f.file}, &out)
+	if err != nil || !strings.Contains(out.String(), googleAuthorize+"?") || !strings.Contains(out.String(), url.QueryEscape(f.redirect)) || strings.Contains(out.String(), "test-client-secret") {
+		t.Fatalf("%v: %s", err, out.String())
+	}
+}

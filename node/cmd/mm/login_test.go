@@ -68,3 +68,13 @@ func TestAnnounceOverSSH(t *testing.T) {
 		}
 	}
 }
+
+func TestTunnelOnVM(t *testing.T) {
+	t.Setenv("SUDO_USER", "admin")
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 1000 10.0.0.2 2222")
+	var out strings.Builder
+	tunnel(&out, "https://example.org/?redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback")
+	if !strings.Contains(out.String(), "ssh -N -L 41234:127.0.0.1:41234 -p 2222 admin@10.0.0.2") {
+		t.Fatal(out.String())
+	}
+}

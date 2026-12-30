@@ -16,10 +16,8 @@ import (
 
 // typed is a chooser whose person presses these keys, one read for each |.
 func typed(keys string, out *bytes.Buffer) *chooser {
-	c := &chooser{keys: make(chan string), out: out, size: func() (int, int, bool) { return 80, 12, true }, raw: func() (func(), error) { return func() {}, nil }}
 	in := chunks(strings.Split(keys, "|"))
-	go readKeys(&in, c.keys)
-	return c
+	return &chooser{keys: keyReader{in: &in}, out: out, size: func() (int, int, bool) { return 80, 12, true }, raw: func() (func(), error) { return func() {}, nil }}
 }
 
 func TestChooserPicks(t *testing.T) {
@@ -72,7 +70,7 @@ esac
 	}
 	var out bytes.Buffer
 	// Let a project read a chat, the team, omni/shop. Then leave.
-	must(t, channelsMenu(context.Background(), c, typed("\r|team\r|\x1b[B\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("\r|team\r|\x1b[B\r|\x03", &out), &out, false))
 	if got := allowed(); !strings.Contains(got, `"company":"omni"`) || !strings.Contains(got, "1203@g.us") || strings.Contains(got, "551199") {
 		t.Fatalf("%s\n%s", got, out.String())
 	}
@@ -80,16 +78,33 @@ esac
 		t.Error(out.String())
 	}
 	// Going back changes nothing, nor does the first answer about disconnecting.
-	must(t, channelsMenu(context.Background(), c, typed("stop\r|\x1b|disc\r|\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("stop\r|\x1b|disc\r|\r|\x03", &out), &out, false))
 	if !strings.Contains(allowed(), "1203@g.us") {
 		t.Fatal("going back took the permission away")
 	}
-	must(t, channelsMenu(context.Background(), c, typed("stop\r|\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("stop\r|\r|\x03", &out), &out, false))
 	if got := allowed(); got != "[]" {
 		t.Fatal(got)
 	}
-	must(t, channelsMenu(context.Background(), c, typed("disc\r|yes\r|\x03", &out), &out))
+	must(t, channelsMenu(context.Background(), c, typed("disc\r|yes\r|\x03", &out), &out, false))
 	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestChooserGivesChildTheTerminal(t *testing.T) {
+	in := chunks{"\r", "sign-in code", "\x1b"}
+	c := newChooser(&in, nil)
+	c.out = new(bytes.Buffer)
+	c.raw = func() (func(), error) { return func() {}, nil }
+	if at, err := c.pick("Connect?", []string{"Yes"}); at != 0 || err != nil {
+		t.Fatal(at, err)
+	}
+	child := make([]byte, 32)
+	if n, _ := in.Read(child); string(child[:n]) != "sign-in code" {
+		t.Fatal("chooser took the child's keys")
+	}
+	if at, err := c.pick("Again?", []string{"Yes"}); at != -1 || err != nil {
+		t.Fatal(at, err)
 	}
 }

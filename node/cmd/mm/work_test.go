@@ -34,7 +34,7 @@ func (c *chunks) Read(b []byte) (int, error) {
 func TestReadKeys(t *testing.T) {
 	wheel := strings.Repeat("\x1b[<65;10;20M", 500)
 	for in, want := range map[string]string{
-		"\x1b[A\x1b[Bq\r\x1b[5~\x1b[200~j\t":                              "up down q enter pageup j tab",
+		"\x1b[A\x1b[Bq\r\x1b[5~\x1b[200~j\r|ad\x1b[201~\t":                "up down q enter pageup paste:j\rad tab",
 		"\x1b[H\x1bOF\x1b[1~\x1b[4~\x1bOA":                                "home end home end up",
 		"\x1b|\x7f|\x03|ç":                                                "esc backspace quit ç",
 		"\x1b[<64;1;2M\x1b[<65;1;2M\x1b[<0;1;2M\x1b[<0;1;2m\x1b[M`!!x":    "wheelup wheeldown x",

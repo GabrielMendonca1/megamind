@@ -27,6 +27,15 @@ const usage = "usage: mm usage (login|save) (anthropic|openai-codex) NAME"
 var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@+-]{0,63}$`)
 
 func Run(args []string, out io.Writer) error {
+	return run(args, out, os.Getenv("SSH_CONNECTION") != "")
+}
+
+// Connect uses a copy or device code. The hive computer needs no browser.
+func Connect(provider, name string, out io.Writer) error {
+	return run([]string{"login", provider, name}, out, true)
+}
+
+func run(args []string, out io.Writer, noBrowser bool) error {
 	if len(args) != 3 || (args[0] != "login" && args[0] != "save") || (args[1] != "anthropic" && args[1] != "openai-codex") || !validLabel(args[2]) {
 		return errors.New(usage)
 	}
@@ -46,7 +55,11 @@ func Run(args []string, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
 	err = login(dir, provider, name, func(temp string) error {
-		cmd := agentCommand(ctx, home, "auth", "login", provider)
+		args := []string{"auth", "login", provider}
+		if noBrowser {
+			args = append(args, "--no-browser")
+		}
+		cmd := agentCommand(ctx, home, args...)
 		// Let Agent clean up its browser callback before removing the profile.
 		if runtime.GOOS != "windows" {
 			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }

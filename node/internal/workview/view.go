@@ -15,8 +15,8 @@ import (
 )
 
 type place struct {
-	kind                   string // "", "network", "task", "worker", "approval" or "help"
-	task, worker, approval string
+	kind                           string // "", "network", "hive", "task", "worker", "approval" or "help"
+	task, worker, approval, signal string
 }
 
 // spot is a place and the row chosen in it. A refresh may move that row.
@@ -41,6 +41,9 @@ type View struct {
 	Said         string // what came of the last yes or no
 	Deciding     bool   // it is on its way
 
+	Signal, Draft          string // a correction, pinned to the signal the person chose
+	editing                bool
+	stopping               bool
 	at                     spot
 	back                   []spot
 	rows                   []place
@@ -80,7 +83,7 @@ func (v *View) Ask(all Overview) {
 // Action is what to do after a key. Load is for another place: load it, then draw.
 type Action int
 
-const Redraw, Load, Quit, Approve, Decline Action = 0, 1, 2, 3, 4
+const Redraw, Load, Quit, Approve, Decline, Correct, Stop Action = 0, 1, 2, 3, 4, 5, 6
 
 // find takes a key for what the person looks for, and says if it was one.
 func (v *View) find(key string) bool {
@@ -103,6 +106,21 @@ func (v *View) find(key string) bool {
 // backspace, home, end, pageup, pagedown, wheelup, wheeldown and quit. "light" and
 // "dark" say what the terminal is.
 func (v *View) Key(key string) Action {
+	if text, pasted := strings.CutPrefix(key, "paste:"); pasted {
+		text = strings.Join(strings.Fields(clean(text)), " ")
+		if v.editing {
+			v.Draft += text
+		} else if v.typing {
+			v.filter += text
+			v.at, v.offset = spot{}, 0
+		}
+		return Redraw
+	}
+	if v.at.kind == "hive" {
+		if act, used := v.hiveKeys(key); used {
+			return act
+		}
+	}
 	if v.typing && v.find(key) {
 		return Redraw
 	}
@@ -150,7 +168,11 @@ func (v *View) Key(key string) Action {
 		v.open(place{kind: "help", task: v.at.task})
 	case "tab":
 		if n := len(v.Companies); n > 1 {
-			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look, Signer: v.Signer, at: spot{place: place{kind: pick(v.at.kind == "network", "network", "")}}}
+			kind := pick(v.at.kind == "network", "network", "")
+			if v.at.kind == "hive" || len(v.back) > 0 && v.back[0].kind == "hive" {
+				kind = "hive"
+			}
+			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look, Signer: v.Signer, at: spot{place: place{kind: kind}}}
 			return Load
 		}
 	case "enter", "right", "l":
@@ -222,6 +244,13 @@ func (v *View) page(width int) (*page, []string) {
 	switch {
 	case v.at.kind == "" && v.All != nil:
 		v.overview(p)
+	case v.at.kind == "hive" && v.All != nil:
+		trail = append(trail, "Hive")
+		v.hive(p)
+	case v.at.kind == "hive-work" && v.All != nil:
+		trail = append(trail, "Hive work")
+		p.prose(soft, "No direct link. Choose from the hive’s recent work in this project.")
+		p.list(v.hiveWork(v.signal(v.at.signal)))
 	case v.at.kind == "network" && v.All != nil:
 		trail = append(trail, "Network")
 		v.network(p)
@@ -234,8 +263,12 @@ func (v *View) page(width int) (*page, []string) {
 		trail = append(trail, v.One.Title, v.worker(p))
 	case v.at.kind == "help":
 		trail = append(trail, "Keys")
+		extra := "/                        find tasks and projects\nn                        the network: who works with whom, and back\n"
+		if len(v.back) > 0 && v.back[0].kind == "hive" {
+			extra = "c                        correct this signal\ns                        stop the hive and its work\na   d                    review a landing first\n"
+		}
 		p.prose(ink, "↑ ↓  j k                 choose, or read on\nenter → l                open\nesc ← h                  back\nspace  page keys  wheel  a page, or a few lines\n"+
-			"g   G                    the start, the end\na   d                    approve, decline (where it asks)\n/                        find tasks and projects\nn                        the network: who works with whom, and back\ntab                      the next company\nq                        leave\n\n"+
+			"g   G                    the start, the end\na   d                    approve, decline (where it asks)\n"+extra+"tab                      the next company\nq                        leave\n\n"+
 			"● works now   ○ • before   ◆ waits for you\n✓ done   ✗ failed   – stopped\n\nTo mark text with the mouse, hold alt or shift.")
 	case v.Err == nil:
 		p.prose(soft, "Asking the server for the work. This takes a moment.")
@@ -317,6 +350,9 @@ func (v *View) Draw(width, height int) string {
 	} else if v.All != nil && v.at.kind != "approval" && (v.offset > 0 || v.at.kind != "" || v.filter != "") {
 		waits = v.waits() // it stays in sight
 	}
+	if v.at.kind == "hive" {
+		waits = piece{}
+	}
 	size := textWidth(waits.text)
 	screen := append([]line{where.cut(inner-size-2).to(inner-size, waits), nil}, wrong...)
 	screen = append(append(screen, append(p.lines, make([]line, v.height)...)[v.offset:v.offset+v.height]...), p.foot...)
@@ -335,6 +371,9 @@ func (v *View) Draw(width, height int) string {
 
 // footer has the keys that do something here. In a small window ? tells the others.
 func (v *View) footer(width, below int, pages string) line {
+	if v.at.kind == "hive" {
+		return v.hiveFooter(width)
+	}
 	net := v.at.kind == "network"
 	keys, more, rows, find := line{}, say(soft, pick(pages != "", pages, pick(below > 0, fmt.Sprintf("↓ %d more", below), ""))), len(v.rows) > 0, v.typing || v.at.kind == "" && v.filter != ""
 	if find {
@@ -469,6 +508,7 @@ func (v *View) people(p *page) {
 
 // Overview is GET /person/work.
 type Overview struct {
+	Hive        *Hive
 	Device      string // this computer there
 	ApprovalKey string `json:"approval_key"` // the code of the key it approves with
 	Company     string
@@ -482,6 +522,7 @@ type Overview struct {
 
 // Listed is a task in the overview.
 type Listed struct {
+	Hive                                bool
 	Task, Title, By, Project, State, At string
 	Workers                             int
 	Spent                               float64 `json:"spent_usd"`
@@ -505,6 +546,8 @@ type Mark struct {
 }
 
 type Approval struct {
+	Act, Branch                                                             string
+	Web, Live, Outside                                                      bool
 	ID, Digest, Title, Why, Project, Computer, Command, Commit, Files, Diff string
 	Reviewed                                                                string `json:"reviewed_by"`
 	Cut                                                                     bool
@@ -512,6 +555,8 @@ type Approval struct {
 
 // Task is GET /person/work?task=.
 type Task struct {
+	NoBudget                                              bool   `json:"no_budget"`
+	GitHubBranch                                          string `json:"github_branch"`
 	Task, Title, Goal, Project, By, State, Result, Branch string
 	Version                                               int
 	Spent                                                 float64 `json:"spent_usd"`
