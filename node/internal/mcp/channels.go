@@ -18,16 +18,25 @@ type ChannelRequest struct {
 }
 
 func (t *turn) readChannels(ctx context.Context) Reply {
-	var q ChannelRequest
-	if json.Unmarshal(raw(t.publicArgs()), &q) != nil || q.Chat == "" && q.Query != "" || q.Chat != "" && (q.Channel == "" || q.Offset != 0) {
-		return invalid("chat", "Read or search one chat or label at a time.", "channel and chat", "List with no arguments first.")
+	page, refusal := t.v.channels.read(ctx, raw(t.publicArgs()))
+	if page == nil {
+		return refusal
 	}
-	if t.v.channels != nil {
-		if page, err := t.v.channels.Read(ctx, q); err == nil {
-			return t.answer(page)
+	return t.answer(page)
+}
+
+// read serves read_channels; without a page it says why.
+func (s *ChannelSession) read(ctx context.Context, args json.RawMessage) (page any, refusal Reply) {
+	var q ChannelRequest
+	if json.Unmarshal(args, &q) != nil || q.Chat == "" && q.Query != "" || q.Chat != "" && (q.Channel == "" || q.Offset != 0) {
+		return nil, invalid("chat", "Read or search one chat or label at a time.", "channel and chat", "List with no arguments first.")
+	}
+	if s != nil {
+		if page, err := s.Read(ctx, q); err == nil {
+			return page, Reply{}
 		}
 	}
-	return toolError("not_available", "Could not read channels for this session. The person can check with mm channels in a terminal; you cannot.", nil)
+	return nil, toolError("not_available", "Could not read channels for this session. The person can check with mm channels in a terminal; you cannot.", nil)
 }
 
 // A well-formed ref is not enough: it must have been issued here for a

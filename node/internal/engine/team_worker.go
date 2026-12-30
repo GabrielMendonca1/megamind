@@ -14,7 +14,7 @@ import (
 func (r *teamRun) seen() int { return max(r.Delivered, r.Read) }
 
 func (e *Engine) workingTeamRun(ctx context.Context, r *teamRun, cost float64, model string) error {
-	report := remote.TeamRunReport{State: "working", Cost: cost, Model: model}
+	report := remote.TeamRunReport{State: "working", Cost: cost, Model: model, Private: e.teamPrivate(r)}
 	if r.Worker {
 		e.teams.mu.Lock()
 		live := e.teams.runs[r.Command]

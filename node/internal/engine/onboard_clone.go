@@ -42,8 +42,6 @@ func (e *Engine) cloneOnboard(ctx context.Context, slug string, m OnboardMissing
 	if err := prepareOnboardTarget(m.Target); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
 	dir, err := os.MkdirTemp(e.opt.Layout.State, "onboard-git-*")
 	if err != nil {
 		return err

@@ -21,7 +21,22 @@ type TeamRunReport struct {
 	Branch  string  `json:"branch,omitempty"`
 	Changed bool    `json:"changed,omitempty"`
 	Memory  *string `json:"memory,omitempty"`
-	Seen    *int    `json:"seen,omitempty"` // workers only, including zero
+	Seen    *int    `json:"seen,omitempty"`    // workers only, including zero
+	Private bool    `json:"private,omitempty"` // the hive only: it opened a chat or an email
+}
+
+// Signal is something open that mm saw without a model (docs/design/hive.md).
+type Signal struct {
+	Key     string `json:"key"`
+	Kind    string `json:"kind"`
+	Project string `json:"project"`
+	Title   string `json:"title,omitempty"` // never of a chat or an email
+	Ref     string `json:"ref,omitempty"`
+	Outside bool   `json:"outside"`
+}
+
+func (h *Hub) Signals(ctx context.Context, c Company, bearer string, signals []Signal) error {
+	return do(ctx, h.HTTP, request{method: http.MethodPost, url: c.API() + "/hive/signals", bearer: bearer, json: map[string]any{"signals": signals}})
 }
 
 type TeamRunUpdate struct {

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"megamind/node/internal/fsx"
 )
@@ -236,7 +237,10 @@ func (e *Engine) OnboardApply(ctx context.Context, req OnboardSelection) (Onboar
 			if id == "" {
 				continue
 			}
-			if err := e.cloneOnboard(ctx, c.Slug, m, current.Owned); err != nil {
+			clone, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			err := e.cloneOnboard(clone, c.Slug, m, current.Owned)
+			cancel()
+			if err != nil {
 				fail(id, err)
 				continue
 			}

@@ -113,6 +113,7 @@ type Engine struct {
 	proxies    hubProxies
 	outbox     outboxStore
 	teams      teamStore
+	hive       hiveState
 	autostart  autostartCache
 	agentPaths sync.Mutex                   // serializes headless launches with onboarding renames
 	onboard    map[string]*savedOnboardPlan // guarded by op
@@ -186,7 +187,7 @@ func New(opt Options) (*Engine, error) {
 		opt: opt, files: agentfiles.New(opt.Layout.Root), hub: &remote.Hub{HTTP: opt.HTTP}, st: st,
 		endpoints: map[string]*endpoint{}, access: map[string]remote.Tokens{}, status: map[[2]string]*companyStatus{},
 		Bus: NewBus(), sessions: newSessionStore(), outbox: outboxStore{items: map[string]*outboxEntry{}},
-		kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1),
+		kick: make(chan struct{}, 1), personalKick: make(chan struct{}, 1), homeKick: make(chan struct{}, 1), hive: newHiveState(),
 	}
 	e.runners = newRunners(e)
 	e.gcLocalInboxes()
@@ -1079,6 +1080,8 @@ func (e *Engine) Run(ctx context.Context) {
 	defer loops.Wait()
 	loops.Go(func() { e.runSessionSweep(ctx) })
 	loops.Go(func() { e.runPersonal(ctx) })
+	loops.Go(func() { e.everyHiveCompany(ctx, e.hive.look, e.lookAround) })
+	loops.Go(func() { e.everyHiveCompany(ctx, e.hive.clone, e.keepProjects) })
 	defer e.bg.Wait()
 	defer e.stopOutboxTimers()
 	defer e.runners.stopAll()

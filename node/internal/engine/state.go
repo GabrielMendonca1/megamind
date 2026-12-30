@@ -82,13 +82,15 @@ type Device struct {
 type Prefs struct {
 	// Server is the address of the company's server: another server's company
 	// of the same name does not get these folders.
-	Server      string            `json:"server"`
-	AutoOpen    string            `json:"auto_open"`
-	BaseFolder  string            `json:"base_folder,omitempty"`
-	Projects    map[string]string `json:"projects"`
-	ScanRoots   []string          `json:"scan_roots,omitempty"`
-	SyncedLabel string            `json:"synced_label,omitempty"`
-	Dirty       bool              `json:"dirty"`
+	Server     string            `json:"server"`
+	AutoOpen   string            `json:"auto_open"`
+	BaseFolder string            `json:"base_folder,omitempty"`
+	Projects   map[string]string `json:"projects"`
+	ScanRoots  []string          `json:"scan_roots,omitempty"`
+	// KeepAll: every project of the company has a clone here (hive_projects.go).
+	KeepAll     bool   `json:"keep_all,omitempty"`
+	SyncedLabel string `json:"synced_label,omitempty"`
+	Dirty       bool   `json:"dirty"`
 }
 
 // Pending is a bearer to revoke.

@@ -32,12 +32,13 @@ import (
 // Only a computer with a box offers either kind of run.
 const TeamsFeature = "teams_v1"
 const WorkersFeature = "workers_v1"
+const HiveFeature = "hive_v1" // docs/design/hive.md
 
 // sessionFeatures are what this computer can do with an open command.
 func sessionFeatures() []string {
 	features := []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature}
 	if _, err := agentExtension("mm.ts"); err == nil && box.Supported() == nil {
-		features = append(features, TeamsFeature, WorkersFeature)
+		features = append(features, TeamsFeature, WorkersFeature, HiveFeature)
 	}
 	return features
 }
@@ -72,6 +73,10 @@ type teamRunArgs struct {
 	Worker  bool    `json:"worker,omitempty"`
 	Access  string  `json:"access,omitempty"`
 	Seq     int     `json:"seq,omitempty"`
+	Hive    bool    `json:"hive,omitempty"`
+	// Push is the work of a person on the hive's computer: they get its reviewed
+	// commit from the project's server (pushReviewed).
+	Push string `json:"push,omitempty"`
 }
 
 var (
@@ -87,6 +92,9 @@ func (a teamRunArgs) valid() bool {
 			return false
 		}
 	} else if a.Access != "" {
+		return false
+	}
+	if a.Hive && (a.Worker || a.Project != "") || a.Push != "" && (!a.Worker || a.Kind != "review" || !actTaskID.MatchString(a.Push)) {
 		return false
 	}
 	return a.Seq >= 0 && (a.Kind == "work" || a.Kind == "review") && teamNameRule.MatchString(a.Team) && hubItemID.MatchString(a.Task) && teamModelRule.MatchString(a.Model) &&
@@ -127,7 +135,9 @@ type teamRun struct {
 	// Over is why mm ended it; from then on only the report is missing.
 	Over string `json:"over,omitempty"`
 	// GivenUp: the server ended it. Only what it cost still counts there.
-	GivenUp bool                  `json:"given_up,omitempty"`
+	GivenUp bool `json:"given_up,omitempty"`
+	// Private: it opened a chat or an email. Never taken back (hive.go).
+	Private bool                  `json:"private,omitempty"`
 	Report  *remote.TeamRunReport `json:"report,omitempty"`
 
 	starting bool // its host is not there yet: nobody may take that for an end
@@ -222,9 +232,10 @@ func (e *Engine) teamsDir() string {
 func (e *Engine) teamRunsPath() string { return filepath.Join(e.opt.Layout.State, "team-runs.json") }
 
 // own is where the home of the team is. A reviewer has another: what the work
-// left in the team's home could change what the check shows.
+// left in the team's home could change what the check shows. So has every session
+// of the hive: a stranger's words in one must not be what a later one believes.
 func (r *teamRun) own() string {
-	if r.Kind == "review" {
+	if r.Kind == "review" || r.Hive {
 		return filepath.Join(r.Dir, "own")
 	}
 	// One for each project: what a private one leaves here is not for the next.
@@ -335,6 +346,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		e.logf("mm: team @%s: this computer has no box for its shell: %v", args.Team, err)
 		return fail("no_sandbox_on_this_computer")
 	}
+	args.Web = args.Web && !args.Hive // it reads chats, and nothing of them may leave with a request
 	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now(), starting: true, watch: &teamWatch{}}
 	e.mu.Lock()
 	b, err := e.bindingLocked(r.account, r.slug)
@@ -457,7 +469,7 @@ func (e *Engine) dropTeamRun(r *teamRun) {
 // TeamSession is who holds a team token.
 type TeamSession struct {
 	Run, Command, Company, Session, Kind, Team, Work, Access string
-	Opened, Worker                                           bool
+	Opened, Worker, Hive                                     bool
 }
 
 // TeamByToken finds the live run of a token, for the local API.
@@ -470,7 +482,7 @@ func (e *Engine) TeamByToken(token string) (TeamSession, bool) {
 	e.teams.mu.Lock()
 	for _, r := range e.teams.runs {
 		if sameSecret(r.Token, token) && r.Over == "" {
-			run, out = r, TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work, Opened: r.Opened, Worker: r.Worker, Access: r.Access}
+			run, out = r, TeamSession{Run: r.ID, Command: r.Command, Company: r.Company, Session: r.Session, Kind: r.Kind, Team: r.Team, Work: r.Work, Opened: r.Opened, Worker: r.Worker, Access: r.Access, Hive: r.Hive}
 		}
 	}
 	e.teams.mu.Unlock()

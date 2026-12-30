@@ -138,4 +138,3 @@ func TestCredentialHashIsHexOfASCIIBearer(t *testing.T) {
 		t.Fatal("hash rule")
 	}
 }
-
