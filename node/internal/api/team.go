@@ -92,6 +92,12 @@ func (a teamActs) Report(r *http.Request, status, result string) (string, string
 	return teamRefusal(a.e.TeamReport(r.Context(), a.command, status, result))
 }
 
+func (a teamActs) GitHub(r *http.Request, project string, issue int, commit string) (map[string]any, string, string) {
+	out, err := a.e.HiveGitHub(r.Context(), a.command, project, issue, commit)
+	code, message := teamRefusal(err)
+	return out, code, message
+}
+
 func (a teamActs) RemoteBranch(r *http.Request, project string) string {
 	return a.e.RemoteBranch(r.Context(), a.company, project)
 }

@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -60,6 +61,10 @@ func (c *teamCalls) Report(_ *http.Request, status, result string) (string, stri
 func (c *teamCalls) Approve(_ *http.Request, title, why, command string) (map[string]any, string, string) {
 	*c = append(*c, "approve "+title+" "+why+" "+command)
 	return object{}, "", ""
+}
+
+func (c *teamCalls) GitHub(_ *http.Request, project string, issue int, commit string) (map[string]any, string, string) {
+	return map[string]any{"text": fmt.Sprint(project, " ", issue, " ", commit)}, "", ""
 }
 
 func (c *teamCalls) RemoteBranch(_ *http.Request, project string) string {
@@ -225,7 +230,7 @@ func TestHiveTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"correct_workers", "end_workers", "hive_check", "hive_land", "hive_look", "hive_settle", "hive_steer", "read_board", "read_channels", "read_workers", "reply_request", "send_message", "start_workers"}
+	want := []string{"correct_workers", "end_workers", "hive_check", "hive_github", "hive_land", "hive_look", "hive_settle", "hive_steer", "read_board", "read_channels", "read_workers", "reply_request", "send_message", "start_workers"}
 	if !slices.Equal(names, want) {
 		t.Errorf("%v, want %v", names, want)
 	}

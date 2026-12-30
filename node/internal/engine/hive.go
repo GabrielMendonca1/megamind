@@ -1,15 +1,12 @@
 package engine
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -363,28 +360,9 @@ const gitHubQuery = `query($owner:String!,$name:String!){repository(owner:$owner
 issues(states:OPEN,first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number title authorAssociation}}
 defaultBranchRef{name target{...on Commit{history(first:10){nodes{oid statusCheckRollup{state}}}}}}}}`
 
-// askGitHub uses the person's gh, which has the login; mm never sees it.
 func askGitHub(ctx context.Context, repo string) (*gitHubNow, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	owner, name, _ := strings.Cut(repo, "/")
-	cmd := exec.CommandContext(ctx, "gh", "api", "graphql", "--hostname", "github.com", "-f", "owner="+owner, "-f", "name="+name, "-f", "query="+gitHubQuery)
-	cmd.Dir, cmd.WaitDelay = os.TempDir(), time.Second
-	cmd.Env = append(cmd.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	raw, err := cmd.Output()
-	var out struct {
-		Data struct{ Repository *gitHubNow }
-	}
-	// gh fails also when one part of the answer is missing; the rest counts.
-	if json.Unmarshal(raw, &out) == nil && out.Data.Repository != nil {
-		return out.Data.Repository, nil
-	}
-	if err == nil {
-		err = errors.New("no such repository")
-	}
-	return nil, fmt.Errorf("%w %s", err, oneLine(stderr.String(), 200))
+	var now gitHubNow
+	return &now, queryGitHub(ctx, repo, gitHubQuery, &now)
 }
 
 // plainTitle is one line of at most 200 bytes. The server refuses what a person
