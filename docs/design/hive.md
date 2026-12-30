@@ -202,3 +202,80 @@ mm hive projects on|off|status        keep every project of the company here
 
 `POST /person/hive` takes one of `{"quiet": true}`, `{"stop": true}` or `{"signal": "…", "say": "…"}`.
 The last is a person's correction: it goes to the work, or wakes the hive.
+
+## Words between server and mm
+
+Both sides announce the feature `hive_v1`: mm in the `features` of its desktop `hello`, the server in
+the `features` of its capabilities. Without it from the other side nothing below is sent.
+
+**Is this the hive's computer?** `GET /teams` has the team `{"name": "hive", "kind": "hive", "owner": …, "device": …, "enabled": true, …}`.
+mm looks for signals while `enabled` is `true` and `device` is its own.
+
+**`team_run`** of the hive has `"hive": true`, `project` `""`, `web` `false`, no `budget_usd`. A work of the
+hive is a `team_run` of a worker as before, without `budget_usd`. No review run has `hive`.
+
+**`POST /teams/runs/{id}`** takes `"private": true` for a run of the hive, with `state` `working` or `ended`.
+
+**`POST /hive/signals`** 204, or 400, 403, 404 for the whole list with `field` `signals[3].project`.
+`key`: `github:<owner>/<repo>:issue:<n>`, `github:<owner>/<repo>:check:<commit>`, or `ref_<32 hex>` for a message.
+`ref` of a message: the `chat_<32 hex>` that `read_channels` takes as `chat`. `title` with a message is refused.
+What comes from a message is outside whatever `outside` says.
+
+**Tools of the hive** go to the server as `tools/call` with `_meta["megamind/session_id"]`. They are not in the
+catalog and never listed; mm offers them. `start_workers`, `read_workers`, `correct_workers` (without `freeze`),
+`end_workers` (without `decisions` when outside), `read_board` and `send_message` (`to` `board`) are those of the catalog.
+
+```text
+hive_look    {"project"?}
+hive_steer   {"session": UUID, "text"}
+hive_land    {"work": ID, "undo"?: bool, "why"?, "branch"?}
+hive_check   {"project", "command", "web"?: bool, "live"?: bool (default true), "why", "branch"?}
+hive_settle  {"signal"?: KEY (default all of this task), "state"?: "closed"|"dropped"|"waiting", "text"?, "same_as"?: KEY}
+```
+
+`branch` is not for the model: mm adds the default branch it sees at the remote. Without it the server takes that
+of the rule, or `main`.
+
+`hive_land` answers `{"id": …, "state": "open"|"accepted", "act": "land"|"revert", "commit": …, "branch": …, "before": …, "landed": …, "next": …}`.
+When `state` is `open` mm sends what a person has to see: `POST /teams/acts/{id}` with
+`{"state": "changes", "files": "…", "diff": "…", "cut": false}`, limits as for an approval.
+
+**`team_act`** with `act`. The fields a kind does not use are `""`, `0` or `false`.
+
+```json
+{"id": "…", "team": "hive", "project": "shop", "act": "land", "commit": "…", "branch": "main", "command": "npm test",
+ "web": false, "live": false, "rev": 3, "before": "", "landed": "", "digest": "…"}
+```
+
+- `act` `land`: puts `commit` on `branch`. An empty `command`: there is no rule, a person said yes, nothing is checked.
+- `act` `revert`: undoes `before..landed`; `commit` is `landed`.
+- `act` `branch`: pushes `commit` to `branch` (`megamind/<task>`), not by force, no check. `team` is the worker.
+  It reports `started`, then `done` or `failed`.
+
+`digest` is the SHA-256, in hex, of the JSON list of these strings, as Go writes it:
+`[company, project, device, commit, command, act, branch, web, rev, before, landed, live]`, with `true`/`false` and
+decimal numbers. A `team_act` without `act` has the digest of before.
+
+**`POST /teams/acts/{id}`** of `land` and `revert`:
+
+```text
+{"state": "started"}                                      before anything
+{"state": "pushing", "before": SHA, "landed": SHA}        saved on disk first; push only after the 204
+{"state": "checking"}                                     the push was refused because main moved: again from 1
+{"state": "done", "exit": 0, "output": "…"}               `landed` is on the branch
+{"state": "failed", "exit": 1, "output": "…"}             it is not
+```
+
+409 to `started`, `pushing` or `checking`: stop, nothing more to say, the server closed it. While it is
+`pushing` the server waits for ever: mm looks at the branch and says `done` or `failed`, also days later.
+
+**A message of the hive in `read_inbox`** has `"author_kind": "hive"`, `"author_label": "<Company> hive"`, `"hive_origin"`, which is
+`github_issue`, `github_check`, `whatsapp`, `gmail`, `board`, `request` or `person`, and `"hive_outside": true` when it is outside.
+It has no `author_name`, no `author_session` and no `from_self`. An answer is `send_message` with `reply_to` its id.
+
+**`GET /person/work`**: `hive` as above; its `signals` are those that are not over, and those of the last 7 days, newest first. An entry of `approvals` can
+have `act` (`land`, `revert`, `rule`), `branch`, `web`, `live`, `outside`, and any owner has those of the hive. A task
+has `"hive": true`, its `by` is `@hive`. `GET /person/work?task=` has `"no_budget": true` instead of `budget_usd`, and
+`github_branch` when the accepted commit is at GitHub.
+
+**`POST /person/hive`** 200 `{"ok": true}`. With `signal` and `say` (1 to 2000 bytes) it takes `request_id`, a UUID, optional.
