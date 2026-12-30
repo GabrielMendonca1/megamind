@@ -202,3 +202,59 @@ mm hive projects on|off|status        keep every project of the company here
 
 `POST /person/hive` takes one of `{"quiet": true}`, `{"stop": true}` or `{"signal": "…", "say": "…"}`.
 The last is a person's correction: it goes to the work, or wakes the hive.
+
+## Words between server and mm
+
+### The session and its senses
+
+The answer to the `hello` of a computer has `"hive": true` when the hive is on and this
+is its computer. Without it mm posts no signals.
+
+`team_run` of the hive has `"hive": true`, for a work and for a review. mm ignores `web`
+there: a session that may read chats has no internet, only its workers can have it. It gets
+a new empty folder and home each time; only `memory.md` goes on.
+
+`POST /teams/runs/{id}` of the hive has `"private": true`, with `state` `working` or
+`ended`, from the first chat or email on. mm shows nothing of it before the server
+answered 2xx. No `memory` comes with it, and `text` is empty unless `ended_by` is `reported`.
+
+`POST /hive/signals`: one post has the signals of one project. mm posts them again after
+any error but a 400 or 422. `ref` is the number of the issue, the commit of the check, or for a
+chat the `chat` that `read_channels` takes (`chat_…`, with `channel` the kind); its `key`
+is the `ref_…` of its newest message.
+
+What mm sends as `arguments` of `tools/call`, besides those of teams (`?` is optional):
+
+```text
+start_workers    as of a person's Agent, without company and budget_usd
+read_workers     {"task"?}
+correct_workers  {"task", "text"}: no freeze, neither on nor off
+end_workers      {"task", "status", "result"?, "decisions"?}
+hive_look        {"project"?}
+hive_steer       {"session", "text"}
+hive_land        {"task", "why", "undo"?: true}
+hive_check       {"project", "command", "why", "web"?: false, "live"?: true}
+hive_settle      {"signal", "text", "state": "closed"|"dropped"|"waiting"} or {"signal", "text", "same_as"}
+```
+
+`task` is the work with workers, `signal` and `same_as` are keys. `read_channels` never
+reaches the server.
+
+A message of the hive to a session: `author_kind` `"hive"`, `author_label` `"Omni hive"`
+(the name of the company and "hive"), `hive_began` the `kind` of the signal, no
+`author_name` and no `from_self`. An older mm shows it as an agent.
+
+`team_run` of a worker's **review** has `"push": "<id of the work>"` when the work is a
+person's on the computer of the hive. When the review accepts, mm pushes its commit to
+`megamind/<id>` at `origin`, never by force, and adds to the `text` whether that worked.
+
+### The local API
+
+```text
+GET  /v1/companies/{slug}/hive            GET  /person/hive: the object `hive` of /person/work
+POST /v1/companies/{slug}/hive            POST /person/hive, same body; 200 with JSON, or 204
+GET  /v1/companies/{slug}/hive/projects   {"on":true,"folder":"/home/x/Omni","projects":[{"id":"shop","folder":"/home/x/Omni/shop"},{"id":"blog","error":"…"}]}
+PUT  /v1/companies/{slug}/hive/projects   {"on":true}; answers as GET, at once: cloning goes on after it
+```
+
+A project with neither `folder` nor `error` is not here yet. `off` keeps the folders.
