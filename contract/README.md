@@ -67,7 +67,7 @@ A árvore aprovada (leitura com `readOnlyHint: true`, escrita com `false`;
 | Escrita | `send_message`, `reply_request`, `delegate_task`, `start_session`, `steer_session`, `stop_session`, `claim_area`, `release_area`, `post_note` |
 | Só para agentes pessoais (`attach`) | `attachment_upload` (e `attachment_ids` em `send_message`) |
 | Com Spaces ligado | `list_spaces`, `read_space`, `set_space_work` |
-| Runtime (nunca listadas) | `hello`, `bye`, `time_report`, `command_result`, `attachment_upload` |
+| Runtime (nunca listadas) | `hello`, `bye`, `time_report`, `command_result`, `attachment_upload`; e as da hive, que só o `mm` oferece à sessão dela: `hive_look`, `hive_steer`, `hive_land`, `hive_check`, `hive_settle` |
 
 O `mm` serve todas (as locais funcionam sem empresa conectada); o hub serve as
 de `serves: company`, sem as props só do `mm` (`company`, `where`), filtradas
