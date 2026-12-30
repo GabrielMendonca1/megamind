@@ -389,6 +389,17 @@ func TestHiveUndoes(t *testing.T) {
 	require.Equal(t, []any{"accepted", "revert"}, []any{out["state"], out["act"]})
 	c.call("correct_workers", map[string]any{"project": "mainframe", "freeze": true, "text": "Hands off"})
 	require.Equal(t, "cancelled", c.state(out["id"].(string)), "a freeze holds this too")
+	c.call("correct_workers", map[string]any{"project": "mainframe", "freeze": false, "text": "Go on"})
+	c.pull()
+	c.acts = nil
+	session = c.text("SELECT to_session FROM items WHERE json_extract(data, '$.team') = 'hive' AND client_id LIKE 'open:%' ORDER BY rowid DESC LIMIT 1")
+	c.sql("UPDATE items SET data = json_remove(data, '$.nudged')")
+	c.uses(session, "hive_land", map[string]any{"work": work, "undo": true})
+	c.lands(c.act(), hiveCommit)
+	c.signals(204, broken(hiveMain)) // GitHub was slow: it is not there any more
+	c.pull()
+	require.Empty(t, c.acts)
+	require.Contains(t, c.text("SELECT group_concat(body, ' ') FROM items WHERE kind = 'note'"), "was taken back already")
 }
 
 // The review counts for the revision it saw.
