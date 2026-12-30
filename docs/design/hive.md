@@ -229,3 +229,15 @@ With `"web":true`, use two shell commands separated by the first newline:
 It can send out the project's files and reach private, localhost and metadata services.
 The second sees what the first left in the disposable copy. Neither gets the person's
 Git settings or logins, or can change the commit pushed.
+
+**Landing wire agreement (replaces the first example above):** mm follows the server's
+`fd139c26` for `land` and `revert`:
+
+```json
+{"team_act":{"id":"…","team":"hive","project":"shop","act":"land","commit":"…","branch":"main","command":"npm test","web":false,"live":false,"rev":3,"before":"","landed":"","digest":"…"}}
+```
+
+For `revert`, `commit` is `landed`. Digest input is Go JSON of **strings**
+`[company, project, device, commit, command, act, branch, web, rev, before, landed, live]`.
+After `pushing`, a retry first sends `{"state":"checking"}`. Success is
+`{"state":"done","exit":0,"output":"…"}`. Only `pushing` carries the two ids.
