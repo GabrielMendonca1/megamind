@@ -5,11 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"megamind/node/internal/box"
+	"megamind/node/internal/paths"
+	"megamind/node/internal/vault"
 )
 
 type landCase struct {
@@ -21,6 +26,7 @@ type landCase struct {
 
 func newLandCase(t *testing.T) *landCase {
 	c := newActCase(t)
+	c.e.noteFeatures(accA, "lumen", map[string]any{"features": []any{"hive_v1"}})
 	repo, git := c.project()
 	l := &landCase{actCase: c, repo: repo, origin: t.TempDir(), git: git}
 	git("init", "--bare", "-b", "main", l.origin)
@@ -50,7 +56,7 @@ func (l *landCase) commit(message string) string {
 func (l *landCase) tip() string { return l.git("--git-dir="+l.origin, "rev-parse", "main") }
 
 func signedLand(a TeamAct) TeamAct {
-	raw, _ := json.Marshal([]any{"hive_v1", "lumen", "web", "this-device", a.Act, a.Commit, a.Branch, a.Command, a.Web, a.Rev, a.Before, a.Landed})
+	raw, _ := json.Marshal([]string{"lumen", "web", "this-device", a.Commit, a.Command, a.Act, a.Branch, fmt.Sprint(a.Web), fmt.Sprint(a.Rev), a.Before, a.Landed, fmt.Sprint(a.Live)})
 	a.Digest = fmt.Sprintf("%x", sha256.Sum256(raw))
 	return a
 }
@@ -84,7 +90,7 @@ func TestLand(t *testing.T) {
 		echo 'exit 42' >pre-push; chmod +x pre-push`
 	l.run()
 	push, done := l.post("pushing"), l.post("done")
-	if push["before"] != main || push["landed"] != l.tip() || done["landed"] != l.tip() || done["output"] != l.tip() {
+	if push["before"] != main || push["landed"] != l.tip() || len(done) != 3 || done["output"] != l.tip() {
 		t.Fatalf("bad push %v %v", push, done)
 	}
 	if l.git("--git-dir="+l.origin, "show", "main:file") != "reviewed" || l.git("rev-parse", "HEAD") != main {
@@ -100,6 +106,7 @@ func TestLandInvalid(t *testing.T) {
 		func(a *TeamAct) { a.Command = "echo hi" },
 		func(a *TeamAct) { a.Branch = "other" },
 		func(a *TeamAct) { a.Web = true },
+		func(a *TeamAct) { a.Live = true },
 		func(a *TeamAct) { a.Rev++ },
 		func(a *TeamAct) { a.Commit = l.base },
 		func(a *TeamAct) { a.Before = l.base },
@@ -122,8 +129,301 @@ func TestLandRefused(t *testing.T) {
 	l.resultStatus.Store(http.StatusConflict)
 	l.run()
 	l.post("pushing")
-	l.post("failed")
+	l.notRun()
 	if l.tip() != l.base {
 		t.Fatal("pushed without permission")
+	}
+}
+
+func (l *landCase) failed(reason string) {
+	l.t.Helper()
+	before := l.tip()
+	l.run()
+	body := l.post("failed")
+	if !strings.Contains(body["output"].(string), reason) || l.tip() != before {
+		l.t.Fatalf("expected %q and no push: %v", reason, body)
+	}
+	l.notRun()
+}
+
+func TestLandHistory(t *testing.T) {
+	t.Run("unreachable", func(t *testing.T) {
+		l := newLandCase(t)
+		l.git("remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
+		l.failed("fetch")
+	})
+	t.Run("wrong default", func(t *testing.T) {
+		l := newLandCase(t)
+		l.git("--git-dir="+l.origin, "symbolic-ref", "HEAD", "refs/heads/release")
+		l.failed("default")
+	})
+	t.Run("other push target", func(t *testing.T) {
+		l := newLandCase(t)
+		l.git("remote", "set-url", "--push", "origin", t.TempDir())
+		l.failed("one origin")
+	})
+	t.Run("force moved", func(t *testing.T) {
+		l := newLandCase(t)
+		l.git("checkout", "main")
+		l.write("other", "first")
+		l.commit("first")
+		l.git("push", "origin", "main")
+		l.git("--git-dir="+l.origin, "update-ref", "refs/heads/main", l.base)
+		l.failed("rewritten")
+	})
+	t.Run("unknown parent", func(t *testing.T) {
+		l := newLandCase(t)
+		l.write("more", "work")
+		l.a.Commit = l.commit("not based on main")
+		l.failed("history")
+	})
+	t.Run("merge", func(t *testing.T) {
+		l := newLandCase(t)
+		l.git("checkout", "main")
+		l.git("merge", "--no-ff", "work", "-m", "merge")
+		l.a.Commit = l.git("rev-parse", "HEAD")
+		l.failed("merges")
+	})
+	t.Run("empty", func(t *testing.T) {
+		l := newLandCase(t)
+		l.git("push", "origin", "work:main")
+		l.failed("Nothing changed")
+	})
+	t.Run("no concurrent landing", func(t *testing.T) {
+		l := newLandCase(t)
+		lock, err := lockLanding(l.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		l.failed("lock")
+	})
+}
+
+func TestLandConflict(t *testing.T) {
+	l := newLandCase(t)
+	l.git("checkout", "main")
+	l.write("file", "upstream\n")
+	l.write(".gitattributes", "file merge=union\n")
+	l.commit("conflict")
+	l.git("push", "origin", "main")
+	l.failed("Conflict in:\nfile")
+}
+
+func TestLandGitIsolation(t *testing.T) {
+	if err := box.Supported(); err != nil {
+		t.Skip(err)
+	}
+	l := newLandCase(t)
+	l.write(".gitattributes", "file filter=surprise eol=crlf\n")
+	l.write(".gitmodules", "[submodule \"bad\"]\n\tpath = bad\n\turl = ext::false\n")
+	l.git("update-index", "--add", "--cacheinfo", "160000,"+l.base+",bad")
+	for _, hook := range []string{"pre-push", "post-checkout", "pre-rebase", "post-rewrite", "reference-transaction"} {
+		l.write(hook, "#!/bin/sh\ntouch '"+l.marker+"'\nexit 1\n")
+	}
+	l.a.Commit = l.commit("fixup! worker")
+	l.git("update-ref", "refs/megamind/base/"+l.a.Commit, l.base)
+	l.git("checkout", "main")
+	l.write("new", "main advanced")
+	l.commit("upstream")
+	l.git("push", "origin", "main")
+	l.git("config", "core.hooksPath", ".")
+	l.git("config", "--global", "core.hooksPath", ".")
+	l.git("config", "--global", "commit.gpgSign", "true")
+	l.git("config", "--global", "push.gpgSign", "true")
+	l.git("config", "--global", "rebase.autoSquash", "true")
+	l.git("config", "--global", "submodule.recurse", "true")
+	for _, key := range []string{"smudge", "clean"} {
+		l.git("config", "--global", "filter.surprise."+key, "touch '"+l.marker+"'; cat")
+	}
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.hooksPath")
+	t.Setenv("GIT_CONFIG_VALUE_0", l.repo)
+	l.a.Command = `test "$(cat file)" = reviewed && test ! -e bad/.git`
+	l.run()
+	push := l.post("pushing")
+	l.post("done")
+	if l.git("--git-dir="+l.origin, "rev-list", "--count", push["before"].(string)+"..main") != "2" {
+		t.Fatal("commits squashed")
+	}
+	l.notRun()
+}
+
+func TestLandRevert(t *testing.T) {
+	if err := box.Supported(); err != nil {
+		t.Skip(err)
+	}
+	l := newLandCase(t)
+	l.write("more", "worker again")
+	l.a.Act, l.a.Before, l.a.Landed = "revert", l.base, l.commit("second")
+	l.a.Commit = l.a.Landed
+	l.write("new", "upstream")
+	tip := l.commit("after landing")
+	l.git("push", "origin", "work:main")
+	l.a.Command = `test "$(cat new)" = upstream && test ! -e more && test "$(cat file)" = base`
+	l.run()
+	push := l.post("pushing")
+	if done := l.post("done"); push["before"] != tip || push["landed"] != l.tip() || l.git("--git-dir="+l.origin, "rev-parse", "main^") != tip {
+		t.Fatalf("not one revert: %v", done)
+	}
+}
+
+func TestLandCheck(t *testing.T) {
+	if err := box.Supported(); err != nil {
+		t.Skip(err)
+	}
+	l := newLandCase(t)
+	l.a.Web = true
+	l.a.Command = `echo pass > proof
+test "$(cat proof)" = pass || exit 3; echo 'Authorization: Be'ar'er abcdefghijklmnopqrst'; exit 42`
+	l.run()
+	if body := l.post("failed"); body["exit"] != float64(42) || body["output"] != resultWithheld || l.tip() != l.base {
+		t.Fatalf("bad failure: %v", body)
+	}
+}
+
+func TestLandOldServer(t *testing.T) {
+	l := newLandCase(t)
+	l.e.noteFeatures(accA, "lumen", map[string]any{"features": []any{"teams_v1"}})
+	l.start(signedLand(l.a), "unsupported")
+	l.notRun()
+}
+
+// Stop at real Git boundaries, not between hand-built queue records.
+func landGitScript(t *testing.T, script string) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	text := "#!/bin/sh\nset -e\nreal='" + git + "'\n" + script + "\nexec \"$real\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(text), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestLandRetry(t *testing.T) {
+	if err := box.Supported(); err != nil {
+		t.Skip(err)
+	}
+	l := newLandCase(t)
+	l.git("checkout", "main")
+	l.write("new", "another commit")
+	next := l.commit("concurrent")
+	l.git("push", "origin", "main:next")
+	// Move main after the final ls-remote, before the actual push.
+	landGitScript(t, `case " $* " in
+		*' push '*) "$real" --git-dir='`+l.origin+`' update-ref refs/heads/main `+next+`;;
+	esac`)
+	l.a.Command = `if test -f new; then cat new; fi`
+	l.run()
+	first := l.post("pushing")
+	l.post("checking")
+	second := l.post("pushing")
+	done := l.post("done")
+	if first["before"] != l.base || second["before"] != next || second["landed"] != l.tip() || done["output"] != "another commit" || l.git("--git-dir="+l.origin, "rev-parse", "main^") != next {
+		t.Fatalf("wrong retry %v %v %v", first, second, done)
+	}
+}
+
+func TestLandCrash(t *testing.T) {
+	if stop := os.Getenv("MM_TEST_LAND_STOP"); stop != "" {
+		layout := paths.New(os.Getenv("MM_TEST_LAND_ROOT"))
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct{ State string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			if body.State == stop {
+				self, err := os.FindProcess(os.Getpid())
+				if err == nil {
+					err = self.Kill()
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		defer srv.Close()
+		e, err := New(Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), Hostname: "test", HTTP: &http.Client{Transport: teamTransport{srv.URL, http.DefaultTransport}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.noteFeatures(accA, "lumen", map[string]any{"features": []any{"hive_v1"}})
+		var a TeamAct
+		if err := json.Unmarshal([]byte(os.Getenv("MM_TEST_LAND_ACT")), &a); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("MM_TEST_LAND_PID", fmt.Sprint(os.Getpid()))
+		if code := e.startTeamAct(accA, "lumen", "this-device", a); code != "" {
+			t.Fatal(code)
+		}
+		e.bg.Wait()
+		t.Fatal("did not stop at " + stop)
+	}
+	if err := box.Supported(); err != nil {
+		t.Skip(err)
+	}
+	for _, stop := range []string{"started", "fetch", "rebase", "clone", "pushing", "push", "pushed", "done"} {
+		t.Run(stop, func(t *testing.T) {
+			l := newLandCase(t)
+			l.a.Command = "echo checked"
+			landGitScript(t, `case "$MM_TEST_LAND_STOP: $* " in
+				fetch:*' fetch '*|rebase:*' rebase '*|clone:*' clone --no-local '*|push:*' push '*) ;;
+				pushed:*' push '*) "$real" "$@" ;;
+				*) exec "$real" "$@" ;;
+			esac
+			kill -9 "$MM_TEST_LAND_PID"
+			exit 1`)
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			act, _ := json.Marshal(signedLand(l.a))
+			cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestLandCrash$")
+			cmd.Env = append(os.Environ(), "MM_TEST_LAND_ROOT="+l.e.opt.Layout.Root, "MM_TEST_LAND_STOP="+stop, "MM_TEST_LAND_ACT="+string(act))
+			out, err := cmd.CombinedOutput()
+			if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != -1 {
+				t.Fatalf("child: %s %v", out, err)
+			}
+			var record teamActRecord
+			raw, err := os.ReadFile(filepath.Join(l.e.teamActsDir(), actID+".json"))
+			if err != nil || json.Unmarshal(raw, &record) != nil {
+				t.Fatalf("claim: %s %v", raw, err)
+			}
+			if stop == "push" || stop == "pushed" || stop == "pushing" {
+				if record.State != "pushing" || record.Before != l.base || record.Landed != l.a.Commit {
+					t.Fatalf("not saved before push: %s", raw)
+				}
+			}
+			if stop == "pushed" {
+				// A later author already advanced main when mm came back.
+				l.write("later", "someone else")
+				l.commit("later")
+				l.git("push", "origin", "work:main")
+			}
+			before := l.tip()
+			l.restart()
+			l.sweep()
+			if stop == "pushed" || stop == "done" {
+				if body := l.post("done"); body["output"] != "checked" {
+					t.Fatalf("lost check: %v", body)
+				}
+			} else {
+				l.post("failed")
+				if before != l.base {
+					t.Fatal("unexpected push")
+				}
+			}
+			l.restart()
+			l.sweep()
+			l.notRun()
+			if l.tip() != before {
+				t.Fatal("restart wrote to the branch")
+			}
+		})
 	}
 }
