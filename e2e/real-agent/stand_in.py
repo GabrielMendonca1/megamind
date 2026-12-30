@@ -88,7 +88,7 @@ def hive(prompt, run):
     mine = json.loads(notes.read_text()) if notes.exists() else {}
 
     def end(state, text):
-        tool('hive_settle', signal=key, state=state, text=text)
+        tool('hive_settle', state=state, text=text)
         report(run, what=text)
 
     undone = re.findall(r'Take back from main: .*?id (\w+)\)\. It is done', prompt)
@@ -109,8 +109,8 @@ def hive(prompt, run):
                 return end('dropped', 'Nothing here is work for us.')
         elif ':check:' in key:
             page, _ = tool('hive_github', project=project, commit=ref)
-            if 'test_stock' not in json.dumps(page):
-                return end('dropped', 'It was taken back.')
+            if 'test_stock' not in json.dumps(page) and not undone:
+                return  # Megamind takes it back; it wakes the hive after that
             fix = 'stock'
         else:
             page, _ = tool('hive_github', project=project, issue=int(ref))
@@ -118,6 +118,10 @@ def hive(prompt, run):
             if 'rounded half up' in json.dumps(page) and other:
                 tool('hive_settle', signal=key, same_as=other[1])
                 return report(run, what='It repeats another one.')
+            if 'rounded half up' in json.dumps(page) and any(json.loads(f.read_text())['fix'] == 'invoice' for f in STATE.glob('*') if f.name != 'log'):
+                return end('dropped', 'It is on main already.')
+            if 'gives -3' in json.dumps(page):
+                return end('dropped', 'left(1, 4) gives 0 on main.')
             fix = 'docs' if 'docstring' in json.dumps(page) else 'invoice'
         out, bad = tool('start_workers', project=project, title=f'Fix {fix}', goal=f'Fix {fix}: python3 -m unittest passes.',
                         workers=[{'title': f'Fix {fix}', 'brief': f'Fix {fix}', 'access': 'change', 'model': MODEL, 'reviewer': os.environ['STAND_IN_REVIEWER']}])
