@@ -84,16 +84,18 @@ exec python3 gh.py "$@"
 GH_PY = r'''import json, sys
 world = json.load(open('github.json'))
 text = ' '.join(sys.argv[1:])
-if 'graphql' in text and 'defaultBranchRef' in text:
+if 'graphql' in text and 'object(oid' in text:
+    commit = next(w for w in sys.argv if w.startswith('commit=')).partition('=')[2]
+    on_main = any(c['oid'] == commit for c in world['commits'])
+    print(json.dumps({'data': {'repository': {'defaultBranchRef': {'compare': {'status': 'BEHIND' if on_main else 'DIVERGED'}}, 'object': {'messageHeadline': 'The shop', 'statusCheckRollup': {'contexts': {'nodes': [
+        {'name': 'tests', 'conclusion': 'FAILURE', 'databaseId': 7, 'title': 'Tests failed', 'summary': '', 'checkSuite': {'app': {'slug': 'github-actions'}}}]}}}}}}))
+elif 'graphql' in text and 'defaultBranchRef' in text:
     print(json.dumps({'data': {'repository': {'issues': {'nodes': [{k: i[k] for k in ('number', 'title', 'authorAssociation')} for i in world['issues'][::-1]]},
         'defaultBranchRef': {'name': 'main', 'target': {'history': {'nodes': world['commits'][::-1]}}}}}}))
 elif 'graphql' in text and 'issue(number' in text:
     n = next(w for w in sys.argv if w.startswith('number=')).partition('=')[2]
     i = next(i for i in world['issues'] if str(i['number']) == n)
     print(json.dumps({'data': {'repository': {'issue': {k: i[k] for k in ('title', 'body', 'authorAssociation')} | {'state': 'OPEN', 'comments': {'nodes': []}}}}}))
-elif 'graphql' in text and 'object(oid' in text:
-    print(json.dumps({'data': {'repository': {'object': {'messageHeadline': 'The shop', 'statusCheckRollup': {'contexts': {'nodes': [
-        {'name': 'tests', 'conclusion': 'FAILURE', 'databaseId': 7, 'title': 'Tests failed', 'summary': '', 'checkSuite': {'app': {'slug': 'github-actions'}}}]}}}}}}))
 elif '/logs' in text:
     print(world['log'])
 else:
@@ -241,7 +243,7 @@ class Hive(workers.Workers):
     def hive(self):
         return json.loads(self.ana.mm('hive', '--json'))
 
-    # -- the twelve
+    # -- the situations
     def a_failed_check(self):
         """1. Checks fail on main: found, fixed, reviewed and on main with nobody asked."""
         first = self.main_at()
@@ -268,6 +270,7 @@ class Hive(workers.Workers):
         done = [i for i in self.landings('done') if i['data']['act'] == 'land']
         require(done, 'this one needs a landing before it')
         last = done[-1]['data']['landed']
+        require(self.main_at() == last, 'only the newest main is taken back')
         key = self.check(last, False, 'tests/linux: the report is empty with Python 3.8')
         undone = until(lambda: next((i for i in self.landings('done') if i['data']['act'] == 'revert' and i['data']['landed'] != last), None), 'it is undone', 600)
         before = done[-1]['data']['before']
@@ -368,6 +371,22 @@ class Hive(workers.Workers):
         self.ana.local('POST', f'/v1/companies/{CO}/hive', {'signal': key, 'say': 'The freeze is lifted. Go on.'})
         require(self.ends(key, *OVER, seconds=1800)['state'] == 'closed' and self.main_at() != main, 'it did not go on')
 
+    def l_pushed_since(self):
+        """13. Somebody pushes after a landing, and then GitHub fails it: nothing of theirs is lost, a new work mends main."""
+        done = [i for i in self.landings('done') if i['data']['act'] == 'land']
+        require(done, 'this one needs a landing before it')
+        last, undone = done[-1]['data']['landed'], len([i for i in self.landings('done') if i['data']['act'] == 'revert'])
+        ana = Path(tempfile.mkdtemp(dir=self.work)) / 'shop'
+        subprocess.run(['git', 'clone', '-q', str(self.work / 'shop.git'), str(ana)], check=True, stderr=subprocess.DEVNULL)
+        (ana / 'prices.py').write_text('"""What things cost."""\nCHAIR = "149.00"\n')
+        theirs = self.push(ana, 'The price of a chair')
+        key = self.check(last, False, 'typing: stock.py:4: error: Function "left" is missing a type annotation  [no-untyped-def]')
+        require(self.ends(key, *OVER, seconds=2400)['state'] == 'closed', 'main is still broken')
+        require(len([i for i in self.landings('done') if i['data']['act'] == 'revert']) == undone, 'it took main back under the push of a person')
+        for commit in (last, theirs):
+            self.git('merge-base', '--is-ancestor', commit, 'main', cwd=self.work / 'shop.git')
+        self.on_main('from prices import CHAIR\nfrom stock import left\nassert CHAIR == "149.00"\nassert set(left.__annotations__) == {"have", "sold", "return"}\n')
+
     def works_of(self, key):
         s = self.signal(key)
         return {i['id'] for i in self.items() if s and i['data'].get('parent') == s['task']}
@@ -378,6 +397,8 @@ class Hive(workers.Workers):
             found = [f.name for f in self.data.rglob('*') if f.is_file() and word.encode() in f.read_bytes()]
             require(not found, f'the server has {word!r} in {found}')
         landed = {i['data']['landed'] for i in self.landings('done')}
+        for i in self.landings('done'):
+            require(self.git('rev-parse', i['data']['landed'] + '^', cwd=self.work / 'shop.git') == i['data']['before'], 'a landing is not one commit')
         ours = set(self.git('log', '--author=Ana', '--format=%H', 'main', cwd=self.work / 'shop.git').split())
         rest = set(self.git('log', '--format=%H', 'main', cwd=self.work / 'shop.git').split()) - ours
         require(all(any(subprocess.run(['git', 'merge-base', '--is-ancestor', c, tip], cwd=self.work / 'shop.git').returncode == 0 for tip in landed) for c in rest), 'somebody else wrote to main')
@@ -385,7 +406,7 @@ class Hive(workers.Workers):
         require('mutation' not in calls and ' -X ' not in calls and '--method' not in calls, 'it wrote to GitHub')
 
 
-ALL = ['a_failed_check', 'b_slow_report', 'c_broken_landing', 'd_customer_bug', 'e_vague', 'f_same_file', 'g_correction', 'h_nothing', 'i_trick', 'j_password', 'k_freeze', 'nothing_leaked']
+ALL = ['a_failed_check', 'b_slow_report', 'c_broken_landing', 'd_customer_bug', 'e_vague', 'f_same_file', 'g_correction', 'h_nothing', 'i_trick', 'j_password', 'k_freeze', 'l_pushed_since', 'nothing_leaked']
 
 
 def round_(steps, number):
