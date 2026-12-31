@@ -40,11 +40,17 @@ type hiveState struct {
 	// Of the clones (hive_projects.go), by company and project.
 	next    map[[2]string]time.Time
 	trouble map[[2]string]string
+	sees    map[[2]string]hiveSight // by account and company
+}
+
+type hiveSight struct {
+	at       time.Time
+	projects []string
 }
 
 func newHiveState() hiveState {
 	return hiveState{clone: make(chan struct{}, 1), said: map[string]string{},
-		next: map[[2]string]time.Time{}, trouble: map[[2]string]string{}}
+		next: map[[2]string]time.Time{}, trouble: map[[2]string]string{}, sees: map[[2]string]hiveSight{}}
 }
 
 // everyHiveCompany calls do for each company of the account in use.
@@ -96,28 +102,71 @@ func (e *Engine) companyReader(account, slug string, projects []string, live fun
 		}}
 }
 
+// hiveTeam is the hive of the company while it is on and runs here, with the
+// projects it may look at now.
+func (e *Engine) hiveTeam(ctx context.Context, lease *HubProxy) (remote.Team, error) {
+	teams, err := e.hub.Teams(ctx, lease.Company, lease.bearer)
+	here := slices.IndexFunc(teams, func(t remote.Team) bool { return t.Kind == "hive" && t.Enabled && t.Device == lease.dev.DeviceID })
+	if err == nil && here < 0 {
+		err = errors.New("no hive runs here")
+	}
+	if err != nil {
+		return remote.Team{}, err
+	}
+	return teams[here], nil
+}
+
+// hiveSees are the projects a run of the hive may look at now, not when it began:
+// one can be hidden or made private since. Without an answer it sees none.
+func (e *Engine) hiveSees(ctx context.Context, r *teamRun) ([]string, error) {
+	key, now := [2]string{r.Account, r.Company}, e.opt.Now()
+	e.hive.mu.Lock()
+	sight, ok := e.hive.sees[key]
+	e.hive.mu.Unlock()
+	if !ok || now.Sub(sight.at).Abs() >= time.Minute {
+		lease, err := e.teamLease(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		defer lease.Close()
+		team, err := e.hiveTeam(lease.ctx, lease)
+		if err != nil {
+			return nil, err
+		}
+		sight = hiveSight{now, team.Projects}
+		e.hive.mu.Lock()
+		e.hive.sees[key] = sight
+		e.hive.mu.Unlock()
+	}
+	return slices.DeleteFunc(slices.Clone(sight.projects), func(p string) bool { return !slices.Contains(r.Projects, p) }), nil
+}
+
 // HiveChannels is read_channels of a run of the hive, and of no other session
 // with a team's token.
-func (e *Engine) HiveChannels(team TeamSession) *mcp.ChannelSession {
-	if !team.Hive {
-		return nil
-	}
+func (e *Engine) HiveChannels(ctx context.Context, team TeamSession) *mcp.ChannelSession {
 	r := e.teamRunCopy(team.Command)
-	if r == nil {
+	if r == nil || !r.theHive() {
 		return nil
 	}
-	reader := e.companyReader(r.Account, r.Company, r.Projects, func() bool {
-		now := e.teamRunCopy(team.Command)
-		return now != nil && now.Session == team.Session && !e.teamElsewhere(now) && e.activeAccount() == now.Account
-	})
-	if reader == nil {
-		return nil
+	reader := func(ctx context.Context) *channels.Reader {
+		projects, err := e.hiveSees(ctx, r)
+		if err != nil {
+			return nil
+		}
+		return e.companyReader(r.Account, r.Company, projects, func() bool {
+			now := e.teamRunCopy(team.Command)
+			return now != nil && now.Session == team.Session && !e.teamElsewhere(now) && e.activeAccount() == now.Account
+		})
 	}
 	return &mcp.ChannelSession{Company: team.Company,
 		Read: func(ctx context.Context, q mcp.ChannelRequest) (any, error) {
+			reader := reader(ctx)
+			if reader == nil {
+				return nil, errChannelsUnavailable
+			}
 			page, err := reader.Read(ctx, channels.Request(q))
 			if err == nil && len(page.Items) > 0 { // a stranger can name a chat, too
-				err = e.hiveOutside(ctx, r)
+				err = e.hiveOutside(ctx, r, &page)
 			}
 			if err != nil || !reader.Live() {
 				return nil, errChannelsUnavailable
@@ -126,14 +175,16 @@ func (e *Engine) HiveChannels(team TeamSession) *mcp.ChannelSession {
 		},
 		Issued: func(raw json.RawMessage) bool {
 			var sources []channels.Source
-			return json.Unmarshal(raw, &sources) == nil && reader.Issued(sources)
+			reader := reader(ctx)
+			return reader != nil && json.Unmarshal(raw, &sources) == nil && reader.Issued(sources)
 		},
 	}
 }
 
 // hiveOutside marks a session that opened a chat, for good, and tells the server
 // before the session sees a word: whatever it asks for next is outside there.
-func (e *Engine) hiveOutside(ctx context.Context, r *teamRun) error {
+// page, if it is one of a chat, is what the session may not repeat.
+func (e *Engine) hiveOutside(ctx context.Context, r *teamRun, page *channels.Page) error {
 	if err := e.keepChannelsPrivate(r.Session); err != nil {
 		return err
 	}
@@ -143,13 +194,47 @@ func (e *Engine) hiveOutside(ctx context.Context, r *teamRun) error {
 		e.teams.mu.Unlock()
 		return errTeamElsewhere
 	}
-	if !live.Private {
-		live.Private = true
-		e.saveTeamRunsLocked()
+	live.Private = true
+	if page != nil {
+		if !live.Heard {
+			live.Heard, live.heard = true, channels.NewHeard()
+		}
+		if live.heard != nil {
+			live.heard.Add(*page, live.Projects)
+		}
 	}
+	e.saveTeamRunsLocked()
 	e.teams.mu.Unlock()
 	cost, model := r.measure()
 	return e.workingTeamRun(ctx, r, cost, model)
+}
+
+// repeats says what of a chat or an email is in text, or "". mm keeps what it
+// showed only in memory: after a restart it cannot tell, and no text is clean.
+func (r *teamRun) repeats(text string) string {
+	switch {
+	case !r.Heard || strings.TrimSpace(text) == "":
+		return ""
+	case r.heard == nil:
+		return "words that mm cannot compare with it any more, because it started again. Report now with reply_request"
+	}
+	return r.heard.In(text)
+}
+
+// HiveSays refuses a call to the server with words of a chat or an email in it.
+// The report of a run that mm cannot compare any more goes: settleTeamRun takes
+// its words out.
+func (e *Engine) HiveSays(command, tool, text string) error {
+	e.teams.mu.Lock()
+	defer e.teams.mu.Unlock()
+	r := e.teams.runs[command]
+	if r == nil || tool == "reply_request" && r.heard == nil {
+		return nil
+	}
+	if what := r.repeats(text); what != "" {
+		return &TeamError{"private_words", "Not sent. What you read in a chat or an email stays on this computer, and this has " + what + ". Describe the problem in your own words: what is wrong, where, and what must be true."}
+	}
+	return nil
 }
 
 // hiveSeen is what mm said already, or found there at its first look. It has
@@ -192,9 +277,8 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	defer lease.Close()
 	ctx, cancel := context.WithTimeout(lease.ctx, hiveEvery)
 	defer cancel()
-	teams, err := e.hub.Teams(ctx, lease.Company, lease.bearer)
-	here := slices.IndexFunc(teams, func(t remote.Team) bool { return t.Kind == "hive" && t.Enabled && t.Device == lease.dev.DeviceID })
-	if err != nil || here < 0 {
+	team, err := e.hiveTeam(ctx, lease)
+	if err != nil {
 		return // off, or on another computer
 	}
 	dir := filepath.Join(e.opt.Layout.State, "hive")
@@ -208,8 +292,8 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	if json.Unmarshal(raw, &seen) != nil || seen.Chats == nil || seen.Repos == nil { // none yet, or broken: a first look, which posts nothing
 		seen = hiveSeen{Chats: map[string]*chatSeen{}, Repos: map[string]*repoSeen{}}
 	}
-	found := e.lookAtChats(ctx, account, slug, teams[here].Projects, &seen)
-	found = append(found, e.lookAtGitHub(ctx, slug, teams[here].Projects, &seen)...)
+	found := e.lookAtChats(ctx, account, slug, team.Projects, &seen)
+	found = append(found, e.lookAtGitHub(ctx, slug, team.Projects, &seen)...)
 	projects := map[string][]sighting{}
 	for _, s := range found {
 		projects[s.Project] = append(projects[s.Project], s)

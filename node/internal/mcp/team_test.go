@@ -17,6 +17,7 @@ func TestTeamTools(t *testing.T) {
 		access string
 		want   []string
 	}{
+		{false, "hive", []string{"read_board", "reply_request", "send_message"}},
 		{false, "", []string{"delegate_task", "read_board", "reply_request", "request_approval", "send_message"}},
 		{true, "", []string{"read_board", "reply_request"}},
 		{false, "read", []string{"read_board", "reply_request", "send_message"}},
@@ -24,6 +25,9 @@ func TestTeamTools(t *testing.T) {
 		{true, "change", []string{"read_board", "reply_request"}},
 	} {
 		team := Team{Review: tc.review, Worker: tc.access != "", Access: tc.access}
+		if tc.access == "hive" { // a change worker of the hive
+			team.Hive, team.Access = true, "change"
+		}
 		reply := team.dispatch(nil, request{Method: "tools/list"})
 		var list struct {
 			Tools []struct {
@@ -55,6 +59,13 @@ type teamCalls []string
 
 func (c *teamCalls) Report(_ *http.Request, status, result string) (string, string) {
 	*c = append(*c, "report "+status+" "+result)
+	return "", ""
+}
+
+func (c *teamCalls) Says(tool, text string) (string, string) {
+	if strings.Contains(text, "Marlene") {
+		return "private_words", "Say it in your own words."
+	}
 	return "", ""
 }
 
@@ -283,6 +294,14 @@ func TestHiveCalls(t *testing.T) {
 		{"hive_settle", object{"signal": "s", "same_as": "r"}, []string{`hive_settle {"same_as":"r","signal":"s"}`}},
 		{"hive_settle", object{"signal": "s", "state": "closed", "same_as": "r", "text": "both"}, nil},
 		{"hive_settle", object{"signal": "s", "text": "neither"}, nil},
+		{"start_workers", object{"title": "x", "goal": "y", "workers": []any{object{"title": "find it", "brief": "ask Marlene", "access": "read", "model": "a/b"}}}, nil},
+		{"start_workers", object{"task": "t", "workers": []any{object{"title": "find it", "brief": "look", "access": "read", "model": "Marlene/b"}}}, []string{
+			`start_workers {"task":"t","workers":[{"access":"read","brief":"look","model":"Marlene/b","title":"find it"}]}`}},
+		{"end_workers", object{"task": "t", "status": "done", "decisions": []any{"for Marlene"}}, nil},
+		{"hive_land", object{"work": "t", "why": "Marlene waits"}, nil},
+		{"send_message", object{"body": "Marlene waits"}, nil},
+		{"reply_request", object{"id": "run", "status": "done", "result": "Marlene is happy"}, nil},
+		{"read_channels", object{"channel": "whatsapp", "chat": "chat_1", "query": "Marlene"}, []string{"read chat_1"}},
 		{"request_approval", object{"title": "a", "why": "b", "command": "c"}, nil},
 		{"delegate_task", object{"to": "@team", "title": "fix", "body": "it"}, nil},
 		{"reply_request", object{"id": "other", "status": "cancelled"}, nil},

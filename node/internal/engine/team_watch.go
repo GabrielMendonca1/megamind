@@ -210,6 +210,11 @@ func (e *Engine) settleTeamRun(ctx context.Context, host teamHost, r *teamRun) {
 	if report.Private && r.Over != endedReported {
 		report.Text = "" // its last words were for nobody, and may quote what it read
 	}
+	e.teams.mu.Lock()
+	if r.repeats(report.Text) != "" { // it read more after its report, or mm started again
+		report.Text = resultPrivate
+	}
+	e.teams.mu.Unlock()
 	if r.Kind == "work" && !r.GivenUp {
 		if !r.Worker && !report.Private { // a stranger must not write what the hive believes later
 			if memory, ok := e.readTeamMemory(r); ok {

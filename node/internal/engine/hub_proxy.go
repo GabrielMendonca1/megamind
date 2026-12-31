@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"megamind/node/internal/mcp"
 	"megamind/node/internal/remote"
 	"megamind/node/internal/vault"
 )
@@ -125,7 +126,7 @@ func (e *Engine) OpenHubProxy(ctx context.Context, accountID, slug string) (*Hub
 // carries the words of one goes through here, also after the session ended.
 func (p *HubProxy) speakFor(session string) {
 	if p.engine.hasChannelMarker(session) {
-		p.ctx = remote.Outside(p.ctx)
+		p.ctx = mcp.Outside(p.ctx)
 	}
 }
 
@@ -187,7 +188,7 @@ func (p *HubProxy) Context() context.Context { return p.ctx }
 func (p *HubProxy) Do(r *http.Request) (*http.Response, error) {
 	r = r.WithContext(p.ctx)
 	r.Header.Set("Authorization", "Bearer "+p.bearer)
-	remote.SayOutside(r)
+	mcp.SayOutside(r)
 	client := *p.engine.hub.HTTP
 	client.Jar = nil
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
