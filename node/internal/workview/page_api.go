@@ -42,6 +42,7 @@ type Frame struct {
 	window
 	asked  time.Time
 	asking context.CancelFunc
+	turn   int // of the last question
 	again  bool
 }
 

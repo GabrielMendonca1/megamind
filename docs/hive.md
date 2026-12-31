@@ -9,8 +9,10 @@ branch. You can correct it or stop it.
 
 Run `mm hive` in a terminal. If you belong to several companies, use
 `mm hive --company shop` (replace `shop` with your company’s name in `mm companies`).
-Tab changes companies. The screen shows whether the hive is on, whether its
-computer is there, what needs you, what’s in progress and what closed recently.
+Or run `mm` and press 3. Tab changes companies. The screen shows whether the hive
+is on, whether its computer is connected, what needs you, what’s in progress and
+what closed recently. An owner also sees when it last looked and, while something
+is missing, a list of what to set up. Enter on a line of it opens the right page.
 
 - Use ↑ and ↓ to choose a row. **Enter** opens its work. If the server has no
   direct link, choose from the hive’s recent work in that project. **Esc** goes back.

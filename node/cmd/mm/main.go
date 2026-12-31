@@ -40,10 +40,11 @@ import (
 const usage = `mm — Megamind client
 
 One account, with the companies of every Megamind server you sign in to
-(docs/conta.md). mm alone shows it in one line with the next step.
+(docs/conta.md). mm alone opens a screen with all of it; ? shows its keys.
 
 Usage:
-  mm                                     account, companies, integrations and the next step
+  mm                                     everything on one screen: what waits for you, who works, the hive;
+                                         outside a terminal, one line with the account and the next step
   mm login [ADDRESS] [--no-browser]      sign in to a server (megamind.acme.com) in the browser;
                                          another address adds its companies to this account
   mm status [--json]                     account, companies, daemon state
@@ -76,8 +77,8 @@ Usage:
   mm skills remove NAME [--company SLUG]
   mm teams [--json]                      the teams of your companies: state and spend
   mm teams stop                          close every team session here and turn all teams off
-  mm work [TASK | --network] [--company SLUG] [--json]  who works on what: people, projects, tasks and workers
-  mm hive [--company SLUG] [--json]      what the hive is doing, and what waits for you
+  mm work [TASK | --network] [--company SLUG] [--json]  the same screen, at who works on what: people, projects, tasks and workers
+  mm hive [--company SLUG] [--json]      the same screen, at the hive: its setup, what it does, what it asks you
   mm hive stop | quiet [--off]           stop it, or keep it out of your sessions
   mm hive connect | projects on|off|status  set up this computer
   mm approve [ID] [--no] | setup          say yes to what a worker asks, with your fingerprint
