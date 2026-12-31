@@ -23,6 +23,7 @@ func (e *Engine) SwitchAgent(ctx context.Context, account, provider, name string
 	if e.checkWriteAccountLocked(account) != nil {
 		return ErrAccountChanged
 	}
+	defer e.HiveChanged()
 	return agentlogin.Switch(ctx, provider, name)
 }
 
@@ -44,5 +45,6 @@ func (e *Engine) ManageAgent(ctx context.Context, account string, change agentlo
 	if e.checkWriteAccountLocked(account) != nil {
 		return ErrAccountChanged
 	}
+	defer e.HiveChanged()
 	return agentlogin.Manage(ctx, change)
 }

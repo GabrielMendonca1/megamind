@@ -87,6 +87,7 @@ func (e *Engine) KeepHiveProjects(ctx context.Context, expected, slug string, on
 	clear(e.hive.trouble)
 	e.hive.mu.Unlock()
 	wake(e.hive.clone)
+	wake(e.hive.tell)
 	return e.HiveProjects(ctx, slug)
 }
 

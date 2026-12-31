@@ -33,13 +33,14 @@ import (
 // Only a computer with a box offers either kind of run.
 const TeamsFeature = "teams_v1"
 const WorkersFeature = "workers_v1"
-const HiveFeature = "hive_v1" // docs/design/hive.md
+const HiveFeature = "hive_v1"      // docs/design/hive.md
+const HiveStateFeature = "hive_v2" // docs/design/mm-app.md
 
 // sessionFeatures are what this computer can do with an open command.
 func sessionFeatures() []string {
 	features := []string{"inbox_open_v2", OpenProjectFeature, OpenWorktreeFeature, OpenOriginFeature, SessionResultsFeature}
 	if _, err := agentExtension("mm.ts"); err == nil && box.Supported() == nil {
-		features = append(features, TeamsFeature, WorkersFeature, HiveFeature)
+		features = append(features, TeamsFeature, WorkersFeature, HiveFeature, HiveStateFeature)
 	}
 	return features
 }

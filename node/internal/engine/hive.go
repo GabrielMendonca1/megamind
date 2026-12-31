@@ -26,14 +26,17 @@ import (
 // The senses of the hive (docs/design/hive.md): what its session may read, and
 // what mm looks at for it, with no model.
 
-// A test build looks more often (-ldflags -X).
+// A test build looks more often (-ldflags -X). An owner chooses how many of
+// these rounds of 15 minutes there are between two looks.
 var (
 	hiveLook     = "15m"
 	hiveEvery, _ = time.ParseDuration(hiveLook)
 )
 
+const hiveRound = 15 // minutes
+
 type hiveState struct {
-	clone chan struct{} // do not wait for the next round
+	clone, tell chan struct{} // do not wait for the next round
 
 	mu   sync.Mutex
 	said map[string]string // the last trouble of each source, so that the log has it once
@@ -41,6 +44,7 @@ type hiveState struct {
 	next    map[[2]string]time.Time
 	trouble map[[2]string]string
 	sees    map[[2]string]hiveSight // by account and company
+	rest    map[[2]string]int       // rounds to sit out before the next look
 }
 
 type hiveSight struct {
@@ -49,7 +53,7 @@ type hiveSight struct {
 }
 
 func newHiveState() hiveState {
-	return hiveState{clone: make(chan struct{}, 1), said: map[string]string{},
+	return hiveState{clone: make(chan struct{}, 1), tell: make(chan struct{}, 1), said: map[string]string{}, rest: map[[2]string]int{},
 		next: map[[2]string]time.Time{}, trouble: map[[2]string]string{}, sees: map[[2]string]hiveSight{}}
 }
 
@@ -281,8 +285,11 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 	if err != nil {
 		return // off, or on another computer
 	}
-	dir := filepath.Join(e.opt.Layout.State, "hive")
-	file := filepath.Join(dir, slug+"-"+teamDirKey(account, lease.Company.Origin(), lease.dev.User)+".json")
+	if !e.hiveLooks(account, slug, team.LookMinutes) {
+		return
+	}
+	defer wake(e.hive.tell)
+	file := e.hiveSeenFile(lease)
 	raw, err := os.ReadFile(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		e.hiveTrouble("what it saw", err)
@@ -317,9 +324,28 @@ func (e *Engine) lookAround(ctx context.Context, account, slug string) {
 		}
 	}
 	raw, _ = json.Marshal(seen)
-	if err := errors.Join(fsx.ProtectDir(dir), fsx.WriteFile(file, raw)); err != nil {
+	if err := errors.Join(fsx.ProtectDir(filepath.Dir(file)), fsx.WriteFile(file, raw)); err != nil {
 		e.hiveTrouble("what it saw", err)
 	}
+}
+
+// hiveLooks says if this round is one to look in. What the owner chose counts
+// from the next round on, also when it is less than before.
+func (e *Engine) hiveLooks(account, slug string, minutes int) bool {
+	key, most := [2]string{account, slug}, max(1, minutes/hiveRound)-1
+	e.hive.mu.Lock()
+	defer e.hive.mu.Unlock()
+	if left := min(e.hive.rest[key], most); left > 0 {
+		e.hive.rest[key] = left - 1
+		return false
+	}
+	e.hive.rest[key] = most
+	return true
+}
+
+// hiveSeenFile is written at the end of each look.
+func (e *Engine) hiveSeenFile(lease *HubProxy) string {
+	return filepath.Join(e.opt.Layout.State, "hive", lease.slug+"-"+teamDirKey(lease.account, lease.Company.Origin(), lease.dev.User)+".json")
 }
 
 func signalRefused(err error) bool {

@@ -5,19 +5,27 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
-// Choice is a chat or a label in the menu of mm channels.
+// Choice is a chat or a label on the page of mm channels.
 type Choice struct{ ID, Name string }
 
-// State is what the menu knows without asking the provider: if the channel is
+// State is what is known without asking the provider: if the channel is
 // connected, if something of it is on this computer, and what may be read.
 type State struct {
 	Connected, Here bool
-	Allowed         []Choice
+	Allowed         []Allowed
 }
 
-func (c Client) State(channel string) (s State, err error) {
+type Allowed struct {
+	Choice
+	Projects []Project // that may read it
+}
+
+// State has an error when the channel is here and does not work: the phone
+// signed it out, its program is gone, or a sign-in was interrupted.
+func (c Client) State(ctx context.Context, channel string) (s State, err error) {
 	root, lock, err := c.lock()
 	if err != nil {
 		return s, err
@@ -30,18 +38,29 @@ func (c Client) State(channel string) (s State, err error) {
 	s.Here = true
 	all, err := grants(dir)
 	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
+		return s, errLogin
 	}
-	seen := map[string]bool{}
 	for _, g := range all {
-		if !seen[g.Chat.ID] {
-			s.Allowed = append(s.Allowed, Choice(g.Chat))
+		i := slices.IndexFunc(s.Allowed, func(a Allowed) bool { return a.ID == g.Chat.ID })
+		if i < 0 {
+			i, s.Allowed = len(s.Allowed), append(s.Allowed, Allowed{Choice: Choice(g.Chat)})
 		}
-		seen[g.Chat.ID] = true
+		s.Allowed[i].Projects = append(s.Allowed[i].Projects, g.Project)
+	}
+	if err == nil && channel == "whatsapp" {
+		err = whatsapp{dir}.status(ctx)
+	} else if err == nil {
+		var g *gmail
+		if g, err = c.openGmail(dir); err == nil {
+			err = g.load()
+		}
 	}
 	s.Connected = err == nil
 	return s, err
 }
+
+// SignedOut says that the login has to be made again, after a disconnect.
+func SignedOut(err error) bool { return errors.Is(err, errLogin) || errors.Is(err, errRevoked) }
 
 // Chats are all the chats or labels of a connected channel, for the person to
 // choose from. No Agent tool gets to this list.
