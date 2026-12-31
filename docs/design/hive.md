@@ -54,7 +54,7 @@ schedule, no limit in money. Any member stops it: `mm hive stop`, `mm teams stop
 
 ## Signals
 
-mm on the hive's computer looks every five minutes, with no model, and posts what is new. Its first look
+mm on the hive's computer looks every 15 minutes, with no model and no tokens, and posts what is new. Its first look
 posts no history, only a main whose checks fail now.
 The server adds its own. The same key is never taken twice.
 
@@ -74,7 +74,7 @@ The server adds its own. The same key is never taken twice.
 ```
 
 At most 100. The answer is 204. `title`, at most 200 bytes, only for `github_…`. New messages
-of one chat within five minutes are one signal, whose `ref` the hive gives to `read_channels`.
+of one chat between two looks are one signal, whose `ref` the hive gives to `read_channels`.
 A project that is private, or that this company does not have, is refused.
 
 Each new signal wakes the hive with one task. Its prompt has that signal and one line for

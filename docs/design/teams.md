@@ -61,7 +61,7 @@ posts its text to the team; one missed while the server was down is posted once.
 The limits are outside the Agent, in mm and in the server.
 
 - **Shell.** Its only shell runs in a box (`node/internal/box`): it reads its own
-  copy of the project and the installed tools, writes only its own folder, and has
+  copy of the project and the installed tools (on Linux, of `/opt` only what `PATH` names), writes only its own folder, and has
   none of the person's files, keys or logins. Without `web` it reaches only this
   computer. Where the system has no box, a team does not start.
 - **Agent.** It starts with a profile of its own: the person's login and models, and
