@@ -236,7 +236,8 @@ class Hive(workers.Workers):
         require(r.returncode == 0 and tests.returncode == 0, f'not on main: {r.stdout} {tests.stdout[-600:]}')
 
     def yes(self, item):
-        self.page(form={'action': 'approve', 'id': item['id'], 'digest': item['data']['digest']})
+        shown = re.search(rf'name="id" value="{item["id"]}">\s*<input type="hidden" name="digest" value="(\w+)"', self.page())[1]
+        self.page(form={'action': 'approve', 'id': item['id'], 'digest': shown})
 
     def asked(self, key, act='land'):
         """The landing or rule that waits for a person because of the signal."""
