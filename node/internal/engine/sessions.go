@@ -676,6 +676,7 @@ func (e *Engine) sessionLease(ctx context.Context, s *localSessionState, slug st
 		lease.Close()
 		return nil, false
 	}
+	lease.speakFor(s.in.ID)
 	return lease, true
 }
 

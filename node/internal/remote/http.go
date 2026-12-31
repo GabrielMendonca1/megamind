@@ -205,6 +205,7 @@ func do(ctx context.Context, client *http.Client, r request) error {
 		req.Header.Set("Authorization", "Bearer "+r.bearer)
 	}
 	sendVersion(req)
+	SayOutside(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -227,4 +228,19 @@ func do(ctx context.Context, client *http.Client, r request) error {
 		}
 	}
 	return nil
+}
+
+type outsideKey struct{}
+
+// Outside is a context for the calls of a session that read a chat or an email.
+// The server takes what it writes as words from outside (docs/design/hive.md).
+func Outside(ctx context.Context) context.Context {
+	return context.WithValue(ctx, outsideKey{}, true)
+}
+
+// SayOutside adds the header when the call is of such a session.
+func SayOutside(req *http.Request) {
+	if req.Context().Value(outsideKey{}) != nil {
+		req.Header.Set("Megamind-Outside", "1")
+	}
 }

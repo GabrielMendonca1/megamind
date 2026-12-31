@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"megamind/node/internal/remote"
 )
 
 const maxRequest = 1 << 20
@@ -130,6 +132,7 @@ func CallHub(ctx context.Context, client *http.Client, endpoint, bearer, method 
 	}
 	setHeaders(req, bearer, protocolCurrent)
 	req.Header.Set("X-Megamind-Format", "full")
+	remote.SayOutside(req)
 	// Do not follow redirects even when a caller supplies a test HTTP client.
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
