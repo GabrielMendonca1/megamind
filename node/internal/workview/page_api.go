@@ -33,7 +33,7 @@ type Work func(ctx context.Context) (apply func(), err error)
 // Frame is what the App keeps for each page.
 type Frame struct {
 	Every time.Duration // between two loads while it is open; 5 seconds when it is 0
-	Help  string        // lines for ?, the keys of this page only
+	Help  string        // for ?: a line for each key of this page only: the key, a tab, what it does
 	At    time.Time     // when what it shows came
 	Err   error         // why there is nothing newer: best a Trouble
 	Said  string        // what came of the last thing done here. The next key takes it away
@@ -80,7 +80,7 @@ type Tab struct {
 // keys is a footer: pairs of a key and what it does. Those that do not fit are left out, and so is one without a key.
 func keys(width int, pairs ...[2]string) (l line) {
 	for _, k := range pairs {
-		if next := append(l[:len(l):len(l)], say(ink, k[0]), say(soft, " "+k[1]), pad(3)); k[0] != "" && next.width()-3 <= width {
+		if next := append(l[:len(l):len(l)], say(ink, k[0]), say(soft, " "+k[1]), pad(2)); k[0] != "" && next.width()-2 <= width {
 			l = next
 		}
 	}

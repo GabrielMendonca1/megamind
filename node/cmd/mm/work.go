@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"megamind/node/internal/api"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/presence"
 	"megamind/node/internal/workview"
 )
 
@@ -32,83 +34,96 @@ func runWork(layout paths.Layout, args []string, out io.Writer) error {
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *network && task != "" {
 		return errors.New("usage: mm work [TASK | --network] [--company SLUG] [--json]")
 	}
-	c, companies, at, err := workCompanies(layout, *company)
-	if err != nil {
-		return err
-	}
 	to := workview.AtTask(task)
 	if *network {
 		to = workview.AtNetwork()
 	}
-	if shown, err := runApp(layout, c, companies, at, to, *asJSON, out); shown {
-		return err
-	}
-	ctx, shared := context.Background(), newCompany(layout, c, companies[at])
-	if *asJSON {
-		raw, err := askWork(ctx, layout, c, companies[at].Slug, task)
-		if err != nil {
+	if !*asJSON {
+		if shown, err := runApp(layout, *company, to, out); shown {
 			return err
 		}
-		return writeJSON(out, raw)
 	}
-	text, err := workview.Print(ctx, shared, to, 100)
+	return printWork(layout, *company, to, *asJSON, task, out)
+}
+
+// printWork is a page once, where there is no screen for it.
+func printWork(layout paths.Layout, slug string, page workview.Open, asJSON bool, task string, out io.Writer) error {
+	_, companies, at, err := workCompanies(layout, slug)
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(out, text)
-	return err
+	ctx := context.Background()
+	if !asJSON {
+		text, err := workview.Print(ctx, newCompany(layout, "", companies[at]), page, 100)
+		if err == nil {
+			_, err = io.WriteString(out, text)
+		}
+		return err
+	}
+	raw, err := askWork(ctx, layout, companies[at].Slug, task)
+	if err == nil && page.Tab == "Hive" {
+		var all struct{ Hive json.RawMessage }
+		err = json.Unmarshal(raw, &all)
+		raw = all.Hive
+	}
+	if err != nil {
+		return err
+	}
+	return writeJSON(out, raw)
 }
 
-// askWork is GET /person/work as the server said it.
-func askWork(ctx context.Context, layout paths.Layout, c *api.Client, slug, task string) (raw json.RawMessage, err error) {
-	path := strings.TrimSuffix("/v1/companies/"+url.PathEscape(slug)+"/work?"+url.Values{"task": {task}}.Encode(), "?task=")
-	err = c.Do(ctx, http.MethodGet, path, nil, &raw)
-	var e *api.Error
-	if err != nil && ctx.Err() == nil && (!errors.As(err, &e) || e.Status == http.StatusUnauthorized) { // mm may have started again, at another address
-		if again, dialed := api.Dial(layout); dialed == nil {
-			err = again.Do(ctx, http.MethodGet, path, nil, &raw)
-		}
+// askWork is GET /person/work as the server said it. It looks for mm each time: it may have started again.
+func askWork(ctx context.Context, layout paths.Layout, slug, task string) (raw json.RawMessage, err error) {
+	c, err := api.Dial(layout)
+	if err == nil {
+		path := strings.TrimSuffix("/v1/companies/"+url.PathEscape(slug)+"/work?"+url.Values{"task": {task}}.Encode(), "?task=")
+		err = c.Do(ctx, http.MethodGet, path, nil, &raw)
 	}
 	return raw, workTrouble(err, slug)
 }
 
-// newCompany is how the pages ask the server of a company, and answer it for the person.
-func newCompany(layout paths.Layout, c *api.Client, company engine.CompanyView) *workview.Company {
+// newCompany is how the pages ask the server of a company, and answer it for the person. The account is the one of when
+// the person began: mm may switch while they type.
+func newCompany(layout paths.Layout, account string, company engine.CompanyView) *workview.Company {
+	reach := func() (*approver, error) {
+		c, err := api.Dial(layout)
+		if err != nil {
+			return nil, workTrouble(err, "")
+		}
+		return &approver{c, account, layout, company, presence.Sign}, nil
+	}
 	return &workview.Company{
 		Signer: keyCode((&approver{layout: layout}).key()),
 		V2:     slices.Contains(company.Features, "hive_v2"),
 		Get: func(ctx context.Context, task string, into any) error {
-			raw, err := askWork(ctx, layout, c, company.Slug, task)
+			if company.Slug == "" {
+				_, _, _, err := workCompanies(layout, "")
+				return cmp.Or(err, errNoCompany) // the App opens the pages of a company that is there now
+			}
+			raw, err := askWork(ctx, layout, company.Slug, task)
 			if err == nil && json.Unmarshal(raw, into) != nil {
 				err = workview.Trouble{What: "The server sent something this mm cannot read.", Do: "Run mm update."}
 			}
 			return err
 		},
 		Decide: func(ctx context.Context, all workview.Overview, w workview.Approval, yes bool) (string, error) {
-			a, err := dialApprover(layout, company)
+			a, err := reach()
 			if err == nil {
 				err = a.decide(ctx, all, w, yes)
 			}
 			return approvalResult(w, yes), approveError(err)
 		},
 		Tell: func(ctx context.Context, body map[string]any) error {
-			a, err := dialApprover(layout, company)
-			if err != nil {
-				return err
+			a, err := reach()
+			if err == nil {
+				err = postHive(ctx, a.client, account, company, body)
 			}
-			return postHive(ctx, a.client, a.account, company, body)
+			return err
 		},
 	}
 }
 
-// dialApprover reaches mm again: it may have started again since the screen opened.
-func dialApprover(layout paths.Layout, company engine.CompanyView) (*approver, error) {
-	c, err := api.Dial(layout)
-	if err != nil {
-		return nil, workTrouble(err, "")
-	}
-	return newApprover(c, layout, company)
-}
+var errNoCompany error = workview.Trouble{What: "This computer is in no company yet.", Do: "Sign in under Accounts, or run mm login."}
 
 // workCompanies are the companies of this computer and the one meant: slug, or
 // that of this folder, or the first.
@@ -138,7 +153,7 @@ func workCompanies(layout paths.Layout, slug string) (c *api.Client, out []engin
 	}
 	switch {
 	case len(out) == 0:
-		err = workview.Trouble{What: "This computer is in no company yet.", Do: "Run mm login."}
+		err = errNoCompany
 	case !found:
 		err = fmt.Errorf("%s is not a company of this computer", slug)
 	}
@@ -156,15 +171,15 @@ func workTrouble(err error, company string) error {
 		is       bool
 		what, do string
 	}{
-		{errors.Is(err, context.DeadlineExceeded) || e.Code == "hub_unavailable", server + " does not answer.", "Check your network. mm work goes on trying."},
+		{errors.Is(err, context.DeadlineExceeded) || e.Code == "hub_unavailable", server + " does not answer.", "Check your network. mm goes on trying."},
 		{!answered, "mm is not running on this computer.", "Open the Megamind app or run mm daemon."},
 		{e.Code == "unsupported_feature", server + " is too old to show the work.", "Ask its owner to update it."},
-		{e.Code == "not_enrolled" || e.Status == 401 || e.Code == "sign_in_required", "You are not signed in to " + company + " any more.", "Run mm login."},
-		{e.Code == "vault_unavailable", "mm cannot reach your login: the keychain is locked.", "Unlock this computer. mm work goes on trying."},
+		{e.Code == "not_enrolled" || e.Status == 401 || e.Code == "sign_in_required", "You are not signed in to " + company + " any more.", "Sign in again under Accounts, or run mm login."},
+		{e.Code == "vault_unavailable", "mm cannot reach your login: the keychain is locked.", "Unlock this computer. mm goes on trying."},
 		{e.Status == 403, "You may not see this work in " + company + ".", "Ask its owner."},
 		{e.Status == 404 && e.Code != "", "This task is not in " + company + ", or you may not see it.", "Go back and choose another one."},
 		{e.Status == 404, "The mm that runs here is older than this one.", "Restart the Megamind app or mm daemon."},
-		{true, server + " has a problem.", "Wait a moment: mm work goes on trying. If it stays, tell its owner."},
+		{true, server + " has a problem.", "Wait a moment: mm goes on trying. If it stays, tell its owner."},
 	} {
 		if t.is {
 			return workview.Trouble{What: t.what, Do: t.do}

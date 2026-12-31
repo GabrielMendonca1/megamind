@@ -34,6 +34,7 @@ import (
 	"megamind/node/internal/remote"
 	"megamind/node/internal/update"
 	"megamind/node/internal/vault"
+	"megamind/node/internal/workview"
 )
 
 const usage = `mm — Megamind client
@@ -164,6 +165,9 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) == 0 {
+		if shown, err := runApp(layout, "", workview.Open{Tab: "Home"}, out); shown {
+			return err
+		}
 		return overview(layout, out)
 	}
 	if f := commands[args[0]]; f != nil {

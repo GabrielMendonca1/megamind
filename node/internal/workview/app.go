@@ -31,6 +31,14 @@ func NewApp(companies []string, company int, pages func(company int) (*Company, 
 	return a
 }
 
+// SetCompanies is for a sign-in or another account while mm is open. The person stays on the page, and in the company if
+// it is still there.
+func (a *App) SetCompanies(companies []string, first int, pages func(company int) (*Company, []Tab)) {
+	at := slices.Index(companies, a.companies[a.company])
+	a.companies, a.company, a.pages = companies, pick(at >= 0, at, first), pages
+	a.shared, a.tabs = pages(a.company)
+}
+
 // Show opens a page, at a place if it has any.
 func (a *App) Show(o Open) {
 	if i := slices.IndexFunc(a.tabs, func(t Tab) bool { return t.Name == o.Tab }); i >= 0 {
@@ -173,14 +181,17 @@ func (a *App) Key(key string) Action {
 	return Redraw
 }
 
-const everywhere = "↑ ↓  j k                 choose, or read on\nenter → l                open\nesc ← h                  back\nspace  page keys  wheel  a page, or a few lines\n" +
-	"g   G                    the start, the end\n"
-
 func (a *App) keys(p *page) {
 	_, f := a.open()
 	p.trail = []string{"Keys"}
-	p.prose(ink, everywhere+f.Help+pick(len(a.tabs) > 1, fmt.Sprintf("1 – %d                    the pages\n", len(a.tabs)), "")+pick(len(a.companies) > 1, "tab                      the next company\n", "")+"q                        leave\n\n"+
-		"● works now   ○ • before   ◆ waits for you\n✓ done   ✗ failed   – stopped\n\nTo mark text with the mouse, hold alt or shift.")
+	all := "↑ ↓ j k\tchoose, or read on\nenter →\topen\nesc ←\tback\nspace\ta page on\ng G\tthe start, the end\n" + f.Help +
+		pick(len(a.tabs) > 1, fmt.Sprintf("1 – %d\tthe pages\n", len(a.tabs)), "") + pick(len(a.companies) > 1, "tab\tthe next company\n", "") + "q\tleave"
+	for l := range strings.SplitSeq(all, "\n") {
+		key, does, _ := strings.Cut(l, "\t")
+		p.hang(ink, does, strong(ink, key+pad(10-textWidth(key)).text), pad(10))
+	}
+	p.add()
+	p.prose(soft, "● works now  ○ • before  ◆ waits for you\n✓ done  ✗ failed  – stopped\n\nTo mark text with the mouse, hold alt or shift.")
 }
 
 // row has the pages. In a small window only the open one has its name.
@@ -203,9 +214,9 @@ func (a *App) row(width int) line {
 	}
 	all, name := a.shared.All, a.companies[a.company]
 	if all != nil {
-		if name = cmp.Or(all.Company, name); len(all.Approvals) > 0 { // in sight on every page
-			waits := all.waits()
-			waits.text = pick(l.width()+textWidth(waits.text+name)+6 <= width, waits.text, fmt.Sprintf("◆ %d", len(all.Approvals)))
+		name = cmp.Or(all.Company, name)
+		if n, waits := all.waits(); n > 0 { // in sight on every page
+			waits.text = pick(l.width()+textWidth(waits.text+name)+6 <= width, waits.text, fmt.Sprintf("◆ %d", n))
 			right = line{waits, pad(3)}
 		}
 	}
@@ -293,7 +304,7 @@ func (a *App) footer(p *page, x Page, f *Frame, width int) line {
 		more = fmt.Sprintf("↓ %d more", f.below)
 	}
 	room, own := width-textWidth(more)-2, line{}
-	const least = len("? keys") + 3
+	const least = len("? keys") + 2
 	if a.help == nil {
 		own = x.Footer(room - least)
 	}

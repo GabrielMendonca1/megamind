@@ -2,6 +2,8 @@ package workview
 
 import (
 	"cmp"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,8 +35,7 @@ type HiveState struct {
 		On           bool
 		Here, Failed int
 	}
-	LookedAt time.Time `json:"looked_at"`
-	At       time.Time
+	LookedAt string `json:"looked_at"` // RFC 3339, or nothing before the first look
 }
 
 type HiveAccount struct {
@@ -60,7 +61,7 @@ type Signal struct {
 
 // NewHive is the page Hive.
 func NewHive(c *Company) *View {
-	return &View{Company: c, at: spot{place: place{kind: "hive"}}, Frame: Frame{Help: "c                        correct this signal\ns                        stop the hive and its work\na   d                    review a landing first\n"}}
+	return &View{Company: c, at: spot{place: place{kind: "hive"}}, Frame: Frame{Help: "c\tanswer, or correct what it does\na\tread what it asks, then say yes or no\ns\tstop the hive and its work\n"}}
 }
 
 func (v *View) signal(key string) *Signal {
@@ -72,6 +73,31 @@ func (v *View) signal(key string) *Signal {
 		}
 	}
 	return nil
+}
+
+// questions are what the hive asks a person, beside its approvals.
+func (o *Overview) questions() (all []Signal) {
+	if o.Hive != nil {
+		for _, s := range o.Hive.Signals {
+			if s.State == "waiting" && s.Approval == "" {
+				all = append(all, s)
+			}
+		}
+	}
+	return all
+}
+
+// word is what a person does with c: the hive asked, or it did not.
+func (s *Signal) word() string {
+	return pick(s != nil && s.State == "waiting", "Answer", "Correct")
+}
+
+// now is the state in plain words.
+func (v *View) now(s Signal) string {
+	if v.landing(s) != "" {
+		return "asks you"
+	}
+	return cmp.Or(map[string]string{"seen": "new", "working": "in work", "waiting": "asks you", "landing": "goes in", "checking": "is tried", "closed": "done", "dropped": "left"}[s.State], s.State)
 }
 
 func (s Signal) source() string {
@@ -111,18 +137,37 @@ func (v *View) hive(p *page) {
 	if h == nil {
 		h = &Hive{}
 	}
-	computer := ""
+	state := line{strong(pick(h.On, live, soft), pick(h.On, "● On", "○ Off"))}
 	if h.Computer != "" {
-		computer = "   " + cut(clean(h.Computer), max(10, p.width-36)) + pick(h.There, " is here", " is away")
+		state = append(state, say(pick(h.There || !h.On, ink, bad), "   "+cut(clean(h.Computer), max(10, p.width-20))+pick(h.There, " is connected", " is away")))
 	}
-	p.add(strong(pick(h.On, live, soft), pick(h.On, "● On", "○ Off")), say(ink, computer), say(soft, "   "+plural(h.Runs, "run")))
+	p.add(state...)
+	facts := []string{}
+	if h.State != nil {
+		facts = append(facts, "Looked "+passed(h.State.LookedAt))
+	}
+	if h.On && h.Runs > 0 {
+		facts = append(facts, plural(h.Runs, "session")+" now")
+	}
 	if h.Quiet {
-		p.prose(soft, "Quiet: the hive won't write to your sessions.")
+		facts = append(facts, "It does not write to your sessions")
+	}
+	if len(facts) > 0 {
+		p.prose(soft, strings.Join(facts, " · "))
 	}
 	if !h.On {
-		p.prose(ink, "An owner can turn it on in the browser under Teams.")
-	} else if len(h.Signals) == 0 {
-		p.prose(soft, "Nothing yet. Run mm hive connect on the hive computer to connect accounts.")
+		p.prose(soft, "It finds what is broken or open in the company, has it mended and checked, and asks you when it must.")
+	}
+	if !v.V2 {
+		p.prose(soft, "This server does not say yet how it is set up. Ask its owner to update it.")
+	}
+	if !h.On && !h.Owner() {
+		p.prose(ink, "An owner of the company can turn it on.")
+	}
+	v.setup(p, h)
+	if h.On && len(h.Signals) == 0 {
+		p.add()
+		p.prose(soft, "Nothing found yet.")
 	}
 	// Align all three groups, leaving room for the age on a small screen.
 	source, project, age := 0, 0, 0
@@ -146,7 +191,7 @@ func (v *View) hive(p *page) {
 				first = false
 			}
 			at := len(p.lines)
-			facts := []piece{say(ink, column(clean(s.Project), project)), say(soft, column(clean(s.At), age)), say(mark.color, column(clean(s.State), 8))}
+			facts := []piece{say(ink, column(clean(s.Project), project)), say(soft, column(clean(s.At), age)), say(mark.color, column(clean(v.now(s)), 8))}
 			p.list([]entry{{to: place{kind: "signal", signal: s.Key}, lead: line{mark}, name: column(s.source(), source), facts: facts}})
 			// The left edge belongs to mm. A forged heading stays inside the quote.
 			if s.Title != "" && s.Kind != "gmail" && s.Kind != "whatsapp" {
@@ -170,6 +215,94 @@ func (v *View) hive(p *page) {
 			p.foot = append(p.foot, line{strong(live, "> "), say(ink, row)})
 		}
 	}
+}
+
+// passed is how long ago it was, in words.
+func passed(at string) string {
+	t, err := time.Parse(time.RFC3339, at)
+	d := time.Since(t)
+	switch {
+	case err != nil:
+		return "never"
+	case d < time.Minute:
+		return "just now"
+	case d < 2*time.Hour:
+		return plural(int(d.Minutes()), "minute") + " ago"
+	case d < 48*time.Hour:
+		return plural(int(d.Hours()), "hour") + " ago"
+	}
+	return plural(int(d.Hours()/24), "day") + " ago"
+}
+
+// need is something the hive has to have, and the page where a person gives it.
+type need struct {
+	done            bool
+	name, says, tab string
+	there           bool // only on the computer of the hive
+}
+
+// steps are those of the setup, for an owner.
+func (h *Hive) steps(signs bool) (out []need) {
+	if !h.Owner() {
+		return nil
+	}
+	add := func(done bool, name, says, tab string) {
+		out = append(out, need{done, name, says, tab, tab == "Accounts" || name == "The projects"})
+	}
+	state := h.State
+	for _, c := range h.Computers {
+		if h.Computer == "" && c.Here {
+			state = c.State // nobody chose one: what this one would bring
+		}
+	}
+	add(h.Computer != "", "A computer", cmp.Or(clean(h.Computer), "one that stays on, best only for this"), "Settings")
+	if state != nil {
+		has := map[string]bool{}
+		for _, a := range state.Accounts {
+			has[a.Name] = a.Connected
+		}
+		add(has["github"], "GitHub", "to read problems and push what is mended", "Accounts")
+		for _, ai := range [][3]string{{"claude", "Claude", "anthropic/"}, {"chatgpt", "ChatGPT", "openai"}} {
+			if works, checks := strings.HasPrefix(h.Model, ai[2]), strings.HasPrefix(h.Reviewer, ai[2]); works || checks {
+				add(has[ai[0]], ai[1], pick(works, "does the work", "checks the work"), "Accounts")
+			}
+		}
+		p := state.Projects
+		add(p.On && p.Here > 0 && p.Failed == 0, "The projects", pick(!p.On, "a copy of each on that computer", pick(p.Failed > 0, fmt.Sprintf("%d are there, %d did not arrive", p.Here, p.Failed), plural(p.Here, "project")+" there")), "Settings")
+	}
+	if !h.On {
+		add(signs, "Your fingerprint", "to say yes on this computer", "Settings")
+		add(false, "Turn it on", "you see first what will happen", "Settings")
+	}
+	return out
+}
+
+// give opens the page for a step, or says on which computer to do it.
+func (v *View) give(name string) Action {
+	h := v.All.Hive
+	for _, s := range h.steps(v.signs()) {
+		away := h.Computer != "" && !slices.ContainsFunc(h.Computers, func(c HiveComputer) bool { return c.Here && c.Label == h.Computer })
+		if s.name == name && s.there && away {
+			v.Said = "Do this on " + clean(h.Computer) + ": open mm there, page " + s.tab + "."
+		} else if s.name == name {
+			return Open{Tab: s.tab}
+		}
+	}
+	return Redraw
+}
+
+// setup lists the steps while one is missing.
+func (v *View) setup(p *page, h *Hive) {
+	steps := h.steps(v.signs())
+	if !slices.ContainsFunc(steps, func(s need) bool { return !s.done }) {
+		return
+	}
+	p.heading("Set it up")
+	rows := []entry{}
+	for _, s := range steps {
+		rows = append(rows, entry{to: place{kind: "need", id: s.name}, lead: line{pick(s.done, say(good, "✓ "), say(you, "○ "))}, name: s.name, facts: []piece{say(soft, s.says)}})
+	}
+	p.list(rows)
 }
 
 // Some servers give the hive’s parent task, which /work?task= cannot
@@ -222,6 +355,9 @@ func (v *View) hiveKeys(key string) Action {
 			return Load
 		}
 	case "enter", "l", "right":
+		if v.on.kind == "need" {
+			return v.give(v.on.id)
+		}
 		switch {
 		case s == nil:
 		case len(v.hiveWork(s)) != 0:
@@ -241,7 +377,7 @@ func (v *View) hiveKeys(key string) Action {
 
 func (v *View) hiveFooter(width int) line {
 	if v.stopping {
-		return line{strong(you, "Stop the hive and its work?  "), say(ink, "y yes   esc cancel")}
+		return line{strong(you, "Stop the hive?  "), say(ink, "y yes  esc no")}
 	}
 	if v.editing {
 		if len(strings.TrimSpace(v.Draft)) > 2000 {
@@ -250,10 +386,10 @@ func (v *View) hiveFooter(width int) line {
 		if v.signal(v.Signal) == nil {
 			return line{say(bad, "Signal gone.  esc cancel")}
 		}
-		return line{strong(live, "Correct "+cut(clean(v.signal(v.Signal).Project), max(8, width-36))+"  "), say(ink, "enter send   esc cancel")}
+		return line{strong(live, v.signal(v.Signal).word()+" "+cut(clean(v.signal(v.Signal).Project), max(8, width-36))+"  "), say(ink, "enter send   esc cancel")}
 	}
 	s := v.signal(v.on.signal)
 	has := func(key string, is bool) string { return pick(is && !v.Busy, key, "") }
-	return keys(width, [2]string{has("enter", s != nil && (s.Task != "" || len(v.hiveWork(s)) != 0)), "open"}, [2]string{has("c", s != nil), "correct"},
-		[2]string{has("a/d", s != nil && v.landing(*s) != ""), "review"}, [2]string{has("s", v.All != nil && v.All.Hive != nil && v.All.Hive.On), "stop"})
+	return keys(width, [2]string{has("enter", v.on.kind == "need" || s != nil && (s.Task != "" || len(v.hiveWork(s)) != 0)), "open"}, [2]string{has("c", s != nil), strings.ToLower(s.word())},
+		[2]string{has("a", s != nil && v.landing(*s) != ""), "review"}, [2]string{has("s", v.All != nil && v.All.Hive != nil && v.All.Hive.On), "stop"})
 }
