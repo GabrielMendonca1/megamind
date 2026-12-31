@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Run as root on a dedicated Ubuntu VM. Nothing downloaded runs as root.
+# Run as root on the company's Ubuntu VM. Nothing downloaded runs as root. The VM can have
+# other work: this upgrades no package that is there and restarts no service but its own.
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 fail() { echo "hive: $*" >&2; exit 1; }
 usage='hive.sh [--cpu 400%] [--memory 8G] [--check | --remove]'
 mode=install cpu='' memory=''
@@ -147,7 +148,7 @@ if ! managed || ! safe_groups; then fail 'Use only the dedicated user created by
 chmod 700 "$home"
 for pkg in gh git; do installed "$pkg" || touch "$state/$pkg"; done
 apt-get update
-apt-get install -y --no-install-recommends "${packages[@]}"
+apt-get install -y --no-install-recommends --no-upgrade "${packages[@]}"
 loginctl enable-linger "$user"
 systemctl start "user@$uid.service"
 armor >"$profile"
