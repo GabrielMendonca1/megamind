@@ -65,7 +65,7 @@
     <h2 id="hive">The hive</h2>
     {{if .Hive.On}}
     <div class="member-actions"><p>It works by itself on <strong>{{or .Hive.Computer "an unavailable computer"}}</strong>.<br>
-      Model: {{.Hive.Model}}<br>Reviewer: {{.Hive.Reviewer}}</p><span class="status">{{.Hive.State}}</span></div>
+      Model: {{.Hive.Model}}<br>Reviewer: {{.Hive.Reviewer}}<br>Looks for what is new every {{.Hive.LookMinutes}} minutes</p><span class="status">{{.Hive.State}}</span></div>
     {{if .Writer}}<form method="post"><button name="action" value="hive_stop">Stop the hive</button></form>{{end}}
     {{else}}<p>It is off. Turned on, it notices what is open, has it fixed and reviewed, and puts it on main. It has no limit in money. Anybody can stop it.</p>{{end}}
     {{if .Owner}}{{if .Hive.Computers}}
@@ -77,6 +77,9 @@
       </select></label>
       <label>Model<input name="model" list="models" required placeholder="provider/model" value="{{.Hive.Model}}"></label>
       <label>Reviewer (a different model)<input name="reviewer" list="models" required placeholder="provider/model" value="{{.Hive.Reviewer}}"></label>
+      <label>Look for what is new<select name="look_minutes" required>
+        {{range .Hive.Looks}}<option value="{{.}}" {{if eq . $.Hive.LookMinutes}}selected{{end}}>Every {{.}} minutes</option>{{end}}
+      </select></label>
       <button name="action" value="hive">{{if .Hive.On}}Save changes{{else}}Turn on the hive{{end}}</button>
     </form></details>
     {{else}}<p role="status">None of your computers that are connected now can run it.</p>{{end}}
