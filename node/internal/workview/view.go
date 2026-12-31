@@ -25,6 +25,7 @@ type spot struct {
 
 // Company is what the pages of one company know together, and how they ask its server.
 type Company struct {
+	Slug   string
 	All    *Overview
 	AllAt  time.Time // when it came
 	V2     bool      // the server knows the words of docs/design/mm-app.md (hive_v2)
@@ -276,8 +277,12 @@ func ApprovalText(a Approval, width int) string {
 func (v *View) Print(width int) string {
 	p := &page{width: width}
 	v.Draw(p)
+	from := v.Slug // a task alone does not say its company
+	if v.All != nil {
+		from = v.All.Company
+	}
 	var b strings.Builder
-	for _, l := range append([]line{{say(ink, clean(strings.Join(append([]string{v.All.Company}, p.trail...), " › ")))}, nil}, p.lines...) {
+	for _, l := range append([]line{{say(ink, clean(strings.Join(append([]string{from}, p.trail...), " › ")))}, nil}, p.lines...) {
 		l.write(&b, Look{})
 		b.WriteString("\n")
 	}

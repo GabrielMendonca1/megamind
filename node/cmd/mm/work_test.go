@@ -105,4 +105,8 @@ func TestWorkPrintsTheNetworkAsJSON(t *testing.T) {
 	if err := json.Compact(&compact, out.Bytes()); err != nil || compact.String() != said {
 		t.Errorf("%v: %s", err, out.String())
 	}
+	out.Reset() // one task, for a script or an Agent
+	if err := runWork(layout, []string{"t1"}, &out); err != nil || !strings.HasPrefix(out.String(), "omni") {
+		t.Errorf("%v: %s", err, out.String())
+	}
 }
