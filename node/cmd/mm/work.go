@@ -93,8 +93,8 @@ func newCompany(layout paths.Layout, account string, company engine.CompanyView)
 		return &approver{c, account, layout, company, presence.Sign}, nil
 	}
 	return &workview.Company{
-		Signer: keyCode((&approver{layout: layout}).key()),
-		V2:     slices.Contains(company.Features, "hive_v2"),
+		Key: func() string { return keyCode((&approver{layout: layout}).key()) },
+		V2:  slices.Contains(company.Features, "hive_v2"),
 		Get: func(ctx context.Context, task string, into any) error {
 			if company.Slug == "" {
 				_, _, _, err := workCompanies(layout, "")

@@ -28,8 +28,9 @@ type Company struct {
 	All    *Overview
 	AllAt  time.Time // when it came
 	V2     bool      // the server knows the words of docs/design/mm-app.md (hive_v2)
-	Signer string    // the code of the key this computer would approve with
+	Signer string    // the code of the key this computer would approve with, "" for none
 
+	Key    func() string                                          // reads Signer again: a person may set it up while mm is open
 	Get    func(ctx context.Context, task string, into any) error // the overview, or a task
 	Decide func(ctx context.Context, all Overview, a Approval, yes bool) (said string, err error)
 	Tell   func(ctx context.Context, body map[string]any) error // POST /person/hive
@@ -42,7 +43,8 @@ func (c *Company) Load() Work {
 		if err := c.Get(ctx, "", all); err != nil {
 			return nil, err
 		}
-		return func() { c.All, c.AllAt = all, time.Now() }, nil
+		signer := c.Key()
+		return func() { c.All, c.AllAt, c.Signer = all, time.Now(), signer }, nil
 	}
 }
 

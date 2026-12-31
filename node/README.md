@@ -48,8 +48,11 @@ There are no dependencies outside the Go standard library. Every target builds w
 ## Use
 
 One account, with the companies of every server you sign in to: `mm login` is
-the only sign-in, and `mm` alone prints the account, companies, integrations and the next step in one
-line ([docs/conta.md](../docs/conta.md)).
+the only sign-in. `mm` alone, in a terminal, opens one screen with everything: what waits for you, who
+works, the hive. Numbers change the page, `tab` the company, `?` shows the keys, `q` leaves. Outside a
+terminal it prints the account, companies, integrations and the next step in one line
+([docs/conta.md](../docs/conta.md)). The design is in [docs/design/mm-app.md](../docs/design/mm-app.md);
+the pages are in `internal/workview` (`page_api.go` says what a page is), and `cmd/mm/app.go` runs them.
 
 ```sh
 mm daemon &          # local API, sync loop, inbox_open runners
@@ -62,7 +65,9 @@ mm sync              # sync now, retrying companies that wait on a schedule
 mm onboard           # preview folder matches and any moves, then confirm once
 mm map --company lumen site ~/src/site
 mm status
-mm work              # who works on what; n shows the network of who wrote to whom
+mm                   # the screen, at Home
+mm work              # the same screen, at who works on what; n shows the network of who wrote to whom
+mm hive              # the same screen, at the hive: its setup, what it does, what it asks you
 mm approve           # what waits for your yes; mm approve setup once, for the fingerprint
 mm channels          # WhatsApp and Gmail: what is connected, and what each project may read
 mm integrations      # personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state

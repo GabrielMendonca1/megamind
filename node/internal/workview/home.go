@@ -37,11 +37,6 @@ func NewHome(c *Company, near func(context.Context) *Limit, wrong func(context.C
 	return &Home{Company: c, near: near, wrong: wrong}
 }
 
-func (h *Home) frame() *Frame {
-	h.At = h.AllAt
-	return &h.Frame
-}
-
 func (h *Home) Load() Work {
 	return func(ctx context.Context) (func(), error) {
 		wrong, limit := h.wrong(ctx), h.near(ctx)
@@ -53,6 +48,7 @@ func (h *Home) Load() Work {
 			if h.fix, h.limit = wrong, limit; take != nil {
 				take()
 			}
+			h.At = h.AllAt // also when another page brought it
 		}, err
 	}
 }
@@ -96,7 +92,7 @@ func (h *Home) Draw(p *page) {
 	}
 	if x := h.nearest(); x != nil {
 		p.heading("Nearest its limit")
-		p.list([]entry{{to: place{kind: "tab", id: "Quota"}, name: clean(x.Account), facts: []piece{say(ink, fmt.Sprintf("%.0f%% of ", x.Used)+pick(x.Week, "this week", "this session")), say(soft, x.again())}}})
+		p.list([]entry{{to: place{kind: "tab", id: "Quota"}, name: clean(x.Account), facts: []piece{say(ink, fmt.Sprintf("%.0f%% of ", x.Used)+pick(x.Week, "the week", "the session")), say(soft, x.again())}}})
 	}
 }
 
@@ -123,7 +119,7 @@ func (u Use) again() string {
 		return ""
 	}
 	at := time.UnixMilli(u.Resets)
-	return "until " + at.Format(pick(time.Until(at) < 24*time.Hour, "15:04", "Mon 2 Jan 15:04"))
+	return "resets " + at.Format(pick(time.Until(at) < 24*time.Hour, "15:04", "Mon 2 Jan 15:04"))
 }
 
 func (h *Home) waiting(p *page) {

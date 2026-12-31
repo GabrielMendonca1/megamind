@@ -65,6 +65,8 @@ func (a *App) Load(ctx context.Context) func() func() {
 		f.asking()
 	}
 	f.again, f.asking, f.asked = false, nil, time.Now()
+	f.turn++
+	turn := f.turn
 	work := p.Load()
 	if work == nil {
 		return nil
@@ -73,10 +75,9 @@ func (a *App) Load(ctx context.Context) func() func() {
 	f.asking = stop
 	return func() func() {
 		apply, err := work(ctx)
-		late := errors.Is(ctx.Err(), context.Canceled)
 		stop()
 		return func() {
-			if late || ctx.Err() == nil {
+			if turn != f.turn {
 				return
 			}
 			if f.asking = nil; apply != nil {
