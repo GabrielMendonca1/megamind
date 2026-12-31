@@ -603,7 +603,7 @@ func (v *View) walk(key string) bool {
 	switch {
 	case key == "n":
 		if v.at.node = (node{}); len(v.back) > 0 {
-			v.Key("esc")
+			v.key("esc")
 		} else {
 			v.at = spot{}
 		}

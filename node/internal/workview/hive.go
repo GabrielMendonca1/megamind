@@ -3,8 +3,7 @@ package workview
 import (
 	"cmp"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+	"time"
 )
 
 type Hive struct {
@@ -12,14 +11,57 @@ type Hive struct {
 	Computer         string
 	Runs             int
 	Signals          []Signal
+
+	// Only for an owner, from a server with hive_v2.
+	State           *HiveState
+	Model, Reviewer string
+	LookMinutes     int `json:"look_minutes"`
+	Computers       []HiveComputer
 }
+
+// HiveComputer is one of the person's own that can run the hive.
+type HiveComputer struct {
+	ID, Label string
+	Here      bool
+	State     *HiveState
+}
+
+// HiveState is what a computer said of itself.
+type HiveState struct {
+	Accounts []HiveAccount
+	Projects struct {
+		On           bool
+		Here, Failed int
+	}
+	LookedAt time.Time `json:"looked_at"`
+	At       time.Time
+}
+
+type HiveAccount struct {
+	Name          string // github, claude, chatgpt, whatsapp or gmail
+	Connected     bool
+	Session, Week *Use
+	Allowed       int // chats
+}
+
+// Use is how much of a limit is used, in percent, and when it begins again.
+type Use struct {
+	Used   float64
+	Resets int64 // Unix milliseconds, or 0
+}
+
+// Owner says if the person may change the hive, and the server lets them do it here.
+func (h *Hive) Owner() bool { return h != nil && h.LookMinutes > 0 }
 
 type Signal struct {
 	Key, Kind, Project, Title, State, Task, Approval, Text, At string
 	Outside                                                    bool
 }
 
-func (v *View) OpenHive() { v.at.place = place{kind: "hive"} }
+// NewHive is the page Hive.
+func NewHive(c *Company) *View {
+	return &View{Company: c, at: spot{place: place{kind: "hive"}}, Frame: Frame{Help: "c                        correct this signal\ns                        stop the hive and its work\na   d                    review a landing first\n"}}
+}
 
 func (v *View) signal(key string) *Signal {
 	if v.All != nil && v.All.Hive != nil && key != "" {
@@ -127,8 +169,6 @@ func (v *View) hive(p *page) {
 		for _, row := range rows[max(0, len(rows)-min(4, max(1, p.height/3))):] {
 			p.foot = append(p.foot, line{strong(live, "> "), say(ink, row)})
 		}
-	} else if v.Said != "" {
-		p.foot = append(p.foot, line{say(ink, clean(v.Said))})
 	}
 }
 
@@ -150,68 +190,53 @@ func (v *View) hiveWork(s *Signal) (rows []entry) {
 	return rows
 }
 
-func (v *View) hiveKeys(key string) (Action, bool) {
-	if key == "quit" {
-		return Quit, true
-	}
+func (v *View) hiveKeys(key string) Action {
 	if v.stopping {
 		v.stopping = false
-		if key == "y" {
-			return Stop, true
-		}
-		return Redraw, true
+		return pick(key == "y", stop, Redraw)
 	}
 	if v.editing {
+		said := strings.TrimSpace(v.Draft)
 		switch {
 		case key == "esc":
 			v.editing, v.Draft = false, ""
-		case key == "enter" && strings.TrimSpace(v.Draft) != "" && len(strings.TrimSpace(v.Draft)) <= 2000 && v.signal(v.Signal) != nil:
+		case key == "enter" && said != "" && len(said) <= 2000 && v.signal(v.Signal) != nil:
 			v.editing = false
-			return Correct, true
-		case key == "backspace":
-			_, n := utf8.DecodeLastRuneInString(v.Draft)
-			v.Draft = v.Draft[:len(v.Draft)-n]
-		case key == "space":
-			v.Draft += " "
-		case utf8.RuneCountInString(key) == 1 && unicode.IsPrint([]rune(key)[0]):
-			v.Draft += key
+			return correct
+		default:
+			v.Draft, _ = typed(v.Draft, key)
 		}
-		return Redraw, true
+		return Redraw
 	}
-	s := v.signal(v.at.on.signal)
+	s := v.signal(v.on.signal)
 	switch key {
 	case "s":
-		if v.All != nil && v.All.Hive != nil && v.All.Hive.On {
-			v.Said, v.stopping = "", true
-		}
+		v.stopping = v.All != nil && v.All.Hive != nil && v.All.Hive.On && !v.Busy
 	case "c":
-		if s != nil {
-			v.follow = true
-			v.Said, v.editing, v.Signal, v.Draft = "", true, s.Key, ""
+		if s != nil && !v.Busy {
+			v.follow, v.editing, v.Signal, v.Draft = true, true, s.Key, ""
 		}
 	case "a", "d": // Only open the exact approval. The existing screen takes the decision.
-		if s != nil {
-			if id := v.landing(*s); id != "" {
-				v.open(place{kind: "approval", approval: id})
-				return Load, true
-			}
+		if s != nil && v.landing(*s) != "" {
+			v.open(place{kind: "approval", approval: v.landing(*s)})
+			return Load
 		}
 	case "enter", "l", "right":
-		if s != nil && len(v.hiveWork(s)) != 0 {
+		switch {
+		case s == nil:
+		case len(v.hiveWork(s)) != 0:
 			v.open(place{kind: "hive-work", signal: s.Key})
-			return Load, true
-		}
-		if s != nil && s.Task != "" {
+			return Load
+		case s.Task != "":
 			v.open(place{kind: "task", task: s.Task})
-			return Load, true
-		}
-		if s != nil {
+			return Load
+		default:
 			v.Said = "No work to open yet."
 		}
 	default:
-		return Redraw, false
+		return nil
 	}
-	return Redraw, true
+	return Redraw
 }
 
 func (v *View) hiveFooter(width int) line {
@@ -227,29 +252,8 @@ func (v *View) hiveFooter(width int) line {
 		}
 		return line{strong(live, "Correct "+cut(clean(v.signal(v.Signal).Project), max(8, width-36))+"  "), say(ink, "enter send   esc cancel")}
 	}
-	keys := line{}
-	add := func(key, label string) { keys = append(keys, say(ink, key), say(soft, " "+label+"  ")) }
-	if width >= 74 {
-		add("↑↓", "choose")
-	}
-	if s := v.signal(v.at.on.signal); s != nil {
-		if s.Task != "" || len(v.hiveWork(s)) != 0 {
-			add("enter", "open")
-		}
-		add("c", "correct")
-		if v.landing(*s) != "" {
-			add("a/d", "review")
-		}
-	}
-	if v.All != nil && v.All.Hive != nil && v.All.Hive.On {
-		add("s", "stop")
-	}
-	if keys.width()+21 <= width && len(v.Companies) > 1 {
-		add("tab", "company")
-	}
-	add("?", "keys")
-	if keys.width()+9 <= width {
-		add("esc", "leave")
-	}
-	return keys
+	s := v.signal(v.on.signal)
+	has := func(key string, is bool) string { return pick(is && !v.Busy, key, "") }
+	return keys(width, [2]string{has("enter", s != nil && (s.Task != "" || len(v.hiveWork(s)) != 0)), "open"}, [2]string{has("c", s != nil), "correct"},
+		[2]string{has("a/d", s != nil && v.landing(*s) != ""), "review"}, [2]string{has("s", v.All != nil && v.All.Hive != nil && v.All.Hive.On), "stop"})
 }

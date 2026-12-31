@@ -195,6 +195,7 @@ func (p *page) marked(s string, first, next piece) {
 
 func (v *View) approval(p *page) string {
 	a := v.Asked()
+	p.said = true
 	if a == nil {
 		p.prose(ink, cmp.Or(v.Said, "Nothing to decide here any more: it was decided or closed."))
 		return "Waits for you"
@@ -249,7 +250,7 @@ func (v *View) approval(p *page) string {
 func (v *View) decide(p *page) {
 	how := "Nothing runs before that. To approve here, run mm approve setup once; or use the browser."
 	switch {
-	case v.Deciding:
+	case v.Busy:
 		how = "Asking…"
 	case v.sure:
 		how = "Press d again to decline it for good."
@@ -257,7 +258,7 @@ func (v *View) decide(p *page) {
 		how = "Press a and confirm with your fingerprint or password. Nothing runs before that."
 	}
 	p.hang(soft, how, strong(you, "  ◆ You decide  "), pad(4))
-	if v.Said != "" {
+	if v.Said != "" && !v.Busy {
 		p.hang(ink, v.Said, strong(bad, "  ✗ "), pad(4))
 	}
 }

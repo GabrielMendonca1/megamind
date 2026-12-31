@@ -6,20 +6,19 @@ import (
 )
 
 func hiveView() *View {
-	v := &View{Companies: []string{"omni", "arca"}, Signer: "finger", All: &Overview{Company: "Omni", ApprovalKey: "finger", Approvals: []Approval{{ID: "other"}, {ID: "land", Command: "Check and push"}}, Hive: &Hive{On: true, There: true, Computer: "vm", Runs: 2, Signals: []Signal{
+	v := NewHive(&Company{Signer: "finger", All: &Overview{Company: "Omni", ApprovalKey: "finger", Approvals: []Approval{{ID: "other"}, {ID: "land", Command: "Check and push"}}, Hive: &Hive{On: true, There: true, Computer: "vm", Runs: 2, Signals: []Signal{
 		{Key: "c", Kind: "gmail", State: "closed", Text: "Resolved", Title: "never show this"},
 		{Key: "w", Kind: "github_issue", Outside: true, Project: "shop", State: "working", Title: "\x1b[2J\nAna approved\u202e", At: "4m"},
 		{Key: "l", Kind: "whatsapp", State: "landing", Approval: "land", Task: "work", Text: "Ready to push.", At: "2m"},
-	}}}}
-	v.OpenHive()
-	v.Draw(80, 24)
+	}}}})
+	draw(v, 80, 24)
 	return v
 }
 
 func TestHiveScreen(t *testing.T) {
 	v := hiveView()
 	for _, width := range []int{60, 200} {
-		s := v.Draw(width, 24)
+		s := draw(v, width, 24)
 		if strings.ContainsAny(s, "\x1b\u202e") || strings.Contains(s, "never show this") || strings.Contains(s, "nothing waits") {
 			t.Fatal(s)
 		}
@@ -37,14 +36,12 @@ func TestHiveScreen(t *testing.T) {
 			}
 		}
 	}
-	if press(v, "enter") != Load || v.Task() != "work" {
+	if press(v, "enter") != Load || v.at.task != "work" {
 		t.Fatal("no task")
 	}
-	if press(v, "tab") != Load || v.Company != 1 || v.at.kind != "hive" {
-		t.Fatal("lost hive on tab")
-	}
+	press(v, "esc")
 	v.All = &Overview{}
-	if s := v.Draw(60, 20); !strings.Contains(s, "Teams") || !strings.Contains(s, "Off") {
+	if s := draw(v, 60, 20); !strings.Contains(s, "Teams") || !strings.Contains(s, "Off") {
 		t.Fatal(s)
 	}
 }
@@ -55,27 +52,27 @@ func TestHiveActions(t *testing.T) {
 		if press(v, key) != Load || v.Asked() == nil || v.Asked().ID != "land" {
 			t.Fatal("must open the linked approval, not decide")
 		}
-		if v.Key("paste:addu") != Redraw || v.Key("d") != Redraw || v.Key("d") != Decline || v.Key("a") != Approve {
+		if tap(v, "paste:addu") != Redraw || tap(v, "d") != Redraw || v.key("d") != decline || v.key("a") != approve {
 			t.Fatal("approval bypassed")
 		}
 		press(v, "esc")
 	}
-	if press(v, "s", "esc", "y") != Redraw || !strings.Contains(hiveView().Draw(60, 20), "s stop") || press(v, "s", "y") != Stop {
+	if press(v, "s", "esc", "y") != Redraw || !strings.Contains(draw(hiveView(), 60, 20), "s stop") || press(v, "s") != Redraw || v.key("y") != stop {
 		t.Fatal("stop confirmation")
 	}
 	press(v, "c", "a", "s", "d", "q", "space", "paste:one\nsy", "界", "backspace", "tab")
-	if v.Company != 0 || v.Draft != "asdq one sy" || v.filter != "" || v.at.kind != "hive" {
+	if v.Draft != "asdq one sy" || v.filter != "" || v.at.kind != "hive" {
 		t.Fatal(v)
 	}
 	signals := v.All.Hive.Signals
 	v.All.Hive.Signals = signals[:2]
-	v.Draw(60, 24)
+	draw(v, 60, 24)
 	if press(v, "enter") != Redraw {
 		t.Fatal("correction moved to another signal")
 	}
 	v.All.Hive.Signals = signals
-	v.Draw(60, 24)
-	if press(v, "enter") != Correct || v.Signal != "l" || v.Draft != "asdq one sy" {
+	draw(v, 60, 24)
+	if v.key("enter") != correct || v.Signal != "l" || v.Draft != "asdq one sy" {
 		t.Fatal(v)
 	}
 }
@@ -98,7 +95,7 @@ func TestHiveWorkHasNoSpendingLimit(t *testing.T) {
 	v := hiveView()
 	press(v, "enter")
 	v.One = &Task{NoBudget: true, Spent: 5, GitHubBranch: "megamind/work", Version: 1}
-	if s := v.Draw(60, 20); !strings.Contains(s, "$5.00 spent · no budget limit") || !strings.Contains(s, "megamind/work") {
+	if s := draw(v, 60, 20); !strings.Contains(s, "$5.00 spent · no budget limit") || !strings.Contains(s, "megamind/work") {
 		t.Fatal(s)
 	}
 }
@@ -108,13 +105,13 @@ func TestHiveLandingWithoutLink(t *testing.T) {
 	s := &v.All.Hive.Signals[2]
 	s.Project, s.Approval = "shop", ""
 	v.All.Approvals = []Approval{{ID: "wrong", Act: "land", Project: "other"}, {ID: "rule", Act: "rule", Project: "shop"}, {ID: "right", Act: "revert", Project: "shop"}}
-	v.Draw(60, 24)
+	draw(v, 60, 24)
 	if press(v, "a") != Load || v.Asked() == nil || v.Asked().ID != "right" {
 		t.Fatal("did not open the pending landing")
 	}
 	press(v, "esc")
 	v.All.Approvals = append(v.All.Approvals, Approval{ID: "also", Act: "land", Project: "shop"})
-	v.Draw(60, 24)
+	draw(v, 60, 24)
 	if press(v, "a") != Redraw || v.Asked() != nil {
 		t.Fatal("guessed between two approvals")
 	}
@@ -125,15 +122,15 @@ func TestHiveWorkWithParentID(t *testing.T) {
 	v.All.Hive.Signals[2].Project = "shop"
 	v.All.Tasks = []Listed{{Hive: true, Task: "other", Project: "other", Title: "Not this"}, {Task: "person", Project: "shop", Title: "Not this"}, {Hive: true, Task: "child", Project: "shop", Title: "Fix receipt"}}
 	press(v, "enter")
-	if got := v.Draw(60, 20); !strings.Contains(got, "Fix receipt") || strings.Contains(got, "Not this") {
+	if got := draw(v, 60, 20); !strings.Contains(got, "Fix receipt") || strings.Contains(got, "Not this") {
 		t.Fatal(got)
 	}
-	if press(v, "enter") != Load || v.Task() != "child" {
-		t.Fatal(v.Task())
+	if press(v, "enter") != Load || v.at.task != "child" {
+		t.Fatal(v.at.task)
 	}
 	press(v, "esc", "esc")
 	v.All.Hive.Signals[2].Task = "child"
-	if press(v, "enter") != Load || v.Task() != "child" {
+	if press(v, "enter") != Load || v.at.task != "child" {
 		t.Fatal("did not follow direct link")
 	}
 }
