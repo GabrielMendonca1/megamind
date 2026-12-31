@@ -22,7 +22,7 @@ import (
 	"megamind/node/internal/fsx"
 )
 
-const usage = "usage: mm usage (login|save) (anthropic|openai-codex) NAME"
+const usage = "usage: mm usage login (anthropic|openai-codex) NAME\n       mm usage login PROVIDER NAME --api-key\n       mm usage save PROVIDER NAME"
 
 var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@+-]{0,63}$`)
 
@@ -36,7 +36,14 @@ func Connect(provider, name string, out io.Writer) error {
 }
 
 func run(args []string, out io.Writer, noBrowser bool) error {
-	if len(args) != 3 || (args[0] != "login" && args[0] != "save") || (args[1] != "anthropic" && args[1] != "openai-codex") || !validLabel(args[2]) {
+	apiKey := len(args) == 4 && args[0] == "login" && args[3] == "--api-key"
+	if len(args) != 3 && !apiKey {
+		return errors.New(usage)
+	}
+	if !validProvider(args[1]) || !validLabel(args[2]) {
+		return errors.New(usage)
+	}
+	if !apiKey && args[0] != "save" && (args[0] != "login" || (args[1] != "anthropic" && args[1] != "openai-codex")) {
 		return errors.New(usage)
 	}
 	home, dir, err := agentProfile()
@@ -54,12 +61,14 @@ func run(args []string, out io.Writer, noBrowser bool) error {
 	// Keep the parent around for cleanup on Ctrl-C. The terminal also signals the child.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGHUP, syscall.SIGTERM)
 	defer stop()
-	err = login(dir, provider, name, func(temp string) error {
-		args := []string{"auth", "login", provider}
-		if noBrowser {
-			args = append(args, "--no-browser")
+	err = login(dir, provider, name, apiKey, func(temp string) error {
+		loginArgs := []string{"auth", "login", provider}
+		if apiKey {
+			loginArgs = append(loginArgs, "--api-key")
+		} else if noBrowser {
+			loginArgs = append(loginArgs, "--no-browser")
 		}
-		cmd := agentCommand(ctx, home, args...)
+		cmd := agentCommand(ctx, home, loginArgs...)
 		// Let Agent clean up its browser callback before removing the profile.
 		if runtime.GOOS != "windows" {
 			cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
@@ -75,6 +84,11 @@ func run(args []string, out io.Writer, noBrowser bool) error {
 	})
 	if err != nil {
 		return err
+	}
+	// Linking a metered key must never change how the next request is billed.
+	if apiKey {
+		fmt.Fprintf(out, "Saved %s/%s. Not activated.\n", provider, name)
+		return nil
 	}
 	// The first login of a provider is the one to use; with another in use, the person chooses.
 	if p, err := loadProfile(dir); err == nil && p.Active[provider] == "" && !p.unsaved(provider) &&
@@ -138,7 +152,7 @@ func loginEnv(env []string, temp string) []string {
 	return append(clean, "PI_CODING_AGENT_DIR="+temp, "PI_ACCOUNTS_MIRROR=0")
 }
 
-func login(dir, provider, name string, run func(string) error) error {
+func login(dir, provider, name string, apiKey bool, run func(string) error) error {
 	// Browser sign-in can take minutes. No lock and no mutation of the live
 	// profile until it succeeds. Check the name both before and under lock.
 	if _, err := readBucket(dir, provider, name); err != nil {
@@ -159,8 +173,15 @@ func login(dir, provider, name string, run func(string) error) error {
 	if err != nil {
 		return err
 	}
-	var oauth struct{ Type, Access, Refresh string }
-	if json.Unmarshal(cred, &oauth) != nil || oauth.Type != "oauth" || oauth.Access == "" || oauth.Refresh == "" {
+	var auth struct{ Type, Access, Refresh, Key string }
+	if json.Unmarshal(cred, &auth) != nil {
+		return errors.New("invalid Agent credential")
+	}
+	if apiKey {
+		if auth.Type != "api_key" || strings.TrimSpace(auth.Key) == "" || auth.Access != "" || auth.Refresh != "" {
+			return errors.New("Agent did not return an API key")
+		}
+	} else if auth.Type != "oauth" || auth.Access == "" || auth.Refresh == "" {
 		return errors.New("Agent did not return an OAuth login")
 	}
 	return insert(dir, provider, name, cred)

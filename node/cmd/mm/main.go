@@ -58,6 +58,8 @@ Usage:
   mm rotate COMPANY                      rotate the device bearer
   mm accounts [--json]                   accounts known on this computer
   mm usage login PROVIDER NAME           sign in to a new, named Agent account
+  mm usage login PROVIDER NAME --api-key  link a named API key without activating it
+  mm quota [--check PROVIDER] [--json]   inspect Agent quota or check the active login
   mm usage save PROVIDER NAME            name the current unsaved Agent login
   mm switch ACCOUNT                      make another signed-in account active
   mm logout [ADDRESS]                    leave one server, or all: revoke devices and remove Agent files
@@ -105,6 +107,7 @@ type command func(paths.Layout, []string, io.Writer) error
 
 var commands = map[string]command{
 	"usage":        func(_ paths.Layout, args []string, out io.Writer) error { return agentlogin.Run(args, out) },
+	"quota":        runQuota,
 	"version":      version,
 	"daemon":       daemon,
 	"mcp":          runMCP,
