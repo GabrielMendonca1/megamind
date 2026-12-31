@@ -81,7 +81,7 @@ func (a *approver) setHive(ctx context.Context, all workview.Overview, to workvi
 		return errNoApprovalKey
 	}
 	message := fmt.Sprintf("megamind hive v1\n%s\n%s\n%s\n%s\n%s\n%d\n%s", a.company.Slug, all.Device, to.Device, to.Model, to.Reviewer, to.LookMinutes, at)
-	signature, err := a.sign(ctx, a.layout.State, key, "turn on the hive of "+a.company.Name+" with "+shortLine(to.Model, 60)+", checked by "+shortLine(to.Reviewer, 60), []byte(message))
+	signature, err := a.sign(ctx, a.layout.State, key, "turn on the hive of "+a.company.Name+" on "+shortLine(all.Hive.Name(to.Device), 40)+" with "+shortLine(to.Model, 60)+", checked by "+shortLine(to.Reviewer, 60), []byte(message))
 	if err != nil {
 		return err
 	}

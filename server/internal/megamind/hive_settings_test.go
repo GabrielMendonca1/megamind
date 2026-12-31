@@ -312,3 +312,20 @@ func TestSpentIsShown(t *testing.T) {
 	own := map[string]any{"model": "c/own", "week": 8.0, "runs": 1.0}
 	require.Equal(t, map[string]any{"today": 11.0, "week": 15.0, "models": []any{own, big, small}, "hive_week": 5.0}, c.spent(c.credential))
 }
+
+// A confirmation that was refused, or never came, does not undo a later stop.
+func TestHiveOldYesAfterAStop(t *testing.T) {
+	c, me := newHiveOff(t)
+	bob := c.peer("bob@example.com")
+	set := hiveSet(c.device)
+	c.sql("UPDATE mm_agents SET closed = 1 WHERE harness = 'desktop'")
+	at := time.Now().UTC().Format(time.RFC3339)
+	old := me.signs("omni", me.device, set, at)
+	require.Equal(t, 400, me.sends(set, at, old))
+	c.desktop(c.credential, hiveFeatures)
+	require.Equal(t, 200, me.sets(set))
+	time.Sleep(time.Second) // the time of a confirmation has seconds
+	require.Equal(t, 200, c.say(bob.credential, map[string]any{"stop": true}))
+	code := me.sends(set, at, old)
+	require.Equal(t, "0", c.text("SELECT enabled FROM teams WHERE kind = 'hive'"), "sent: %d", code)
+}

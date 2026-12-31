@@ -163,9 +163,9 @@ func connectAccount(ctx context.Context, layout paths.Layout, id, with string, i
 	switch id {
 	case "megamind":
 		if away {
-			return login(layout, []string{"--no-browser"}, out)
+			return loginUntil(ctx, layout, []string{"--no-browser"}, out)
 		}
-		return login(layout, nil, out)
+		return loginUntil(ctx, layout, nil, out)
 	case "github":
 		fmt.Fprintln(out, "Enter the GitHub code at https://github.com/login/device")
 		if err := runGH(ctx, in, out, "auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"); err != nil {

@@ -195,6 +195,7 @@ func appScreen(app *workview.App, out *os.File, place func() func()) error {
 	beat := time.NewTicker(250 * time.Millisecond)
 	defer beat.Stop()
 	resized, last, wide, beats := termResized(), []string{}, 0, 0
+	back := time.Time{} // from a login
 	for changed := true; ; {
 		if app.Due() {
 			aside(app.Load(ctx))
@@ -231,6 +232,11 @@ func appScreen(app *workview.App, out *os.File, place func() func()) error {
 			if !ok {
 				return nil
 			}
+			if time.Since(back) < 300*time.Millisecond { // the rest of what was pasted there presses nothing here
+				back = time.Now()
+				more <- struct{}{}
+				continue
+			}
 			switch act := app.Key(key).(type) {
 			case workview.Aside:
 				aside(app.Do(ctx, act))
@@ -248,7 +254,7 @@ func appScreen(app *workview.App, out *os.File, place func() func()) error {
 					return raw
 				}
 				fmt.Fprint(out, enterScreen)
-				wide = 0
+				back, wide = time.Now(), 0
 				app.Ran(err)
 				aside(place)
 			default:

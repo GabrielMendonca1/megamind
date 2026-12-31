@@ -69,7 +69,10 @@ func (e *Engine) sayHiveState(ctx context.Context, account string, c CompanyView
 	if file, err := os.Stat(e.hiveSeenFile(lease)); err == nil {
 		state.LookedAt = file.ModTime().UTC().Format(time.RFC3339)
 	}
-	e.hiveTrouble("state for "+c.Slug, e.hub.HiveState(ctx, lease.Company, lease.bearer, state))
+	err = e.hub.HiveState(ctx, lease.Company, lease.bearer, state)
+	if e.hiveTrouble("state for "+c.Slug, err); err != nil {
+		wake(e.hive.tell) // again after the pause of a minute
+	}
 }
 
 func (e *Engine) hiveAccounts(ctx context.Context, account, slug string) []remote.HiveAccount {

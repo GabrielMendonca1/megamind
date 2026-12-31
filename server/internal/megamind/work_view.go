@@ -46,7 +46,7 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 	if err != nil {
 		return nil, err
 	}
-	tasks, err := teamItems(app, "+items.place = 'board' AND json_extract(items.data, '$.workers') = 1 AND items.created >= {:since} AND "+boardSeesSQL("items.project", "viewer"), seen)
+	tasks, err := teamItems(app, "+items.place = 'board' AND json_extract(items.data, '$.workers') = 1 AND items.updated >= {:since} AND "+boardSeesSQL("items.project", "viewer"), seen)
 	if err != nil {
 		return nil, err
 	}

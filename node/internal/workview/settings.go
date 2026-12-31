@@ -268,7 +268,7 @@ func (s *Settings) next(to HiveSet, ask []string) Action {
 	if ask[0] == "computer" {
 		all := s.All.Hive.Computers
 		for _, c := range all {
-			names = append(names, c.Label+pick(c.Here, "  (this computer)", ""))
+			names = append(names, s.All.Hive.Name(c.ID)+pick(c.Here, "  (this computer)", ""))
 		}
 		return s.put(question{title: "On which computer does the hive work?", about: []string{"It works there day and night, with the accounts connected there. Best is one that is always on."}, names: names, then: func(at int, _ string) Action {
 			to.Device = all[at].ID
@@ -309,7 +309,7 @@ func (s *Settings) confirm(to HiveSet) Action {
 	for _, c := range h.Computers {
 		on = pick(c.ID == to.Device, c, on)
 	}
-	about := []string{"On " + on.Label + ", with " + modelName(to.Model) + ", checked by " + modelName(to.Reviewer) + ". It looks for something new every " + fmt.Sprint(to.LookMinutes) + " minutes.",
+	about := []string{"On " + h.Name(on.ID) + ", with " + clean(to.Model) + ", checked by " + clean(to.Reviewer) + ". It looks for something new every " + fmt.Sprint(to.LookMinutes) + " minutes.",
 		"It works by itself, day and night, without asking first. There is no limit in money: it uses the AI accounts of that computer until somebody stops it."}
 	if h.On && h.Device != on.ID {
 		about = append(about, "It stops on "+cmp.Or(h.Computer, "the computer it is on")+", and what it is working on there ends.")

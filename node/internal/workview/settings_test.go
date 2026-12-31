@@ -92,7 +92,7 @@ func TestTurnOnTheHive(t *testing.T) {
 	if hasAll(t, screen, "Which model checks the work?"); strings.Contains(screen, "gpt-6.3-astra") {
 		t.Error(screen)
 	}
-	hasAll(t, o.step("enter"), "Turn on the hive of Omni?", "On omni-vm, with gpt-6.3-astra", "no limit in", "ChatGPT is not connected on omni-vm")
+	hasAll(t, o.step("enter"), "Turn on the hive of Omni?", "On omni-vm, with openai-codex/gpt-6.3-astra", "no limit in", "ChatGPT is not connected on omni-vm")
 	if o.step("enter"); len(*set) != 0 {
 		t.Fatal("no is not no")
 	}
@@ -237,5 +237,36 @@ func (a *asking) Key(k string) Action   { act, _ := a.answer(k); return act }
 func (a *asking) Draw(p *page) {
 	if a.ask != nil {
 		a.ask.draw(p)
+	}
+}
+
+// Other settings never look the same on the screen that asks for the finger.
+func TestConfirmSaysWhichComputer(t *testing.T) {
+	screens := map[string]HiveSet{}
+	for _, steps := range [][]string{{"enter", "enter", "enter", "enter"}, {"enter", "j", "enter", "enter", "enter"}} {
+		h := &Hive{LookMinutes: 15, Computers: []HiveComputer{{ID: "a", Label: "omni-vm"}, {ID: "b", Label: "omni-vm"}}}
+		o, set, _ := settingsOf(t, h, "K")
+		s := o.step(steps...)
+		hasAll(t, s, "Turn on the hive of Omni?")
+		o.step("j", "enter")
+		if old, ok := screens[s]; ok {
+			t.Errorf("the same screen signs %+v and %+v:\n%s", old, (*set)[0], s)
+		}
+		screens[s] = (*set)[0]
+	}
+}
+
+func TestConfirmSaysWhoseModel(t *testing.T) {
+	screens := map[string]HiveSet{}
+	for _, m := range []string{"anthropic/claude-opus-5-6", "openrouter/anthropic/claude-opus-5-6"} {
+		h := &Hive{On: true, There: true, Computer: "vm", Device: "vm", Model: m, Reviewer: "openai-codex/b", LookMinutes: 15, Computers: []HiveComputer{mac, {ID: "vm", Label: "vm"}}}
+		o, set, _ := settingsOf(t, h, "K")
+		s := o.step("j", "enter", "enter")
+		hasAll(t, s, "Change the hive of Omni?")
+		o.step("j", "enter")
+		if old, ok := screens[s]; ok {
+			t.Errorf("the same screen signs %+v and %+v:\n%s", old, (*set)[0], s)
+		}
+		screens[s] = (*set)[0]
 	}
 }

@@ -22,6 +22,18 @@ type Hive struct {
 	Computers       []HiveComputer
 }
 
+// Name is that of one of its computers, with a part of the id when another has the same.
+func (h *Hive) Name(id string) string {
+	name, same := "", 0
+	for _, c := range h.Computers {
+		name = pick(c.ID == id, clean(c.Label), name)
+	}
+	for _, c := range h.Computers {
+		same += pick(clean(c.Label) == name, 1, 0)
+	}
+	return name + pick(same > 1, " ("+id[max(0, len(id)-4):]+")", "")
+}
+
 // here says if it runs on this computer.
 func (h *Hive) here() bool {
 	return slices.ContainsFunc(h.Computers, func(c HiveComputer) bool { return c.Here && c.ID == h.Device })

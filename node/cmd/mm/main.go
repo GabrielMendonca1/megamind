@@ -350,6 +350,10 @@ func daemon(layout paths.Layout, _ []string, out io.Writer) error {
 }
 
 func login(layout paths.Layout, args []string, out io.Writer) error {
+	return loginUntil(context.Background(), layout, args, out)
+}
+
+func loginUntil(ctx context.Context, layout paths.Layout, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	site := fs.String("site", "", "server address (same as the argument)")
 	noBrowser := fs.Bool("no-browser", false, "print the URL instead of opening the browser")
@@ -378,13 +382,13 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 		if *site != "" {
 			body["site"] = *site
 		}
-		if err := c.Do(context.Background(), http.MethodPost, "/v1/account/login", body, &started); err != nil {
+		if err := c.Do(ctx, http.MethodPost, "/v1/account/login", body, &started); err != nil {
 			return err
 		}
 		announce(out, started.AuthorizeURL, *noBrowser)
-		st, err := waitLogin(func() (engine.StatusView, error) {
+		st, err := waitLogin(ctx, func() (engine.StatusView, error) {
 			var st engine.StatusView
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			err := c.Do(ctx, http.MethodGet, "/v1/status", nil, &st)
 			return st, err
@@ -394,14 +398,19 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		return err
 	}
-	url, done, err := n.e.StartLogin(context.Background(), *site, !*noBrowser)
+	url, done, err := n.e.StartLogin(ctx, *site, !*noBrowser)
 	if err != nil {
 		return err
 	}
 	announce(out, url, *noBrowser)
 	var inc *engine.SyncIncompleteError
-	if err := <-done; err != nil && !errors.As(err, &inc) {
-		return err
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		if err != nil && !errors.As(err, &inc) {
+			return err
+		}
 	}
 	st := n.e.Status()
 	if inc != nil {
@@ -1038,12 +1047,23 @@ const loginWaitCap = 15 * time.Minute
 // still finishing: the sign-in may yet succeed.
 var errLoginStillPending = errors.New("sign-in is still finishing in mm: run mm status in a moment")
 
+func pauseFor(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
 // waitLogin polls the daemon until the sign-in leaves "pending". It never
 // reports a failure the daemon did not report.
-func waitLogin(poll func() (engine.StatusView, error), every, cap time.Duration) (engine.StatusView, error) {
+func waitLogin(ctx context.Context, poll func() (engine.StatusView, error), every, cap time.Duration) (engine.StatusView, error) {
 	deadline := time.Now().Add(cap)
 	for {
-		time.Sleep(every)
+		if !pauseFor(ctx, every) {
+			return engine.StatusView{}, ctx.Err()
+		}
 		st, err := poll()
 		if err != nil {
 			return st, err

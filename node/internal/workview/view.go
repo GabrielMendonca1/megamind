@@ -167,7 +167,7 @@ func (v *View) key(key string) Action {
 		v.sure = key == "d"
 		return Redraw
 	}
-	if v.at.kind == "network" && v.walk(key) {
+	if v.at.kind == "network" && v.All != nil && v.walk(key) {
 		return Redraw
 	}
 	switch key {

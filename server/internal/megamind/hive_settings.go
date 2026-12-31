@@ -61,6 +61,10 @@ func hiveSet(s omniScope, set hiveSettings, at, signature string, now time.Time)
 	if age := now.Sub(signed); age > hiveSignedFor || age < -hiveSignedAhead {
 		return &omniFailure{Code: "forbidden", Message: "This confirmation is too old.", Hint: "Confirm again. If it repeats, check the clock of this computer."}
 	}
+	// One that was refused, or never came, is not used up: it must not undo a stop.
+	if t := must(hiveFind(s.app)); t != nil && !t.Enabled && omniDate(signed) <= t.Updated {
+		return &omniFailure{Code: "conflict", Message: "The hive was stopped after this confirmation.", Hint: "Confirm again."}
+	}
 	message := hiveMessage(Tenant(s.app), s.device.Id, set, at)
 	if f := approvalSigned(s, message, signature); f != nil {
 		return f
