@@ -31,7 +31,7 @@ const (
 	accessChange = "change"
 
 	workersAtOnce     = 3  // runs of a task at the same time, unless it says otherwise
-	workersAtOnceMax  = 8  // of a task, and of a person over all tasks
+	workersAtOnceMax  = 8  // of a task; of a computer see sessionsAtOnce
 	workersPerTask    = 40 // over its whole life
 	workerAwayMax     = 2  // errors of a model before its work goes to another
 	workersBudget     = 10.0
@@ -172,29 +172,21 @@ func workerStart(tx core.App, id string, now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	most, there := workersAtOnceMax, ""
-	if isHive(task) || itemDataString(task, "run_owner") != "" { // of the whole computer, where one place is the hive's own
-		most, there = workersAtOnceMax-1, itemDataString(task, "device")
-	}
-	mine, err := workRuns(tx, "items.from_person = {:p} AND ({:d} = '' OR COALESCE(json_extract(items.data, '$.device'), {:d}) = {:d}) AND (items.state IN ('open','in_progress') OR json_extract(items.data, '$.closing') IS NOT NULL)", dbx.Params{"p": owner, "d": there})
-	if err != nil {
-		return false, err
-	}
-	live := func(list []*core.Record, worker string) (n int) {
-		for _, r := range list {
+	live := func(worker string) (n int) {
+		for _, r := range runs {
 			if workRunLive(r, now) && (worker == "" || itemDataString(r, "task") == worker) {
 				n++
 			}
 		}
 		return n
 	}
-	free := cmp.Or(workInt(task, "max"), workersAtOnce) - live(runs, "")
-	if free <= 0 || live(mine, "") >= most {
+	free := cmp.Or(workInt(task, "max"), workersAtOnce) - live("")
+	if free <= 0 {
 		return false, nil
 	}
 	ready := []*core.Record{}
 	for _, w := range workers {
-		if live(runs, w.Id) > 0 || itemDataString(w, "next_at") > omniDate(now) || w.GetString("state") == stateOpen && omniExpired(w, "expires_at") {
+		if live(w.Id) > 0 || itemDataString(w, "next_at") > omniDate(now) || w.GetString("state") == stateOpen && omniExpired(w, "expires_at") {
 			continue
 		}
 		if waits, err := teamChildren(tx, w.Id, true); err != nil {
@@ -239,7 +231,7 @@ func workerStart(tx core.App, id string, now time.Time) (bool, error) {
 	if err != nil || t == nil {
 		return false, errors.Join(err, errors.New("no worker "+teamOf(ready[0])))
 	}
-	return true, teamLaunch(tx, t, ready[0], left/float64(max(1, min(free, len(ready)+1, int(left/workerShareMin+0.001)))), now)
+	return teamLaunch(tx, t, ready[0], left/float64(max(1, min(free, len(ready)+1, int(left/workerShareMin+0.001)))), now)
 }
 
 const workNoRight = "Megamind stopped this: who started it may no longer work in this project."
@@ -719,7 +711,9 @@ const workerRules = `How a worker works
 
 const workerReads = `- You investigate. Nothing you change leaves your copy.`
 
-const workerChanges = `- You are the only one who changes this project now. Commit your work: Megamind takes the commits out as a branch, and another model reviews them.
+const workerChanges = `- You are the only one who changes this project now. Commit your work: Megamind takes the commits out as a branch, and another model reviews them.`
+
+const workerAsks = `
 - Merging, deploying, publishing or writing to anyone outside: request_approval with the exact command, only for work that was already reviewed. Work of this session is not: report it, and name that step under Needs.`
 
 // workerPrompt has the assignment, the task and every correction whole; what
@@ -737,6 +731,9 @@ func workerPrompt(app core.App, t *team, w *core.Record, kind, run string, room 
 		access := workerReads
 		if t.access == accessChange {
 			access = workerChanges
+			if approvalAccess(t) == nil {
+				access += workerAsks
+			}
 		}
 		fmt.Fprintf(&b, workerRules+"\n\n", access, run)
 	}
@@ -791,7 +788,7 @@ func workerPrompt(app core.App, t *team, w *core.Record, kind, run string, room 
 			ended = append(ended, fmt.Sprintf("%q, %s:\n%s", boardTitle(o), o.GetString("state"), omniV8Trunc(itemResult(o), max(room/6, 200))))
 		}
 	}
-	decisions, err := workDecisions(app, t.Project)
+	decisions, err := workDecisions(app, t.task)
 	if err != nil {
 		return "", err
 	}
@@ -832,10 +829,18 @@ func workNewest(list []string, room int) string {
 	return strings.Join(kept, "\n\n")
 }
 
-// workDecisions are the newest decisions on the project's board, oldest first.
-func workDecisions(app core.App, project string) (out []string, err error) {
-	rows, err := app.FindRecordsByFilter(omniItems, "kind = 'note' && project = {:p} && data ~ {:kind}", "-created", 10, 0, dbx.Params{"p": project, "kind": `"note":"decision"`})
+// workDecisions are the newest decisions on the project's board, oldest first, for
+// the workers of task. One from outside marks the task, but a clean work of the
+// hive, which can land without a person, does not get it.
+func workDecisions(tx core.App, task *core.Record) (out []string, err error) {
+	rows, err := tx.FindRecordsByFilter(omniItems, "kind = 'note' && project = {:p} && data ~ {:kind}", "-created", 10, 0, dbx.Params{"p": task.GetString("project"), "kind": `"note":"decision"`})
 	for _, r := range slices.Backward(rows) {
+		if isOutside(r) && !isOutside(task) {
+			if isHive(task) {
+				continue
+			}
+			err = errors.Join(err, outsideSet(tx, task.Id))
+		}
 		out = append(out, r.GetDateTime("created").Time().Format("2006-01-02")+": "+omniV8Trunc(r.GetString("body"), 500))
 	}
 	return out, err
@@ -998,7 +1003,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 		}
 		task = must(workFind(s, id))
 		if h != nil {
-			check(hiveWork(s, h, task, true))
+			check(cmp.Or(hiveWork(s, task), hiveMayStart(s.app, h, false, now)))
 		}
 		calls, _ := itemData(task)["calls"].([]any)
 		call := strings.ReplaceAll(hashUUID(key), "-", "")[:12]
@@ -1038,7 +1043,7 @@ func workToolStart(s omniScope, a map[string]any) (any, *omniFailure) {
 			if !hiveSees(s.app, project) {
 				return nil, omniProjectMiss(s.app, s.user, project)
 			}
-			check(hiveTry(s.app, h, now))
+			check(hiveMayStart(s.app, h, true, now))
 		} else if tasks, err := workTasks(s.app, s.user.Id); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		} else if len(tasks) >= 20 {
@@ -1133,7 +1138,7 @@ func workToolCorrect(s omniScope, a map[string]any) (any, *omniFailure) {
 	task := must(workFind(s, omniArgString(a, "task")))
 	h := must(hiveOf(s.app, agent.GetString("session_id")))
 	if h != nil {
-		check(hiveWork(s, h, task, true))
+		check(hiveWork(s, task))
 	}
 	now, key := time.Now(), itemClient(agent.GetString("session_id"), s.callID("correct", a))
 	if _, err := itemByClient(s.app, s.user.Id, key); err == nil {
@@ -1203,7 +1208,7 @@ func workToolEnd(s omniScope, a map[string]any) (any, *omniFailure) {
 	task := must(workFind(s, omniArgString(a, "task")))
 	h := must(hiveOf(s.app, agent.GetString("session_id")))
 	if h != nil {
-		check(hiveWork(s, h, task, true))
+		check(hiveWork(s, task))
 	}
 	now, status, result := time.Now(), omniArgString(a, "status"), strings.TrimSpace(omniArgString(a, "result"))
 	if itemTerminal(task.GetString("state")) && task.GetString("state") == status {
@@ -1234,11 +1239,15 @@ func workToolEnd(s omniScope, a map[string]any) (any, *omniFailure) {
 	} else if len(decisions) > 0 {
 		return nil, boardInvalid("decisions", "none when a task is stopped")
 	}
-	if len(decisions) > 0 && isOutside(task) { // later workers believe them
+	if len(decisions) > 0 && isHive(task) && isOutside(task) { // later workers believe them, and no person ends this one
 		return nil, boardInvalid("decisions", "none: this work began with something from outside")
 	}
 	if status == stateDone {
 		check(workMayEnd(s.app, task))
+		// Ended, nobody could correct or stop it any more.
+		if len(must(landings(s.app, "items.state IN ('open','accepted','in_progress') AND json_extract(items.data, '$.work') = {:w}", dbx.Params{"w": task.Id}))) > 0 {
+			return nil, landConflict("Its landing is not over. End it when it is on main and the problem is gone.")
+		}
 	}
 	for _, d := range decisions {
 		r := must(omniBoardWrite(s, task.GetString("project"), "", "decision", d, agent.GetString("session_id"), omniBoardVia(s)))
@@ -1325,20 +1334,20 @@ func workToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 	now := time.Now()
 	if id := omniArgString(a, "task"); id != "" {
 		task := must(workFind(s, id))
-		if h := must(hiveOf(s.app, s.session)); h != nil {
-			check(hiveWork(s, h, task, false))
+		if must(hiveOf(s.app, s.session)) != nil {
+			check(hiveWork(s, task))
 		}
 		return workView(s, task, now)
 	}
 	if h := must(hiveOf(s.app, s.session)); h != nil {
 		return map[string]any{"tasks": must(hiveBrief(s.app, h, now))}, nil
 	}
-	list := must(workBrief(s.app, s.user.Id, now))
+	list := must(workBrief(s.app, s.user.Id, must(sessionOutside(s.app, s.session)), now))
 	return map[string]any{"tasks": list}, nil
 }
 
-// workBrief is a line for each open task of a person.
-func workBrief(app core.App, person string, now time.Time) ([]map[string]any, error) {
+// workBrief is a line for each open task of a person. outside: so is who reads it.
+func workBrief(app core.App, person string, outside bool, now time.Time) ([]map[string]any, error) {
 	tasks, err := workTasks(app, person)
 	if err != nil {
 		return nil, err
@@ -1348,7 +1357,7 @@ func workBrief(app core.App, person string, now time.Time) ([]map[string]any, er
 		if !workSees(app, task, person) {
 			continue
 		}
-		line, err := workLine(app, task, now)
+		line, err := workLine(app, task, outside, now)
 		if err != nil {
 			return nil, err
 		}
@@ -1357,13 +1366,17 @@ func workBrief(app core.App, person string, now time.Time) ([]map[string]any, er
 	return out, nil
 }
 
-func workLine(app core.App, task *core.Record, now time.Time) (map[string]any, error) {
+func workLine(app core.App, task *core.Record, outside bool, now time.Time) (map[string]any, error) {
 	workers, err := workersOf(app, task.Id, false)
 	states := map[string]int{}
 	for _, w := range workers {
 		states[boardState(w)]++
 	}
-	return map[string]any{"task": task.Id, "title": boardTitle(task), "project": task.GetString("project"), "workers": states, "at": omniV8Ago(task.GetDateTime("updated").Time(), now)}, err
+	title := boardTitle(task)
+	if isOutside(task) && !outside {
+		title = outsideHidden
+	}
+	return map[string]any{"task": task.Id, "title": title, "project": task.GetString("project"), "workers": states, "at": omniV8Ago(task.GetDateTime("updated").Time(), now)}, err
 }
 
 // workView is a task as the Agent that runs it sees it.
@@ -1422,9 +1435,7 @@ func workShown(app core.App, task *core.Record, viewer string, now time.Time) (m
 	if isHive(task) {
 		out["hive"] = true
 	}
-	if isOutside(task) {
-		out["outside"] = true
-	}
+	outsideShown(out, task)
 	if boardState(task) == "taken" {
 		out["state"] = "running"
 	}

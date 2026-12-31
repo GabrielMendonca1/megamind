@@ -112,7 +112,7 @@ func (d *omniDevices) mcp(e *core.RequestEvent) error {
 	// mm (and other runtimes) ask for the full payload: they format answers
 	// for their own model and read fields a model never needs.
 	full := e.Request.Header.Get("X-Megamind-Format") == "full"
-	s := omniScope{app: e.App, user: user, device: device, guard: guard, done: e.Request.Context().Done(), full: full}
+	s := omniScope{app: e.App, user: user, device: device, guard: guard, done: e.Request.Context().Done(), full: full, outside: e.Request.Header.Get(outsideHeader) == "1"}
 	// Opt-in narrowing of the list: ?read_only=true, ?toolsets=read,board,...
 	q := e.Request.URL.Query()
 	s.readOnly = q.Get("read_only") == "true" || q.Get("read_only") == "1"
@@ -267,6 +267,11 @@ func omniMCPCall(s omniScope, rpc omniRPC, params omniCallParams, finish func(ma
 		limit = int(n)
 	}
 	answer := func(payload any, f *omniFailure) (map[string]any, *omniFailure) {
+		if f == nil {
+			if f = outsideSeen(s, payload); f != nil {
+				payload = nil
+			}
+		}
 		// The audit records the code the caller receives.
 		if f != nil && f.Hint == "" && !runtime {
 			f.Hint = omniDefaultHints[f.Code]
@@ -337,6 +342,9 @@ func omniMCPCall(s omniScope, rpc omniRPC, params omniCallParams, finish func(ma
 	payload, f := deviceWork(s, func(work omniScope) (any, *omniFailure) {
 		if out, f := omniPersonalCaller(work, name, params.Meta); out != nil || f != nil {
 			return out, f
+		}
+		if s.outside && (session != "" || !runtime) { // before it writes anything
+			check(outsideCaller(work))
 		}
 		return tool.run(work, in)
 	})

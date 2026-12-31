@@ -42,9 +42,7 @@ func omniBoardItem(app core.App, r *core.Record, now time.Time) map[string]any {
 	if isHive(r) {
 		item["by"] = "hive"
 	}
-	if isOutside(r) {
-		item["outside"] = true
-	}
+	outsideShown(item, r)
 	if task := r.GetString("title"); task != "" {
 		item["task"] = task
 	}

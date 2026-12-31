@@ -41,11 +41,12 @@
       <pre><code>{{or .Command "Nothing: the project has no check."}}</code></pre>
       {{if ne .Act "rule"}}<p>Commit: {{or .Commit "None"}}<br>{{if .Reviewed}}Checked by {{.Reviewed}}{{else}}No other model checked this version{{end}}</p>
       <strong>Files changed</strong>
+      {{if .Unseen}}<p role="status">Not available: the computer did not send the changes.</p>{{else}}
       <pre>{{or .Files "None"}}</pre>
       <details><summary>View diff{{if .Cut}} (cut short){{end}}</summary>
         {{if .Cut}}<p role="status">Only part of the changes is shown.</p>{{end}}
         <pre>{{or .Diff "No changes to show."}}</pre>
-      </details>{{end}}
+      </details>{{end}}{{end}}
       <p role="status">{{if eq .Act "land"}}If you approve, mm puts this commit on {{.Branch}} from <strong>{{or .Computer "an unavailable computer"}}</strong>.
         {{else if eq .Act "revert"}}If you approve, mm takes this commit back from {{.Branch}} with a new commit, from <strong>{{or .Computer "an unavailable computer"}}</strong>.
         {{else if eq .Act "rule"}}If you approve, the hive checks {{.Project}} like this before each landing.

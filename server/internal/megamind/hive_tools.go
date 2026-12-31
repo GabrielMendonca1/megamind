@@ -46,18 +46,10 @@ func hiveCaller(s omniScope) *hiveCall {
 	return h
 }
 
-// hiveWork is a work of the hive that a session of it uses. Reading one shaped
-// from outside marks the session, and what a marked session does to one marks it.
-func hiveWork(s omniScope, h *hiveCall, work *core.Record, changes bool) *omniFailure {
-	if !isHive(work) {
+// hiveWork: this is a work a session of the hive may use.
+func hiveWork(s omniScope, work *core.Record) *omniFailure {
+	if !isHive(work) || !hiveSees(s.app, work.GetString("project")) {
 		return &omniFailure{Code: "not_found", Message: "The hive has no work with this id.", Hint: "read_workers without task lists them."}
-	}
-	if isOutside(work) && !isOutside(h.task) {
-		check(outsideSet(s.app, h.task.Id, time.Now()))
-		h.task = must(itemFindKind(s.app, h.task.Id, itemAsk))
-	} else if changes && isOutside(h.task) && !isOutside(work) {
-		itemSetData(work, "outside", true)
-		check(s.app.Save(work))
 	}
 	return nil
 }
@@ -67,6 +59,8 @@ func hiveToolLook(s omniScope, a map[string]any) (any, *omniFailure) {
 	sessions := []map[string]any{}
 	claims := must(omniLiveClaims(s.app, "id != ''", dbx.Params{}, now))
 	quiet := must(hiveQuiet(s.app))
+	var outside []string
+	check(s.app.DB().NewQuery("SELECT session FROM outside_sessions").Column(&outside))
 	for owner, agents := range omniRecentSessionsByOwner(s.app, now) {
 		name := omniEventUserName(s.app, owner)
 		for _, agent := range agents {
@@ -75,12 +69,16 @@ func hiveToolLook(s omniScope, a map[string]any) (any, *omniFailure) {
 			}
 			item := map[string]any{"session": agent.GetString("session_id"), "person": name, "project": agent.GetString("project"), "branch": agent.GetString("branch"),
 				"label": agent.GetString("label"), "state": omniSessionStatus(agent, now), "computer": agent.GetString("device_label")}
+			hidden := slices.Contains(outside, agent.GetString("session_id")) && !isOutside(h.task)
+			if hidden { // its Agent wrote these
+				item["label"], item["branch"] = "", ""
+			}
 			if slices.Contains(quiet, owner) {
 				item["quiet"] = true // hive_steer refuses it
 			}
 			areas := []string{}
 			for _, c := range claims {
-				if c.record.GetString("assignee") == agent.GetString("session_id") && c.record.GetString("project") == agent.GetString("project") {
+				if !hidden && c.record.GetString("assignee") == agent.GetString("session_id") && c.record.GetString("project") == agent.GetString("project") {
 					areas = append(areas, omniArgString(c.data, "area"))
 				}
 			}
@@ -94,6 +92,9 @@ func hiveToolLook(s omniScope, a map[string]any) (any, *omniFailure) {
 	list := must(signals(s.app, "state NOT IN ('closed','dropped') AND ({:p} = '' OR project = {:p})", dbx.Params{"p": project}))
 	open := []map[string]any{}
 	for _, sig := range list {
+		if !hiveShows(s.app, sig.Project) {
+			continue
+		}
 		item := map[string]any{"signal": sig.Key, "kind": sig.Kind, "project": sig.Project, "state": sig.State, "what": sig.shown(h.task)}
 		if sig.Task == h.task.Id {
 			item["this_task"] = true
@@ -111,15 +112,12 @@ func hiveBrief(app core.App, h *hiveCall, now time.Time) ([]map[string]any, erro
 	}
 	out := []map[string]any{}
 	for _, work := range works {
-		if !isHive(work) {
+		if !isHive(work) || !hiveSees(app, work.GetString("project")) {
 			continue
 		}
-		item, err := workLine(app, work, now)
+		item, err := workLine(app, work, isOutside(h.task), now)
 		if err != nil {
 			return nil, err
-		}
-		if isOutside(work) && !isOutside(h.task) {
-			item["title"] = "(from outside: reading it makes this session outside too)"
 		}
 		out = append(out, item)
 	}
@@ -179,7 +177,7 @@ func hiveToolSteer(s omniScope, a map[string]any) (any, *omniFailure) {
 func hiveToolLand(s omniScope, a map[string]any) (any, *omniFailure) {
 	h, now := hiveCaller(s), time.Now()
 	work := must(workFind(s, omniArgString(a, "work")))
-	check(hiveWork(s, h, work, false))
+	check(hiveWork(s, work))
 	if itemDataBool(h.task, "nudged") {
 		return nil, landConflict("Something came for this task since you began. End your turn: the next session reads it first.")
 	}
@@ -210,9 +208,6 @@ func hiveToolCheck(s omniScope, a map[string]any) (any, *omniFailure) {
 	if !hiveSees(s.app, project) {
 		return nil, omniProjectMiss(s.app, s.user, project)
 	}
-	if strings.TrimSpace(command) == "" || !omniNoNUL(command) || strings.ContainsFunc(command, hiddenRune) {
-		return nil, boardInvalid("command", "a command without invisible characters: a person accepts what they see")
-	}
 	check(omniSecretScan([]any{command, omniArgString(a, "why")}, nil))
 	r := must(landRuleAsk(s.app, h, landRule{Project: project, Branch: omniArgString(a, "branch"), Command: command, Web: a["web"] == true, Live: a["live"] != false}, omniArgString(a, "why"), time.Now()))
 	return map[string]any{"id": r.Id, "state": r.GetString("state"), "next": "An owner decides. A landing before that waits for a person."}, nil
@@ -235,6 +230,9 @@ func hiveToolSettle(s omniScope, a map[string]any) (any, *omniFailure) {
 	if itemDataBool(h.task, "nudged") {
 		return nil, landConflict("Something came for this task since you began. End your turn: the next session reads it first.")
 	}
+	if state != signalWaiting && must(hiveBusy(s.app, h.task.Id)) {
+		return nil, landConflict("A worker or a landing of this task is still open. Wait for it, or end it with end_workers.")
+	}
 	set := func(sig signal) {
 		check(func() error {
 			_, err := s.app.DB().NewQuery("UPDATE signals SET task = {:t}, state = {:s}, text = {:text}, outside = {:o}, updated = {:now} WHERE key = {:k}").
@@ -244,7 +242,7 @@ func hiveToolSettle(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	if same != "" {
 		others := must(signals(s.app, "key = {:k} AND task != {:t}", dbx.Params{"k": same, "t": h.task.Id}))
-		if len(others) == 0 || others[0].State == signalDropped {
+		if len(others) == 0 || others[0].State == signalDropped || others[0].State == signalClosed || !hiveShows(s.app, others[0].Project) {
 			return nil, omniFailField("not_found", "same_as", "the key of another open signal", "Call hive_look.")
 		}
 		other := others[0]
@@ -252,9 +250,10 @@ func hiveToolSettle(s omniScope, a map[string]any) (any, *omniFailure) {
 			sig.Task, sig.State, sig.Text = other.Task, other.State, other.Text
 			set(sig)
 		}
-		if isOutside(h.task) { // what is there now came from outside too
-			check(outsideSet(s.app, other.Task, now))
+		if other.Outside || slices.ContainsFunc(mine, func(sig signal) bool { return sig.Outside }) || isOutside(h.task) { // what is there now came from outside too
+			check(outsideSet(s.app, other.Task))
 		}
+		check(hiveTriesKept(s.app, h.task.Id, other.Task))
 		if post, err := itemFindKind(s.app, other.Task, itemAsk); err == nil && !itemTerminal(post.GetString("state")) {
 			check(boardSystem(s.app, post, "The hive saw the same problem in another place. It is part of this task now: "+strings.Join(signalKeys(mine), ", ")+".", now))
 		}
@@ -262,11 +261,6 @@ func hiveToolSettle(s omniScope, a map[string]any) (any, *omniFailure) {
 	}
 	if text == "" {
 		return nil, boardInvalid("text", map[string]string{signalClosed: "the proof that the problem is gone: what you or a worker ran or saw", signalDropped: "why there is nothing to do", signalWaiting: "one question for a person, with all they need to answer it"}[state])
-	}
-	if state == signalClosed || state == signalDropped {
-		if must(hiveBusy(s.app, h.task.Id)) {
-			return nil, landConflict("A worker or a landing of this task is still open. Wait for it, or end it with end_workers.")
-		}
 	}
 	if state == signalClosed { // run_id: the hive itself wanted the undoing
 		landed := must(landings(s.app, "json_extract(items.data, '$.parent') = {:t} AND items.state = 'done'", dbx.Params{"t": h.task.Id}))
@@ -291,20 +285,33 @@ func signalKeys(list []signal) (keys []string) {
 	return keys
 }
 
-// hiveTry counts a work for the signals of a task. After hiveTries of them a
-// person decides.
-func hiveTry(tx core.App, h *hiveCall, now time.Time) *omniFailure {
-	for _, sig := range must(signalsOf(tx, h.task.Id)) {
-		if sig.Tries >= hiveTries {
-			must(hiveWaits(tx, h.task, fmt.Sprintf("The hive tried this %d times and it is still there. Say what it should do.", hiveTries), now))
-			return omniFailCommit(&omniFailure{Code: "conflict", Message: fmt.Sprintf("%d works for this signal did not solve it. A person decides now.", hiveTries), Hint: "Say in hive_settle, waiting, what you know and what they have to decide. Then end your turn."})
-		}
+// hiveMayStart: a session of the hive starts workers. Without a signal that is open
+// it has nothing to do, and after hiveTries works for one problem a person decides.
+func hiveMayStart(tx core.App, h *hiveCall, another bool, now time.Time) *omniFailure {
+	list := must(signalsOf(tx, h.task.Id))
+	if itemDataString(h.task, "signal") != "" && !slices.ContainsFunc(list, signal.open) {
+		return landConflict("Nothing of this task is open any more. End your turn.")
+	}
+	if !another || len(list) == 0 {
+		return nil
+	}
+	tries := slices.MaxFunc(list, func(a, b signal) int { return cmp.Compare(a.Tries, b.Tries) }).Tries
+	if tries >= hiveTries {
+		must(hiveWaits(tx, h.task, fmt.Sprintf("The hive tried this %d times and it is still there. Say what it should do.", hiveTries), now))
+		return omniFailCommit(&omniFailure{Code: "conflict", Message: fmt.Sprintf("%d works for this problem did not solve it. A person decides now.", hiveTries), Hint: "Say in hive_settle, waiting, what you know and what they have to decide. Then end your turn."})
 	}
 	check(func() error {
-		_, err := tx.DB().NewQuery("UPDATE signals SET tries = tries + 1 WHERE task = {:t}").Bind(dbx.Params{"t": h.task.Id}).Execute()
+		_, err := tx.DB().NewQuery("UPDATE signals SET tries = {:n} WHERE task = {:t}").Bind(dbx.Params{"t": h.task.Id, "n": tries + 1}).Execute()
 		return err
 	}())
 	return nil
+}
+
+// hiveTriesKept: the works a problem had count on in the task to, whose signals all
+// get the highest number of both tasks. Only a person's word begins again (hiveWord).
+func hiveTriesKept(tx core.App, from, to string) error {
+	_, err := tx.DB().NewQuery("UPDATE signals SET tries = (SELECT MAX(tries) FROM signals WHERE task IN ({:from}, {:to})) WHERE task = {:to}").Bind(dbx.Params{"from": from, "to": to}).Execute()
+	return err
 }
 
 // --- routes ---
@@ -373,9 +380,9 @@ func personHive(e *core.RequestEvent, s omniScope) error {
 	return e.JSON(http.StatusOK, map[string]any{"ok": true})
 }
 
-// hiveSay is a person's correction. It wins at once: a landing that has not begun
-// to push is closed, a work at it hears it as a correction, and a session of the
-// hive that does not know it ends and begins again with it.
+// hiveSay is a person's correction. It wins at once (hiveWord), a work at it hears it
+// as a correction, and a session of the hive that does not know it ends and begins
+// again with it.
 func hiveSay(s omniScope, key, text, requestID string, now time.Time) *omniFailure {
 	tx, client := s.app, itemClient("hive", requestID)
 	if !boardWriter(tx, s.user.Id) {
@@ -386,7 +393,7 @@ func hiveSay(s omniScope, key, text, requestID string, now time.Time) *omniFailu
 	}
 	check(omniSecretScan(text, nil))
 	list := must(signals(tx, "key = {:k}", dbx.Params{"k": key}))
-	if len(list) == 0 || list[0].Project != "" && !hiveSees(tx, list[0].Project) {
+	if len(list) == 0 || !hiveShows(tx, list[0].Project) {
 		return &omniFailure{Code: "not_found", Field: "signal", Message: "The hive has no signal with this key."}
 	}
 	if _, err := itemByClient(tx, s.user.Id, client); err == nil {
@@ -397,7 +404,6 @@ func hiveSay(s omniScope, key, text, requestID string, now time.Time) *omniFailu
 	if check(ifFound(err)); err != nil || itemTerminal(task.GetString("state")) { // it was over: it is not
 		task = must(hiveWake(tx, sig, now))
 	}
-	must(approvalsClose(tx, "json_extract(items.data, '$.parent') = {:t}", dbx.Params{"t": task.Id}, "A person said something about this after it was asked.", now))
 	who := boardAuthor{user: s.user, device: s.device}
 	note := must(itemNew(tx, itemNote))
 	who.sign(note)
@@ -414,7 +420,7 @@ func hiveSay(s omniScope, key, text, requestID string, now time.Time) *omniFailu
 		}
 	}
 	check(func() error {
-		_, err := tx.DB().NewQuery("UPDATE signals SET state = 'working', tries = 0, text = '', updated = {:now} WHERE task = {:t} AND state != 'dropped' OR key = {:k}").Bind(dbx.Params{"t": task.Id, "k": key, "now": omniDate(now)}).Execute()
+		_, err := tx.DB().NewQuery("UPDATE signals SET state = 'working', text = '', updated = {:now} WHERE task = {:t} AND state != 'dropped' OR key = {:k}").Bind(dbx.Params{"t": task.Id, "k": key, "now": omniDate(now)}).Execute()
 		return err
 	}())
 	if must(hiveInterrupt(tx, task.Id, now)) || !told {
@@ -473,7 +479,7 @@ func hiveShown(app core.App, user *core.Record, now time.Time) (map[string]any, 
 	slices.SortStableFunc(list, func(a, b signal) int { return cmp.Compare(b.Updated, a.Updated) })
 	shown := []map[string]any{}
 	for _, sig := range list {
-		if sig.Project != "" && !hiveSees(app, sig.Project) || len(shown) == hiveShownMax {
+		if !hiveShows(app, sig.Project) || len(shown) == hiveShownMax {
 			continue
 		}
 		at, err := time.Parse("2006-01-02 15:04:05.000Z", sig.Updated)

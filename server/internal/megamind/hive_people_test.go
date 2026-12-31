@@ -4,6 +4,7 @@ package megamind_test
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -425,11 +426,10 @@ func TestHiveCleanWorkReadsNothingFromOutside(t *testing.T) {
 	require.NotContains(t, mustJSON(t, c.uses(worker, "read_board", map[string]any{})), "Evil")
 	require.Equal(t, "forbidden", c.denies(worker, "read_board", map[string]any{"post": dirty}))
 
-	// Reading that work marks the session, and what it then corrects.
+	// Reading that work marks the session, its task and all the work on that.
+	require.NotEqual(t, true, c.call("read_workers", map[string]any{"task": clean})["outside"])
 	c.uses(session, "read_workers", map[string]any{"task": dirty})
 	require.Equal(t, "1", c.signal(issue(2, "", false)["key"], "outside"))
-	require.NotEqual(t, true, c.call("read_workers", map[string]any{"task": clean})["outside"])
-	c.uses(session, "correct_workers", map[string]any{"task": clean, "text": "Do more"})
 	require.Equal(t, true, c.call("read_workers", map[string]any{"task": clean})["outside"])
 }
 
@@ -480,7 +480,10 @@ func TestHiveNoticesTheBoardAndRequests(t *testing.T) {
 		if strings.Contains(run.args["prompt"].(string), "Clean the changelog") {
 			c.uses(session, "hive_settle", map[string]any{"state": "closed", "text": "It is clean, by commit 222"})
 		} else {
-			require.Contains(t, run.args["prompt"], "salary", "the hive reads it to help")
+			prompt := run.args["prompt"].(string)
+			require.NotContains(t, prompt, "salary", "it is between the two, also for the hive")
+			require.Contains(t, prompt, "bob asked omni-user something")
+			require.Contains(t, prompt, "project mainframe")
 			c.uses(session, "hive_settle", map[string]any{"state": "dropped", "text": "Nothing to do"})
 		}
 		c.says(run, 204)
@@ -670,4 +673,136 @@ func TestHiveTaskThatExpires(t *testing.T) {
 	megamind.OmniExpireRequestsForTest(c.app)
 	c.sweep(time.Now())
 	require.Equal(t, "waiting", c.signal(sig["key"], "state"), "a person hears of it")
+}
+
+// A project that is hidden while the hive runs is gone for it at once: from what it
+// lists and reads, from its prompts and from its sessions.
+func TestHiveSeesNoProjectHiddenLater(t *testing.T) {
+	c := newHiveCase(t)
+	c.sql("INSERT INTO mm_projects (id, key) VALUES ('anotherproject1', 'another')")
+	other := issue(3, "Fine", false)
+	other["project"] = "another"
+	post := c.call("send_message", map[string]any{"to": "board", "project": "mainframe", "body": "Payroll note"})["id"]
+	c.signals(204, issue(1, "Payroll issue", false))
+	run, session := c.wakes()
+	work := c.uses(session, "start_workers", map[string]any{"project": "mainframe", "title": "Payroll work", "goal": "Payroll goal", "workers": []any{reads("Look")}})["task"]
+	hide := func(hidden bool) {
+		omniJSON(t, c.request("PUT", "/api/omni/projects/mainframe/hidden", c.token, map[string]any{"hidden": hidden}), 200)
+	}
+	hide(true)
+	require.NotContains(t, mustJSON(t, c.uses(session, "hive_look", map[string]any{})), "Payroll")
+	require.NotContains(t, mustJSON(t, c.uses(session, "read_workers", map[string]any{})), "Payroll")
+	require.NotContains(t, mustJSON(t, c.uses(session, "read_board", map[string]any{})), "Payroll")
+	require.Equal(t, "not_found", c.denies(session, "read_board", map[string]any{"post": post}))
+	require.Equal(t, "not_found", c.denies(session, "read_board", map[string]any{"project": "mainframe"}))
+	for name, args := range map[string]map[string]any{"read_workers": {}, "correct_workers": {"text": "More"}, "end_workers": {"status": "cancelled"}, "start_workers": {"workers": []any{reads("B")}}} {
+		args["task"] = work
+		require.Equal(t, "not_found", c.denies(session, name, args), name)
+	}
+	require.Equal(t, "not_found", c.denies(session, "hive_land", map[string]any{"work": work}))
+	c.says(run, 204)
+	c.pull()
+	c.sweep(time.Now())
+	c.idle() // no session for it, also not to say that its work was stopped
+
+	c.signals(204, other)
+	run, session = c.wakes()
+	require.NotContains(t, run.args["prompt"], "Payroll")
+	require.NotContains(t, run.args["projects"], "mainframe")
+	require.Contains(t, run.args["projects"], "another")
+	c.rests(run, session)
+	task := c.message("hive", "Look at the totals") // of no project
+	hide(false)
+	run, session = c.wakes()
+	if c.text("SELECT json_extract(data, '$.task') FROM items WHERE id = '"+run.id+"'") != task {
+		c.rests(run, session)
+		run, session = c.wakes()
+	}
+	c.uses(session, "start_workers", map[string]any{"project": "mainframe", "title": "Payroll again", "goal": "x", "workers": []any{reads("Look")}})
+	hide(true)
+	c.says(run, 204)
+	require.NotContains(t, c.prompts(), "Payroll")
+}
+
+// The hive asks a person for nothing but a landing and a rule: what a worker of it
+// would ask for runs with the logins of the computer.
+func TestHiveWorkersAskForNothing(t *testing.T) {
+	c := newHiveCase(t)
+	c.signals(204, issue(1, "Totals", false))
+	run, session := c.wakes()
+	c.uses(session, "start_workers", map[string]any{"project": "mainframe", "goal": "Fix", "workers": []any{changes("Fix")}})
+	c.says(run, 204)
+	worker := c.pull()[0]
+	require.NotContains(t, worker.args["prompt"], "request_approval")
+	ask := map[string]any{"title": "Check", "why": "Ready", "command": "make check", "commit": hiveBefore, "base": hiveBefore, "seen": 0}
+	require.Equal(t, 403, c.request("POST", "/api/omni/teams/runs/"+worker.id+"/approvals", c.credential, ask).Code)
+	require.Equal(t, "0", c.text("SELECT count(*) FROM items WHERE place = 'approval'"))
+}
+
+// One problem from two places has the tries of both, and what is over takes no more.
+func TestHiveSameProblemCountsOnce(t *testing.T) {
+	c := newHiveCase(t)
+	a, b, over := issue(1, "Totals", false), issue(2, "Sums", false), issue(3, "Old", false)
+	c.signals(204, over)
+	run, session := c.wakes()
+	c.uses(session, "hive_settle", map[string]any{"state": "closed", "text": "I saw it"})
+	c.reports(run, "done", teamReport)
+	look := func(goal string) map[string]any {
+		return map[string]any{"project": "mainframe", "goal": goal, "workers": []any{reads("Look")}}
+	}
+	c.signals(204, a)
+	for range 2 {
+		run, session = c.wakes()
+		c.uses(session, "start_workers", look("Look"))
+		c.says(run, 204)
+		c.reports(c.pull()[0], "failed", "I found nothing")
+	}
+	run, session = c.wakes()
+	c.rests(run, session)
+	c.signals(204, b)
+	run, session = c.wakes()
+	require.Equal(t, "not_found", c.denies(session, "hive_settle", map[string]any{"same_as": over["key"]}), "that one is closed, with its own proof")
+	work := c.uses(session, "start_workers", look("Look"))["task"]
+	require.Equal(t, "conflict", c.denies(session, "hive_settle", map[string]any{"same_as": a["key"]}), "a worker is at it")
+	c.uses(session, "end_workers", map[string]any{"task": work, "status": "cancelled"})
+	c.uses(session, "hive_settle", map[string]any{"same_as": a["key"]})
+	require.Equal(t, []string{"2", "2"}, []string{c.signal(a["key"], "tries"), c.signal(b["key"], "tries")})
+	require.Equal(t, "conflict", c.denies(session, "start_workers", look("Look again")), "its task has nothing open any more")
+	c.reports(run, "done", teamReport)
+
+	// An Agent's answer is no new start, and a person's word is.
+	c.call("send_message", map[string]any{"to": "board", "reply_to": c.signal(a["key"], "task"), "body": "Go on"})
+	require.Equal(t, "2", c.signal(a["key"], "tries"))
+	c.submit(t, url.Values{"action": {"stop"}})
+	require.Equal(t, 200, c.say(c.credential, map[string]any{"signal": a["key"], "say": "Look at the tax"}))
+	require.Equal(t, []string{"0", "0"}, []string{c.signal(a["key"], "tries"), c.signal(b["key"], "tries")})
+}
+
+// The eight sessions of the hive's computer are counted together: those of teams, of
+// workers of whoever and those mm still closes.
+func TestHiveComputerCountsEverySession(t *testing.T) {
+	c := newHiveCase(t)
+	c.team("fixers")
+	c.message("fixers", "Fix it")
+	many := []any{}
+	for i := range 8 {
+		many = append(many, reads(fmt.Sprintf("Look %d", i)))
+	}
+	c.call("start_workers", map[string]any{"project": "mainframe", "goal": "Look", "max_parallel": 8, "workers": many})
+	runs := c.pull()
+	require.Len(t, runs, 7, "one place is the hive's")
+	c.signals(204, issue(1, "Totals", false))
+	c.wakes()
+	c.team("lead")
+	c.message("lead", "Hi")
+	c.sweep(time.Now())
+	c.idle()
+	c.reports(runs[0], "done", teamReport)
+	require.Len(t, c.pull(), 1)
+
+	require.Equal(t, 200, c.say(c.credential, map[string]any{"stop": true}))
+	require.Empty(t, c.pull(), "mm still closes the session of the hive")
+	c.sql("UPDATE items SET data = json_remove(data, '$.closing')")
+	c.sweep(time.Now())
+	require.Len(t, c.pull(), 1, "without the hive its place is free")
 }

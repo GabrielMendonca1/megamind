@@ -18,11 +18,8 @@ import (
 // is open (signals), works on each with workers and puts reviewed work on main
 // (hive_land.go). Its runs, its workers and their review are those of teams and
 // workers. Here is what it has besides: signals, what a session of it may do,
-// and what came from outside. Its tools are in hive_tools.go.
-//
-// Outside is a mark on its task and on the works of that task, and is never
-// taken off: a stranger's words may have shaped them. The server decides by the
-// mark, never by what the session says about itself.
+// and what a person's word does. Its tools are in hive_tools.go, and what began
+// with a stranger is in outside.go.
 
 const hiveFeature = "hive_v1"
 
@@ -113,14 +110,16 @@ func hiveFind(app core.App) (*team, error) {
 // isHive: the hive made or wrote r. The value is the kind of the signal it began with.
 func isHive(r *core.Record) bool { return itemDataString(r, "hive") != "" }
 
-func isOutside(r *core.Record) bool { return itemDataBool(r, "outside") }
-
 // hiveSees: a project of the company that is nobody's private one. The hive has
 // the credential of a person, and must never use their eyes.
 func hiveSees(app core.App, project string) bool {
 	r, err := projectFind(app, project)
 	return err == nil && r.GetString("private_owner") == "" && !r.GetBool("hidden")
 }
+
+// hiveShows is hiveSees for what may have no project: the whole company's. It is
+// asked each time, because a project can be hidden later.
+func hiveShows(app core.App, project string) bool { return project == "" || hiveSees(app, project) }
 
 // hiveProjects are those projects. mm knows of a project only that its person has
 // a folder for it, not whose it is.
@@ -184,21 +183,6 @@ func hiveMayCall(t *team, run *core.Record, name string, args map[string]any) *o
 		return omniFailHint("forbidden", "Only a person freezes or releases a project.")
 	}
 	return nil
-}
-
-// outsideSet marks the task of the hive as shaped from outside, with its signals:
-// what it will say of them is. Its works are marked when it touches them.
-func outsideSet(tx core.App, id string, now time.Time) error {
-	task, err := itemFindKind(tx, id, itemAsk)
-	if err != nil || isOutside(task) {
-		return err
-	}
-	itemSetData(task, "outside", true)
-	if err := tx.Save(task); err != nil {
-		return err
-	}
-	_, err = tx.DB().NewQuery("UPDATE signals SET outside = 1, updated = {:now} WHERE task = {:t}").Bind(dbx.Params{"t": id, "now": omniDate(now)}).Execute()
-	return err
 }
 
 // hiveClean: the session of run is of the hive or a worker of it, and nothing
@@ -440,9 +424,8 @@ func hiveNotice(tx core.App, now time.Time) error {
 		return err
 	}
 	for _, r := range tasks {
-		if project := r.GetString("project"); project == "" || hiveSees(tx, project) {
-			// Who wrote it is a member; the words of a stranger come as another kind.
-			if err := signalTake(tx, signal{Key: "board:" + r.Id, Kind: "board", Project: project, Title: omniTruncateRunes(oneLine(boardTitle(r)), 100)}, now); err != nil {
+		if project := r.GetString("project"); hiveShows(tx, project) {
+			if err := signalTake(tx, signal{Key: "board:" + r.Id, Kind: "board", Project: project, Title: omniTruncateRunes(oneLine(boardTitle(r)), 100), Outside: isOutside(r)}, now); err != nil {
 				return err
 			}
 		}
@@ -455,7 +438,7 @@ func hiveNotice(tx core.App, now time.Time) error {
 	for _, r := range asks {
 		created, ends := r.GetDateTime("created").Time(), r.GetDateTime("expires_at").Time()
 		if ends.Sub(now) <= ends.Sub(created)/4 && hiveSees(tx, r.GetString("project")) {
-			// Its words are between two people: the signal, which everybody sees, has none.
+			// Its words are between two people: the hive never gets them (hiveAbout).
 			if err := signalTake(tx, signal{Key: "request:" + r.Id, Kind: "request", Project: r.GetString("project")}, now); err != nil {
 				return err
 			}
@@ -515,6 +498,9 @@ func hiveRest(app core.App, task *core.Record) (string, error) {
 
 // hiveSkips: the task needs no session now.
 func hiveSkips(tx core.App, task *core.Record, now time.Time) (bool, error) {
+	if !hiveShows(tx, task.GetString("project")) {
+		return true, nil
+	}
 	if itemDataBool(task, "nudged") {
 		return false, nil
 	}
@@ -632,8 +618,54 @@ func hiveInterrupt(tx core.App, id string, now time.Time) (found bool, err error
 	return found, err
 }
 
-// hiveCorrected: a person corrected a work of the hive. The hive has nothing to
-// add while its workers follow that.
+// hiveHeard: r is a new entry in the thread of post. A person's word about
+// something of the hive (its task, a work or worker of it, a correction, mm hive)
+// counts at once, wherever they wrote it.
+func hiveHeard(tx core.App, post, r *core.Record, now time.Time) error {
+	if r.GetString("from_person") == "" || isHive(r) {
+		return nil
+	}
+	if run, err := teamRunOf(tx, r.GetString("from_session")); err != nil || run != nil {
+		return err
+	}
+	for range 3 { // a worker, its work, the task of the hive
+		if isTeamTask(post) && teamOf(post) == hiveKind {
+			return hiveWord(tx, post.Id, r.GetString("from_session") == "", now)
+		}
+		up, err := itemFindKind(tx, itemDataString(post, "parent"), itemAsk)
+		if err != nil {
+			return ifFound(err)
+		}
+		post = up
+	}
+	return nil
+}
+
+// hiveWord: a person said something about a task of the hive. No landing for it or
+// of a work of it goes on that has not begun to push, and what was reviewed before
+// needs another review (landHeld). typed: they wrote it themselves and not their
+// Agent, so the hive may try again as often as at the beginning.
+func hiveWord(tx core.App, id string, typed bool, now time.Time) error {
+	task, err := itemFindKind(tx, id, itemAsk)
+	if err != nil {
+		return err
+	}
+	itemSetData(task, "word", omniDate(now))
+	if err := tx.Save(task); err != nil {
+		return err
+	}
+	if typed {
+		if _, err := tx.DB().NewQuery("UPDATE signals SET tries = 0 WHERE task = {:t}").Bind(dbx.Params{"t": id}).Execute(); err != nil {
+			return err
+		}
+	}
+	_, err = approvalsClose(tx, `(json_extract(items.data, '$.parent') = {:t} OR json_extract(items.data, '$.work') IN (SELECT w.id FROM items w WHERE w.kind = 'ask' AND w.place = 'board' AND json_extract(w.data, '$.parent') = {:t}))`,
+		dbx.Params{"t": id}, "A person said something about this after it was asked.", now)
+	return err
+}
+
+// hiveCorrected: a person corrected a work of the hive, or wrote about it. The hive
+// has nothing to add while its workers follow that.
 func hiveCorrected(tx core.App, work *core.Record, said string, now time.Time) error {
 	open, err := workersOf(tx, work.Id, true)
 	if err != nil {
@@ -646,7 +678,7 @@ func hiveCorrected(tx core.App, work *core.Record, said string, now time.Time) e
 	if err != nil {
 		return ifFound(err)
 	}
-	return boardSystem(tx, task, said, now)
+	return boardSystemOf(tx, task, work.GetString("project"), said, now)
 }
 
 // hiveStopped: a person stopped a work of the hive. It must not begin another one
@@ -656,7 +688,13 @@ func hiveStopped(tx core.App, work *core.Record, name string, now time.Time) err
 	if err != nil || itemTerminal(task.GetString("state")) {
 		return ifFound(err)
 	}
+	if err := hiveWord(tx, task.Id, false, now); err != nil {
+		return err
+	}
 	if _, err := hiveInterrupt(tx, task.Id, now); err != nil {
+		return err
+	}
+	if task, err = itemFindKind(tx, task.Id, itemAsk); err != nil {
 		return err
 	}
 	_, err = hiveWaits(tx, task, name+" stopped the work on this. Say what the hive should do.", now)
@@ -670,12 +708,7 @@ func hiveTell(tx core.App, work *core.Record, text string, now time.Time) error 
 	if err != nil || itemTerminal(task.GetString("state")) {
 		return ifFound(err)
 	}
-	if isOutside(work) { // another task touched it
-		if err := outsideSet(tx, parent, now); err != nil {
-			return err
-		}
-	}
-	if err := boardSystem(tx, task, text, now); err != nil {
+	if err := boardSystemOf(tx, task, work.GetString("project"), text, now); err != nil {
 		return err
 	}
 	return hiveNudge(tx, parent)
@@ -725,7 +758,8 @@ func hiveSync(tx core.App, now time.Time) error {
 const hiveRules = `How the hive works
 - You decide and steer, workers do. You have no copy of a project and no logins. This session is about the task below; the others have sessions of their own.
 - start_workers with project: first a worker that reads, when the cause is not known, then one that changes. Yours is the model %s; %s reviews every change. A work has no limit in money: take what the problem is worth, no more. You may start %d works for one signal, then a person decides.
-- When a change was accepted: hive_land with the work. mm puts it on main and checks it there. When it is on main, see that the problem is really gone, end_workers, and hive_settle with closed and that proof. A landing that waits for a person needs nothing more from you.
+- When a change was accepted: hive_land with the work. mm puts it on main and checks it there. After a word of a person it needs another review: start a change worker in the same work. When it is on main, see that the problem is really gone, end_workers, and hive_settle with closed and that proof. A landing that waits for a person needs nothing more from you.
+- A work whose landing was taken back cannot land again: start another work. When something else landed since, nothing can be taken back: start a work that puts it right, or ask.
 - hive_look shows who works where and what else is open. If another signal is the same problem: hive_settle with same_as. If there is nothing to do: dropped, and why. If only a person can decide: waiting, with one question that has all they need.
 - hive_steer writes to an open session when what you know changes its work now. Not to ask how it goes.
 - hive_check proposes how a project is checked before a landing, when it has no rule. An owner accepts it.
@@ -744,6 +778,9 @@ func hiveAbout(app core.App, task *core.Record) (mine, others string, err error)
 	}
 	var a, b strings.Builder
 	for _, sig := range list {
+		if !hiveShows(app, sig.Project) {
+			continue
+		}
 		if sig.Task != task.Id {
 			fmt.Fprintf(&b, "%s · %s · %s · %s\n", sig.Key, cmp.Or(sig.Project, "no project"), sig.State, sig.shown(task))
 			continue
@@ -766,7 +803,10 @@ func hiveAbout(app core.App, task *core.Record) (mine, others string, err error)
 		if err != nil {
 			return "", "", err
 		}
-		if source != nil {
+		if source != nil && sig.Kind == "request" { // its words are between the two
+			fmt.Fprintf(&a, "%s asked %s something, and it ends at %s without an answer. You do not see what: it is between the two.\n",
+				omniEventUserName(app, source.GetString("from_person")), omniEventUserName(app, source.GetString("to_person")), omniStamp(source.GetDateTime("expires_at").Time()))
+		} else if source != nil {
 			fmt.Fprintf(&a, "It is %s of %s:\n%s\n\n%s\n", source.Id, itemDataString(source, "from_name"), source.GetString("title"), omniV8Trunc(source.GetString("body"), 4000))
 		}
 	}

@@ -304,13 +304,13 @@ func omniChatFields(r *core.Record, data map[string]any) map[string]any {
 	from := omniFrom(omniArgString(data, "author_kind"), omniArgString(data, "author_name"), omniArgString(data, "author_label"),
 		r.GetString("from_session"), r.GetString("project"))
 	attachments := omniChatStoredAttachments(r)
-	return omniWithSender(map[string]any{
+	return omniWithSender(outsideShown(map[string]any{
 		"id": r.Id, "from": from, "body": r.GetString("body"), "created_at": omniStamp(r.GetDateTime("created").Time()),
 		// Always present, even for text: clients detect attachment support by this key.
 		"attachments": attachments.items(),
 		// The body was generated from attachment names, not typed.
 		"body_placeholder": attachments.placeholder(r),
-	}, r.GetString("from_person"), r.GetString("via"))
+	}, r), r.GetString("from_person"), r.GetString("via"))
 }
 
 // omniReadConversation reads one conversation: a channel, a person (DM) or the
@@ -398,6 +398,7 @@ func omniReadSessionThread(s omniScope, self, other string, limit int, since str
 		author := omniFrom("agent", handle(from), itemDataString(r, "from_label"), from)
 		item := map[string]any{"id": r.Id, "kind": r.GetString("kind"), "from": author,
 			"to": omniAddress(kind, value), "body": r.GetString("body"), "created_at": omniStamp(at)}
+		outsideShown(item, r)
 		if r.GetString("kind") == itemAsk {
 			item["ask"] = map[string]any{"title": r.GetString("title"), "status": askWireState(r.GetString("state"))}
 		} else {

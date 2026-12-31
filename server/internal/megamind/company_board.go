@@ -318,7 +318,7 @@ func boardSubmit(tx core.App, who boardAuthor, in boardInput, files []*omniChatA
 		if err := boardTell(tx, post, who, text, now, post.GetString("from_session"), post.GetString("assignee")); err != nil {
 			return nil, nil, false, omniFail("upstream_unavailable")
 		}
-		return r, post, false, teamNudge(tx, post, who, now)
+		return r, post, false, teamNudge(tx, post, who, in.Body, now)
 	}
 	if in.Project != "" {
 		if _, f := omniVisibleProject(tx, who.user, in.Project); f != nil {
@@ -384,17 +384,26 @@ func boardEntry(tx core.App, post, r *core.Record, now time.Time) *omniFailure {
 	}
 	post.Set("updated", now)
 	boardChanged(tx, post)
+	if err := hiveHeard(tx, post, r, now); err != nil {
+		return omniFail("upstream_unavailable")
+	}
 	return nil
 }
 
 // boardSystem writes a notice of the hub in a thread.
 func boardSystem(tx core.App, post *core.Record, text string, now time.Time) error {
+	return boardSystemOf(tx, post, "", text, now)
+}
+
+// boardSystemOf is boardSystem about something of another project than the post's:
+// the hive does not read it once that project is hidden.
+func boardSystemOf(tx core.App, post *core.Record, project, text string, now time.Time) error {
 	r, err := itemNew(tx, itemNote)
 	if err != nil {
 		return err
 	}
 	r.Set("body", text)
-	itemSetData(r, "note", "system")
+	itemSetData(r, "note", "system", "about", project)
 	if f := boardEntry(tx, post, r, now); f != nil {
 		return f
 	}
@@ -585,6 +594,7 @@ func boardEnd(tx core.App, r *core.Record, who boardAuthor, state, result string
 	by, session := who.user.Id, who.session()
 	if who.hive != nil {
 		by, session = "", ""
+		itemSetData(r, "outside", isOutside(r) || isOutside(who.hive.task))
 	}
 	r.Set("state", state)
 	r.Set("result", result)
@@ -803,9 +813,7 @@ func (v *boardView) post(r *core.Record, replies int) map[string]any {
 	if files := omniChatAttachmentItems(r); len(files) > 0 {
 		out["attachments"] = files
 	}
-	if isOutside(r) {
-		out["outside"] = true
-	}
+	outsideShown(out, r)
 	if r.GetString("kind") == itemNote {
 		out["kind"] = cmp.Or(itemDataString(r, "note"), "note")
 		return out
@@ -950,8 +958,11 @@ func boardThreadFor(app core.App, post *core.Record, viewer string, run *core.Re
 	}
 	entries := make([]map[string]any, 0, len(rows))
 	for _, r := range rows {
+		if run != nil && teamOf(run) == hiveKind && !hiveShows(app, itemDataString(r, "about")) {
+			continue
+		}
 		entry := map[string]any{"id": r.Id, "by": v.by(r), "body": r.GetString("body"), "created_at": boardTime(r.GetDateTime("created").Time())}
-		if itemDataString(r, "note") == "system" {
+		if outsideShown(entry, r); itemDataString(r, "note") == "system" {
 			entry["kind"] = "system"
 		}
 		for _, k := range []string{"worker", "worker_title", "to", "to_title"} { // of a worker, and to one

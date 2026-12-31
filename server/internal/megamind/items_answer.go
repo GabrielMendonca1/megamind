@@ -105,6 +105,11 @@ func omniRequestCancel(tx core.App, r *core.Record, result string, by omniReques
 func itemAnsweredWith(tx core.App, r *core.Record, by omniRequestHandler, save func(m core.Model) error) *omniFailure {
 	now := time.Now()
 	before := r.Original().GetString("state")
+	if outside, err := sessionOutside(tx, by.session); err != nil {
+		return omniFail("upstream_unavailable")
+	} else if outside {
+		itemSetData(r, "outside", true) // the result is its words
+	}
 	r.Set("updated", now)
 	if save == nil {
 		save = tx.Save
