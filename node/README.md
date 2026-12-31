@@ -13,7 +13,13 @@ The App calls its local API. The Agent reads the files it writes.
 
 The design, behaviour and decisions are in [docs/client-daemon.md](../docs/client-daemon.md). The wire contract is [docs/directory-contract.md](../docs/directory-contract.md).
 
-Agent accounts (`anthropic` and `openai-codex`) belong to the local Agent profile, not a Megamind company. `mm usage login` runs `agent auth login` in a temporary private profile and adds a new name to `accounts.json` under the Agent locks. It never edits `auth.json`. Switch via Projects or `/accounts use anthropic work` in Agent.
+Agent logins belong to the local Agent profile, not a Megamind company. `mm usage login` runs `agent auth login` in a private temporary profile and adds a name to `accounts.json` under the Agent locks. The first OAuth login for `anthropic` or `openai-codex` may become the default. For a provider supporting API keys, use `mm usage login PROVIDER NAME --api-key` and enter the key only at Agent’s prompt. A new key is saved but never activated automatically. Choose a login explicitly in Agent with `/accounts use PROVIDER NAME`.
+
+### Check quota before delegating
+
+`mm quota` lists local Agent accounts. It queries only the Claude and Codex OAuth usage endpoints, not model inference or billing APIs. It does not refresh credentials or use another CLI’s login. `--json` prints `accounts` with provider, name (empty for unnamed), active, kind, state, optional reason and usage windows (`used` in percent, `resets` in Unix milliseconds).
+
+`mm quota --check PROVIDER` checks only the profile default. Exit 0 means the reported windows have capacity. Exit 2 means limited or unknown: do not assume a paid fallback. Exit 1 means the check failed. Missing data stays unknown; Codex can explicitly allow a weekly-only plan. API keys are listed as unknown, not as zero use. This is a snapshot, not a reservation, model-specific guarantee or authorization to spend. It does not follow per-session overrides or change how workers launch.
 
 ### Desktop usage and account scope
 
@@ -42,8 +48,11 @@ There are no dependencies outside the Go standard library. Every target builds w
 ## Use
 
 One account, with the companies of every server you sign in to: `mm login` is
-the only sign-in, and `mm` alone prints the account, companies, integrations and the next step in one
-line ([docs/conta.md](../docs/conta.md)).
+the only sign-in. `mm` alone, in a terminal, opens one screen with everything: what waits for you, who
+works, the hive. Numbers change the page, `tab` the company, `?` shows the keys, `q` leaves. Outside a
+terminal it prints the account, companies, integrations and the next step in one line
+([docs/conta.md](../docs/conta.md)). The design is in [docs/design/mm-app.md](../docs/design/mm-app.md);
+the pages are in `internal/workview` (`page_api.go` says what a page is), and `cmd/mm/app.go` runs them.
 
 ```sh
 mm daemon &          # local API, sync loop, inbox_open runners
@@ -56,7 +65,9 @@ mm sync              # sync now, retrying companies that wait on a schedule
 mm onboard           # preview folder matches and any moves, then confirm once
 mm map --company lumen site ~/src/site
 mm status
-mm work              # who works on what; n shows the network of who wrote to whom
+mm                   # the screen, at Home
+mm work              # the same screen, at who works on what; n shows the network of who wrote to whom
+mm hive              # the same screen, at the hive: its setup, what it does, what it asks you
 mm approve           # what waits for your yes; mm approve setup once, for the fingerprint
 mm channels          # WhatsApp and Gmail: what is connected, and what each project may read
 mm integrations      # personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
@@ -66,6 +77,9 @@ mm deliver --harness claude-code --event prompt   # what the hooks run
 mm accounts
 mm usage save anthropic current  # name an existing unnamed Agent login before switching
 mm usage login anthropic work    # browser sign-in; does not replace the active login
+mm usage login google work --api-key  # Agent prompts; no key in command history
+mm quota                         # local accounts, usage and resets
+mm quota --check openai-codex --json  # check only the profile default
 mm switch acc_…
 mm logout            # leaves every server; mm logout megamind.beta.com leaves one
 mm stop              # POST /v1/shutdown

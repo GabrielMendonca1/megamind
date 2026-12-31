@@ -25,8 +25,9 @@ func TestConsoleChild(t *testing.T) {
 		return
 	}
 	defer restore()
-	keys := make(chan string)
-	go readKeys(os.Stdin, keys)
+	keys, more := make(chan string), make(chan struct{})
+	close(more)
+	go readKeys(os.Stdin, keys, more)
 	for k := range keys {
 		if fmt.Printf("<%s>", k); k == "q" {
 			return

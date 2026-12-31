@@ -60,7 +60,7 @@ func termRaw() (func(), error) {
 	return func() { keys(); screen() }, nil
 }
 
-// termResized: a Windows console tells nobody. workScreen looks four times a second.
+// termResized: a Windows console tells nobody. appScreen looks four times a second.
 func termResized() <-chan os.Signal { return nil }
 
 func stdinTerminal() bool {

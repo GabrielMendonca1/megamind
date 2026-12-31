@@ -32,6 +32,8 @@ type Account struct {
 	Session    *Window `json:"session,omitempty"`
 	Weekly     *Window `json:"weekly,omitempty"`
 	Error      string  `json:"error,omitempty"`
+	// Some Codex plans explicitly permit use with just a weekly primary window.
+	weeklyOnly bool
 }
 type Window struct {
 	Used   float64 `json:"used"`
@@ -154,7 +156,7 @@ func readLimits(ctx context.Context, client *http.Client, id string, slot loginS
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
 	if id == "anthropic" {
 		type window struct {
-			Used  float64   `json:"utilization"`
+			Used  *float64  `json:"utilization"`
 			Reset time.Time `json:"resets_at"`
 		}
 		var v struct {
@@ -165,23 +167,22 @@ func readLimits(ctx context.Context, client *http.Client, id string, slot loginS
 			return
 		}
 		convert := func(w *window) *Window {
-			if w == nil {
+			if w == nil || w.Used == nil || *w.Used < 0 {
 				return nil
 			}
-			return &Window{w.Used, max(0, w.Reset.UnixMilli())}
+			return &Window{*w.Used, max(0, w.Reset.UnixMilli())}
 		}
 		a.Session, a.Weekly = convert(v.Session), convert(v.Weekly)
-		if a.Session == nil {
-			a.Session = &Window{}
-		}
 	} else {
 		type window struct {
-			Used    float64 `json:"used_percent"`
-			Seconds int64   `json:"limit_window_seconds"`
-			Reset   int64   `json:"reset_at"`
+			Used    *float64 `json:"used_percent"`
+			Seconds int64    `json:"limit_window_seconds"`
+			Reset   int64    `json:"reset_at"`
 		}
 		var v struct {
 			Limits struct {
+				Allowed   *bool   `json:"allowed"`
+				Reached   bool    `json:"limit_reached"`
 				Primary   *window `json:"primary_window"`
 				Secondary *window `json:"secondary_window"`
 			} `json:"rate_limit"`
@@ -190,8 +191,8 @@ func readLimits(ctx context.Context, client *http.Client, id string, slot loginS
 			return
 		}
 		for _, w := range []*window{v.Limits.Primary, v.Limits.Secondary} {
-			if w != nil {
-				out := &Window{w.Used, w.Reset * 1000}
+			if w != nil && w.Used != nil && *w.Used >= 0 {
+				out := &Window{*w.Used, w.Reset * 1000}
 				if w.Seconds < 6*86400 {
 					a.Session = out
 				} else {
@@ -199,8 +200,19 @@ func readLimits(ctx context.Context, client *http.Client, id string, slot loginS
 				}
 			}
 		}
+		a.weeklyOnly = v.Limits.Allowed != nil && *v.Limits.Allowed && v.Limits.Secondary == nil && a.Weekly != nil
+		if v.Limits.Reached || (v.Limits.Allowed != nil && !*v.Limits.Allowed) {
+			a.Error = "limited"
+			return
+		}
 	}
-	a.Error = ""
+	if a.Session != nil || a.Weekly != nil {
+		a.Error = ""
+	}
+}
+
+func usageClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
 func Usage(ctx context.Context) ([]Provider, error) {
@@ -212,7 +224,7 @@ func Usage(ctx context.Context) ([]Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := usageClient()
 	out := []Provider{{ID: "anthropic"}, {ID: "openai-codex"}}
 	var wg sync.WaitGroup
 	workers := make(chan struct{}, 4)

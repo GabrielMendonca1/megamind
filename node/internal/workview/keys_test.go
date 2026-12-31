@@ -7,10 +7,19 @@ import (
 	"testing"
 )
 
+// alone is an App of one page. What the page keeps is in the page.
+func alone(v *View) *App {
+	return &App{companies: []string{"omni", "arca"}, shared: v.Company, tabs: []Tab{{"Work", v}}}
+}
+
+func draw(v *View, width, height int) string { return alone(v).Draw(width, height) }
+
+func tap(v *View, key string) Action { return alone(v).Key(key) }
+
 func press(v *View, keys ...string) (last Action) {
 	for _, k := range keys {
-		last = v.Key(k)
-		v.Draw(80, 20)
+		last = tap(v, k)
+		draw(v, 80, 20)
 	}
 	return last
 }
@@ -32,7 +41,7 @@ func upTo(n int) (all []int) {
 
 func chosen(t *testing.T, v *View, want string) {
 	t.Helper()
-	s := v.Draw(80, 20)
+	s := draw(v, 80, 20)
 	at := strings.Index(s, "❯")
 	if at < 0 && want == "" {
 		return
@@ -45,8 +54,8 @@ func chosen(t *testing.T, v *View, want string) {
 // A refresh that brings another order, or takes other rows away, leaves the
 // person on the row they chose, also when they come back to it.
 func TestChosenRowSurvives(t *testing.T) {
-	v := &View{All: manyTasks(upTo(40)...)}
-	v.Draw(80, 20)
+	v := &View{Company: &Company{All: manyTasks(upTo(40)...)}}
+	draw(v, 80, 20)
 	press(v, "down", "down", "down")
 	chosen(t, v, "Work 3")
 	other := upTo(40)
@@ -66,8 +75,8 @@ func TestChosenRowSurvives(t *testing.T) {
 }
 
 func TestKeysMove(t *testing.T) {
-	v := &View{All: manyTasks(upTo(40)...)}
-	v.Draw(80, 20)
+	v := &View{Company: &Company{All: manyTasks(upTo(40)...)}}
+	draw(v, 80, 20)
 	press(v, "G")
 	chosen(t, v, "Work 39")
 	press(v, "k", "up")
@@ -75,7 +84,7 @@ func TestKeysMove(t *testing.T) {
 	press(v, "g")
 	chosen(t, v, "Work 0")
 	press(v, "pagedown", "pagedown")
-	if s := v.Draw(80, 20); !strings.Contains(s, "❯") {
+	if s := draw(v, 80, 20); !strings.Contains(s, "❯") {
 		t.Errorf("the chosen row did not come along:\n%s", s)
 	}
 	press(v, "pageup", "pageup", "pageup", "end", "home")
@@ -88,8 +97,8 @@ func TestKeysMove(t *testing.T) {
 	press(v, "wheelup")
 
 	// Below the last worker there is more to read, and the way back is the same.
-	v = &View{at: spot{place: place{kind: "task", task: "t"}}, One: &Task{Task: "t", Title: "T", Version: 1, Goal: strings.Repeat("goal\n", 60), Workers: []Worker{{ID: "a", Title: "First", Version: 1}, {ID: "b", Title: "Second", Version: 1}}}}
-	v.Draw(80, 20)
+	v = &View{Company: &Company{}, at: spot{place: place{kind: "task", task: "t"}}, One: &Task{Task: "t", Title: "T", Version: 1, Goal: strings.Repeat("goal\n", 60), Workers: []Worker{{ID: "a", Title: "First", Version: 1}, {ID: "b", Title: "Second", Version: 1}}}}
+	draw(v, 80, 20)
 	press(v, "down")
 	chosen(t, v, "Second")
 	press(v, slices.Repeat([]string{"j"}, 30)...)
@@ -104,68 +113,49 @@ func TestKeysMove(t *testing.T) {
 }
 
 func TestFind(t *testing.T) {
-	v := &View{All: manyTasks(upTo(40)...)}
+	v := &View{Company: &Company{All: manyTasks(upTo(40)...)}}
 	v.All.Approvals = []Approval{{ID: "p", Title: "Push it", Project: "site"}}
-	v.Draw(80, 20)
+	draw(v, 80, 20)
 	press(v, "/", "W", "o", "r", "k", "space", "3", "x", "\x01", "backspace", "7")
-	s := v.Draw(80, 20)
+	s := draw(v, 80, 20)
 	for want, on := range map[string]bool{"Work 37": true, "Work 3 ": false, "Push it": false, "◆ 1 thing waits for you": true, "/ Work 37▏": true, "site": false} {
 		if strings.Contains(s, want) != on {
 			t.Errorf("%q: %v\n%s", want, !on, s)
 		}
 	}
-	if press(v, "enter"); press(v, "enter") != Load || v.Task() != "t37" {
+	if press(v, "enter"); press(v, "enter") != Load || v.at.task != "t37" {
 		t.Error("enter did not open what was found")
 	}
 	press(v, "esc")
 	chosen(t, v, "Work 37")
 	press(v, "esc")
 	chosen(t, v, "Work 37") // in the whole list again
-	if s := v.Draw(80, 20); strings.Contains(s, "/ Work") {
+	if s := draw(v, 80, 20); strings.Contains(s, "/ Work") {
 		t.Errorf("still looking\n%s", s)
 	}
-	if press(v, "/", "3", "7", "right", "x"); v.Task() != "t37" {
+	if press(v, "/", "3", "7", "right", "x"); v.at.task != "t37" {
 		t.Error("a letter in the task still looks for something")
 	}
 	press(v, "esc", "esc")
 	press(v, "/", "l", "e", "o")
-	if s := v.Draw(80, 20); !strings.Contains(s, "shop") || strings.Contains(s, "site") {
+	if s := draw(v, 80, 20); !strings.Contains(s, "shop") || strings.Contains(s, "site") {
 		t.Errorf("not the projects of Leo\n%s", s)
 	}
 	press(v, "q", "q")
-	if s := v.Draw(80, 20); !strings.Contains(s, "Nothing here has “leoqq”.") {
+	if s := draw(v, 80, 20); !strings.Contains(s, "Nothing here has “leoqq”.") {
 		t.Error(s)
 	}
-	if press(v, "esc", "esc") != Quit {
-		t.Error("esc does not leave")
-	}
-}
-
-func TestHelp(t *testing.T) {
-	v := newView(t)
-	v.Draw(80, 24)
-	press(v, "down", "?")
-	s := v.Draw(60, 20)
-	for _, want := range []string{"Keys", "j k", "wheel", "/ ", "tab", "g   G", "page keys", "waits for you"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("no %q in\n%s", want, s)
-		}
-	}
-	if strings.Contains(s, "…") {
-		t.Errorf("cut:\n%s", s)
-	}
-	press(v, "?")
-	if s := v.Draw(100, 40); !strings.Contains(s, "● ❯ Totals") {
-		t.Errorf("not back where it was\n%s", s)
+	if press(v, "esc"); v.filter != "" || press(v, "q") != Quit {
+		t.Error("esc does not clear, or q does not leave")
 	}
 }
 
 // While looking, what is said is about what was found: who works elsewhere is not idle, and who has nothing here is not shown.
 func TestFindSaysNothingFalse(t *testing.T) {
-	v := &View{All: &Overview{People: []Person{{"a", "Ana", 0}, {"b", "Bo", 1}}, Projects: []Project{
-		{Project: "shop", Working: 1, Runs: 1, Marks: []Mark{{By: "a", Live: true}}}, {Project: "site", Runs: 1, Marks: []Mark{{By: "b"}}}}}}
+	v := &View{Company: &Company{All: &Overview{People: []Person{{"a", "Ana", 0}, {"b", "Bo", 1}}, Projects: []Project{
+		{Project: "shop", Working: 1, Runs: 1, Marks: []Mark{{By: "a", Live: true}}}, {Project: "site", Runs: 1, Marks: []Mark{{By: "b"}}}}}}}
 	press(v, "/", "s", "i", "t", "e")
-	if s := v.Draw(80, 20); strings.Contains(s, "Nobody is working now") || strings.Contains(s, "Ana") || !strings.Contains(s, "Nobody works on what you look for now.") || !strings.Contains(s, "Bo") {
+	if s := draw(v, 80, 20); strings.Contains(s, "Nobody is working now") || strings.Contains(s, "Ana") || !strings.Contains(s, "Nobody works on what you look for now.") || !strings.Contains(s, "Bo") {
 		t.Error(s)
 	}
 }

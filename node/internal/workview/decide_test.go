@@ -7,38 +7,38 @@ import (
 
 // A yes needs the key of this computer, a no the same key twice, and only where the request is on the screen.
 func TestDecide(t *testing.T) {
-	v := &View{Companies: []string{"a"}, All: &Overview{Company: "A", Approvals: []Approval{{ID: "p", Title: "Push", Command: "git push"}}}}
-	v.Draw(100, 40)
+	v := &View{Company: &Company{All: &Overview{Company: "A", Approvals: []Approval{{ID: "p", Title: "Push", Command: "git push"}}}}}
+	draw(v, 100, 40)
 	for _, key := range []string{"a", "d", "d"} {
-		if got := v.Key(key); got != Redraw {
+		if got := tap(v, key); got != Redraw {
 			t.Fatalf("%s on the overview: %v", key, got)
 		}
 	}
-	v.Key("enter")
-	if s := v.Draw(100, 40); !strings.Contains(s, "mm approve setup") || strings.Contains(s, "a approve") || v.Key("a") != Redraw {
+	tap(v, "enter")
+	if s := draw(v, 100, 40); !strings.Contains(s, "set up your fingerprint") || strings.Contains(s, "a approve") || tap(v, "a") != Redraw {
 		t.Fatalf("without a key here:\n%s", s)
 	}
 	v.Signer = "K"
-	if v.Key("a") != Redraw {
+	if tap(v, "a") != Redraw {
 		t.Fatal("approved with a key the server does not know")
 	}
 	v.All.ApprovalKey = "K"
-	if s := v.Draw(100, 40); !strings.Contains(s, "a approve") || !strings.Contains(s, "fingerprint") {
+	if s := draw(v, 100, 40); !strings.Contains(s, "a approve") || !strings.Contains(s, "fingerprint") {
 		t.Fatalf("with a key here:\n%s", s)
 	}
-	if v.Key("d") != Redraw || v.Key("j") != Redraw || v.Key("d") != Redraw || !strings.Contains(v.Draw(100, 40), "Press d again") {
+	if tap(v, "d") != Redraw || tap(v, "j") != Redraw || tap(v, "d") != Redraw || !strings.Contains(draw(v, 100, 40), "Press d again") {
 		t.Fatal("d, another key, d is not twice")
 	}
-	if v.Key("d") != Decline || v.Key("a") != Approve {
+	if v.key("d") != decline || v.key("a") != approve {
 		t.Fatal("d twice declines, a approves")
 	}
-	v.Deciding = true
-	if v.Key("a") != Redraw || v.Key("d") != Redraw || v.Key("d") != Redraw {
+	v.Busy = true
+	if tap(v, "a") != Redraw || tap(v, "d") != Redraw || tap(v, "d") != Redraw {
 		t.Fatal("a second answer while one is on its way")
 	}
-	v.Deciding, v.Said = false, "Approved."
-	v.Drop("p")
-	if s := v.Draw(100, 40); !strings.Contains(s, "Approved.") || v.Asked() != nil {
+	v.Busy, v.Said = false, "Approved."
+	v.drop("p")
+	if s := draw(v, 100, 40); !strings.Contains(s, "Approved.") || v.Asked() != nil {
 		t.Fatalf("after it:\n%s", s)
 	}
 	long := "git push" + strings.Repeat(" origin", 60)
@@ -48,16 +48,14 @@ func TestDecide(t *testing.T) {
 }
 
 // mm approve starts where the person decides: at the only request, or at the list.
-func TestAskStartsAtWhatWaits(t *testing.T) {
-	a, b := Approval{ID: "a", Title: "Publish"}, Approval{ID: "b", Title: "Delete"}
-	v := &View{Companies: []string{"omni"}}
-	if v.Ask(Overview{Approvals: []Approval{a}}); v.Asked() == nil || v.Asked().ID != "a" || v.Task() != "" {
-		t.Error("not at the request")
-	}
-	if v = (&View{Companies: []string{"omni"}}); true {
-		v.Ask(Overview{Approvals: []Approval{a, b}})
-	}
-	if v.Asked() != nil || !strings.Contains(v.Draw(80, 20), "2 things wait for you") {
-		t.Error("not at the list")
+func TestAppStartsAtWhatWaits(t *testing.T) {
+	a, b := Approval{ID: "a", Title: "Publish", Command: "make publish"}, Approval{ID: "b", Title: "Delete"}
+	for want, all := range map[string][]Approval{"make publish": {a}, "2 things wait for you": {a, b}} {
+		c := &Company{All: &Overview{Company: "Omni", Approvals: all}}
+		x := NewApp([]string{"omni"}, 0, func(int) (*Company, []Tab) { return c, []Tab{{"Home", NewHive(c)}, {"Work", NewWork(c)}} })
+		x.Show(AtWhatWaits(*c.All))
+		if s := x.Draw(80, 24); !strings.Contains(s, want) || !strings.Contains(s, "[2 Work]") {
+			t.Errorf("no %q in\n%s", want, s)
+		}
 	}
 }

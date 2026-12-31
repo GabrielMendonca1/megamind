@@ -15,6 +15,7 @@ import (
 	"megamind/node/internal/api"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/workview"
 )
 
 const hiveUsage = `usage: mm hive [--company SLUG] [--json]
@@ -58,6 +59,15 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return errors.New(hiveUsage)
 	}
+	if what == "" {
+		page := workview.Open{Tab: "Hive"}
+		if !asJSON {
+			if shown, err := runApp(layout, *company, page, out); shown {
+				return err
+			}
+		}
+		return printWork(layout, *company, page, asJSON, "", out)
+	}
 	c, companies, at, err := workCompanies(layout, *company)
 	if err != nil {
 		return err
@@ -70,15 +80,6 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 	if what == "projects" {
 		return hiveProjects(ctx, a, mode, out)
 	}
-	post := func(ctx context.Context, i int, body map[string]any) error {
-		return postHive(ctx, c, a.account, companies[i], body)
-	}
-	if what == "" {
-		view, door := newWork(layout, c, companies, at)
-		view.OpenHive()
-		door.hive = post
-		return showWork(view, door, asJSON, out)
-	}
 	body, said := map[string]any{"stop": true}, "Hive stopped."
 	if what == "quiet" {
 		body, said = map[string]any{"quiet": !off}, "The hive won't write to your sessions."
@@ -86,7 +87,7 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 			said = "The hive may write to your sessions again."
 		}
 	}
-	if err := post(ctx, at, body); err != nil {
+	if err := postHive(ctx, c, a.account, a.company, body); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, printable(a.company.Slug)+":", said)
