@@ -26,6 +26,21 @@ const usage = "usage: mm usage login (anthropic|openai-codex) NAME\n       mm us
 
 var label = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.@+-]{0,63}$`)
 
+// CheckName says what is wrong with the name for a new login of a provider.
+func CheckName(provider, name string) error {
+	_, dir, err := agentProfile()
+	if err != nil {
+		return err
+	}
+	p, err := loadProfile(dir)
+	if _, taken := p.Accounts[provider][name]; !validLabel(name) {
+		return ErrChange
+	} else if taken {
+		return ErrName
+	}
+	return err
+}
+
 func Run(args []string, out io.Writer) error {
 	return run(args, out, os.Getenv("SSH_CONNECTION") != "")
 }

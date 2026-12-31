@@ -324,7 +324,8 @@ type hiveServer struct {
 	teams   string
 	status  map[string]int // of a post, by project
 	signals []remote.Signal
-	bad     string // a title it refuses, with the whole list
+	bad     string   // a title it refuses, with the whole list
+	states  []string // what it heard on /hive/state
 }
 
 func (s *hiveServer) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -332,6 +333,10 @@ func (s *hiveServer) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/teams"):
 		fmt.Fprint(w, s.teams)
+	case strings.HasSuffix(r.URL.Path, "/hive/state"):
+		raw, _ := io.ReadAll(r.Body)
+		s.states = append(s.states, string(raw))
+		w.WriteHeader(204)
 	case strings.HasSuffix(r.URL.Path, "/hive/signals"):
 		var in struct{ Signals []remote.Signal }
 		raw, _ := io.ReadAll(r.Body)
@@ -499,6 +504,83 @@ func TestLookOnlyOnItsComputer(t *testing.T) {
 	c.wants("an older server")
 	c.e.noteFeatures(accA, "lumen", map[string]any{"features": []any{HiveFeature}})
 	c.wants("here", "github:org/shop:issue:1")
+}
+
+// An owner chooses how often it looks, and a shorter time counts from the next round on.
+func TestLookAsOftenAsChosen(t *testing.T) {
+	c := newHiveCase(t)
+	often := func(minutes string) {
+		c.s.teams = strings.Replace(c.s.teams, `"kind":"hive"`, `"kind":"hive","look_minutes":`+minutes, 1)
+	}
+	issue := 0
+	looks := func(rounds int) (out string) {
+		for range rounds {
+			issue++
+			c.gitHub("shop", fmt.Sprintf(`[{"number":%d,"title":"A","authorAssociation":"NONE"}]`, issue), `[]`)
+			out += map[bool]string{true: "x", false: "."}[len(c.look()) > 0]
+		}
+		return out
+	}
+	c.look()
+	if got := looks(2); got != "xx" {
+		t.Errorf("a server that does not say: %s", got)
+	}
+	often("60")
+	if got := looks(9); got != "x...x...x" {
+		t.Errorf("60 minutes: %s", got)
+	}
+	c.s.teams = strings.Replace(c.s.teams, `"look_minutes":60`, `"look_minutes":30`, 1)
+	if got := looks(4); got != ".x.x" {
+		t.Errorf("30 minutes: %s", got)
+	}
+}
+
+// The owner's pages hear what is connected here: numbers, and never whose it is.
+func TestHiveState(t *testing.T) {
+	c := newHiveCase(t)
+	t.Setenv("PI_CODING_AGENT_DIR", c.bin)
+	must(t, os.WriteFile(filepath.Join(c.bin, "auth.json"), []byte(`{"openai-codex":{"type":"api_key","key":"secret-key"}}`), 0o600))
+	allowChat(t, c.harness, c.site.URL, "lumen", "shop", "blog")
+	allowChat(t, c.harness, c.site.URL, "elsewhere", "shop")
+	say := func(role string) (got remote.HiveState, raw string) {
+		t.Helper()
+		c.s.states = nil
+		c.e.sayHiveState(t.Context(), accA, CompanyView{Slug: "lumen", Role: role, Features: []string{HiveStateFeature}})
+		if len(c.s.states) == 0 {
+			return got, ""
+		}
+		must(t, json.Unmarshal([]byte(c.s.states[0]), &got))
+		return got, c.s.states[0]
+	}
+	c.program("wacli", `echo '{"success":true,"data":{"authenticated":true}}'`)
+	got, raw := say("owner")
+	want := []remote.HiveAccount{{Name: "github", Connected: true}, {Name: "claude"}, {Name: "chatgpt", Connected: true}, {Name: "whatsapp", Connected: true}, {Name: "gmail"}}
+	if !slices.Equal(got.Accounts, want) || got.Projects.On || got.Projects.Here != 2 || got.LookedAt != "" { // the chat is of another company
+		t.Errorf("%s", raw)
+	}
+	allowChat(t, c.harness, c.site.URL, "lumen", "shop", "blog")
+	c.look()
+	if got, raw = say("member"); got.Accounts[3].Allowed != 1 || got.LookedAt == "" {
+		t.Errorf("the hive's computer: %s", raw)
+	}
+	for _, word := range []string{"secret-key", "customer", "551199", c.bin} {
+		if strings.Contains(raw, word) {
+			t.Errorf("said %q: %s", word, raw)
+		}
+	}
+	// The phone signed out: it is there and does not work.
+	c.program("wacli", `echo '{"success":true,"data":{"authenticated":false}}'`)
+	if got, raw = say("owner"); got.Accounts[3].Connected {
+		t.Errorf("signed out: %s", raw)
+	}
+	c.s.teams = `{"items":[]}`
+	if _, raw = say("member"); raw != "" {
+		t.Errorf("a member's own computer says %s", raw)
+	}
+	c.e.sayHiveState(t.Context(), accA, CompanyView{Slug: "lumen", Role: "owner"})
+	if len(c.s.states) != 0 {
+		t.Error("an older server heard it")
+	}
 }
 
 // Many new messages of a chat are one signal, without a word or a number.

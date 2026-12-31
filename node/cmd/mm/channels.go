@@ -13,6 +13,7 @@ import (
 	"megamind/node/internal/channels"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/workview"
 )
 
 // inputTerminal is a variable for the tests.
@@ -27,40 +28,60 @@ func runChannels(layout paths.Layout, args []string, out io.Writer) error {
 		fmt.Fprintln(out, channels.Usage)
 		return nil
 	}
-	return channelCommand(layout, args, out, false)
-}
-
-func channelCommand(layout paths.Layout, args []string, out io.Writer, hive bool) error {
-	// Not only allow: the list has names and numbers, and what an Agent prints
-	// is in the transcript mm shows the server.
-	agent := slices.ContainsFunc(agentShells, func(mark string) bool { return os.Getenv(mark) != "" })
-	if agent || !inputTerminal() {
-		return errors.New("this is for the person, not for an Agent: run it yourself in a terminal you opened")
-	}
-	c, err := engine.LocalChannels(layout)
+	c, err := personChannels(layout, out)
 	if err != nil {
 		return err
 	}
-	if account := os.Getenv("MEGAMIND_ACCOUNT"); account != "" && account != c.Account {
-		return engine.ErrAccountChanged
+	if len(args) == 0 {
+		if shown, err := runApp(layout, "", workview.Open{Tab: "Accounts"}, out); shown {
+			return err
+		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	defer accountsChanged(layout)
+	return c.Command(ctx, args, out)
+}
+
+// runHiveConnect is mm hive connect: the page Accounts, on the hive's computer.
+func runHiveConnect(layout paths.Layout, out io.Writer) error {
+	if err := personOnly(); err != nil {
+		return err
+	}
+	shown, err := runApp(layout, "", workview.Open{Tab: "Accounts"}, out)
+	if !shown {
+		return errors.New("open mm hive connect in a terminal")
+	}
+	return err
+}
+
+// personOnly refuses an Agent. Not only a change: the list has names and numbers,
+// and what an Agent prints is in the transcript mm shows the server.
+func personOnly() error {
+	if slices.ContainsFunc(agentShells, func(mark string) bool { return os.Getenv(mark) != "" }) || !inputTerminal() {
+		return errors.New("this is for the person, not for an Agent: run it yourself in a terminal you opened")
+	}
+	return nil
+}
+
+func personChannels(layout paths.Layout, out io.Writer) (channels.Client, error) {
+	if err := personOnly(); err != nil {
+		return channels.Client{}, err
+	}
+	c, err := engine.LocalChannels(layout)
+	if err != nil {
+		return c, err
+	}
+	if account := os.Getenv("MEGAMIND_ACCOUNT"); account != "" && account != c.Account {
+		return c, engine.ErrAccountChanged
+	}
 	c.Browser = func(url string) error {
 		// xdg-open can be missing or return before the browser fails.
 		tunnel(out, url)
-		if !hive && sshTarget() == "" {
+		if sshTarget() == "" {
 			_ = engine.OpenBrowser(url)
 		}
 		return nil
 	}
-	if terminal, ok := out.(*os.File); ok && len(args) == 0 {
-		if _, _, screen := termSize(terminal); screen {
-			return channelsMenu(ctx, c, newChooser(os.Stdin, terminal), out, hive)
-		}
-	}
-	if hive {
-		return errors.New("open mm hive connect in a terminal")
-	}
-	return c.Command(ctx, args, out)
+	return c, nil
 }

@@ -28,7 +28,7 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 	if len(args) == 1 {
 		switch args[0] {
 		case "connect":
-			return channelCommand(layout, nil, out, true)
+			return runHiveConnect(layout, out)
 		case "--help", "-h":
 			fmt.Fprintln(out, hiveUsage)
 			return nil

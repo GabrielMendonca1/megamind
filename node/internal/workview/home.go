@@ -111,7 +111,7 @@ func (h *Home) nearest() *Limit {
 	return near
 }
 
-var accountNames = map[string]string{"github": "GitHub", "claude": "Claude", "chatgpt": "ChatGPT", "whatsapp": "WhatsApp", "gmail": "Gmail"}
+var accountNames = map[string]string{"megamind": "Megamind", "github": "GitHub", "claude": "Claude", "chatgpt": "ChatGPT", "whatsapp": "WhatsApp", "gmail": "Gmail"}
 
 // again says when a limit begins again.
 func (u Use) again() string {

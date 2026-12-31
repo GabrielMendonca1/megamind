@@ -312,8 +312,13 @@ func (s *Server) companyRoutes(m *http.ServeMux) {
 	}, changed, or(400, "map_failed"))))
 }
 
-// hiveRoutes: mm hive projects. The rest of mm hive is in personRoutes.
+// hiveRoutes: mm hive projects, and that the person connected an account in a
+// terminal. The rest of mm hive is in personRoutes.
 func (s *Server) hiveRoutes(m *http.ServeMux) {
+	m.HandleFunc("POST /v1/accounts/changed", ask(func(*http.Request) (any, error) {
+		s.E.HiveChanged()
+		return nil, nil
+	}))
 	const path = " /v1/companies/{slug}/hive/projects"
 	failed := or(502, "catalog_failed")
 	m.HandleFunc("GET"+path, ask(func(r *http.Request) (any, error) {

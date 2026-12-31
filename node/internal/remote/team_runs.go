@@ -39,6 +39,37 @@ func (h *Hub) Signals(ctx context.Context, c Company, bearer string, signals []S
 	return do(ctx, h.HTTP, request{method: http.MethodPost, url: c.API() + "/hive/signals", bearer: bearer, json: map[string]any{"signals": signals}})
 }
 
+// HiveState is what a computer that runs the hive, or could, says of itself
+// (docs/design/mm-app.md): never a login, an address, a chat or an error text.
+type HiveState struct {
+	Accounts []HiveAccount    `json:"accounts"`
+	Projects HiveProjectCount `json:"projects"`
+	LookedAt string           `json:"looked_at,omitempty"` // RFC 3339; none when it never looked
+}
+
+type HiveAccount struct {
+	Name      string     `json:"name"` // github, claude, chatgpt, whatsapp or gmail
+	Connected bool       `json:"connected"`
+	Session   *HiveQuota `json:"session,omitempty"`
+	Week      *HiveQuota `json:"week,omitempty"`
+	Allowed   int        `json:"allowed,omitempty"` // chats
+}
+
+type HiveQuota struct {
+	Used   float64 `json:"used"`             // percent
+	Resets int64   `json:"resets,omitempty"` // Unix milliseconds
+}
+
+type HiveProjectCount struct {
+	On     bool `json:"on"`
+	Here   int  `json:"here"`
+	Failed int  `json:"failed"`
+}
+
+func (h *Hub) HiveState(ctx context.Context, c Company, bearer string, state HiveState) error {
+	return do(ctx, h.HTTP, request{method: http.MethodPost, url: c.API() + "/hive/state", bearer: bearer, json: state})
+}
+
 type TeamRunUpdate struct {
 	News []WorkerNews `json:"news"`
 }
@@ -116,6 +147,8 @@ type Team struct {
 	Kind    string `json:"kind,omitempty"`
 	Device  string `json:"device,omitempty"`
 	Enabled bool   `json:"enabled,omitempty"`
+	// How often it looks. A server before hive_v2 does not say.
+	LookMinutes int `json:"look_minutes,omitempty"`
 	// Projects of the company that are nobody's private ones.
 	Projects []string `json:"projects,omitempty"`
 }

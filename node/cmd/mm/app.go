@@ -87,7 +87,8 @@ func (w workplace) pages(layout paths.Layout) func(int) (*workview.Company, []wo
 		company := w.companies[i]
 		shared := newCompany(layout, w.account, company)
 		wrong := func(context.Context) *workview.Wrong { return wrongHere(layout, company.Slug) }
-		return shared, []workview.Tab{{Name: "Home", Page: workview.NewHome(shared, nearestLimit, wrong)}, {Name: "Work", Page: workview.NewWork(shared)}, {Name: "Hive", Page: workview.NewHive(shared)}}
+		return shared, []workview.Tab{{Name: "Home", Page: workview.NewHome(shared, nearestLimit, wrong)}, {Name: "Work", Page: workview.NewWork(shared)}, {Name: "Hive", Page: workview.NewHive(shared)},
+			quotaPage(layout, shared, company), accountsPage(layout), settingsPage(layout, w.account, shared, company)}
 	}
 }
 
@@ -272,7 +273,7 @@ var sequence = regexp.MustCompile(`^\x1b(?:\[M...|\[[0-?]*[ -/]*[@-~]|O.|\][^\a\
 // told: meanwhile a login may own the terminal.
 func readKeys(in io.Reader, keys chan<- string, more <-chan struct{}) {
 	defer close(keys)
-	r := keyReader{in: in, bracketed: true}
+	r := keyReader{in: in}
 	for {
 		k, ok := r.next()
 		if !ok {
@@ -285,12 +286,11 @@ func readKeys(in io.Reader, keys chan<- string, more <-chan struct{}) {
 
 // Read only when asked. Between questions a child login owns the terminal.
 type keyReader struct {
-	in        io.Reader
-	buf       [1024]byte
-	pending   []byte
-	done      bool
-	bracketed bool
-	paste     strings.Builder
+	in      io.Reader
+	buf     [1024]byte
+	pending []byte
+	done    bool
+	paste   strings.Builder
 }
 
 func (r *keyReader) next() (string, bool) {
@@ -322,17 +322,15 @@ func (r *keyReader) next() (string, bool) {
 				name = keyNames[strings.Replace(strings.SplitAfter(key, ";")[0][1:], "O", "[", 1)]
 			}
 			// A pasted message must not press keys, even after a newline.
-			if r.bracketed {
-				switch {
-				case key == "\x1b[200~":
-					r.paste.WriteString("paste:")
-				case r.paste.Len() != 0 && key == "\x1b[201~":
-					name = r.paste.String()
-					r.paste.Reset()
-				case r.paste.Len() != 0:
-					r.paste.WriteString(key)
-					name = ""
-				}
+			switch {
+			case key == "\x1b[200~":
+				r.paste.WriteString("paste:")
+			case r.paste.Len() != 0 && key == "\x1b[201~":
+				name = r.paste.String()
+				r.paste.Reset()
+			case r.paste.Len() != 0:
+				r.paste.WriteString(key)
+				name = ""
 			}
 			if b = b[len(key):]; name != "" {
 				r.pending = b

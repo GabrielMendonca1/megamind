@@ -36,6 +36,7 @@ type HiveState struct {
 		Here, Failed int
 	}
 	LookedAt string `json:"looked_at"` // RFC 3339, or nothing before the first look
+	At       string // when it said so
 }
 
 type HiveAccount struct {
@@ -285,7 +286,7 @@ func (v *View) give(name string) Action {
 		if s.name == name && s.there && away {
 			v.Said = "Do this on " + clean(h.Computer) + ": open mm there, page " + s.tab + "."
 		} else if s.name == name {
-			return Open{Tab: s.tab}
+			return s.at()
 		}
 	}
 	return Redraw

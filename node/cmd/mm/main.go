@@ -61,7 +61,7 @@ Usage:
   mm accounts [--json]                   accounts known on this computer
   mm usage login PROVIDER NAME           sign in to a new, named Agent account
   mm usage login PROVIDER NAME --api-key  link a named API key without activating it
-  mm quota [--check PROVIDER] [--json]   inspect Agent quota or check the active login
+  mm quota [--check PROVIDER] [--json]   what is left of each AI account; --check looks at the one in use
   mm usage save PROVIDER NAME            name the current unsaved Agent login
   mm switch ACCOUNT                      make another signed-in account active
   mm logout [ADDRESS]                    leave one server, or all: revoke devices and remove Agent files

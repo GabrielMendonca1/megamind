@@ -259,7 +259,7 @@ The hive's works have `data.no_budget`. What was spent is still shown. What stop
 Docker, a home of 0700. mm runs there under systemd with limits of processor and memory.
 An AppArmor profile lets mm make the box's private network. That user has one company only.
 
-`mm hive connect`, in a terminal there, is one menu for all accounts: GitHub, Claude, ChatGPT,
+`mm hive connect`, in a terminal there, is one page for all accounts: GitHub, Claude, ChatGPT,
 WhatsApp, Gmail; each says if it is connected. `mm hive projects on` keeps a clone of every
 project of the company under one folder, fetched before use.
 
