@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"megamind/node/internal/box"
+	"megamind/node/internal/channels"
 	"megamind/node/internal/fsx"
 	"megamind/node/internal/remote"
 )
@@ -73,7 +74,7 @@ type teamRunArgs struct {
 	Worker  bool    `json:"worker,omitempty"`
 	Access  string  `json:"access,omitempty"`
 	Seq     int     `json:"seq,omitempty"`
-	Hive    bool    `json:"hive,omitempty"`
+	Hive    bool    `json:"hive,omitempty"` // it is the hive, or a worker of it
 	// What the hive may look at: only the server knows which projects are private.
 	Projects []string `json:"projects,omitempty"`
 }
@@ -85,6 +86,9 @@ var (
 	gitCommitRule = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
+// theHive: it is the session of the hive itself, not of a worker of it.
+func (a teamRunArgs) theHive() bool { return a.Hive && !a.Worker }
+
 func (a teamRunArgs) valid() bool {
 	if a.Worker {
 		if !workerName.MatchString(a.Team) || a.Access != "read" && a.Access != "change" {
@@ -93,7 +97,7 @@ func (a teamRunArgs) valid() bool {
 	} else if a.Access != "" {
 		return false
 	}
-	if a.Hive && (a.Worker || a.Project != "" || a.Kind != "work") {
+	if a.theHive() && (a.Project != "" || a.Kind != "work") {
 		return false
 	}
 	return a.Seq >= 0 && (a.Kind == "work" || a.Kind == "review") && teamNameRule.MatchString(a.Team) && hubItemID.MatchString(a.Task) && teamModelRule.MatchString(a.Model) &&
@@ -136,8 +140,11 @@ type teamRun struct {
 	// GivenUp: the server ended it. Only what it cost still counts there.
 	GivenUp bool `json:"given_up,omitempty"`
 	// Private: it opened a chat or an email. Never taken back (hive.go).
-	Private bool                  `json:"private,omitempty"`
-	Report  *remote.TeamRunReport `json:"report,omitempty"`
+	Private bool `json:"private,omitempty"`
+	// Heard: a chat or an email, whose words must not leave in what it writes.
+	Heard  bool `json:"heard,omitempty"`
+	heard  *channels.Heard
+	Report *remote.TeamRunReport `json:"report,omitempty"`
 
 	starting bool // its host is not there yet: nobody may take that for an end
 	watch    *teamWatch
@@ -234,7 +241,7 @@ func (e *Engine) teamRunsPath() string { return filepath.Join(e.opt.Layout.State
 // left in the team's home could change what the check shows. So has every session
 // of the hive: a stranger's words in one must not be what a later one believes.
 func (r *teamRun) own() string {
-	if r.Kind == "review" || r.Hive {
+	if r.Kind == "review" || r.theHive() {
 		return filepath.Join(r.Dir, "own")
 	}
 	// One for each project: what a private one leaves here is not for the next.
@@ -345,7 +352,7 @@ func (rs *runners) openTeamRun(ctx context.Context, r *runner, cmd remote.Comman
 		e.logf("mm: team @%s: this computer has no box for its shell: %v", args.Team, err)
 		return fail("no_sandbox_on_this_computer")
 	}
-	args.Web = args.Web && !args.Hive // it reads chats, and nothing of them may leave with a request
+	args.Web = args.Web && !args.theHive() // it reads chats, and nothing of them may leave with a request
 	run := &teamRun{ID: cmd.Task, Command: cmd.ID, Account: r.account, Company: r.slug, teamRunArgs: args, Token: "team_" + randomHex(32), Started: e.opt.Now(), starting: true, watch: &teamWatch{}}
 	e.mu.Lock()
 	b, err := e.bindingLocked(r.account, r.slug)

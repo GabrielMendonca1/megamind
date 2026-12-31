@@ -1,13 +1,17 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -214,5 +218,82 @@ func TestChannelShellChildHasNone(t *testing.T) {
 	open(200, "hub-open")
 	if has(open(300, "hub-open")) {
 		t.Error("a session with the environment of a hub's open command read channels")
+	}
+}
+
+// Whatever a session writes after it read a chat goes out with the header, over
+// a restart of mm and after its end, and that of no other session does.
+func TestChannelReaderSpeaksAsOutside(t *testing.T) {
+	site, h := signedIn(t, "lumen")
+	opt := h.e.opt
+	var mu sync.Mutex
+	said := map[string][]string{}
+	client, next := *opt.HTTP, opt.HTTP.Transport
+	client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		what := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if what == "mcp" {
+			raw, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var rpc struct{ Params struct{ Name string } }
+			_ = json.Unmarshal(raw, &rpc)
+			what = rpc.Params.Name
+		}
+		mu.Lock()
+		said[what] = append(said[what], r.Header.Get("Megamind-Outside"))
+		mu.Unlock()
+		return next.RoundTrip(r)
+	})
+	opt.HTTP = &client
+	restart := func() {
+		var err error
+		h.e, err = New(opt)
+		must(t, err)
+	}
+	restart()
+	cwd := h.mapped(t, accA, "lumen", "site", t.TempDir())
+	allowChat(t, h, site.URL, "lumen", "site")
+	reader := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: 2147483600}
+	other := SessionOpen{ID: mcp.NewUUID(), Harness: "pi", Cwd: cwd, PID: 2147483601}
+	h.open(t, reader)
+	h.open(t, other)
+	ctx := t.Context()
+	note := func(id string) mcp.CallParams {
+		meta, _ := json.Marshal(map[string]string{mcp.SessionMeta: id})
+		return mcp.CallParams{Name: "send_message", Arguments: map[string]json.RawMessage{"to": jsonString("board"), "body": jsonString("The totals are wrong")}, Meta: meta}
+	}
+	writes := func(when, id, want string) {
+		t.Helper()
+		_, err := h.e.MCPHub(ctx, "lumen", "tools/call", note(id))
+		must(t, err)
+		mu.Lock()
+		defer mu.Unlock()
+		if got := said["send_message"]; len(got) != 1 || got[0] != want {
+			t.Errorf("%s: header %q, want %q", when, got, want)
+		}
+		delete(said, "send_message")
+	}
+	writes("before it read", reader.ID, "")
+	_, err := h.e.MCPChannels(ctx, reader.ID).Read(ctx, mcp.ChannelRequest{})
+	must(t, err)
+	writes("after it read", reader.ID, "1")
+	writes("another session", other.ID, "")
+	restart()
+	h.open(t, reader)
+	h.open(t, other)
+	writes("after a restart", reader.ID, "1")
+	writes("another session after a restart", other.ID, "")
+
+	// An answer that mm held goes out after the session is gone.
+	must(t, h.e.CloseSession(ctx, reader.ID))
+	call := note(reader.ID)
+	h.e.outbox.items = map[string]*outboxEntry{"out_1": {Account: accA, Server: site.URL, Call: call, Item: OutboxItem{ID: "out_1", Company: "lumen", RequestID: "req_1", Status: "done", Result: "the answer"}}}
+	_, _ = h.e.SendOutbox(ctx, "out_1", nil)
+	must(t, h.e.sendTaskResult(ctx, startedTask{TaskView: TaskView{ID: "aaaaaaaaaaaaaaa", Child: reader.ID, State: taskDone}, Account: accA, Company: "lumen"}))
+	mu.Lock()
+	defer mu.Unlock()
+	for _, what := range []string{"reply", "reply_request"} {
+		if got := said[what]; len(got) != 1 || got[0] != "1" {
+			t.Errorf("%s after the end: header %q", what, got)
+		}
 	}
 }

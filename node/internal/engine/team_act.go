@@ -40,6 +40,7 @@ type TeamAct struct {
 	Rev     int    `json:"rev,omitempty"`
 	Before  string `json:"before,omitempty"`
 	Landed  string `json:"landed,omitempty"`
+	Title   string `json:"title,omitempty"` // of the work: words for the commit, not part of the digest
 }
 
 var actTaskID = regexp.MustCompile(`^[a-z0-9]{1,40}$`)

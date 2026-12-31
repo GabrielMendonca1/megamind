@@ -532,6 +532,7 @@ func (e *Engine) sendTaskResult(ctx context.Context, t startedTask) error {
 		return err
 	}
 	defer lease.Close()
+	lease.speakFor(t.Child)
 	if e.hasChannelMarker(t.Child) && t.Text != "" { // these are its last words, not a report it chose to send
 		t.Text, t.Excerpt = resultPrivate, false
 	}

@@ -98,6 +98,9 @@ func TestLand(t *testing.T) {
 	if l.git("--git-dir="+l.origin, "show", "main:file") != "reviewed" || l.git("rev-parse", "HEAD") != main {
 		t.Fatal("check or push changed the wrong files")
 	}
+	if l.git("--git-dir="+l.origin, "rev-list", "--parents", "-1", "main") != l.tip()+" "+main {
+		t.Fatal("not one commit on the tip")
+	}
 	l.notRun()
 }
 
@@ -222,7 +225,7 @@ func TestLandGitIsolation(t *testing.T) {
 	l := newLandCase(t)
 	l.write(".gitattributes", "file filter=surprise eol=crlf\n")
 	l.write(".gitmodules", "[submodule \"bad\"]\n\tpath = bad\n\turl = ext::false\n")
-	for _, hook := range []string{"pre-push", "post-checkout", "pre-rebase", "post-rewrite", "reference-transaction"} {
+	for _, hook := range []string{"pre-push", "post-checkout", "post-commit", "reference-transaction"} {
 		l.write(hook, "#!/bin/sh\ntouch '"+l.marker+"'\nexit 1\n")
 	}
 	l.git("add", ".")
@@ -239,7 +242,6 @@ func TestLandGitIsolation(t *testing.T) {
 	l.git("config", "--global", "core.hooksPath", ".")
 	l.git("config", "--global", "commit.gpgSign", "true")
 	l.git("config", "--global", "push.gpgSign", "true")
-	l.git("config", "--global", "rebase.autoSquash", "true")
 	l.git("config", "--global", "submodule.recurse", "true")
 	for _, key := range []string{"smudge", "clean"} {
 		l.git("config", "--global", "filter.surprise."+key, "touch '"+l.marker+"'; cat")
@@ -251,59 +253,155 @@ func TestLandGitIsolation(t *testing.T) {
 	l.run()
 	push := l.post("pushing")
 	l.post("done")
-	if l.git("--git-dir="+l.origin, "rev-list", "--count", push["before"].(string)+"..main") != "2" {
-		t.Fatal("commits squashed")
+	if l.git("--git-dir="+l.origin, "rev-parse", "main^") != push["before"] {
+		t.Fatal("not one commit")
 	}
 	l.notRun()
 }
 
-func TestLandRevert(t *testing.T) {
-	if err := box.Supported(); err != nil {
-		t.Skip(err)
-	}
+// The commit has the title of the work, the subjects of its commits and their author.
+func TestLandMessage(t *testing.T) {
 	l := newLandCase(t)
-	l.write("more", "worker again")
-	l.a.Act, l.a.Before, l.a.Landed = "revert", l.base, l.commit("second")
-	l.a.Commit = l.a.Landed
-	l.write("new", "upstream")
-	tip := l.commit("after landing")
-	l.git("push", "origin", "work:main")
-	l.a.Command = `test "$(cat new)" = upstream && test ! -e more && test "$(cat file)" = base`
+	l.write("more", "x")
+	l.git("add", ".")
+	l.git("-c", "user.name=@w-second", "-c", "user.email=second@teams.invalid", "commit", "--date=2026-01-02T03:04:05+0200", "-m", "second step\n\nnot this")
+	l.a.Commit, l.a.Title = l.git("rev-parse", "HEAD"), "Totals are\n right"
+	l.git("update-ref", "refs/megamind/base/"+l.a.Commit, l.base)
 	l.run()
-	push := l.post("pushing")
-	if done := l.post("done"); push["before"] != tip || push["landed"] != l.tip() || l.git("--git-dir="+l.origin, "rev-parse", "main^") != tip {
-		t.Fatalf("not one revert: %v", done)
+	l.post("pushing")
+	l.post("done")
+	got := l.git("--git-dir="+l.origin, "log", "-1", "--format=%an %ae %aI %cn%n%B", "main")
+	if got != "@w-second second@teams.invalid 2026-01-02T03:04:05+02:00 Megamind\nTotals are right\n\n* worker\n* second step" {
+		t.Fatal(got)
 	}
 }
 
-// A main that was broken before the landing fails its check again. It goes back
-// all the same, but not over what somebody else put on top.
-func TestLandRevertToBroken(t *testing.T) {
-	if err := box.Supported(); err != nil {
-		t.Skip(err)
+// What the work tried and dropped again is not part of it. It must not undo the
+// same change that somebody else made on main meanwhile.
+func TestLandKeepsTheChangeOfOthers(t *testing.T) {
+	l := newLandCase(t)
+	l.write("file", "base\n")
+	l.write("feature", "ready\n")
+	l.a.Commit = l.commit("drop experiment, add feature")
+	l.git("update-ref", "refs/megamind/base/"+l.a.Commit, l.base)
+	l.git("checkout", "main")
+	l.write("file", "reviewed\n")
+	l.commit("independent upstream change")
+	l.git("push", "origin", "main")
+	l.run()
+	l.post("pushing")
+	l.post("done")
+	if got := l.git("--git-dir="+l.origin, "show", "main:file"); got != "reviewed" || l.git("--git-dir="+l.origin, "show", "main:feature") != "ready" {
+		t.Fatal("the file of somebody else became", got)
 	}
-	for _, others := range []bool{false, true} {
+}
+
+// A work whose first commit was landed and taken back lands whole: all that was
+// reviewed and shown to a person.
+func TestLandAfterRevertIsWhole(t *testing.T) {
+	l := newLandCase(t)
+	l.write("needed", "part one\n")
+	first := l.commit("first")
+	l.git("push", "origin", first+":main")
+	l.git("checkout", "main")
+	l.git("merge", "--ff-only", first)
+	l.git("revert", "--no-commit", l.base+".."+first)
+	l.git("commit", "-m", "Take back")
+	l.git("push", "origin", "main")
+	l.git("checkout", "work")
+	l.write("second", "part two\n")
+	l.a.Commit = l.commit("second")
+	l.git("update-ref", "refs/megamind/base/"+l.a.Commit, l.base)
+	l.run()
+	l.post("pushing")
+	l.post("done")
+	reviewed, landed := l.git("diff", "--name-status", l.base, l.a.Commit), l.git("--git-dir="+l.origin, "diff", "--name-status", l.base, "main")
+	if reviewed != landed {
+		t.Fatalf("reviewed:\n%s\nlanded:\n%s", reviewed, landed)
+	}
+}
+
+// Somebody pushes the first commit of the work at the same moment. What mm says
+// it landed never has their push in it.
+func TestLandConcurrentPrefix(t *testing.T) {
+	l := newLandCase(t)
+	prefix := l.a.Commit
+	l.write("feature", "ready\n")
+	l.a.Commit = l.commit("feature")
+	l.git("update-ref", "refs/megamind/base/"+l.a.Commit, l.base)
+	l.git("push", "origin", prefix+":refs/heads/next")
+	landGitScript(t, `case " $* " in *' push '*) "$real" --git-dir='`+l.origin+`' update-ref refs/heads/main `+prefix+`;; esac`)
+	l.run()
+	l.post("pushing")
+	l.post("checking")
+	push := l.post("pushing")
+	l.post("done")
+	if push["before"] != prefix || push["landed"] != l.tip() || l.git("--git-dir="+l.origin, "rev-parse", "main^") != prefix {
+		t.Fatal("it says that it landed the push of somebody else", push)
+	}
+}
+
+// landed puts the work on main as mm does, and asks to take it back. A check
+// would fail: what was there before may be as broken.
+func (l *landCase) landed() {
+	l.git("push", "origin", l.a.Commit+":main")
+	l.a.Act, l.a.Before, l.a.Landed, l.a.Command = "revert", l.base, l.a.Commit, "exit 42"
+}
+
+func TestLandRevert(t *testing.T) {
+	l := newLandCase(t)
+	l.landed()
+	l.run()
+	push := l.post("pushing")
+	l.post("done")
+	if push["before"] != l.a.Landed || push["landed"] != l.tip() || l.git("--git-dir="+l.origin, "rev-parse", "main^") != l.a.Landed ||
+		l.git("--git-dir="+l.origin, "diff", l.base, "main") != "" {
+		t.Fatal("main is not as it was", push)
+	}
+	l.notRun()
+}
+
+// Main is never taken back over the work of somebody else, also when they only
+// put back what the landing had, or push while mm does.
+func TestLandRevertUnderOthers(t *testing.T) {
+	const reason = "Something else came on the branch"
+	t.Run("another file", func(t *testing.T) {
 		l := newLandCase(t)
-		l.a.Act, l.a.Before, l.a.Landed = "revert", l.base, l.a.Commit
-		l.git("push", "origin", l.a.Commit+":main")
-		if others {
-			l.write("new", "upstream")
-			l.git("push", "origin", l.commit("after landing")+":main")
-		}
-		tip := l.tip()
-		l.a.Command = "exit 42"
+		l.landed()
+		l.write("new", "upstream")
+		l.git("push", "origin", l.commit("after landing")+":main")
+		l.failed(reason)
+	})
+	t.Run("the same files again", func(t *testing.T) {
+		l := newLandCase(t)
+		l.landed()
+		l.write("file", "different\n")
+		l.commit("person revises")
+		l.write("file", "reviewed\n")
+		l.git("push", "origin", l.commit("person restores")+":main")
+		l.failed(reason)
+	})
+	t.Run("during the push", func(t *testing.T) {
+		l := newLandCase(t)
+		l.landed()
+		l.write("new", "upstream")
+		theirs := l.commit("concurrent")
+		l.git("push", "origin", theirs+":refs/heads/next")
+		landGitScript(t, `case " $* " in *' push '*) "$real" --git-dir='`+l.origin+`' update-ref refs/heads/main `+theirs+`;; esac`)
 		l.run()
-		if others {
-			if l.post("failed")["exit"] != float64(42) || l.tip() != tip {
-				t.Fatal("it landed over the work of others without a check")
-			}
-			continue
-		}
 		l.post("pushing")
-		if l.post("done"); l.tip() == tip || l.git("--git-dir="+l.origin, "diff", l.base, "main") != "" {
-			t.Fatal("main is not as it was")
+		l.post("checking")
+		if out := l.post("failed"); !strings.Contains(out["output"].(string), reason) || l.tip() != theirs {
+			t.Fatal(out)
 		}
-	}
+	})
+	t.Run("more than one landing", func(t *testing.T) {
+		l := newLandCase(t)
+		l.write("more", "x")
+		l.a.Commit = l.commit("second")
+		l.landed()
+		l.failed("not one landing")
+	})
 }
 
 func TestLandCheck(t *testing.T) {
@@ -351,7 +449,7 @@ func TestLandRetry(t *testing.T) {
 	l.write("new", "another commit")
 	next := l.commit("concurrent")
 	l.git("push", "origin", "main:next")
-	// Move main after the final ls-remote, before the actual push.
+	// Move main after the last look, before the actual push.
 	landGitScript(t, `case " $* " in
 		*' push '*) "$real" --git-dir='`+l.origin+`' update-ref refs/heads/main `+next+`;;
 	esac`)
@@ -405,7 +503,7 @@ func TestLandCrash(t *testing.T) {
 	if err := box.Supported(); err != nil {
 		t.Skip(err)
 	}
-	for _, stop := range []string{"started", "fetch", "rebase", "clone", "pushing", "push", "checking", "pushed", "done"} {
+	for _, stop := range []string{"started", "fetch", "merge", "clone", "pushing", "push", "checking", "pushed", "done"} {
 		t.Run(stop, func(t *testing.T) {
 			l := newLandCase(t)
 			expected := l.base
@@ -417,7 +515,7 @@ func TestLandCrash(t *testing.T) {
 			}
 			l.a.Command = "echo checked"
 			landGitScript(t, `case "$MM_TEST_LAND_STOP: $* " in
-				fetch:*' fetch '*|rebase:*' rebase '*|clone:*' clone --no-local '*|push:*' push '*) ;;
+				fetch:*' fetch '*|merge:*' merge-tree '*|clone:*' clone --no-local '*|push:*' push '*) ;;
 				checking:*' push '*) "$real" --git-dir='`+l.origin+`' update-ref refs/heads/main `+expected+`; exit 1 ;;
 				pushed:*' push '*) "$real" "$@" ;;
 				*) exec "$real" "$@" ;;
@@ -441,15 +539,17 @@ func TestLandCrash(t *testing.T) {
 				t.Fatalf("claim: %s %v", raw, err)
 			}
 			if stop == "push" || stop == "pushed" || stop == "pushing" {
-				if record.State != "pushing" || record.Before != l.base || record.Landed != l.a.Commit {
+				if record.State != "pushing" || record.Before != l.base || !gitCommitRule.MatchString(record.Landed) {
 					t.Fatalf("not saved before push: %s", raw)
 				}
 			}
 			if stop == "pushed" {
 				// A later author already advanced main when mm came back.
+				l.git("fetch", "origin", "main")
+				l.git("checkout", "--detach", "FETCH_HEAD")
 				l.write("later", "someone else")
 				l.commit("later")
-				l.git("push", "origin", "work:main")
+				l.git("push", "origin", "HEAD:main")
 			}
 			before := l.tip()
 			l.restart()

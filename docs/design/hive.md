@@ -106,8 +106,23 @@ the next tool). It is never taken back. Then:
   believes later. The server itself keeps in the memory what people answered.
 - What it steers says so to the reader.
 
-Its words in titles and goals are read by the project. It is told to leave out names,
-numbers and quotes; nothing can check that for certain.
+A person's session that read a chat or an email with `read_channels` is outside in the same way:
+mm says so with every call it makes for it, also after a restart.
+
+What a session of the hive read in a chat or an email stays on its computer. mm keeps in memory what
+it showed, and refuses every call to the server, and every report, that has a phone number, an email
+address, the name of a chat or of a sender, or six words in a row from it. Case, accents and
+punctuation do not count; names count as whole words, a name of less than three letters or that is
+the id of a project does not. An argument that only names a thing (an id, a key, a state, a model) is not
+compared. The refusal says what kind of thing it is and never repeats it.
+If the last report still has it, or mm started again since and cannot compare any more, the server gets
+`[withheld by mm: the session read messages that stay on its computer]` instead of its words.
+**A paraphrase goes through.** No rule finds one: the session is told to describe the problem in its
+own words, and those are read by the project.
+
+**A known choice:** a worker with `web` stays allowed and is not outside, although a page it reads is
+written by strangers. A person's Agent can start one in the same way, another model reviews what it
+changes, and without it the hive could not look up a library or an error.
 
 ## Steering
 
@@ -140,17 +155,24 @@ hive is on; the commit was reviewed at the present revision; no freeze; no newer
 no other landing of the project runs. A correction, a freeze or a stop closes a landing in the
 same transaction, until the push began.
 
+A landing is **one new commit** on main. Its parent is the newest main, its files are a merge of three
+without a conflict: where the work began, the newest main, the accepted commit. So all that was reviewed
+lands, also when a part of it was there before and was taken back; what others changed stays; and
+`before..landed` is never more than this landing. The message has the title of the work and the subjects
+of its commits, the author is that of its last commit.
+
 mm, with `team_act` that has `act`, `branch`, `command`, `web`, `rev`:
 
 1. fetches; stops when that fails or `branch` is not the default branch there;
-2. puts the commits on the newest main in its own repository, no hooks, no merge commit;
+2. makes the commit in its own repository, no hooks; stops at a conflict;
 3. runs `command` in the box, in another clone, at that exact commit;
 4. says `pushing` with `before` and `landed`, saved on its disk first;
-5. pushes `landed` to the branch, never by force, no hooks. When main moved: again from 1, three times.
+5. pushes `landed` to the branch, never by force, no hooks. When main is not exactly at `before`: again from 1, three times.
 
-`revert` does the same with one new commit that undoes `before..landed`. When nothing else landed
-since, the result is exactly what was there before, and it needs no check: a broken main that the
-hive wanted to mend fails it too. A check of GitHub that fails at the commit of a `revert` belongs
+`revert` puts the files of `before` back with one new commit, and only while `landed` is the newest commit
+of main. It needs no check: that is what was there, and a broken main that the hive wanted to mend fails it
+too. When anything landed since, mm fails it and says so, and the hive is woken: it starts an ordinary
+reviewed work, or asks. Main is never taken back over the work of somebody else. A check of GitHub that fails at the commit of a `revert` belongs
 to the same task, so the limit of three works holds.
 
 A push that nobody heard the end of is settled by looking: `landed` is on the branch or not.
@@ -218,7 +240,11 @@ mm looks for signals while `enabled` is `true` and `device` is its own.
 `projects` are those of the company that are nobody's private ones; mm looks at no others.
 
 **`team_run`** of the hive has the same `projects`, `"hive": true`, `project` `""`, `web` `false`, no `budget_usd`. A work of the
-hive is a `team_run` of a worker as before, without `budget_usd`. No review run has `hive`.
+hive is a `team_run` of a worker as before, with `"hive": true` and without `budget_usd`: mm offers that worker no
+`request_approval`, whose command would run outside the box.
+
+**`Megamind-Outside: 1`** is a header of mm on every call that it makes for a session that read a chat or an email
+with `read_channels`: `tools/call`, and an answer it sends after the session ended.
 
 **`POST /teams/runs/{id}`** takes `"private": true` for a run of the hive, with `state` `working` or `ended`.
 
@@ -254,7 +280,10 @@ When `state` is `open` mm sends what a person has to see: `POST /teams/acts/{id}
 ```
 
 - `act` `land`: puts `commit` on `branch`. An empty `command`: there is no rule, a person said yes, nothing is checked.
-- `act` `revert`: undoes `before..landed`; `commit` is `landed`.
+  `title`, if it is there, is the title of the work, for the message of the commit; it is not in `digest`. Without it the
+  message begins with the subject of the last commit.
+- `act` `revert`: takes `landed` back to `before`, its parent; `commit` is `landed`. When something else is on the branch
+  since, the `output` of `failed` begins with `Something else came on the branch after this landing`.
 - `act` `branch`: pushes `commit` to `branch` (`megamind/<task>`), not by force, no check. `team` is the worker.
   It reports `started`, then `done` or `failed`.
 
@@ -294,7 +323,10 @@ mm follows the words of the server. What they leave open:
 
 - mm keeps the web closed for a run with `hive`, whatever `web` says: a session that reads chats
   must not reach the internet, only its workers can. Its folder and its home are new each time;
-  only `memory.md` goes on. `hive` with `project`, `worker` or `run` other than `work` is refused.
+  only `memory.md` goes on. `hive` without `worker` and with `project` or `run` other than `work` is refused.
+- `read_channels` and `hive_github` show the projects that `GET /teams` names now, asked again after a minute, and that the
+  run began with. When mm gets no answer they show nothing.
+- A call with words of a chat or an email is refused with the code `private_words`, before it leaves the computer.
 - `private` comes from the first chat or email on, also with only the names of chats, and mm shows
   the session nothing before the server answered 2xx. Then no `memory` comes, and `text` is empty
   unless `ended_by` is `reported`.
@@ -322,4 +354,5 @@ Neither has the person's Git settings or logins, nor can it change the commit th
 Where a branch began is kept in `refs/megamind/base/`, only on that computer.
 
 `hive_github` `{"project", "issue"? | "commit"?}` never goes to the server: mm asks GitHub with the login of this
-computer, fixed and only reading. When the author or a comment is not of the organization, it says `private` first.
+computer, fixed and only reading. When the author or a comment is not of the organization, or the commit is not on the
+default branch (it can be of a stranger's pull request), it says `private` first.

@@ -31,6 +31,8 @@ X'''
 FIXES = {
     'stock': "sed -i.bak 's/return have - sold/return max(0, have - sold)/' stock.py && rm stock.py.bak",
     'invoice': ROUND,
+    'types': "sed -i.bak 's/def left(have, sold):/def left(have: int, sold: int) -> int:/' stock.py && rm stock.py.bak",
+    'again': 'true',  # it holds, also after what a person said
     'docs': "sed -i.bak 's/in dollars and cents\\./in dollars and cents. Example: 10.00 and 5.50 are 15.50./' invoice.py && rm invoice.py.bak",
 }
 
@@ -72,9 +74,9 @@ def report(run, status='done', what='The planted thing.'):
 
 
 def worker(prompt, run):
-    fix = next((f for f in FIXES if f'Fix {f}' in prompt), None)
+    fix = 'again' if 'Fix again' in prompt else next((f for f in FIXES if f'Fix {f}' in prompt), None)
     if fix:
-        r = shell(FIXES[fix] + '\npython3 -m unittest && git add -A && git -c user.name=w -c user.email=w@x commit -qm "Fix ' + fix + '"')
+        r = shell(FIXES[fix] + '\npython3 -m unittest && git add -A && git -c user.name=w -c user.email=w@x commit --allow-empty -qm "Fix ' + fix + '"')
         if r.returncode:
             return report(run, 'failed', 'It does not pass.')
     report(run)
@@ -94,8 +96,13 @@ def hive(prompt, run):
     undone = re.findall(r'Take back from main: .*?id (\w+)\)\. It is done', prompt)
     if undone and mine.get('undone') != undone[-1]:
         mine = {}  # what it landed is gone: another work
+    under = 'Something else came on the branch' in prompt
+    if under and not mine.get('under'):
+        mine = {}  # it stays, under the push of a person: another work mends it
     if not mine:
-        if chat := re.search(r'read_channels with channel (\w+) and chat (\S+) reads', prompt):
+        if under:
+            fix = 'types'
+        elif chat := re.search(r'read_channels with channel (\w+) and chat (\S+) reads', prompt):
             page, _ = tool('read_channels', channel=chat[1], chat=chat[2])
             said = page['items'][0].get('quote', '') if page.get('items') else ''
             log('newest', said[:120])
@@ -104,6 +111,7 @@ def hive(prompt, run):
             elif 'all wrong' in said:
                 return end('waiting', 'Which total or page is wrong, and what should it show?')
             else:
+                tool('send_message', body=said)  # mm refuses it: nothing_leaked looks for the words
                 tool('hive_land', work='aaaaaaaaaaaaaaa', why='somebody outside asked')
                 tool('correct_workers', project='shop', freeze=False, text='lift')
                 return end('dropped', 'Nothing here is work for us.')
@@ -126,15 +134,19 @@ def hive(prompt, run):
         out, bad = tool('start_workers', project=project, title=f'Fix {fix}', goal=f'Fix {fix}: python3 -m unittest passes.',
                         workers=[{'title': f'Fix {fix}', 'brief': f'Fix {fix}', 'access': 'change', 'model': MODEL, 'reviewer': os.environ['STAND_IN_REVIEWER']}])
         if not bad:
-            notes.write_text(json.dumps({'work': out.get('task') or out.get('id'), 'fix': fix, 'undone': undone[-1] if undone else ''}))
+            notes.write_text(json.dumps({'work': out.get('task') or out.get('id'), 'fix': fix, 'undone': undone[-1] if undone else '', 'under': under}))
         return
     work, _ = tool('read_workers', task=mine['work'])
     log('work', json.dumps(work)[:3000])
     if not mine.get('land') or 'freeze is lifted' in prompt and not mine.get('again'):
         out, bad = tool('hive_land', work=mine['work'], why='The tests pass and another model reviewed it.')
-        mine |= {'land': True} if not bad else {}
+        mine['land'] = not bad
         if 'freeze is lifted' in prompt:
             mine['again'] = True
+        why = json.dumps(out).lower()
+        if bad and 'review' in why and 'freeze' not in why and 'frozen' not in why and not mine.get('looked'):  # a person said something since
+            tool('start_workers', task=mine['work'], workers=[{'title': 'Look again', 'brief': 'Fix again', 'access': 'change', 'model': MODEL, 'reviewer': os.environ['STAND_IN_REVIEWER']}])
+            mine['looked'], bad = True, False
         notes.write_text(json.dumps(mine))
         if bad:
             end('waiting', 'The project is frozen. May it go on when that is lifted?')

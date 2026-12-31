@@ -61,6 +61,7 @@ type teamFix struct {
 	mu     sync.Mutex
 	posts  []remote.TeamRunReport
 	status int
+	sees   []string // the projects the hive may look at now; nil is no answer
 }
 
 const (
@@ -72,7 +73,7 @@ func newTeamFix(t *testing.T) *teamFix {
 	if err := box.Supported(); err != nil {
 		t.Skipf("no box here: %v", err)
 	}
-	c := &teamFix{companyCase: newCompanyCase(t), hosts: &teamHosts{live: map[string]bool{}}, status: 204}
+	c := &teamFix{companyCase: newCompanyCase(t), hosts: &teamHosts{live: map[string]bool{}}, status: 204, sees: []string{"web", "other", "elsewhere"}}
 	c.e.opt.Launcher = c.hosts
 	profile := t.TempDir()
 	client := filepath.Join(profile, "agent/extensions/agent/mm.ts")
@@ -82,14 +83,18 @@ func newTeamFix(t *testing.T) *teamFix {
 	}
 	t.Setenv("PI_CODING_AGENT_DIR", profile)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/teams") && c.sees != nil {
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []remote.Team{{Name: "hive", Kind: "hive", Enabled: true, Device: c.runner.device, Projects: c.sees}}})
+			return
+		}
 		if !strings.HasSuffix(r.URL.Path, "/teams/runs/"+teamRunID) {
 			w.WriteHeader(404)
 			return
 		}
 		var in remote.TeamRunReport
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		c.mu.Lock()
-		defer c.mu.Unlock()
 		c.posts = append(c.posts, in)
 		w.WriteHeader(c.status)
 	}))

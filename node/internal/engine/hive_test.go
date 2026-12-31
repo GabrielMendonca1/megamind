@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"megamind/node/internal/channels"
 	"megamind/node/internal/mcp"
@@ -55,7 +56,6 @@ func TestHiveRunHasNoProject(t *testing.T) {
 	for name, change := range map[string]func(*teamRunArgs){
 		"project": func(a *teamRunArgs) { a.Project = "web" },
 		"review":  func(a *teamRunArgs) { a.Kind = "review" },
-		"worker":  func(a *teamRunArgs) { a.Team, a.Worker, a.Access = workerA, true, "read" },
 	} {
 		if c.begin("refused", func(a *teamRunArgs) { hiveRun(a); change(a) }).OK {
 			t.Errorf("a hive with %s started", name)
@@ -98,7 +98,7 @@ func TestHivePrivate(t *testing.T) {
 	team := c.openTeamSession("command1")
 	c.look()
 	read := func() (any, error) {
-		return c.e.HiveChannels(team).Read(t.Context(), mcp.ChannelRequest{})
+		return c.e.HiveChannels(t.Context(), team).Read(t.Context(), mcp.ChannelRequest{})
 	}
 	c.mu.Lock()
 	c.status = 503
@@ -141,7 +141,7 @@ func TestHiveReportsWhatItRead(t *testing.T) {
 	c := newTeamFix(t)
 	allowChat(t, c.harness, c.site.URL, "lumen", "web")
 	c.begin("command1", hiveRun)
-	if _, err := c.e.HiveChannels(c.openTeamSession("command1")).Read(t.Context(), mcp.ChannelRequest{}); err != nil {
+	if _, err := c.e.HiveChannels(t.Context(), c.openTeamSession("command1")).Read(t.Context(), mcp.ChannelRequest{}); err != nil {
 		t.Fatal(err)
 	}
 	must(t, c.e.TeamReport(t.Context(), "command1", "done", goodReport))
@@ -153,20 +153,135 @@ func TestHiveReportsWhatItRead(t *testing.T) {
 	}
 }
 
+// What a session read stays here: neither a call nor its last report has it.
+func TestHiveKeepsWhatItRead(t *testing.T) {
+	c := newTeamFix(t)
+	allowChat(t, c.harness, c.site.URL, "lumen", "web")
+	c.begin("command1", hiveRun)
+	team := c.openTeamSession("command1")
+	refused := func(tool, text string) bool {
+		t.Helper()
+		err := c.e.HiveSays("command1", tool, text)
+		if err != nil && (strings.Contains(strings.ToLower(err.Error()), "customer") || strings.Contains(err.Error(), "5511")) {
+			t.Error("the refusal repeats it:", err)
+		}
+		return err != nil
+	}
+	if refused("hive_settle", "Private customer wrote") {
+		t.Fatal("it read nothing yet")
+	}
+	report := goodReport + " Private customer"
+	must(t, c.e.TeamReport(t.Context(), "command1", "done", report)) // before it reads
+	if _, err := c.e.HiveChannels(t.Context(), team).Read(t.Context(), mcp.ChannelRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if !refused("hive_steer", "Tell the PRIVATE   Customer") || !refused("reply_request", report) || refused("hive_settle", "A customer sees a wrong total") {
+		t.Error("not the words it read, and only those")
+	}
+	c.e.loadTeamRuns() // mm starts again: what it showed was only in memory
+	if raw, err := os.ReadFile(c.e.teamRunsPath()); err != nil || strings.Contains(string(raw), "551199") {
+		t.Errorf("%s %v", raw, err)
+	}
+	if !refused("hive_settle", "A customer sees a wrong total") || refused("read_workers", "") || refused("reply_request", goodReport) {
+		t.Error("it cannot tell any more, and lets only the report go")
+	}
+}
+
+func TestHiveReportWithAName(t *testing.T) {
+	for name, text := range map[string]string{"the name": goodReport + " Private customer", "after a restart": goodReport} {
+		c := newTeamFix(t)
+		allowChat(t, c.harness, c.site.URL, "lumen", "web")
+		c.begin("command1", hiveRun)
+		if _, err := c.e.HiveChannels(t.Context(), c.openTeamSession("command1")).Read(t.Context(), mcp.ChannelRequest{}); err != nil {
+			t.Fatal(err)
+		}
+		if text == goodReport {
+			c.e.loadTeamRuns()
+		}
+		must(t, c.e.TeamReport(t.Context(), "command1", "done", text))
+		c.mu.Lock()
+		c.posts = nil
+		c.mu.Unlock()
+		if got := c.end("reported"); got.Status != "done" || got.Text != resultPrivate {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// A project hidden or made private after the session began: its chats are gone
+// within a minute, and also when mm cannot ask.
+func TestHiveChatsOfAHiddenProject(t *testing.T) {
+	c := newTeamFix(t)
+	allowChat(t, c.harness, c.site.URL, "lumen", "web")
+	c.begin("command1", hiveRun)
+	open := c.e.HiveChannels(t.Context(), c.openTeamSession("command1"))
+	shows := func(when string, sees []string, want bool) {
+		t.Helper()
+		c.mu.Lock()
+		c.sees = sees
+		c.mu.Unlock()
+		page, err := open.Read(t.Context(), mcp.ChannelRequest{})
+		if raw, _ := json.Marshal(page); strings.Contains(string(raw), "Private customer") != want || (err != nil) != (sees == nil && !want) {
+			t.Errorf("%s: %s %v", when, raw, err)
+		}
+	}
+	shows("no answer", nil, false)
+	shows("visible", []string{"web"}, true)
+	shows("the list is a moment old", nil, true)
+	c.clock.add(time.Minute)
+	shows("no answer again", nil, false)
+	shows("hidden", []string{"other"}, false)
+	if open.Issued(json.RawMessage(`[]`)) != true {
+		t.Error("nothing cited is refused")
+	}
+	c.clock.add(time.Minute)
+	c.mu.Lock()
+	c.sees = nil
+	c.mu.Unlock()
+	if open.Issued(json.RawMessage(`[]`)) {
+		t.Error("cites without knowing what it may see")
+	}
+}
+
+// A worker of the hive is a worker, without the approval that runs a command
+// outside the box.
+func TestHiveWorker(t *testing.T) {
+	c := newTeamFix(t)
+	if res := c.begin("command1", func(a *teamRunArgs) {
+		a.Team, a.Worker, a.Access, a.Hive, a.Web, a.Budget = workerA, true, "change", true, true, 0
+	}); !res.OK {
+		t.Fatal(res)
+	}
+	r := c.live("command1")
+	args := c.hosts.launches[0].Args
+	system := args[slices.Index(args, "--system-prompt")+1]
+	if !strings.Contains(system, "temporary worker") || strings.Contains(system, "request_approval") || !r.Web || r.Folder == "" {
+		t.Error(system, r.Web, r.Folder)
+	}
+	team := c.openTeamSession("command1")
+	if c.e.HiveChannels(t.Context(), team) != nil {
+		t.Error("a worker reads chats")
+	}
+	var refused *TeamError
+	if _, err := c.e.TeamApproval(t.Context(), "command1", "Check", "Ready", "make check"); !errors.As(err, &refused) || refused.Code != "conflict" {
+		t.Error(err)
+	}
+}
+
 // Only a run the server named the hive reads for the whole company.
 func TestHiveChannelsAreOfTheHive(t *testing.T) {
 	c := newTeamFix(t)
 	allowChat(t, c.harness, c.site.URL, "lumen", "web")
 	c.begin("command1", nil)
-	if c.e.HiveChannels(c.openTeamSession("command1")) != nil {
+	if c.e.HiveChannels(t.Context(), c.openTeamSession("command1")) != nil {
 		t.Fatal("another team reads chats")
 	}
 	c.begin("command2", hiveRun)
 	team := c.openTeamSession("command2")
-	open := c.e.HiveChannels(team)
+	open := c.e.HiveChannels(t.Context(), team)
 	c.e.giveUpTeamRun(c.live("command2"))
 	allowChat(t, c.harness, c.site.URL, "lumen", "other") // not even that there is nothing
-	if _, err := open.Read(t.Context(), mcp.ChannelRequest{}); err == nil || c.e.HiveChannels(team) != nil {
+	if _, err := open.Read(t.Context(), mcp.ChannelRequest{}); err == nil || c.e.HiveChannels(t.Context(), team) != nil {
 		t.Fatal("a run that is over reads chats")
 	}
 }
@@ -177,7 +292,7 @@ func TestHivePrivateProject(t *testing.T) {
 	c := newTeamFix(t)
 	allowChat(t, c.harness, c.site.URL, "lumen", "web")
 	c.begin("command1", func(a *teamRunArgs) { hiveRun(a); a.Projects = []string{"other"} })
-	page, err := c.e.HiveChannels(c.openTeamSession("command1")).Read(t.Context(), mcp.ChannelRequest{})
+	page, err := c.e.HiveChannels(t.Context(), c.openTeamSession("command1")).Read(t.Context(), mcp.ChannelRequest{})
 	if raw, _ := json.Marshal(page); err != nil || strings.Contains(string(raw), "Private customer") {
 		t.Fatalf("%s %v", raw, err)
 	}

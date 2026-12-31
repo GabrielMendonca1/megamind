@@ -483,6 +483,7 @@ func (e *Engine) flushOutboxEntry(ctx context.Context, entry *outboxEntry) (json
 		return nil, err
 	}
 	defer lease.Close()
+	lease.speakFor(strings.ToLower(callerSession(entry.Call)))
 	if lease.Company.Origin() != entry.Server {
 		return nil, fmt.Errorf("this answer is for %s of %s, not of %s", entry.Item.Company, entry.Server, lease.Company.Origin())
 	}
