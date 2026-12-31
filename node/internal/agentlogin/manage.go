@@ -36,6 +36,10 @@ var (
 
 var providerID = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 
+func validProvider(id string) bool {
+	return providerID.MatchString(id) && !slices.Contains([]string{"constructor", "prototype"}, id)
+}
+
 // runAgent gives the Agent one line. Replaced in tests.
 var runAgent = func(ctx context.Context, home, dir, line string) error {
 	message, _ := json.Marshal(map[string]string{"type": "prompt", "message": line})
@@ -133,7 +137,7 @@ func (c Change) done(before, after usageProfile) bool {
 // Manage asks the Agent for one change of its accounts and proves it in the
 // profile. The Agent owns the files, their locks and the mirrors of other CLIs.
 func Manage(ctx context.Context, c Change) error {
-	if !providerID.MatchString(c.Provider) || slices.Contains([]string{"constructor", "prototype"}, c.Provider) || (c.To != "" && c.Action != "rename") {
+	if !validProvider(c.Provider) || (c.To != "" && c.Action != "rename") {
 		return ErrChange
 	}
 	home, dir, err := agentProfile()

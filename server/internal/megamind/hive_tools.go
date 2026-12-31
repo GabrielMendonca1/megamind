@@ -319,6 +319,7 @@ func hiveTriesKept(tx core.App, from, to string) error {
 
 func registerHive(g *router.RouterGroup[*core.RequestEvent]) {
 	g.POST("/hive/signals", hiveSignalsRoute)
+	g.POST("/hive/state", hiveStateRoute)
 }
 
 // hiveSignalsRoute takes what the hive's computer noticed.
@@ -348,8 +349,8 @@ func hiveSignalsRoute(e *core.RequestEvent) error {
 	})
 }
 
-// personHive is what a person says to the hive: be quiet, stop, or a word about a
-// signal.
+// personHive is what a person says to the hive: be quiet, stop, a word about a
+// signal, or its settings.
 func personHive(e *core.RequestEvent, s omniScope) error {
 	var in struct {
 		Quiet     *bool  `json:"quiet"`
@@ -357,8 +358,14 @@ func personHive(e *core.RequestEvent, s omniScope) error {
 		Signal    string `json:"signal"`
 		Say       string `json:"say"`
 		RequestID string `json:"request_id"`
+
+		Set       *hiveSettings `json:"set"`
+		Signature string        `json:"signature"`
+		Time      string        `json:"time"`
+		Look      *int          `json:"look_minutes"`
 	}
-	if omniDecode(e, &in) != nil || (in.Signal == "") != (in.Say == "") || btoi(in.Quiet != nil)+btoi(in.Stop)+btoi(in.Say != "") != 1 || in.RequestID != "" && !omniArgUUID(in.RequestID) {
+	if omniDecode(e, &in) != nil || (in.Signal == "") != (in.Say == "") || (in.Set == nil) != (in.Signature == "" && in.Time == "") ||
+		btoi(in.Quiet != nil)+btoi(in.Stop)+btoi(in.Say != "")+btoi(in.Set != nil)+btoi(in.Look != nil) != 1 || in.RequestID != "" && !omniArgUUID(in.RequestID) {
 		return omniError(e, "invalid_request")
 	}
 	_, f := deviceWork(s, func(s omniScope) (any, *omniFailure) {
@@ -372,6 +379,10 @@ func personHive(e *core.RequestEvent, s omniScope) error {
 		case in.Stop:
 			check(hiveStop(s.app, now))
 			return nil, nil
+		case in.Set != nil:
+			return nil, hiveSet(s, *in.Set, in.Time, in.Signature, now)
+		case in.Look != nil:
+			return nil, hiveLook(s, *in.Look, now)
 		}
 		return nil, hiveSay(s, in.Signal, strings.TrimSpace(in.Say), in.RequestID, now)
 	})
@@ -455,11 +466,16 @@ func hiveRemember(tx core.App, line string, now time.Time) error {
 
 // --- what a person sees ---
 
-// hiveShown is the hive in GET /person/work, or nil when there is none.
-func hiveShown(app core.App, user *core.Record, now time.Time) (map[string]any, error) {
+// hiveShown is the hive in GET /person/work, or nil when there is none. An owner
+// also gets what they need to turn it on.
+func hiveShown(app core.App, user, device *core.Record, now time.Time) (map[string]any, error) {
+	owner := memberIsOwner(app, user)
 	t, err := hiveFind(app)
-	if err != nil || t == nil {
+	if err != nil || t == nil && !owner {
 		return nil, err
+	}
+	if t == nil {
+		t = &team{Model: hiveModel, Reviewer: hiveReviewer, LookMinutes: hiveLookMinutes}
 	}
 	quiet, err := hiveQuiet(app)
 	if err != nil {
@@ -502,6 +518,19 @@ func hiveShown(app core.App, user *core.Record, now time.Time) (map[string]any, 
 		}
 		shown = append(shown, item)
 	}
-	return map[string]any{"on": t.Enabled, "computer": teamDeviceLabel(app, map[string]string{}, t.Device), "there": hiveDesktop(app, t.Owner, t.Device, now) != nil,
-		"quiet": slices.Contains(quiet, user.Id), "runs": live, "signals": shown}, nil
+	out := map[string]any{"on": t.Enabled, "computer": teamDeviceLabel(app, map[string]string{}, t.Device), "there": t.Device != "" && hiveDesktop(app, t.Owner, t.Device, now) != nil,
+		"quiet": slices.Contains(quiet, user.Id), "runs": live, "signals": shown}
+	if !owner {
+		return out, nil
+	}
+	out["device"], out["model"], out["reviewer"], out["look_minutes"] = t.Device, t.Model, t.Reviewer, t.LookMinutes
+	state, err := hiveStateOf(app, t.Device)
+	if err != nil {
+		return nil, err
+	}
+	if state != nil {
+		out["state"] = state
+	}
+	out["computers"], err = hiveComputers(app, user, device.Id, now)
+	return out, err
 }

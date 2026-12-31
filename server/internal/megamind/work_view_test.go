@@ -5,6 +5,7 @@ package megamind_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -66,4 +67,13 @@ func TestWorkView(t *testing.T) {
 	require.NotContains(t, hidden, "mainframe")
 	b.workView("?task="+task, 404)
 	b.workView("?task="+uuid.NewString(), 404)
+}
+
+func TestOldWorkThatRunsIsShown(t *testing.T) {
+	c := newWorkCase(t)
+	task := c.start(reads("Rounding"))
+	c.begun()
+	require.Contains(t, c.workView("", 200), task)
+	c.reviewSQL("UPDATE items SET created = '" + time.Now().Add(-8*24*time.Hour).UTC().Format("2006-01-02 15:04:05.000Z") + "' WHERE id = '" + task + "'")
+	require.Contains(t, c.workView("", 200), `"task":"`+task)
 }

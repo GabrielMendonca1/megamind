@@ -30,7 +30,9 @@ func wired(t testing.TB, r *rand.Rand, people, projects int) *Overview {
 	return all
 }
 
-func onNetwork(all *Overview) *View { return &View{All: all, at: spot{place: place{kind: "network"}}} }
+func onNetwork(all *Overview) *View {
+	return &View{Company: &Company{All: all}, at: spot{place: place{kind: "network"}}}
+}
 
 const lineSigns = "─│╭╮╰╯├┤┬┴┼━┃┏┓┗┛┣┫┳┻╋┝┠┥┨┯┰┷┸┿╂═║╔╗╚╝╠╣╦╩╬╪╫╤╧╟╢┈┊"
 
@@ -44,11 +46,11 @@ func TestNetworkFits(t *testing.T) {
 				all := wired(t, r, people, projects)
 				for _, size := range [][2]int{{80, 24}, {110, 40}, {200, 60}} {
 					v := onNetwork(all)
-					s := v.Draw(size[0], size[1])
+					s := draw(v, size[0], size[1])
 					for i := -1; i < len(v.net.picture.clusters); i += 3 {
 						if i >= 0 {
 							v.at.node = v.net.picture.clusters[i].node
-							s = v.Draw(size[0], size[1])
+							s = draw(v, size[0], size[1])
 						}
 						checkNetwork(t, v, fmt.Sprintf("seed %d, %d people, %d projects, %v, cluster %d", seed, people, projects, size, i))
 						for _, l := range strings.Split(s, "\r\n") {
@@ -158,7 +160,7 @@ func overviewOf(t *testing.T, raw string) *Overview {
 
 func sees(t *testing.T, v *View, want map[string]bool) {
 	t.Helper()
-	s := v.Draw(100, 40)
+	s := draw(v, 100, 40)
 	for w, is := range want {
 		if strings.Contains(s, w) != is {
 			t.Errorf("%q: %v in\n%s", w, !is, s)
@@ -168,14 +170,14 @@ func sees(t *testing.T, v *View, want map[string]bool) {
 
 // n and arrows are enough: to go there, to choose, to see all again and to go back.
 func TestNetworkKeys(t *testing.T) {
-	v := &View{Companies: []string{"omni", "arca"}, All: overviewOf(t, wrote)}
+	v := &View{Company: &Company{All: overviewOf(t, wrote)}}
 	sees(t, v, map[string]bool{"n network": true, "Tasks": true})
-	v.Key("n")
+	tap(v, "n")
 	sees(t, v, map[string]bool{"Network": true, "Tasks": false, "WhatsApp 2": true, "11 messages in the last 7 days, most from Ana on shop to Bo on site": true, "Cleo": true, "docs": true, "❯": false, "esc back": true})
-	v.Key("down")
+	tap(v, "down")
 	sees(t, v, map[string]bool{"❯ Ana on shop   1 run or session   ● 1 working": true, "wrote to    Bo on site 4 times, 2m ago   its own workers 3 times, 1h ago": true,
 		"heard from  Bo on site 1 time, just now   Cleo 2 times, 3h ago": true, "came from   WhatsApp 2 times": true, "esc all": true})
-	v.Key("right")
+	tap(v, "right")
 	sees(t, v, map[string]bool{"❯ Bo on shop": true, "Nobody wrote from here or to here": true})
 	picture := v.net.picture
 
@@ -193,42 +195,30 @@ func TestNetworkKeys(t *testing.T) {
 
 	v.All = overviewOf(t, wrote) // the one that was chosen is gone
 	sees(t, v, map[string]bool{"❯": false, "WhatsApp 2": true})
-	v.Key("enter")
+	tap(v, "enter")
 	sees(t, v, map[string]bool{"❯ Ana on shop": true})
-	v.Key("esc")
+	tap(v, "esc")
 	sees(t, v, map[string]bool{"❯": false, "Network": true})
-	v.Key("?")
-	sees(t, v, map[string]bool{"the network": true})
-	v.Key("esc")
 	sees(t, v, map[string]bool{"WhatsApp 2": true})
-	if v.Beat() {
+	if alone(v).Beat() {
 		t.Error("it moves while nothing happens")
 	}
-	v.Key("esc")
+	tap(v, "esc")
 	sees(t, v, map[string]bool{"Tasks": true})
-	v.Key("n")
-	v.Key("j")
-	v.Key("n")
-	sees(t, v, map[string]bool{"Tasks": true})
-
-	v.Key("n")
-	if v.Key("tab") != Load || v.Task() != "" {
-		t.Error("tab did not go to the other company")
-	}
-	v.All = overviewOf(t, wrote)
-	sees(t, v, map[string]bool{"WhatsApp 2": true})
-	v.Key("n")
+	tap(v, "n")
+	tap(v, "j")
+	tap(v, "n")
 	sees(t, v, map[string]bool{"Tasks": true})
 }
 
 // In a small window what is chosen comes into sight, with its words below.
 func TestNetworkFollows(t *testing.T) {
 	v := onNetwork(wired(t, rand.New(rand.NewSource(5)), 8, 20))
-	v.Draw(80, 24)
+	draw(v, 80, 24)
 	seen := map[node]bool{}
 	for _, key := range strings.Fields(strings.Repeat("down down down right ", 12) + strings.Repeat("up left up ", 12)) {
-		v.Key(key)
-		s := v.Draw(80, 24)
+		tap(v, key)
+		s := draw(v, 80, 24)
 		seen[v.at.node] = true
 		if c := v.chosenCluster(); c == nil || strings.Count(s, "❯") != 2 || !strings.Contains(s, "❯ "+c.label[0]) {
 			t.Fatalf("after %s %v is not in sight:\n%s", key, v.at.node, s)
@@ -237,17 +227,17 @@ func TestNetworkFollows(t *testing.T) {
 	if len(seen) < 10 {
 		t.Errorf("the keys reach only %d clusters", len(seen))
 	}
-	v.Key("home")
+	tap(v, "home")
 	pages := v.net.picture.high / v.net.picture.page
 	for i := 1; i <= pages; i++ {
-		if s := v.Draw(80, 24); !strings.Contains(s, fmt.Sprintf("page %d of %d", i, pages)) || strings.Contains(s, "next page") != (i < pages) {
+		if s := draw(v, 80, 24); !strings.Contains(s, fmt.Sprintf("page %d of %d", i, pages)) || strings.Contains(s, "next page") != (i < pages) {
 			t.Errorf("not page %d of %d:\n%s", i, pages, s)
 		}
-		v.Key([]string{"space", "wheeldown"}[i%2])
+		tap(v, []string{"space", "wheeldown"}[i%2])
 	}
-	v.Draw(80, 24)
-	v.Key("wheelup")
-	if v.Draw(80, 24); v.offset != (pages-2)*v.height {
+	draw(v, 80, 24)
+	tap(v, "wheelup")
+	if draw(v, 80, 24); v.offset != (pages-2)*v.height {
 		t.Errorf("one page back is line %d", v.offset)
 	}
 }
@@ -259,20 +249,20 @@ func TestNetworkWords(t *testing.T) {
 	sees(t, onNetwork(overviewOf(t, quiet+`,"links":[],"sources":[]}`)), map[string]bool{"Nobody wrote to anybody in the last 7 days.": true, tooOld: false})
 	sees(t, onNetwork(overviewOf(t, `{"links":[]}`)), map[string]bool{"Nobody worked on anything in the last 7 days.": true})
 	v := onNetwork(overviewOf(t, quiet+`}`))
-	v.Key("down")
-	v.Draw(80, 24)
-	v.Key("down")
+	tap(v, "down")
+	draw(v, 80, 24)
+	tap(v, "down")
 	sees(t, v, map[string]bool{"❯ Ana on shop": true, tooOld: true})
 
 	bad := `x\u001b[2J\u202e\u0007\ny`
 	v = onNetwork(overviewOf(t, `{"company":"`+bad+`","people":[{"id":"a","name":"`+bad+`"},{"id":"b","name":"日本","color":-3}],"projects":[{"project":"`+bad+`","runs":1,"marks":[{"by":"a"}]}],
 "links":[{"from":{"person":"a","project":"`+bad+`"},"to":{"person":"b","project":"`+bad+`2"},"count":1,"at":"`+bad+`"}],"sources":[{"channel":"`+bad+`","project":"`+bad+`","person":"a","count":1}]}`))
 	for range 2 {
-		s := v.Draw(80, 24)
+		s := draw(v, 80, 24)
 		if strings.ContainsAny(s, "\x1b\x07\u202e") || strings.Contains(strings.ReplaceAll(s, "\r\n", ""), "\n") {
 			t.Errorf("%q", s)
 		}
-		v.Key("down")
+		tap(v, "down")
 	}
 }
 
@@ -280,6 +270,6 @@ func BenchmarkNetwork(b *testing.B) {
 	v := onNetwork(wired(b, rand.New(rand.NewSource(3)), 8, 20))
 	for b.Loop() {
 		v.net = drawn{}
-		v.Draw(200, 60)
+		draw(v, 200, 60)
 	}
 }

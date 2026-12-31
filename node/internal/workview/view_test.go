@@ -19,7 +19,7 @@ const oneTask = `{"task":"t1","title":"Totals","goal":"Right totals","state":"ru
 
 func newView(t *testing.T) *View {
 	t.Helper()
-	v := &View{Companies: []string{"omni", "arca"}}
+	v := &View{Company: &Company{}}
 	if err := json.Unmarshal([]byte(overview), &v.All); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func newView(t *testing.T) *View {
 func TestDrawFits(t *testing.T) {
 	v := newView(t)
 	for _, size := range [][2]int{{24, 8}, {40, 12}, {80, 24}, {200, 60}} {
-		s := v.Draw(size[0], size[1])
+		s := draw(v, size[0], size[1])
 		if strings.ContainsAny(s, "\x1b\x07\u202e") {
 			t.Fatalf("control characters at %v: %q", size, s)
 		}
@@ -50,7 +50,7 @@ func TestKeysWalk(t *testing.T) {
 	v := newView(t)
 	draw := func(want ...string) {
 		t.Helper()
-		s := v.Draw(100, 40)
+		s := draw(v, 100, 40)
 		for _, w := range want {
 			if !strings.Contains(s, w) {
 				t.Fatalf("no %q in\n%s", w, s)
@@ -58,15 +58,15 @@ func TestKeysWalk(t *testing.T) {
 		}
 	}
 	draw("1 thing waits for you", "❯ Push", "1 working", "● Ana on shop")
-	if v.Key("enter") != Load {
+	if tap(v, "enter") != Load {
 		t.Fatal("enter did not open the approval")
 	}
 	draw("git push", "+ new", "by nobody")
-	v.Key("esc")
+	tap(v, "esc")
 	draw()
-	v.Key("down")
+	tap(v, "down")
 	draw("● ❯ Totals")
-	if v.Key("enter") != Load || v.Task() != "t1" {
+	if tap(v, "enter") != Load || v.at.task != "t1" {
 		t.Fatal("enter did not open the task")
 	}
 	draw("Asking the server")
@@ -74,17 +74,11 @@ func TestKeysWalk(t *testing.T) {
 		t.Fatal(err)
 	}
 	draw("version 2, the newest", "╰┄┄ ❯ Cause", "● working")
-	v.Key("enter")
+	tap(v, "enter")
 	draw("What changed: nothing", "only reads")
-	v.Key("esc")
-	v.Key("esc")
+	tap(v, "esc")
+	tap(v, "esc")
 	draw("● ❯ Totals") // back where it was
-	if v.Key("tab") != Load || v.Company != 1 || v.All != nil {
-		t.Error("tab did not go to the other company")
-	}
-	if v.Key("esc") != Quit {
-		t.Error("esc does not close the overview")
-	}
 }
 
 func TestWrap(t *testing.T) {
@@ -99,33 +93,34 @@ func TestWrap(t *testing.T) {
 // and what was there stays with its age.
 func TestTrouble(t *testing.T) {
 	wrong := Trouble{"The server does not answer.", "Check your network."}
-	v := &View{Companies: []string{"omni"}, Err: wrong}
-	if s := v.Draw(60, 20); !strings.Contains(s, "✗ The server does not answer.") || !strings.Contains(s, "Check your network.") || strings.Contains(s, "old") || strings.Contains(s, "Asking") {
+	v := NewWork(&Company{})
+	v.Err = wrong
+	if s := draw(v, 60, 20); !strings.Contains(s, "✗ The server does not answer.") || !strings.Contains(s, "Check your network.") || strings.Contains(s, "old") || strings.Contains(s, "Asking") {
 		t.Error(s)
 	}
 	v = newView(t)
 	v.Err = wrong
 	for age, want := range map[time.Duration]string{time.Second: "less than a minute old", 90 * time.Second: "1 minute old", time.Hour: "60 minutes old", 50 * time.Hour: "50 hours old"} {
 		v.AllAt = time.Now().Add(-age)
-		if s := v.Draw(60, 20); !strings.Contains(s, "What you see is "+want) || !strings.Contains(s, "❯ Push") {
+		if s := draw(v, 60, 20); !strings.Contains(s, "What you see is "+want) || !strings.Contains(s, "❯ Push") {
 			t.Errorf("%v\n%s", age, s)
 		}
 	}
-	v.Key("G")
-	s := v.Draw(60, 20)
+	tap(v, "G")
+	s := draw(v, 60, 20)
 	if !strings.Contains(s, "✗ The server does not answer.") || !strings.Contains(s, "Second") || len(strings.Split(s, "\r\n")) != 20 {
 		t.Errorf("below, it is out of sight\n%s", s)
 	}
 	v.Err = nil
-	if s := v.Draw(60, 20); strings.Contains(s, "✗") {
+	if s := draw(v, 60, 20); strings.Contains(s, "✗") {
 		t.Errorf("not over\n%s", s)
 	}
 	v.Err = errors.New("something\x1b[2J")
-	if s := v.Draw(60, 20); strings.Contains(s, "\x1b") || !strings.Contains(s, "✗ something") {
+	if s := draw(v, 60, 20); strings.Contains(s, "\x1b") || !strings.Contains(s, "✗ something") {
 		t.Error(s)
 	}
-	v = &View{All: &Overview{Company: "Omni"}}
-	if s := v.Draw(60, 20); !strings.Contains(s, "Nobody worked on anything") || !strings.Contains(s, "Hand work to your Agent") {
+	v = &View{Company: &Company{All: &Overview{Company: "Omni"}}}
+	if s := draw(v, 60, 20); !strings.Contains(s, "Nobody worked on anything") || !strings.Contains(s, "Hand work to your Agent") {
 		t.Error(s)
 	}
 }

@@ -314,7 +314,9 @@ mm accounts [--json]
 mm switch ACCOUNT
 mm logout [ADDRESS]
 mm home [ADDRESS|none]
+mm
 mm work [TASK | --network] [--company SLUG] [--json]
+mm hive [--company SLUG] [--json]
 mm approve [ID] [--no] [--company SLUG]
 mm approve setup [--company SLUG]
 mm daemon
@@ -326,7 +328,8 @@ mm version
 - With several servers `mm`, `mm status`, `mm companies` and `mm integrations` say which one each thing belongs to. With one, they say nothing about it.
 - `mm onboard` goes on without the companies of a server that does not answer, and lists them in `unavailable`.
 - When a daemon owns the root, the CLI uses its local API.
-- `mm work` needs the daemon and a company server with `GET /person/work`. In a terminal it stays open and asks again every 5 seconds; piped, it prints once. It only reads. `--network` starts at the network.
+- `mm` alone, `mm work`, `mm hive` and `mm approve` open one screen in a terminal, each at its page ([mm-app.md](design/mm-app.md)). It stays open, asks again every 5 seconds, and says what is wrong when the daemon or a server does not answer. Piped, each prints once; `mm` prints one line with the account and the next step.
+- `mm work` needs the daemon and a company server with `GET /person/work`. `--network` starts at the network.
 - `mm approve` in a terminal opens what waits for the person, in the first company that has something; piped, it prints it. With an id it asks for their fingerprint or password on a Mac and approves ([teams.md](design/teams.md#approvals)). `--no` declines.
 - Otherwise the CLI runs the engine in-process under the root lock. In that mode `mm companies` also syncs.
 - `mm onboard` scans home to depth four and the configured `scan_roots` recursively, subject to the scan limits. On Windows, home is `%USERPROFILE%` and `AppData` and `OneDrive*` under it are skipped. Repeat `--scan-root DIR` to replace the device-wide list. Cross-volume pairs are displayed but cannot move; a locked Windows move fails without stopping the others. The command prints each proposed move before asking once: `y` applies matches and listed moves, `k` maps in place, and `n` declines. Append listed `company/project` IDs to `y` or `k` to opt into those clones. `--yes` accepts the displayed matches and moves without cloning; `--json` writes just the plan to stdout.

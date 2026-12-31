@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestWaitLoginNeverInventsFailure(t *testing.T) {
 	pending := func() (engine.StatusView, error) {
 		return engine.StatusView{Login: engine.LoginStatus{State: "pending"}}, nil
 	}
-	if _, err := waitLogin(pending, time.Millisecond, 20*time.Millisecond); err != errLoginStillPending {
+	if _, err := waitLogin(t.Context(), pending, time.Millisecond, 20*time.Millisecond); err != errLoginStillPending {
 		t.Fatalf("pending past the cap: %v", err)
 	}
 	n := 0
@@ -51,7 +52,12 @@ func TestWaitLoginNeverInventsFailure(t *testing.T) {
 		}
 		return engine.StatusView{Login: engine.LoginStatus{State: "done"}}, nil
 	}
-	if _, err := waitLogin(later, time.Millisecond, time.Minute); err != nil {
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := waitLogin(gone, pending, time.Hour, time.Hour); err != context.Canceled {
+		t.Error("a person cannot leave", err)
+	}
+	if _, err := waitLogin(t.Context(), later, time.Millisecond, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -44,27 +44,15 @@ func TestReadKeys(t *testing.T) {
 	} {
 		keys, got := make(chan string), []string{}
 		c := chunks(strings.Split(in, "|"))
-		go readKeys(&c, keys)
+		more := make(chan struct{})
+		close(more)
+		go readKeys(&c, keys, more)
 		for k := range keys {
 			got = append(got, k)
 		}
 		if s := strings.Join(got, " "); s != want {
 			t.Errorf("%.80q: %.200q", in, s)
 		}
-	}
-}
-
-// What an answer leaves out is not what the last one said at the same place.
-func TestWorkTake(t *testing.T) {
-	v := &workview.View{}
-	if err := workTake(v, "", []byte(`{"approvals":[{"id":"a","title":"A","command":"ls"}]}`)); err != nil {
-		t.Fatal(err)
-	}
-	if err := workTake(v, "", []byte(`{"approvals":[{"id":"b","title":"B"}]}`)); err != nil || v.All.Approvals[0].Command != "" {
-		t.Errorf("%v %+v", err, v.All)
-	}
-	if err := workTake(v, "", []byte(`{`)); err == nil || v.All == nil || v.All.Approvals[0].ID != "b" {
-		t.Error("a broken answer took away what was there")
 	}
 }
 
@@ -115,6 +103,10 @@ func TestWorkPrintsTheNetworkAsJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := json.Compact(&compact, out.Bytes()); err != nil || compact.String() != said {
+		t.Errorf("%v: %s", err, out.String())
+	}
+	out.Reset() // one task, for a script or an Agent
+	if err := runWork(layout, []string{"t1"}, &out); err != nil || !strings.HasPrefix(out.String(), "omni") {
 		t.Errorf("%v: %s", err, out.String())
 	}
 }

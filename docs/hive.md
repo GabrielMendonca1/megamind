@@ -9,8 +9,10 @@ branch. You can correct it or stop it.
 
 Run `mm hive` in a terminal. If you belong to several companies, use
 `mm hive --company shop` (replace `shop` with your company’s name in `mm companies`).
-Tab changes companies. The screen shows whether the hive is on, whether its
-computer is there, what needs you, what’s in progress and what closed recently.
+Or run `mm` and press 3. Tab changes companies. The screen shows whether the hive
+is on, whether its computer is connected, what needs you, what’s in progress and
+what closed recently. An owner also sees when it last looked and, while something
+is missing, a list of what to set up. Enter on a line of it opens the right page.
 
 - Use ↑ and ↓ to choose a row. **Enter** opens its work. If the server has no
   direct link, choose from the hive’s recent work in that project. **Esc** goes back.
@@ -79,7 +81,8 @@ You can come back later. The hive waits for the accounts it needs.
 - **Gmail:** supply the path **on the VM** to a Google Desktop app’s client JSON
   file. Grant read-only access. Use the SSH tunnel as above.
 
-After connecting GitHub, leave the menu and run:
+After connecting GitHub, open **Settings** (press 6) and choose **Keep every
+project here**, or leave with q and run:
 
 ```sh
 mm hive projects on
@@ -89,11 +92,16 @@ mm hive projects status
 Cloning continues in the background. `mm hive projects off` stops keeping the
 projects up to date without deleting any folders. Run `mm hive connect` again
 to choose the specific WhatsApp chats or Gmail labels a project may read.
-Connecting alone grants no chats or labels. The menu also lets you revoke access.
+Connecting alone grants no chats or labels. The same page also lets you revoke access.
 
 ## Turn it on
 
-In the browser, open the company’s **Teams** page as an owner. Under **The hive**,
+On a Mac that approves with your fingerprint (`mm approve setup`), run `mm`, press 6
+and choose **State** under **The hive**: it asks for the computer and the models, says
+what will happen and asks for your finger. There you also change them later, and how
+often it looks.
+
+Or in the browser, open the company’s **Teams** page as an owner. Under **The hive**,
 choose the connected computer, a model and a different reviewer. Select **Turn on
 the hive**. If the computer isn’t listed, check `mm status` there, then ask the
 administrator to run `sudo bash install/hive.sh --check`.

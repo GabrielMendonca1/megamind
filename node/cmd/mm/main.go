@@ -34,15 +34,17 @@ import (
 	"megamind/node/internal/remote"
 	"megamind/node/internal/update"
 	"megamind/node/internal/vault"
+	"megamind/node/internal/workview"
 )
 
 const usage = `mm — Megamind client
 
 One account, with the companies of every Megamind server you sign in to
-(docs/conta.md). mm alone shows it in one line with the next step.
+(docs/conta.md). mm alone opens a screen with all of it; ? shows its keys.
 
 Usage:
-  mm                                     account, companies, integrations and the next step
+  mm                                     everything on one screen: what waits for you, who works, the hive;
+                                         outside a terminal, one line with the account and the next step
   mm login [ADDRESS] [--no-browser]      sign in to a server (megamind.acme.com) in the browser;
                                          another address adds its companies to this account
   mm status [--json]                     account, companies, daemon state
@@ -58,6 +60,8 @@ Usage:
   mm rotate COMPANY                      rotate the device bearer
   mm accounts [--json]                   accounts known on this computer
   mm usage login PROVIDER NAME           sign in to a new, named Agent account
+  mm usage login PROVIDER NAME --api-key  link a named API key without activating it
+  mm quota [--check PROVIDER] [--json]   what is left of each AI account; --check looks at the one in use
   mm usage save PROVIDER NAME            name the current unsaved Agent login
   mm switch ACCOUNT                      make another signed-in account active
   mm logout [ADDRESS]                    leave one server, or all: revoke devices and remove Agent files
@@ -73,8 +77,8 @@ Usage:
   mm skills remove NAME [--company SLUG]
   mm teams [--json]                      the teams of your companies: state and spend
   mm teams stop                          close every team session here and turn all teams off
-  mm work [TASK | --network] [--company SLUG] [--json]  who works on what: people, projects, tasks and workers
-  mm hive [--company SLUG] [--json]      what the hive is doing, and what waits for you
+  mm work [TASK | --network] [--company SLUG] [--json]  the same screen, at who works on what: people, projects, tasks and workers
+  mm hive [--company SLUG] [--json]      the same screen, at the hive: its setup, what it does, what it asks you
   mm hive stop | quiet [--off]           stop it, or keep it out of your sessions
   mm hive connect | projects on|off|status  set up this computer
   mm approve [ID] [--no] | setup          say yes to what a worker asks, with your fingerprint
@@ -105,6 +109,7 @@ type command func(paths.Layout, []string, io.Writer) error
 
 var commands = map[string]command{
 	"usage":        func(_ paths.Layout, args []string, out io.Writer) error { return agentlogin.Run(args, out) },
+	"quota":        runQuota,
 	"version":      version,
 	"daemon":       daemon,
 	"mcp":          runMCP,
@@ -161,6 +166,9 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 	if len(args) == 0 {
+		if shown, err := runApp(layout, "", workview.Open{Tab: "Home"}, out); shown {
+			return err
+		}
 		return overview(layout, out)
 	}
 	if f := commands[args[0]]; f != nil {
@@ -342,6 +350,10 @@ func daemon(layout paths.Layout, _ []string, out io.Writer) error {
 }
 
 func login(layout paths.Layout, args []string, out io.Writer) error {
+	return loginUntil(context.Background(), layout, args, out)
+}
+
+func loginUntil(ctx context.Context, layout paths.Layout, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	site := fs.String("site", "", "server address (same as the argument)")
 	noBrowser := fs.Bool("no-browser", false, "print the URL instead of opening the browser")
@@ -370,13 +382,13 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 		if *site != "" {
 			body["site"] = *site
 		}
-		if err := c.Do(context.Background(), http.MethodPost, "/v1/account/login", body, &started); err != nil {
+		if err := c.Do(ctx, http.MethodPost, "/v1/account/login", body, &started); err != nil {
 			return err
 		}
 		announce(out, started.AuthorizeURL, *noBrowser)
-		st, err := waitLogin(func() (engine.StatusView, error) {
+		st, err := waitLogin(ctx, func() (engine.StatusView, error) {
 			var st engine.StatusView
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 			err := c.Do(ctx, http.MethodGet, "/v1/status", nil, &st)
 			return st, err
@@ -386,14 +398,19 @@ func login(layout paths.Layout, args []string, out io.Writer) error {
 		}
 		return err
 	}
-	url, done, err := n.e.StartLogin(context.Background(), *site, !*noBrowser)
+	url, done, err := n.e.StartLogin(ctx, *site, !*noBrowser)
 	if err != nil {
 		return err
 	}
 	announce(out, url, *noBrowser)
 	var inc *engine.SyncIncompleteError
-	if err := <-done; err != nil && !errors.As(err, &inc) {
-		return err
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		if err != nil && !errors.As(err, &inc) {
+			return err
+		}
 	}
 	st := n.e.Status()
 	if inc != nil {
@@ -1030,12 +1047,23 @@ const loginWaitCap = 15 * time.Minute
 // still finishing: the sign-in may yet succeed.
 var errLoginStillPending = errors.New("sign-in is still finishing in mm: run mm status in a moment")
 
+func pauseFor(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
 // waitLogin polls the daemon until the sign-in leaves "pending". It never
 // reports a failure the daemon did not report.
-func waitLogin(poll func() (engine.StatusView, error), every, cap time.Duration) (engine.StatusView, error) {
+func waitLogin(ctx context.Context, poll func() (engine.StatusView, error), every, cap time.Duration) (engine.StatusView, error) {
 	deadline := time.Now().Add(cap)
 	for {
-		time.Sleep(every)
+		if !pauseFor(ctx, every) {
+			return engine.StatusView{}, ctx.Err()
+		}
 		st, err := poll()
 		if err != nil {
 			return st, err

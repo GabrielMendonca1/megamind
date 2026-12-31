@@ -21,7 +21,10 @@ import (
 // and what a person's word does. Its tools are in hive_tools.go, and what began
 // with a stranger is in outside.go.
 
-const hiveFeature = "hive_v1"
+const (
+	hiveFeature    = "hive_v1"
+	hiveAppFeature = "hive_v2" // hive_settings.go
+)
 
 // hiveKind is the kind of its row in teams, and its name.
 const hiveKind = "hive"
@@ -208,9 +211,12 @@ func hiveClean(app core.App, run *core.Record) (bool, error) {
 const hiveJob = "Keep what is open in the company moving: notice it, have it fixed, reviewed, landed and checked."
 
 // hiveSave turns the hive on, on a computer of user: an owner who is signed in
-// with a browser.
-func hiveSave(tx core.App, user *core.Record, device, model, reviewer string, now time.Time) *omniFailure {
+// with a browser, or who confirmed it with their fingerprint (hive_settings.go).
+func hiveSave(tx core.App, user *core.Record, set hiveSettings, now time.Time) *omniFailure {
+	device, model, reviewer := set.Device, set.Model, set.Reviewer
 	switch {
+	case !slices.Contains(hiveLooks, set.LookMinutes):
+		return boardInvalid("look_minutes", hiveLooksText)
 	case !teamModel.MatchString(model):
 		return boardInvalid("model", "provider/model")
 	case !teamModel.MatchString(reviewer) || teamSameModel(reviewer, model):
@@ -234,10 +240,10 @@ func hiveSave(tx core.App, user *core.Record, device, model, reviewer string, no
 			return omniFail("upstream_unavailable")
 		}
 	}
-	if _, err := tx.DB().NewQuery(`INSERT INTO teams (name, kind, job, owner, device, model, reviewer, enabled, created, updated)
- VALUES ('hive', 'hive', {:job}, {:owner}, {:device}, {:model}, {:reviewer}, 1, {:now}, {:now})
- ON CONFLICT (name) DO UPDATE SET owner = excluded.owner, device = excluded.device, model = excluded.model, reviewer = excluded.reviewer, enabled = 1, updated = excluded.updated`).
-		Bind(dbx.Params{"job": hiveJob, "owner": user.Id, "device": device, "model": model, "reviewer": reviewer, "now": omniDate(now)}).Execute(); err != nil {
+	if _, err := tx.DB().NewQuery(`INSERT INTO teams (name, kind, job, owner, device, model, reviewer, look_minutes, enabled, created, updated)
+ VALUES ('hive', 'hive', {:job}, {:owner}, {:device}, {:model}, {:reviewer}, {:look}, 1, {:now}, {:now})
+ ON CONFLICT (name) DO UPDATE SET owner = excluded.owner, device = excluded.device, model = excluded.model, reviewer = excluded.reviewer, look_minutes = excluded.look_minutes, enabled = 1, updated = excluded.updated`).
+		Bind(dbx.Params{"job": hiveJob, "owner": user.Id, "device": device, "model": model, "reviewer": reviewer, "look": set.LookMinutes, "now": omniDate(now)}).Execute(); err != nil {
 		return omniFail("upstream_unavailable")
 	}
 	if err := hiveWorksEach(tx, func(work *core.Record) error { // it goes on where a stop left it

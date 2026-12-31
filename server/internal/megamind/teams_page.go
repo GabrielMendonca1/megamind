@@ -123,7 +123,11 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 		case "save":
 			f = teamsPageSave(tx, user, form, now)
 		case "hive":
-			f = hiveSave(tx, user, form.Get("device"), form.Get("model"), form.Get("reviewer"), now)
+			look, err := hiveFormLook(tx, form)
+			if err != nil {
+				return err
+			}
+			f = hiveSave(tx, user, hiveSettings{Device: form.Get("device"), Model: form.Get("model"), Reviewer: form.Get("reviewer"), LookMinutes: look}, now)
 		case "hive_stop":
 			if !boardWriter(tx, user.Id) {
 				return omniFail("forbidden")
@@ -230,6 +234,8 @@ type pageHive struct {
 	There, On               bool // there: it was turned on once
 	Computer, State         string
 	Device, Model, Reviewer string
+	LookMinutes             int
+	Looks                   []int
 	Computers               []teamComputer // of this owner, that can run it now
 	Rules                   []landRule
 }
@@ -342,12 +348,15 @@ func newPageHive(app core.App, user *core.Record, computers []teamComputer, form
 	if err != nil {
 		return v, err
 	}
-	v.Model, v.Reviewer = "anthropic/claude-opus-5-6", "openai-codex/gpt-6.3-astra"
+	v.Model, v.Reviewer, v.LookMinutes, v.Looks = hiveModel, hiveReviewer, hiveLookMinutes, hiveLooks
 	if t != nil {
-		v.There, v.On, v.Device, v.Model, v.Reviewer = true, t.Enabled, t.Device, t.Model, t.Reviewer
+		v.There, v.On, v.Device, v.Model, v.Reviewer, v.LookMinutes = true, t.Enabled, t.Device, t.Model, t.Reviewer, t.LookMinutes
 	}
 	if form.Get("action") == "hive" {
 		v.Device, v.Model, v.Reviewer = form.Get("device"), form.Get("model"), form.Get("reviewer")
+		if v.LookMinutes, err = hiveFormLook(app, form); err != nil {
+			return v, err
+		}
 	}
 	for _, c := range computers {
 		if hiveDesktop(app, user.Id, c.ID, now) != nil {
@@ -362,6 +371,20 @@ func newPageHive(app core.App, user *core.Record, computers []teamComputer, form
 		}
 	}
 	return v, err
+}
+
+// hiveFormLook is what the form says. One without it, opened before there was a
+// choice, changes nothing.
+func hiveFormLook(app core.App, form url.Values) (int, error) {
+	if form.Has("look_minutes") {
+		n, _ := strconv.Atoi(form.Get("look_minutes")) // 0 is no choice: hiveSave says so
+		return n, nil
+	}
+	t, err := hiveFind(app)
+	if err != nil || t == nil {
+		return hiveLookMinutes, err
+	}
+	return t.LookMinutes, nil
 }
 
 func (ed *teamEditor) retry(form url.Values) {

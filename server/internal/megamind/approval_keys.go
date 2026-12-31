@@ -76,6 +76,24 @@ func approvalMessage(company, device, id, digest string) []byte {
 	return []byte("megamind approval v1\n" + company + "\n" + device + "\n" + id + "\n" + digest)
 }
 
+// approvalSigned: the key of this computer signed message, so its person was asked.
+func approvalSigned(s omniScope, message []byte, signature string) *omniFailure {
+	raw, err := approvalKeyOf(s.app, s.device.Id, s.user.Id)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	key, ok := approvalKey(raw)
+	if !ok {
+		return &omniFailure{Code: "forbidden", Message: "This computer may not approve yet.", Hint: "Run mm approve setup."}
+	}
+	sig, err := base64.StdEncoding.DecodeString(signature)
+	sum := sha256.Sum256(message)
+	if err != nil || !ecdsa.VerifyASN1(key, sum[:], sig) {
+		return &omniFailure{Code: "forbidden", Message: "The confirmation does not match this request.", Hint: "Run mm approve setup if this computer was set up again."}
+	}
+	return nil
+}
+
 // personApprove takes the person's decision from their terminal. A no needs no
 // proof: it only ever stops something.
 func personApprove(e *core.RequestEvent, s omniScope) error {
@@ -90,18 +108,9 @@ func personApprove(e *core.RequestEvent, s omniScope) error {
 	}
 	err := s.app.RunInTransaction(func(tx core.App) error {
 		if in.Approve {
-			raw, err := approvalKeyOf(tx, s.device.Id, s.user.Id)
-			if err != nil {
-				return err
-			}
-			key, ok := approvalKey(raw)
-			if !ok {
-				return &omniFailure{Code: "forbidden", Message: "This computer may not approve yet.", Hint: "Run mm approve setup."}
-			}
-			sig, err := base64.StdEncoding.DecodeString(in.Signature)
-			sum := sha256.Sum256(approvalMessage(Tenant(tx), s.device.Id, id, in.Digest))
-			if err != nil || !ecdsa.VerifyASN1(key, sum[:], sig) {
-				return &omniFailure{Code: "forbidden", Message: "The confirmation does not match this request.", Hint: "Run mm approve setup if this computer was set up again."}
+			signer := omniScope{app: tx, user: s.user, device: s.device}
+			if f := approvalSigned(signer, approvalMessage(Tenant(tx), s.device.Id, id, in.Digest), in.Signature); f != nil {
+				return f
 			}
 		}
 		if f := approvalDecide(tx, s.user, id, in.Digest, in.Approve, time.Now()); f != nil {

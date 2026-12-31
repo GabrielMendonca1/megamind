@@ -184,11 +184,42 @@ func workOverview(app core.App, user, device *core.Record, now time.Time) (map[s
 		return nil, err
 	}
 	out := map[string]any{"device": device.Id, "approval_key": approvalKeyCode(key), "company": Name(app), "people": people, "projects": active, "quiet": quiet, "tasks": list, "approvals": approvals, "links": links, "sources": uses}
-	hive, err := hiveShown(app, user, now)
+	if out["spent"], err = workCosts(app, user.Id, now); err != nil {
+		return nil, err
+	}
+	hive, err := hiveShown(app, user, device, now)
 	if hive != nil {
 		out["hive"] = hive
 	}
 	return out, err
+}
+
+type workModel struct {
+	Model string  `json:"model" db:"model"`
+	Week  float64 `json:"week" db:"week"`
+	Runs  int     `json:"runs" db:"runs"`
+	Today float64 `json:"-" db:"today"`
+	Hive  float64 `json:"-" db:"hive"`
+}
+
+// workCosts is what the runs the viewer may see cost, as mm measured them: those
+// that began in the window, and of them those that live or ended today (UTC).
+func workCosts(app core.App, viewer string, now time.Time) (map[string]any, error) {
+	models := []workModel{}
+	err := app.DB().NewQuery(`SELECT model, sum(cost) AS week, count(*) AS runs, sum(CASE WHEN live OR updated >= {:day} THEN cost ELSE 0 END) AS today, sum(CASE WHEN hive THEN cost ELSE 0 END) AS hive
+FROM (SELECT COALESCE(json_extract(items.data, '$.model'), '') AS model, COALESCE(json_extract(items.data, '$.cost'), 0.0) AS cost, items.updated, items.state IN ('open','in_progress') AS live,
+ json_extract(items.data, '$.team') = 'hive' OR COALESCE(json_extract(items.data, '$.hive'), '') != '' AS hive
+ FROM items WHERE items.kind = 'ask' AND items.client_id LIKE 'open:%' AND json_extract(items.data, '$.run') IS NOT NULL AND items.created >= {:since} AND ` + boardSeesSQL("items.project", "viewer") + `)
+GROUP BY model ORDER BY week DESC, runs DESC, model`).
+		Bind(dbx.Params{"viewer": viewer, "since": omniDate(now.Add(-workWindow)), "day": omniDate(now.UTC().Truncate(24 * time.Hour))}).All(&models)
+	if err != nil {
+		return nil, err
+	}
+	today, week, hive := 0.0, 0.0, 0.0
+	for _, m := range models {
+		today, week, hive = today+m.Today, week+m.Week, hive+m.Hive
+	}
+	return map[string]any{"today": today, "week": week, "models": models, "hive_week": hive}, nil
 }
 
 func workStateWord(task *core.Record) string {

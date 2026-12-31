@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"megamind/node/internal/remote"
@@ -68,6 +69,9 @@ func (e *Engine) noteFeatures(account, slug string, payload map[string]any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	status := e.statusLocked(account, slug)
+	if slices.Contains(features, HiveStateFeature) && !slices.Contains(status.features, HiveStateFeature) {
+		wake(e.hive.tell)
+	}
 	status.features, status.greeted = features, true
 }
 
