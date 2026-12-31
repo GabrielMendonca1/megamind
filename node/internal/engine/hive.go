@@ -28,7 +28,7 @@ import (
 
 // A test build looks more often (-ldflags -X).
 var (
-	hiveLook     = "5m"
+	hiveLook     = "15m"
 	hiveEvery, _ = time.ParseDuration(hiveLook)
 )
 

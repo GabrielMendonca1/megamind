@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -36,6 +39,28 @@ func TestLinuxRestrictions(t *testing.T) {
 	if got := f.ok(t, f.self, "probe", "http"); got != "inside" {
 		t.Error(got)
 	}
+}
+
+// A server keeps its projects in /opt, and their secrets.
+func TestOptHasOnlyTools(t *testing.T) {
+	f, tools := setup(t), optTools(os.Getenv("PATH"))
+	secret := ""
+	_ = filepath.WalkDir("/opt", func(path string, d os.DirEntry, err error) error {
+		if secret != "" || err != nil || slices.ContainsFunc(tools, func(tool string) bool { return path == tool || strings.HasPrefix(path, tool+"/") }) {
+			return filepath.SkipDir
+		}
+		if file, err := os.Open(path); err == nil {
+			_ = file.Close()
+			if d.Type().IsRegular() {
+				secret = path
+			}
+		}
+		return nil
+	})
+	if secret == "" {
+		t.Skip("nothing in /opt")
+	}
+	f.blocked(t, "cat", secret)
 }
 
 // Run the syscall checks after exec, not on any of the parent's threads.

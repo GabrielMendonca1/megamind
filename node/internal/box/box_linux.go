@@ -176,10 +176,15 @@ func landlock(p Policy, tcp bool) error {
 			continue
 		}
 		switch ent.Name() {
-		case "usr", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "opt", "nix":
+		case "usr", "bin", "sbin", "lib", "lib32", "lib64", "libx32", "nix":
 			if err := allow("/"+ent.Name(), execute|read|list); err != nil {
 				return err
 			}
+		}
+	}
+	for _, path := range optTools(os.Getenv("PATH")) {
+		if err := allow(path, execute|read|list); err != nil {
+			return err
 		}
 	}
 	// A symlink into /run is common on systems using systemd-resolved.
@@ -227,6 +232,22 @@ func landlock(p Policy, tcp bool) error {
 		return fmt.Errorf("enforce Landlock: %w", e)
 	}
 	return nil
+}
+
+// optTools are the tools in /opt that PATH names, /opt/go for /opt/go/bin. The
+// rest of /opt is no tool: servers keep projects there, with their secrets.
+func optTools(path string) (tools []string) {
+	for _, dir := range filepath.SplitList(path) {
+		dir, err := filepath.EvalSymlinks(dir)
+		if err != nil || !strings.HasPrefix(dir, "/opt/") {
+			continue
+		}
+		if tool := filepath.Dir(dir); filepath.Base(dir) == "bin" && tool != "/opt" {
+			dir = tool
+		}
+		tools = append(tools, dir)
+	}
+	return tools
 }
 
 // Classic BPF over seccomp_data: nr at 0, arch at 4, low argument words
