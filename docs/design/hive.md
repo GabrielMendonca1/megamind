@@ -113,7 +113,8 @@ What a session of the hive read in a chat or an email stays on its computer. mm 
 it showed, and refuses every call to the server, and every report, that has a phone number, an email
 address, the name of a chat or of a sender, or six words in a row from it. Case, accents and
 punctuation do not count; names count as whole words, a name of less than three letters or that is
-the id of a project does not. The refusal says what kind of thing it is and never repeats it.
+the id of a project does not. An argument that only names a thing (an id, a key, a state, a model) is not
+compared. The refusal says what kind of thing it is and never repeats it.
 If the last report still has it, or mm started again since and cannot compare any more, the server gets
 `[withheld by mm: the session read messages that stay on its computer]` instead of its words.
 **A paraphrase goes through.** No rule finds one: the session is told to describe the problem in its

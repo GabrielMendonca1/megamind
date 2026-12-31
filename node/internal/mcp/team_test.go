@@ -299,6 +299,7 @@ func TestHiveCalls(t *testing.T) {
 			`start_workers {"task":"t","workers":[{"access":"read","brief":"look","model":"Marlene/b","title":"find it"}]}`}},
 		{"end_workers", object{"task": "t", "status": "done", "decisions": []any{"for Marlene"}}, nil},
 		{"hive_land", object{"work": "t", "why": "Marlene waits"}, nil},
+		{"hive_settle", object{"signal": "github:Marlene/shop:issue:1", "state": "dropped", "text": "nothing to do"}, []string{`hive_settle {"signal":"github:Marlene/shop:issue:1","state":"dropped","text":"nothing to do"}`}},
 		{"send_message", object{"body": "Marlene waits"}, nil},
 		{"reply_request", object{"id": "run", "status": "done", "result": "Marlene is happy"}, nil},
 		{"read_channels", object{"channel": "whatsapp", "chat": "chat_1", "query": "Marlene"}, []string{"read chat_1"}},
