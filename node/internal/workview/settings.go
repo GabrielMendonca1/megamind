@@ -26,7 +26,6 @@ type Mine struct {
 		All, Here int
 		Failed    []string // which, and why
 	}
-	Signer  string // the code of the key it would approve with
 	Version string
 }
 
@@ -51,8 +50,11 @@ func NewSettings(c *Company, door SettingsDoor) *Settings {
 	return &Settings{asker: asker{Frame: Frame{Every: 15 * time.Second}}, Company: c, SettingsDoor: door}
 }
 
-// AtTurnOn is the page Settings, where it asks what the hive needs to be turned on.
-func AtTurnOn() Open { return Open{"Settings", place{kind: "set", id: "on"}} }
+// at is the line of another page where a person gives what the hive needs.
+func (n need) at() Open {
+	id := map[string]string{"A computer": "on", "The projects": "projects", "Your fingerprint": "finger", "Turn it on": "on", "GitHub": "github", "Claude": "claude", "ChatGPT": "chatgpt"}[n.name]
+	return Open{n.tab, place{kind: pick(n.tab == "Accounts", "account", "set"), id: id}}
+}
 
 func (s *Settings) Load() Work {
 	return both(s.Company, func(ctx context.Context) (func(), error) {
@@ -61,13 +63,13 @@ func (s *Settings) Load() Work {
 			return nil, err
 		}
 		return func() {
-			s.mine, s.Signer = &mine, mine.Signer
+			s.mine = &mine
 			s.begin()
 		}, nil
 	})
 }
 
-// visit is for the page of the hive, which sends an owner here to turn it on.
+// visit is for the page of the hive, which sends an owner here.
 func (s *Settings) visit(to place) {
 	s.window, s.turn = window{on: to, follow: true}, to.id == "on"
 	s.begin()
@@ -75,7 +77,10 @@ func (s *Settings) visit(to place) {
 
 func (s *Settings) begin() {
 	if s.turn && s.All != nil && s.mine != nil {
-		s.turn = false
+		if s.turn = false; s.All.Hive != nil && s.All.Hive.On {
+			s.on.id = "computer"
+			return
+		}
 		s.change("on")
 	}
 }

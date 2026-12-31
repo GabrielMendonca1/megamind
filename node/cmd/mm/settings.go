@@ -22,7 +22,7 @@ func settingsPage(layout paths.Layout, account string, shared *workview.Company,
 	}
 	door := workview.SettingsDoor{
 		Look: func(ctx context.Context) (mine workview.Mine, err error) {
-			mine.Version, mine.Signer = engine.Version, keyCode((&approver{layout: layout}).key())
+			mine.Version = engine.Version
 			if company.Slug == "" {
 				return mine, nil
 			}

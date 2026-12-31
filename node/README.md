@@ -17,7 +17,7 @@ Agent logins belong to the local Agent profile, not a Megamind company. `mm usag
 
 ### Check quota before delegating
 
-`mm quota` lists local Agent accounts. It queries only the Claude and Codex OAuth usage endpoints, not model inference or billing APIs. It does not refresh credentials or use another CLI’s login. `--json` prints `accounts` with provider, name (empty for unnamed), active, kind, state, optional reason and usage windows (`used` in percent, `resets` in Unix milliseconds).
+`mm quota` lists local Agent accounts; in a terminal, without arguments, it opens the page Quota, where another login can be chosen. It queries only the Claude and Codex OAuth usage endpoints, not model inference or billing APIs. It does not refresh credentials or use another CLI’s login. `--json` prints `accounts` with provider, name (empty for unnamed), active, kind, state, optional reason and usage windows (`used` in percent, `resets` in Unix milliseconds).
 
 `mm quota --check PROVIDER` checks only the profile default. Exit 0 means the reported windows have capacity. Exit 2 means limited or unknown: do not assume a paid fallback. Exit 1 means the check failed. Missing data stays unknown; Codex can explicitly allow a weekly-only plan. API keys are listed as unknown, not as zero use. This is a snapshot, not a reservation, model-specific guarantee or authorization to spend. It does not follow per-session overrides or change how workers launch.
 
@@ -69,7 +69,7 @@ mm                   # the screen, at Home
 mm work              # the same screen, at who works on what; n shows the network of who wrote to whom
 mm hive              # the same screen, at the hive: its setup, what it does, what it asks you
 mm approve           # what waits for your yes; mm approve setup once, for the fingerprint
-mm channels          # WhatsApp and Gmail: what is connected, and what each project may read
+mm channels          # the same screen, at Accounts: AI logins, GitHub, WhatsApp, Gmail, and what each project may read
 mm integrations      # personal agents, Claude Code, Codex, Gemini, Antigravity, Muse, Pi: state
 mm integrations connect codex     # or disconnect; --json for the Desktop (docs/integrations-cli.md)
 mm setup             # MCP entry and delivery hooks of Claude Code, Codex, Gemini, Antigravity
@@ -156,7 +156,7 @@ Read only, on this computer. Nothing can be read until you allow a chat or a lab
 project, and nothing that arrives starts, changes or approves anything.
 
 ```sh
-mm channels                                        # a menu: choose the chat, then the project. Or by hand:
+mm channels                                        # the page Accounts: choose the chat, then the project. Or by hand:
 mm channels connect whatsapp                       # needs the program wacli; shows a QR code
 mm channels connect gmail --client FILE            # FILE: OAuth client of type Desktop app, with the Gmail API on
 mm channels allow whatsapp "Customers" --project site

@@ -286,7 +286,7 @@ func (v *View) give(name string) Action {
 		if s.name == name && s.there && away {
 			v.Said = "Do this on " + clean(h.Computer) + ": open mm there, page " + s.tab + "."
 		} else if s.name == name {
-			return Open{Tab: s.tab}
+			return s.at()
 		}
 	}
 	return Redraw

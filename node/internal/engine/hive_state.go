@@ -15,7 +15,7 @@ import (
 // What this computer has for the hive, for the pages of its owner: which accounts
 // are connected and what is left of them (docs/design/mm-app.md).
 
-var hiveTellEvery = time.Minute // at most
+const hiveTellEvery = time.Minute // at most
 
 // HiveChanged says that an account or a chat changed on this computer.
 func (e *Engine) HiveChanged() { wake(e.hive.tell) }

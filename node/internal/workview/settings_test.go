@@ -47,7 +47,7 @@ func (o *opened) step(keys ...string) (screen string) {
 	return screen
 }
 
-func shows(t *testing.T, screen string, want ...string) {
+func hasAll(t *testing.T, screen string, want ...string) {
 	t.Helper()
 	for _, w := range want {
 		if !strings.Contains(screen, w) {
@@ -57,7 +57,7 @@ func shows(t *testing.T, screen string, want ...string) {
 }
 
 func hiveCompany(h *Hive, key string) *Company {
-	c := &Company{V2: true}
+	c := &Company{V2: true, Key: func() string { return "K" }}
 	c.Get = func(_ context.Context, _ string, into any) error {
 		x := *h
 		*into.(*Overview) = Overview{Company: "Omni", ApprovalKey: key, Hive: &x, Spent: &Spent{Today: 1.2, Week: 9.8, HiveWeek: 3}}
@@ -71,7 +71,7 @@ func settingsOf(t *testing.T, h *Hive, key string) (*opened, *[]HiveSet, *[]map[
 	c := hiveCompany(h, key)
 	c.Tell = func(_ context.Context, body map[string]any) error { *told = append(*told, body); return nil }
 	return openPage(t, c, NewSettings(c, SettingsDoor{
-		Look: func(context.Context) (Mine, error) { return Mine{Signer: "K", Version: "1.0"}, nil },
+		Look: func(context.Context) (Mine, error) { return Mine{Version: "1.0"}, nil },
 		Finger: func(context.Context, io.Reader, io.Writer) error {
 			return nil
 		},
@@ -86,13 +86,13 @@ func TestTurnOnTheHive(t *testing.T) {
 	h := &Hive{LookMinutes: 15, Computers: []HiveComputer{mac, vm}}
 	o, set, _ := settingsOf(t, h, "K")
 	screen := o.step("enter")
-	shows(t, screen, "On which computer", "Mac  (this computer)")
-	shows(t, o.step("j", "enter"), "Which model does the work?")
+	hasAll(t, screen, "On which computer", "Mac  (this computer)")
+	hasAll(t, o.step("j", "enter"), "Which model does the work?")
 	screen = o.step("j", "enter") // the model that is offered to check: then it cannot check itself
-	if shows(t, screen, "Which model checks the work?"); strings.Contains(screen, "gpt-6.3-astra") {
+	if hasAll(t, screen, "Which model checks the work?"); strings.Contains(screen, "gpt-6.3-astra") {
 		t.Error(screen)
 	}
-	shows(t, o.step("enter"), "Turn on the hive of Omni?", "On omni-vm, with gpt-6.3-astra", "no limit in", "ChatGPT is not connected on omni-vm")
+	hasAll(t, o.step("enter"), "Turn on the hive of Omni?", "On omni-vm, with gpt-6.3-astra", "no limit in", "ChatGPT is not connected on omni-vm")
 	if o.step("enter"); len(*set) != 0 {
 		t.Fatal("no is not no")
 	}
@@ -102,10 +102,25 @@ func TestTurnOnTheHive(t *testing.T) {
 	}
 }
 
+// The setup of the page Hive leads to the right line, and to the questions when nothing is on yet.
+func TestSetupOpensTheRightPlace(t *testing.T) {
+	h := &Hive{LookMinutes: 15, Model: "anthropic/a", Reviewer: "openai-codex/b", Computers: []HiveComputer{mac, vm}}
+	c := hiveCompany(h, "K")
+	settings := NewSettings(c, SettingsDoor{Look: func(context.Context) (Mine, error) { return Mine{}, nil }})
+	o := &opened{t: t, App: NewApp([]string{"omni"}, 0, func(int) (*Company, []Tab) { return c, []Tab{{"Hive", NewHive(c)}, {"Settings", settings}} })}
+	o.settle()
+	screen := ""
+	for !strings.Contains(screen, "❯ Turn it on") {
+		screen = o.step("down")
+	}
+	hasAll(t, o.step("enter"), "On which computer does the hive work?")
+	hasAll(t, o.step("esc", "esc"), "❯ Turn it on")
+}
+
 func TestChangeTheHive(t *testing.T) {
 	h := &Hive{On: true, There: true, Computer: "omni-vm", Model: "anthropic/a", Reviewer: "openai-codex/b", LookMinutes: 30, Computers: []HiveComputer{mac, vm}}
 	o, set, told := settingsOf(t, h, "K")
-	shows(t, o.step("j", "enter", "enter"), "Change the hive of Omni?", "On Mac", "It stops on omni-vm")
+	hasAll(t, o.step("j", "enter", "enter"), "Change the hive of Omni?", "On Mac", "It stops on omni-vm")
 	o.step("esc")
 	o.step("G", "g", "j", "j", "j", "enter", "enter", "j", "enter") // the reviewer, on the computer where it is
 	if len(*set) != 1 || (*set)[0].Device != "vm" || (*set)[0].Model != "anthropic/a" || (*set)[0].LookMinutes != 30 {
@@ -114,7 +129,7 @@ func TestChangeTheHive(t *testing.T) {
 	// Two computers with one name: the person says which.
 	h.Computers = []HiveComputer{vm, {ID: "vm2", Label: "omni-vm"}}
 	o.again()
-	shows(t, o.step("enter"), "On which computer")
+	hasAll(t, o.step("enter"), "On which computer")
 	o.step("esc")
 	// How often it looks costs nothing, and needs no finger.
 	o.step("j", "enter", "g", "j", "j", "enter")
@@ -129,8 +144,8 @@ func (o *opened) again() { _, f := o.open(); f.again = true; o.settle() }
 func TestSettingsWithoutAKey(t *testing.T) {
 	h := &Hive{On: true, Computer: "omni-vm", Model: "anthropic/a", Reviewer: "openai-codex/b", LookMinutes: 15, Computers: []HiveComputer{vm}}
 	o, set, told := settingsOf(t, h, "another key")
-	shows(t, o.settle(), "approve setup", "Teams page", "not set up")
-	shows(t, o.step("j", "j", "enter"), "with your fingerprint", "browser")
+	hasAll(t, o.settle(), "approve setup", "Teams page", "not set up")
+	hasAll(t, o.step("j", "j", "enter"), "with your fingerprint", "browser")
 	if o.step("enter"); o.outside != 1 || len(*set) != 0 {
 		t.Fatal(o.outside, *set)
 	}
@@ -167,20 +182,20 @@ func TestQuota(t *testing.T) {
 	h := &Hive{On: true, Computer: "omni-vm", LookMinutes: 15, State: &HiveState{Accounts: []HiveAccount{{Name: "claude", Connected: true, Week: &Use{Used: 71}}, {Name: "chatgpt"}, {Name: "github", Connected: true}}}}
 	o, done := quotaOf(t, &logins, h)
 	screen := o.settle()
-	shows(t, screen, "resets in 1 h", " 25%", "100%", "login without a name   in use", "every use is paid", "On omni-vm", " 71%", "ChatGPT   not connected", "$1.20 today", "$9.80 in 7 days", "the hive $3.00")
+	hasAll(t, screen, "resets in 1 h", " 25%", "100%", "login without a name   in use", "every use is paid", "On omni-vm", " 71%", "ChatGPT   not connected", "$1.20 today", "$9.80 in 7 days", "the hive $3.00")
 	if strings.Contains(screen, "GitHub") {
 		t.Error("GitHub has no quota")
 	}
 	// The login in use has no name: another one would be the end of it, so it gets one first.
-	shows(t, o.step("enter"), "Name the Claude login that is in use now")
-	shows(t, o.step("paste:taken", "enter"), "Another login has this name.")
+	hasAll(t, o.step("enter"), "Name the Claude login that is in use now")
+	hasAll(t, o.step("paste:taken", "enter"), "Another login has this name.")
 	o.step("backspace", "backspace", "backspace", "backspace", "backspace", "o", "l", "d", "enter")
 	if want := (agentlogin.Change{Action: "save", Provider: "anthropic", Name: "old"}); len(*done) != 2 || (*done)[0] != want || (*done)[1] != (agentlogin.Change{Action: "use", Provider: "anthropic", Name: "home"}) {
 		t.Fatalf("%+v", *done)
 	}
 	// An API key costs money: the first answer is no.
 	*done = nil
-	shows(t, o.step("G", "up", "enter"), "Use one for Google?", "every use is paid")
+	hasAll(t, o.step("G", "up", "enter"), "Use one for Google?", "every use is paid")
 	if o.step("enter"); len(*done) != 0 {
 		t.Fatal("one key was enough")
 	}
@@ -205,7 +220,7 @@ func TestQuestionFinds(t *testing.T) {
 	if s := o.step("q", "u", "i", "c", "k", "space", "1"); strings.Contains(s, "Family") || !strings.Contains(s, "❯ Quick 1") {
 		t.Fatal(s)
 	}
-	shows(t, o.step("j"), "Nothing here has")
+	hasAll(t, o.step("j"), "Nothing here has")
 	if s := o.step("esc"); !strings.Contains(s, "Family") || strings.Contains(s, "\x1b]0") {
 		t.Fatalf("%q", s)
 	}
