@@ -1,59 +1,69 @@
-// Package workview is what mm work shows: who works on what in a company, one
-// task with its workers, one worker's report. It draws what the server
-// recorded and changes nothing.
+// Package workview is what mm shows on the whole screen: its pages, and how they are drawn. page_api.go says what a page is.
 package workview
 
 import (
-	"errors"
+	"context"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
+// place is something to open, and what a row stands for. id is for the pages that need nothing else.
 type place struct {
-	kind                           string // "", "network", "hive", "task", "worker", "approval" or "help"
+	kind                           string // of the work: "", "network", "hive", "task", "worker" or "approval"
+	id                             string
 	task, worker, approval, signal string
 }
 
-// spot is a place and the row chosen in it. A refresh may move that row.
 type spot struct {
 	place
-	pick int
-	on   place
-	node node // chosen in the network
+	node  node // chosen in the network
+	guest bool // another page opened it: esc goes back there
 }
 
-// View is what the person looks at. Its owner loads Company and Task() and
-// sets All, One, Err and Look; Key changes it and Draw shows it.
-type View struct {
-	Companies    []string
-	Company      int
-	All          *Overview
-	One          *Task
-	AllAt, OneAt time.Time // when they came
-	Err          error     // why there is nothing newer: a Trouble
-	Look         Look
-	Signer       string // the code of the key this computer would approve with
-	Said         string // what came of the last yes or no
-	Deciding     bool   // it is on its way
+// Company is what the pages of one company know together, and how they ask its server.
+type Company struct {
+	All    *Overview
+	AllAt  time.Time // when it came
+	Signer string    // the code of the key this computer would approve with
 
-	Signal, Draft          string // a correction, pinned to the signal the person chose
-	editing                bool
-	stopping               bool
-	at                     spot
-	back                   []spot
-	rows                   []place
-	offset, height, chosen int    // the first line in the window, how many it has, the one of the chosen row
-	follow, pull           bool   // the window goes to the row the person chose, or the row comes along with the window
-	filter                 string // of the overview
-	typing, moves          bool
-	sure, printed          bool // d was pressed once; no keys to press
-	beat                   int
-	net                    drawn
+	Get    func(ctx context.Context, task string, into any) error // the overview, or a task
+	Decide func(ctx context.Context, all Overview, a Approval, yes bool) (said string, err error)
+	Tell   func(ctx context.Context, body map[string]any) error // POST /person/hive
+}
+
+// Load is the Work of every page that shows the overview.
+func (c *Company) Load() Work {
+	return func(ctx context.Context) (func(), error) {
+		all := new(Overview) // a new one: what an answer leaves out is not what was there before
+		if err := c.Get(ctx, "", all); err != nil {
+			return nil, err
+		}
+		return func() { c.All, c.AllAt = all, time.Now() }, nil
+	}
+}
+
+// View is the work of a company and its hive: the pages Work and Hive are two of them.
+type View struct {
+	Frame
+	*Company
+	One   *Task
+	OneAt time.Time
+
+	Signal, Draft string // a correction, pinned to the signal the person chose
+	editing       bool
+	stopping      bool
+	at            spot
+	back          []struct {
+		spot
+		window
+	}
+	filter        string // of the overview
+	typing        bool
+	sure, printed bool // d was pressed once; no keys to press
+	net           drawn
 }
 
 // Trouble says what happened, and the one thing to do.
@@ -61,88 +71,96 @@ type Trouble struct{ What, Do string }
 
 func (t Trouble) Error() string { return t.What + " " + t.Do }
 
-// Beat moves what is alive one step on, for the next Draw, and says if there is
-// anything: what is not up to date does not move.
-func (v *View) Beat() bool { v.beat++; return v.moves && v.Err == nil }
-
-// Task is the task to load, or "" for the overview.
-func (v *View) Task() string { return v.at.task }
-
-// Open starts at a task, or at the overview.
-func (v *View) Open(task string) { v.at.place = place{kind: pick(task == "", "", "task"), task: task} }
-
-// Ask starts at what waits for the person: at the request itself when it is the
-// only one, else at the overview, which has them first.
-func (v *View) Ask(all Overview) {
-	v.All, v.AllAt = &all, time.Now()
-	if len(all.Approvals) == 1 {
-		v.open(place{kind: "approval", approval: all.Approvals[0].ID})
-	}
+// NewWork is the page Work.
+func NewWork(c *Company) *View {
+	return &View{Company: c, Frame: Frame{Help: "/                        find tasks and projects\nn                        the network: who works with whom, and back\na   d                    approve, decline (where it asks)\n"}}
 }
 
-// Action is what to do after a key. Load is for another place: load it, then draw.
-type Action int
-
-const Redraw, Load, Quit, Approve, Decline, Correct, Stop Action = 0, 1, 2, 3, 4, 5, 6
-
-// find takes a key for what the person looks for, and says if it was one.
-func (v *View) find(key string) bool {
-	switch text := []rune(v.filter); {
-	case key == "enter", key == "esc":
-		v.typing, v.filter = false, pick(key == "esc", "", v.filter)
-		return true
-	case key == "backspace":
-		v.typing, v.filter = len(text) > 0, string(text[:max(0, len(text)-1)])
-	case key == "space", utf8.RuneCountInString(key) == 1 && unicode.IsPrint([]rune(key)[0]):
-		v.filter += pick(key == "space", " ", key)
-	default:
-		return false
+// Load asks for the overview, or for the task on the screen.
+func (v *View) Load() Work {
+	task := v.at.task
+	if task == "" {
+		return v.Company.Load()
 	}
-	v.at, v.offset = spot{}, 0
-	return true
-}
-
-// Key takes one key: a letter, or up, down, left, right, enter, esc, space, tab,
-// backspace, home, end, pageup, pagedown, wheelup, wheeldown and quit. "light" and
-// "dark" say what the terminal is.
-func (v *View) Key(key string) Action {
-	if text, pasted := strings.CutPrefix(key, "paste:"); pasted {
-		text = strings.Join(strings.Fields(clean(text)), " ")
-		if v.editing {
-			v.Draft += text
-		} else if v.typing {
-			v.filter += text
-			v.at, v.offset = spot{}, 0
+	return func(ctx context.Context) (func(), error) {
+		one := new(Task)
+		if err := v.Get(ctx, task, one); err != nil {
+			return nil, err
 		}
-		return Redraw
+		return func() {
+			if v.at.task == task {
+				v.One, v.OneAt = one, time.Now()
+			}
+		}, nil
 	}
+}
+
+func (v *View) frame() *Frame {
+	v.At = pick(v.at.task == "", v.AllAt, v.OneAt)
+	return &v.Frame
+}
+
+func (v *View) Typing() bool { return v.typing || v.editing || v.stopping }
+
+// Key does what a key is for: see verbs.
+func (v *View) Key(key string) Action {
+	switch act := v.key(key); act {
+	case approve, decline: // exactly what is on the screen now
+		all, a, yes := *v.All, *v.Asked(), act == approve
+		return Aside{"Asking…", func(ctx context.Context) (func(), error) {
+			said, err := v.Decide(ctx, all, a, yes)
+			return func() {
+				if on := v.Asked(); err == nil {
+					v.drop(a.ID)
+				} else if said = err.Error(); on == nil {
+					return // the person went on: the list says what came of it
+				} else if on.ID != a.ID {
+					return
+				}
+				v.Said = said
+			}, nil
+		}}
+	case correct, stop:
+		body, said := map[string]any{"stop": true}, "Hive stopped."
+		if act == correct {
+			body, said = map[string]any{"signal": v.Signal, "say": strings.TrimSpace(v.Draft)}, "Correction sent."
+		}
+		return Aside{"Sending…", func(ctx context.Context) (func(), error) {
+			err := v.Tell(ctx, body)
+			return func() { v.Said = pick(err == nil, said, "") }, err
+		}}
+	default:
+		return act
+	}
+}
+
+const approve, decline, correct, stop verb = 10, 11, 12, 13
+
+func (v *View) key(key string) Action {
 	if v.at.kind == "hive" {
-		if act, used := v.hiveKeys(key); used {
+		if act := v.hiveKeys(key); act != nil {
 			return act
 		}
 	}
-	if v.typing && v.find(key) {
-		return Redraw
+	if v.typing {
+		if key == "enter" || key == "esc" {
+			v.typing, v.filter = false, pick(key == "esc", "", v.filter)
+			return Redraw
+		} else if text, ok := typed(v.filter, key); ok {
+			v.typing, v.filter = v.filter != "" || key != "backspace", text
+			v.window = window{}
+			return Redraw
+		}
 	}
 	sure := v.sure
 	v.sure = false
-	if ask := v.Asked(); ask != nil && !v.Deciding && (key == "a" || key == "d") {
-		v.Said = ""
+	if ask := v.Asked(); ask != nil && !v.Busy && (key == "a" || key == "d") {
 		if key == "a" && v.signs() {
-			return Approve
+			return approve
 		} else if key == "d" && sure {
-			return Decline
+			return decline
 		}
 		v.sure = key == "d"
-		return Redraw
-	}
-	if n, ok := map[string]int{"pageup": 2 - v.height, "pagedown": v.height - 2, "space": v.height - 2, "wheelup": -3, "wheeldown": 3, "home": -1 << 30, "g": -1 << 30, "end": 1 << 30, "G": 1 << 30}[key]; ok {
-		if v.at.kind == "network" && n*n < 1<<40 { // it turns pages
-			n = pick(n > 0, v.height, -v.height)
-		}
-		if v.offset, v.follow, v.pull = max(0, v.offset+n), false, true; n*n > 1<<40 {
-			v.choose(pick(n > 0, len(v.rows)-1, 0))
-		}
 		return Redraw
 	}
 	if v.at.kind == "network" && v.walk(key) {
@@ -152,45 +170,28 @@ func (v *View) Key(key string) Action {
 	case "n":
 		if v.at.kind == "" {
 			v.open(place{kind: "network"})
+			return Redraw
 		}
-	case "light", "dark":
-		v.Look.Light = key == "light"
-	case "q", "quit":
-		return Quit
-	case "up", "k", "down", "j":
-		v.step(pick(key == "up" || key == "k", -1, 1))
 	case "/":
 		v.typing = v.at.kind == "" && v.All != nil
-	case "?":
-		if v.at.kind == "help" {
-			return v.Key("esc")
-		}
-		v.open(place{kind: "help", task: v.at.task})
-	case "tab":
-		if n := len(v.Companies); n > 1 {
-			kind := pick(v.at.kind == "network", "network", "")
-			if v.at.kind == "hive" || len(v.back) > 0 && v.back[0].kind == "hive" {
-				kind = "hive"
-			}
-			*v = View{Companies: v.Companies, Company: (v.Company + 1) % n, Look: v.Look, Signer: v.Signer, at: spot{place: place{kind: kind}}}
-			return Load
-		}
+		return Redraw
 	case "enter", "right", "l":
-		if v.at.pick < len(v.rows) {
-			v.open(v.rows[v.at.pick])
+		if v.pick < len(v.rows) {
+			v.open(v.rows[v.pick])
 			return Load
 		}
 	case "esc", "left", "h", "backspace":
-		if n := len(v.back) - 1; v.at.kind == "" && v.filter != "" {
+		if v.at.kind == "" && v.filter != "" {
 			v.filter = ""
-		} else if n >= 0 {
-			v.at, v.back, v.offset, v.follow = v.back[n], v.back[:n], 0, true
-			return Load
-		} else if key == "esc" {
-			return Quit
+			return Redraw
+		} else if n := len(v.back) - 1; n >= 0 {
+			guest := v.at.guest
+			v.at, v.window, v.back = v.back[n].spot, v.back[n].window, v.back[:n]
+			v.offset, v.follow, v.again = 0, true, guest
+			return pick(guest, Back, Load)
 		}
 	}
-	return Redraw
+	return nil
 }
 
 // Asked is the request on the screen, or nil.
@@ -205,189 +206,85 @@ func (v *View) Asked() *Approval {
 	return nil
 }
 
-// Drop takes out a request that was decided.
-func (v *View) Drop(id string) {
+// drop takes out a request that was decided.
+func (v *View) drop(id string) {
 	v.All.Approvals = slices.DeleteFunc(v.All.Approvals, func(a Approval) bool { return a.ID == id })
 }
 
 func (v *View) signs() bool { return v.Signer != "" && v.Signer == v.All.ApprovalKey }
 
 func (v *View) open(to place) {
-	v.Said = ""
 	v.One = pick(to.task == v.at.task, v.One, nil)
-	v.back = append(v.back, v.at)
-	v.at, v.offset, v.follow, v.typing = spot{place: to}, 0, false, false
+	v.back = append(v.back, struct {
+		spot
+		window
+	}{v.at, v.window})
+	v.at, v.window, v.typing = spot{place: to}, window{follow: true}, false
 }
 
-func (v *View) choose(row int) {
-	if row >= 0 && row < len(v.rows) {
-		v.at.pick, v.at.on = row, v.rows[row]
-	}
+// visit opens a place for another page.
+func (v *View) visit(to place) {
+	v.open(to)
+	v.at.guest, v.again = true, true
 }
 
-// step goes to the next row, and on through the text when there is none.
-func (v *View) step(n int) {
-	last, below := len(v.rows)-1, v.chosen >= v.offset+v.height
-	v.follow = last >= 0 && (n < 0 && v.at.pick > 0 && v.chosen >= v.offset || n > 0 && (below || v.at.pick < last))
-	if !v.follow {
-		v.offset += n
-	} else if n < 0 || !below { // else show it first
-		v.choose(v.at.pick + n)
-	}
-}
-
-func (v *View) page(width int) (*page, []string) {
-	p, trail := &page{width: width, height: v.height, pick: v.at.pick, beat: pick(v.Err == nil, v.beat, 0)}, []string{slices.Concat(v.Companies, []string{"mm work"})[v.Company]}
-	if v.All != nil {
-		trail[0] = v.All.Company
-	}
+func (v *View) Draw(p *page) {
 	switch {
 	case v.at.kind == "" && v.All != nil:
+		p.esc = pick(v.filter != "", "clear", "")
 		v.overview(p)
 	case v.at.kind == "hive" && v.All != nil:
-		trail = append(trail, "Hive")
 		v.hive(p)
 	case v.at.kind == "hive-work" && v.All != nil:
-		trail = append(trail, "Hive work")
+		p.trail = []string{"Hive work"}
 		p.prose(soft, "No direct link. Choose from the hive’s recent work in this project.")
 		p.list(v.hiveWork(v.signal(v.at.signal)))
 	case v.at.kind == "network" && v.All != nil:
-		trail = append(trail, "Network")
+		p.trail = []string{"Network"}
 		v.network(p)
+		p.esc = pick(v.chosenCluster() != nil, "all", "")
 	case v.at.kind == "approval" && v.All != nil:
-		trail = append(trail, v.approval(p))
+		p.trail = []string{v.approval(p)}
 	case v.at.kind == "task" && v.One != nil:
-		trail = append(trail, v.One.Title)
+		p.trail = []string{v.One.Title}
 		v.task(p)
 	case v.at.kind == "worker" && v.One != nil:
-		trail = append(trail, v.One.Title, v.worker(p))
-	case v.at.kind == "help":
-		trail = append(trail, "Keys")
-		extra := "/                        find tasks and projects\nn                        the network: who works with whom, and back\n"
-		if len(v.back) > 0 && v.back[0].kind == "hive" {
-			extra = "c                        correct this signal\ns                        stop the hive and its work\na   d                    review a landing first\n"
-		}
-		p.prose(ink, "↑ ↓  j k                 choose, or read on\nenter → l                open\nesc ← h                  back\nspace  page keys  wheel  a page, or a few lines\n"+
-			"g   G                    the start, the end\na   d                    approve, decline (where it asks)\n"+extra+"tab                      the next company\nq                        leave\n\n"+
-			"● works now   ○ • before   ◆ waits for you\n✓ done   ✗ failed   – stopped\n\nTo mark text with the mouse, hold alt or shift.")
+		p.trail = []string{v.One.Title, v.worker(p)}
 	case v.Err == nil:
 		p.prose(soft, "Asking the server for the work. This takes a moment.")
 	}
-	return p, trail
-}
-
-// trouble stands above everything while there is nothing newer, with the age of what is below.
-func (v *View) trouble(width int) []line {
-	if v.Err == nil {
-		return nil
-	}
-	p, t := &page{width: width}, Trouble{What: v.Err.Error()}
-	errors.As(v.Err, &t)
-	p.hang(ink, t.What, strong(bad, "✗ "), pad(2))
-	p.hang(ink, t.Do, pad(2), pad(2))
-	since, there := pick(v.at.task == "", v.AllAt, v.OneAt), pick(v.at.task == "", v.All != nil, v.One != nil)
-	if d := time.Since(since); there {
-		age := pick(d < 2*time.Hour, plural(int(d.Minutes()), "minute"), plural(int(d.Hours()), "hour"))
-		p.add(strong(ink, "  What you see is "+pick(d < time.Minute, "less than a minute", age)+" old."))
-	}
-	p.add()
-	return p.lines
 }
 
 // ApprovalText is one request, whole. In a pipe width is 0: no line is broken.
 func ApprovalText(a Approval, width int) string {
-	return (&View{Companies: []string{"For you"}, All: &Overview{Company: "For you", Approvals: []Approval{a}}, at: spot{place: place{kind: "approval", approval: a.ID}}, printed: true}).Print(pick(width > 0, width, 1<<20))
+	v := &View{Company: &Company{All: &Overview{Company: "For you", Approvals: []Approval{a}}}, at: spot{place: place{kind: "approval", approval: a.ID}}, printed: true}
+	return v.Print(pick(width > 0, width, 1<<20))
 }
 
 // Print is the whole place, once, for a pipe.
 func (v *View) Print(width int) string {
-	p, trail := v.page(width)
+	p := &page{width: width}
+	v.Draw(p)
 	var b strings.Builder
-	for _, l := range append([]line{{say(ink, clean(strings.Join(trail, " › ")))}, nil}, p.lines...) {
-		l.write(&b, v.Look)
+	for _, l := range append([]line{{say(ink, clean(strings.Join(append([]string{v.All.Company}, p.trail...), " › ")))}, nil}, p.lines...) {
+		l.write(&b, Look{})
 		b.WriteString("\n")
 	}
 	return regexp.MustCompile(` +\n`).ReplaceAllString(b.String(), "\n")
 }
 
-// Draw is a screen of exactly height lines, each as wide as the window.
-func (v *View) Draw(width, height int) string {
-	inner := max(20, width-2)
-	wrong := v.trouble(inner)
-	v.height = max(1, height-4-len(wrong))
-	p, trail := v.page(inner)
-	v.height = max(1, v.height-len(p.foot))
-	choose := func(row int) {
-		if len(p.rows) > 0 && row != v.at.pick {
-			v.at.pick = row
-			p, trail = v.page(inner)
-		}
-	}
-	row := slices.Index(p.rows, v.at.on) // wherever it is now
-	choose(pick(row >= 0, row, min(v.at.pick, len(p.rows)-1)))
-	if v.follow && len(p.rows) > 0 {
-		v.offset = pick(v.at.pick == 0 && p.chosen < v.height, 0, max(p.chosen-v.height+2, min(v.offset, p.chosen-1)))
-	}
-	if from, to := p.show[0], p.show[1]; v.follow && to > 0 {
-		v.offset = pick(p.paged, from, pick(to <= v.height, 0, max(to-v.height, min(v.offset, from))))
-	}
-	if v.offset = max(0, min(v.offset, len(p.lines)-v.height)); p.paged {
-		v.offset -= v.offset % v.height
-	}
-	in := func(at int) bool { return at >= v.offset && at < v.offset+v.height }
-	if first := slices.IndexFunc(p.at, in); v.pull && first >= 0 && !in(p.chosen) {
-		choose(first)
-	}
-	v.rows, v.chosen, v.pull, v.moves = p.rows, p.chosen, false, p.moves
-	v.choose(v.at.pick)
-
-	where, waits, last := line{}, piece{}, len(trail)-1
-	for _, name := range trail[:last] {
-		where = append(where, say(soft, cut(clean(name), max(12, inner/5))+" › "))
-	}
-	if where = append(where, strong(ink, clean(trail[last]))); v.All != nil && len(v.All.Approvals) == 0 {
-		waits = say(soft, "nothing waits for you")
-	} else if v.All != nil && v.at.kind != "approval" && (v.offset > 0 || v.at.kind != "" || v.filter != "") {
-		waits = v.waits() // it stays in sight
-	}
-	if v.at.kind == "hive" {
-		waits = piece{}
-	}
-	size := textWidth(waits.text)
-	screen := append([]line{where.cut(inner-size-2).to(inner-size, waits), nil}, wrong...)
-	screen = append(append(screen, append(p.lines, make([]line, v.height)...)[v.offset:v.offset+v.height]...), p.foot...)
-	screen = screen[:min(len(screen), max(height-2, 0))]
-	pages := ""
-	if n := len(p.lines) / v.height; p.paged {
-		pages = fmt.Sprintf("page %d of %d", v.offset/v.height+1, n)
-	}
-	var b strings.Builder
-	for i, l := range append(screen, nil, v.footer(inner, len(p.lines)-v.offset-v.height, pages)) {
-		b.WriteString(pick(i > 0, "\r\n", ""))
-		append(line{pad(1)}, l.cut(inner).to(inner+1)...).write(&b, v.Look)
-	}
-	return b.String()
-}
-
-// footer has the keys that do something here. In a small window ? tells the others.
-func (v *View) footer(width, below int, pages string) line {
+func (v *View) Footer(width int) line {
 	if v.at.kind == "hive" {
 		return v.hiveFooter(width)
 	}
-	net := v.at.kind == "network"
-	keys, more, rows, find := line{}, say(soft, pick(pages != "", pages, pick(below > 0, fmt.Sprintf("↓ %d more", below), ""))), len(v.rows) > 0, v.typing || v.at.kind == "" && v.filter != ""
-	if find {
-		keys = line{strong(live, "/ "), say(ink, v.filter+pick(v.typing, "▏", " ")), pad(2)}
+	if v.typing || v.at.kind == "" && v.filter != "" {
+		find := line{strong(live, "/ "), say(ink, v.filter+pick(v.typing, "▏", " ")), pad(2)}
+		return append(find, keys(width-find.width(), [2]string{"enter", pick(v.typing, "keep", "open")}, [2]string{pick(v.typing, "esc", ""), "clear"})...)
 	}
-	for _, k := range [][2]string{{pick(width >= 70 && !v.typing, pick(net, "↑↓←→", "↑↓"), ""), pick(rows || net, "choose", "scroll")}, {pick(pages != "" && below > 0 && (width >= 90 || len(v.Companies) < 2), "space", ""), "next page"}, {pick(rows || v.typing, "enter", ""), pick(v.typing, "keep", "open")},
-		{pick(rows && v.at.kind == "" && !find, "/", ""), "find"}, {pick((v.at.kind == "" || net) && v.All != nil && !v.typing, "n", ""), pick(net, "list", "network")}, {pick(width >= 70 && len(v.Companies) > 1 && !v.typing, "tab", ""), "company"},
-		{pick(v.Asked() != nil && v.signs() && !v.Deciding, "a", ""), "approve"}, {pick(v.Asked() != nil && !v.Deciding, "d", ""), "decline"},
-		{pick(v.typing, "", "?"), "keys"}, {"esc", pick(find, "clear", pick(net && v.chosenCluster() != nil, "all", pick(len(v.back) > 0, "back", "leave")))}} {
-		if k[0] != "" {
-			keys = append(keys, say(ink, k[0]), say(soft, " "+k[1]), pad(3))
-		}
-	}
-	return keys.cut(width-textWidth(more.text)).to(width-textWidth(more.text), more)
+	net, rows, asked := v.at.kind == "network", len(v.rows) > 0, v.Asked() != nil && !v.Busy
+	return keys(width, [2]string{pick(net && width >= 60, "↑↓←→", ""), "choose"}, [2]string{pick(net && v.paged && v.below > 0, "space", ""), "next page"}, [2]string{pick(rows, "enter", ""), "open"},
+		[2]string{pick(asked && v.signs(), "a", ""), "approve"}, [2]string{pick(asked, "d", ""), "decline"},
+		[2]string{pick(rows && v.at.kind == "", "/", ""), "find"}, [2]string{pick((v.at.kind == "" || net) && v.All != nil, "n", ""), pick(net, "list", "network")})
 }
 
 func (v *View) overview(p *page) {
@@ -414,7 +311,7 @@ func (v *View) overview(p *page) {
 	}
 	slices.SortStableFunc(tasks, func(a, b entry) int { return pick(b.lead[0].color == live, 1, 0) - pick(a.lead[0].color == live, 1, 0) }) // what goes on now
 	if len(mine) > 0 {
-		p.add(pick(v.filter == "", v.waits(), strong(you, "◆ For you"))) // how many in all is above
+		p.add(pick(v.filter == "", v.All.waits(), strong(you, "◆ For you"))) // how many in all is above
 		p.list(mine)
 	}
 	if v.people(p); len(tasks) > 0 || v.filter == "" {
@@ -434,8 +331,8 @@ func (v *View) finds(texts ...string) bool {
 }
 
 // waits says how much the person has to decide.
-func (v *View) waits() piece {
-	return strong(you, "◆ "+plural(len(v.All.Approvals), "thing")+pick(len(v.All.Approvals) == 1, " waits", " wait")+" for you")
+func (o *Overview) waits() piece {
+	return strong(you, "◆ "+plural(len(o.Approvals), "thing")+pick(len(o.Approvals) == 1, " waits", " wait")+" for you")
 }
 
 // people is the graph, below the same in words: who is on what now.
@@ -577,4 +474,35 @@ type Run struct {
 	Run, Model string
 	Cost       float64 `json:"cost_usd"`
 	Live       bool
+}
+
+// AtTask is the page Work, at a task or at its start.
+func AtTask(task string) Open {
+	return Open{"Work", pick(task == "", place{}, place{kind: "task", task: task})}
+}
+
+func AtNetwork() Open { return Open{"Work", place{kind: "network"}} }
+
+// AtWhatWaits is the request itself when it is the only one, else the list, which has them first.
+func AtWhatWaits(all Overview) Open {
+	if len(all.Approvals) == 1 {
+		return Open{"Work", place{kind: "approval", approval: all.Approvals[0].ID}}
+	}
+	return AtTask("")
+}
+
+// Print loads one place and writes it once, for a pipe.
+func Print(ctx context.Context, c *Company, at Open, width int) (string, error) {
+	v := NewWork(c)
+	if at.Tab == "Hive" {
+		v = NewHive(c)
+	} else if at.To != (place{}) {
+		v.at.place = at.To
+	}
+	apply, err := v.Load()(ctx)
+	if err != nil {
+		return "", err
+	}
+	apply()
+	return v.Print(width), nil
 }

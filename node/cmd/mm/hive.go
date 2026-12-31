@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"megamind/node/internal/api"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/workview"
 )
 
 const hiveUsage = `usage: mm hive [--company SLUG] [--json]
@@ -62,6 +64,9 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if what == "" {
+		return showHive(layout, c, companies, at, asJSON, out)
+	}
 	a, err := newApprover(c, layout, companies[at]) // keep the account even if mm switches while the person types
 	if err != nil {
 		return err
@@ -70,15 +75,6 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 	if what == "projects" {
 		return hiveProjects(ctx, a, mode, out)
 	}
-	post := func(ctx context.Context, i int, body map[string]any) error {
-		return postHive(ctx, c, a.account, companies[i], body)
-	}
-	if what == "" {
-		view, door := newWork(layout, c, companies, at)
-		view.OpenHive()
-		door.hive = post
-		return showWork(view, door, asJSON, out)
-	}
 	body, said := map[string]any{"stop": true}, "Hive stopped."
 	if what == "quiet" {
 		body, said = map[string]any{"quiet": !off}, "The hive won't write to your sessions."
@@ -86,11 +82,35 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 			said = "The hive may write to your sessions again."
 		}
 	}
-	if err := post(ctx, at, body); err != nil {
+	if err := postHive(ctx, c, a.account, a.company, body); err != nil {
 		return err
 	}
 	fmt.Fprintln(out, printable(a.company.Slug)+":", said)
 	return nil
+}
+
+func showHive(layout paths.Layout, c *api.Client, companies []engine.CompanyView, at int, asJSON bool, out io.Writer) error {
+	page, ctx := workview.Open{Tab: "Hive"}, context.Background()
+	if shown, err := runApp(layout, c, companies, at, page, asJSON, out); shown {
+		return err
+	}
+	if asJSON {
+		raw, err := askWork(ctx, layout, c, companies[at].Slug, "")
+		if err != nil {
+			return err
+		}
+		var all struct{ Hive json.RawMessage }
+		if err := json.Unmarshal(raw, &all); err != nil {
+			return err
+		}
+		return writeJSON(out, all.Hive)
+	}
+	text, err := workview.Print(ctx, newCompany(layout, c, companies[at]), page, 100)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(out, text)
+	return err
 }
 
 func postHive(ctx context.Context, c *api.Client, account string, company engine.CompanyView, body map[string]any) error {

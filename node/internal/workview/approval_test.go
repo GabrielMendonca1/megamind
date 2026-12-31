@@ -102,7 +102,7 @@ func TestDiff(t *testing.T) {
 func approvalLines(t *testing.T, a Approval, width int) (ours []string, all string) {
 	t.Helper()
 	a.ID = "p"
-	v := &View{All: &Overview{Company: "Omni", Approvals: []Approval{a}}, at: spot{place: place{kind: "approval", approval: "p"}}}
+	v := &View{Company: &Company{All: &Overview{Company: "Omni", Approvals: []Approval{a}}}, at: spot{place: place{kind: "approval", approval: "p"}}}
 	p := &page{width: width}
 	v.approval(p)
 	all = text(p.lines)
@@ -168,7 +168,7 @@ func TestApprovalSays(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, all)
 		}
 	}
-	v := &View{All: &Overview{}, at: spot{place: place{kind: "approval", approval: "gone"}}}
+	v := &View{Company: &Company{All: &Overview{}}, at: spot{place: place{kind: "approval", approval: "gone"}}}
 	if s := v.Print(80); !strings.Contains(s, "decided or closed") {
 		t.Error(s)
 	}

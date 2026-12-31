@@ -51,14 +51,14 @@ A) Wrong order: it rounds the sum and not each of the
 // A task says who has which version, what each does now, and the cost of the budget.
 func TestTask(t *testing.T) {
 	v := newView(t)
-	v.Open("t")
+	v.visit(place{kind: "task", task: "t"})
 	if err := json.Unmarshal([]byte(`{"title":"T","state":"running","goal":"Right totals","version":3,"spent_usd":1,"budget_usd":4,"result":"","corrections":[{"n":1,"by":"ana","text":"First"},{"n":2,"by":"ana","text":"Then"}],"workers":[
 {"id":"a","title":"Cause","state":"in review by openai/gpt-6","version":2,"run_list":[{"run":"work","cost_usd":0.5},{"run":"review","cost_usd":0.25,"live":true}]},
 {"id":"b","title":"Fix","state":"waits: another worker changes this project now","version":0},
 {"id":"c","title":"Push","state":"waits for a person to approve","version":1,"run_list":[{"run":"work"}]}]}`), &v.One); err != nil {
 		t.Fatal(err)
 	}
-	s, at := v.Draw(100, 40), -1
+	s, at := draw(v, 100, 40), -1
 	for _, want := range []string{"$1.00 of $4.00", "version 3, the newest: no worker has it yet", "version 2", "Cause", "● in review by gpt-6", "$0.75", "review, run 2", "version 1", "Push", "◆ waits for approval", "1 run",
 		"not begun", "Fix", "waits for another worker", "What happened", "v1 Right totals", "v2 First (ana)", "v3 Then (ana)"} {
 		next := strings.Index(s, want)
@@ -104,9 +104,9 @@ func TestFlow(t *testing.T) {
 		}
 	}
 	v := newView(t)
-	v.Open("t")
+	v.visit(place{kind: "task", task: "t"})
 	v.One = &Task{Version: 1, Workers: []Worker{{Title: "Fix", State: "done", Version: 1, Runs: []Run{work, review, work, review}}, {Title: "Read", State: "done", Version: 1, Runs: []Run{work}}}}
-	if s := v.Draw(100, 30); !strings.Contains(s, "$1.50   redone 1×") || !strings.Contains(s, "$0.25   1 run") {
+	if s := draw(v, 100, 30); !strings.Contains(s, "$1.50   redone 1×") || !strings.Contains(s, "$0.25   1 run") {
 		t.Error(s)
 	}
 }

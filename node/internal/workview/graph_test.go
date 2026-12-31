@@ -18,7 +18,7 @@ func text(lines []line) string {
 
 // Those at work come first, and one below the other each person has all their projects.
 func TestWhoIsAtWorkComesFirst(t *testing.T) {
-	v := &View{All: &Overview{}}
+	v := &View{Company: &Company{All: &Overview{}}}
 	mark := `{"by":"%s","live":%t}`
 	projects := []string{}
 	for i := range 20 {
@@ -53,8 +53,8 @@ func TestShared(t *testing.T) {
 		return all
 	}
 	long := "long-project-name-for-the-warehouse"
-	v := &View{All: &Overview{People: []Person{{"a", "Ana", 0}, {"b", "Bo", 1}, {"c", "Cleo", 2}}, Projects: []Project{
-		{Project: long, Working: 9, Runs: 9, Marks: mark("a", "a", "a", "a", "a", "a", "a", "a", "a")}, {Project: "two", Working: 2, Runs: 2, Marks: mark("a", "b")}, {Project: "all", Working: 3, Runs: 3, Marks: mark("a", "b", "c")}}}}
+	v := &View{Company: &Company{All: &Overview{People: []Person{{"a", "Ana", 0}, {"b", "Bo", 1}, {"c", "Cleo", 2}}, Projects: []Project{
+		{Project: long, Working: 9, Runs: 9, Marks: mark("a", "a", "a", "a", "a", "a", "a", "a", "a")}, {Project: "two", Working: 2, Runs: 2, Marks: mark("a", "b")}, {Project: "all", Working: 3, Runs: 3, Marks: mark("a", "b", "c")}}}}}
 	p := &page{width: 90}
 	v.people(p)
 	s := text(p.lines)

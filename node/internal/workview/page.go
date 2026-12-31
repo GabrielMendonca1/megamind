@@ -139,12 +139,15 @@ type page struct {
 	pick, chosen  int
 	lines         []line
 	rows          []place
-	at            []int  // the line of each row
-	beat          int    // counts up while something may move
-	moves         bool   // something could
-	foot          []line // stays below, whatever is in the window
-	show          [2]int // the first line and the one after the last of what the person chose
-	paged         bool   // the window shows one page after the other
+	at            []int    // the line of each row
+	beat          int      // counts up while something may move
+	moves         bool     // something could
+	foot          []line   // stays below, whatever is in the window
+	show          [2]int   // the first line and the one after the last of what the person chose
+	paged         bool     // the window shows one page after the other
+	trail         []string // where this is in the page, or nothing at its start
+	said          bool     // the page shows Frame.Said itself
+	esc           string   // what esc does here, when it is not to go back
 }
 
 func (p *page) add(l ...piece) { p.lines = append(p.lines, l) }
