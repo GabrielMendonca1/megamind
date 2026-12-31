@@ -270,7 +270,7 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 	}
 	if t.task != nil {
 		args["worker"], args["access"], args["seq"] = true, t.access, workInt(t.task, "seq")
-		if isHive(t.task) {
+		if kind == runWork && isHive(t.task) {
 			args["hive"] = true // mm offers it no request_approval
 		}
 	} else if kind == runWork {

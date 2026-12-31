@@ -126,7 +126,7 @@ func TestHiveWritesOnTheBoard(t *testing.T) {
 func (c *hiveCase) wakesBeside() (run, worker teamLaunched) {
 	c.t.Helper()
 	for _, r := range c.pull() {
-		if r.args["hive"] == true {
+		if r.args["hive"] == true && r.args["worker"] == nil {
 			run = r
 		} else {
 			worker = r
@@ -381,7 +381,7 @@ func TestHiveStops(t *testing.T) {
 	require.Len(t, runs, 3, "two workers, and the hive with the next signal")
 	require.Equal(t, 200, c.say(bob.credential, map[string]any{"stop": true}))
 	for _, r := range runs {
-		mine := r.args["hive"] == true || c.text("SELECT json_extract(data, '$.work') FROM items WHERE id = '"+r.id+"'") == work
+		mine := (r.args["hive"] == true && r.args["worker"] == nil) || c.text("SELECT json_extract(data, '$.work') FROM items WHERE id = '"+r.id+"'") == work
 		if mine {
 			c.says(r, 409)
 		} else {

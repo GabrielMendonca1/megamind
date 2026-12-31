@@ -153,7 +153,7 @@ func (c *hiveCase) accepts(commit string) {
 	require.Len(c.t, runs, 1)
 	require.Equal(c.t, []any{true, "work"}, []any{runs[0].args["worker"], runs[0].args["run"]})
 	require.NotContains(c.t, runs[0].args, "budget_usd")
-	require.NotContains(c.t, runs[0].args, "hive")
+	require.Equal(c.t, true, runs[0].args["hive"])
 	c.reports(runs[0], "done", teamReport, "seen", runs[0].args["seq"], "commit", commit, "branch", "team/x/y")
 	runs = c.pull()
 	require.Len(c.t, runs, 1)

@@ -528,7 +528,7 @@ func TestHiveLandingEndsWithAWord(t *testing.T) {
 				runs := c.pull()
 				if len(runs) == 2 { // the task that asked wakes too
 					for i, r := range runs {
-						if r.args["hive"] == true {
+						if r.args["hive"] == true && r.args["worker"] == nil {
 							c.says(r, 204)
 							runs = append(runs[:i], runs[i+1:]...)
 							break
