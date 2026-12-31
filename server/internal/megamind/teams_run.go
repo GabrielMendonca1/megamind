@@ -281,9 +281,6 @@ func teamLaunch(tx core.App, t *team, task *core.Record, left float64, now time.
 		if args["projects"], err = hiveProjects(tx); err != nil {
 			return false, err
 		}
-		if _, err := tx.DB().NewQuery("UPDATE signals SET state = 'working', text = '', updated = {:now} WHERE task = {:t} AND state = 'waiting'").Bind(dbx.Params{"t": task.Id, "now": omniDate(now)}).Execute(); err != nil {
-			return false, err // somebody spoke: nobody is waited for now
-		}
 	}
 	prompt := ""
 	for room := teamPromptMax; ; room = room * 3 / 4 {
@@ -426,9 +423,6 @@ func teamPrompt(app core.App, t *team, task *core.Record, kind, run string, left
 		mine, others, err := hiveAbout(app, task)
 		if err != nil {
 			return "", err
-		}
-		if mine == "" { // a person wrote to @hive
-			mine = about
 		}
 		fmt.Fprintf(&b, "You are the hive of %s. You work day and night, and people have the last word.\n\n", Name(app))
 		section("rules", fmt.Sprintf(hiveRules, t.Model, t.Reviewer, hiveTries, run))
@@ -797,7 +791,7 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			if teamSameModel(reviewer, itemDataString(task, "author")) {
 				return teamEnd(tx, task, session, stateFailed, "The review ran on the same model as the work, so it does not count.\n\n"+itemDataString(task, "report"), now)
 			}
-			itemSetData(task, "reviewed_by", reviewer, "reviewed_commit", itemDataString(task, "commit"), "reviewed_at", omniDate(now))
+			itemSetData(task, "reviewed_by", reviewer, "reviewed_commit", itemDataString(task, "commit"), "reviewed_at", omniDate(r.GetDateTime("created").Time())) // it does not know what was said after it was made
 			return teamEnd(tx, task, session, stateDone, teamResult(tx, task, text), now)
 		default:
 			rounds := omniArgInt(itemData(task), "rounds", 0) + 1
@@ -1089,8 +1083,11 @@ func teamGive(tx core.App, r *core.Record, name string, who boardAuthor) *omniFa
 	if owner != "" && (owner != who.user.Id || run != nil && run.GetString("project") != t.Project) { // out of a private one: boardSubmit
 		return omniLookupMiss(tx, "team", name)
 	}
-	if run == nil {
-		return nil // to a team that is off it waits: boardSubmit says so
+	if run == nil { // to a team that is off it waits: boardSubmit says so
+		if t.hive() && signalGiven(tx, r, time.Now()) != nil {
+			return omniFail("upstream_unavailable")
+		}
+		return nil
 	}
 	if !t.Enabled {
 		return &omniFailure{Code: "conflict", Message: "@" + name + " is off, so nobody would answer. Do it here, or report that an owner must turn it on."}
@@ -1146,12 +1143,17 @@ func teamNudge(tx core.App, post *core.Record, who boardAuthor, text string, now
 		}
 		return teamsStepped(tx, now)
 	}
+	run, err := teamRunOf(tx, who.session())
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
 	if !isTeamTask(post) || itemTerminal(post.GetString("state")) {
+		if run == nil && hivePosted(tx, post, fmt.Sprintf("%s wrote on %q (id %s):\n\n%s", who.name(), boardTitle(post), post.Id, text), now) != nil {
+			return omniFail("upstream_unavailable")
+		}
 		return nil
 	}
-	if run, err := teamRunOf(tx, who.session()); err != nil {
-		return omniFail("upstream_unavailable")
-	} else if run != nil && teamOf(run) == teamOf(post) {
+	if run != nil && teamOf(run) == teamOf(post) {
 		return nil // its own words
 	}
 	fresh, err := itemFindKind(tx, post.Id, itemAsk)

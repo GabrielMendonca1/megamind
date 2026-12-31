@@ -129,9 +129,8 @@ func teamsPageWrite(e *core.RequestEvent, user *core.Record, form url.Values) er
 				return omniFail("forbidden")
 			}
 			return hiveStop(tx, now)
-		case "rule_remove": // from then on every landing there waits for a person
-			_, err := tx.DB().NewQuery("DELETE FROM land_rules WHERE project = {:p}").Bind(dbx.Params{"p": form.Get("project")}).Execute()
-			return err
+		case "rule_remove":
+			return landRuleRemove(tx, form.Get("project"), now)
 		case "stop":
 			_, err := teamsStop(tx, now)
 			return err
@@ -468,20 +467,18 @@ func pageApprovals(app core.App, user *core.Record, owner bool, labels map[strin
 				a.WaitingFor = omniOwnerName(u)
 			}
 		} else {
-			a.ID, a.Digest, a.Why = r.Id, omniArgString(data, "digest"), r.GetString("body")
+			a.ID, a.Why = r.Id, r.GetString("body")
+			if a.Digest, a.Outside, err = approvalSeen(app, r); err != nil {
+				return nil, err
+			}
 			a.Computer = teamDeviceLabel(app, labels, omniArgString(data, "device"))
 			a.Command, a.Commit = omniArgString(data, "command"), omniArgString(data, "commit")
 			a.Reviewed = approvalReviewed(app, r)
 			a.Files, a.Diff = approvalShown(omniArgString(data, "files")), approvalShown(omniArgString(data, "diff"))
 			a.Cut, _ = data["cut"].(bool)
-			a.Act, a.Branch, a.Web, a.Live, a.Outside = actOf(r), omniArgString(data, "branch"), data["web"] == true, data["live"] == true, isOutside(r)
+			a.Act, a.Branch, a.Web, a.Live = actOf(r), omniArgString(data, "branch"), data["web"] == true, data["live"] == true
 			if a.Act == "" {
 				a.Branch = ""
-			}
-			if isLanding(r) {
-				if a.Outside, err = landingOutside(app, r); err != nil {
-					return nil, err
-				}
 			}
 			a.Unseen = isLanding(r) && data["files"] == nil && data["diff"] == nil
 		}
