@@ -229,7 +229,7 @@ func landHeld(tx core.App, r *core.Record) *omniFailure {
 		return omniFail("upstream_unavailable")
 	}
 	if commit == "" || commit != itemDataString(work, "commit") || !slices.ContainsFunc(workers, func(w *core.Record) bool {
-		return w.GetString("state") == stateDone && itemDataString(w, "reviewed_commit") == commit && workInt(w, "rev") >= workInt(work, "rev") && itemDataString(w, "reviewed_at") > word
+		return w.GetString("state") == stateDone && itemDataString(w, "reviewed_commit") == commit && workInt(w, "rev") >= workInt(work, "rev") && omniDate(w.GetDateTime("created").Time()) > word
 	}) {
 		f := landConflict("Nobody reviewed this commit for what the task asks now.")
 		f.Hint = "Start a change worker in the work: it begins at the accepted commit, follows what a person said last, and is reviewed again."

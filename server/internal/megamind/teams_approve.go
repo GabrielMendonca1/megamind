@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -229,13 +230,17 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	} else if !shared && (r.GetString("from_person") != user.Id || !owner && (t == nil || t.task == nil || !boardWriter(tx, user.Id))) { // workers are of whoever started them
 		return &omniFailure{Code: "forbidden", Message: "Only the owner whose computer runs this team decides."}
 	}
+	answered := func() error {
+		_, err := tx.DB().NewQuery("UPDATE signals SET state = 'working', text = '', updated = {:now} WHERE task = {:t} AND state = 'waiting'").Bind(dbx.Params{"t": itemDataString(r, "parent"), "now": omniDate(now)}).Execute()
+		return err
+	}
 	if !yes {
 		// A landing can begin without a yes, so a no still counts until it pushes.
 		landing := isLanding(r) && !itemTerminal(r.GetString("state")) && itemDataString(r, "phase") != phasePushing
 		if r.GetString("state") != stateOpen && !landing {
 			return &omniFailure{Code: "conflict", Message: "This was already decided."}
 		}
-		if err := approvalClose(tx, r, stateDeclined, "A person said no.", now); err != nil {
+		if err := errors.Join(answered(), approvalClose(tx, r, stateDeclined, "A person said no.", now)); err != nil {
 			return omniFail("upstream_unavailable")
 		}
 		return teamsStepped(tx, now)
@@ -255,7 +260,7 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 		if f := landRuleShown(r).check(); f != nil {
 			return f
 		}
-		if err := landRuleAccept(tx, user, r, now); err != nil {
+		if err := errors.Join(answered(), landRuleAccept(tx, user, r, now)); err != nil {
 			return omniFail("upstream_unavailable")
 		}
 		return teamsStepped(tx, now)
@@ -273,7 +278,7 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	if isLanding(r) { // landingsStep gives it to mm when no other landing of the project runs
 		r.Set("state", stateAccepted)
 		r.Set("updated", now)
-		if err := tx.Save(r); err != nil {
+		if err := errors.Join(answered(), tx.Save(r)); err != nil {
 			return omniFail("upstream_unavailable")
 		}
 		return teamsStepped(tx, now)

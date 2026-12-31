@@ -277,7 +277,8 @@ func hiveStop(tx core.App, now time.Time) error {
 		}
 		workers, err := workersOf(tx, work.Id, true)
 		for _, w := range workers {
-			err = errors.Join(err, teamCancelRuns(tx, teamOf(w), now))
+			itemSetData(w, "runs", nil)
+			err = errors.Join(err, tx.Save(w), teamCancelRuns(tx, teamOf(w), now))
 		}
 		return err
 	}); err != nil {
@@ -637,8 +638,11 @@ func hiveJoin(tx core.App, from, to string) error {
 func hiveTask(app core.App, id string) (*core.Record, error) {
 	task, err := itemFindKind(app, id, itemAsk)
 	for range 20 { // two tasks can name each other
-		if err != nil || itemDataString(task, "joined") == "" || !itemTerminal(task.GetString("state")) {
+		if err != nil || itemDataString(task, "joined") == "" {
 			break
+		}
+		if own, err := signalsOf(app, task.Id); err != nil || len(own) > 0 && !itemTerminal(task.GetString("state")) {
+			return task, err
 		}
 		task, err = itemFindKind(app, itemDataString(task, "joined"), itemAsk)
 	}

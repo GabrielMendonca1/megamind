@@ -950,3 +950,95 @@ func TestHiveComputerCountsEverySession(t *testing.T) {
 	c.sweep(time.Now())
 	require.Len(t, c.pull(), 1, "without the hive its place is free")
 }
+
+// It waits for the owner, and the answer is what it waited for.
+func TestHiveGoesOnWhenItsRuleIsAccepted(t *testing.T) {
+	c := newHiveCase(t)
+	run, session, work := c.ready(issue(1, "Totals", false))
+	rule := c.uses(session, "hive_check", map[string]any{"project": "mainframe", "command": "go test ./...", "live": false, "why": "x"})["id"].(string)
+	c.asks(session, work)
+	c.uses(session, "hive_settle", map[string]any{"state": "waiting", "text": "Please accept the check"})
+	c.says(run, 204)
+	require.Equal(t, 303, c.decide(c.token, rule, "approve"))
+	c.sweep(time.Now())
+	require.Len(t, c.pull(), 1, "the owner answered")
+}
+
+func TestHiveGoesOnWhenItsLandingIsDecided(t *testing.T) {
+	for _, how := range []string{"approve", "decline"} {
+		t.Run(how, func(t *testing.T) {
+			c := newHiveCase(t)
+			run, session, work := c.ready(issue(1, "Totals", false))
+			id := c.asks(session, work)["id"].(string)
+			c.uses(session, "hive_settle", map[string]any{"state": "waiting", "text": "May this go on main?"})
+			c.says(run, 204)
+			require.Equal(t, 303, c.decide(c.token, id, how))
+			if how == "approve" {
+				c.lands(c.act(), hiveMain)
+			}
+			c.sweep(time.Now())
+			require.Len(t, c.pull(), 1, "the owner answered")
+		})
+	}
+}
+
+// Stopped with a change half done, and turned on again while a person changes the project.
+func TestHiveStopFreesTheProject(t *testing.T) {
+	c := newHiveCase(t)
+	bob := c.peer("bob@example.com")
+	c.signals(204, issue(1, "Totals", false))
+	run, session := c.wakes()
+	c.uses(session, "start_workers", map[string]any{"project": "mainframe", "goal": "Right", "workers": []any{changes("Fix")}})
+	c.says(run, 204)
+	worker := c.pull()[0]
+	require.Equal(t, 200, c.say(bob.credential, map[string]any{"stop": true}))
+	c.says(worker, 409)
+	bob.start(changes("Bob fixes"))
+	bobs := bob.take()
+	require.Len(t, bobs, 1)
+	c.on()
+	bob.reports(bobs[0], "done", teamReport, "seen", 0, "commit", teamCommit, "branch", "team/x/y")
+	c.desktop(c.credential, hiveFeatures)
+	c.sweep(time.Now())
+	b, h := bob.take(), c.pull()
+	require.NotEmpty(t, append(b, h...), "Bob's review and the hive's worker wait for each other")
+}
+
+// Its signal went to another task a moment ago: a word there counts for that one.
+func TestHiveWordOnAJoinedTask(t *testing.T) {
+	c := newHiveCase(t)
+	c.rule(false)
+	bob := c.peer("bob@example.com")
+	a, b := issue(1, "Totals", false), issue(2, "Sums", false)
+	run, session, work := c.ready(b)
+	out := c.asks(session, work)
+	c.signals(204, a)
+	c.says(run, 204)
+	run, session = c.wakes()
+	c.acts = nil
+	require.Equal(t, 204, c.said(out, "started"))
+	c.uses(session, "hive_settle", map[string]any{"same_as": b["key"]})
+	old := c.text("SELECT id FROM items WHERE json_extract(data, '$.signal') = '" + a["key"].(string) + "'")
+	bob.call("send_message", map[string]any{"to": "board", "reply_to": old, "body": "Stop. Do not change this."})
+	require.Equal(t, 409, c.said(out, "pushing", "before", hiveBefore, "landed", hiveMain))
+}
+
+// Who began before a person spoke did not hear it: neither the work nor its review counts.
+func TestHiveWordWhileAWorkerWorks(t *testing.T) {
+	c := newHiveCase(t)
+	c.rule(false)
+	bob, sig := c.peer("bob@example.com"), issue(1, "Totals", false)
+	c.signals(204, sig)
+	run, session := c.wakes()
+	work := c.uses(session, "start_workers", map[string]any{"project": "mainframe", "goal": "Right", "workers": []any{changes("Fix")}})["task"].(string)
+	c.says(run, 204)
+	worker := c.pull()[0]
+	bob.call("send_message", map[string]any{"to": "board", "reply_to": c.signal(sig["key"], "task"), "body": "Use CENTS"})
+	for _, r := range c.pull() {
+		c.says(r, 204)
+	}
+	c.reports(worker, "done", teamReport, "seen", 0, "commit", hiveCommit, "branch", "team/x/y")
+	c.reports(c.pull()[0], "done", "Right.", "seen", 0)
+	_, session = c.wakes()
+	require.Equal(t, "conflict", c.denies(session, "hive_land", map[string]any{"work": work}))
+}

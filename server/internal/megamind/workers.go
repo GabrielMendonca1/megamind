@@ -263,8 +263,8 @@ func workSees(app core.App, task *core.Record, user string) bool {
 // whose work is half done: ending the task gives the project free. Those of a
 // hive that is off hold nobody: it begins again when the project is free.
 func workWriter(tx core.App, project, except string, now time.Time) (*core.Record, error) {
-	rows, err := teamItems(tx, `+items.place = 'board' AND items.project = {:p} AND items.id != {:id} AND json_extract(items.data, '$.access') = 'change' AND COALESCE(json_extract(items.data, '$.runs'), 0) > 0
- AND (items.state IN ('open','accepted','in_progress') AND NOT EXISTS (SELECT 1 FROM items w JOIN teams t ON t.kind = 'hive' AND t.enabled = 0 WHERE w.id = json_extract(items.data, '$.parent') AND json_extract(w.data, '$.hive') IS NOT NULL AND json_extract(w.data, '$.paused') = 1)
+	rows, err := teamItems(tx, `+items.place = 'board' AND items.project = {:p} AND items.id != {:id} AND json_extract(items.data, '$.access') = 'change'
+ AND (items.state IN ('open','accepted','in_progress') AND COALESCE(json_extract(items.data, '$.runs'), 0) > 0
   OR EXISTS (SELECT 1 FROM items r WHERE r.kind = 'ask' AND r.client_id LIKE 'open:%' AND json_extract(r.data, '$.task') = items.id AND json_extract(r.data, '$.closing') > {:now})
   OR EXISTS (SELECT 1 FROM items a WHERE a.kind = 'ask' AND a.place = 'approval' AND a.state = 'in_progress' AND json_extract(a.data, '$.parent') = items.id))`,
 		dbx.Params{"p": project, "id": except, "now": omniDate(now)})

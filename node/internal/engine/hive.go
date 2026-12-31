@@ -410,8 +410,11 @@ func (e *Engine) lookAtGitHub(ctx context.Context, slug string, mine []string, s
 				old = &repoSeen{}
 				seen.Repos[repo] = old
 			}
-			for _, s := range now.news(repo, p.ID, old) {
-				if first {
+			news := now.news(repo, p.ID, old)
+			for i, s := range news {
+				// What is old stays old, but a main that is red now is news: the server has
+				// to know it before something lands on it.
+				if first && (i < len(news)-1 || s.Kind != "github_check") {
 					s.done()
 				} else {
 					found = append(found, s)
@@ -480,6 +483,7 @@ func (g *gitHubNow) news(repo, project string, old *repoSeen) (found []sighting)
 	if g.DefaultBranchRef == nil {
 		return found
 	}
+	issues := len(found)
 	for _, c := range g.DefaultBranchRef.Target.History.Nodes {
 		if c.StatusCheckRollup == nil || !gitCommitRule.MatchString(c.Oid) {
 			continue
@@ -499,6 +503,7 @@ func (g *gitHubNow) news(repo, project string, old *repoSeen) (found []sighting)
 				old.Failed = old.Failed[max(0, len(old.Failed)-64):]
 			}})
 	}
+	slices.Reverse(found[issues:]) // oldest first
 	return found
 }
 

@@ -424,7 +424,7 @@ func TestLookAtGitHub(t *testing.T) {
 	old := `{"number":4,"title":"Old","authorAssociation":"NONE"}`
 	fail, ok, busy := `{"state":"FAILURE"}`, `{"state":"SUCCESS"}`, `{"state":"PENDING"}`
 	c.gitHub("shop", `[`+old+`]`, `[`+ghCommit("a", fail)+`]`)
-	c.wants("the first look posts no history")
+	c.wants("the first look posts no history, but a main that is red now", "github:org/shop:check:"+strings.Repeat("a", 40))
 	long := strings.Repeat("ü", 150)
 	c.gitHub("shop", `[{"number":7,"title":"`+long+`","authorAssociation":"NONE"},{"number":6,"title":"Ours\n token=ghp_abcdefghijklmnopqrstuvwxyz0123456789","authorAssociation":"MEMBER"},`+old+`]`,
 		`[`+ghCommit("c", busy)+`,`+ghCommit("b", fail)+`,`+ghCommit("a", fail)+`]`)
@@ -455,6 +455,17 @@ func TestLookAtGitHub(t *testing.T) {
 	if err != nil || strings.Contains(string(calls), "away") || strings.Contains(string(calls), "mutation") ||
 		!strings.HasPrefix(string(calls), "api graphql --hostname github.com -f owner=org -f name=") {
 		t.Fatalf("%v %s", err, calls)
+	}
+}
+
+// The server has to hear that main was red before it hears of what landed on it.
+func TestLookSaysTheOldestCheckFirst(t *testing.T) {
+	c := newHiveCase(t)
+	c.look()
+	fail := `{"state":"FAILURE"}`
+	c.gitHub("shop", `[]`, `[`+ghCommit("b", fail)+`,`+ghCommit("a", fail)+`]`)
+	if got := c.look(); len(got) != 2 || !strings.HasSuffix(got[0], strings.Repeat("a", 40)) {
+		t.Fatalf("%q", got)
 	}
 }
 

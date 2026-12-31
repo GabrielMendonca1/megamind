@@ -54,7 +54,8 @@ schedule, no limit in money. Any member stops it: `mm hive stop`, `mm teams stop
 
 ## Signals
 
-mm on the hive's computer looks every five minutes, with no model, and posts what is new.
+mm on the hive's computer looks every five minutes, with no model, and posts what is new. Its first look
+posts no history, only a main whose checks fail now.
 The server adds its own. The same key is never taken twice.
 
 | Kind | From | Key | Outside |
@@ -191,9 +192,9 @@ landings asked for under the one before; it wakes their tasks, which ask again.
 **A person's word** does so too, wherever it is: `mm hive`, the thread of the hive's task, of a
 work or of a worker, the thread or the end of a board post the hive took up, a correction or the
 stop of any work of it. It ends every landing for that task and of all its works, whichever task
-asked, and makes their reviews stale: a landing needs one whose session began after the last word
-on the task of the work and on the task that asks. A change worker in the same work gives that, also when it changes
-nothing. A work cannot end as done while it lands, and one that ended does not land, because
+asked, and makes their reviews stale: a landing needs
+a worker that began after the last word on the task of the work and on the task that asks. A new
+change worker in the same work gives that, also when it changes nothing. A work cannot end as done while it lands, and one that ended does not land, because
 nobody could correct it. A check may run to its end after a stop, but nothing lands.
 
 **A work lands once.** After that, also when it was taken back, what comes next is another work: it begins

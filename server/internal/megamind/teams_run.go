@@ -791,7 +791,7 @@ func teamAfter(tx core.App, r *core.Record, memory *string, now time.Time) error
 			if teamSameModel(reviewer, itemDataString(task, "author")) {
 				return teamEnd(tx, task, session, stateFailed, "The review ran on the same model as the work, so it does not count.\n\n"+itemDataString(task, "report"), now)
 			}
-			itemSetData(task, "reviewed_by", reviewer, "reviewed_commit", itemDataString(task, "commit"), "reviewed_at", omniDate(r.GetDateTime("created").Time())) // it does not know what was said after it was made
+			itemSetData(task, "reviewed_by", reviewer, "reviewed_commit", itemDataString(task, "commit"))
 			return teamEnd(tx, task, session, stateDone, teamResult(tx, task, text), now)
 		default:
 			rounds := omniArgInt(itemData(task), "rounds", 0) + 1
