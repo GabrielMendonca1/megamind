@@ -27,6 +27,7 @@ type spot struct {
 type Company struct {
 	All    *Overview
 	AllAt  time.Time // when it came
+	V2     bool      // the server knows the words of docs/design/mm-app.md (hive_v2)
 	Signer string    // the code of the key this computer would approve with
 
 	Get    func(ctx context.Context, task string, into any) error // the overview, or a task
@@ -415,6 +416,18 @@ type Overview struct {
 	Approvals   []Approval
 	Links       []Link // nil: the server is older and does not say
 	Sources     []Source
+	Spent       *Spent // nil: the server is older
+}
+
+// Spent is in dollars, of what the person may see.
+type Spent struct {
+	Today, Week float64
+	Models      []struct {
+		Model string
+		Week  float64
+		Runs  int
+	}
+	HiveWeek float64 `json:"hive_week"`
 }
 
 // Listed is a task in the overview.

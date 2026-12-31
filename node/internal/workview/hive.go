@@ -3,6 +3,7 @@ package workview
 import (
 	"cmp"
 	"strings"
+	"time"
 )
 
 type Hive struct {
@@ -10,7 +11,47 @@ type Hive struct {
 	Computer         string
 	Runs             int
 	Signals          []Signal
+
+	// Only for an owner, from a server with hive_v2.
+	State           *HiveState
+	Model, Reviewer string
+	LookMinutes     int `json:"look_minutes"`
+	Computers       []HiveComputer
 }
+
+// HiveComputer is one of the person's own that can run the hive.
+type HiveComputer struct {
+	ID, Label string
+	Here      bool
+	State     *HiveState
+}
+
+// HiveState is what a computer said of itself.
+type HiveState struct {
+	Accounts []HiveAccount
+	Projects struct {
+		On           bool
+		Here, Failed int
+	}
+	LookedAt time.Time `json:"looked_at"`
+	At       time.Time
+}
+
+type HiveAccount struct {
+	Name          string // github, claude, chatgpt, whatsapp or gmail
+	Connected     bool
+	Session, Week *Use
+	Allowed       int // chats
+}
+
+// Use is how much of a limit is used, in percent, and when it begins again.
+type Use struct {
+	Used   float64
+	Resets int64 // Unix milliseconds, or 0
+}
+
+// Owner says if the person may change the hive, and the server lets them do it here.
+func (h *Hive) Owner() bool { return h != nil && h.LookMinutes > 0 }
 
 type Signal struct {
 	Key, Kind, Project, Title, State, Task, Approval, Text, At string

@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"megamind/node/internal/api"
@@ -75,6 +76,7 @@ func askWork(ctx context.Context, layout paths.Layout, c *api.Client, slug, task
 func newCompany(layout paths.Layout, c *api.Client, company engine.CompanyView) *workview.Company {
 	return &workview.Company{
 		Signer: keyCode((&approver{layout: layout}).key()),
+		V2:     slices.Contains(company.Features, "hive_v2"),
 		Get: func(ctx context.Context, task string, into any) error {
 			raw, err := askWork(ctx, layout, c, company.Slug, task)
 			if err == nil && json.Unmarshal(raw, into) != nil {
