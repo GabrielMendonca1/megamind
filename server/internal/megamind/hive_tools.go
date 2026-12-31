@@ -254,6 +254,7 @@ func hiveToolSettle(s omniScope, a map[string]any) (any, *omniFailure) {
 			check(outsideSet(s.app, other.Task))
 		}
 		check(hiveTriesKept(s.app, h.task.Id, other.Task))
+		check(hiveJoin(s.app, h.task.Id, other.Task))
 		if post, err := itemFindKind(s.app, other.Task, itemAsk); err == nil && !itemTerminal(post.GetString("state")) {
 			check(boardSystem(s.app, post, "The hive saw the same problem in another place. It is part of this task now: "+strings.Join(signalKeys(mine), ", ")+".", now))
 		}
@@ -289,10 +290,10 @@ func signalKeys(list []signal) (keys []string) {
 // it has nothing to do, and after hiveTries works for one problem a person decides.
 func hiveMayStart(tx core.App, h *hiveCall, another bool, now time.Time) *omniFailure {
 	list := must(signalsOf(tx, h.task.Id))
-	if itemDataString(h.task, "signal") != "" && !slices.ContainsFunc(list, signal.open) {
+	if !slices.ContainsFunc(list, signal.open) {
 		return landConflict("Nothing of this task is open any more. End your turn.")
 	}
-	if !another || len(list) == 0 {
+	if !another {
 		return nil
 	}
 	tries := slices.MaxFunc(list, func(a, b signal) int { return cmp.Compare(a.Tries, b.Tries) }).Tries

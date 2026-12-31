@@ -174,8 +174,14 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 
 // boardEndedByPerson is boardEnd by somebody who is not the team it was for.
 func boardEndedByPerson(tx core.App, r *core.Record, who boardAuthor, state, result string, now time.Time) *omniFailure {
-	if f := boardEnd(tx, r, who, state, result, now); f != nil || !isTeamTask(r) && !isWorkTask(r) {
+	if f := boardEnd(tx, r, who, state, result, now); f != nil {
 		return f
+	}
+	if err := hiveEnded(tx, r, who, now); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if !isTeamTask(r) && !isWorkTask(r) {
+		return nil
 	}
 	if isWorkTask(r) && isHive(r) {
 		if err := hiveStopped(tx, r, omniOwnerName(who.user), now); err != nil {

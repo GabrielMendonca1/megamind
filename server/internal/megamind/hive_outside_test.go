@@ -3,6 +3,7 @@
 package megamind_test
 
 import (
+	"net/url"
 	"testing"
 	"time"
 
@@ -297,6 +298,23 @@ func TestOutsideOfEveryRecordOfALanding(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A yes is for the page that was seen: one that said nothing of a stranger is old
+// when their words came after it.
+func TestOutsideNeedsAYesThatKnowsOfIt(t *testing.T) {
+	c := newHiveCase(t) // no rule: an owner decides
+	run, session, work := c.ready(issue(1, "Totals", false))
+	id := c.asks(session, work)["id"].(string)
+	require.NotContains(t, c.page(c.token, nil).Body.String(), "outside the company")
+	digest := c.shownDigest(id)
+	c.says(run, 204, "state", "working", "private", true)
+	require.Equal(t, 409, c.page(c.token, url.Values{"action": {"approve"}, "id": {id}, "digest": {digest}}).Code)
+	require.Equal(t, "open", c.state(id))
+	page := c.page(c.token, nil).Body.String()
+	require.Contains(t, page, "outside the company")
+	require.Contains(t, page, c.shownDigest(id))
+	require.Equal(t, 303, c.decide(c.token, id, "approve"))
 }
 
 // A yes to a landing from outside is no yes to undoing it.

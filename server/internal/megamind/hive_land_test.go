@@ -113,6 +113,49 @@ func TestHiveProposesACheck(t *testing.T) {
 	require.Equal(t, "0", c.text("SELECT count(*) FROM land_rules"))
 }
 
+// Another rule closes the landings that were asked for under the one before, and
+// the hive asks again under the new one.
+func TestHiveLandsUnderTheRuleOfNow(t *testing.T) {
+	c := newHiveCase(t)
+	run, session, work := c.ready(issue(1, "Totals", false))
+	rule := c.uses(session, "hive_check", map[string]any{"project": "mainframe", "command": "go test ./...", "live": false, "why": "The tests are there"})["id"].(string)
+	old := c.asks(session, work)
+	require.Equal(t, "open", old["state"])
+	c.says(run, 204)
+	require.Equal(t, 303, c.decide(c.token, rule, "approve"))
+	require.Equal(t, "cancelled", c.state(old["id"].(string)))
+	run, session = c.wakes()
+	next := c.asks(session, work)
+	require.Equal(t, "accepted", next["state"])
+	c.says(run, 204)
+	c.act()
+	require.Equal(t, 303, c.page(c.token, url.Values{"action": {"rule_remove"}, "project": {"mainframe"}}).Code)
+	require.Equal(t, "cancelled", c.state(next["id"].(string)))
+	_, session = c.wakes()
+	require.Equal(t, "open", c.asks(session, work)["state"], "without a rule a person says yes")
+}
+
+// A session that improves its own proposal goes on: nothing new came for it.
+func TestHiveProposesABetterCheck(t *testing.T) {
+	c := newHiveCase(t)
+	c.signals(204, issue(1, "Totals", false))
+	run, session := c.wakes()
+	check := func(command string) string {
+		return c.uses(session, "hive_check", map[string]any{"project": "mainframe", "command": command, "why": "It checks all"})["id"].(string)
+	}
+	first := check("go test ./...")
+	second := check("go vet ./... && go test ./...")
+	require.Equal(t, []string{"cancelled", "open"}, []string{c.state(first), c.state(second)})
+	c.rests(run, session)
+	c.idle()
+
+	c.signals(204, issue(2, "Tax", false))
+	run, session = c.wakes()
+	check("make check")
+	c.says(run, 204)
+	require.Equal(t, "waiting", c.signal(issue(1, "", false)["key"], "state"))
+}
+
 // A correction, a freeze, a no and a stop win over a landing in every state until it pushes.
 func TestHiveLandingIsClosedByPeople(t *testing.T) {
 	stops := map[string]func(c *hiveCase, bob, work, id string){
@@ -315,6 +358,16 @@ func TestHiveLandingFailsThreeTimes(t *testing.T) {
 		require.Contains(t, run.args["prompt"], "2 tests fail")
 	}
 	require.Equal(t, "conflict", c.denies(session, "hive_land", map[string]any{"work": work}))
+
+	// Until a person says so, and it was reviewed after that.
+	c.rests(run, session)
+	require.Equal(t, 200, c.say(c.credential, map[string]any{"signal": issue(1, "", false)["key"], "say": "The network is back"}))
+	run, session = c.wakes()
+	c.uses(session, "start_workers", map[string]any{"task": work, "workers": []any{changes("Is it right?")}})
+	c.says(run, 204)
+	c.accepts(hiveCommit)
+	_, session = c.wakes()
+	require.Equal(t, "accepted", c.asks(session, work)["state"])
 }
 
 // A no is for that commit: the hive does not ask the same again.
@@ -486,6 +539,10 @@ func TestHiveLandingEndsWithAWord(t *testing.T) {
 		"to another work of it": func(c *hiveCase, bob *workCase, work string) {
 			bob.call("correct_workers", map[string]any{"task": c.text("SELECT id FROM items WHERE title = 'Beside'"), "text": "In cents first"})
 		},
+		"to the task that asks": func(c *hiveCase, bob *workCase, _ string) {
+			task := c.text("SELECT json_extract(data, '$.parent') FROM items WHERE json_extract(data, '$.act') = 'land'")
+			bob.call("send_message", map[string]any{"to": "board", "reply_to": task, "body": "In cents first"})
+		},
 		"by stopping another work of it": func(c *hiveCase, bob *workCase, work string) {
 			bob.call("end_workers", map[string]any{"task": c.text("SELECT id FROM items WHERE title = 'Beside'"), "status": "cancelled"})
 			require.Equal(c.t, "waiting", c.signal(sig["key"], "state"))
@@ -523,6 +580,9 @@ func TestHiveLandingEndsWithAWord(t *testing.T) {
 				}
 				run, session = c.wakes()
 				require.Contains(t, c.toolFailure(t, c.credential, "hive_land", map[string]any{"session_id": session, "work": work})["message"], "Nobody reviewed this commit")
+				if how == "to the task that asks" && other {
+					return // the task of the work still waits for its own answer
+				}
 				c.uses(session, "start_workers", map[string]any{"task": work, "workers": []any{changes("In cents")}})
 				c.says(run, 204)
 				runs := c.pull()
@@ -584,7 +644,7 @@ func TestHiveTriesBelongToTheProblem(t *testing.T) {
 	c := newHiveCase(t)
 	c.rule(false)
 	sha := func(n int) string { return strings.Repeat("0", 37) + strconv.Itoa(n) }
-	c.signals(204, broken(hiveBefore))
+	c.signals(204, issue(1, "Totals", false))
 	run, session := c.wakes()
 	for i := range 3 {
 		work := c.fixes(run, session, sha(100+i))
@@ -609,7 +669,7 @@ func TestHiveTriesBelongToTheProblem(t *testing.T) {
 		c.lands(undo, sha(300+i))
 		run, session = c.wakes()
 		if i == 1 {
-			require.Contains(t, c.toolFailure(t, c.credential, "hive_land", map[string]any{"session_id": session, "work": work})["message"], "was taken back")
+			require.Contains(t, c.toolFailure(t, c.credential, "hive_land", map[string]any{"session_id": session, "work": work})["message"], "lands once")
 		}
 	}
 	key := broken(sha(202))["key"]
@@ -621,6 +681,192 @@ func TestHiveTriesBelongToTheProblem(t *testing.T) {
 	require.Equal(t, 200, c.say(c.credential, map[string]any{"signal": key, "say": "Try once more"}))
 	_, session = c.wakes()
 	c.uses(session, "start_workers", again)
+}
+
+// A work lands once, also when nobody took it back: a person can have changed since
+// what it put there, and its merge begins at an older main.
+func TestHiveLandsAWorkOnce(t *testing.T) {
+	c := newHiveCase(t)
+	c.rule(false)
+	run, session, work := c.ready(issue(1, "Totals", false))
+	c.asks(session, work)
+	c.says(run, 204)
+	c.lands(c.act(), hiveMain)
+	run, session = c.wakes()
+	c.uses(session, "start_workers", map[string]any{"task": work, "workers": []any{changes("Follow-up")}})
+	c.says(run, 204)
+	c.accepts(teamCommit)
+	run, session = c.wakes()
+	require.Contains(t, c.toolFailure(t, c.credential, "hive_land", map[string]any{"session_id": session, "work": work})["message"], "lands once")
+	next := c.fixes(run, session, teamCommit)
+	require.Equal(t, "2", c.signal(issue(1, "", false)["key"], "tries"))
+	_, session = c.wakes()
+	require.Equal(t, "accepted", c.asks(session, next)["state"])
+}
+
+// Main was red before the landing: what broke it may be something else, so the
+// server only says so, and the hive takes it back or goes on.
+func TestHiveLandsOnARedMain(t *testing.T) {
+	c := newHiveCase(t)
+	c.rule(false)
+	c.signals(204, broken(hiveBefore))
+	run, session := c.wakes()
+	c.rests(run, session)
+	run, session, work := c.ready(issue(1, "Totals", false))
+	c.asks(session, work)
+	c.says(run, 204)
+	c.lands(c.act(), hiveMain)
+	run, _ = c.wakes()
+	c.signals(204, broken(hiveMain))
+	c.says(run, 204)
+	run, session = c.wakes()
+	require.Empty(t, c.acts)
+	require.Contains(t, run.args["prompt"], "A check had failed before that landing too")
+	require.Contains(t, run.args["prompt"], "hive_github with project mainframe and commit "+hiveMain[:7])
+	out := c.uses(session, "hive_land", map[string]any{"work": work, "undo": true})
+	require.Equal(t, []any{"accepted", "revert"}, []any{out["state"], out["act"]})
+	c.lands(c.act(), hiveCommit)
+}
+
+// What landed is taken back from the branch it is on, whatever the rule says now.
+func TestHiveTakesBackFromTheBranchOfTheLanding(t *testing.T) {
+	for _, ruled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no rule", true: "a rule for another branch"}[ruled], func(t *testing.T) {
+			c := newHiveCase(t)
+			run, session, work := c.ready(issue(1, "Totals", false))
+			out := c.uses(session, "hive_land", map[string]any{"work": work, "branch": "trunk"})
+			c.says(run, 204)
+			require.Equal(t, 303, c.decide(c.token, out["id"].(string), "approve"))
+			c.lands(c.act(), hiveMain)
+			if ruled {
+				c.rule(false)
+			}
+			c.signals(204, broken(hiveMain))
+			require.Equal(t, "trunk", c.text("SELECT json_extract(data, '$.branch') FROM items WHERE json_extract(data, '$.act') = 'revert'"))
+			if ruled {
+				c.pull()
+				require.Len(t, c.acts, 1)
+				c.lands(c.acts[0], hiveCommit)
+			}
+		})
+	}
+}
+
+// What is heard late about a landing whose problem was joined to another goes there,
+// with its works, and does not end what waits for a person.
+func TestHiveHearsLateOfWhatWasJoined(t *testing.T) {
+	c := newHiveCase(t)
+	c.rule(false)
+	a, b := issue(1, "Totals", false), issue(2, "Sums", false)
+	c.signals(204, b)
+	run, session := c.wakes()
+	c.rests(run, session)
+	look := func() map[string]any {
+		return map[string]any{"project": "mainframe", "goal": "Look", "workers": []any{reads("Look")}}
+	}
+	c.signals(204, a)
+	for range 2 {
+		run, session = c.wakes()
+		c.uses(session, "start_workers", look())
+		c.says(run, 204)
+		c.reports(c.pull()[0], "failed", "I found nothing")
+	}
+	run, session = c.wakes()
+	work := c.fixes(run, session, hiveCommit)
+	run, session = c.wakes()
+	c.asks(session, work)
+	c.says(run, 204)
+	c.lands(c.act(), hiveMain)
+	run, session = c.wakes()
+	c.uses(session, "end_workers", map[string]any{"task": work, "status": "done", "result": "Fixed"})
+	c.uses(session, "hive_settle", map[string]any{"same_as": b["key"]})
+	c.reports(run, "done", teamReport)
+
+	failed := broken(hiveMain)
+	c.signals(204, failed)
+	require.Equal(t, []string{c.signal(b["key"], "task"), "3", "waiting"}, []string{c.signal(failed["key"], "task"), c.signal(failed["key"], "tries"), c.signal(failed["key"], "state")})
+	undo := c.act()
+	require.Equal(t, "revert", undo["act"])
+	c.lands(undo, teamCommit)
+	c.sweep(time.Now())
+	c.idle()
+	require.Equal(t, "waiting", c.signal(b["key"], "state"), "no person answered")
+
+	c.call("send_message", map[string]any{"to": "board", "reply_to": c.signal(b["key"], "task"), "body": "Go on"})
+	run, session = c.wakes()
+	require.Contains(t, run.args["prompt"], "It is on main now, as commit "+teamCommit)
+	require.Equal(t, "conflict", c.denies(session, "start_workers", look()), "three works, and it was their Agent")
+}
+
+// Who posted a task on the board says no there, or ends it, and the landing for it
+// stops.
+func TestHiveLandingEndsWithThePoster(t *testing.T) {
+	for how, word := range map[string]func(c *hiveCase, bob *workCase, post string){
+		"in the thread of the post": func(c *hiveCase, bob *workCase, post string) {
+			bob.call("send_message", map[string]any{"to": "board", "reply_to": post, "body": "Do not change this"})
+		},
+		"typed in the App": func(c *hiveCase, bob *workCase, post string) {
+			w := c.request("POST", "/api/omni/send", bob.credential, map[string]any{"to": "board", "reply_to": post, "body": "Do not change this"})
+			require.Equal(c.t, 200, w.Code, w.Body.String())
+			require.Equal(c.t, "0", c.signal("board:"+post, "tries"))
+		},
+		"cancels the post": func(c *hiveCase, bob *workCase, post string) {
+			bob.call("reply_request", map[string]any{"id": post, "status": "cancelled"})
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			c := newHiveCase(t)
+			c.rule(false)
+			bob := c.peer("bob@example.com")
+			post := bob.call("send_message", map[string]any{"to": "board", "body": "Totals without tax", "ask": true, "project": "mainframe"})["id"].(string)
+			c.untaken(post)
+			run, session := c.wakes()
+			work := c.fixes(run, session, hiveCommit)
+			run, session = c.wakes()
+			out := c.asks(session, work)
+			require.Equal(t, "accepted", out["state"])
+			c.says(run, 204)
+			c.act()
+			require.Equal(t, 204, c.said(out, "started"))
+			word(c, bob, post)
+			require.Equal(t, 409, c.said(out, "pushing", "before", hiveBefore, "landed", hiveMain))
+			run, session = c.wakes()
+			require.Contains(t, run.args["prompt"], map[bool]string{true: "ended", false: "Do not change this"}[how == "cancels the post"])
+			require.Contains(t, c.toolFailure(t, c.credential, "hive_land", map[string]any{"session_id": session, "work": work})["message"], "Nobody reviewed this commit")
+		})
+	}
+}
+
+// A review counts from when it was made: one that ran while a person spoke did not
+// hear them.
+func TestHiveLandsNoReviewFromBeforeAWord(t *testing.T) {
+	sig := issue(1, "Totals", false)
+	for _, where := range []string{"the task", "the work"} {
+		t.Run(where, func(t *testing.T) {
+			c := newHiveCase(t)
+			c.rule(false)
+			bob := c.peer("bob@example.com")
+			c.signals(204, sig)
+			run, session := c.wakes()
+			work := c.uses(session, "start_workers", map[string]any{"project": "mainframe", "goal": "Right", "workers": []any{changes("Fix")}})["task"].(string)
+			c.says(run, 204)
+			c.reports(c.pull()[0], "done", teamReport, "seen", 0, "commit", hiveCommit, "branch", "team/x/y")
+			review := c.pull()[0]
+			require.Equal(t, "review", review.args["run"])
+			bob.call("send_message", map[string]any{"to": "board", "reply_to": map[string]string{"the task": c.signal(sig["key"], "task"), "the work": work}[where], "body": "In cents"})
+			for _, r := range c.pull() { // the hive heard it, and does nothing about it
+				c.says(r, 204)
+			}
+			c.reports(review, "done", "Right.", "seen", 0)
+			run, session = c.wakes()
+			require.Contains(t, c.toolFailure(t, c.credential, "hive_land", map[string]any{"session_id": session, "work": work})["message"], "Nobody reviewed this commit")
+			c.uses(session, "start_workers", map[string]any{"task": work, "workers": []any{changes("In cents")}})
+			c.says(run, 204)
+			c.accepts(hiveBefore)
+			_, session = c.wakes()
+			require.Equal(t, "accepted", c.asks(session, work)["state"])
+		})
+	}
 }
 
 // Taking back is for the newest commit only: over somebody else's work it fails, and

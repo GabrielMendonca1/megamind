@@ -194,6 +194,20 @@ func approvalReviewed(app core.App, r *core.Record) string {
 	return itemDataString(rows[0], "reviewed_by")
 }
 
+// approvalSeen names what a person sees of an approval: what will run, and if
+// something from outside shaped it. Their yes is for that.
+func approvalSeen(app core.App, r *core.Record) (digest string, outside bool, err error) {
+	digest, outside = itemDataString(r, "digest"), isOutside(r)
+	if isLanding(r) {
+		outside, err = landingOutside(app, r)
+	}
+	if outside {
+		sum := sha256.Sum256([]byte(digest + " outside"))
+		digest = hex.EncodeToString(sum[:])
+	}
+	return digest, outside, err
+}
+
 // approvalDecide is the person's yes or no to one digest.
 func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool, now time.Time) *omniFailure {
 	r, err := itemFindKind(tx, id, itemAsk)
@@ -229,7 +243,11 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	if r.GetString("state") != stateOpen || omniExpired(r, "expires_at") || t == nil || !t.Enabled || t.Owner != r.GetString("from_person") || t.Device != itemDataString(r, "device") {
 		return &omniFailure{Code: "conflict", Message: "This can no longer be approved: it was decided, it expired, or the team changed."}
 	}
-	if want := itemDataString(r, "digest"); digest != want || want != actDigest(tx, r) {
+	seen, outside, err := approvalSeen(tx, r)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if digest != seen || itemDataString(r, "digest") != actDigest(tx, r) {
 		return &omniFailure{Code: "conflict", Message: "This is not the version you saw. Look at it again."}
 	}
 	switch {
@@ -244,10 +262,6 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	case isLanding(r):
 		if f := landHeld(tx, r); f != nil {
 			return f
-		}
-		outside, err := landingOutside(tx, r)
-		if err != nil {
-			return omniFail("upstream_unavailable")
 		}
 		itemSetData(r, "approved_outside", outside)
 	default:
@@ -275,11 +289,16 @@ func approvalShared(t *team, r *core.Record) bool {
 	return isHive(r) || t != nil && (t.hive() || t.task != nil && (isHive(t.task) || itemDataString(t.task, "run_owner") != ""))
 }
 
-func approvalClose(tx core.App, r *core.Record, state, result string, now time.Time) error {
+func approvalEnd(tx core.App, r *core.Record, state, result string, now time.Time) error {
 	r.Set("state", state)
 	r.Set("result", result)
 	r.Set("updated", now)
-	if err := tx.Save(r); err != nil {
+	return tx.Save(r)
+}
+
+// approvalClose is approvalEnd that wakes the hive when it asked.
+func approvalClose(tx core.App, r *core.Record, state, result string, now time.Time) error {
+	if err := approvalEnd(tx, r, state, result, now); err != nil {
 		return err
 	}
 	if isLanding(r) || actOf(r) == actRule {

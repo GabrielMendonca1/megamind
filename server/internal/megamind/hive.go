@@ -26,6 +26,9 @@ const hiveFeature = "hive_v1"
 // hiveKind is the kind of its row in teams, and its name.
 const hiveKind = "hive"
 
+// signalPerson is the kind of a task that a person gave to @hive.
+const signalPerson = "person"
+
 const (
 	hiveTries      = 3 // works for one signal
 	hiveSignalsMax = 100
@@ -69,6 +72,7 @@ var signalWords = map[string]string{
 	"gmail":        "An email",
 	"board":        "A task on the board that nobody took",
 	"request":      "A request that nobody answered",
+	signalPerson:   "A task for the hive",
 }
 
 func (sig signal) name() string {
@@ -370,13 +374,7 @@ func (in *signalIn) check(app core.App) (field string, f *omniFailure) {
 // signalTake keeps a new signal and wakes the hive with it. The same key is
 // never taken twice.
 func signalTake(tx core.App, sig signal, now time.Time) error {
-	done, err := tx.DB().NewQuery(`INSERT INTO signals (key, kind, project, title, ref, state, outside, seen_at, updated)
- VALUES ({:key}, {:kind}, {:project}, {:title}, {:ref}, 'seen', {:outside}, {:now}, {:now}) ON CONFLICT (key) DO NOTHING`).
-		Bind(dbx.Params{"key": sig.Key, "kind": sig.Kind, "project": sig.Project, "title": sig.Title, "ref": sig.Ref, "outside": sig.Outside, "now": omniDate(now)}).Execute()
-	if err != nil {
-		return err
-	}
-	if n, err := done.RowsAffected(); err != nil || n == 0 {
+	if isNew, err := signalAdd(tx, sig, now); err != nil || !isNew {
 		return err
 	}
 	if sig.Kind == "github_check" {
@@ -384,11 +382,32 @@ func signalTake(tx core.App, sig signal, now time.Time) error {
 			return err
 		}
 	}
-	_, err = hiveWake(tx, sig, now)
+	_, err := hiveWake(tx, sig, now)
 	return err
 }
 
-// hiveWake gives the hive a task for the signal.
+func signalAdd(tx core.App, sig signal, now time.Time) (isNew bool, err error) {
+	done, err := tx.DB().NewQuery(`INSERT INTO signals (key, kind, project, title, ref, state, task, outside, seen_at, updated)
+ VALUES ({:key}, {:kind}, {:project}, {:title}, {:ref}, 'seen', {:task}, {:outside}, {:now}, {:now}) ON CONFLICT (key) DO NOTHING`).
+		Bind(dbx.Params{"key": sig.Key, "kind": sig.Kind, "project": sig.Project, "title": sig.Title, "ref": sig.Ref, "task": sig.Task, "outside": sig.Outside, "now": omniDate(now)}).Execute()
+	if err != nil {
+		return false, err
+	}
+	n, err := done.RowsAffected()
+	return n > 0, err
+}
+
+// signalGiven makes the new task r of a person a signal like all others. Saving r
+// marks it when its words came from outside.
+func signalGiven(tx core.App, r *core.Record, now time.Time) error {
+	r.Id = core.GenerateDefaultRandomId()
+	key := signalPerson + ":" + r.Id
+	itemSetData(r, "signal", key)
+	_, err := signalAdd(tx, signal{Key: key, Kind: signalPerson, Project: r.GetString("project"), Title: omniTruncateRunes(oneLine(boardTitle(r)), 100), Task: r.Id}, now)
+	return err
+}
+
+// hiveWake gives the hive a task for the signal, after the one it had.
 func hiveWake(tx core.App, sig signal, now time.Time) (*core.Record, error) {
 	r, err := itemNew(tx, itemAsk)
 	if err != nil {
@@ -406,8 +425,10 @@ func hiveWake(tx core.App, sig signal, now time.Time) (*core.Record, error) {
 		return nil, err
 	}
 	boardMoved(tx, r, "")
-	_, err = tx.DB().NewQuery("UPDATE signals SET task = {:t}, state = 'seen', updated = {:now} WHERE key = {:k}").Bind(dbx.Params{"t": r.Id, "k": sig.Key, "now": omniDate(now)}).Execute()
-	return r, err
+	if _, err := tx.DB().NewQuery("UPDATE signals SET task = {:t}, state = 'seen', updated = {:now} WHERE key = {:k}").Bind(dbx.Params{"t": r.Id, "k": sig.Key, "now": omniDate(now)}).Execute(); err != nil {
+		return nil, err
+	}
+	return r, hiveJoin(tx, sig.Task, r.Id)
 }
 
 // hiveNotice finds the signals of the server itself: a board task nobody took,
@@ -447,10 +468,10 @@ func hiveNotice(tx core.App, now time.Time) error {
 	return nil
 }
 
-// signalSource is the post or request a signal of the server is about, or nil.
+// signalSource is the post, task or request a signal of the server is about, or nil.
 func signalSource(app core.App, sig signal) (*core.Record, error) {
 	kind, id, _ := strings.Cut(sig.Key, ":")
-	if kind != "board" && kind != "request" {
+	if kind != "board" && kind != "request" && kind != signalPerson {
 		return nil, nil
 	}
 	r, err := itemFindKind(app, id, itemAsk)
@@ -483,9 +504,6 @@ const (
 
 // hiveRest is why the hive has nothing to do in a task now, or "".
 func hiveRest(app core.App, task *core.Record) (string, error) {
-	if itemDataString(task, "signal") == "" {
-		return "", nil // a person gave it: it ends as any task of a team
-	}
 	list, err := signalsOf(app, task.Id)
 	if err != nil || slices.ContainsFunc(list, signal.open) {
 		return "", err
@@ -501,11 +519,15 @@ func hiveSkips(tx core.App, task *core.Record, now time.Time) (bool, error) {
 	if !hiveShows(tx, task.GetString("project")) {
 		return true, nil
 	}
+	rest, err := hiveRest(tx, task)
+	if err != nil || rest == hiveRests { // whatever ended meanwhile, only a person ends that
+		return true, err
+	}
 	if itemDataBool(task, "nudged") {
 		return false, nil
 	}
-	if rest, err := hiveRest(tx, task); err != nil || rest != "" {
-		return true, err
+	if rest != "" {
+		return true, nil
 	}
 	if workInt(task, "runs") == 0 {
 		if gone, err := hiveGone(tx, task, now); err != nil || gone {
@@ -523,7 +545,7 @@ func hiveGone(tx core.App, task *core.Record, now time.Time) (bool, error) {
 	}
 	for _, sig := range list {
 		source, err := signalSource(tx, sig)
-		if err != nil || source == nil || source.GetString("state") == stateOpen {
+		if err != nil || source == nil || sig.Kind == signalPerson || source.GetString("state") == stateOpen {
 			return false, err
 		}
 	}
@@ -543,15 +565,15 @@ func signalsSet(tx core.App, task, state, text string, now time.Time) error {
 // what it means for every team. done: nothing else is to be decided.
 func hiveAfter(tx core.App, task *core.Record, by, session, text string, now time.Time) (done bool, err error) {
 	turned := by == endedReported || by == endedTurn
-	if itemDataBool(task, "nudged") {
+	rest, err := hiveRest(tx, task)
+	if err != nil {
+		return false, err
+	}
+	if itemDataBool(task, "nudged") && rest != hiveRests {
 		if turned { // somebody spoke while it worked: the next session reads that first
 			itemSetData(task, "tries", nil, "waits", nil, "last", omniV8Trunc("It ended before it read what came meanwhile. "+text, 1500))
 		}
 		return turned, nil
-	}
-	rest, err := hiveRest(tx, task)
-	if err != nil {
-		return false, err
 	}
 	busy, err := hiveBusy(tx, task.Id)
 	if err != nil {
@@ -563,15 +585,13 @@ func hiveAfter(tx core.App, task *core.Record, by, session, text string, now tim
 	case rest == hiveRests || busy && turned:
 		itemSetData(task, "tries", nil, "waits", nil, "last", nil)
 		return true, nil
-	case by == endedReported && itemDataString(task, "signal") != "":
+	case by == endedReported:
 		tries := workInt(task, "tries") + 1
 		itemSetData(task, "tries", tries, "last", "It reported, but did not say what became of the signal: hive_settle. The report was: "+omniV8Trunc(text, 1500))
 		if tries >= teamTriesMax {
 			return true, teamEnd(tx, task, session, stateFailed, "The hive did not settle this. It said last: "+text, now)
 		}
 		return true, nil
-	case by == endedReported:
-		return true, teamEnd(tx, task, session, stateDone, text, now)
 	}
 	return false, nil
 }
@@ -579,9 +599,6 @@ func hiveAfter(tx core.App, task *core.Record, by, session, text string, now tim
 // hiveWaits: a task of the hive never fails. It waits until a person says what to
 // do, and why is what they read. False when task is not such a task.
 func hiveWaits(tx core.App, task *core.Record, why string, now time.Time) (bool, error) {
-	if itemDataString(task, "signal") == "" {
-		return false, nil
-	}
 	if t, err := teamFind(tx, teamOf(task)); err != nil || t == nil || !t.hive() {
 		return false, err
 	}
@@ -596,9 +613,41 @@ func hiveWaits(tx core.App, task *core.Record, why string, now time.Time) (bool,
 	return true, boardSystem(tx, task, "The hive waits for a person: "+omniV8Trunc(why, 3000), now)
 }
 
+// hiveJoin: what the task from was about goes on in the task to, with the last
+// word a person said about it.
+func hiveJoin(tx core.App, from, to string) error {
+	old, err := itemFindKind(tx, from, itemAsk)
+	if err != nil {
+		return ifFound(err)
+	}
+	itemSetData(old, "joined", to)
+	if err := tx.Save(old); err != nil {
+		return err
+	}
+	task, err := itemFindKind(tx, to, itemAsk)
+	if err != nil {
+		return ifFound(err)
+	}
+	itemSetData(task, "word", max(itemDataString(task, "word"), itemDataString(old, "word")))
+	return tx.Save(task)
+}
+
+// hiveTask is the task with this id, or when that is over the one its problem
+// was joined to.
+func hiveTask(app core.App, id string) (*core.Record, error) {
+	task, err := itemFindKind(app, id, itemAsk)
+	for range 20 { // two tasks can name each other
+		if err != nil || itemDataString(task, "joined") == "" || !itemTerminal(task.GetString("state")) {
+			break
+		}
+		task, err = itemFindKind(app, itemDataString(task, "joined"), itemAsk)
+	}
+	return task, err
+}
+
 // hiveNudge wakes the hive for a task that is not over.
 func hiveNudge(tx core.App, id string) error {
-	task, err := itemFindKind(tx, id, itemAsk)
+	task, err := hiveTask(tx, id)
 	if err != nil || itemTerminal(task.GetString("state")) {
 		return ifFound(err)
 	}
@@ -618,9 +667,35 @@ func hiveInterrupt(tx core.App, id string, now time.Time) (found bool, err error
 	return found, err
 }
 
+// hiveTaskOf is the task of the hive that post is about: a worker, its work, that
+// task itself, or what somebody posted and the hive took up. Nil when there is none.
+func hiveTaskOf(app core.App, post *core.Record) (*core.Record, error) {
+	for at := post; ; {
+		if isTeamTask(at) && teamOf(at) == hiveKind {
+			return hiveTask(app, at.Id)
+		}
+		up, err := itemFindKind(app, itemDataString(at, "parent"), itemAsk)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		at = up
+	}
+	list, err := signals(app, "key = {:k}", dbx.Params{"k": "board:" + post.Id})
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	task, err := hiveTask(app, list[0].Task)
+	if err != nil {
+		return nil, ifFound(err)
+	}
+	return task, nil
+}
+
 // hiveHeard: r is a new entry in the thread of post. A person's word about
-// something of the hive (its task, a work or worker of it, a correction, mm hive)
-// counts at once, wherever they wrote it.
+// something of the hive (its task, a work or worker of it, a post it took up, a
+// correction, mm hive) counts at once, wherever they wrote it.
 func hiveHeard(tx core.App, post, r *core.Record, now time.Time) error {
 	if r.GetString("from_person") == "" || isHive(r) {
 		return nil
@@ -628,23 +703,61 @@ func hiveHeard(tx core.App, post, r *core.Record, now time.Time) error {
 	if run, err := teamRunOf(tx, r.GetString("from_session")); err != nil || run != nil {
 		return err
 	}
-	for range 3 { // a worker, its work, the task of the hive
-		if isTeamTask(post) && teamOf(post) == hiveKind {
-			return hiveWord(tx, post.Id, r.GetString("from_session") == "", now)
-		}
-		up, err := itemFindKind(tx, itemDataString(post, "parent"), itemAsk)
-		if err != nil {
-			return ifFound(err)
-		}
-		post = up
+	task, err := hiveTaskOf(tx, post)
+	if err != nil || task == nil {
+		return err
 	}
-	return nil
+	return hiveWord(tx, task.Id, r.GetString("from_session") == "", now)
+}
+
+// hivePosted wakes the hive with what a person said about, or how they ended, a
+// post that no session of it follows.
+func hivePosted(tx core.App, post *core.Record, text string, now time.Time) error {
+	task, err := hiveTaskOf(tx, post)
+	if err != nil || task == nil || itemTerminal(task.GetString("state")) {
+		return err
+	}
+	outside, err := outsideAny(tx, post.Id)
+	if err != nil {
+		return err
+	}
+	if outside {
+		if err := outsideSet(tx, task.Id); err != nil {
+			return err
+		}
+	}
+	if err := boardSystemOf(tx, task, post.GetString("project"), text, now); err != nil {
+		return err
+	}
+	if err := hiveNudge(tx, task.Id); err != nil {
+		return err
+	}
+	return teamsStep(tx, now)
+}
+
+// hiveEnded: a person ended the task r of the board. What the hive took up from
+// there hears it as their word; what they had given to @hive nobody wants any more.
+func hiveEnded(tx core.App, r *core.Record, who boardAuthor, now time.Time) error {
+	if isTeamTask(r) || isWorkTask(r) {
+		_, err := tx.DB().NewQuery("UPDATE signals SET state = 'dropped', text = {:text}, updated = {:now} WHERE key = {:k} AND task = {:t}").
+			Bind(dbx.Params{"text": who.name() + " ended it.", "k": signalPerson + ":" + r.Id, "t": r.Id, "now": omniDate(now)}).Execute()
+		return err
+	}
+	task, err := hiveTaskOf(tx, r)
+	if err != nil || task == nil {
+		return err
+	}
+	if err := hiveWord(tx, task.Id, who.agent == nil, now); err != nil {
+		return err
+	}
+	return hivePosted(tx, r, fmt.Sprintf("%s ended %q (id %s), %s. %s", who.name(), boardTitle(r), r.Id, r.GetString("state"), itemResult(r)), now)
 }
 
 // hiveWord: a person said something about a task of the hive. No landing for it or
 // of a work of it goes on that has not begun to push, and what was reviewed before
-// needs another review (landHeld). typed: they wrote it themselves and not their
-// Agent, so the hive may try again as often as at the beginning.
+// needs another review (landHeld). It is the only thing that ends a hold. typed:
+// they wrote it themselves and not their Agent, so the hive may try again as often
+// as at the beginning.
 func hiveWord(tx core.App, id string, typed bool, now time.Time) error {
 	task, err := itemFindKind(tx, id, itemAsk)
 	if err != nil {
@@ -652,6 +765,9 @@ func hiveWord(tx core.App, id string, typed bool, now time.Time) error {
 	}
 	itemSetData(task, "word", omniDate(now))
 	if err := tx.Save(task); err != nil {
+		return err
+	}
+	if _, err := tx.DB().NewQuery("UPDATE signals SET state = 'working', text = '', updated = {:now} WHERE task = {:t} AND state = 'waiting'").Bind(dbx.Params{"t": id, "now": omniDate(now)}).Execute(); err != nil {
 		return err
 	}
 	if typed {
@@ -759,7 +875,7 @@ const hiveRules = `How the hive works
 - You decide and steer, workers do. You have no copy of a project and no logins. This session is about the task below; the others have sessions of their own.
 - start_workers with project: first a worker that reads, when the cause is not known, then one that changes. Yours is the model %s; %s reviews every change. A work has no limit in money: take what the problem is worth, no more. You may start %d works for one signal, then a person decides.
 - When a change was accepted: hive_land with the work. mm puts it on main and checks it there. After a word of a person it needs another review: start a change worker in the same work. When it is on main, see that the problem is really gone, end_workers, and hive_settle with closed and that proof. A landing that waits for a person needs nothing more from you.
-- A work whose landing was taken back cannot land again: start another work. When something else landed since, nothing can be taken back: start a work that puts it right, or ask.
+- A work lands once. What is still missing after that, also when it was taken back, is another work, which begins at main as it is. When something else landed since, nothing can be taken back: start a work that puts it right, or ask.
 - hive_look shows who works where and what else is open. If another signal is the same problem: hive_settle with same_as. If there is nothing to do: dropped, and why. If only a person can decide: waiting, with one question that has all they need.
 - hive_steer writes to an open session when what you know changes its work now. Not to ask how it goes.
 - hive_check proposes how a project is checked before a landing, when it has no rule. An owner accepts it.
@@ -807,7 +923,7 @@ func hiveAbout(app core.App, task *core.Record) (mine, others string, err error)
 			fmt.Fprintf(&a, "%s asked %s something, and it ends at %s without an answer. You do not see what: it is between the two.\n",
 				omniEventUserName(app, source.GetString("from_person")), omniEventUserName(app, source.GetString("to_person")), omniStamp(source.GetDateTime("expires_at").Time()))
 		} else if source != nil {
-			fmt.Fprintf(&a, "It is %s of %s:\n%s\n\n%s\n", source.Id, itemDataString(source, "from_name"), source.GetString("title"), omniV8Trunc(source.GetString("body"), 4000))
+			fmt.Fprintf(&a, "It is %s of %s:\n%s\n\n%s\n", source.Id, itemDataString(source, "from_name"), source.GetString("title"), omniV8Trunc(source.GetString("body"), 6000))
 		}
 	}
 	return a.String(), b.String(), nil

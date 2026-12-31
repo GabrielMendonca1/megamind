@@ -64,6 +64,7 @@ The server adds its own. The same key is never taken twice.
 | `whatsapp`, `gmail` | mm | the opaque tag of the message; never a text, name or number | yes |
 | `board` | server | a board task nobody took for ten minutes | when who wrote it was |
 | `request` | server | a request to a person, in a company project, in the last quarter of its time and still unanswered | no |
+| `person` | server | a task a person gave to `@hive`: `person:<task>` | when who wrote it was |
 
 `POST /hive/signals`, only with the credential of the hive's computer:
 
@@ -78,6 +79,11 @@ A project that is private, or that this company does not have, is refused.
 Each new signal wakes the hive with one task. Its prompt has that signal and one line for
 each other open one, so that the same problem from two places becomes one work. Of a
 `request` the hive learns who asked whom, in which project and when it ends, never the words.
+
+**Waiting.** Only a person ends it: a word in a thread, `mm hive`, a correction. A worker or a landing that
+ends, or a check that fails, starts no session for a signal that is `waiting`; what came is shown when a person answers.
+
+After `same_as`, what is heard late about the old task (a failed check, an undoing) goes to the task it was joined to, with its tries.
 
 A project hidden or made private later is gone for the hive at once: the server asks it again
 for every prompt, list, board, work and session it starts.
@@ -120,7 +126,8 @@ Then:
 
 - An outside work may investigate and change. **Its landing waits for an owner's yes.** The server
   asks it again at the start and before the push, of the landing, the work, the task of the work,
-  the task that asks and, for an undo, the landing it undoes. A yes from before the mark does not count.
+  the task that asks and, for an undo, the landing it undoes. A yes from before the mark does not count:
+  the `digest` that a person's yes names is another one when the page says that something is outside.
 - What such a session wrote in `memory.md` is not kept, of the hive or another team: a stranger must
   not write what it believes later. The server itself keeps in the memory of the hive what people answered.
 - What it steers says so to the reader.
@@ -172,16 +179,21 @@ it waits too, and says that nothing checked it.
 
 At the start, when mm says it started, and right before the push, the server asks again: the
 hive is on; the commit was reviewed at the present revision and after the last word of a person;
-nothing of it is outside, or an owner said yes to that; no freeze; the work is open and nothing it
-landed was taken back; no other landing of the project runs. A freeze or a stop closes a landing in
-the same transaction, until the push began.
+nothing of it is outside, or an owner said yes to that; no freeze; the work is open and has not
+landed before; no other landing of the project runs. A freeze or a stop closes a landing in
+the same transaction, until the push began. So does a rule that is accepted or removed, for the
+landings asked for under the one before; it wakes their tasks, which ask again.
 
 **A person's word** does so too, wherever it is: `mm hive`, the thread of the hive's task, of a
-work or of a worker, a correction or the stop of any work of it. It ends every landing for that
-task and of all its works, whichever task asked, and makes their reviews stale: a landing needs
-one that ended after it. A change worker in the same work gives that, also when it changes
+work or of a worker, the thread or the end of a board post the hive took up, a correction or the
+stop of any work of it. It ends every landing for that task and of all its works, whichever task
+asked, and makes their reviews stale: a landing needs one whose session began after the last word
+on the task of the work and on the task that asks. A change worker in the same work gives that, also when it changes
 nothing. A work cannot end as done while it lands, and one that ended does not land, because
 nobody could correct it.
+
+**A work lands once.** After that, also when it was taken back, what comes next is another work: it begins
+at main as it is, and counts as a try.
 
 A landing is **one new commit** on main. Its parent is the newest main, its files are a merge of three
 without a conflict: where the work began, the newest main, the accepted commit. So all that was reviewed
@@ -200,15 +212,15 @@ mm, with `team_act` that has `act`, `branch`, `command`, `web`, `rev`:
 `revert` lands only when the newest main is the landed commit: the result is what was there
 before, and needs no check. When anything landed since, mm fails it, and the server refuses a
 `pushing` whose `before` is not `landed`: main is never undone over somebody else's work. The hive
-is woken and starts an ordinary work, or asks. A work whose landing was taken back cannot land
-again: the next try is another work. A check of GitHub that fails at the commit of a `revert`
-belongs to the same task.
+is woken and starts an ordinary work, or asks. An undoing goes to the branch of its landing, whatever the
+rule says now. A check of GitHub that fails at the commit of a `revert` belongs to the same task.
 
 A push that nobody heard the end of is settled by looking: `landed` is on the branch or not.
 The hive is woken with the result and checks that the problem is gone. When a check of
 GitHub fails at a commit the hive landed, in whichever project it was heard, the server makes the
-`revert` by itself and wakes it. When that waits for an owner the thread says so, and the page says
-that the changes are not available until mm sends them.
+`revert` by itself and wakes it. Not when a check had already failed at `before`: main was red, so the
+thread says so, and the hive reads `hive_github` and takes it back (`undo`) or goes on with another work.
+When a `revert` waits for an owner the thread says so, and the page says that the changes are not available until mm sends them.
 
 A digest covers all of it, so what a person said yes to is what runs. Any owner may
 decide what the hive asks; it runs on the hive's computer.
@@ -229,10 +241,10 @@ The hive's works have `data.no_budget`. What was spent is still shown. What stop
 - 3 works for one problem, then it is `waiting` for a person. Signals that become one, a check that
   fails at what was landed or taken back, and dropped ones all carry the highest count. Only what a
   person writes themselves begins it again, not an answer of their Agent. A task without an open signal
-  starts no work;
+  starts no work. A commit that failed to land 3 times waits for another commit, or a person's word;
 - 8 sessions at once on a computer, of teams, workers and the hive together, also those mm still
   closes. Where the hive is on, one place is its own;
-- a freeze, a no, `mm hive stop`.
+- a freeze, a no, `mm hive stop`. While the hive is off, its paused works keep nobody from changing the project.
 
 ## The VM
 
@@ -354,7 +366,7 @@ the newest work for it (for `?task=`) and `approval` the entry of `approvals` th
 have `act` (`land`, `revert`, `rule`), `branch`, `web`, `live`, `outside`, and any owner has those of the hive. A computer whose
 mm does not announce `hive_v1` gets no `act`, and in `command` a sentence that says what a yes does. A task
 has `"hive": true`, its `by` is `@hive`. `GET /person/work?task=` has `"no_budget": true` instead of `budget_usd`, and
-`github_branch` when the accepted commit is at GitHub.
+`github_branch` when the accepted commit, and not only one before it, is at GitHub.
 
 **`POST /person/hive`** 200 `{"ok": true}`. With `signal` and `say` (1 to 2000 bytes) it takes `request_id`, a UUID, optional.
 

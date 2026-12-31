@@ -185,7 +185,18 @@ func (c *hiveCase) say(credential string, body map[string]any) int {
 }
 
 func (c *hiveCase) decide(token, id, action string) int {
-	return c.page(token, url.Values{"action": {action}, "id": {id}, "digest": {c.text("SELECT json_extract(data, '$.digest') FROM items WHERE id = '" + id + "'")}}).Code
+	return c.page(token, url.Values{"action": {action}, "id": {id}, "digest": {c.shownDigest(id)}}).Code
+}
+
+// shownDigest names what an owner sees of an approval now.
+func (c *hiveCase) shownDigest(id string) string {
+	c.t.Helper()
+	for _, v := range omniJSON(c.t, c.request("GET", "/api/omni/person/work", c.credential, nil), 200)["approvals"].([]any) {
+		if a := v.(map[string]any); a["id"] == id {
+			return a["digest"].(string)
+		}
+	}
+	return c.text("SELECT json_extract(data, '$.digest') FROM items WHERE id = '" + id + "'")
 }
 
 func (c *hiveCase) owner(email string) (token, credential string) {

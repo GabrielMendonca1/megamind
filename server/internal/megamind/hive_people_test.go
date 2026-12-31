@@ -152,8 +152,118 @@ func TestHiveTakesTasksOfPeople(t *testing.T) {
 	c.reports(c.pull()[0], "done", teamReport)
 	run, session = c.wakes()
 	c.uses(session, "end_workers", map[string]any{"task": c.text("SELECT id FROM items WHERE json_extract(data, '$.workers') = 1"), "status": "done", "result": "x"})
+	c.uses(session, "hive_settle", map[string]any{"state": "closed", "text": "I saw it"})
 	c.reports(run, "done", teamReport)
-	require.Equal(t, "done", c.state(task))
+	require.Equal(t, []string{"done", "closed"}, []string{c.state(task), c.signal("person:"+task, "state")})
+	require.Contains(t, c.result(task), "What changed", "who gave it gets the report")
+}
+
+// What a person gives to @hive is a signal like all others: three works and then a
+// person decides, a stop holds it, and it is over when they take it back.
+func TestHiveTaskOfAPersonIsASignal(t *testing.T) {
+	c := newHiveCase(t)
+	look := func() map[string]any {
+		return map[string]any{"project": "mainframe", "goal": "Look", "workers": []any{reads("Look")}}
+	}
+	task := c.message("hive", "Look at the totals")
+	key := "person:" + task
+	for range 3 {
+		run, session := c.wakes()
+		c.uses(session, "start_workers", look())
+		c.says(run, 204)
+		c.reports(c.pull()[0], "failed", "I found nothing")
+	}
+	run, session := c.wakes()
+	require.Equal(t, "conflict", c.denies(session, "start_workers", look()))
+	c.says(run, 204)
+	require.Equal(t, "waiting", c.signal(key, "state"))
+	require.Equal(t, 200, c.say(c.credential, map[string]any{"signal": key, "say": "Look at the tax"}))
+
+	run, session = c.wakes()
+	require.Contains(t, run.args["prompt"], "Look at the totals", "the task itself is not lost")
+	work := c.uses(session, "start_workers", look())["task"].(string)
+	c.says(run, 204)
+	worker := c.pull()[0]
+	c.call("end_workers", map[string]any{"task": work, "status": "cancelled"})
+	c.says(worker, 409)
+	c.sweep(time.Now())
+	c.idle()
+	require.Equal(t, []string{"cancelled", "waiting"}, []string{c.state(work), c.signal(key, "state")})
+
+	c.submit(t, url.Values{"action": {"cancel"}, "id": {task}})
+	c.sweep(time.Now())
+	c.idle()
+	require.Equal(t, []string{"cancelled", "dropped"}, []string{c.state(task), c.signal(key, "state")})
+}
+
+// While the hive waits for a person nothing else wakes it: a worker that ends or
+// fails, or a landing. What came is there when they answer.
+func TestHiveWaitsOnlyForAPerson(t *testing.T) {
+	sig := issue(1, "Totals", false)
+	for how, hold := range map[string]func(c *hiveCase, run teamLaunched, session string, workers []teamLaunched, first string) teamLaunched{
+		"it asked": func(c *hiveCase, run teamLaunched, session string, workers []teamLaunched, _ string) teamLaunched {
+			c.rests(run, session)
+			c.reports(workers[0], "done", teamReport)
+			return workers[1]
+		},
+		"a person stopped one of its works": func(c *hiveCase, run teamLaunched, _ string, workers []teamLaunched, first string) teamLaunched {
+			c.says(run, 204)
+			c.call("end_workers", map[string]any{"task": first, "status": "cancelled"})
+			if c.state(workers[0].args["task"].(string)) != "cancelled" {
+				workers[0], workers[1] = workers[1], workers[0]
+			}
+			c.says(workers[0], 409)
+			return workers[1]
+		},
+	} {
+		for _, ends := range []string{"done", "failed"} {
+			t.Run(how+", a worker is "+ends, func(t *testing.T) {
+				c := newHiveCase(t)
+				c.signals(204, sig)
+				run, session := c.wakes()
+				start := func(title string) string {
+					return c.uses(session, "start_workers", map[string]any{"project": "mainframe", "goal": title, "workers": []any{reads(title)}})["task"].(string)
+				}
+				first := start("Totals")
+				start("Tax")
+				workers := c.pull()
+				require.Len(t, workers, 2)
+				last := hold(c, run, session, workers, first)
+				require.Equal(t, "waiting", c.signal(sig["key"], "state"))
+				c.reports(last, ends, "What changed: the rounding")
+				c.sweep(time.Now())
+				c.idle()
+				require.Equal(t, "waiting", c.signal(sig["key"], "state"), "no person answered")
+				require.Equal(t, 200, c.say(c.credential, map[string]any{"signal": sig["key"], "say": "Go on"}))
+				run, _ = c.wakes()
+				require.Contains(t, run.args["prompt"], "What changed: the rounding")
+				require.Equal(t, "working", c.signal(sig["key"], "state"))
+			})
+		}
+	}
+}
+
+// A post the hive took up is still of who wrote it: what they say there, or its end,
+// wakes the hive, and a stranger's words there make its task outside.
+func TestHiveHearsThePoster(t *testing.T) {
+	c := newHiveCase(t)
+	bob := c.peer("bob@example.com")
+	post := bob.call("send_message", map[string]any{"to": "board", "body": "Totals without tax", "ask": true, "project": "mainframe"})["id"].(string)
+	key := "board:" + post
+	c.untaken(post)
+	run, session := c.wakes()
+	c.rests(run, session)
+	bob.call("send_message", map[string]any{"to": "board", "reply_to": post, "body": "Only for Brazil"})
+	run, session = c.wakes()
+	require.Contains(t, run.args["prompt"], "Only for Brazil")
+	require.Equal(t, "0", c.signal(key, "outside"))
+	c.rests(run, session)
+	c.sql("INSERT INTO outside_sessions VALUES ('" + bob.chat + "')")
+	bob.call("reply_request", map[string]any{"id": post, "status": "accepted"})
+	bob.call("reply_request", map[string]any{"id": post, "status": "done", "result": "I did it, by commit 222"})
+	run, _ = c.wakes()
+	require.Contains(t, run.args["prompt"], "I did it, by commit 222")
+	require.Equal(t, "1", c.signal(key, "outside"))
 }
 
 // work is the hive as mm work and mm hive get it.
@@ -396,6 +506,29 @@ func TestHiveStops(t *testing.T) {
 	require.Len(t, c.pull(), 2, "the hive and its worker")
 }
 
+// Stopped with a change half done, the hive holds nobody's project. On again, it
+// waits for its turn.
+func TestHiveThatIsOffHoldsNoProject(t *testing.T) {
+	c := newHiveCase(t)
+	bob := c.peer("bob@example.com")
+	c.signals(204, issue(1, "Totals", false))
+	run, session := c.wakes()
+	c.uses(session, "start_workers", map[string]any{"project": "mainframe", "goal": "Right", "workers": []any{changes("Fix")}})
+	c.says(run, 204)
+	worker := c.pull()[0]
+	require.Equal(t, 200, c.say(bob.credential, map[string]any{"stop": true}))
+	task := bob.start(changes("Bob fixes"))
+	require.Empty(t, bob.take(), "its computer still closes it")
+	c.says(worker, 409)
+	require.Len(t, bob.take(), 1)
+	c.on()
+	c.idle()
+	bob.call("end_workers", map[string]any{"task": task, "status": "cancelled"})
+	c.sql("UPDATE items SET data = json_remove(data, '$.closing')")
+	c.sweep(time.Now())
+	require.Len(t, c.pull(), 1)
+}
+
 // The words of a stranger do not reach what can land without a person.
 func TestHiveCleanWorkReadsNothingFromOutside(t *testing.T) {
 	c := newHiveCase(t)
@@ -535,10 +668,21 @@ func TestHiveComputerRunsWorkOfPeople(t *testing.T) {
 	require.Contains(t, bob.told(), "on the branch megamind/"+task)
 	require.Equal(t, "megamind/"+task, bob.call("read_workers", map[string]any{"task": task})["github_branch"])
 
+	// The next accepted commit does not reach it: the branch has the one before.
+	bob.call("start_workers", map[string]any{"task": task, "workers": []any{changes("More")}})
+	run = c.pull()[0]
+	c.reports(run, "done", teamReport, "seen", 1, "commit", hiveMain, "branch", "team/x/y")
+	c.reports(c.pull()[0], "done", "Right.", "seen", 1)
+	act = c.act()
+	require.Equal(t, []int{204, 204}, []int{c.said(act, "started"), c.said(act, "failed", "exit", 1, "output", "no network")})
+	seen := bob.call("read_workers", map[string]any{"task": task})
+	require.Equal(t, hiveMain, seen["accepted_commit"])
+	require.NotContains(t, seen, "github_branch")
+
 	bob.call("start_workers", map[string]any{"task": task, "workers": []any{reads("Check")}})
 	require.Empty(t, bob.take())
 	run = c.pull()[0]
-	require.Equal(t, hiveCommit, run.args["commit"])
+	require.Equal(t, hiveMain, run.args["commit"])
 	marks := omniJSON(t, c.request("GET", "/api/omni/person/work", c.credential, nil), 200)["projects"].([]any)[0].(map[string]any)["marks"].([]any)
 	for _, m := range marks {
 		if m.(map[string]any)["session"] == false {
