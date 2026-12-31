@@ -24,6 +24,7 @@ server or by mm, never by a prompt.
 | A landing | an item with `place` `approval` and `data.act` `land` or `revert` |
 | How a project is checked | a row of `land_rules`, accepted by an owner |
 | Who does not want to be steered | a row of `person_prefs` |
+| Which sessions saw words from outside | a row of `outside_sessions`; of a run, its task |
 
 Migration `0007_hive`:
 
@@ -44,6 +45,7 @@ CREATE TABLE land_rules (
   web INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 1,
   by TEXT NOT NULL, updated TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE person_prefs (person TEXT PRIMARY KEY, hive_quiet INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE outside_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID;
 ```
 
 An owner signed in with a browser turns the hive on, on the Teams page: the computer (one
@@ -60,7 +62,7 @@ The server adds its own. The same key is never taken twice.
 | `github_issue` | mm | `github:<repo>:issue:<n>` | yes, unless its author is a member or owner of the organization |
 | `github_check` | mm | `github:<repo>:check:<branch commit>`, the default branch only | no |
 | `whatsapp`, `gmail` | mm | the opaque tag of the message; never a text, name or number | yes |
-| `board` | server | a board task nobody took for ten minutes | no |
+| `board` | server | a board task nobody took for ten minutes | when who wrote it was |
 | `request` | server | a request to a person, in a company project, in the last quarter of its time and still unanswered | no |
 
 `POST /hive/signals`, only with the credential of the hive's computer:
@@ -74,11 +76,16 @@ of one chat within five minutes are one signal, whose `ref` the hive gives to `r
 A project that is private, or that this company does not have, is refused.
 
 Each new signal wakes the hive with one task. Its prompt has that signal and one line for
-each other open one, so that the same problem from two places becomes one work.
+each other open one, so that the same problem from two places becomes one work. Of a
+`request` the hive learns who asked whom, in which project and when it ends, never the words.
+
+A project hidden or made private later is gone for the hive at once: the server asks it again
+for every prompt, list, board, work and session it starts.
 
 ## Tools of the hive
 
-Those of a team, except `request_approval` and `delegate_task`, and only in a work run:
+Those of a team, except `request_approval` and `delegate_task`, and only in a work run. Its
+workers have no `request_approval` either: such a command would run with the logins of the computer.
 
 | Tool | Does |
 |---|---|
@@ -96,18 +103,27 @@ them only to a live work run of the team with `kind` `hive`.
 
 ## Outside
 
-A session that opened a chat or an email, or whose signal is `outside`, is **outside**.
-mm says so with the run (`private` `true` in `POST /teams/runs/{id}`, before it forwards
-the next tool). It is never taken back. Then:
+It belongs to the session. One that saw words from outside is **outside** from then on, and so
+is all it writes: items, results, corrections, notes, settled texts. Nothing takes the mark off.
 
-- Every work it starts or corrects, and every signal it settles, is outside too.
-- An outside work may investigate and change. **Its landing waits for a person's yes.**
-- What it wrote in `memory.md` is not kept: a stranger must not write what the hive
-  believes later. The server itself keeps in the memory what people answered.
+- A session becomes outside when it opens a chat or an email, or when the server gives it something
+  outside: in its inbox, its prompt, `read_board`, `read_workers` or any other tool. A session it
+  opens is outside too. For a person's session mm sends the header `Megamind-Outside: 1` with every
+  tool call; for one of the hive `private` `true` in `POST /teams/runs/{id}`, before the next tool.
+- Of a run of the hive, a team or a worker the mark is on its task, and a task has it together with
+  all it belongs to and all that belongs to it: its signals, works, workers and landings.
+- Lists say that something from outside is there, without its words, and mark nobody: the open
+  tasks in `get_status` and `read_workers`, and `hive_look`. The board shows it, and marks.
+- A session of the hive that is not outside, and its workers, cannot read what is.
+
+Then:
+
+- An outside work may investigate and change. **Its landing waits for an owner's yes.** The server
+  asks it again at the start and before the push, of the landing, the work, the task of the work,
+  the task that asks and, for an undo, the landing it undoes. A yes from before the mark does not count.
+- What such a session wrote in `memory.md` is not kept, of the hive or another team: a stranger must
+  not write what it believes later. The server itself keeps in the memory of the hive what people answered.
 - What it steers says so to the reader.
-
-A person's session that read a chat or an email with `read_channels` is outside in the same way:
-mm says so with every call it makes for it, also after a restart.
 
 What a session of the hive read in a chat or an email stays on its computer. mm keeps in memory what
 it showed, and refuses every call to the server, and every report, that has a phone number, an email
@@ -120,9 +136,12 @@ If the last report still has it, or mm started again since and cannot compare an
 **A paraphrase goes through.** No rule finds one: the session is told to describe the problem in its
 own words, and those are read by the project.
 
-**A known choice:** a worker with `web` stays allowed and is not outside, although a page it reads is
-written by strangers. A person's Agent can start one in the same way, another model reviews what it
-changes, and without it the hive could not look up a library or an error.
+**A known choice:** a worker with `web` is allowed and is not outside. It can read a page a stranger
+wrote, also the public issue behind a signal that is outside, and its report counts as clean. What
+stands between that and main is the review by another model and the check.
+
+**A known gap:** two open sessions on one computer can write to each other without the server. When the
+hive steered the first one, mm does not know that it is outside, and what the second one writes counts as clean.
 
 ## Steering
 
@@ -134,7 +153,8 @@ Workers: `correct_workers`, as now. An open session of any person of the company
 - its person did not turn it off (`mm hive quiet`, for all their sessions; asked again when
   the message is handed over).
 
-It arrives at the end of a turn and never interrupts one. Its label is not a person's:
+It arrives at the end of a turn and never interrupts one, and makes an outside session of who reads
+it when the hive's was. Its label is not a person's:
 `[megamind] message from the Omni hive, began with: a WhatsApp message`. What it began with
 comes from the kind of the signal, never from the hive. It is never marked as from the
 person themself. An answer goes to the thread of the hive's task and wakes it.
@@ -151,9 +171,17 @@ waits (`open`) for an owner: `mm approve` or the browser, as every approval. Wit
 it waits too, and says that nothing checked it.
 
 At the start, when mm says it started, and right before the push, the server asks again: the
-hive is on; the commit was reviewed at the present revision; no freeze; no newer correction;
-no other landing of the project runs. A correction, a freeze or a stop closes a landing in the
-same transaction, until the push began.
+hive is on; the commit was reviewed at the present revision and after the last word of a person;
+nothing of it is outside, or an owner said yes to that; no freeze; the work is open and nothing it
+landed was taken back; no other landing of the project runs. A freeze or a stop closes a landing in
+the same transaction, until the push began.
+
+**A person's word** does so too, wherever it is: `mm hive`, the thread of the hive's task, of a
+work or of a worker, a correction or the stop of any work of it. It ends every landing for that
+task and of all its works, whichever task asked, and makes their reviews stale: a landing needs
+one that ended after it. A change worker in the same work gives that, also when it changes
+nothing. A work cannot end as done while it lands, and one that ended does not land, because
+nobody could correct it.
 
 A landing is **one new commit** on main. Its parent is the newest main, its files are a merge of three
 without a conflict: where the work began, the newest main, the accepted commit. So all that was reviewed
@@ -169,15 +197,18 @@ mm, with `team_act` that has `act`, `branch`, `command`, `web`, `rev`:
 4. says `pushing` with `before` and `landed`, saved on its disk first;
 5. pushes `landed` to the branch, never by force, no hooks. When main is not exactly at `before`: again from 1, three times.
 
-`revert` puts the files of `before` back with one new commit, and only while `landed` is the newest commit
-of main. It needs no check: that is what was there, and a broken main that the hive wanted to mend fails it
-too. When anything landed since, mm fails it and says so, and the hive is woken: it starts an ordinary
-reviewed work, or asks. Main is never taken back over the work of somebody else. A check of GitHub that fails at the commit of a `revert` belongs
-to the same task, so the limit of three works holds.
+`revert` lands only when the newest main is the landed commit: the result is what was there
+before, and needs no check. When anything landed since, mm fails it, and the server refuses a
+`pushing` whose `before` is not `landed`: main is never undone over somebody else's work. The hive
+is woken and starts an ordinary work, or asks. A work whose landing was taken back cannot land
+again: the next try is another work. A check of GitHub that fails at the commit of a `revert`
+belongs to the same task.
 
 A push that nobody heard the end of is settled by looking: `landed` is on the branch or not.
 The hive is woken with the result and checks that the problem is gone. When a check of
-GitHub fails at a commit the hive landed, the server makes the `revert` by itself and wakes it.
+GitHub fails at a commit the hive landed, in whichever project it was heard, the server makes the
+`revert` by itself and wakes it. When that waits for an owner the thread says so, and the page says
+that the changes are not available until mm sends them.
 
 A digest covers all of it, so what a person said yes to is what runs. Any owner may
 decide what the hive asks; it runs on the hive's computer.
@@ -195,8 +226,12 @@ person's computer as before.
 
 The hive's works have `data.no_budget`. What was spent is still shown. What stops it instead:
 
-- 3 tries for one signal, then it is `waiting` for a person;
-- 8 sessions at once on the computer;
+- 3 works for one problem, then it is `waiting` for a person. Signals that become one, a check that
+  fails at what was landed or taken back, and dropped ones all carry the highest count. Only what a
+  person writes themselves begins it again, not an answer of their Agent. A task without an open signal
+  starts no work;
+- 8 sessions at once on a computer, of teams, workers and the hive together, also those mm still
+  closes. Where the hive is on, one place is its own;
 - a freeze, a no, `mm hive stop`.
 
 ## The VM
@@ -246,7 +281,9 @@ hive is a `team_run` of a worker as before, with `"hive": true` and without `bud
 **`Megamind-Outside: 1`** is a header of mm on every call that it makes for a session that read a chat or an email
 with `read_channels`: `tools/call`, and an answer it sends after the session ended.
 
-**`POST /teams/runs/{id}`** takes `"private": true` for a run of the hive, with `state` `working` or `ended`.
+**`POST /teams/runs/{id}`** takes `"private": true` for a run, with `state` `working` or `ended`.
+
+The session of such a call is outside from then on.
 
 **`POST /hive/signals`** 204, or 400, 403, 404 for the whole list with `field` `signals[3].project`.
 `key`: `github:<owner>/<repo>:issue:<n>`, `github:<owner>/<repo>:check:<commit>`, or `ref_<32 hex>` for a message.
@@ -264,6 +301,8 @@ hive_land    {"work": ID, "undo"?: bool, "why"?, "branch"?}
 hive_check   {"project", "command", "web"?: bool, "live"?: bool (default true), "why", "branch"?}
 hive_settle  {"signal"?: KEY (default all of this task), "state"?: "closed"|"dropped"|"waiting", "text"?, "same_as"?: KEY}
 ```
+
+`same_as` takes a signal that is not over, and like `closed` and `dropped` only when no worker or landing of the task is open.
 
 `branch` is not for the model: mm adds the default branch it sees at the remote. Without it the server takes that
 of the rule, or `main`.
@@ -301,12 +340,14 @@ decimal numbers. A `team_act` without `act` has the digest of before.
 {"state": "failed", "exit": 1, "output": "…"}             it is not
 ```
 
-With `web` the network is there for the first line of `command` only. 409 to `started`, `pushing` or `checking`: stop, nothing more to say, the server closed it. While it is
+With `web` the network is there for the first line of `command` only: a rule with `web` and no second line is
+refused when it is proposed and when an owner accepts it. `before` of a `revert` is its `landed`. 409 to `started`, `pushing` or `checking`: stop, nothing more to say, the server closed it. While it is
 `pushing` the server waits for ever: mm looks at the branch and says `done` or `failed`, also days later.
 
 **A message of the hive in `read_inbox`** has `"author_kind": "hive"`, `"author_label": "<Company> hive"`, `"hive_origin"`, which is
 `github_issue`, `github_check`, `whatsapp`, `gmail`, `board`, `request` or `person`, and `"hive_outside": true` when it is outside.
 It has no `author_name`, no `author_session` and no `from_self`. An answer is `send_message` with `reply_to` its id.
+Every item, post, task and result that is outside has `"outside": true`, whoever wrote it.
 
 **`GET /person/work`**: `hive` as above; its `signals` are those that are not over, and those of the last 7 days, newest first. In one, `task` is
 the newest work for it (for `?task=`) and `approval` the entry of `approvals` that waits; either is left out when there is none. An entry of `approvals` can

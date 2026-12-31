@@ -171,10 +171,12 @@ func approvalTell(tx core.App, task *core.Record, text string, now time.Time) er
 	return boardTell(tx, task, boardAuthor{}, text, now, task.GetString("from_session"))
 }
 
-// approvalAccess: a worker that only reads asks for nothing to be done.
+// approvalAccess: a worker that only reads asks for nothing to be done, and one of
+// the hive neither: what the hive wants done goes through hive_land, whose check
+// runs in the box and not with the logins of the computer.
 func approvalAccess(t *team) *omniFailure {
-	if t.access == accessRead {
-		return omniFailHint("forbidden", "You investigate. Name what should be done in your report.")
+	if t.access == accessRead || t.task != nil && isHive(t.task) {
+		return omniFailHint("forbidden", "Your work ends with your report. Name in it what should be done.")
 	}
 	return nil
 }
@@ -232,6 +234,9 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	}
 	switch {
 	case actOf(r) == actRule:
+		if f := landRuleShown(r).check(); f != nil {
+			return f
+		}
 		if err := landRuleAccept(tx, user, r, now); err != nil {
 			return omniFail("upstream_unavailable")
 		}
@@ -240,6 +245,11 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 		if f := landHeld(tx, r); f != nil {
 			return f
 		}
+		outside, err := landingOutside(tx, r)
+		if err != nil {
+			return omniFail("upstream_unavailable")
+		}
+		itemSetData(r, "approved_outside", outside)
 	default:
 		if f := cmp.Or(approvalHeld(tx, r.GetString("project")), workerReviewed(tx, t, r, itemDataString(r, "commit"), itemDataString(r, "base"))); f != nil {
 			return f

@@ -6,7 +6,8 @@ import (
 )
 
 // The hive (docs/design/hive.md): one team of another kind, what it notices, how
-// each project is checked before a landing, and who does not want its messages.
+// each project is checked before a landing, who does not want its messages, and
+// which sessions saw words from outside.
 func init() {
 	m.Register(func(app core.App) error {
 		_, err := app.DB().NewQuery(`ALTER TABLE teams ADD COLUMN kind TEXT NOT NULL DEFAULT '';
@@ -21,7 +22,8 @@ CREATE TABLE land_rules (
   web INTEGER NOT NULL DEFAULT 0, live INTEGER NOT NULL DEFAULT 1,
   by TEXT NOT NULL, updated TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE person_prefs (
-  person TEXT PRIMARY KEY, hive_quiet INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL) WITHOUT ROWID;`).Execute()
+  person TEXT PRIMARY KEY, hive_quiet INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE outside_sessions (session TEXT PRIMARY KEY) WITHOUT ROWID;`).Execute()
 		return err
 	}, nil, "0007_hive.go")
 }

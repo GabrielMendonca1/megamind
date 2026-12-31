@@ -651,6 +651,10 @@ func omniLinkOpen(s omniScope, id, session string) *omniFailure {
 	if linkCommandSession(s.app, r, session) != nil || sessionTaskBind(s.app, r, session) != nil {
 		return omniFail("upstream_unavailable")
 	}
+	// Its first prompt is of the session that opened it.
+	if outside, err := sessionOutside(s.app, r.GetString("origin_session_id")); err != nil || outside && sessionOutsideSet(s.app, session) != nil {
+		return omniFail("upstream_unavailable")
+	}
 	return nil
 }
 

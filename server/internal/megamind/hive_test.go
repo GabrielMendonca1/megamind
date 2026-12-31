@@ -173,7 +173,11 @@ func (c *hiveCase) said(act map[string]any, state string, more ...any) int {
 
 func (c *hiveCase) lands(act map[string]any, landed string) {
 	c.t.Helper()
-	require.Equal(c.t, []int{204, 204, 204}, []int{c.said(act, "started"), c.said(act, "pushing", "before", hiveBefore, "landed", landed), c.said(act, "done", "exit", 0, "output", "ok")})
+	before := any(hiveBefore)
+	if act["act"] == "revert" { // main is what it takes back
+		before = act["landed"]
+	}
+	require.Equal(c.t, []int{204, 204, 204}, []int{c.said(act, "started"), c.said(act, "pushing", "before", before, "landed", landed), c.said(act, "done", "exit", 0, "output", "ok")})
 }
 
 func (c *hiveCase) say(credential string, body map[string]any) int {

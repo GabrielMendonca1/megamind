@@ -161,7 +161,7 @@ func personConversation(s omniScope, with, since string) (map[string]any, *omniF
 			item := map[string]any{"id": r.Id, "created_at": omniStamp(r.GetDateTime("created").Time()), "body": r.GetString("body"),
 				"author_id": r.GetString("from_person"), "author_name": omniArgString(data, "author_name"),
 				"author_kind": omniArgString(data, "author_kind"), "reply_to": r.GetString("reply_to")}
-			items = append(items, item)
+			items = append(items, outsideShown(item, r))
 			if !isDM || r.GetString("kind") != itemAsk {
 				continue
 			}

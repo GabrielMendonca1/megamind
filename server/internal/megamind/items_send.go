@@ -416,7 +416,7 @@ func omniRequestItem(app core.App, r *core.Record, viewer string) map[string]any
 	if role := omniArgString(data, "from_role"); role != "" {
 		item["from_role"] = role
 	}
-	return omniDirectAttachmentItems(item, r)
+	return omniDirectAttachmentItems(outsideShown(item, r), r)
 }
 
 // omniReplyMayAnswer: a threaded reply completes the request only when the

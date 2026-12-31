@@ -448,6 +448,7 @@ func (c *Company) registerRoutes(se *core.ServeEvent) {
 	c.projects = registerCompanyProjects(se.App, g)
 	registerCompanyOps(g)
 	omniChatBindHandleRule(se.App)
+	outsideBind(se.App)
 	g.POST("/mcp", c.devices.mcp)
 	g.GET("/mcp", omniMCPGet)
 	g.GET("/me/operator-grants", omniOperatorList("mm_operator_grants"))

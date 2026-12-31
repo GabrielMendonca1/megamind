@@ -134,8 +134,8 @@ func teamRunRoute(e *core.RequestEvent) error {
 		if f != nil {
 			return nil, f
 		}
-		if in.Private && teamOf(r) == hiveKind { // also of one that is over: a tool of it may still be on its way
-			check(outsideSet(tx, itemDataString(r, "task"), time.Now()))
+		if in.Private { // also of one that is over: a tool of it may still be on its way
+			check(outsideSet(tx, itemDataString(r, "task")))
 		}
 		if itemTerminal(r.GetString("state")) {
 			return teamRunOver(tx, r, in, time.Now())

@@ -243,6 +243,7 @@ type pageApproval struct {
 	Command, Commit, Reviewed, Files, Diff                      string
 	Act, Branch                                                 string // of the hive (hive_land.go)
 	Cut, Web, Live, Outside, Shared                             bool
+	Unseen                                                      bool // mm did not send the changes: that is not the same as none
 }
 
 // says is what a yes does, for an mm that only knows commands.
@@ -477,6 +478,12 @@ func pageApprovals(app core.App, user *core.Record, owner bool, labels map[strin
 			if a.Act == "" {
 				a.Branch = ""
 			}
+			if isLanding(r) {
+				if a.Outside, err = landingOutside(app, r); err != nil {
+					return nil, err
+				}
+			}
+			a.Unseen = isLanding(r) && data["files"] == nil && data["diff"] == nil
 		}
 		out = append(out, a)
 	}

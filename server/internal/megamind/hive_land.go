@@ -25,7 +25,8 @@ import (
 // The gates (landHeld) are asked when it is made, when an owner says yes, when mm
 // starts and right before the push. Whatever closes approvals closes it in the
 // same transaction, until mm said that it pushes: from then on it may be on main,
-// and only mm can say how it ended.
+// and only mm can say how it ended. A landing is one commit, and it is taken back
+// only while it is the newest one: main is never undone over somebody else's work.
 
 const (
 	actLand   = "land"
@@ -59,6 +60,24 @@ type landRule struct {
 	Updated string `db:"updated"`
 }
 
+// check holds a rule to what mm can run and a person can see (validLanding in
+// node/internal/engine/land.go).
+func (rule landRule) check() *omniFailure {
+	if strings.TrimSpace(rule.Command) == "" || !omniNoNUL(rule.Command) || strings.ContainsFunc(rule.Command, hiddenRune) {
+		return boardInvalid("command", "a command without invisible characters: a person accepts what they see")
+	}
+	if first, rest, _ := strings.Cut(rule.Command, "\n"); rule.Web && (strings.TrimSpace(first) == "" || strings.TrimSpace(rest) == "") {
+		return boardInvalid("command", "with web, two lines or more: only the first has the network")
+	}
+	return nil
+}
+
+// landRuleShown is the rule that r asks an owner for.
+func landRuleShown(r *core.Record) landRule {
+	d := itemData(r)
+	return landRule{Project: r.GetString("project"), Branch: omniArgString(d, "branch"), Command: omniArgString(d, "command"), Web: d["web"] == true, Live: d["live"] == true}
+}
+
 // landRuleOf is how the project is checked, or nil.
 func landRuleOf(app core.App, project string) (*landRule, error) {
 	var rule landRule
@@ -74,6 +93,7 @@ func actArgs(r *core.Record) map[string]any {
 	d := itemData(r)
 	args := map[string]any{"id": r.Id, "team": omniArgString(d, "team"), "project": r.GetString("project"), "commit": omniArgString(d, "commit"), "branch": omniArgString(d, "branch"), "command": omniArgString(d, "command")}
 	if act := actOf(r); act != "" {
+		args["title"] = omniArgString(d, "title") // for the commit, not in the digest
 		args["act"], args["web"], args["live"], args["rev"] = act, d["web"] == true, d["live"] == true, omniArgInt(d, "rev", 0)
 		args["before"], args["landed"] = omniArgString(d, "undo_before"), omniArgString(d, "undo_landed")
 	}
@@ -125,6 +145,22 @@ func landConflict(message string) *omniFailure {
 	return &omniFailure{Code: "conflict", Message: message}
 }
 
+// landingOutside: something from outside shaped what this puts on main or takes
+// back: the landing, its work, the task of that work, the task that asks, or the
+// landing it undoes. It is asked of what is stored now, never of what was true
+// when the landing was asked for.
+func landingOutside(app core.App, r *core.Record) (bool, error) {
+	if isOutside(r) {
+		return true, nil
+	}
+	d := itemData(r)
+	work, err := itemFindKind(app, omniArgString(d, "work"), itemAsk)
+	if err != nil {
+		return false, err
+	}
+	return outsideAny(app, work.Id, itemDataString(work, "parent"), omniArgString(d, "parent"), omniArgString(d, "undoes"))
+}
+
 // landHeld says why this may not land now. It looks only at what is stored.
 func landHeld(tx core.App, r *core.Record) *omniFailure {
 	d := itemData(r)
@@ -156,7 +192,13 @@ func landHeld(tx core.App, r *core.Record) *omniFailure {
 	if checked := d["checked"] == true; checked != (rule != nil) || checked && (rule.Command != omniArgString(d, "command") || rule.Branch != omniArgString(d, "branch") || rule.Web != (d["web"] == true) || rule.Live != (d["live"] == true)) {
 		return landConflict("How the project is checked changed since.")
 	}
-	if itemDataString(r, "approved_by") == "" && r.GetString("state") != stateOpen && (d["outside"] == true || isOutside(work) || rule == nil || rule.Live) {
+	outside, err := landingOutside(tx, r)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	// A yes is for what they were shown: not for what became outside after it.
+	yes := omniArgString(d, "approved_by") != ""
+	if r.GetString("state") != stateOpen && (!yes && (outside || rule == nil || rule.Live) || outside && d["approved_outside"] != true) {
 		return landConflict("A person has to say yes to this.")
 	}
 	if act == actRevert {
@@ -169,19 +211,28 @@ func landHeld(tx core.App, r *core.Record) *omniFailure {
 		}
 		return nil
 	}
-	if state := work.GetString("state"); itemTerminal(state) && state != stateDone || itemDataBool(work, "paused") {
-		return landConflict("The work was stopped.")
+	if itemTerminal(work.GetString("state")) || itemDataBool(work, "paused") { // nobody could correct it any more
+		return landConflict("The work ended or was stopped.")
+	}
+	if back, err := landings(tx, "json_extract(items.data, '$.work') = {:w} AND json_extract(items.data, '$.undone') IS NOT NULL", dbx.Params{"w": work.Id}); err != nil {
+		return omniFail("upstream_unavailable")
+	} else if len(back) > 0 {
+		return &omniFailure{Code: "conflict", Message: "What this work had put on " + omniArgString(d, "branch") + " was taken back, so it cannot land again.", Hint: "Start another work: it begins at main as it is now."}
 	}
 	commit := omniArgString(d, "commit")
+	task, err := itemFindKind(tx, itemDataString(work, "parent"), itemAsk)
+	if err != nil {
+		return omniFail("upstream_unavailable")
+	}
 	workers, err := workersOf(tx, work.Id, false)
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
 	if commit == "" || commit != itemDataString(work, "commit") || !slices.ContainsFunc(workers, func(w *core.Record) bool {
-		return w.GetString("state") == stateDone && itemDataString(w, "reviewed_commit") == commit && workInt(w, "rev") >= workInt(work, "rev")
+		return w.GetString("state") == stateDone && itemDataString(w, "reviewed_commit") == commit && workInt(w, "rev") >= workInt(work, "rev") && itemDataString(w, "reviewed_at") > itemDataString(task, "word")
 	}) {
 		f := landConflict("Nobody reviewed this commit for what the task asks now.")
-		f.Hint = "Start a change worker in the work: it begins at the accepted commit, follows the last correction, and is reviewed again."
+		f.Hint = "Start a change worker in the work: it begins at the accepted commit, follows what a person said last, and is reviewed again."
 		return f
 	}
 	return nil
@@ -195,6 +246,10 @@ func landings(app core.App, where string, p dbx.Params) ([]*core.Record, error) 
 // landingMake asks for a landing of a work, or for taking undo back.
 func landingMake(tx core.App, t *team, task, work, undo *core.Record, run, why, branch string, now time.Time) (*core.Record, *omniFailure) {
 	made, err := landings(tx, "json_extract(items.data, '$.work') = {:w}", dbx.Params{"w": work.Id})
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	own, err := itemFindKind(tx, itemDataString(work, "parent"), itemAsk)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -215,7 +270,7 @@ func landingMake(tx core.App, t *team, task, work, undo *core.Record, run, why, 
 			return r, nil // asked again: one landing
 		case state == stateDone && act == actLand:
 			return nil, landConflict("This commit is on " + itemDataString(r, "branch") + " already, or was taken back. What comes next needs a commit of its own.")
-		case state == stateDeclined && workInt(r, "rev") == rev:
+		case state == stateDeclined && workInt(r, "rev") == rev && itemDataString(own, "word") < omniDate(r.GetDateTime("updated").Time()):
 			return nil, landConflict("A person said no to this. It needs another commit, or their word.")
 		}
 	}
@@ -227,13 +282,12 @@ func landingMake(tx core.App, t *team, task, work, undo *core.Record, run, why, 
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	outside := isOutside(work) || isOutside(task)
 	r.Set("place", approvalPlace)
 	r.Set("from_person", t.Owner)
 	r.Set("project", work.GetString("project"))
 	r.Set("body", why)
 	r.Set("updated", now)
-	itemSetData(r, "act", act, "team", t.Name, "device", t.Device, "parent", task.Id, "run_id", run, "work", work.Id, "commit", commit, "rev", rev, "hive", cmp.Or(itemDataString(task, "hive"), "person"), "outside", outside,
+	itemSetData(r, "title", boardTitle(work), "act", act, "team", t.Name, "device", t.Device, "parent", task.Id, "run_id", run, "work", work.Id, "commit", commit, "rev", rev, "hive", cmp.Or(itemDataString(task, "hive"), "person"),
 		"branch", cmp.Or(branch, "main"), "live", true)
 	if rule != nil {
 		itemSetData(r, "checked", true, "branch", rule.Branch, "command", rule.Command, "web", rule.Web, "live", rule.Live)
@@ -248,6 +302,11 @@ func landingMake(tx core.App, t *team, task, work, undo *core.Record, run, why, 
 	if f := landHeld(tx, r); f != nil {
 		return nil, f
 	}
+	outside, err := landingOutside(tx, r)
+	if err != nil {
+		return nil, omniFail("upstream_unavailable")
+	}
+	itemSetData(r, "outside", outside)
 	if rule != nil && !rule.Live && !outside {
 		r.Set("state", stateAccepted) // landingsStep gives it to mm when no other landing of the project runs
 	}
@@ -257,7 +316,7 @@ func landingMake(tx core.App, t *team, task, work, undo *core.Record, run, why, 
 	}
 	if r.GetString("state") == stateOpen {
 		reason := "an owner has to say yes: " + cmp.Or(map[bool]string{true: "it began with something from outside"}[outside], map[bool]string{true: "nothing says how the project is checked, so nothing checked it"}[rule == nil], "main goes live by itself")
-		if err := boardSystem(tx, task, fmt.Sprintf("%q waits, %s. Decide: %s/companies/%s/teams or mm approve", r.GetString("title"), reason, BaseURL(tx), Tenant(tx)), now); err != nil {
+		if err := boardSystemOf(tx, task, r.GetString("project"), fmt.Sprintf("%q waits, %s. Decide: %s/companies/%s/teams or mm approve", r.GetString("title"), reason, BaseURL(tx), Tenant(tx)), now); err != nil {
 			return nil, omniFail("upstream_unavailable")
 		}
 	}
@@ -365,6 +424,13 @@ func landingReport(tx core.App, r *core.Record, in actIn, output string, now tim
 		if in.State == phasePushing && (!gitCommit.MatchString(in.Before) || !gitCommit.MatchString(in.Landed)) {
 			return true, omniFail("invalid_request")
 		}
+		if undone := itemDataString(r, "undo_landed"); in.State == phasePushing && actOf(r) == actRevert && in.Before != undone {
+			const why = "Something else is on the branch since, so this was not taken back: that would undo somebody else's work."
+			if err := approvalClose(tx, r, stateFailed, why, now); err != nil {
+				return true, omniFail("upstream_unavailable")
+			}
+			return true, cmp.Or(teamsStepped(tx, now), omniFailCommit(landConflict(why)))
+		}
 		if f := landHeld(tx, r); f != nil {
 			if f.Code == "upstream_unavailable" {
 				return true, f
@@ -434,7 +500,8 @@ func landingDone(tx core.App, r *core.Record, now time.Time) error {
 // that fails at what was put back is the same problem, with the works it had.
 func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error) {
 	commit := sig.Key[strings.LastIndex(sig.Key, ":")+1:]
-	list, err := landings(tx, "items.project = {:p} AND json_extract(items.data, '$.landed') = {:c} AND items.state IN ('done','in_progress')", dbx.Params{"p": sig.Project, "c": commit})
+	// Not by project: two of them can have one repository.
+	list, err := landings(tx, "json_extract(items.data, '$.landed') = {:c} AND items.state IN ('done','in_progress')", dbx.Params{"c": commit})
 	if err != nil || len(list) == 0 {
 		return false, err
 	}
@@ -443,25 +510,25 @@ func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error
 	if err != nil {
 		return false, err
 	}
-	outside := sig.Outside || isOutside(land) || isOutside(task)
 	old := task.Id
+	sig.Outside = sig.Outside || isOutside(land) || isOutside(task)
 	if itemTerminal(task.GetString("state")) {
-		sig.Outside = outside
 		if task, err = hiveWake(tx, sig, now); err != nil {
 			return false, err
 		}
-	} else if outside {
-		if err := outsideSet(tx, task.Id, now); err != nil {
-			return false, err
-		}
-		if task, err = itemFindKind(tx, task.Id, itemAsk); err != nil {
-			return false, err
-		}
 	}
-	// What it was landed for is open again.
-	if _, err := tx.DB().NewQuery("UPDATE signals SET task = {:t}, state = 'working', outside = MAX(outside, {:o}), updated = {:now} WHERE key = {:k} OR task = {:old} AND state != 'dropped'").
-		Bind(dbx.Params{"t": task.Id, "o": btoi(outside), "k": sig.Key, "old": old, "now": omniDate(now)}).Execute(); err != nil {
+	// What it was landed for is open again, with the works it had.
+	if _, err := tx.DB().NewQuery("UPDATE signals SET task = {:t}, state = 'working', updated = {:now} WHERE key = {:k} OR task = {:old} AND state != 'dropped'").
+		Bind(dbx.Params{"t": task.Id, "k": sig.Key, "old": old, "now": omniDate(now)}).Execute(); err != nil {
 		return false, err
+	}
+	if err := hiveTriesKept(tx, old, task.Id); err != nil {
+		return false, err
+	}
+	if sig.Outside {
+		if err := outsideSet(tx, task.Id); err != nil {
+			return false, err
+		}
 	}
 	text := "A check of GitHub failed at " + commit + ", which the hive had put on " + itemDataString(land, "branch") + "."
 	if actOf(land) == actRevert {
@@ -478,8 +545,10 @@ func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error
 		if t == nil {
 			return true, nil
 		}
-		if _, f := landingMake(tx, t, task, work, land, "", text, "", now); f != nil {
+		if undo, f := landingMake(tx, t, task, work, land, "", text, "", now); f != nil {
 			text += " Megamind could not take it back by itself: " + f.Message
+		} else if undo.GetString("state") == stateOpen {
+			text += " Taking it back waits for an owner."
 		} else {
 			text += " Megamind takes it back."
 		}
@@ -492,6 +561,9 @@ func landingBroke(tx core.App, sig signal, now time.Time) (known bool, err error
 
 // landRuleAsk proposes how a project is checked. Only an owner makes it a rule.
 func landRuleAsk(tx core.App, h *hiveCall, rule landRule, why string, now time.Time) (*core.Record, *omniFailure) {
+	if f := rule.check(); f != nil {
+		return nil, f
+	}
 	old, err := landRuleOf(tx, rule.Project)
 	if err != nil {
 		return nil, omniFail("upstream_unavailable")
@@ -541,10 +613,10 @@ func landRuleAsk(tx core.App, h *hiveCall, rule landRule, why string, now time.T
 
 // landRuleAccept writes the rule an owner said yes to.
 func landRuleAccept(tx core.App, user, r *core.Record, now time.Time) error {
-	d := itemData(r)
+	rule := landRuleShown(r)
 	if _, err := tx.DB().NewQuery(`INSERT INTO land_rules (project, branch, command, web, live, by, updated) VALUES ({:p}, {:b}, {:c}, {:web}, {:live}, {:by}, {:now})
  ON CONFLICT (project) DO UPDATE SET branch = excluded.branch, command = excluded.command, web = excluded.web, live = excluded.live, by = excluded.by, updated = excluded.updated`).
-		Bind(dbx.Params{"p": r.GetString("project"), "b": omniArgString(d, "branch"), "c": omniArgString(d, "command"), "web": d["web"] == true, "live": d["live"] == true, "by": user.Id, "now": omniDate(now)}).Execute(); err != nil {
+		Bind(dbx.Params{"p": rule.Project, "b": rule.Branch, "c": rule.Command, "web": rule.Web, "live": rule.Live, "by": user.Id, "now": omniDate(now)}).Execute(); err != nil {
 		return err
 	}
 	itemSetData(r, "approved_by", user.Id, "approved_name", omniOwnerName(user), "approved_at", omniDate(now))

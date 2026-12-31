@@ -160,7 +160,7 @@ func (a *omniTestAPI) toolFailure(t *testing.T, token, name string, args map[str
 }
 
 // mcpCall posts one tools/call; see tool.
-func (a *omniTestAPI) mcpCall(token, name string, args map[string]any) *httptest.ResponseRecorder {
+func (a *omniTestAPI) mcpCall(token, name string, args map[string]any, headers ...string) *httptest.ResponseRecorder {
 	if !megamind.OmniCatalogTool(name) {
 		return a.request("POST", "/api/omni/mcp", token, omniCall(name, args))
 	}
@@ -175,7 +175,7 @@ func (a *omniTestAPI) mcpCall(token, name string, args map[string]any) *httptest
 			public[k] = v
 		}
 	}
-	return a.request("POST", "/api/omni/mcp", token, omniRPCBody("tools/call", map[string]any{"name": name, "arguments": public, "_meta": meta}), "X-Megamind-Format", "full")
+	return a.request("POST", "/api/omni/mcp", token, omniRPCBody("tools/call", map[string]any{"name": name, "arguments": public, "_meta": meta}), append(headers, "X-Megamind-Format", "full")...)
 }
 
 func omniRPCBody(method string, params any) map[string]any {

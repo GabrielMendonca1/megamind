@@ -18,6 +18,7 @@ import (
 // reach their sessions as their own: author_kind person, no agent label.
 func omniWithLabelFields(app core.App, item map[string]any, r *core.Record, reader string) {
 	item["company"] = Tenant(app)
+	outsideShown(item, r)
 	from, _ := item["from"].(map[string]any)
 	session, label := omniArgString(from, "session_id"), omniArgString(from, "label")
 	authorKind := "agent"

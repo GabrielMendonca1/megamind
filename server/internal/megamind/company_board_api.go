@@ -353,6 +353,8 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 		out = must(omniProjectBoard(s, a))
 		if notes, ok := out["board"].([]map[string]any); ok && sight.clean {
 			out["board"] = slices.DeleteFunc(notes, func(note map[string]any) bool { return note["outside"] == true })
+			delete(out, "overlaps") // from all claims
+			out["claims"] = slices.DeleteFunc(must(boardClaims(s, sight, time.Now())), func(claim map[string]any) bool { return claim["project"] != project })
 		}
 	} else {
 		out["claims"] = must(boardClaims(s, sight, time.Now()))
@@ -387,7 +389,9 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 // boardClaims are the area claims of every project the caller sees.
 func boardClaims(s omniScope, sight teamSight, now time.Time) ([]map[string]any, error) {
 	rows := must(omniLiveClaims(s.app, "id != ''", dbx.Params{}, now))
-	rows = slices.DeleteFunc(rows, func(row omniClaimRow) bool { return !sight.sees(row.record.GetString("project")) })
+	rows = slices.DeleteFunc(rows, func(row omniClaimRow) bool {
+		return !sight.sees(row.record.GetString("project")) || sight.clean && isOutside(row.record)
+	})
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		item := omniClaimItem(s.app, row, now, s.user.Id)
