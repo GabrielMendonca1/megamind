@@ -45,6 +45,7 @@ type team struct {
 	TZ           string  `db:"tz" json:"tz"`
 	Memory       string  `db:"memory" json:"-"`
 	Enabled      bool    `db:"enabled" json:"enabled"`
+	LookMinutes  int     `db:"look_minutes" json:"look_minutes,omitempty"` // of the hive
 	FiredAt      string  `db:"fired_at" json:"-"`
 	Created      string  `db:"created" json:"-"`
 	Updated      string  `db:"updated" json:"-"`
@@ -223,7 +224,8 @@ func teamSave(tx core.App, user *core.Record, t team, now time.Time) *omniFailur
 }
 
 // teamsStop turns every team off and ends what runs. Any member may: it is
-// the safe direction. Only an owner in a browser turns a team on again.
+// the safe direction. Only an owner turns one on again, in a browser or, the hive,
+// with their fingerprint.
 func teamsStop(tx core.App, now time.Time) (int, error) {
 	done, err := tx.DB().NewQuery("UPDATE teams SET enabled = 0, updated = {:now} WHERE enabled = 1").Bind(dbx.Params{"now": omniDate(now)}).Execute()
 	if err != nil {
