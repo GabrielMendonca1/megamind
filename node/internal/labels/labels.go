@@ -18,6 +18,13 @@ func str(v any) string {
 	return strings.TrimSpace(s)
 }
 
+// hiveOrigins names what a message of the hive began with. The server takes it
+// from the signal, never from the hive (docs/design/hive.md).
+var hiveOrigins = map[string]string{
+	"github_issue": "a GitHub issue", "github_check": "a failed check at GitHub", "whatsapp": "a WhatsApp message", "gmail": "an email",
+	"board": "a task on the board", "request": "a request without an answer", "person": "what a person said",
+}
+
 // Hub returns the label and the text (label, blank line, body) of a hub item
 // delivered through read, or ok=false for items the model never sees
 // (controls).
@@ -73,6 +80,11 @@ func Hub(item object, company string) (label, text string, ok bool) {
 		who += " [person]"
 	case "system":
 		who = "Megamind [system]"
+	case "hive":
+		who = "the " + cmp.Or(agent, "hive") + ", began with: " + cmp.Or(hiveOrigins[str(item["hive_origin"])], "something unknown")
+		if item["hive_outside"] == true {
+			who += ", read words from outside"
+		}
 	default:
 		who = cmp.Or(agent, "an agent")
 		if person != "" {

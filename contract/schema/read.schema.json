@@ -33,7 +33,9 @@
       "required": ["id", "kind", "from", "to", "body", "created_at"],
       "properties": {
         "id": { "$ref": "common.schema.json#/$defs/recordId" },
-        "author_kind": { "description": "Label field: who sent it.", "type": "string", "enum": ["person", "agent", "system"] },
+        "author_kind": { "description": "Label field: who sent it.", "type": "string", "enum": ["person", "agent", "system", "hive"] },
+        "hive_origin": { "description": "Label field, with author_kind hive: the kind of the signal the hive's work began with, said by the server.", "type": "string", "enum": ["github_issue", "github_check", "whatsapp", "gmail", "board", "request", "person"] },
+        "hive_outside": { "description": "Label field, with author_kind hive: something from outside the company may have shaped it.", "const": true },
         "author_name": { "description": "Label field: the person (the sender, or the owner of the sending agent).", "type": "string" },
         "author_label": { "description": "Label field: the sending agent's label.", "type": "string" },
         "author_session": { "description": "Label field: the sending session.", "type": "string" },

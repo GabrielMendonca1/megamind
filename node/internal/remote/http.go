@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"megamind/node/internal/mcp"
 )
 
 // RequestTimeout bounds every non-streaming call.
@@ -159,6 +161,8 @@ type request struct {
 	json    any
 	form    url.Values
 	out     any
+	// An action gate needs an explicit 204, not a successful login page.
+	requireNoContent bool
 	// A server without news may answer 204 instead of JSON.
 	allowNoContent bool
 	// timeout replaces RequestTimeout for a long poll.
@@ -203,6 +207,7 @@ func do(ctx context.Context, client *http.Client, r request) error {
 		req.Header.Set("Authorization", "Bearer "+r.bearer)
 	}
 	sendVersion(req)
+	mcp.SayOutside(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -213,7 +218,7 @@ func do(ctx context.Context, client *http.Client, r request) error {
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	if resp.StatusCode < 200 || resp.StatusCode > 299 || r.requireNoContent && resp.StatusCode != http.StatusNoContent {
 		return statusError(req, resp.StatusCode, raw)
 	}
 	if r.out != nil && !(r.allowNoContent && resp.StatusCode == http.StatusNoContent) {

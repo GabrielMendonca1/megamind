@@ -44,8 +44,8 @@ func (g *gmail) connect(ctx context.Context, dir, file string, browser func(stri
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Opening the browser. Give mm read-only access to Gmail.")
-	form, err := authorize(ctx, app, browser)
+	fmt.Fprintln(out, "Give mm read-only access to Gmail.")
+	form, err := authorize(ctx, app, browser, out)
 	if err != nil {
 		return err
 	}
@@ -103,7 +103,7 @@ func randomCode() string {
 
 // authorize accepts one answer on the loopback port it just opened. The
 // browser sees neither the verifier nor the result of exchanging the code.
-func authorize(ctx context.Context, app desktop, browser func(string) error) (url.Values, error) {
+func authorize(ctx context.Context, app desktop, browser func(string) error, out io.Writer) (url.Values, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, errors.New("mm could not open the local sign-in page: try again")
@@ -161,8 +161,11 @@ func authorize(ctx context.Context, app desktop, browser func(string) error) (ur
 			_ = srv.Close()
 		}
 	}()
-	if browser == nil || browser(googleAuthorize+"?"+query.Encode()) != nil {
-		return nil, errors.New("mm could not open a browser: connect Gmail on a computer with a browser")
+	// A browser launcher can succeed even when no window opens.
+	address := googleAuthorize + "?" + query.Encode()
+	fmt.Fprintln(out, "Open this URL to sign in:\n"+address)
+	if browser != nil {
+		_ = browser(address)
 	}
 	select {
 	case a := <-done:

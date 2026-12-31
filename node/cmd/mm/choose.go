@@ -12,16 +12,14 @@ import (
 // chooser asks the person in the terminal, below what is there already. All its
 // questions share one reader: a second one would take keys from the first.
 type chooser struct {
-	keys chan string
+	keys keyReader
 	out  io.Writer
 	size func() (width, height int, ok bool)
 	raw  func() (func(), error)
 }
 
 func newChooser(in io.Reader, terminal *os.File) *chooser {
-	c := &chooser{keys: make(chan string), out: terminal, size: func() (int, int, bool) { return termSize(terminal) }, raw: termRaw}
-	go readKeys(in, c.keys)
-	return c
+	return &chooser{keys: keyReader{in: in}, out: terminal, size: func() (int, int, bool) { return termSize(terminal) }, raw: termRaw}
 }
 
 // pick lets the person choose with the arrows, or by typing part of a name. It
@@ -82,7 +80,7 @@ func (c *chooser) ask(title string, names []string) (int, string, error) {
 		fmt.Fprint(c.out, strings.Join(append(lines, "\x1b[2m"+help+"\x1b[0m"), "\r\n")+"\r\n")
 		drawn = len(lines) + 1
 
-		key, open := <-c.keys
+		key, open := c.keys.next()
 		switch {
 		case !open || key == "quit":
 			return -1, "", errLeft

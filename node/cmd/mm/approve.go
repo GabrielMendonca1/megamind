@@ -86,7 +86,11 @@ func (a *approver) decide(ctx context.Context, all workview.Overview, w workview
 			return errNoApprovalKey
 		}
 		message := "megamind approval v1\n" + a.company.Slug + "\n" + all.Device + "\n" + w.ID + "\n" + w.Digest
-		sig, err := a.sign(ctx, a.layout.State, key, "approve for "+a.company.Name+": "+shortLine(w.Command, 150), []byte(message))
+		what := w.Command
+		if w.Act != "" {
+			what = "hive " + w.Act + " · " + w.Project + " · " + w.Branch + " · " + what
+		}
+		sig, err := a.sign(ctx, a.layout.State, key, "approve for "+a.company.Name+": "+shortLine(what, 150), []byte(message))
 		if err != nil {
 			return err
 		}
@@ -195,7 +199,7 @@ func runApprove(layout paths.Layout, args []string, out io.Writer) error {
 		if err := a.decide(ctx, all, w, !*no); err != nil {
 			return approveError(err)
 		}
-		fmt.Fprintln(out, map[bool]string{true: "Declined. It will not run.", false: "Approved. It runs once, now."}[*no])
+		fmt.Fprintln(out, approvalResult(w, !*no))
 		return nil
 	}
 	if what != "" {
@@ -207,6 +211,16 @@ func runApprove(layout paths.Layout, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "Nothing waits for you in %s.\n", a.company.Name)
 	}
 	return nil
+}
+
+func approvalResult(w workview.Approval, yes bool) string {
+	if !yes {
+		return "Declined. It will not run."
+	}
+	if w.Act == "rule" {
+		return "Approved. This check applies to future landings."
+	}
+	return "Approved. It runs once, now."
 }
 
 // approveError says what to do where the chip cannot help.

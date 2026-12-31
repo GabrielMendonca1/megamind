@@ -199,6 +199,7 @@ func (s *Server) Handler() http.Handler {
 	s.outboxRoutes(m)
 	s.usageRoutes(m)
 	s.teamRoutes(m)
+	s.hiveRoutes(m)
 	s.accountRoutes(m)
 	s.companyRoutes(m)
 	s.skillRoutes(m)
@@ -309,6 +310,24 @@ func (s *Server) companyRoutes(m *http.ServeMux) {
 		_, err := e.MapProject(account(r), r.PathValue("slug"), r.PathValue("project"), "")
 		return nil, err
 	}, changed, or(400, "map_failed"))))
+}
+
+// hiveRoutes: mm hive projects. The rest of mm hive is in personRoutes.
+func (s *Server) hiveRoutes(m *http.ServeMux) {
+	const path = " /v1/companies/{slug}/hive/projects"
+	failed := or(502, "catalog_failed")
+	m.HandleFunc("GET"+path, ask(func(r *http.Request) (any, error) {
+		return s.E.HiveProjects(r.Context(), r.PathValue("slug"))
+	}, failed))
+	type choice struct {
+		On *bool `json:"on"`
+	}
+	m.HandleFunc("PUT"+path, companyWrite(tell(looseBody, func(r *http.Request, in choice) (any, error) {
+		if in.On == nil {
+			return nil, badRequest(nil)
+		}
+		return s.E.KeepHiveProjects(r.Context(), account(r), r.PathValue("slug"), *in.On)
+	}, on(engine.ErrAccountChanged, 409, "account_changed"), failed)))
 }
 
 // skillRoutes also mounts MCP, which serves the same skills.

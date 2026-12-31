@@ -28,9 +28,10 @@ func registerTeams(app core.App, g *router.RouterGroup[*core.RequestEvent], root
 // teamView is a team as people see it.
 type teamView struct {
 	team
-	SpentUSD float64 `json:"spent_usd"`
-	State    string  `json:"state"` // off, working, waiting, limit or asleep
-	Task     string  `json:"task,omitempty"`
+	SpentUSD float64  `json:"spent_usd"`
+	State    string   `json:"state"` // off, working, waiting, limit or asleep
+	Task     string   `json:"task,omitempty"`
+	Projects []string `json:"projects,omitempty"` // of the hive: what it may look at
 }
 
 // teamViews are the teams viewer may know of: one of a private project is seen
@@ -45,6 +46,11 @@ func teamViews(app core.App, viewer string, now time.Time) ([]teamView, error) {
 		v := teamView{team: t, State: "asleep"}
 		if v.SpentUSD, err = teamSpent(app, &t, now); err != nil {
 			return nil, err
+		}
+		if t.Kind == hiveKind {
+			if v.Projects, err = hiveProjects(app); err != nil {
+				return nil, err
+			}
 		}
 		runs, err := teamLiveRuns(app, t.Name)
 		if err != nil {
@@ -128,6 +134,9 @@ func teamRunRoute(e *core.RequestEvent) error {
 		if f != nil {
 			return nil, f
 		}
+		if in.Private { // also of one that is over: a tool of it may still be on its way
+			check(outsideSet(tx, itemDataString(r, "task")))
+		}
 		if itemTerminal(r.GetString("state")) {
 			return teamRunOver(tx, r, in, time.Now())
 		}
@@ -154,16 +163,12 @@ func teamApprovalRoute(e *core.RequestEvent) error {
 }
 
 func teamActRoute(e *core.RequestEvent) error {
-	var in struct {
-		State  string `json:"state"`
-		Exit   int    `json:"exit"`
-		Output string `json:"output"`
-	}
+	var in actIn
 	return teamDeviceWrite(e, &in, func(tx core.App, device *core.Record) (any, *omniFailure) {
 		r, err := itemFindKind(tx, e.Request.PathValue("id"), itemAsk)
 		if err != nil || r.GetString("place") != approvalPlace || itemDataString(r, "device") != device.Id {
 			return nil, omniLookupMiss(tx, "request", e.Request.PathValue("id"))
 		}
-		return nil, approvalReport(tx, r, in.State, in.Exit, in.Output, time.Now())
+		return nil, approvalReport(tx, r, in, time.Now())
 	})
 }

@@ -130,6 +130,7 @@ func CallHub(ctx context.Context, client *http.Client, endpoint, bearer, method 
 	}
 	setHeaders(req, bearer, protocolCurrent)
 	req.Header.Set("X-Megamind-Format", "full")
+	SayOutside(req)
 	// Do not follow redirects even when a caller supplies a test HTTP client.
 	c := *client
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -154,4 +155,19 @@ func CallHub(ctx context.Context, client *http.Client, endpoint, bearer, method 
 		return Reply{}, errors.New("invalid hub response")
 	}
 	return r.Reply, nil
+}
+
+type outsideKey struct{}
+
+// Outside is a context for the calls of a session that read a chat or an email.
+// The server takes what it writes as words from outside (docs/design/hive.md).
+func Outside(ctx context.Context) context.Context {
+	return context.WithValue(ctx, outsideKey{}, true)
+}
+
+// SayOutside adds the header when the call is of such a session.
+func SayOutside(req *http.Request) {
+	if req.Context().Value(outsideKey{}) != nil {
+		req.Header.Set("Megamind-Outside", "1")
+	}
 }

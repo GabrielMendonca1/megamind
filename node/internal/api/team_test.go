@@ -14,7 +14,7 @@ import (
 )
 
 // Reload runs as mm does after a restart, without starting an Agent.
-func teamClient(t *testing.T) (*Client, func() *Client) {
+func teamClient(t *testing.T, more ...string) (*Client, func() *Client) {
 	t.Helper()
 	c, e, hub, layout := start(t)
 	signInOther(t, c, hub, acc)
@@ -25,11 +25,14 @@ func teamClient(t *testing.T) (*Client, func() *Client) {
 	must(t, os.Mkdir(work, 0700))
 	work, err := filepath.EvalSymlinks(work)
 	must(t, err)
-	run := map[string]string{"id": "run", "command": "cmd", "run": "work", "token": "team_live", "dir": dir, "work": work,
+	run := map[string]any{"id": "run", "command": "cmd", "run": "work", "token": "team_live", "dir": dir, "work": work,
 		"account": acc, "company": company.Slug, "device": company.DeviceID, "origin": company.Origin}
+	for _, field := range more {
+		run[field] = true
+	}
 	ended := maps.Clone(run)
 	ended["id"], ended["command"], ended["token"], ended["over"] = "old", "old", "team_ended", "limit"
-	data, err := json.Marshal([]map[string]string{run, ended})
+	data, err := json.Marshal([]map[string]any{run, ended})
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(layout.State, "team-runs.json"), data, 0600))
 	e, err = engine.New(engine.Options{Layout: layout, Vault: vault.NewFile(layout.VaultFile()), HTTP: hub.Client()})
@@ -136,5 +139,26 @@ func TestTeamBeforeOpen(t *testing.T) {
 	sessionCall(t, c, "POST", "/v1/sessions", in, nil)
 	if text, _ := toolText(t, <-board); text == "" || strings.Contains(text, "hub_unavailable") || strings.Contains(text, "session_") {
 		t.Errorf("board after the restart: %s", text)
+	}
+}
+
+// The token of the hive's session has the hive's tools, and no other one has.
+func TestHiveToken(t *testing.T) {
+	for _, more := range [][]string{nil, {"hive"}} {
+		c, _ := teamClient(t, more...)
+		must(t, c.Do(t.Context(), "POST", "/v1/sessions", engine.SessionOpen{ID: sessionA, Command: "cmd", Harness: "pi", PID: os.Getpid()}, nil))
+		var reply struct {
+			Result struct {
+				Tools []struct{ Name string }
+			}
+		}
+		must(t, c.Do(t.Context(), "POST", "/mcp", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, &reply))
+		names := ""
+		for _, tool := range reply.Result.Tools {
+			names += tool.Name + " "
+		}
+		if strings.Contains(names, "hive_land") != (more != nil) || strings.Contains(names, "read_channels") != (more != nil) || !strings.Contains(names, "read_board") {
+			t.Errorf("%v: %s", more, names)
+		}
 	}
 }

@@ -63,6 +63,8 @@ type omniScope struct {
 	// readOnly and toolsets narrow the tool list of an MCP connection.
 	readOnly bool
 	toolsets []string
+	// outside: mm says that the session read a chat or an email (outside.go).
+	outside bool
 	// after collects writes that must survive the call's own failure (the
 	// overlap notice of a refused claim); the gateway runs them after the
 	// call's transaction, with the base app.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -140,7 +141,11 @@ func approvalAsk(tx core.App, run *core.Record, in approvalIn, now time.Time) (*
 	if err := tx.Save(r); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
-	text := fmt.Sprintf("%s asks for your approval: %s\n%s\nSee exactly what will run and decide: %s/companies/%s/teams", t.called(), in.Title, omniV8Trunc(in.Why, 1000), BaseURL(tx), Tenant(tx))
+	whose := "your approval"
+	if approvalShared(t, r) {
+		whose = "the approval of an owner of the company"
+	}
+	text := fmt.Sprintf("%s asks for %s: %s\n%s\nSee exactly what will run and decide: %s/companies/%s/teams", t.called(), whose, in.Title, omniV8Trunc(in.Why, 1000), BaseURL(tx), Tenant(tx))
 	if err := approvalTell(tx, task, text, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	}
@@ -167,10 +172,12 @@ func approvalTell(tx core.App, task *core.Record, text string, now time.Time) er
 	return boardTell(tx, task, boardAuthor{}, text, now, task.GetString("from_session"))
 }
 
-// approvalAccess: a worker that only reads asks for nothing to be done.
+// approvalAccess: a worker that only reads asks for nothing to be done, and one of
+// the hive neither: what the hive wants done goes through hive_land, whose check
+// runs in the box and not with the logins of the computer.
 func approvalAccess(t *team) *omniFailure {
-	if t.access == accessRead {
-		return omniFailHint("forbidden", "You investigate. Name what should be done in your report.")
+	if t.access == accessRead || t.task != nil && isHive(t.task) {
+		return omniFailHint("forbidden", "Your work ends with your report. Name in it what should be done.")
 	}
 	return nil
 }
@@ -188,6 +195,20 @@ func approvalReviewed(app core.App, r *core.Record) string {
 	return itemDataString(rows[0], "reviewed_by")
 }
 
+// approvalSeen names what a person sees of an approval: what will run, and if
+// something from outside shaped it. Their yes is for that.
+func approvalSeen(app core.App, r *core.Record) (digest string, outside bool, err error) {
+	digest, outside = itemDataString(r, "digest"), isOutside(r)
+	if isLanding(r) {
+		outside, err = landingOutside(app, r)
+	}
+	if outside {
+		sum := sha256.Sum256([]byte(digest + " outside"))
+		digest = hex.EncodeToString(sum[:])
+	}
+	return digest, outside, err
+}
+
 // approvalDecide is the person's yes or no to one digest.
 func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool, now time.Time) *omniFailure {
 	r, err := itemFindKind(tx, id, itemAsk)
@@ -201,64 +222,104 @@ func approvalDecide(tx core.App, user *core.Record, id, digest string, yes bool,
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
-	// The command runs on that person's computer, with their logins.
-	if r.GetString("from_person") != user.Id || !memberIsOwner(tx, user) && (t == nil || t.task == nil || !boardWriter(tx, user.Id)) { // workers are of whoever started them
+	owner := memberIsOwner(tx, user)
+	// The command runs on that person's computer, with their logins. The hive's
+	// computer is the company's: any owner decides what runs there.
+	if shared := approvalShared(t, r); shared && (!owner || !boardSees(tx, r, user.Id)) {
+		return &omniFailure{Code: "forbidden", Message: "Only an owner of the company decides what the hive's computer does."}
+	} else if !shared && (r.GetString("from_person") != user.Id || !owner && (t == nil || t.task == nil || !boardWriter(tx, user.Id))) { // workers are of whoever started them
 		return &omniFailure{Code: "forbidden", Message: "Only the owner whose computer runs this team decides."}
 	}
+	answered := func() error {
+		_, err := tx.DB().NewQuery("UPDATE signals SET state = 'working', text = '', updated = {:now} WHERE task = {:t} AND state = 'waiting'").Bind(dbx.Params{"t": itemDataString(r, "parent"), "now": omniDate(now)}).Execute()
+		return err
+	}
 	if !yes {
-		if r.GetString("state") != stateOpen {
+		// A landing can begin without a yes, so a no still counts until it pushes.
+		landing := isLanding(r) && !itemTerminal(r.GetString("state")) && itemDataString(r, "phase") != phasePushing
+		if r.GetString("state") != stateOpen && !landing {
 			return &omniFailure{Code: "conflict", Message: "This was already decided."}
 		}
-		if err := approvalClose(tx, r, stateDeclined, "A person said no.", now); err != nil {
+		if err := errors.Join(answered(), approvalClose(tx, r, stateDeclined, "A person said no.", now)); err != nil {
 			return omniFail("upstream_unavailable")
 		}
 		return teamsStepped(tx, now)
 	}
-	if r.GetString("state") != stateOpen || omniExpired(r, "expires_at") || t == nil || !t.Enabled || t.Owner != user.Id || t.Device != itemDataString(r, "device") {
+	if r.GetString("state") != stateOpen || omniExpired(r, "expires_at") || t == nil || !t.Enabled || t.Owner != r.GetString("from_person") || t.Device != itemDataString(r, "device") {
 		return &omniFailure{Code: "conflict", Message: "This can no longer be approved: it was decided, it expired, or the team changed."}
 	}
-	command, commit := itemDataString(r, "command"), itemDataString(r, "commit")
-	if want := itemDataString(r, "digest"); digest != want || want != approvalDigest(Tenant(tx), r.GetString("project"), t.Device, commit, command) {
-		return &omniFailure{Code: "conflict", Message: "This is not the version you saw. Look at it again."}
-	}
-	if f := cmp.Or(approvalHeld(tx, r.GetString("project")), workerReviewed(tx, t, r, commit, itemDataString(r, "base"))); f != nil {
-		return f
-	}
-	cmd, err := newRecord(tx, omniCommands)
+	seen, outside, err := approvalSeen(tx, r)
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
-	cmd.Set("actor", user.Id)
-	cmd.Set("device", t.Device)
-	cmd.Set("kind", "open")
-	cmd.Set("args", map[string]any{"team_act": map[string]any{"id": r.Id, "team": t.Name, "project": r.GetString("project"), "commit": commit, "branch": itemDataString(r, "branch"), "command": command, "digest": digest}})
-	cmd.Set("status", "queued")
-	cmd.Set("created", now)
-	cmd.Set("available_at", now)
-	cmd.Set("expires_at", now.Add(approvalPickUp))
-	if err := tx.Save(cmd); err != nil {
-		return omniFail("upstream_unavailable")
+	if digest != seen || itemDataString(r, "digest") != actDigest(tx, r) {
+		return &omniFailure{Code: "conflict", Message: "This is not the version you saw. Look at it again."}
 	}
-	r.Set("state", stateAccepted)
-	r.Set("updated", now)
-	r.Set("expires_at", now.Add(approvalPickUp+2*approvalRunning)) // approvalsSweep says it sooner and better
-	itemSetData(r, "approved_by", user.Id, "approved_name", omniOwnerName(user), "approved_at", omniDate(now), "act", cmd.Id)
-	if err := tx.Save(r); err != nil {
+	switch {
+	case actOf(r) == actRule:
+		if f := landRuleShown(r).check(); f != nil {
+			return f
+		}
+		if err := errors.Join(answered(), landRuleAccept(tx, user, r, now)); err != nil {
+			return omniFail("upstream_unavailable")
+		}
+		return teamsStepped(tx, now)
+	case isLanding(r):
+		if f := landHeld(tx, r); f != nil {
+			return f
+		}
+		itemSetData(r, "approved_outside", outside)
+	default:
+		if f := cmp.Or(approvalHeld(tx, r.GetString("project")), workerReviewed(tx, t, r, itemDataString(r, "commit"), itemDataString(r, "base"))); f != nil {
+			return f
+		}
+	}
+	itemSetData(r, "approved_by", user.Id, "approved_name", omniOwnerName(user), "approved_at", omniDate(now))
+	if isLanding(r) { // landingsStep gives it to mm when no other landing of the project runs
+		r.Set("state", stateAccepted)
+		r.Set("updated", now)
+		if err := errors.Join(answered(), tx.Save(r)); err != nil {
+			return omniFail("upstream_unavailable")
+		}
+		return teamsStepped(tx, now)
+	}
+	if err := actQueue(tx, t, r, now); err != nil {
 		return omniFail("upstream_unavailable")
 	}
 	return nil
 }
 
-func approvalClose(tx core.App, r *core.Record, state, result string, now time.Time) error {
+// approvalShared: it runs on the hive's computer.
+func approvalShared(t *team, r *core.Record) bool {
+	return isHive(r) || t != nil && (t.hive() || t.task != nil && (isHive(t.task) || itemDataString(t.task, "run_owner") != ""))
+}
+
+func approvalEnd(tx core.App, r *core.Record, state, result string, now time.Time) error {
 	r.Set("state", state)
 	r.Set("result", result)
 	r.Set("updated", now)
 	return tx.Save(r)
 }
 
+// approvalClose is approvalEnd that wakes the hive when it asked.
+func approvalClose(tx core.App, r *core.Record, state, result string, now time.Time) error {
+	if err := approvalEnd(tx, r, state, result, now); err != nil {
+		return err
+	}
+	if isLanding(r) || actOf(r) == actRule {
+		return hiveNudge(tx, itemDataString(r, "parent"))
+	}
+	return nil
+}
+
 // approvalReport is what mm says about an approved command: started, then how
 // it ended.
-func approvalReport(tx core.App, r *core.Record, state string, exit int, output string, now time.Time) *omniFailure {
+func approvalReport(tx core.App, r *core.Record, in actIn, now time.Time) *omniFailure {
+	state, exit, output := in.State, in.Exit, in.Output
+	if state == "changes" && isLanding(r) {
+		_, f := landingReport(tx, r, in, "", now)
+		return f
+	}
 	if itemTerminal(r.GetString("state")) || r.GetString("state") == stateOpen {
 		return &omniFailure{Code: "conflict", Message: "This approval is not running."}
 	}
@@ -266,6 +327,12 @@ func approvalReport(tx core.App, r *core.Record, state string, exit int, output 
 		output = "[Withheld by Megamind: the output contains a credential.]"
 	}
 	output = omniV8Trunc(output, 6000)
+	if isLanding(r) {
+		if known, f := landingReport(tx, r, in, output, now); known {
+			return f
+		}
+		return omniFail("invalid_request")
+	}
 	var err error
 	switch state {
 	case "started":
@@ -293,6 +360,9 @@ func approvalReport(tx core.App, r *core.Record, state string, exit int, output 
 	default:
 		return omniFail("invalid_request")
 	}
+	if err == nil && actOf(r) == actBranch && itemTerminal(r.GetString("state")) {
+		err = branchReport(tx, r, now)
+	}
 	if err != nil {
 		return omniFail("upstream_unavailable")
 	}
@@ -315,11 +385,17 @@ func approvalsSweep(tx core.App, now time.Time) error {
 				state, result = stateExpired, "Nobody decided in 7 days."
 			}
 		case stateInProgress:
-			if now.Sub(r.GetDateTime("updated").Time()) > approvalRunning {
+			if now.Sub(r.GetDateTime("updated").Time()) > approvalRunning && itemDataString(r, "phase") != phasePushing { // it is on main or not: mm looks
 				state, result = stateFailed, approvalUnknown
+				if isLanding(r) {
+					result = "It did not land: the computer stopped before it pushed."
+				}
 			}
 		case stateAccepted:
-			cmd, err := tx.FindRecordById(omniCommands, itemDataString(r, "act"))
+			if isLanding(r) && itemDataString(r, "cmd") == "" {
+				continue // it waits for another landing
+			}
+			cmd, err := tx.FindRecordById(omniCommands, cmp.Or(itemDataString(r, "cmd"), itemDataString(r, "act"))) // act: before the hive
 			switch {
 			case err != nil || cmd.GetString("status") == "failed" || cmd.GetString("status") == "queued" && omniExpired(cmd, "expires_at"):
 				state, result = stateFailed, "It was approved but never ran: the computer did not take it."
@@ -335,6 +411,11 @@ func approvalsSweep(tx core.App, now time.Time) error {
 		if state != "" {
 			if err := approvalClose(tx, r, state, result, now); err != nil {
 				return err
+			}
+			if actOf(r) == actBranch {
+				if err := branchReport(tx, r, now); err != nil {
+					return err
+				}
 			}
 		}
 	}

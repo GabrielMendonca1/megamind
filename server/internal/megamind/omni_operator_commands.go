@@ -432,7 +432,8 @@ func omniDeviceCommands(e *core.RequestEvent) error {
 			if r.GetString("kind") == "open" {
 				// Keep even already queued commands safe if the desktop downgraded.
 				if args["worktree"] != nil && !slices.Contains(features, omniOpenWorktreeFeature) ||
-					(args["team_run"] != nil || args["team_act"] != nil) && !slices.Contains(features, teamsFeature) {
+					(args["team_run"] != nil || args["team_act"] != nil) && !slices.Contains(features, teamsFeature) ||
+					(asMap(args["team_run"])["hive"] != nil || asMap(args["team_act"])["act"] != nil) && !slices.Contains(features, hiveFeature) {
 					r.Set("status", "failed")
 					r.Set("result", map[string]any{"ok": false, "error_code": "unsupported_feature"})
 					if err := tx.Save(r); err != nil {
@@ -648,6 +649,10 @@ func omniLinkOpen(s omniScope, id, session string) *omniFailure {
 		return omniFail("conflict")
 	}
 	if linkCommandSession(s.app, r, session) != nil || sessionTaskBind(s.app, r, session) != nil {
+		return omniFail("upstream_unavailable")
+	}
+	// Its first prompt is of the session that opened it.
+	if outside, err := sessionOutside(s.app, r.GetString("origin_session_id")); err != nil || outside && sessionOutsideSet(s.app, session) != nil {
 		return omniFail("upstream_unavailable")
 	}
 	return nil

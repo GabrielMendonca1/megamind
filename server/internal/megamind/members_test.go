@@ -323,7 +323,9 @@ func TestConversationWithWhoLeft(t *testing.T) {
 	a.register(t, third, map[string]any{"session_id": other, "label": "third session", "harness": "pi"})
 	a.v8(t, token, "send_message", map[string]any{"session_id": mine, "to": "@enzo", "project": "home", "body": "before he left"})
 
-	people := func() string { return fmt.Sprint(a.tool(t, token, "who", map[string]any{"session_id": mine})["people"]) }
+	people := func() string {
+		return fmt.Sprint(a.tool(t, token, "who", map[string]any{"session_id": mine})["people"])
+	}
 	require.Contains(t, people(), "enzo")
 	setMember(t, a, enzo, "creator", false)
 	require.NotContains(t, people(), "enzo")

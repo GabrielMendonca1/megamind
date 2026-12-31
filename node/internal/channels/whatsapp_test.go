@@ -58,6 +58,13 @@ func fakeWACLI(home string, args []string) error {
 	case "out":
 		return errors.New("not authenticated; run `wacli auth`")
 	}
+	if string(state) == "0.31" {
+		if out, ok := waNew[strings.Join(args, " ")]; ok {
+			fmt.Println(out)
+			return nil
+		}
+		return errors.New("unexpected command")
+	}
 	switch {
 	case slices.Equal(args, []string{"auth", "--idle-exit", "5s"}):
 		fmt.Fprintln(os.Stderr, "Scan this QR code with WhatsApp (Linked Devices):\n ▄██▀ ")
@@ -93,6 +100,25 @@ func fakeWACLI(home string, args []string) error {
 	}
 	return nil
 }
+
+// What wacli 0.31.0 prints for the same commands: its own field names, with
+// those mm does not read. It answers for a hidden id with rows of the phone's.
+var waNew = map[string]string{
+	"--json auth status":                                                `{"success":true,"data":{"authenticated":true,"linked_jid":"15550001111@s.whatsapp.net","phone":"15550001111"},"error":null}`,
+	"--json sync --once --idle-exit 3s":                                 `{"success":true,"data":{"messages_stored":3,"synced":true},"error":null}`,
+	"--json chats list --limit 10000":                                   `{"success":true,"data":[{"jid":"1234-567@g.us","kind":"group","name":"Trips","last_message_ts":"2026-12-29T10:00:00Z","archived":false,"pinned":false,"muted_until":0,"unread":true,"unread_count":2},{"jid":"15557654321@s.whatsapp.net","kind":"dm","name":"Ana","last_message_ts":"2026-12-29T10:00:00Z","archived":false,"pinned":false,"muted_until":0,"unread":false,"unread_count":0}],"error":null}`,
+	"--json chats show --jid 444@lid":                                   `{"success":true,"data":{"jid":"15557654321@s.whatsapp.net","kind":"dm","name":"Ana","last_message_ts":"2026-12-29T10:00:00Z","archived":false,"pinned":false,"muted_until":0,"unread":false,"unread_count":0},"error":null}`,
+	"--json chats show --jid 999@lid":                                   `{"success":true,"data":{"jid":"999@lid","kind":"dm","name":"Bo","last_message_ts":"2026-12-29T10:00:00Z","archived":false,"pinned":false,"muted_until":0,"unread":false,"unread_count":0},"error":null}`,
+	"--json messages list --chat 444@lid --limit 20":                    waMessages,
+	"--json messages list --chat 15557654321@s.whatsapp.net --limit 20": waMessages,
+}
+
+const waMessages = `{"success":true,"data":{"messages":[
+	{"mentioned_jids":null,"ChatJID":"15557654321@s.whatsapp.net","ChatName":"Ana","MsgID":"after","SenderJID":"15557654321@s.whatsapp.net","SenderName":"Ana","Timestamp":"2026-12-29T10:02:00Z","FromMe":false,"Text":"The total is wrong","DisplayText":"The total is wrong","IsForwarded":false,"Snippet":""},
+	{"mentioned_jids":null,"ChatJID":"444@lid","ChatName":"Ana","MsgID":"before","SenderJID":"444@lid","SenderName":"","Timestamp":"2026-12-29T10:01:00Z","FromMe":false,"Text":"","DisplayText":"Sent image","IsForwarded":false,"Snippet":""},
+	{"mentioned_jids":null,"ChatJID":"999@lid","ChatName":"Bo","MsgID":"other","Timestamp":"2026-12-29T10:00:30Z","Text":"` + private + `"},
+	{"mentioned_jids":null,"ChatJID":"22@s.whatsapp.net","ChatName":"Cy","MsgID":"another","Timestamp":"2026-12-29T10:00:30Z","Text":"` + private + `"}],
+	"fts":true,"page":{"limit":20,"has_more":false},"source":{}},"error":null}`
 
 func testClient(t *testing.T) Client {
 	t.Helper()
@@ -283,5 +309,25 @@ func TestWhatsAppProject(t *testing.T) {
 	all, err := grants(filepath.Join(root, "whatsapp"))
 	if err != nil || len(all) != 1 || all[0].Project != second || all[0].Chat.ID != "1234-567@g.us" {
 		t.Fatal(all, err)
+	}
+}
+
+// A chat allowed under its hidden id goes on after wacli moved it to the
+// phone's, and so does one allowed before its rows were moved.
+func TestWhatsAppNewVersion(t *testing.T) {
+	c := testClient(t)
+	command(t, c, "connect", "whatsapp")
+	command(t, c, "allow", "whatsapp", "444@lid", "--project", "orders")
+	mode(t, "0.31")
+	command(t, c, "allow", "whatsapp", "Ana", "--project", "stock")
+	command(t, c, "allow", "whatsapp", "Trips", "--project", "stock")
+	for _, project := range c.Projects {
+		r := reader(c)
+		r.Project = project
+		list, _ := read(t, r, Request{})
+		p, raw := read(t, r, Request{Channel: "whatsapp", Chat: list.Items[0].Chat, Limit: 20})
+		if len(p.Items) != 2 || p.Items[0].Quote != "The total is wrong" || p.Items[1].Quote != "Sent image" {
+			t.Fatalf("%s: %s", project.Key, raw)
+		}
 	}
 }

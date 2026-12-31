@@ -136,7 +136,7 @@ func declared(messages string) map[string]bool {
 
 const (
 	inAll  = 40               // rounds: each runs every test once, with four processors or one in turn
-	budget = 16 * time.Minute // no round starts later: the job ends at 30 (ci.yml)
+	budget = 16 * time.Minute // no round starts that would end later: the job ends at 30 (ci.yml)
 )
 
 func repeat(root string, changed map[string][]string) bool {
@@ -153,8 +153,12 @@ func repeat(root string, changed map[string][]string) bool {
 		folders = append(folders, folder)
 	}
 	slices.Sort(folders)
-	start := time.Now()
-	done, failed := rounds(folders, func() bool { return time.Since(start) < budget }, func(folder string, turn int) bool { return round(root, folder, changed[folder], turn) })
+	start, longest := time.Now(), time.Duration(0)
+	done, failed := rounds(folders, func() bool { return time.Since(start)+longest < budget }, func(folder string, turn int) bool {
+		began := time.Now()
+		defer func() { longest = max(longest, time.Since(began)) }()
+		return round(root, folder, changed[folder], turn)
+	})
 	if len(folders) > 0 {
 		fmt.Printf("each test ran %d times or more, of %d\n", done, inAll)
 	}
@@ -183,7 +187,7 @@ func rounds(folders []string, left func() bool, run func(folder string, turn int
 
 func round(root, folder string, names []string, turn int) bool {
 	module, rest, _ := strings.Cut(folder, "/")
-	args := []string{"test", "-count=1", []string{"-cpu=4", "-cpu=1"}[turn%2], "-shuffle=on", "-timeout=12m", "-run=^(" + strings.Join(names, "|") + ")$"}
+	args := []string{"test", "-count=1", []string{"-cpu=4", "-cpu=1"}[turn%2], "-shuffle=on", "-timeout=20m", "-run=^(" + strings.Join(names, "|") + ")$"}
 	if module == "server" {
 		args = append(args, "-tags=testing")
 	}

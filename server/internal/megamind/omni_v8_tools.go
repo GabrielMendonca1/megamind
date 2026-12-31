@@ -170,6 +170,7 @@ func omniV8StatusSession(s omniScope, now time.Time) (string, *omniFailure) {
 func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 	now := time.Now()
 	caller := must(omniV8StatusSession(s, now))
+	outside := must(sessionOutside(s.app, caller))
 	sessions := []map[string]any{}
 	shown, appOnline := omniShownSessions(omniRecentSessions(s.app, s.user.Id, now), s.user.Id, now)
 	for _, r := range shown {
@@ -187,6 +188,9 @@ func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 		if p := r.GetString("project"); p != "" {
 			item["project"] = p
 		}
+		if isOutside(r) && !outside {
+			item["title"] = outsideHidden
+		}
 		asks = append(asks, item)
 	}
 	delegations := []map[string]any{}
@@ -199,6 +203,10 @@ func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 		item := map[string]any{"id": r.Id, "to": omniV8RequestTo(s.app, r), "title": r.GetString("title"), "state": askWireState(r.GetString("state"))}
 		if res := itemResult(r); res != "" {
 			item["result"] = omniV8Trunc(res, 200)
+		}
+		if isOutside(r) && !outside {
+			item["title"] = outsideHidden
+			delete(item, "result")
 		}
 		sessionTaskEnd(item, r)
 		delegations = append(delegations, item)
@@ -218,7 +226,7 @@ func omniV8StatusMe(s omniScope) (any, *omniFailure) {
 	if claims := omniClaimsOf(s.app, "from_person = {:v}", s.user.Id, now, s.user.Id); len(claims) > 0 {
 		out["claims"] = claims
 	}
-	if tasks, err := workBrief(s.app, s.user.Id, now); err != nil {
+	if tasks, err := workBrief(s.app, s.user.Id, outside, now); err != nil {
 		return nil, omniFail("upstream_unavailable")
 	} else if len(tasks) > 0 {
 		out["workers"] = tasks
@@ -539,6 +547,7 @@ func omniV8RequestState(app core.App, r *core.Record, viewer string) map[string]
 	if res := itemResult(r); res != "" {
 		out["result"] = res
 	}
+	outsideShown(out, r)
 	if by := omniVisibleRequestSession(app, r.GetString("assignee"), viewer); by != "" {
 		out["session"] = omniRef(by)
 	}
@@ -677,7 +686,10 @@ func omniV8AwaitState(s omniScope, t omniAwaitTarget) (map[string]any, bool) {
 		// omniReadCommand committed the retention stamp, or dropped the
 		// transcript once it expired.
 		if transcript, ok := result["transcript"]; ok {
-			item["turns"] = omniV8Turns(transcript)
+			outside, err := sessionOutside(s.app, session)
+			if item["turns"] = omniV8Turns(transcript); err != nil || outside {
+				item["outside"] = true
+			}
 		}
 	}
 	return item, done
@@ -757,6 +769,9 @@ func omniToolReadSession(s omniScope, a map[string]any) (any, *omniFailure) {
 		history = map[string]any{"items": history["items"]}
 	}
 	history["session"] = session
+	if must(sessionOutside(s.app, id)) {
+		history["outside"] = true
+	}
 	return history, nil
 }
 
@@ -1055,6 +1070,9 @@ func omniToolSearch(s omniScope, a map[string]any) (any, *omniFailure) {
 			}
 			if from != "" {
 				hit["from"] = from
+			}
+			if src.table == omniItems {
+				outsideShown(hit, r)
 			}
 			hits = append(hits, hit)
 		}

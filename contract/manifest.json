@@ -8,7 +8,12 @@
     "bye",
     "time_report",
     "command_result",
-    "attachment_upload"
+    "attachment_upload",
+    "hive_look",
+    "hive_steer",
+    "hive_land",
+    "hive_check",
+    "hive_settle"
   ],
   "aliases": [
     "status",

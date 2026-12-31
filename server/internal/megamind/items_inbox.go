@@ -95,6 +95,10 @@ func inboxCandidates(s omniScope, agent *core.Record, now time.Time, after strin
  AND (m.from_person = '' OR m.from_person IN (SELECT id FROM users WHERE role IN ('user','admin','readonly')))
  AND (m.place = '' OR m.place = {:channel} OR m.to_person = {:owner} OR m.from_person = {:owner})
  AND (` + strings.Join(routes, " OR ") + ")"
+	// Asked again now that it would be handed over: the person may have turned the
+	// hive off for their sessions, or somebody stopped it.
+	filter += ` AND (json_extract(m.data, '$.hive') IS NULL OR m.from_person = '' AND EXISTS (SELECT 1 FROM teams WHERE kind = 'hive' AND enabled = 1)
+  AND NOT EXISTS (SELECT 1 FROM person_prefs q WHERE q.person = {:owner} AND q.hive_quiet = 1))`
 	if !(agent.GetString("agent_protocol") == "v7" && omniAgentHarness(agent.GetString("harness"))) {
 		// A stamped instruction is only runnable on the v7 wire.
 		filter += " AND NOT (" + omniStampedPartsSQL("m.parts") + ")"

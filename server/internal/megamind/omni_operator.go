@@ -291,7 +291,8 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 	out, _ := payload.(map[string]any)
 	switch name {
 	case "start_session", "steer_session", "stop_session", "delegate_task", "command_result",
-		"claim_area", "release_area", "post_note", "start_workers", "correct_workers", "end_workers":
+		"claim_area", "release_area", "post_note", "start_workers", "correct_workers", "end_workers",
+		"hive_steer", "hive_land", "hive_check", "hive_settle":
 	case "send_message":
 		if self, attach := omniOperatorSendKind(s, args); !self && !attach {
 			return nil
@@ -332,6 +333,9 @@ func omniAuditCall(s omniScope, name string, args map[string]any, payload any, f
 		if a, f := omniV8Target(s, session, true, map[string]string{"read_session": "read"}[name]); f == nil {
 			session = a.GetString("session_id")
 		}
+	case "hive_steer":
+		r.Set("via_session", s.session)
+		session = omniArgString(args, "session")
 	case "send_message":
 		r.Set("via_session", s.session)
 		size := len(omniArgString(args, "body"))

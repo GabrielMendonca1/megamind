@@ -174,8 +174,19 @@ func boardPersonUpdate(tx core.App, r *core.Record, status, result string, user,
 
 // boardEndedByPerson is boardEnd by somebody who is not the team it was for.
 func boardEndedByPerson(tx core.App, r *core.Record, who boardAuthor, state, result string, now time.Time) *omniFailure {
-	if f := boardEnd(tx, r, who, state, result, now); f != nil || !isTeamTask(r) && !isWorkTask(r) {
+	if f := boardEnd(tx, r, who, state, result, now); f != nil {
 		return f
+	}
+	if err := hiveEnded(tx, r, who, now); err != nil {
+		return omniFail("upstream_unavailable")
+	}
+	if !isTeamTask(r) && !isWorkTask(r) {
+		return nil
+	}
+	if isWorkTask(r) && isHive(r) {
+		if err := hiveStopped(tx, r, omniOwnerName(who.user), now); err != nil {
+			return omniFail("upstream_unavailable")
+		}
 	}
 	if err := teamEnded(tx, r, now); err != nil {
 		return omniFail("upstream_unavailable")
@@ -329,6 +340,9 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 		if !sight.sees(post.GetString("project")) {
 			return nil, boardMiss(s.app, id)
 		}
+		if sight.clean && isOutside(post) {
+			return nil, &omniFailure{Code: "forbidden", Message: "This began with something from outside. What you do lands without a person, so you do not read it."}
+		}
 		out := must(boardThreadFor(s.app, post, sight.viewer, sight.run))
 		if run := sight.run; run != nil && itemDataString(run, "work") == post.Id {
 			out["workers"] = must(workersNow(s.app, post, itemDataString(run, "task"), false, time.Now()))
@@ -343,6 +357,11 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 	out := map[string]any{}
 	if project != "" {
 		out = must(omniProjectBoard(s, a))
+		if notes, ok := out["board"].([]map[string]any); ok && sight.clean {
+			out["board"] = slices.DeleteFunc(notes, func(note map[string]any) bool { return note["outside"] == true })
+			delete(out, "overlaps") // from all claims
+			out["claims"] = slices.DeleteFunc(must(boardClaims(s, sight, time.Now())), func(claim map[string]any) bool { return claim["project"] != project })
+		}
 	} else {
 		out["claims"] = must(boardClaims(s, sight, time.Now()))
 		if teams := must(teamsBrief(s.app, "", sight)); len(teams) > 0 {
@@ -361,7 +380,10 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 			}
 			return nil, omniFail("upstream_unavailable")
 		}
-		items = slices.DeleteFunc(items, func(item map[string]any) bool { p, _ := item["project"].(string); return !sight.sees(p) })
+		items = slices.DeleteFunc(items, func(item map[string]any) bool {
+			p, _ := item["project"].(string)
+			return !sight.sees(p) || sight.clean && item["outside"] == true
+		})
 		out[key] = boardBrief(items)
 		if next != "" && state != "note" {
 			out["more_"+key] = true
@@ -373,7 +395,9 @@ func boardToolRead(s omniScope, a map[string]any) (any, *omniFailure) {
 // boardClaims are the area claims of every project the caller sees.
 func boardClaims(s omniScope, sight teamSight, now time.Time) ([]map[string]any, error) {
 	rows := must(omniLiveClaims(s.app, "id != ''", dbx.Params{}, now))
-	rows = slices.DeleteFunc(rows, func(row omniClaimRow) bool { return !sight.sees(row.record.GetString("project")) })
+	rows = slices.DeleteFunc(rows, func(row omniClaimRow) bool {
+		return !sight.sees(row.record.GetString("project")) || sight.clean && isOutside(row.record)
+	})
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		item := omniClaimItem(s.app, row, now, s.user.Id)
