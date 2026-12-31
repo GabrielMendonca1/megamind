@@ -139,6 +139,7 @@ func TestHiveConfirmationCountsOnce(t *testing.T) {
 	sig := me.signs("omni", me.device, set, now)
 	require.Equal(t, 200, me.sends(set, now, sig))
 	require.Equal(t, 200, c.say(bob.credential, map[string]any{"stop": true}))
+	c.sql("UPDATE teams SET updated = '2025-01-01 00:00:00.000Z'") // not because it is older than the stop
 	require.Equal(t, 409, me.sends(set, now, sig))
 	require.Equal(t, 409, me.sends(set, now, me.signs("omni", me.device, set, now)), "the same words signed again")
 	raw, err := base64.StdEncoding.DecodeString(sig)
@@ -319,12 +320,11 @@ func TestHiveOldYesAfterAStop(t *testing.T) {
 	bob := c.peer("bob@example.com")
 	set := hiveSet(c.device)
 	c.sql("UPDATE mm_agents SET closed = 1 WHERE harness = 'desktop'")
-	at := time.Now().UTC().Format(time.RFC3339)
+	at := time.Now().Add(-2 * time.Second).UTC().Format(time.RFC3339)
 	old := me.signs("omni", me.device, set, at)
 	require.Equal(t, 400, me.sends(set, at, old))
 	c.desktop(c.credential, hiveFeatures)
 	require.Equal(t, 200, me.sets(set))
-	time.Sleep(time.Second) // the time of a confirmation has seconds
 	require.Equal(t, 200, c.say(bob.credential, map[string]any{"stop": true}))
 	code := me.sends(set, at, old)
 	require.Equal(t, "0", c.text("SELECT enabled FROM teams WHERE kind = 'hive'"), "sent: %d", code)

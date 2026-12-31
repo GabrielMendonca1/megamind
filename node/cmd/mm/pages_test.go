@@ -209,7 +209,7 @@ func TestSetHiveIsSigned(t *testing.T) {
 		}}
 	to := workview.HiveSet{Device: "vm", Model: "a/one", Reviewer: "b/two", LookMinutes: 30, On: true}
 	now := time.Date(2026, 12, 31, 13, 0, 0, 0, time.FixedZone("", -3*3600))
-	all := workview.Overview{Device: "mac", ApprovalKey: keyCode(key)}
+	all := workview.Overview{Device: "mac", ApprovalKey: keyCode(key), Hive: &workview.Hive{Computers: []workview.HiveComputer{{ID: "vm", Label: "omni-vm"}}}}
 	if err := a.setHive(t.Context(), all, to, now); !errors.Is(err, errNoApprovalKey) || got != nil {
 		t.Fatal("without a key", err)
 	}
