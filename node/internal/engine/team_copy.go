@@ -198,7 +198,7 @@ func (e *Engine) teamClone(ctx context.Context, r *teamRun) error {
 	if r.Worker && r.Kind == "work" && r.Access == "change" {
 		base := start
 		if r.Commit != "" {
-			if earlier := landBase(ctx, r.Folder, r.Commit); earlier != "" {
+			if earlier := workBase(ctx, r.Folder, r.Commit); earlier != "" {
 				base = earlier
 			}
 		}
@@ -270,7 +270,7 @@ func (e *Engine) takeTeamCommits(ctx context.Context, r *teamRun) (string, error
 	refs := []string{"refs/heads/" + r.branch()}
 	if r.Worker { // later workers begin at it, also after the person deleted the branch
 		refs = append(refs, "refs/megamind/"+r.branch())
-		if base := landBase(ctx, r.Folder, r.branch()); base != "" && base != head {
+		if base := workBase(ctx, r.Folder, r.branch()); base != "" && base != head {
 			if _, err := gitInProject(ctx, r.Folder, "-c", "core.hooksPath="+os.DevNull, "update-ref", "refs/megamind/base/"+head, base); err != nil {
 				return "", err
 			}

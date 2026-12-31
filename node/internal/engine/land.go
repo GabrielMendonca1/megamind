@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -31,7 +32,7 @@ func (a TeamAct) validLanding() bool {
 }
 
 // Only the empty transport repository has the person's settings. Neither
-// replay nor checkout can run their filters, merge drivers or signing tools.
+// merge nor checkout can run their filters, merge drivers or signing tools.
 type landing struct {
 	dir, build, empty string
 }
@@ -51,7 +52,7 @@ func (l landing) command(ctx context.Context, dir string, args ...string) *exec.
 	cmd.Env = append(environWithout(gitVariable), "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
 	if dir != l.dir {
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
-			"GIT_COMMITTER_NAME=Megamind", "GIT_COMMITTER_EMAIL=hive@teams.invalid", "GIT_EDITOR=false")
+			"GIT_COMMITTER_NAME=Megamind", "GIT_COMMITTER_EMAIL=hive@teams.invalid", "GIT_AUTHOR_NAME=Megamind", "GIT_AUTHOR_EMAIL=hive@teams.invalid")
 	}
 	cmd.WaitDelay = time.Second
 	return cmd
@@ -85,16 +86,9 @@ func (l landing) ancestor(ctx context.Context, from, to string) bool {
 	return err == nil
 }
 
-// same: both commits have the same files.
-func (l landing) same(ctx context.Context, a, b string) bool {
-	one, err := l.git(ctx, l.build, "rev-parse", "--verify", a+"^{tree}")
-	two, err2 := l.git(ctx, l.build, "rev-parse", "--verify", b+"^{tree}")
-	return err == nil && err2 == nil && one == two
-}
-
-// Replaying everything since a guessed merge base can bring back commits
-// removed by a force push. Use the worker's starting point, not a guess.
-func landBase(ctx context.Context, folder, ref string) string {
+// workBase is the commit the work at ref began with, or "" when that mm did not
+// record it. A guessed merge base can bring back commits that a force push removed.
+func workBase(ctx context.Context, folder, ref string) string {
 	out, err := gitInProject(ctx, folder, "--no-replace-objects", "show-ref", "--verify", "--hash", "refs/megamind/base/"+ref)
 	if err != nil {
 		return ""
@@ -102,54 +96,102 @@ func landBase(ctx context.Context, folder, ref string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func (l landing) replay(ctx context.Context, base, tip string, a TeamAct) (string, error) {
+// landBase is where the changes begin that a landing of commit brings, and that
+// a person is shown. Without a record only one commit is safe.
+func landBase(ctx context.Context, folder, commit string) string {
+	return cmp.Or(workBase(ctx, folder, commit), commit+"^")
+}
+
+// put makes the one commit that goes on the branch: its parent is tip. So what
+// lies between before and landed is this landing, never the push of somebody else.
+func (l landing) put(ctx context.Context, base, tip string, a TeamAct) (string, error) {
 	git := func(args ...string) (string, error) { return l.git(ctx, l.build, args...) }
 	if _, err := git("clone", "--shared", "--template=", "--no-checkout", "--no-tags", "--", l.dir, "."); err != nil {
 		return "", errors.New("Could not make a private copy.")
 	}
-	start, end := base, a.Commit
+	how := l.merge
 	if a.Act == "revert" {
-		start, end = a.Before, a.Landed
-	} else if start == "" { // older mm did not record a base: only one commit is safe
-		start, _ = git("rev-parse", "--verify", end+"^")
+		how = l.back
 	}
-	if !gitCommitRule.MatchString(start) || !l.ancestor(ctx, start, tip) || !l.ancestor(ctx, start, end) || start == end {
-		return "", errors.New("The work does not start in the branch's history.")
-	}
-	merges, err := git("rev-list", "--merges", "-1", start+".."+end)
-	if err != nil || merges != "" {
-		return "", errors.New("Expected a linear history without merges.")
-	}
-	if a.Act == "revert" {
-		if !l.ancestor(ctx, end, tip) {
-			return "", errors.New("The landing to revert is not on this branch.")
-		}
-		if _, err = git("checkout", "--detach", tip, "--"); err == nil {
-			_, err = git("revert", "--no-commit", start+".."+end)
-		}
-		if err == nil {
-			_, err = git("-c", "user.name=Megamind", "-c", "user.email=hive@teams.invalid", "commit", "--no-gpg-sign", "-m", "Revert landing "+end)
-		}
-	} else if _, err = git("checkout", "--detach", end, "--"); err == nil {
-		_, err = git("rebase", "--no-autosquash", "--no-gpg-sign", "--no-rebase-merges", "--no-fork-point", tip)
-	}
+	tree, message, author, err := how(ctx, base, tip, a)
 	if err != nil {
-		if files, _ := git("diff", "--name-only", "--diff-filter=U", "--"); files != "" {
-			return "", errors.New("Conflict in:\n" + files)
-		}
-		return "", errors.New("Could not replay the commits.")
+		return "", err
 	}
-	id, err := git("rev-parse", "--verify", "HEAD")
-	if err != nil || !gitCommitRule.MatchString(id) {
-		return "", errors.New("Could not read the new commit.")
-	}
-	if _, err := git("merge-base", "--is-ancestor", tip, id); err != nil {
-		return "", errors.New("The result is not a fast-forward.")
-	}
-	if changed, err := git("diff", "--name-only", tip, id, "--"); err != nil || changed == "" {
+	if now, err := git("rev-parse", "--verify", tip+"^{tree}"); err != nil || now == tree {
 		return "", errors.New("Nothing changed on top of the branch.")
 	}
+	cmd := l.command(ctx, l.build, "commit-tree", "-p", tip, "-m", message, tree)
+	cmd.Env = append(cmd.Env, author...)
+	out, err := cmd.Output()
+	id := strings.TrimSpace(string(out))
+	if err != nil || !gitCommitRule.MatchString(id) {
+		return "", errors.New("Could not make the new commit.")
+	}
+	if _, err := git("update-ref", "--no-deref", "HEAD", id); err != nil { // check clones it
+		return "", errors.New("Could not keep the new commit.")
+	}
 	return id, nil
+}
+
+// merge brings all the work changed since base to tip, at once. Commit by commit
+// Git leaves out one that was landed and taken back, and an experiment the work
+// dropped again can undo what somebody else did meanwhile.
+func (l landing) merge(ctx context.Context, base, tip string, a TeamAct) (tree, message string, author []string, err error) {
+	git := func(args ...string) (string, error) { return l.git(ctx, l.build, args...) }
+	fail := func(why string) (string, string, []string, error) { return "", "", nil, errors.New(why) }
+	start, err := git("rev-parse", "--verify", base+"^{commit}")
+	if err != nil || start == a.Commit || !l.ancestor(ctx, start, tip) || !l.ancestor(ctx, start, a.Commit) {
+		return fail("The work does not start in the branch's history.")
+	}
+	if merges, err := git("rev-list", "--merges", "-1", start+".."+a.Commit); err != nil || merges != "" {
+		return fail("Expected a linear history without merges.")
+	}
+	out, err := git("log", "--reverse", "--date=raw", "--format=%s%x00%an%x00%ae%x00%ad", start+".."+a.Commit, "--")
+	if err != nil || out == "" {
+		return fail("Could not read the commits of the work.")
+	}
+	var subjects, last []string
+	for line := range strings.SplitSeq(out, "\n") {
+		last = strings.Split(line, "\x00")
+		subjects = append(subjects, last[0])
+	}
+	if len(last) != 4 {
+		return fail("Could not read the author of the work.")
+	}
+	out, err = git("merge-tree", "--write-tree", "--name-only", "--no-messages", "--merge-base="+start, tip, a.Commit)
+	tree, files, _ := strings.Cut(out, "\n")
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return fail("Conflict in:\n" + files)
+	}
+	if err != nil {
+		return fail("Could not merge the work (this needs Git 2.41 or newer).")
+	}
+	message = cmp.Or(plainTitle(a.Title), last[0])
+	if len(subjects) > 1 || message != last[0] {
+		message += "\n\n* " + strings.Join(subjects, "\n* ")
+	}
+	return tree, message, []string{"GIT_AUTHOR_NAME=" + last[1], "GIT_AUTHOR_EMAIL=" + last[2], "GIT_AUTHOR_DATE=@" + last[3]}, nil
+}
+
+// back takes a landing back, only while it is the newest of the branch: the work
+// of others is never undone with it. The files are then those of before.
+func (l landing) back(ctx context.Context, _, tip string, a TeamAct) (tree, message string, author []string, err error) {
+	git := func(args ...string) (string, error) { return l.git(ctx, l.build, args...) }
+	fail := func(why string) (string, string, []string, error) { return "", "", nil, errors.New(why) }
+	if tip != a.Landed {
+		return fail("Something else came on the branch after this landing, so Megamind does not take it back: that would touch the work of others. Repair it with a new work, or ask a person.")
+	}
+	if parent, err := git("rev-parse", "--verify", a.Landed+"^"); err != nil || parent != a.Before {
+		return fail("This is not one landing: there is more between the two commits.")
+	}
+	if tree, err = git("rev-parse", "--verify", a.Before+"^{tree}"); err != nil {
+		return fail("Could not read what was there before.")
+	}
+	subject, err := git("log", "-1", "--format=%s", a.Landed, "--")
+	if err != nil {
+		return fail("Could not read the landing.")
+	}
+	return tree, "Take back: " + subject + "\n\nThis reverts commit " + a.Landed + ".", nil, nil
 }
 
 func (o *teamActOutput) landOutput() string {
@@ -285,15 +327,15 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 			continue
 		}
 		if os.Mkdir(l.build, 0700) != nil {
-			r.landFailed("Could not make a replay folder.")
+			r.landFailed("Could not make a folder for the new commit.")
 			return
 		}
-		id, err := l.replay(ctx, base, tip, a)
+		id, err := l.put(ctx, base, tip, a)
 		if err != nil {
 			r.landFailed(err.Error())
 			return
 		}
-		if a.Act == "revert" && l.same(ctx, a.Before, id) {
+		if a.Act == "revert" {
 			// What was there may fail the check itself: often that is why the hive changed it.
 			r.Exit, r.Output = 0, "The branch is exactly as it was before the landing. No check ran."
 		} else if r.Exit, r.Output = l.check(ctx, id, a); r.Exit != 0 {
@@ -315,24 +357,18 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 		if !e.landGate(ctx, r, "pushing") {
 			return
 		}
-		// A normal push refuses divergence, but not a rewind to an ancestor.
-		head, err = l.head(ctx, a.Branch)
-		if err != nil {
-			r.landFailed(err.Error())
+		// Nothing is asked in between: with the boundary Git itself refuses the
+		// push when the branch is not exactly at tip.
+		cmd := l.command(ctx, dir, "push", "--no-verify", "--no-signed", "--no-follow-tags", "--recurse-submodules=no", "origin", id+":refs/heads/"+a.Branch)
+		cmd.ExtraFiles = []*os.File{lock}
+		cmd.Env = append(cmd.Env, "GIT_SHALLOW_FILE="+boundary, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(l.build, ".git/objects"))
+		if err := cmd.Run(); err == nil {
+			r.State = "done"
 			return
 		}
-		if head == tip {
-			cmd := l.command(ctx, dir, "push", "--no-verify", "--no-signed", "--no-follow-tags", "--recurse-submodules=no", "origin", id+":refs/heads/"+a.Branch)
-			cmd.ExtraFiles = []*os.File{lock}
-			cmd.Env = append(cmd.Env, "GIT_SHALLOW_FILE="+boundary, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(l.build, ".git/objects"))
-			if err := cmd.Run(); err == nil {
-				r.State = "done"
-				return
-			}
-			// A lost reply is not a failed push. Look before deciding to retry.
-			if !l.moved(ctx, r) {
-				return
-			}
+		// A lost reply is not a failed push. Look before deciding to retry.
+		if !l.moved(ctx, r) {
+			return
 		}
 		if !e.landGate(ctx, r, "checking") {
 			return
@@ -377,7 +413,7 @@ func (e *Engine) settleLanding(ctx context.Context, r *teamActRecord) bool {
 }
 
 // Only a definite negative on a different tip allows another attempt. The
-// replay repository knows the commit even if it never reached origin.
+// other repository knows the commit even if it never reached origin.
 func (l landing) moved(ctx context.Context, r *teamActRecord) bool {
 	tip, err := l.fetch(ctx, r.Branch)
 	if err != nil {

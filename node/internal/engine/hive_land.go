@@ -34,7 +34,7 @@ func (e *Engine) RemoteBranch(ctx context.Context, company, project string) stri
 }
 
 // ShowLanding sends the changes of a landing that waits, so that a person sees
-// what they say yes to: exactly the commits that go on main, or with before
+// what they say yes to: exactly the changes that go on main, or with before
 // (of a revert) the way back from commit to it.
 func (e *Engine) ShowLanding(ctx context.Context, command, project, id, commit, before string) error {
 	r := e.teamRunCopy(command)
@@ -46,12 +46,9 @@ func (e *Engine) ShowLanding(ctx context.Context, command, project, id, commit, 
 		return errors.New(code)
 	}
 	from, to := landBase(ctx, folder, commit), commit
-	switch {
-	case before != "":
+	if before != "" {
 		e.fetchProject(ctx, folder) // what mm landed is at the remote first
 		from, to = commit, before
-	case from == "": // as a landing does (replay)
-		from = commit + "^"
 	}
 	files, diff, err := commitDiff(ctx, folder, from, to)
 	if err != nil {
