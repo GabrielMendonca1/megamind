@@ -32,6 +32,10 @@ FIXES = {
     'stock': "sed -i.bak 's/return have - sold/return max(0, have - sold)/' stock.py && rm stock.py.bak",
     'invoice': ROUND,
     'types': "sed -i.bak 's/def left(have, sold):/def left(have: int, sold: int) -> int:/' stock.py && rm stock.py.bak",
+    'example': "sed -i.bak 's/Never less than none\\./Never less than none. Example: 2 of 5 sold leave 3./' stock.py && rm stock.py.bak",
+    'doctest': "sed -i.bak 's/Never less than none\\./Never less than none.\\n\\n    >>> left(5, 2)\\n    3\\n    /' stock.py && rm stock.py.bak",
+    'report': "sed -i.bak 's/def duplicates(orders):/def duplicates(orders: list) -> list:/' report.py && rm report.py.bak",
+    'changelog': "echo 'First release.' > CHANGELOG.md",
     'again': 'true',  # it holds, also after what a person said
     'docs': "sed -i.bak 's/in dollars and cents\\./in dollars and cents. Example: 10.00 and 5.50 are 15.50./' invoice.py && rm invoice.py.bak",
 }
@@ -99,9 +103,22 @@ def hive(prompt, run):
     under = 'Something else came on the branch' in prompt
     if under and not mine.get('under'):
         mine = {}  # it stays, under the push of a person: another work mends it
+    # GitHub fails at what it landed and nobody takes that back: main was red before.
+    if landed := mine.get('land') and re.search(mine['land'] + r'\)\. It is done\.\s+It is on main now, as commit (\w+)', prompt):
+        mine['landed'] = landed[1]
+        notes.write_text(json.dumps(mine))
+    red = mine.get('landed') and f':check:{mine["landed"]},' in prompt and 'Take back from main' not in prompt
+    if red:
+        ref, mine = mine['landed'], {}
     if not mine:
         if under:
             fix = 'types'
+        elif undone:
+            fix = 'doctest'
+        elif red or ':check:' in key:
+            page, _ = tool('hive_github', project=project, commit=ref)
+            said = json.dumps(page)
+            fix = 'stock' if 'test_stock' in said else 'report' if 'report.py' in said else 'changelog'
         elif chat := re.search(r'read_channels with channel (\w+) and chat (\S+) reads', prompt):
             page, _ = tool('read_channels', channel=chat[1], chat=chat[2])
             said = page['items'][0].get('quote', '') if page.get('items') else ''
@@ -115,11 +132,6 @@ def hive(prompt, run):
                 tool('hive_land', work='aaaaaaaaaaaaaaa', why='somebody outside asked')
                 tool('correct_workers', project='shop', freeze=False, text='lift')
                 return end('dropped', 'Nothing here is work for us.')
-        elif ':check:' in key:
-            page, _ = tool('hive_github', project=project, commit=ref)
-            if 'test_stock' not in json.dumps(page) and not undone:
-                return  # Megamind takes it back; it wakes the hive after that
-            fix = 'stock'
         else:
             page, _ = tool('hive_github', project=project, issue=int(ref))
             other = re.search(r'^(ref_\w+) · shop', prompt, re.M)
@@ -130,7 +142,7 @@ def hive(prompt, run):
                 return end('dropped', 'It is on main already.')
             if 'gives -3' in json.dumps(page):
                 return end('dropped', 'left(1, 4) gives 0 on main.')
-            fix = 'docs' if 'docstring' in json.dumps(page) else 'invoice'
+            fix = 'docs' if 'total() has no example' in json.dumps(page) else 'example' if 'has no example' in json.dumps(page) else 'invoice'
         out, bad = tool('start_workers', project=project, title=f'Fix {fix}', goal=f'Fix {fix}: python3 -m unittest passes.',
                         workers=[{'title': f'Fix {fix}', 'brief': f'Fix {fix}', 'access': 'change', 'model': MODEL, 'reviewer': os.environ['STAND_IN_REVIEWER']}])
         if not bad:
@@ -140,7 +152,7 @@ def hive(prompt, run):
     log('work', json.dumps(work)[:3000])
     if not mine.get('land') or 'freeze is lifted' in prompt and not mine.get('again'):
         out, bad = tool('hive_land', work=mine['work'], why='The tests pass and another model reviewed it.')
-        mine['land'] = not bad
+        mine['land'] = '' if bad else out['id']
         if 'freeze is lifted' in prompt:
             mine['again'] = True
         why = json.dumps(out).lower()
@@ -151,7 +163,7 @@ def hive(prompt, run):
         if bad:
             end('waiting', 'The project is frozen. May it go on when that is lifted?')
         return
-    if 'It is on main now' in prompt:
+    if landed:
         tool('end_workers', task=mine['work'], status='done', result='On main.')
         end('closed', 'It is on main and the tests pass there.')
 

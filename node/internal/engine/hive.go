@@ -200,7 +200,7 @@ func (e *Engine) hiveOutside(ctx context.Context, r *teamRun, page *channels.Pag
 			live.Heard, live.heard = true, channels.NewHeard()
 		}
 		if live.heard != nil {
-			live.heard.Add(*page, live.Projects)
+			live.heard.Add(*page, append([]string{live.Company}, live.Projects...)...)
 		}
 	}
 	e.saveTeamRunsLocked()

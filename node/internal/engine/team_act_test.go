@@ -31,6 +31,7 @@ type actCase struct {
 	server                    *httptest.Server
 	marker                    string
 	startStatus, resultStatus atomic.Int32
+	answer                    atomic.Value // the body of a refusal, else what the hub writes
 	posts                     chan map[string]any
 }
 
@@ -89,6 +90,11 @@ func (c *actCase) serve(w http.ResponseWriter, req *http.Request) {
 		status = http.StatusNoContent
 	}
 	w.WriteHeader(int(status))
+	if answer, ok := c.answer.Load().(string); ok {
+		fmt.Fprint(w, answer)
+	} else if status == http.StatusConflict {
+		fmt.Fprint(w, `{"error":{"code":"conflict","message":"This landing is not there."}}`)
+	}
 }
 
 func (c *actCase) post(state string) map[string]any {
@@ -498,7 +504,10 @@ printf '%s' "$MEGAMIND_TEST_SECRET$GIT_DIR$ACT_NORMAL"; echo error >&2; exit 17`
 	c.sweep()
 	check()
 	c.restart()
-	c.resultStatus.Store(200)
+	c.resultStatus.Store(200) // a login page
+	c.sweep()
+	check()
+	c.resultStatus.Store(204)
 	c.sweep()
 	check()
 	c.sweep()

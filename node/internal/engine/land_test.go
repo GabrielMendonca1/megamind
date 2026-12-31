@@ -624,6 +624,44 @@ func TestLandRequiresPermission(t *testing.T) {
 	}
 }
 
+// The server waits for ever while it is pushing: what stands in front of it must
+// not make mm forget how the landing ended.
+func TestLandReportsUntilHeard(t *testing.T) {
+	for _, c := range []struct {
+		status int32
+		answer string
+		over   bool
+	}{
+		{200, "<html>sign in", false},
+		{404, "404 page not found", false},
+		{409, "", false},
+		{404, `{"error":{"code":"404","message":"No such deployment"}}`, false},
+		{403, `{"error":{"code":"forbidden"}}`, false},
+		{503, "", false},
+		{404, `{"error":{"code":"not_found"}}`, true},
+		{409, `{"error":{"code":"conflict"}}`, true},
+		{204, "", true},
+	} {
+		t.Run(fmt.Sprint(c.status, c.answer), func(t *testing.T) {
+			l := newActCase(t)
+			must(t, l.e.claimTeamAct(teamActRecord{ID: actID, Account: accA, Slug: "lumen", Origin: l.server.URL, Device: "this-device", State: "done", Branch: "main", Before: strings.Repeat("1", 40), Landed: strings.Repeat("2", 40)}))
+			l.resultStatus.Store(c.status)
+			l.answer.Store(c.answer)
+			l.restart()
+			l.sweep()
+			l.post("done")
+			l.resultStatus.Store(http.StatusNoContent)
+			l.answer.Store("")
+			l.restart()
+			l.sweep()
+			if !c.over {
+				l.post("done")
+			}
+			l.notRun()
+		})
+	}
+}
+
 func TestLandWorkerBase(t *testing.T) {
 	c := newTeamFix(t)
 	base := c.sh(c.repo, "git rev-parse HEAD")

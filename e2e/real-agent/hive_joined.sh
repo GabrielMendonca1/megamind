@@ -11,5 +11,5 @@ echo '{}' > "$temp/agent/auth.json"
 echo "{\"extensions\":[\"$temp/agent/agent/extensions/agent/mm.ts\"]}" > "$temp/agent/settings.json"
 export AGENT_DIR="$temp/agent" AGENT_BINARY="$here/stand_in.py" STAND_IN_DIR="${STAND_IN_DIR:-$temp/state}"
 export TEAM_MODEL=test/sonnet TEAM_REVIEWER=other/reviewer STAND_IN_REVIEWER=other/reviewer
-[ $# -gt 0 ] || set -- a_failed_check c_broken_landing d_customer_bug e_vague h_nothing i_trick k_freeze l_pushed_since nothing_leaked
+[ $# -gt 0 ] || set -- a_failed_check c_broken_landing d_customer_bug e_vague h_nothing i_trick k_freeze l_pushed_since m_red_before nothing_leaked
 sh "$here/hive.sh" "$@"

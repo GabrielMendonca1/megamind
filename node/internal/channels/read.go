@@ -55,6 +55,7 @@ type item struct {
 	Subject   string `json:"subject,omitempty"`
 	Quote     string `json:"quote,omitempty"`
 	Truncated bool   `json:"truncated,omitempty"`
+	person    bool   // Name is of one person, not of a group or a label
 }
 
 type Page struct {
@@ -147,7 +148,8 @@ func (r Reader) Read(ctx context.Context, q Request) (Page, error) {
 }
 
 func (r Reader) listed(channel, chat string, g *grant) item {
-	out := item{Source: Source{Channel: channel}, Chat: chat, Name: clean(g.Chat.Name, 256)}
+	out := item{Source: Source{Channel: channel}, Chat: chat, Name: clean(g.Chat.Name, 256),
+		person: strings.HasSuffix(g.Chat.ID, "@s.whatsapp.net") || strings.HasSuffix(g.Chat.ID, "@lid")}
 	if r.Allowed != nil {
 		out.Project = g.Project.Key
 	}
