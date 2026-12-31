@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -60,12 +59,18 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 	if fs.Parse(args) != nil || fs.NArg() > 0 {
 		return errors.New(hiveUsage)
 	}
+	if what == "" {
+		page := workview.Open{Tab: "Hive"}
+		if !asJSON {
+			if shown, err := runApp(layout, *company, page, out); shown {
+				return err
+			}
+		}
+		return printWork(layout, *company, page, asJSON, "", out)
+	}
 	c, companies, at, err := workCompanies(layout, *company)
 	if err != nil {
 		return err
-	}
-	if what == "" {
-		return showHive(layout, c, companies, at, asJSON, out)
 	}
 	a, err := newApprover(c, layout, companies[at]) // keep the account even if mm switches while the person types
 	if err != nil {
@@ -87,30 +92,6 @@ func runHive(layout paths.Layout, args []string, out io.Writer) error {
 	}
 	fmt.Fprintln(out, printable(a.company.Slug)+":", said)
 	return nil
-}
-
-func showHive(layout paths.Layout, c *api.Client, companies []engine.CompanyView, at int, asJSON bool, out io.Writer) error {
-	page, ctx := workview.Open{Tab: "Hive"}, context.Background()
-	if shown, err := runApp(layout, c, companies, at, page, asJSON, out); shown {
-		return err
-	}
-	if asJSON {
-		raw, err := askWork(ctx, layout, c, companies[at].Slug, "")
-		if err != nil {
-			return err
-		}
-		var all struct{ Hive json.RawMessage }
-		if err := json.Unmarshal(raw, &all); err != nil {
-			return err
-		}
-		return writeJSON(out, all.Hive)
-	}
-	text, err := workview.Print(ctx, newCompany(layout, c, companies[at]), page, 100)
-	if err != nil {
-		return err
-	}
-	_, err = io.WriteString(out, text)
-	return err
 }
 
 func postHive(ctx context.Context, c *api.Client, account string, company engine.CompanyView, body map[string]any) error {

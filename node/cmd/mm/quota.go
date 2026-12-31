@@ -11,6 +11,7 @@ import (
 
 	"megamind/node/internal/agentlogin"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/workview"
 )
 
 func runQuota(layout paths.Layout, args []string, out io.Writer) error {
@@ -28,8 +29,10 @@ func runQuota(layout paths.Layout, args []string, out io.Writer) error {
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errors.New("usage: mm quota [--check PROVIDER] [--json]")
 	}
-	if shown, err := runLocalPage(layout, "Quota", len(args) > 0, out); shown {
-		return err
+	if len(args) == 0 {
+		if shown, err := runApp(layout, "", workview.Open{Tab: "Quota"}, out); shown {
+			return err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

@@ -74,7 +74,7 @@ func (t Trouble) Error() string { return t.What + " " + t.Do }
 
 // NewWork is the page Work.
 func NewWork(c *Company) *View {
-	return &View{Company: c, Frame: Frame{Help: "/                        find tasks and projects\nn                        the network: who works with whom, and back\na   d                    approve, decline (where it asks)\n"}}
+	return &View{Company: c, Frame: Frame{Help: "/\tfind tasks and projects\nn\tthe network: who works with whom, and back\na d\tapprove, decline (where it asks)\n"}}
 }
 
 // Load asks for the overview, or for the task on the screen.
@@ -124,7 +124,7 @@ func (v *View) Key(key string) Action {
 	case correct, stop:
 		body, said := map[string]any{"stop": true}, "Hive stopped."
 		if act == correct {
-			body, said = map[string]any{"signal": v.Signal, "say": strings.TrimSpace(v.Draft)}, "Correction sent."
+			body, said = map[string]any{"signal": v.Signal, "say": strings.TrimSpace(v.Draft)}, "Sent to the hive."
 		}
 		return Aside{"Sending…", func(ctx context.Context) (func(), error) {
 			err := v.Tell(ctx, body)
@@ -212,7 +212,8 @@ func (v *View) drop(id string) {
 	v.All.Approvals = slices.DeleteFunc(v.All.Approvals, func(a Approval) bool { return a.ID == id })
 }
 
-func (v *View) signs() bool { return v.Signer != "" && v.Signer == v.All.ApprovalKey }
+// signs says if this computer may give the person's yes.
+func (c *Company) signs() bool { return c.Signer != "" && c.Signer == c.All.ApprovalKey }
 
 func (v *View) open(to place) {
 	v.One = pick(to.task == v.at.task, v.One, nil)
@@ -225,6 +226,13 @@ func (v *View) open(to place) {
 
 // visit opens a place for another page.
 func (v *View) visit(to place) {
+	if to.kind == "signal" { // a row of the page Hive
+		if len(v.back) > 0 {
+			v.at = v.back[0].spot
+		}
+		v.back, v.window = nil, window{on: to, follow: true}
+		return
+	}
 	v.open(to)
 	v.at.guest, v.again = true, true
 }
@@ -312,7 +320,7 @@ func (v *View) overview(p *page) {
 	}
 	slices.SortStableFunc(tasks, func(a, b entry) int { return pick(b.lead[0].color == live, 1, 0) - pick(a.lead[0].color == live, 1, 0) }) // what goes on now
 	if len(mine) > 0 {
-		p.add(pick(v.filter == "", v.All.waits(), strong(you, "◆ For you"))) // how many in all is above
+		p.add(strong(you, "Waits for you")) // how many in all is above
 		p.list(mine)
 	}
 	if v.people(p); len(tasks) > 0 || v.filter == "" {
@@ -332,8 +340,9 @@ func (v *View) finds(texts ...string) bool {
 }
 
 // waits says how much the person has to decide.
-func (o *Overview) waits() piece {
-	return strong(you, "◆ "+plural(len(o.Approvals), "thing")+pick(len(o.Approvals) == 1, " waits", " wait")+" for you")
+func (o *Overview) waits() (n int, says piece) {
+	n = len(o.Approvals) + len(o.questions())
+	return n, strong(you, "◆ "+plural(n, "thing")+pick(n == 1, " waits", " wait")+" for you")
 }
 
 // people is the graph, below the same in words: who is on what now.

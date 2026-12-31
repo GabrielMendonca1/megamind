@@ -248,7 +248,7 @@ func (v *View) approval(p *page) string {
 
 // decide is the line of the answer: a yes needs a finger on this computer, a no the same key twice.
 func (v *View) decide(p *page) {
-	how := "Nothing runs before that. To approve here, run mm approve setup once; or use the browser."
+	how := "Nothing runs before that. To approve here, set up your fingerprint once under Settings; or use the browser."
 	switch {
 	case v.Busy:
 		how = "Asking…"

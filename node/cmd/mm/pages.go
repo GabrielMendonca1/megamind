@@ -25,24 +25,13 @@ import (
 
 // How the pages Quota, Accounts and Settings read and change this computer.
 
-// localPages are those that need no company, for a computer that has none yet.
-func localPages(layout paths.Layout) (*workview.Company, []workview.Tab) {
-	none := &workview.Company{}
-	return none, []workview.Tab{accountsPage(layout), quotaPage(layout, none)}
-}
-
-// runLocalPage opens a page that works also without a company, or without mm running.
-func runLocalPage(layout paths.Layout, tab string, never bool, out io.Writer) (bool, error) {
-	if terminal, _ := out.(*os.File); never || terminal == nil {
-		return false, nil
+func quotaPage(layout paths.Layout, shared *workview.Company, company engine.CompanyView) workview.Tab {
+	if company.Slug == "" { // the accounts of this computer are there without one
+		shared = &workview.Company{}
 	}
-	c, companies, at, _ := workCompanies(layout, "")
-	return runApp(layout, c, companies, at, workview.Open{Tab: tab}, false, out)
-}
-
-func quotaPage(layout paths.Layout, company *workview.Company) workview.Tab {
-	return workview.Tab{Name: "Quota", Page: workview.NewQuota(company, workview.QuotaDoor{
-		Look: func(ctx context.Context) ([]agentlogin.Quota, error) { return agentlogin.Quotas(ctx, "") },
+	return workview.Tab{Name: "Quota", Page: workview.NewQuota(shared, workview.QuotaDoor{
+		Look:  func(ctx context.Context) ([]agentlogin.Quota, error) { return agentlogin.Quotas(ctx, "") },
+		Check: func(provider, name string) error { return loginTrouble(agentlogin.CheckName(provider, name)) },
 		Change: func(ctx context.Context, all ...agentlogin.Change) error {
 			defer accountsChanged(layout)
 			for _, one := range all {
@@ -83,8 +72,9 @@ func accountsChanged(layout paths.Layout) {
 
 // outside runs something that needs the terminal. What it said stays until the person has read it, when it failed or
 // stay is true: the full screen would take it away.
-func outside(layout paths.Layout, stay bool, do func(ctx context.Context, in io.Reader, out io.Writer) error) workview.InTerminal {
+func outside(layout paths.Layout, title string, stay bool, do func(ctx context.Context, in io.Reader, out io.Writer) error) workview.InTerminal {
 	return func(ctx context.Context, in io.Reader, out io.Writer) error {
+		fmt.Fprintf(out, "\n\x1b[1m%s\x1b[0m\n\n", title) // what other logins said may be above
 		err := do(ctx, in, out)
 		accountsChanged(layout)
 		if ctx.Err() != nil {
@@ -119,11 +109,17 @@ func accountsPage(layout paths.Layout) workview.Tab {
 	return workview.Tab{Name: "Accounts", Page: workview.NewAccounts(workview.AccountsDoor{
 		Look: func(ctx context.Context) ([]workview.Account, error) { return lookAccounts(ctx, layout) },
 		Connect: func(id, with string) workview.InTerminal {
-			return outside(layout, false, func(ctx context.Context, in io.Reader, out io.Writer) error {
+			return outside(layout, "Connect "+workview.AccountName(id), false, func(ctx context.Context, in io.Reader, out io.Writer) error {
 				return connectAccount(ctx, layout, id, with, in, out)
 			})
 		},
-		SignOutGitHub: outside(layout, false, func(ctx context.Context, in io.Reader, out io.Writer) error {
+		Check: func(id, with string) error {
+			if id == "gmail" {
+				return channels.GoogleFile(dropped(with))
+			}
+			return loginTrouble(agentlogin.CheckName(aiProviders[id], with))
+		},
+		SignOutGitHub: outside(layout, "Sign out of GitHub", false, func(ctx context.Context, in io.Reader, out io.Writer) error {
 			return runGH(ctx, in, out, "auth", "logout", "--hostname", "github.com") // it asks which one when there are several
 		}),
 		Disconnect: func(ctx context.Context, id, login string) error {
@@ -163,7 +159,6 @@ func accountsPage(layout paths.Layout) workview.Tab {
 }
 
 func connectAccount(ctx context.Context, layout paths.Layout, id, with string, in io.Reader, out io.Writer) error {
-	fmt.Fprintln(out)
 	away := sshTarget() != "" // the browser is on another computer
 	switch id {
 	case "megamind":
@@ -296,7 +291,10 @@ func lookChannel(ctx context.Context, layout paths.Layout, a *workview.Account) 
 	state, err := c.State(ctx, a.ID)
 	a.Connected, a.Here, a.SignedOut = state.Connected, state.Here, channels.SignedOut(err)
 	if a.SignedOut {
-		a.Trouble = "Disconnect it, then connect it again."
+		a.Trouble = "Connect it again."
+		if a.ID == "whatsapp" { // it never mixes two logins
+			a.Trouble = "Disconnect it, then connect it again."
+		}
 	} else if err != nil {
 		a.Trouble = err.Error()
 	}

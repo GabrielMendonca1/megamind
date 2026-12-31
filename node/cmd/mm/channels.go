@@ -13,6 +13,7 @@ import (
 	"megamind/node/internal/channels"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
+	"megamind/node/internal/workview"
 )
 
 // inputTerminal is a variable for the tests.
@@ -31,8 +32,10 @@ func runChannels(layout paths.Layout, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if shown, err := runLocalPage(layout, "Accounts", len(args) > 0, out); shown {
-		return err
+	if len(args) == 0 {
+		if shown, err := runApp(layout, "", workview.Open{Tab: "Accounts"}, out); shown {
+			return err
+		}
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -45,7 +48,7 @@ func runHiveConnect(layout paths.Layout, out io.Writer) error {
 	if err := personOnly(); err != nil {
 		return err
 	}
-	shown, err := runLocalPage(layout, "Accounts", false, out)
+	shown, err := runApp(layout, "", workview.Open{Tab: "Accounts"}, out)
 	if !shown {
 		return errors.New("open mm hive connect in a terminal")
 	}

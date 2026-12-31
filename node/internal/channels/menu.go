@@ -38,6 +38,9 @@ func (c Client) State(ctx context.Context, channel string) (s State, err error) 
 	s.Here = true
 	all, err := grants(dir)
 	if errors.Is(err, os.ErrNotExist) {
+		if channel == "gmail" { // a sign-in that never ended can begin again as it is
+			return State{}, nil
+		}
 		return s, errLogin
 	}
 	for _, g := range all {
@@ -61,6 +64,12 @@ func (c Client) State(ctx context.Context, channel string) (s State, err error) 
 
 // SignedOut says that the login has to be made again, after a disconnect.
 func SignedOut(err error) bool { return errors.Is(err, errLogin) || errors.Is(err, errRevoked) }
+
+// GoogleFile says what is wrong with the client file of a Google desktop app.
+func GoogleFile(file string) error {
+	_, err := readDesktop(file)
+	return err
+}
 
 // Chats are all the chats or labels of a connected channel, for the person to
 // choose from. No Agent tool gets to this list.

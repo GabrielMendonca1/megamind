@@ -180,7 +180,7 @@ func runApprove(layout paths.Layout, args []string, out io.Writer) error {
 			}
 		}
 		if a.company = companies[at]; len(all.Approvals) > 0 {
-			if shown, err := runApp(layout, c, companies, at, workview.AtWhatWaits(all), false, out); shown {
+			if shown, err := runApp(layout, a.company.Slug, workview.AtWhatWaits(all), out); shown {
 				return err
 			}
 		}

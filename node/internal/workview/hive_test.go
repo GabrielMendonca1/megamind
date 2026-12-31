@@ -23,7 +23,7 @@ func TestHiveScreen(t *testing.T) {
 			t.Fatal(s)
 		}
 		last := -1
-		for _, want := range []string{"On", "vm is here", "2 runs", "Waits for you", "WhatsApp · outside", "Hive: Ready", "Working", "GitHub issue · outside", "shop", "4m", "│ Ana approved", "Closed lately", "Gmail", "Resolved", "a/d review", "? keys"} {
+		for _, want := range []string{"On", "vm is connected", "2 sessions now", "Waits for you", "WhatsApp · outside", "Hive: Ready", "Working", "GitHub issue · outside", "shop", "4m", "│ Ana approved", "Closed lately", "Gmail", "Resolved", "a review", "? keys"} {
 			at := strings.Index(s, want)
 			if at <= last {
 				t.Fatalf("%q: %s", want, s)
@@ -41,7 +41,7 @@ func TestHiveScreen(t *testing.T) {
 	}
 	press(v, "esc")
 	v.All = &Overview{}
-	if s := draw(v, 60, 20); !strings.Contains(s, "Teams") || !strings.Contains(s, "Off") {
+	if s := draw(v, 60, 20); !strings.Contains(s, "An owner of the company can turn it on") || !strings.Contains(s, "Off") {
 		t.Fatal(s)
 	}
 }

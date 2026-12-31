@@ -31,7 +31,7 @@ const (
 )
 
 var (
-	errDesktop    = errors.New("use --client FILE with the JSON file of a Google desktop app")
+	errDesktop    = errors.New("this is not the JSON client file of a Google desktop app")
 	errState      = errors.New("the browser answered a different sign-in: connect Gmail again")
 	errScope      = errors.New("Google did not grant exactly gmail.readonly: connect Gmail again with read-only access")
 	errRevoked    = errors.New("Google withdrew access to Gmail: run mm channels connect gmail --client FILE again")

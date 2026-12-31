@@ -21,9 +21,10 @@ type Settings struct {
 // Mine is what only this computer knows.
 type Mine struct {
 	Projects struct {
-		On                bool
-		Folder            string
-		All, Here, Failed int
+		On        bool
+		Folder    string
+		All, Here int
+		Failed    []string // which, and why
 	}
 	Signer  string // the code of the key it would approve with
 	Version string
@@ -88,7 +89,7 @@ func (s *Settings) Draw(p *page) {
 		s.ask.draw(p)
 		return
 	}
-	if s.All == nil || s.mine == nil {
+	if s.mine == nil || s.All == nil && s.Err == nil {
 		if s.Err == nil {
 			p.prose(soft, "Asking for the settings. This takes a moment.")
 		}
@@ -97,7 +98,7 @@ func (s *Settings) Draw(p *page) {
 	row := func(id, name, value, more string) entry {
 		return entry{to: place{kind: "set", id: id}, name: name, facts: []piece{say(ink, clean(value)), say(soft, clean(more))}}
 	}
-	h, m, width := s.All.Hive, s.mine, len("Approve with fingerprint")
+	m, width := s.mine, pick(p.width < 60, 0, len("Approve with fingerprint"))
 	list := func(title string, rows ...entry) {
 		if len(p.lines) > 0 {
 			p.add()
@@ -108,16 +109,24 @@ func (s *Settings) Draw(p *page) {
 		}
 		p.list(rows)
 	}
+	version := row("version", "Version of mm", m.Version, "")
+	if s.All == nil { // no company, or no answer yet
+		list("This computer", version)
+		return
+	}
+	h := s.All.Hive
 	if h.Owner() {
 		if h.On {
-			list("The hive", row("hive", "State", "on", "open it to stop it"), row("computer", "Computer", h.Computer, pick(h.There, "", "away now")), row("model", "Model", modelName(h.Model), ""),
+			list("The hive", row("hive", "State", "on", ""), row("computer", "Computer", h.Computer, pick(h.There, "", "away now")), row("model", "Model", modelName(h.Model), ""),
 				row("reviewer", "Checked by", modelName(h.Reviewer), ""), row("look", "Looks for something new", fmt.Sprintf("every %d minutes", h.LookMinutes), ""))
 		} else {
-			list("The hive", row("on", "State", "off", "open this to turn it on"))
+			list("The hive", row("on", "State", "off", ""))
+			p.add()
 			p.prose(soft, "It notices what is open in the company, has it fixed and checked, and puts it on main, day and night.")
 		}
 		if !s.signs() {
-			p.prose(soft, "To change it here, this computer has to know your fingerprint once: "+pick(s.Finger != nil, "choose “Approve with fingerprint” below, or run mm approve setup. The Teams page in the browser does the same.", "this one cannot. Use the Teams page in the browser."))
+			p.add()
+			p.prose(soft, "To turn it on, or to change its computer or models, this computer has to know your fingerprint once: "+pick(s.Finger != nil, "choose “Approve with fingerprint” below, or run mm approve setup. The Teams page in the browser does the same.", "this one cannot. Use the Teams page in the browser."))
 		}
 	} else if h != nil && !s.V2 {
 		p.add(strong(ink, "The hive"))
@@ -137,15 +146,19 @@ func (s *Settings) Draw(p *page) {
 	if m.Projects.On {
 		kept = fmt.Sprintf("on, %d of %d are here", m.Projects.Here, m.Projects.All)
 	}
-	list("This computer", row("projects", "Keep every project here", kept, pick(m.Projects.On && m.Projects.Failed > 0, plural(m.Projects.Failed, "project")+" could not be copied", "")),
-		row("version", "Version of mm", m.Version, ""))
+	list("This computer", row("projects", "Keep every project here", kept, pick(m.Projects.On && len(m.Projects.Failed) > 0, plural(len(m.Projects.Failed), "project")+" could not be copied", "")),
+		version)
 }
 
 func (s *Settings) Key(key string) Action {
 	if act, asked := s.answer(key); asked {
 		return act
 	}
-	if key != "enter" && key != "right" && key != "l" || s.on.kind != "set" || s.All == nil || s.mine == nil {
+	if key != "enter" && key != "right" && key != "l" || s.on.kind != "set" || s.mine == nil {
+		return nil
+	} else if s.on.id == "version" {
+		return s.yes("Look for a newer mm?", "Yes, and install it", []string{"This is " + s.mine.Version + ". mm updates itself too; this does it now."}, func() Action { return s.Update })
+	} else if s.All == nil {
 		return nil
 	}
 	h := s.All.Hive
@@ -172,11 +185,14 @@ func (s *Settings) Key(key string) Action {
 		return s.finger("")
 	case "projects":
 		on := !s.mine.Projects.On
-		about := "The folders that are here stay. mm copies no new ones and brings no news to them."
-		if on {
-			about = "mm copies every project of " + s.All.Company + " from GitHub into " + s.mine.Projects.Folder + " and brings the news every hour. It takes room on the disk."
+		about := []string{"The folders that are here stay. mm copies no new ones and brings no news to them."}
+		if failed := s.mine.Projects.Failed; !on && len(failed) > 0 {
+			about = append(about, "Not copied, mm tries again every hour:\n"+strings.Join(failed, "\n"))
 		}
-		return s.yes(pick(on, "Keep every project here?", "Stop keeping every project here?"), pick(on, "Yes, keep them", "Yes, stop"), []string{about}, func() Action {
+		if on {
+			about[0] = "mm copies every project of " + s.All.Company + " from GitHub into " + s.mine.Projects.Folder + " and brings the news every hour. It takes room on the disk."
+		}
+		return s.yes(pick(on, "Keep every project here?", "Stop keeping every project here?"), pick(on, "Yes, keep them", "Yes, stop"), about, func() Action {
 			return Aside{"Saving…", func(ctx context.Context) (func(), error) {
 				err := s.Keep(ctx, on)
 				return func() {
@@ -184,8 +200,6 @@ func (s *Settings) Key(key string) Action {
 				}, err
 			}}
 		})
-	case "version":
-		return s.yes("Look for a newer mm?", "Yes, and install it", []string{"This is " + s.mine.Version + ". mm updates itself too; this does it now."}, func() Action { return s.Update })
 	}
 	return nil
 }
@@ -325,5 +339,5 @@ func (s *Settings) Footer(width int) line {
 	if s.ask != nil {
 		return s.ask.footer(width)
 	}
-	return keys(width, [2]string{pick(s.on.kind == "set", "enter", ""), pick(s.on.id == "hive", "open", "change")})
+	return keys(width, [2]string{pick(s.on.kind == "set", "enter", ""), cmp.Or(map[string]string{"hive": "open its page", "on": "turn it on", "version": "look for a newer one"}[s.on.id], "change")})
 }

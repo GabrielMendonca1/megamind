@@ -22,13 +22,14 @@ type Quota struct {
 }
 
 type QuotaDoor struct {
+	Check  func(provider, name string) error // what is wrong with a name for a login
 	Look   func(ctx context.Context) ([]agentlogin.Quota, error)
 	Change func(ctx context.Context, all ...agentlogin.Change) error // one after the other
 }
 
 func NewQuota(c *Company, door QuotaDoor) *Quota {
 	// The providers are asked each time, so not every five seconds.
-	return &Quota{asker: asker{Frame: Frame{Every: 2 * time.Minute, Help: "r                        look again now\n"}}, Company: c, QuotaDoor: door}
+	return &Quota{asker: asker{Frame: Frame{Every: 2 * time.Minute, Help: "r\tlook again now\n"}}, Company: c, QuotaDoor: door}
 }
 
 func (q *Quota) Load() Work {
@@ -37,7 +38,7 @@ func (q *Quota) Load() Work {
 		return func() {
 			if err == nil {
 				slices.SortStableFunc(logins, func(a, b agentlogin.Quota) int { return rank(a.Provider) - rank(b.Provider) })
-			q.logins, q.seen = logins, true
+				q.logins, q.seen = logins, true
 			}
 		}, err
 	})
@@ -143,10 +144,14 @@ func noRoom(l agentlogin.Quota) string {
 
 // room has a bar for the session and one for the week.
 func (p *page) room(session, week *agentlogin.Window) {
+	of, at := "this ", 18
+	if p.width < 60 {
+		of, at = "", 13
+	}
 	for _, w := range []struct {
 		name string
 		*agentlogin.Window
-	}{{"this session", session}, {"this week", week}} {
+	}{{of + "session", session}, {of + "week", week}} {
 		if w.Window == nil {
 			continue
 		}
@@ -155,8 +160,8 @@ func (p *page) room(session, week *agentlogin.Window) {
 		if w.Resets > 0 {
 			resets = "resets " + when(time.UnixMilli(w.Resets), time.Now())
 		}
-		l := line{pad(4), say(soft, w.name)}.to(18)
-		if size := min(32, p.width-18-9-textWidth(resets)); size >= 6 {
+		l := line{pad(4), say(soft, w.name)}.to(at)
+		if size := min(32, p.width-at-9-textWidth(resets)); size >= 6 {
 			l = append(append(l, gauge(w.Used/100, size)...), pad(2))
 		}
 		p.add(append(l, say(pick(full, bad, ink), fmt.Sprintf("%3.0f%%", w.Used)), say(soft, "   "+resets))...)
@@ -185,20 +190,6 @@ func when(at, now time.Time) string {
 	return at.Format("2 Jan 15:04")
 }
 
-// since is a time that was.
-func since(at, now time.Time) string {
-	d := now.Sub(at)
-	switch {
-	case d < 90*time.Second:
-		return "a moment ago"
-	case d < 2*time.Hour:
-		return plural(int(d.Minutes()), "minute") + " ago"
-	case d < 48*time.Hour:
-		return plural(int(d.Hours()), "hour") + " ago"
-	}
-	return plural(int(d.Hours()/24), "day") + " ago"
-}
-
 func (q *Quota) hive(p *page, h *Hive) {
 	p.heading("The hive")
 	if slices.ContainsFunc(h.Computers, func(c HiveComputer) bool { return c.Here && c.Label == h.Computer }) {
@@ -210,7 +201,7 @@ func (q *Quota) hive(p *page, h *Hive) {
 		p.prose(soft, name+" has not said yet what is left there.")
 		return
 	}
-	p.prose(soft, "On "+name+", as it was "+since(h.State.At, time.Now())+".")
+	p.prose(soft, "On "+name+", "+passed(h.State.At)+".")
 	for _, a := range h.State.Accounts {
 		if a.Name != "claude" && a.Name != "chatgpt" {
 			continue
@@ -257,7 +248,7 @@ func (q *Quota) Key(key string) Action {
 			return Open{Tab: "Accounts"}
 		}
 		if l, ok := q.chosen(); ok && !(l.Active && l.Name != "") {
-			return q.use(q.logins, l.Provider, l.Name, q.Change)
+			return q.use(l.Provider, l.Name)
 		}
 	}
 	return nil
@@ -285,23 +276,23 @@ func (q *Quota) Footer(width int) line {
 }
 
 // use asks before the Agent changes to another login. One in use without a name would be lost, so it gets one first.
-func (a *asker) use(all []agentlogin.Quota, provider, name string, change func(context.Context, ...agentlogin.Change) error) Action {
+func (a *Quota) use(provider, name string) Action {
 	who, now, key := maker(provider), (*agentlogin.Quota)(nil), false
-	for i, l := range all {
+	for i, l := range a.logins {
 		if l.Provider == provider {
-			now = pick(l.Active, &all[i], now)
+			now = pick(l.Active, &a.logins[i], now)
 			key = key || l.Name == name && l.Kind == "api_key"
 		}
 	}
 	do := func(said string, changes ...agentlogin.Change) Action {
 		return Aside{"Changing the login…", func(ctx context.Context) (func(), error) {
-			err := change(ctx, changes...)
+			err := a.Change(ctx, changes...)
 			return func() { a.Said = pick(err == nil, said, "") }, err
 		}}
 	}
 	to := agentlogin.Change{Action: "use", Provider: provider, Name: name}
 	if now != nil && now.Name == "" {
-		q := question{title: "Name the " + who + " login that is in use now", about: []string{"One word, for example the company or the person it belongs to. With a name you can come back to it."}}
+		q := question{check: func(text string) error { return a.Check(provider, text) }, title: "Name the " + who + " login that is in use now", about: []string{"One word, for example the company or the person it belongs to. With a name you can come back to it."}}
 		q.then = func(_ int, text string) Action {
 			save := agentlogin.Change{Action: "save", Provider: provider, Name: text}
 			if name == "" {

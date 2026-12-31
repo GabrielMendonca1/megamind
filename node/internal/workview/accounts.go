@@ -34,6 +34,7 @@ type Chat struct {
 type AccountsDoor struct {
 	Look          func(ctx context.Context) ([]Account, error)
 	Connect       func(id, with string) InTerminal // with is the name of an AI login or the file of Gmail
+	Check         func(id, with string) error      // what is wrong with it
 	SignOutGitHub InTerminal
 	Disconnect    func(ctx context.Context, id, login string) error
 	Chats         func(ctx context.Context, id string) ([]Chat, error) // all there are
@@ -62,11 +63,17 @@ func (a *Accounts) Load() Work {
 		if err != nil {
 			return nil, err
 		}
-		return func() { a.all, a.seen = all, true }, nil
+		return func() {
+			a.all, a.seen = all, true
+			if x := a.find(a.at); x != nil && !x.Connected && !x.Here { // it was disconnected
+				a.at, a.window = "", a.list
+			}
+		}, nil
 	}
 }
 
-var accountNames = map[string]string{"megamind": "Megamind", "claude": "Claude", "chatgpt": "ChatGPT", "github": "GitHub", "whatsapp": "WhatsApp", "gmail": "Gmail"}
+// AccountName is what people call it.
+func AccountName(id string) string { return accountNames[id] }
 
 var accountUses = map[string]string{
 	"megamind": "The companies you work in. mm keeps their projects, work and messages in step on this computer.",
@@ -145,6 +152,9 @@ func (a *Accounts) one(p *page, x *Account) {
 	case "whatsapp", "gmail":
 		if x.Connected {
 			rows = append(rows, do("allow", "Let a project read a "+channelItem(x.ID)))
+		}
+		if x.ID == "gmail" && !x.Connected {
+			rows = append(rows, do("connect", "Connect it again"))
 		}
 		rows = append(rows, do("disconnect", "Disconnect"))
 	case "claude", "chatgpt":
@@ -230,13 +240,13 @@ func (a *Accounts) do(x *Account, what string) Action {
 }
 
 func (a *Accounts) connect(id string) Action {
-	with := func(_ int, text string) Action { return a.Connect(id, text) }
+	with, check := func(_ int, text string) Action { return a.Connect(id, text) }, func(text string) error { return a.Check(id, text) }
 	switch id {
 	case "claude", "chatgpt":
-		return a.put(question{title: "Name this " + accountNames[id] + " login", then: with,
+		return a.put(question{title: "Name this " + accountNames[id] + " login", then: with, check: check,
 			about: []string{"One word, for example the company or the person it belongs to. Then you sign in, and mm comes back here."}})
 	case "gmail":
-		return a.put(question{title: "The Google client file", then: with,
+		return a.put(question{title: "The Google client file", then: with, check: check,
 			about: []string{"Gmail lets a program in with a file from Google Cloud: create an OAuth client of the kind “Desktop app” there and download its JSON file.", "Drag that file into this window, or type its path."}})
 	}
 	return a.Connect(id, "")

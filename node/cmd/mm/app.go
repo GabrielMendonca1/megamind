@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -8,50 +9,152 @@ import (
 	"os/signal"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
 
-	"megamind/node/internal/api"
+	"megamind/node/internal/agentlogin"
 	"megamind/node/internal/engine"
 	"megamind/node/internal/paths"
 	"megamind/node/internal/workview"
 )
 
 // runApp opens mm on the whole screen, at one page, until the person leaves. It says false where there is no terminal
-// that can, or none is wanted.
-func runApp(layout paths.Layout, c *api.Client, companies []engine.CompanyView, at int, to workview.Open, never bool, out io.Writer) (bool, error) {
+// for it. Without a named company, what is wrong is for the pages to say.
+func runApp(layout paths.Layout, slug string, to workview.Open, out io.Writer) (bool, error) {
 	terminal, _ := out.(*os.File)
-	if _, _, screen := termSize(terminal); never || !screen {
+	if _, _, screen := termSize(terminal); !screen || !inputTerminal() {
 		return false, nil
 	}
-	names := []string{}
-	for _, x := range companies {
-		names = append(names, x.Slug)
+	who, err := findPlace(layout, slug)
+	if err != nil && slug != "" {
+		return true, err
 	}
-	pages := func(i int) (*workview.Company, []workview.Tab) { return appPages(layout, c, companies[i]) }
-	if len(companies) == 0 { // what needs no company is there without one
-		names = []string{"This computer"}
-		pages = func(int) (*workview.Company, []workview.Tab) { return localPages(layout) }
-	}
-	app := workview.NewApp(names, at, pages)
+	app := workview.NewApp(who.names(), who.at, who.pages(layout))
 	app.Show(to)
 	ground := os.Getenv("COLORFGBG") // until the terminal says it itself
 	app.Look = workview.Look{Colors: os.Getenv("NO_COLOR") == "", Light: strings.HasSuffix(ground, ";15") || strings.HasSuffix(ground, ";7")}
-	restore, err := termRaw()
-	if err != nil {
-		return false, nil
-	}
-	restore()
-	return true, appScreen(app, terminal)
+	return true, appScreen(app, terminal, func() func() {
+		now, err := findPlace(layout, slug)
+		return func() {
+			if (err == nil || err == errNoCompany) && !now.same(who) { // else mm is away for a moment
+				who = now
+				app.SetCompanies(who.names(), who.at, who.pages(layout))
+			}
+		}
+	})
 }
 
-// appPages are the pages of one company, in the order of their numbers.
-func appPages(layout paths.Layout, c *api.Client, company engine.CompanyView) (*workview.Company, []workview.Tab) {
-	shared := newCompany(layout, c, company)
-	return shared, []workview.Tab{{Name: "Work", Page: workview.NewWork(shared)}, {Name: "Hive", Page: workview.NewHive(shared)},
-		quotaPage(layout, shared), accountsPage(layout), settingsPage(layout, company, shared)}
+// workplace is who uses mm here, and in which companies: one without a name when there is none.
+type workplace struct {
+	account   string
+	companies []engine.CompanyView
+	at        int
+}
+
+func findPlace(layout paths.Layout, slug string) (workplace, error) {
+	none := workplace{companies: []engine.CompanyView{{}}}
+	c, companies, at, err := workCompanies(layout, slug)
+	if err != nil {
+		return none, err
+	}
+	a, err := newApprover(c, layout, companies[at])
+	if err != nil {
+		return none, workTrouble(err, "")
+	}
+	return workplace{a.account, companies, at}, nil
+}
+
+func (w workplace) names() (all []string) {
+	for _, x := range w.companies {
+		all = append(all, x.Slug)
+	}
+	return all
+}
+
+func (w workplace) same(o workplace) bool {
+	return w.account == o.account && slices.EqualFunc(w.companies, o.companies, func(a, b engine.CompanyView) bool {
+		return a.Slug == b.Slug && slices.Equal(a.Features, b.Features)
+	})
+}
+
+// pages are those of one company, in the order of their numbers.
+func (w workplace) pages(layout paths.Layout) func(int) (*workview.Company, []workview.Tab) {
+	return func(i int) (*workview.Company, []workview.Tab) {
+		company := w.companies[i]
+		shared := newCompany(layout, w.account, company)
+		wrong := func(context.Context) *workview.Wrong { return wrongHere(layout, company.Slug) }
+		return shared, []workview.Tab{{Name: "Home", Page: workview.NewHome(shared, nearestLimit, wrong)}, {Name: "Work", Page: workview.NewWork(shared)}, {Name: "Hive", Page: workview.NewHive(shared)},
+			quotaPage(layout, shared, company), accountsPage(layout), settingsPage(layout, w.account, shared, company)}
+	}
+}
+
+// wrongHere is what mm doctor says of this computer, for a person who only wants to know what to do.
+func wrongHere(layout paths.Layout, slug string) *workview.Wrong {
+	in, err := readDoctorInput(layout)
+	if err != nil {
+		return nil // the page says that there is no answer
+	}
+	in.company = slug
+	r, name := diagnose(in), slug
+	if len(r.Companies) > 0 {
+		name = r.Companies[0].Name
+	}
+	x := map[string]workview.Wrong{
+		stateSignedOut:     {Trouble: workview.Trouble{What: "This computer is not signed in to Megamind.", Do: "Sign in under Accounts."}, Tab: "Accounts", Fix: "Sign in"},
+		stateSigningIn:     {Trouble: workview.Trouble{What: "You began to sign in.", Do: "Finish it in the browser."}},
+		stateDaemonStopped: {Trouble: workview.Trouble{What: "mm is not running on this computer.", Do: "Open the Megamind app, or run mm daemon."}},
+		statePersonal:      {Trouble: workview.Trouble{What: "You are in no company yet.", Do: "Open the link of your invitation in the browser."}},
+		stateNotMember:     {Trouble: workview.Trouble{What: "This account is not in " + name + " any more.", Do: "Ask its owner to invite you again."}},
+		stateNotEnrolled:   {Trouble: workview.Trouble{What: "This computer is not connected to " + name + " yet.", Do: "mm does it by itself. Wait a moment."}},
+		stateFailed:        {Trouble: workview.Trouble{What: "This computer cannot connect to " + name + ".", Do: "mm goes on trying. If it stays, ask its owner whether you are still a member."}},
+	}[r.State]
+	if x.What == "" {
+		return nil
+	}
+	return &x
+}
+
+// limits keeps what the providers said of the AI accounts of this computer: asking takes long, and Home does not wait.
+var limits struct {
+	sync.Mutex
+	asked time.Time
+	near  *workview.Limit
+}
+
+func nearestLimit(context.Context) *workview.Limit {
+	limits.Lock()
+	defer limits.Unlock()
+	if time.Since(limits.asked) > 5*time.Minute {
+		limits.asked = time.Now()
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			rows, _ := agentlogin.Quotas(ctx, "")
+			limits.Lock()
+			defer limits.Unlock()
+			limits.near = nearest(rows)
+		}()
+	}
+	return limits.near
+}
+
+func nearest(rows []agentlogin.Quota) (near *workview.Limit) {
+	for _, r := range rows {
+		for week, w := range map[bool]*agentlogin.Window{false: r.Session, true: r.Weekly} {
+			if w != nil && (near == nil || w.Used > near.Used) {
+				name := cmp.Or(map[string]string{"anthropic": "Claude", "openai-codex": "ChatGPT"}[r.Provider], r.Provider)
+				if r.Name != "" {
+					name += " · " + r.Name
+				}
+				near = &workview.Limit{Account: name, Week: week, Use: workview.Use{Used: w.Used, Resets: w.Resets}}
+			}
+		}
+	}
+	return near
 }
 
 // A screen of its own, no cursor, no line that goes on in the next one, the wheel, and the color of the ground, please.
@@ -60,8 +163,8 @@ const (
 	leaveScreen = "\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?2004l\x1b[?1049l"
 )
 
-// appScreen is the one loop: it draws, reads keys and loads.
-func appScreen(app *workview.App, out *os.File) error {
+// appScreen is the one loop: it draws, reads keys and loads. place looks, beside it, whether the companies are others now.
+func appScreen(app *workview.App, out *os.File, place func() func()) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGHUP)
 	defer stop() // from here on, whatever ends it gives the terminal back
 	interrupted := make(chan os.Signal, 1)
@@ -91,7 +194,7 @@ func appScreen(app *workview.App, out *os.File) error {
 	still := !app.Look.Colors || os.Getenv("MM_NO_MOTION") != ""
 	beat := time.NewTicker(250 * time.Millisecond)
 	defer beat.Stop()
-	resized, last, wide := termResized(), []string{}, 0
+	resized, last, wide, beats := termResized(), []string{}, 0, 0
 	for changed := true; ; {
 		if app.Due() {
 			aside(app.Load(ctx))
@@ -121,7 +224,9 @@ func appScreen(app *workview.App, out *os.File) error {
 		case take := <-answers:
 			take()
 		case <-beat.C:
-			changed = !still && app.Beat()
+			if beats, changed = beats+1, !still && app.Beat(); beats%20 == 0 {
+				aside(place)
+			}
 		case key, ok := <-keys:
 			if !ok {
 				return nil
@@ -145,6 +250,7 @@ func appScreen(app *workview.App, out *os.File) error {
 				fmt.Fprint(out, enterScreen)
 				wide = 0
 				app.Ran(err)
+				aside(place)
 			default:
 				if act == workview.Quit {
 					return nil

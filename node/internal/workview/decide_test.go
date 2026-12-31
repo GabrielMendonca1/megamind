@@ -15,7 +15,7 @@ func TestDecide(t *testing.T) {
 		}
 	}
 	tap(v, "enter")
-	if s := draw(v, 100, 40); !strings.Contains(s, "mm approve setup") || strings.Contains(s, "a approve") || tap(v, "a") != Redraw {
+	if s := draw(v, 100, 40); !strings.Contains(s, "set up your fingerprint") || strings.Contains(s, "a approve") || tap(v, "a") != Redraw {
 		t.Fatalf("without a key here:\n%s", s)
 	}
 	v.Signer = "K"

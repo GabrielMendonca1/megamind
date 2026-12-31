@@ -30,7 +30,7 @@ func TestOverviewAtAGlance(t *testing.T) {
 		}
 		return lines
 	}
-	want := []string{"◆ 2 things wait for you   Omni", "", "◆ 2 things wait for you", "❯ Merge the exact invoice totals into main   shop", "Push                                       site", "", "● Ana on p0, p1 and 3 more · Leo on p1"}
+	want := []string{"◆ 2 things wait for you   Omni", "", "Waits for you", "❯ Merge the exact invoice totals into main   shop", "Push                                       site", "", "● Ana on p0, p1 and 3 more · Leo on p1"}
 	if got := screen()[:len(want)]; strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
