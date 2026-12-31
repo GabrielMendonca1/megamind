@@ -43,7 +43,7 @@ func fullCompany() *Company {
 	return &Company{V2: true, Signer: "K", All: &Overview{Company: "Omni", ApprovalKey: "K", People: []Person{{ID: "a", Name: "Ana"}, {ID: "b", Name: "Bo"}, {ID: "c", Name: "Cleo"}},
 		Projects:  []Project{{Project: "shop", Marks: []Mark{{"a", true}, {"b", true}, {"c", false}}}, {Project: "site", Marks: []Mark{{"a", true}}}},
 		Approvals: []Approval{{ID: "p", Title: "Push the prices", Project: "shop", Command: "git push"}},
-		Hive: &Hive{On: true, There: true, Computer: "vm", LookMinutes: 15, Model: "anthropic/x", Reviewer: "openai-codex/y", Computers: []HiveComputer{{ID: "m", Label: "Mac", Here: true}, {ID: "v", Label: "vm"}},
+		Hive: &Hive{On: true, There: true, Computer: "vm", Device: "v", LookMinutes: 15, Model: "anthropic/x", Reviewer: "openai-codex/y", Computers: []HiveComputer{{ID: "m", Label: "Mac", Here: true}, {ID: "v", Label: "vm"}},
 			State: &HiveState{LookedAt: time.Now().Add(-4 * time.Minute).Format(time.RFC3339), Accounts: []HiveAccount{{Name: "github", Connected: true}, {Name: "claude", Connected: true, Week: &Use{Used: 40}}, {Name: "chatgpt", Connected: true, Week: &Use{Used: 81}}},
 				Projects: struct {
 					On           bool

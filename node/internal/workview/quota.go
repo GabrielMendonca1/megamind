@@ -192,7 +192,7 @@ func when(at, now time.Time) string {
 
 func (q *Quota) hive(p *page, h *Hive) {
 	p.heading("The hive")
-	if slices.ContainsFunc(h.Computers, func(c HiveComputer) bool { return c.Here && c.Label == h.Computer }) {
+	if h.here() {
 		p.prose(soft, "It runs on this computer, with the accounts in use above.")
 		return
 	}

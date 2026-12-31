@@ -45,7 +45,7 @@ look, after a change of an account, and at most once a minute:
 
 Never a name of a login, an address, a chat or an error text. 204. The server keeps the newest of each computer.
 
-**`GET /person/work`**: `hive` has also, for an owner, `state` (as above, with `at`), `model`, `reviewer`, `look_minutes`, and
+**`GET /person/work`**: `hive` has also, for an owner, `device` (the id of its computer), `state` (as above, with `at`), `model`, `reviewer`, `look_minutes`, and
 `computers`: `[{"id", "label", "here": bool, "state"?}]`, those of this owner that announce `hive_v1`. An owner gets `hive` with
 `on` false also when there never was one. Everybody gets `spent`:
 `{"today": 1.2, "week": 9.8, "models": [{"model": "…", "week": 4.1, "runs": 12}], "hive_week": 3.0}`, of what they may see.

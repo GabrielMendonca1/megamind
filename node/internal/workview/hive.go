@@ -16,9 +16,15 @@ type Hive struct {
 
 	// Only for an owner, from a server with hive_v2.
 	State           *HiveState
+	Device          string // the id of Computer
 	Model, Reviewer string
 	LookMinutes     int `json:"look_minutes"`
 	Computers       []HiveComputer
+}
+
+// here says if it runs on this computer.
+func (h *Hive) here() bool {
+	return slices.ContainsFunc(h.Computers, func(c HiveComputer) bool { return c.Here && c.ID == h.Device })
 }
 
 // HiveComputer is one of the person's own that can run the hive.
@@ -282,7 +288,7 @@ func (h *Hive) steps(signs bool) (out []need) {
 func (v *View) give(name string) Action {
 	h := v.All.Hive
 	for _, s := range h.steps(v.signs()) {
-		away := h.Computer != "" && !slices.ContainsFunc(h.Computers, func(c HiveComputer) bool { return c.Here && c.Label == h.Computer })
+		away := h.Computer != "" && !h.here()
 		if s.name == name && s.there && away {
 			v.Said = "Do this on " + clean(h.Computer) + ": open mm there, page " + s.tab + "."
 		} else if s.name == name {

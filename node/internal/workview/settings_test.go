@@ -118,7 +118,7 @@ func TestSetupOpensTheRightPlace(t *testing.T) {
 }
 
 func TestChangeTheHive(t *testing.T) {
-	h := &Hive{On: true, There: true, Computer: "omni-vm", Model: "anthropic/a", Reviewer: "openai-codex/b", LookMinutes: 30, Computers: []HiveComputer{mac, vm}}
+	h := &Hive{On: true, There: true, Computer: "omni-vm", Device: "vm", Model: "anthropic/a", Reviewer: "openai-codex/b", LookMinutes: 30, Computers: []HiveComputer{mac, vm}}
 	o, set, told := settingsOf(t, h, "K")
 	hasAll(t, o.step("j", "enter", "enter"), "Change the hive of Omni?", "On Mac", "It stops on omni-vm")
 	o.step("esc")
@@ -126,8 +126,8 @@ func TestChangeTheHive(t *testing.T) {
 	if len(*set) != 1 || (*set)[0].Device != "vm" || (*set)[0].Model != "anthropic/a" || (*set)[0].LookMinutes != 30 {
 		t.Fatalf("%+v", *set)
 	}
-	// Two computers with one name: the person says which.
-	h.Computers = []HiveComputer{vm, {ID: "vm2", Label: "omni-vm"}}
+	// Its computer is away, and another one has the same name: the person says which.
+	h.Computers = []HiveComputer{mac, {ID: "vm2", Label: "omni-vm"}}
 	o.again()
 	hasAll(t, o.step("enter"), "On which computer")
 	o.step("esc")
@@ -142,7 +142,7 @@ func (o *opened) again() { _, f := o.open(); f.again = true; o.settle() }
 
 // Without a key nothing is sent: the page says how to make one, also in the browser.
 func TestSettingsWithoutAKey(t *testing.T) {
-	h := &Hive{On: true, Computer: "omni-vm", Model: "anthropic/a", Reviewer: "openai-codex/b", LookMinutes: 15, Computers: []HiveComputer{vm}}
+	h := &Hive{On: true, Computer: "omni-vm", Device: "vm", Model: "anthropic/a", Reviewer: "openai-codex/b", LookMinutes: 15, Computers: []HiveComputer{vm}}
 	o, set, told := settingsOf(t, h, "another key")
 	hasAll(t, o.settle(), "approve setup", "Teams page", "not set up")
 	hasAll(t, o.step("j", "j", "enter"), "with your fingerprint", "browser")
@@ -179,7 +179,7 @@ func TestQuota(t *testing.T) {
 		{Provider: "anthropic", Active: true, Kind: "oauth", Reason: "expired"},
 		{Provider: "google", Name: "one", Kind: "api_key", Reason: "api_quota_unknown"},
 		{Provider: "google", Name: "two", Kind: "api_key", Active: true, Reason: "api_quota_unknown"}}
-	h := &Hive{On: true, Computer: "omni-vm", LookMinutes: 15, State: &HiveState{Accounts: []HiveAccount{{Name: "claude", Connected: true, Week: &Use{Used: 71}}, {Name: "chatgpt"}, {Name: "github", Connected: true}}}}
+	h := &Hive{On: true, Computer: "omni-vm", Device: "vm", LookMinutes: 15, State: &HiveState{Accounts: []HiveAccount{{Name: "claude", Connected: true, Week: &Use{Used: 71}}, {Name: "chatgpt"}, {Name: "github", Connected: true}}}}
 	o, done := quotaOf(t, &logins, h)
 	screen := o.settle()
 	hasAll(t, screen, "resets in 1 h", " 25%", "100%", "login without a name   in use", "every use is paid", "On omni-vm", " 71%", "ChatGPT   not connected", "$1.20 today", "$9.80 in 7 days", "the hive $3.00")

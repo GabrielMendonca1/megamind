@@ -523,7 +523,7 @@ func hiveShown(app core.App, user, device *core.Record, now time.Time) (map[stri
 	if !owner {
 		return out, nil
 	}
-	out["model"], out["reviewer"], out["look_minutes"] = t.Model, t.Reviewer, t.LookMinutes
+	out["device"], out["model"], out["reviewer"], out["look_minutes"] = t.Device, t.Model, t.Reviewer, t.LookMinutes
 	state, err := hiveStateOf(app, t.Device)
 	if err != nil {
 		return nil, err

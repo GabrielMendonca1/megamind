@@ -246,10 +246,8 @@ func (s *Settings) change(what string) Action {
 		return Redraw
 	}
 	to, ask := HiveSet{Model: cmp.Or(h.Model, hiveModels[0]), Reviewer: cmp.Or(h.Reviewer, hiveModels[1]), LookMinutes: h.LookMinutes, On: true}, []string{what}
-	// The server says the name of the hive's computer, not which one it is.
-	same := slices.DeleteFunc(slices.Clone(h.Computers), func(c HiveComputer) bool { return c.Label != h.Computer })
-	if len(same) == 1 {
-		to.Device = same[0].ID
+	if slices.ContainsFunc(h.Computers, func(c HiveComputer) bool { return c.ID == h.Device }) { // else it is away
+		to.Device = h.Device
 	}
 	if what == "on" {
 		ask = []string{"computer", "model", "reviewer"}
@@ -313,7 +311,7 @@ func (s *Settings) confirm(to HiveSet) Action {
 	}
 	about := []string{"On " + on.Label + ", with " + modelName(to.Model) + ", checked by " + modelName(to.Reviewer) + ". It looks for something new every " + fmt.Sprint(to.LookMinutes) + " minutes.",
 		"It works by itself, day and night, without asking first. There is no limit in money: it uses the AI accounts of that computer until somebody stops it."}
-	if h.On && h.Computer != on.Label {
+	if h.On && h.Device != on.ID {
 		about = append(about, "It stops on "+cmp.Or(h.Computer, "the computer it is on")+", and what it is working on there ends.")
 	}
 	if on.State != nil {
