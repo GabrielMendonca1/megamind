@@ -128,9 +128,13 @@ Then:
 What a session of the hive read in a chat or an email stays on its computer. mm keeps in memory what
 it showed, and refuses every call to the server, and every report, that has a phone number, an email
 address, the name of a chat or of a sender, or six words in a row from it. Case, accents and
-punctuation do not count; names count as whole words, a name of less than three letters or that is
-the id of a project does not. An argument that only names a thing (an id, a key, a state, a model) is not
-compared. The refusal says what kind of thing it is and never repeats it.
+punctuation do not count; names count as whole words, and one of less than three letters does not.
+Of a sender, and of a chat with one person, each single word of three letters or more counts too,
+where the text writes it with a capital letter, also when a colleague has that name. The name of a group
+counts only whole. Not compared are the ids of the projects and the company, the products mm knows (GitHub,
+WhatsApp, Gmail, Google, Megamind, Agent, Claude), titles, words like "da", "the" or "team", and an argument
+that only names a thing (an id, a key, a state, a model). The refusal says what kind of thing it is and
+never repeats it.
 If the last report still has it, or mm started again since and cannot compare any more, the server gets
 `[withheld by mm: the session read messages that stay on its computer]` instead of its words.
 **A paraphrase goes through.** No rule finds one: the session is told to describe the problem in its
@@ -181,7 +185,7 @@ work or of a worker, a correction or the stop of any work of it. It ends every l
 task and of all its works, whichever task asked, and makes their reviews stale: a landing needs
 one that ended after it. A change worker in the same work gives that, also when it changes
 nothing. A work cannot end as done while it lands, and one that ended does not land, because
-nobody could correct it.
+nobody could correct it. A check may run to its end after a stop, but nothing lands.
 
 A landing is **one new commit** on main. Its parent is the newest main, its files are a merge of three
 without a conflict: where the work began, the newest main, the accepted commit. So all that was reviewed
@@ -204,7 +208,9 @@ is woken and starts an ordinary work, or asks. A work whose landing was taken ba
 again: the next try is another work. A check of GitHub that fails at the commit of a `revert`
 belongs to the same task.
 
-A push that nobody heard the end of is settled by looking: `landed` is on the branch or not.
+A push that nobody heard the end of is settled by looking: `landed` is on the branch or not. mm repeats how a
+landing ended until the hub itself answers: 204, or 409 `conflict` or 404 `not_found` in its JSON. What
+something in front of the hub answers does not count.
 The hive is woken with the result and checks that the problem is gone. When a check of
 GitHub fails at a commit the hive landed, in whichever project it was heard, the server makes the
 `revert` by itself and wakes it. When that waits for an owner the thread says so, and the page says

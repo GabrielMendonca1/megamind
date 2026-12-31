@@ -111,6 +111,9 @@ func (e *Engine) startTeamAct(account, slug, device string, a TeamAct) string {
 		return "unsupported"
 	}
 	r := teamActRecord{ID: a.ID, State: "accepted", Account: account, Slug: slug, Device: device}
+	if a.Act != "" {
+		r.Branch = a.Branch
+	}
 	if a.Project != "" {
 		folder, code := e.projectFolder(account, slug, a.Project)
 		if code != "" {
@@ -780,7 +783,9 @@ func (e *Engine) recoverTeamAct(r teamActRecord) {
 func (e *Engine) reportTeamAct(ctx context.Context, r teamActRecord) {
 	if !r.unsaved && ctx.Err() == nil {
 		err := e.postTeamAct(ctx, r, r.State)
-		if status := remote.HTTPStatus(err); err == nil || (status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout) {
+		status := remote.HTTPStatus(err)
+		// The server waits for the end of a landing for ever, so only its own answer ends it.
+		if err == nil || remote.ActOver(err) || r.Branch == "" && status >= 400 && status < 500 && status != http.StatusTooManyRequests && status != http.StatusRequestTimeout {
 			// Once answered, retry only the removal of private output.
 			r = teamActRecord{ID: r.ID, State: r.State, unsaved: true}
 			if e.saveTeamAct(r) {

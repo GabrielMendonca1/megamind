@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -287,7 +286,7 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 		r.landFailed("Could not make a landing folder.")
 		return
 	}
-	r.Work, r.Branch = filepath.Base(root), a.Branch
+	r.Work = filepath.Base(root)
 	dir := filepath.Join(root, "transport")
 	if !e.saveTeamAct(*r) || os.Mkdir(dir, 0700) != nil || initTeamActRepo(ctx, r.Folder, dir) != nil {
 		r.landFailed("Could not prepare the landing repository.")
@@ -384,7 +383,7 @@ func (e *Engine) land(ctx context.Context, r *teamActRecord, a TeamAct) {
 
 func (e *Engine) landGate(ctx context.Context, r *teamActRecord, state string) bool {
 	if err := e.postTeamAct(ctx, *r, state); err != nil {
-		if remote.HTTPStatus(err) == http.StatusConflict {
+		if remote.ActOver(err) {
 			r.State = "closed" // a correction or a stop already closed it
 		} else {
 			r.landFailed("Could not confirm permission to push.")

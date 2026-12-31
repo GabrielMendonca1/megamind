@@ -185,3 +185,12 @@ func TestChannelQuoteBound(t *testing.T) {
 		t.Fatal("did not bound encoded quotes or issued a ref not shown")
 	}
 }
+
+// Only the name of a chat with one person is compared word by word.
+func TestChannelNameOfAPerson(t *testing.T) {
+	for id, person := range map[string]bool{"15557654321@s.whatsapp.net": true, "444@lid": true, "1234-567@g.us": false, "9@newsletter": false, "Label_123": false} {
+		if it := (Reader{}).listed("whatsapp", "chat_1", &grant{Chat: chat{ID: id, Name: "Ana"}}); it.person != person {
+			t.Errorf("%s: %v", id, it.person)
+		}
+	}
+}
