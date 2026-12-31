@@ -30,7 +30,12 @@ func runApp(layout paths.Layout, c *api.Client, companies []engine.CompanyView, 
 	for _, x := range companies {
 		names = append(names, x.Slug)
 	}
-	app := workview.NewApp(names, at, func(i int) (*workview.Company, []workview.Tab) { return appPages(layout, c, companies[i]) })
+	pages := func(i int) (*workview.Company, []workview.Tab) { return appPages(layout, c, companies[i]) }
+	if len(companies) == 0 { // what needs no company is there without one
+		names = []string{"This computer"}
+		pages = func(int) (*workview.Company, []workview.Tab) { return localPages(layout) }
+	}
+	app := workview.NewApp(names, at, pages)
 	app.Show(to)
 	ground := os.Getenv("COLORFGBG") // until the terminal says it itself
 	app.Look = workview.Look{Colors: os.Getenv("NO_COLOR") == "", Light: strings.HasSuffix(ground, ";15") || strings.HasSuffix(ground, ";7")}
@@ -45,7 +50,8 @@ func runApp(layout paths.Layout, c *api.Client, companies []engine.CompanyView, 
 // appPages are the pages of one company, in the order of their numbers.
 func appPages(layout paths.Layout, c *api.Client, company engine.CompanyView) (*workview.Company, []workview.Tab) {
 	shared := newCompany(layout, c, company)
-	return shared, []workview.Tab{{Name: "Work", Page: workview.NewWork(shared)}, {Name: "Hive", Page: workview.NewHive(shared)}}
+	return shared, []workview.Tab{{Name: "Work", Page: workview.NewWork(shared)}, {Name: "Hive", Page: workview.NewHive(shared)},
+		quotaPage(layout, shared), accountsPage(layout), settingsPage(layout, company, shared)}
 }
 
 // A screen of its own, no cursor, no line that goes on in the next one, the wheel, and the color of the ground, please.

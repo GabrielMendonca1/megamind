@@ -13,7 +13,7 @@ import (
 	"megamind/node/internal/paths"
 )
 
-func runQuota(_ paths.Layout, args []string, out io.Writer) error {
+func runQuota(layout paths.Layout, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("quota", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var check string
@@ -27,6 +27,9 @@ func runQuota(_ paths.Layout, args []string, out io.Writer) error {
 	asJSON := flags.Bool("json", false, "")
 	if flags.Parse(args) != nil || flags.NArg() != 0 {
 		return errors.New("usage: mm quota [--check PROVIDER] [--json]")
+	}
+	if shown, err := runLocalPage(layout, "Quota", len(args) > 0, out); shown {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
